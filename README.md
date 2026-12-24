@@ -319,6 +319,32 @@ The smoke test joins two clients and asserts the happy path: `WELCOME` with a wa
 spawn → move echo → second-player propagation → set-status → presence change → create
 event via REST → join event → teleport + `BREAK` → schedule meeting → `MEETING_STARTED`.
 
+### Optional PostgreSQL repository tests
+
+The normal test run uses an in-memory repository and a recording database
+boundary. It needs no database. To exercise the real PostgreSQL repository,
+create a disposable database with a dedicated test role allowed to connect and
+create schemas and temporary tables. Keep that role separate from the service
+account and deny it write access to unrelated data.
+
+Supply `TEST_DATABASE_URL` to the test process from a local secret store. Use
+`postgresql://user:password@host:port/database` with every field explicit and
+percent-encode special characters. Loopback accepts plain TCP. Other hosts use
+verified TLS. The only URL option accepted is `sslmode=verify-full` or, on
+loopback only, `sslmode=disable`. For the permission-denied test, optionally
+supply `TEST_DATABASE_NO_CREATE_URL` for a second role on the same disposable
+database that can connect but cannot create schemas. Never use a shared or
+production database for these tests.
+
+Run `npm run test -w server -- postgres-user user-repository.contract` or the
+full `npm test`. The live cases start only when selected. Each one opens a single
+transaction in a new private schema, verifies ownership and name resolution,
+and rolls back on success or failure. The fixture never uses `DATABASE_URL` or
+executes production migrations. A change to `server/db/init.sql` stops the
+fixture until its exact content is reviewed. Only update the test pin after
+checking that every statement is transactional and scoped to that schema.
+A test of committed state across connections needs its own disposable database.
+
 ### Docker
 
 ```bash
