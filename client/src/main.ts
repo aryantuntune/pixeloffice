@@ -46,7 +46,7 @@ import {
   type CallEndedS2C,
   type RoomCallS2C,
   type RtcSignalS2C,
-  type WhiteboardStateS2C,
+  type WhiteboardStateChunkS2C,
   type WhiteboardUpdateS2C,
   type WhiteboardClearS2C,
   type Department,

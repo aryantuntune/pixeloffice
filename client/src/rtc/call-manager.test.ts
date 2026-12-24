@@ -42,7 +42,7 @@ class FakePeerConnection {
   localDescription: RTCSessionDescriptionInit | null = null;
   onicecandidate: RTCPeerConnection["onicecandidate"] = null;
   ontrack: RTCPeerConnection["ontrack"] = null;
-  onconnectionstatechange: RTCPeerConnection["onconnectionstatechange"] = null;
+  onconnectionstatechange: ((ev: Event) => void) | null = null;
 
   constructor() {
     FakePeerConnection.instances.push(this);

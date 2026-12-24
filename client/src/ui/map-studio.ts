@@ -160,11 +160,7 @@ type ToolId =
   | "floor"
   | "wall"
   | "desk"
-  | "meeting"
-  | "coffee"
-  | "lounge"
-  | "reception"
-  | "cabin"
+  | ZoneCellKind
   | "portal"
   | "spawn"
   | "eraser";

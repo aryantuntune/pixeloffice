@@ -10,7 +10,6 @@
 // ---------------------------------------------------------------------------
 
 import { CAMERA_ZOOM, ZOOM_MAX as ZOOM_MAX_CONST, ZOOM_MIN as ZOOM_MIN_CONST } from "../game/constants";
-import { serverHttpBase } from "../net/connection";
 
 // v2: reset stale stored zooms so the 1.5x default takes effect for everyone.
 const ZOOM_KEY = "pixeloffice.settings.zoom.v2";

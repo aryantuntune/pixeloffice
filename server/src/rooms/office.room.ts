@@ -74,7 +74,7 @@ import {
   type WhiteboardCloseC2S,
   type WhiteboardUpdateC2S,
   type WhiteboardClearC2S,
-  type WhiteboardStateS2C,
+  type WhiteboardStateChunkS2C,
   type WhiteboardUpdateS2C,
   type WhiteboardClearS2C,
   type WhiteboardElement,
@@ -1362,7 +1362,20 @@ export class OfficeRoom extends Room {
    * SSID never reaches this method (it was resolved to a floor id upstream).
    */
   applyFloorReport(clientIp: string | undefined, floorId: string): number {
-    if (!clientIp || !this.floors.has(floorId)) return 0;
+    if (!this.floors.has(floorId)) return 0;
+    return this.reportByIp(clientIp, floorId);
+  }
+
+  applyRemoteReport(clientIp: string | undefined): number {
+    return this.reportByIp(clientIp, null);
+  }
+
+  applyRemoteReportBySession(sessionId: string): number {
+    return this.applyFloorToSession(sessionId, null);
+  }
+
+  private reportByIp(clientIp: string | undefined, floorId: string | null): number {
+    if (!clientIp) return 0;
     let matched = 0;
     // Snapshot the session ids first: changeFloor mutates while we iterate.
     const sessionIds = Array.from(this.sessionIp.keys());
@@ -1396,13 +1409,21 @@ export class OfficeRoom extends Room {
    * the consented floor change (when the floor differs) + the S2C.LOCATION tag.
    * PRIVACY: no IP/SSID/code is referenced here — only the live session state.
    */
-  private applyFloorToSession(sessionId: string, floorId: string): number {
+  private applyFloorToSession(sessionId: string, floorId: string | null): number {
     // OPT-IN gate: only act for sessions that explicitly enabled floor sync.
     if (this.locationSync.get(sessionId) !== true) return 0;
     const snap = this.players.get(sessionId);
     if (!snap || snap.isNpc) return 0;
     const client = this.clientFor(sessionId);
     if (!client) return 0;
+
+    if (floorId === null) {
+      // A Remote report clears the Office tag without changing floors.
+      snap.place = "REMOTE";
+      const location: LocationPayload = { sessionId, place: snap.place };
+      this.broadcastToFloor(snap.floorId ?? this.groundFloorId, S2C.LOCATION, location);
+      return 1;
+    }
 
     // A floor report means the user is physically in the office.
     snap.place = "OFFICE";
@@ -1502,7 +1523,7 @@ export class OfficeRoom extends Room {
     const floorId = snap.floorId ?? this.groundFloorId;
     const map = this.floors.get(floorId);
     const area = map && areaAt(map, snap.x, snap.y);
-    return area?.type === "MEETING_ROOM" ? `${map.id}\u0000${area.name}` : null;
+    return area?.type === "MEETING_ROOM" ? `${floorId}\u0000${area.name}` : null;
   }
 
   private roomOccupants(key: string): PlayerSnapshot[] {
@@ -1629,7 +1650,7 @@ export class OfficeRoom extends Room {
       } else if (n.kind === "unavailable") {
         message = "That call is not available.";
       }
-      const toast: ToastPayload = { message, level: "info" };
+      const toast: ToastPayload = { message, kind: "info" };
       this.clientFor(n.to)?.send(S2C.TOAST, toast);
     }
 
