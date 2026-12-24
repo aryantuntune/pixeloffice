@@ -183,6 +183,28 @@ describe("office admission, crossings and explicit seating", () => {
     expect(room["homeSeat"].get(client.sessionId)).toEqual({ floorId: main.id, ...original });
   });
 
+  it("retires A on a direct A to B calendar transition and ignores delayed Leave(A)", async () => {
+    const { client, snap, send } = await join();
+    const a = meeting("Cabin NW");
+    const b = { ...meeting("Meeting Room A"), id: "next", startTime: a.endTime, endTime: a.endTime + 60_000 };
+    vi.spyOn(container.calendar, "getCurrentMeeting").mockImplementation((_user, now) =>
+      now < b.startTime ? a : b,
+    );
+    room["handleJoinMeeting"](client, { meetingId: a.id });
+    expect(room["meetingSlots"].spaceFor(client.sessionId)).toBe(a.id);
+    expect(snap.floorId).toBe(middle.id);
+    const seated = { ...snap };
+    send.mockClear();
+    container.presence.tick(b.startTime);
+    expect(send).toHaveBeenCalledWith(S2C.MEETING_STARTED, { meeting: b });
+    expect(room["meetingSlots"].spaceFor(client.sessionId)).toBeUndefined();
+    expect(snap).toEqual(seated);
+    send.mockClear();
+    room["handleLeaveMeeting"](client, a.id);
+    expect(snap).toEqual(seated);
+    expect(send).not.toHaveBeenCalled();
+  });
+
   it("releases a meeting seat even if the former home floor has gone", async () => {
     const { client, snap, send } = await join();
     const current = meeting("Cabin NW");

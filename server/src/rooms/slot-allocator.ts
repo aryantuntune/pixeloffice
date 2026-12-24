@@ -56,9 +56,10 @@ export class SlotAllocator {
     if (slots.size === 0) this.bySpace.delete(spaceId);
   }
 
-  /** Free a member from EVERY space (e.g. on disconnect). */
-  releaseEverywhere(memberId: string): void {
+  /** Retire stale assignments on a transition, or all of them on disconnect. */
+  releaseEverywhere(memberId: string, keepSpaceId?: string): void {
     for (const [spaceId, slots] of this.bySpace) {
+      if (spaceId === keepSpaceId) continue;
       if (slots.delete(memberId) && slots.size === 0) {
         this.bySpace.delete(spaceId);
       }

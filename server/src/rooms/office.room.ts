@@ -462,6 +462,10 @@ export class OfficeRoom extends Room {
     this.onMeetingStarted = ({ sessionId, meeting }) => {
       const client = this.clientFor(sessionId);
       if (!client) return; // not our session
+      // The calendar may move directly from A to B without emitting an end
+      // event for A. Retire A without moving anyone. Explicit Join(B) may
+      // already have allocated B before its first presence tick.
+      this.meetingSlots.releaseEverywhere(sessionId, meeting.id);
       // A meeting already active at join time is delivered via WELCOME.meeting;
       // skip the redundant (and out-of-order) MEETING_STARTED before WELCOME.
       if (this.joining.has(sessionId)) return;
@@ -1178,8 +1182,7 @@ export class OfficeRoom extends Room {
       return;
     }
 
-    const previous = this.meetingSlots.spaceFor(client.sessionId);
-    if (previous && previous !== meeting.id) this.meetingSlots.release(previous, client.sessionId);
+    this.meetingSlots.releaseEverywhere(client.sessionId, meeting.id);
     this.meetingSlots.assign(meeting.id, client.sessionId);
     container.presence.markMeetingJoined(client.sessionId, meeting.id);
     this.moveTo(client, snap, seat);

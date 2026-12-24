@@ -47,6 +47,16 @@ describe("SlotAllocator", () => {
     expect(a.assign("m2", "B")).toBe(0);
   });
 
+  it("keeps just the active assignment when retiring stale spaces", () => {
+    const a = new SlotAllocator();
+    a.assign("before", "player");
+    a.assign("after", "player");
+    a.releaseEverywhere("player", "after");
+    expect(a.spaceFor("player")).toBe("after");
+    expect(a.preview("before", "other")).toBe(0);
+    expect(a.preview("after", "other")).toBe(1);
+  });
+
   it("clearSpace drops the whole space", () => {
     const a = new SlotAllocator();
     a.assign("m1", "A");
