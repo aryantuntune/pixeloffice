@@ -5,7 +5,7 @@
 // framework-free services (presence, events, calendar) injected via the
 // container. The room:
 //   - authenticates joins via the AuthProvider (no passwords, plan rule)
-//   - assigns a desk spawn, holds the live PlayerSnapshot map
+//   - applies the arrival service decision and holds the live PlayerSnapshot map
 //   - validates movement (walkable + 1-tile steps; teleports excepted)
 //   - drives the periodic presence/event ticks (the only place that reads the
 //     system clock — services always receive `now` from here)
@@ -17,6 +17,7 @@
 
 import type { IncomingMessage } from "node:http";
 import { ClientState, ErrorCode, Room, ServerError, type Client } from "colyseus";
+import type { Arrival, Occupancy } from "../maps/arrival.service";
 import {
   C2S,
   EMOTES,
@@ -24,8 +25,6 @@ import {
   AVATAR_IDS,
   DEPARTMENTS,
   MAIN_OFFICE_FLOOR_ID,
-  SPAWN_FLOOR_ID,
-  anchorFor,
   isWalkable,
   portalAt,
   PresenceState,
@@ -42,6 +41,7 @@ import {
   type JoinEventPayload,
   type JoinMeetingPayload,
   type MeetingInfo,
+  type MeetingSeatPayload,
   type MovePayload,
   type Building,
   type Floor,
@@ -168,22 +168,9 @@ export class OfficeRoom extends Room {
   private readonly floors = new Map<string, Floor>(
     this.building.floors.map((f) => [f.id, f]),
   );
-  /**
-   * The ground floor id (index 0). The DEFAULT floor for an absent snapshot
-   * floorId (contract: absent => "ground"), for admin-REST events without a
-   * floor, and the target of floor-scoped fallbacks. NOTE: this is NOT where new
-   * players spawn — that is `spawnFloorId` (the rich main office, now Floor 2).
-   */
+  /** Fallback for legacy snapshots with no floor ID. Arrival uses the building entrance. */
   private groundFloorId: string =
     (this.building.floors.find((f) => f.index === 0) ?? this.building.floors[0]).id;
-  /**
-   * The floor a NEW player spawns on (the rich main office — Floor 2 in the
-   * default building, exported as SPAWN_FLOOR_ID). Falls back to the ground floor
-   * for custom buildings that lack that floor id.
-   */
-  private spawnFloorId: string = this.floors.has(SPAWN_FLOOR_ID)
-    ? SPAWN_FLOOR_ID
-    : this.groundFloorId;
   /**
    * The floor whose geometry is exactly buildOfficeMap() (the rich main office),
    * which reuses the SHARED container NPC engine (built on buildOfficeMap). Falls
@@ -221,14 +208,9 @@ export class OfficeRoom extends Room {
   private sessionIp = new WeakMap<Client, string | undefined>();
   /** sessionId -> whether the user has OPTED IN to floor sync (default FALSE). */
   private readonly locationSync = new Map<string, boolean>();
-  /** The desk seat a player spawned at (for optional return after meetings). */
-  private readonly homeSeat = new Map<string, { x: number; y: number }>();
-  /**
-   * Stable per-meeting seat slots (sessionId -> lowest free index). Seating is
-   * derived from this allocator — NOT spatial occupancy and NOT set size — so a
-   * mid-meeting leave frees a slot that is reused without colliding with an
-   * occupant, and a user merely walking in never bumps a real joiner.
-   */
+  /** Original arrival floor and tile, used only on an explicit meeting leave. */
+  private readonly homeSeat = new Map<string, Arrival>();
+  /** A stable preference. Actual occupancy is rechecked on every explicit join. */
   private readonly meetingSlots = new SlotAllocator();
 
   /**
@@ -475,6 +457,10 @@ export class OfficeRoom extends Room {
     this.onMeetingStarted = ({ sessionId, meeting }) => {
       const client = this.clientFor(sessionId);
       if (!client) return; // not our session
+      // The calendar may move directly from A to B without emitting an end
+      // event for A. Retire A without moving anyone. Explicit Join(B) may
+      // already have allocated B before its first presence tick.
+      this.meetingSlots.releaseEverywhere(sessionId, meeting.id);
       // A meeting already active at join time is delivered via WELCOME.meeting;
       // skip the redundant (and out-of-order) MEETING_STARTED before WELCOME.
       if (this.joining.has(sessionId)) return;
@@ -491,13 +477,9 @@ export class OfficeRoom extends Room {
     presence.on("meeting-ended", this.onMeetingEnded);
 
     this.onEventCreated = (event: SocialEvent) => {
-      // Events are per-floor. Admin REST creates them without a floor, so they
-      // belong to the MAIN OFFICE floor (the rich layout that owns Coffee Area /
-      // Lounge / Meeting Rooms) — preserving the legacy single-floor behavior now
-      // that the rich office is Floor 2. The event's areaName must match an area
-      // on that floor's map for anchors to resolve.
-      const floorId = this.eventFloor.get(event.id) ?? this.mainOfficeFloorId;
-      this.eventFloor.set(event.id, floorId);
+      const floorId = this.floorForEvent(event);
+      if (!floorId) return;
+
       this.broadcastToFloor(floorId, S2C.EVENT_CREATED, { event });
       const toast: ToastPayload = {
         message: `☕ ${event.title} started — join in the ${event.areaName}!`,
@@ -508,15 +490,16 @@ export class OfficeRoom extends Room {
     events.on("created", this.onEventCreated);
 
     this.onEventUpdated = (event: SocialEvent) => {
-      const floorId = this.eventFloor.get(event.id) ?? this.mainOfficeFloorId;
+      const floorId = this.floorForEvent(event);
+      if (!floorId) return;
       this.broadcastToFloor(floorId, S2C.EVENT_UPDATED, { event });
     };
     events.on("updated", this.onEventUpdated);
 
     this.onEventEnded = (eventId: string) => {
-      const floorId = this.eventFloor.get(eventId) ?? this.mainOfficeFloorId;
+      const floorId = this.eventFloor.get(eventId);
       this.eventFloor.delete(eventId);
-      this.broadcastToFloor(floorId, S2C.EVENT_ENDED, { eventId });
+      if (floorId) this.broadcastToFloor(floorId, S2C.EVENT_ENDED, { eventId });
       // Presence recomputes on the next tick once participants are gone; force
       // an immediate resolve so leaving an event reflects instantly.
       container.presence.tick(Date.now());
@@ -530,7 +513,6 @@ export class OfficeRoom extends Room {
         this.floors.set(f.id, f);
       }
       this.groundFloorId = (newBuilding.floors.find((f) => f.index === 0) ?? newBuilding.floors[0]).id;
-      this.spawnFloorId = this.floors.has(SPAWN_FLOOR_ID) ? SPAWN_FLOOR_ID : this.groundFloorId;
       this.mainOfficeFloorId = this.floors.has(MAIN_OFFICE_FLOOR_ID) ? MAIN_OFFICE_FLOOR_ID : this.groundFloorId;
 
       const summary: BuildingSummary = {
@@ -543,6 +525,7 @@ export class OfficeRoom extends Room {
         activeBuildingId: newBuilding.id,
         building: summary,
       });
+      this.refreshEventFloors(Date.now());
     };
     container.maps.on("map-activated", this.onMapActivated);
   }
@@ -605,10 +588,11 @@ export class OfficeRoom extends Room {
       }
       if (!this.owns(client)) throw cancelled();
       try {
-        this.registerPlayer(client, identity);
+        if (this.registerPlayer(client, identity)) return;
       } catch {
         throw this.unavailableJoin();
       }
+      throw new ServerError(ErrorCode.APPLICATION_ERROR, "The entrance floor is full or unavailable. Please try again.");
     } catch (error) {
       this.onLeave(client);
       throw error;
@@ -620,11 +604,10 @@ export class OfficeRoom extends Room {
     return new ServerError(ErrorCode.APPLICATION_ERROR, "Unable to join the office. Please try again.");
   }
 
-  private registerPlayer(client: Client, identity: AuthenticatedUser): void {
-    // New joiners spawn on the rich MAIN OFFICE floor (Floor 2) at a free desk
-    // seat, so the default experience lands in the full office at a real desk.
-    const spawnFloor = this.floors.get(this.spawnFloorId)!;
-    const seat = this.assignSpawn(spawnFloor, identity.department);
+  private registerPlayer(client: Client, identity: AuthenticatedUser): boolean {
+    // Resolve after the awaited adapters, against the currently active plan.
+    const seat = container.arrivals.enter(this.building, identity.department, this.occupancy());
+    if (!seat) return false;
     this.homeSeat.set(client.sessionId, seat);
     this.sessionUser.set(client.sessionId, identity.userId);
     // Floor sync is OPT-IN and OFF by default. `place` stays absent on the
@@ -650,7 +633,7 @@ export class OfficeRoom extends Room {
       dir: "down",
       presence: PresenceState.AVAILABLE, // resolved immediately below
       source: "SYSTEM",
-      floorId: this.spawnFloorId,
+      floorId: seat.floorId,
     };
 
     // Insert the snapshot BEFORE the immediate tick: the tick fires the shared
@@ -681,9 +664,9 @@ export class OfficeRoom extends Room {
 
     const welcome: WelcomePayload = {
       self: { ...snapshot },
-      // Floor-scoped: only co-located players (the joiner spawns on the main office).
-      players: this.othersOnFloor(client.sessionId, this.spawnFloorId),
-      events: this.activeEventsOnFloor(this.spawnFloorId, now),
+      confirmsMeetingSeats: true,
+      players: this.othersOnFloor(client.sessionId, seat.floorId),
+      events: this.activeEventsOnFloor(seat.floorId, now),
       meeting: currentMeeting,
       building: this.buildingSummary(),
     };
@@ -704,12 +687,13 @@ export class OfficeRoom extends Room {
 
     // Tell everyone ELSE ON THIS FLOOR the player joined (carries presence).
     const joined: PlayerJoinedPayload = { player: { ...snapshot } };
-    this.broadcastToFloorExcept(client, this.spawnFloorId, S2C.PLAYER_JOINED, joined);
+    this.broadcastToFloorExcept(client, seat.floorId, S2C.PLAYER_JOINED, joined);
 
     // Join complete: subsequent presence changes for this session broadcast.
     this.joining.delete(client.sessionId);
 
     this.refreshRoom(client.sessionId);
+    return true;
   }
 
   onLeave(client: Client): void {
@@ -811,7 +795,9 @@ export class OfficeRoom extends Room {
     this.onMessage(C2S.JOIN_MEETING, (client, payload: JoinMeetingPayload) =>
       this.handleJoinMeeting(client, payload),
     );
-    this.onMessage(C2S.LEAVE_MEETING, (client) => this.handleLeaveMeeting(client));
+    this.onMessage(C2S.LEAVE_MEETING, (client, payload?: Partial<JoinMeetingPayload>) =>
+      this.handleLeaveMeeting(client, payload?.meetingId),
+    );
     this.onMessage(C2S.UPDATE_PROFILE, (client, payload: UpdateProfilePayload) =>
       this.handleUpdateProfile(client, payload),
     );
@@ -897,30 +883,31 @@ export class OfficeRoom extends Room {
       return;
     }
 
-    snap.x = x;
-    snap.y = y;
-    snap.dir = dir;
-
-    // Movement counts as activity (clears auto-AWAY). No surveillance beyond ts.
     container.presence.activity(client.sessionId, Date.now());
 
-    // Did this committed step land on a portal? If so, the player's OWN movement
-    // (human agency: never automatic) carries them to the target floor.
-    const portal = portalAt(map as Floor, x, y);
-    if (portal && this.floors.has(portal.toFloorId)) {
-      // Broadcast the final step on the OLD floor first so co-located players
-      // see the avatar reach the portal tile, then perform the crossing.
+    // The browser predicts a step. Keep the last confirmed tile until there
+    // is somewhere safe to land, including when the destination disappeared.
+    const portal = portalAt(map, x, y);
+    if (portal) {
+      const dest = this.floors.get(portal.toFloorId);
+      const land = dest && container.arrivals.land(
+        dest, { x: portal.toX, y: portal.toY }, this.occupancy(client.sessionId),
+      );
+      if (!land) {
+        const correction: PlayerTeleportedPayload = { sessionId: client.sessionId, x: snap.x, y: snap.y };
+        client.send(S2C.PLAYER_TELEPORTED, correction);
+        this.unavailable(client, "That landing is full or unavailable. Please try again.");
+        return;
+      }
       const moved: PlayerMovedPayload = { sessionId: client.sessionId, x, y, dir, moving: false };
       this.broadcastToFloorExcept(client, floorId, S2C.PLAYER_MOVED, moved);
-      // Resolve a FREE landing tile near the portal target so concurrent riders
-      // do not stack on the identical arrival tile (occupancy-aware, scoped to
-      // the destination floor — mirrors assignSpawn / the consented-move path).
-      const dest = this.floors.get(portal.toFloorId)!;
-      const land = this.freeTileNear(dest, portal.toX, portal.toY);
-      this.changeFloor(client, snap, floorId, portal.toFloorId, land.x, land.y, dir);
+      this.changeFloor(client, snap, floorId, land.floorId, land.x, land.y, dir);
       return;
     }
 
+    snap.x = x;
+    snap.y = y;
+    snap.dir = dir;
     const moved: PlayerMovedPayload = { sessionId: client.sessionId, x, y, dir, moving };
     this.broadcastToFloorExcept(client, floorId, S2C.PLAYER_MOVED, moved);
     this.refreshRoom(client.sessionId);
@@ -1120,9 +1107,7 @@ export class OfficeRoom extends Room {
     if (!detected || !this.floors.has(detected)) return;
     const currentFloorId = snap.floorId ?? this.groundFloorId;
     if (detected === currentFloorId) return;
-    const target = this.floors.get(detected)!;
-    const spawn = this.assignSpawn(target, snap.department);
-    this.changeFloor(client, snap, currentFloorId, detected, spawn.x, spawn.y, snap.dir);
+    this.landOnDetectedFloor(client, snap, this.floors.get(detected)!);
   }
 
   private handleChat(client: Client, payload: ChatPayload): void {
@@ -1166,25 +1151,22 @@ export class OfficeRoom extends Room {
     const now = Date.now();
     container.presence.activity(client.sessionId, now);
 
-    // Reject joining an event that has already expired (the lazy tick may not
-    // have removed it yet) so we never teleport into a dead area with no BREAK.
-    const result = container.events.join(eventId, client.sessionId, now);
-    if (!result) return;
-
-    // Seat the player on the floor the event belongs to. They must already be on
-    // that floor (the client only shows events for the floor it is rendering).
     const snap = this.players.get(client.sessionId);
-    const floorId = this.eventFloor.get(eventId) ?? snap?.floorId ?? this.mainOfficeFloorId;
-    const map = this.floors.get(floorId) ?? this.floors.get(this.mainOfficeFloorId)!;
-    const anchor = anchorFor(map, result.event.areaName, result.anchorIndex);
-    this.teleport(client.sessionId, anchor.x, anchor.y);
-
-    // Teleport visible to ALL ON THE FLOOR (including the sender — they clicked Join).
-    const tp: PlayerTeleportedPayload = { sessionId: client.sessionId, x: anchor.x, y: anchor.y };
-    this.broadcastToFloor(floorId, S2C.PLAYER_TELEPORTED, tp);
-
-    // Immediate tick so BREAK/EVENT presence is instant.
-    container.presence.tick(Date.now());
+    const plan = container.events.previewJoin(eventId, client.sessionId, now);
+    if (!snap || !plan) return;
+    const floorId = this.floorForEvent(plan.event);
+    if (!floorId || floorId !== (snap.floorId ?? this.groundFloorId)) return;
+    const floor = this.floors.get(floorId);
+    const seat = floor && container.arrivals.seat(
+      floor, plan.event.areaName, plan.anchorIndex, this.occupancy(client.sessionId),
+    );
+    if (!seat) {
+      this.unavailable(client, "This event has no free seats. Please try again.");
+      return;
+    }
+    if (!container.events.join(eventId, client.sessionId, now)) return;
+    this.moveTo(client, snap, seat);
+    container.presence.tick(now);
   }
 
   private handleLeaveEvent(client: Client, payload: JoinEventPayload): void {
@@ -1217,158 +1199,80 @@ export class OfficeRoom extends Room {
     }
     if (!meeting || meeting.id !== meetingId) return;
 
-    // Record the explicit Join (human agency) so an "everyone" meeting that was
-    // already in progress when this user joined now drives their presence too.
+    const snap = this.players.get(client.sessionId);
+    if (!snap) return;
+    const floor = container.arrivals.areaFloor(
+      this.building, meeting.roomName, snap.floorId ?? this.groundFloorId,
+    );
+    const index = this.meetingSlots.preview(meeting.id, client.sessionId);
+    const seat = floor && container.arrivals.seat(
+      floor, meeting.roomName, index, this.occupancy(client.sessionId),
+    );
+    if (!seat) {
+      this.unavailable(client, floor ? "This meeting room is full. Please try again."
+        : "The meeting room is unavailable. Ask the organizer to check the room.");
+      return;
+    }
+
+    this.meetingSlots.releaseEverywhere(client.sessionId, meeting.id);
+    this.meetingSlots.assign(meeting.id, client.sessionId);
     container.presence.markMeetingJoined(client.sessionId, meeting.id);
-
-    // Allocate the lowest free seat slot for this meeting (idempotent on
-    // re-join; freed slots are reused without colliding with an occupant). The
-    // meeting room is seated on the player's CURRENT floor (meetings are
-    // per-floor; the meeting room name resolves against that floor's anchors,
-    // falling back to the MAIN OFFICE floor — which owns the named meeting rooms
-    // — if the player's floor lacks the room).
-    const snap = this.players.get(client.sessionId);
-    if (!snap) return;
-    const currentFloorId = snap.floorId ?? this.spawnFloorId;
-    // Resolve the floor that actually OWNS the named meeting room. Prefer the
-    // player's current floor (so a meeting in a room that exists on this floor
-    // seats them here), then the room's first owning floor, then the main office.
-    let map = this.floors.get(currentFloorId) ?? this.floors.get(this.mainOfficeFloorId)!;
-    if (!map.anchors[meeting.roomName]) {
-      const owner = this.building.floors.find((f) => f.anchors[meeting.roomName]);
-      map = owner ?? this.floors.get(this.mainOfficeFloorId)!;
-    }
-    const seatIndex = this.meetingSlots.assign(meeting.id, client.sessionId);
-    const anchor = anchorFor(map, meeting.roomName, seatIndex);
-
-    // If the meeting room lives on a DIFFERENT floor than the player, take the
-    // joiner to that floor before seating them (mirrors handleLeaveMeeting's
-    // floor-aware return). Stepping into a meeting is an explicit Join click, so
-    // moving the avatar — including across floors — is consented (human agency).
-    // Without this, a player off the room's floor would be teleported to the
-    // room's (x,y) but stay on their own floor, landing in an empty tile away
-    // from the other participants.
-    if (map.id !== currentFloorId) {
-      this.changeFloor(client, snap, currentFloorId, map.id, anchor.x, anchor.y, snap.dir);
-      return;
-    }
-
-    this.teleport(client.sessionId, anchor.x, anchor.y);
-
-    // Visible to ALL ON THE FLOOR. Do NOT change manual status — IN_MEETING comes
-    // from the calendar source already (the presence engine handles it).
-    const tp: PlayerTeleportedPayload = { sessionId: client.sessionId, x: anchor.x, y: anchor.y };
-    this.broadcastToFloor(currentFloorId, S2C.PLAYER_TELEPORTED, tp);
+    this.moveTo(client, snap, seat);
+    container.presence.tick(now);
+    const confirmed: MeetingSeatPayload = { meetingId, joined: true };
+    client.send(S2C.MEETING_SEAT, confirmed);
   }
 
-  private handleLeaveMeeting(client: Client): void {
+  private handleLeaveMeeting(client: Client, requestedId?: string): void {
     if (!this.allow(this.actionBuckets, client)) return;
-    // Presence-wise a no-op: the calendar still reports IN_MEETING until the
-    // meeting ends. Optionally return the player to their desk seat (agency:
-    // this only fires from an explicit Leave click).
-    container.presence.activity(client.sessionId, Date.now());
-    // Free this session's seat slot in every meeting so it can be reused.
-    this.meetingSlots.releaseEverywhere(client.sessionId);
-    const seat = this.homeSeat.get(client.sessionId);
-    if (!seat) return;
     const snap = this.players.get(client.sessionId);
-    // The home seat is a desk on the MAIN OFFICE floor (where the player spawned).
-    // If the player wandered to another floor, returning them to their desk also
-    // returns them to the main office floor (via the same floor-change machinery).
-    if (snap && (snap.floorId ?? this.groundFloorId) !== this.spawnFloorId) {
-      this.changeFloor(client, snap, snap.floorId ?? this.groundFloorId, this.spawnFloorId, seat.x, seat.y, "down");
+    const meetingId = this.meetingSlots.spaceFor(client.sessionId);
+    if (!snap || !meetingId || (requestedId !== undefined && requestedId !== meetingId)) return;
+
+    // Leaving always releases the seat. Calendar presence is independent.
+    container.presence.activity(client.sessionId, Date.now());
+    this.meetingSlots.release(meetingId, client.sessionId);
+    const confirmed: MeetingSeatPayload = { meetingId, joined: false };
+    client.send(S2C.MEETING_SEAT, confirmed);
+    const home = this.homeSeat.get(client.sessionId);
+    const seat = home && container.arrivals.returnHome(this.building, home, this.occupancy(client.sessionId));
+    if (!seat) {
+      this.unavailable(client, "Your home floor is full or unavailable. You stayed where you were.");
       return;
     }
-    this.teleport(client.sessionId, seat.x, seat.y);
+    this.moveTo(client, snap, seat);
+  }
+
+  private occupancy(mover?: string): Occupancy {
+    return { players: this.players, groundFloorId: this.groundFloorId, mover };
+  }
+
+  private unavailable(client: Client, message: string): void {
+    const notice: ToastPayload = { kind: "info", message };
+    client.send(S2C.TOAST, notice);
+  }
+
+  private landOnDetectedFloor(client: Client, snap: PlayerSnapshot, floor: Floor): void {
+    const seat = container.arrivals.land(floor, floor.spawn, this.occupancy(client.sessionId));
+    if (!seat) {
+      this.unavailable(client, "The detected floor is full or unavailable. You stayed where you were.");
+      return;
+    }
+    this.moveTo(client, snap, seat);
+  }
+
+  /** The destination has already passed the reachability and occupancy checks. */
+  private moveTo(client: Client, snap: PlayerSnapshot, seat: Arrival): void {
+    const current = snap.floorId ?? this.groundFloorId;
+    if (current !== seat.floorId) {
+      this.changeFloor(client, snap, current, seat.floorId, seat.x, seat.y, snap.dir);
+      return;
+    }
+    snap.x = seat.x;
+    snap.y = seat.y;
+    this.refreshRoom(client.sessionId);
     const tp: PlayerTeleportedPayload = { sessionId: client.sessionId, x: seat.x, y: seat.y };
-    this.broadcastToFloor(this.spawnFloorId, S2C.PLAYER_TELEPORTED, tp);
-  }
-
-  // -------------------------------------------------------------------------
-  // Helpers
-  // -------------------------------------------------------------------------
-
-  /**
-   * First free desk seat in the department on the given floor, else a ring-scan
-   * fallback around that floor's spawn. Occupancy is scoped to players ON THAT
-   * FLOOR so two players on different floors may share a tile coordinate.
-   */
-  private assignSpawn(map: Floor, department: PlayerSnapshot["department"]): { x: number; y: number } {
-    const occupied = new Set<string>();
-    for (const p of this.players.values()) {
-      if ((p.floorId ?? this.groundFloorId) !== map.id) continue;
-      occupied.add(`${p.x},${p.y}`);
-    }
-    for (const desk of map.desks) {
-      if (desk.department !== department) continue;
-      const key = `${desk.seatX},${desk.seatY}`;
-      if (!occupied.has(key) && isWalkable(map, desk.seatX, desk.seatY)) {
-        return { x: desk.seatX, y: desk.seatY };
-      }
-    }
-    // No free desk: fall back to the first walkable, unoccupied tile found by a
-    // deterministic ring scan outward from the fallback spawn so overflow users
-    // do not stack on the exact same tile.
-    const { x: sx, y: sy } = map.spawn;
-    if (!occupied.has(`${sx},${sy}`) && isWalkable(map, sx, sy)) {
-      return { x: sx, y: sy };
-    }
-    for (let r = 1; r < Math.max(map.width, map.height); r++) {
-      for (let dy = -r; dy <= r; dy++) {
-        for (let dx = -r; dx <= r; dx++) {
-          // Only the perimeter of the current ring (avoids re-checking inner rings).
-          if (Math.max(Math.abs(dx), Math.abs(dy)) !== r) continue;
-          const x = sx + dx;
-          const y = sy + dy;
-          if (occupied.has(`${x},${y}`)) continue;
-          if (isWalkable(map, x, y)) return { x, y };
-        }
-      }
-    }
-    // Last resort (map fully occupied): the fallback spawn.
-    return { x: sx, y: sy };
-  }
-
-  /**
-   * Resolve a FREE, walkable, NON-portal landing tile near (seedX,seedY) on
-   * `map`, de-stacking concurrent arrivals. Occupancy is scoped to players ON
-   * THAT FLOOR. Used by the elevator path so two riders crossing onto the same
-   * portal target do not overlap (mirrors assignSpawn's ring-scan). Portal tiles
-   * are skipped so a deposited rider never immediately re-triggers a crossing.
-   */
-  private freeTileNear(map: Floor, seedX: number, seedY: number): { x: number; y: number } {
-    const occupied = new Set<string>();
-    for (const p of this.players.values()) {
-      if ((p.floorId ?? this.groundFloorId) !== map.id) continue;
-      occupied.add(`${p.x},${p.y}`);
-    }
-    const usable = (x: number, y: number): boolean =>
-      isWalkable(map, x, y) &&
-      !occupied.has(`${x},${y}`) &&
-      portalAt(map, x, y) === null;
-
-    if (usable(seedX, seedY)) return { x: seedX, y: seedY };
-    for (let r = 1; r < Math.max(map.width, map.height); r++) {
-      for (let dy = -r; dy <= r; dy++) {
-        for (let dx = -r; dx <= r; dx++) {
-          if (Math.max(Math.abs(dx), Math.abs(dy)) !== r) continue;
-          const x = seedX + dx;
-          const y = seedY + dy;
-          if (usable(x, y)) return { x, y };
-        }
-      }
-    }
-    // Last resort (no free non-portal tile): the seed tile as-is.
-    return { x: seedX, y: seedY };
-  }
-
-  /** Apply a teleport to the authoritative snapshot. */
-  private teleport(sessionId: string, x: number, y: number): void {
-    const snap = this.players.get(sessionId);
-    if (!snap) return;
-    snap.x = x;
-    snap.y = y;
-    this.refreshRoom(sessionId);
+    this.broadcastToFloor(current, S2C.PLAYER_TELEPORTED, tp);
   }
 
   /** Snapshot copy of every connected player (admin REST read model). */
@@ -1466,9 +1370,8 @@ export class OfficeRoom extends Room {
 
     if (currentFloorId !== floorId) {
       // Consented floor change (the user opted in) — reuse elevator machinery.
-      const target = this.floors.get(floorId)!;
-      const land = this.freeTileNear(target, target.spawn.x, target.spawn.y);
-      this.changeFloor(client, snap, currentFloorId, floorId, land.x, land.y, snap.dir);
+      const target = this.floors.get(floorId);
+      if (target) this.landOnDetectedFloor(client, snap, target);
     }
 
     // Broadcast the Office tag on the (possibly new) floor (co-located only).
@@ -1489,14 +1392,38 @@ export class OfficeRoom extends Room {
   }
 
   /** Active social events scoped to a floor (admin events default to ground). */
-  private activeEventsOnFloor(floorId: string, now: number): SocialEvent[] {
-    return container.events.activeEvents(now).filter((e) => {
-      const ef = this.eventFloor.get(e.id) ?? this.mainOfficeFloorId;
-      return ef === floorId;
-    });
+  /** Reconcile the invitations visible to connected clients as well as the
+   * routing used by future joins. This never moves a player or adds a member. */
+  private refreshEventFloors(now: number): void {
+    const previous = new Map(this.eventFloor);
+    this.eventFloor.clear();
+    for (const event of container.events.activeEvents(now)) {
+      const floorId = this.floorForEvent(event);
+      const old = previous.get(event.id);
+      if (old === floorId) {
+        previous.delete(event.id);
+      } else if (floorId) {
+        this.broadcastToFloor(floorId, S2C.EVENT_CREATED, { event });
+      }
+    }
+    // Also retire invitations that expired before the normal sweep.
+    for (const [eventId, old] of previous) {
+      this.broadcastToFloor(old, S2C.EVENT_ENDED, { eventId });
+    }
   }
 
-  /** The active building's floor list (id/name/index) for the WELCOME payload. */
+  private floorForEvent(event: SocialEvent): string | undefined {
+    const existing = this.eventFloor.get(event.id);
+    if (existing) return existing;
+    const floor = container.arrivals.areaFloor(this.building, event.areaName, this.mainOfficeFloorId);
+    if (floor) this.eventFloor.set(event.id, floor.id);
+    return floor?.id;
+  }
+
+  private activeEventsOnFloor(floorId: string, now: number): SocialEvent[] {
+    return container.events.activeEvents(now).filter(e => this.floorForEvent(e) === floorId);
+  }
+
   private buildingSummary(): BuildingSummary {
     return {
       id: this.building.id,

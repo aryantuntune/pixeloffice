@@ -2,6 +2,18 @@ import { describe, expect, it } from "vitest";
 import { SlotAllocator } from "./slot-allocator";
 
 describe("SlotAllocator", () => {
+  it("previews a preference without leaking slots on admission failure", () => {
+    const a = new SlotAllocator();
+    expect(a.preview("space", "blocked")).toBe(0);
+    expect(a.spaceFor("blocked")).toBeUndefined();
+    expect(a.assign("space", "B")).toBe(0);
+    expect(a.spaceFor("B")).toBe("space");
+    expect(a.preview("space", "B")).toBe(0);
+    expect(a.preview("space", "blocked")).toBe(1);
+    a.release("space", "B");
+    expect(a.preview("space", "blocked")).toBe(0);
+  });
+
   it("assigns 0,1,2... and is idempotent per member", () => {
     const a = new SlotAllocator();
     expect(a.assign("room", "A")).toBe(0);
@@ -33,6 +45,16 @@ describe("SlotAllocator", () => {
     a.releaseEverywhere("A");
     expect(a.assign("m1", "B")).toBe(0); // A's slot was freed
     expect(a.assign("m2", "B")).toBe(0);
+  });
+
+  it("keeps just the active assignment when retiring stale spaces", () => {
+    const a = new SlotAllocator();
+    a.assign("before", "player");
+    a.assign("after", "player");
+    a.releaseEverywhere("player", "after");
+    expect(a.spaceFor("player")).toBe("after");
+    expect(a.preview("before", "other")).toBe(0);
+    expect(a.preview("after", "other")).toBe(1);
   });
 
   it("clearSpace drops the whole space", () => {

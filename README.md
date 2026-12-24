@@ -61,7 +61,8 @@ Everything below is **built and working today** in the zero-config dev experienc
   lobby/reception, **Floor 1** with four corner cabins + a desk cluster + a coffee
   nook, and **Floor 2**, the rich main office (Reception, Engineering / Product /
   Design / HR departments with desks, Meeting Rooms A/B/C, Coffee Area, Lounge). New
-  players spawn on Floor 2 at a free desk in their department.
+  players normally start at a free department desk on Floor 2. Custom layouts
+  can set an entrance floor and choose a reception-first arrival policy.
 - **Elevators (human agency).** Walk your own avatar onto an elevator tile to ride
   between floors — nothing teleports you automatically. Each floor is floor-scoped:
   you only see and hear players on your current floor.

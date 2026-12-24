@@ -55,6 +55,7 @@ import type { Database } from "./persistence/database";
 import type { RedisStore } from "./persistence/redis";
 import { buildOfficeMap } from "@pixeloffice/shared";
 import { NpcService, mulberry32, npcConfigFromEnv } from "./npcs/npc.service";
+import { ReachableArrivals, type ArrivalService } from "./maps/arrival.service";
 import { InMemoryMapRepository, type MapRepository } from "./maps/map-repository";
 import {
   createFloorLocationAdapter,
@@ -124,6 +125,7 @@ const calls = new CallService({ maxParticipants: livekitEnabled ? 12 : 4 });
 // Source of the ACTIVE building (a stack of floors). The room reads the active
 // building here at create; Map Studio lists/saves/activates via /api/maps. The
 // default seed is the 3-floor building. In-memory in dev (DB/file-backed in prod).
+const arrivals: ArrivalService = new ReachableArrivals();
 const maps: MapRepository = new InMemoryMapRepository();
 
 // --- OPT-IN physical-floor detection (off unless OFFICE_SUBNETS/OFFICE_CIDRS) -
@@ -258,6 +260,7 @@ export const container = {
   npcs,
   /** Active building + saved maps (the room reads the active building at create). */
   maps,
+  arrivals,
   /**
    * OPT-IN physical-floor detection adapter (IP -> Office/Remote + floor). Noop
    * (enabled()=false, everyone REMOTE) unless OFFICE_SUBNETS/OFFICE_CIDRS is set.
