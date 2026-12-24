@@ -15,8 +15,15 @@
 // ---------------------------------------------------------------------------
 
 import type { AvatarId, Department } from "@pixeloffice/shared";
-import type { Database } from "../persistence/database";
+import type { QueryResultRow } from "pg";
 import type { StoredUser, UserRepository } from "./user.repository";
+
+/** Both the production pool and a transaction-bound test client implement this. */
+export interface UserQueries {
+  query<R extends QueryResultRow = QueryResultRow>(
+    text: string, params?: readonly unknown[],
+  ): Promise<{ rows: R[] }>;
+}
 
 interface UserRow {
   id: string;
@@ -29,7 +36,7 @@ interface UserRow {
 const SELECT_COLUMNS = "id, email, display_name, department, avatar_id";
 
 export class PostgresUserRepository implements UserRepository {
-  constructor(private readonly db: Database) {}
+  constructor(private readonly db: UserQueries) {}
 
   /** Upsert by primary key. Updates name/department/avatar + updated_at. */
   async save(user: StoredUser): Promise<StoredUser> {

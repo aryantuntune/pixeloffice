@@ -7,7 +7,7 @@
 // one is available — guarded by TEST_DATABASE_URL so CI (no DB) skips it.
 // ---------------------------------------------------------------------------
 
-import { afterAll, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import type { StoredUser, UserRepository } from "./user.repository";
 import { InMemoryUserRepository } from "./user.repository";
 
@@ -24,29 +24,27 @@ const userB: StoredUser = {
   avatarId: "sapphire",
 };
 
-/**
- * Run the shared contract against any UserRepository. `makeRepo` returns a fresh,
- * empty repository per call so cases don't leak into each other.
- */
+type Exercise = (repo: UserRepository) => Promise<void>;
+
+// The harness owns setup and cleanup around the entire test, including assertions.
 export function runUserRepositoryContract(
   label: string,
-  makeRepo: () => Promise<UserRepository> | UserRepository,
+  run: (exercise: Exercise) => Promise<void>,
 ): void {
   describe(`UserRepository contract: ${label}`, () => {
-    it("returns null for an unknown id", async () => {
-      const repo = await makeRepo();
+    const contract = (name: string, exercise: Exercise) => it(name, () => run(exercise), 20_000);
+
+    contract("returns null for an unknown id", async repo => {
       expect(await repo.findById("nope")).toBeNull();
     });
 
-    it("saves and reads a user back by id", async () => {
-      const repo = await makeRepo();
+    contract("saves and reads a user back by id", async repo => {
       const saved = await repo.save(userA);
       expect(saved).toEqual(userA);
       expect(await repo.findById(userA.id)).toEqual(userA);
     });
 
-    it("save returns a copy, not the caller's object (no aliasing)", async () => {
-      const repo = await makeRepo();
+    contract("save returns a copy, not the caller's object (no aliasing)", async repo => {
       const input = { ...userA };
       const saved = await repo.save(input);
       input.name = "MUTATED";
@@ -55,8 +53,7 @@ export function runUserRepositoryContract(
       expect(reread?.name).toBe("Alice");
     });
 
-    it("upserts: saving the same id updates fields instead of duplicating", async () => {
-      const repo = await makeRepo();
+    contract("upserts: saving the same id updates fields instead of duplicating", async repo => {
       await repo.save(userA);
       const updated: StoredUser = { ...userA, name: "Alice II", department: "Product" };
       await repo.save(updated);
@@ -64,8 +61,7 @@ export function runUserRepositoryContract(
       expect(await repo.all()).toHaveLength(1);
     });
 
-    it("all() returns every saved user", async () => {
-      const repo = await makeRepo();
+    contract("all() returns every saved user", async repo => {
       await repo.save(userA);
       await repo.save(userB);
       const all = await repo.all();
@@ -74,40 +70,21 @@ export function runUserRepositoryContract(
       expect(ids).toEqual(["u-alice", "u-bob"]);
     });
 
-    it("all() is empty on a fresh repository", async () => {
-      const repo = await makeRepo();
+    contract("all() is empty on a fresh repository", async repo => {
       expect(await repo.all()).toEqual([]);
     });
   });
 }
 
-// --- In-memory impl: always run (no external services). --------------------
-runUserRepositoryContract("InMemoryUserRepository", () => new InMemoryUserRepository());
+runUserRepositoryContract("InMemoryUserRepository", exercise => exercise(new InMemoryUserRepository()));
 
-// --- Postgres impl: opt-in via TEST_DATABASE_URL (skipped in CI). -----------
-// Guarded so `pg` is NEVER imported when the env var is absent — that keeps the
-// in-memory suite (and CI) runnable without the `pg` dependency installed.
-const TEST_DATABASE_URL = process.env.TEST_DATABASE_URL;
-
-if (TEST_DATABASE_URL) {
-  describe("UserRepository contract: PostgresUserRepository (live DB)", async () => {
-    const { Database } = await import("../persistence/database");
-    const { PostgresUserRepository } = await import("./postgres-user.repository");
-    const db = new Database({ connectionString: TEST_DATABASE_URL, autoMigrate: true });
-    await db.migrate();
-
-    afterAll(async () => {
-      await db.end();
-    });
-
-    runUserRepositoryContract("PostgresUserRepository", async () => {
-      // Fresh state per case: clear the table (test DB only — never production).
-      await db.query("TRUNCATE users");
-      return new PostgresUserRepository(db);
-    });
+const testUrl = process.env.TEST_DATABASE_URL;
+if (testUrl) {
+  runUserRepositoryContract("PostgresUserRepository", async exercise => {
+    // Even with a configured URL, filtered tests do not load a driver or issue DDL.
+    const { runPostgresCase } = await import("./postgres-user.fixture");
+    await runPostgresCase(testUrl, exercise);
   });
 } else {
-  describe.skip("UserRepository contract: PostgresUserRepository (live DB) — set TEST_DATABASE_URL to run", () => {
-    it("skipped", () => {});
-  });
+  it.skip("PostgresUserRepository contract requires a disposable TEST_DATABASE_URL", () => {});
 }
