@@ -33,7 +33,8 @@ export interface LayoutStore extends LayoutReader {
 /** A client that lost a COMMIT acknowledgement must reconcile through a new
  * serialized transaction before allowing more layout-dependent actions. */
 export class LayoutStorageError extends Error {
-  constructor(readonly uncertain = false) {
+  constructor(readonly uncertain = false, readonly reason:
+    "invalid" | "checkout" | "query" | "schema" | "timeout" | "disconnect" | "release" = "invalid") {
     super(uncertain ? "Layout commit requires reconciliation" : "Layout storage unavailable");
   }
 }

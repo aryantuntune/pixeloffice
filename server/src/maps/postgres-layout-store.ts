@@ -148,6 +148,15 @@ class Transaction extends Reader implements LayoutTransaction {
   }
 }
 
+function failure(error: unknown, fallback: "checkout" | "query"): LayoutStorageError {
+  if (error instanceof LayoutStorageError) return error;
+  const code = error && typeof error === "object" && "code" in error ? error.code : undefined;
+  // Never retain raw driver errors, which may contain query values or addresses.
+  if (code === "57014" || code === "55P03" || code === "ETIMEDOUT") return new LayoutStorageError(false, "timeout");
+  if (code === "42P01" || code === "42703" || code === "3F000") return new LayoutStorageError(false, "schema");
+  return new LayoutStorageError(false, fallback);
+}
+
 /** Share the user database pool without changing its connection defaults.
  * Time limits apply to checkout and the whole sequence of layout queries.
  * A checked-out client with an incomplete query is never recycled. */
@@ -160,7 +169,7 @@ async function useConnection<T>(source: Source, work: (query: Query, within: Bou
       return await Promise.race([task, new Promise<never>((_, reject) => {
         timer = setTimeout(() => {
           broken = true;
-          reject(new LayoutStorageError());
+          reject(new LayoutStorageError(false, "timeout"));
         }, Math.max(0, end - performance.now()));
       })]);
     } finally {
@@ -172,24 +181,25 @@ async function useConnection<T>(source: Source, work: (query: Query, within: Bou
   const pending = Promise.resolve().then(() => source.connect());
   try {
     client = await bounded(pending);
-  } catch {
+  } catch (error) {
     // A pool slot may become available after our local checkout deadline.
     void pending.then(late => late.release(true)).catch(() => {});
-    throw new LayoutStorageError();
+    throw failure(error, "checkout");
   }
   let released = false;
   const disconnect = () => { broken = true; };
   client.on("error", disconnect);
   const query: Query = async <R extends QueryResultRow>(text: string, values?: unknown[]) => {
     if (broken || released || performance.now() >= end) {
+      const reason = broken || released ? "disconnect" : "timeout";
       broken = true;
-      throw new LayoutStorageError();
+      throw new LayoutStorageError(false, reason);
     }
     try {
       return await bounded(client.query<R>(text, values));
-    } catch {
+    } catch (error) {
       broken = true;
-      throw new LayoutStorageError();
+      throw failure(error, "query");
     }
   };
   try {
@@ -198,7 +208,7 @@ async function useConnection<T>(source: Source, work: (query: Query, within: Bou
     released = true;
     client.off("error", disconnect);
     try { client.release(broken); }
-    catch { throw new LayoutStorageError(true); }
+    catch { throw new LayoutStorageError(true, "release"); }
   }
 }
 
@@ -218,8 +228,8 @@ async function transact<T>(source: Source, work: (query: Query) => Promise<T>): 
     }
     try {
       if ((await query("COMMIT")).command !== "COMMIT") throw new LayoutStorageError();
-    } catch {
-      throw new LayoutStorageError(true);
+    } catch (error) {
+      throw new LayoutStorageError(true, failure(error, "query").reason);
     }
     return result;
   });

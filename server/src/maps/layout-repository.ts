@@ -1,7 +1,7 @@
 import {
-  parseBuilding, parseBuildingDraft, type BuildingJSON, type LayoutConflictCode, type LayoutDraft,
+  FloorNavigation, parseBuilding, parseBuildingDraft, usesLayoutMetadata, type BuildingJSON, type LayoutConflictCode, type LayoutDraft,
   type LayoutPlanInfo, type LayoutPublication, type LayoutStorageMode, type PublicationReceipt,
-  type PublishedLayout, type PublishLayout,
+  type PublishedLayout, type PublishLayout, type TilePos,
 } from "@pixeloffice/shared";
 import { LayoutStorageError, type LayoutStore, type LayoutTransaction } from "./layout-store";
 
@@ -10,7 +10,8 @@ export class LayoutConflict extends Error {
 }
 
 export class LayoutRequestError extends Error {
-  constructor(readonly code: "INVALID_REQUEST" | "NOT_FOUND" | "PUBLICATION_DISABLED") { super(code); }
+  constructor(readonly code: "INVALID_REQUEST" | "NOT_FOUND" | "PUBLICATION_DISABLED" |
+    "UPGRADE_REQUIRED" | "OCCUPIED") { super(code); }
 }
 
 export interface PublishResult {
@@ -24,9 +25,29 @@ export interface Reconciliation {
   active: PublishedLayout;
 }
 
-/** The caller acquires its live-room guard in prepare, keeps it through the
- * commit and owns the handoff. No event or room reference belongs in storage. */
-export type PreparePublication = (candidate: PublishedLayout) => void | Promise<void>;
+export interface OccupiedPoint extends TilePos { floorId: string }
+
+/** The caller synchronously gates all rooms and returns their current and
+ * reserved positions. It holds that guard through commit and live adoption.
+ * No asynchronous work may acquire a guard after the transaction returns. */
+export type PreparePublication = (candidate: PublishedLayout) => readonly OccupiedPoint[];
+
+function verifyOccupied(building: BuildingJSON, points: readonly OccupiedPoint[]) {
+  if (!Array.isArray(points)) throw new LayoutRequestError("INVALID_REQUEST");
+  const navigation = new Map<string, FloorNavigation>();
+  for (const { floorId, x, y } of points) {
+    let nav = navigation.get(floorId);
+    if (!nav) {
+      const floor = building.floors.find(f => f.id === floorId);
+      if (!floor) throw new LayoutRequestError("OCCUPIED");
+      nav = new FloorNavigation(floor);
+      navigation.set(floorId, nav);
+    }
+    if (!Number.isSafeInteger(x) || !Number.isSafeInteger(y) || !nav.canStand(x, y)) {
+      throw new LayoutRequestError("OCCUPIED");
+    }
+  }
+}
 
 export interface LayoutRepository {
   readonly mode: LayoutStorageMode;
@@ -81,9 +102,19 @@ async function expectDraft(tx: LayoutTransaction, id: string, expected: number) 
   return prior;
 }
 
-async function stage(tx: LayoutTransaction, building: BuildingJSON, expected: number): Promise<LayoutDraft> {
+async function stage(
+  tx: LayoutTransaction, building: BuildingJSON, expected: number, restoring = false,
+): Promise<LayoutDraft> {
+  if (!await tx.activeRevision()) throw new LayoutStorageError();
   const current = await tx.draftRevision(building.id);
   if (current !== expected) throw new LayoutConflict("DRAFT_CONFLICT", current);
+  if (current && !restoring && building.schemaVersion === undefined) {
+    // Only a legacy write needs this second read. A deliberate restore uses
+    // the entire immutable publication, including its original schema.
+    const previous = await tx.draft(building.id);
+    if (!previous) throw new LayoutStorageError();
+    if (usesLayoutMetadata(previous.building)) throw new LayoutRequestError("UPGRADE_REQUIRED");
+  }
   const draft = { building, draftRevision: expected + 1 };
   await tx.putDraft(draft);
   return structuredClone(draft);
@@ -98,12 +129,12 @@ export class VersionedLayouts implements LayoutRepository {
   }
 
   async initialize(seed: BuildingJSON): Promise<PublishedLayout> {
+    const building = parseBuilding(seed);
     return this.store.transaction(async tx => {
       const existing = await tx.active();
       if (existing) return checked(existing);
       // A missing pointer with existing records is not an empty installation.
       if (!await tx.empty()) throw new LayoutStorageError();
-      const building = parseBuilding(seed);
       const first = { id: building.id, name: building.name, draftRevision: 1, revision: 1, building };
       await tx.putDraft({ building, draftRevision: 1 });
       await tx.append(first);
@@ -139,7 +170,7 @@ export class VersionedLayouts implements LayoutRepository {
     return this.store.transaction(async tx => {
       const saved = await tx.publication(id, publication);
       if (!saved) throw new LayoutRequestError("NOT_FOUND");
-      return stage(tx, checked(saved).building, expectedDraftRevision);
+      return stage(tx, checked(saved).building, expectedDraftRevision, true);
     });
   }
 
@@ -160,7 +191,7 @@ export class VersionedLayouts implements LayoutRepository {
         revision: current + 1, building,
       };
       const record = { ...action, revision: next.revision };
-      await prepare(structuredClone(next));
+      verifyOccupied(building, prepare(structuredClone(next)));
       await tx.append(next, record);
       return { receipt: { ...record }, applied: true };
     });
