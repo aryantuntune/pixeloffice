@@ -182,5 +182,7 @@ export function editItem(plan: BuildingJSON, item: Item, target: TilePos | null)
       break;
     }
   }
-  return replaceFloor(plan, floor, item.obstacle ? withCollision(next) : next);
+  // A walkable logical item can own solid artwork in a repairable draft.
+  // Rebuild from the remaining footprints and share every unchanged row.
+  return replaceFloor(plan, floor, withCollision(next));
 }

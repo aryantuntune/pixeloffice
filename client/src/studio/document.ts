@@ -25,11 +25,13 @@ function checkSize(building: BuildingJSON): void {
 
 // Do not silently strip a future editor's fields during import. The shared
 // decoder validates known data first, so traversal stops at the first unknown key.
+export class UnsupportedPlanField extends Error {}
+
 function checkFields(source: unknown, parsed: unknown, path = "building"): void {
   if (!source || typeof source !== "object") return;
   for (const [key, value] of Object.entries(source)) {
     if (!parsed || typeof parsed !== "object" || !Object.hasOwn(parsed, key)) {
-      throw new Error("Unsupported field " + path + "." + key.slice(0, 120) + ". Keep the original file.");
+      throw new UnsupportedPlanField("Unsupported field " + path + "." + key.slice(0, 120) + ". Update Studio before editing.");
     }
     checkFields(value, (parsed as Record<string, unknown>)[key], path + "." + key);
   }
@@ -39,6 +41,11 @@ export function readPlanFile(text: string): BuildingJSON {
   if (encoder.encode(text).byteLength > LAYOUT_LIMITS.bytes) throw new Error("Choose a file up to 4 MiB.");
   let data: unknown;
   try { data = JSON.parse(text); } catch { throw new Error("Choose a valid JSON file."); }
+  return readPlan(data);
+}
+
+// Apply the same lossless check to the active office, saved drafts and imports.
+function readPlan(data: unknown): BuildingJSON {
   const plan = parseBuildingDraft(data);
   checkFields(data, plan);
   return plan;
@@ -143,7 +150,7 @@ export class StudioDocument {
   private cost = 0;
 
   constructor(raw: unknown, private readonly limit = 80, private readonly budget = 12 * 1024 * 1024) {
-    this.saved = this.current = parseBuildingDraft(raw);
+    this.saved = this.current = readPlan(raw);
     seal(this.current);
     checkSize(this.current);
   }

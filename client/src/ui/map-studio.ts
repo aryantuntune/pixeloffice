@@ -4,6 +4,7 @@ export interface MapStudioHandle {
   open(): void;
   close(): void;
   exportCopy(): void;
+  refreshArtwork(): void;
   destroy(): void;
   readonly isOpen: boolean;
   readonly dirty: boolean;
@@ -49,6 +50,7 @@ export function createMapStudio(parent: HTMLElement, options: MapStudioOptions):
       });
     },
     exportCopy() { workspace?.exportCopy(); },
+    refreshArtwork() { workspace?.refreshArtwork(); },
     close() { opening = false; workspace?.close(); },
     destroy() {
       destroyed = true;

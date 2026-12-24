@@ -28,6 +28,8 @@ function custom(): BuildingJSON {
 
 describe("Map Studio document", () => {
   it.each([buildDefaultBuilding(), custom()])("opens and exports every layer, order and field in $name", source => {
+    const active = new StudioDocument(source);
+    expect(JSON.parse(active.export())).toStrictEqual(source);
     const editor = new StudioDocument(readPlanFile(JSON.stringify(source)));
     expect(editor.plan).toStrictEqual(source);
     expect(editor.plan.floors[0]).not.toBe(source.floors[0]);
@@ -46,6 +48,36 @@ describe("Map Studio document", () => {
     const f = input.floors[0];
     f.areas.push({ ...f.areas[0], name: " __PROTO__ " });
     expect(() => readPlanFile(JSON.stringify(input))).toThrow(/unique/);
+  });
+
+  it("rejects nested fields it cannot round-trip in both an active response and a file", () => {
+    const source = custom();
+    Object.assign(source.floors[0].furniture[0], { facing: "east" });
+    expect(() => new StudioDocument(source)).toThrow(/Unsupported field.*furniture.*facing/);
+    expect(() => readPlanFile(JSON.stringify(source))).toThrow(/Unsupported field.*furniture.*facing/);
+  });
+
+  it("repairs a broken lift and its solid artwork together, including undo and redo", () => {
+    const source = custom();
+    const floor = source.floors[0];
+    floor.portals.push({ x: 2, y: 2, toFloorId: "missing", toX: 1, toY: 1, kind: "elevator" });
+    floor.furniture.push({ x: 2, y: 2, kind: "elevator", w: 1, h: 1, solid: true });
+    floor.solid = deriveCollision(floor);
+    const doc = new StudioDocument(source);
+    const before = doc.plan;
+    const portal = itemsFor(before.floors[0]).find(i => i.layer === "portal")!;
+    doc.apply(editItem(before, portal, null));
+    expect(doc.plan.floors[0].solid[2][2]).toBe(false);
+    expect(doc.plan.floors[0].solid[3]).toBe(before.floors[0].solid[3]);
+    expect(doc.collision).toBeNull();
+    expect(doc.validate()).toEqual([]);
+    doc.undo();
+    expect(doc.plan).toStrictEqual(source);
+    expect(doc.plan.floors[0].solid[2][2]).toBe(true);
+    doc.redo();
+    expect(doc.validate()).toEqual([]);
+    doc.apply(editItem(doc.plan, itemsFor(doc.plan.floors[0]).find(i => i.layer === "desk")!, null));
+    expect(doc.canUndo).toBe(true);
   });
 
   it("moves the exact seat, chair and desk in one command across a rug", () => {

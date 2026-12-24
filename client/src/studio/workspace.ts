@@ -4,7 +4,7 @@ import {
 } from "@pixeloffice/shared";
 import type { MapStudioHandle, MapStudioOptions } from "../ui/map-studio";
 import { shell } from "./chrome";
-import { readPlanFile, StudioDocument } from "./document";
+import { readPlanFile, StudioDocument, UnsupportedPlanField } from "./document";
 import { button, element, inspect } from "./inspector";
 import { blockedBy, editItem, hits, itemKey, itemsFor, shifted, type Item } from "./items";
 import { bindPointer } from "./pointer";
@@ -290,8 +290,10 @@ export function mountWorkspace(parent: HTMLElement, options: MapStudioOptions): 
         doc = new StudioDocument(raw);
         sync();
       }
-    } catch {
-      if (!controller.signal.aborted) warn(new Error("Office unavailable. Retry or import a JSON file."));
+    } catch (error) {
+      if (!controller.signal.aborted && generation === request && !destroyed) {
+        warn(error instanceof UnsupportedPlanField ? error : new Error("Office unavailable. Retry or import a JSON file."));
+      }
     } finally {
       if (pending === controller) pending = undefined;
     }
@@ -438,6 +440,7 @@ export function mountWorkspace(parent: HTMLElement, options: MapStudioOptions): 
     get isOpen() { return modal.open; },
     get dirty() { return doc?.dirty ?? false; },
     exportCopy,
+    refreshArtwork() { if (modal.open) surface.refreshArtwork(); },
     open() {
       if (destroyed || modal.open) return;
       modal.showModal();

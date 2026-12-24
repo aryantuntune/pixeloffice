@@ -86,6 +86,14 @@ export class PlanSurface {
     this.refresh();
   }
 
+  /** Game textures are session-scoped. A floor selected during reconnection
+   * may have rendered while that provider was empty. Preserve pan and zoom. */
+  refreshArtwork() {
+    if (!this.floor) return;
+    renderFloor(this.base, this.floor, this.texture);
+    this.refresh();
+  }
+
   fit() {
     if (!this.floor) return;
     const { clientWidth: w, clientHeight: h } = this.canvas;
