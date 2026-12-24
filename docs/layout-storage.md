@@ -1,0 +1,39 @@
+# Layout revisions and storage
+
+This is the storage contract for versioned office layouts. It is independent of the HTTP routes, the editor and occupied-room handoff. Connecting the old editor's activation endpoint directly to this repository is unsafe. A realtime writer must coordinate every room before publishing.
+
+## What a revision represents
+
+A plan has one editable draft. Its counter starts at 1 and advances on every save or restore. A caller creating a plan supplies an expected draft revision of 0. A caller updating an existing plan supplies the revision it loaded. Unfinished drafts must fit the shared structural limits. They can still contain unresolved entrances and links.
+
+The office has a single active publication, initially revision 1. Its counter increases on every successful new publish across **all** plans. A live document always passes the shared playability checks. Changing a draft never changes the active document. Restoring a prior publication copies it to a new draft and requires the same explicit review and publication as any other edit.
+
+The server retains the latest publication plus up to ten earlier documents **per plan**. It keeps a compact receipt for every successful publish, including those whose large documents have been retired. Receipts contain only an opaque operation ID, plan identifier and revision numbers. Reuse the same operation ID for an identical retry. Reusing an ID with different inputs is a conflict. Use randomly generated IDs and never encode a name, room occupant, address or timestamp in them. Receipts consume a small amount of additional storage per publication.
+
+## Write and recovery contract
+
+1. Load the current draft revision and active office revision.
+2. Submit both with a fresh operation ID. A replay returns the original receipt before checking today's counters. A stale draft or active revision otherwise rejects the request.
+3. A new publish validates the exact stored document. The caller must preflight and hold the occupied-room guard from the prepare callback through commit and live adoption. This repository never contacts a room or changes an avatar.
+4. Commit the document, active pointer, receipt and history rotation in one transaction. Only an applied result warrants a live handoff. Discard candidate geometry after a failed preflight.
+5. If the outcome is uncertain, keep layout-dependent actions gated. Reconcile against the receipt and active pointer through a **new serialized transaction**. A plain active read can still see the previous revision while the interrupted transaction finishes. If the operation committed, adopt it once. If it rolled back, retain the last known-good office and allow an explicit retry. If storage remains unreachable, do not assume either outcome.
+
+A database transaction serializes storage changes only. It cannot coordinate occupants on separate realtime servers. Run a single realtime writer per deployment. Keep official publication disabled in a degraded session. Local draft editing and export can continue without inventing durable revisions.
+
+## Database preparation
+
+The optional PostgreSQL adapter checks out connections from the existing database pool. Schema creation uses [server/db/layouts.sql](../server/db/layouts.sql), independently of the users bootstrap. These four tables store geometry and revision information only. The local transaction has bounded lock and statement waits. Failed or timed-out connections are discarded.
+
+When automatic migration is disabled, have an operator apply the layout file once to the same database and schema as the service with standard PostgreSQL tooling. Use the operator's normal connection profile, with credentials outside command lines. For example, in the repository root, after selecting the intended database.
+
+```sh
+psql -X --set=ON_ERROR_STOP=1 --single-transaction --file=server/db/layouts.sql
+```
+
+Run migrations before serving traffic. Seed only when the new tables are empty. If existing records have no valid active pointer, inspect and reconcile from an operator backup. Never overwrite them with the starter office. Removing the layout feature does not require dropping these tables. Existing in-memory offices have no automatic migration source. Export any work that must survive before changing servers.
+
+## Disposable integration tests
+
+Use a separate throwaway PostgreSQL database for these committed, multi-connection tests. Its name must begin with `pixeloffice_layout_test_` and contain only lowercase letters, digits and underscores. Supply its complete URL as `TEST_LAYOUT_DATABASE_URL` to the test process. The same [test connection requirements](../README.md#optional-postgresql-repository-tests) apply. Use a dedicated role able to connect and create private schemas, with no write access to unrelated tables.
+
+Run `npm run test -w server -- layout-repository.contract`. With the variable absent the memory and timing tests run normally. The live tests create an independent random namespace per case, validate ownership and the namespace on each checkout, and write real committed data. They exercise a fresh pool on reopen, competing submissions, visibility during rollback, retention, and a lost response on both sides of commit. Discard the entire **disposable test database** after testing. The suite never guesses a name to drop or reuses the user test URL.
