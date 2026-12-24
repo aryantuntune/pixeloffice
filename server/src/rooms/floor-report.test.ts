@@ -33,7 +33,7 @@ describe("companion reports", () => {
     if (!isNpc) room["sessionClients"].set(id, client);
     room["players"].set(id, player);
     room["locationSync"].set(id, optedIn);
-    room["sessionIp"].set(id, address);
+    room["sessionIp"].set(client, address);
     return { player, send };
   }
 

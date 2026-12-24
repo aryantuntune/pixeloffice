@@ -212,13 +212,13 @@ export class OfficeRoom extends Room {
   private readonly sessionClients = new Map<string, Client>();
   private disposed = false;
   /**
-   * sessionId -> the client IP captured in onAuth, for the OPT-IN floor-location
+   * Socket -> the client IP captured in onAuth, for the OPT-IN floor-location
    * classification ONLY. PRIVACY (plan Principle 2): this is transient in-memory
    * state for the duration of the session, NEVER logged, NEVER persisted, NEVER
    * put in any broadcast snapshot, and dropped on leave. It is read solely to
    * classify Office/Remote when (and only when) the user enables floor sync.
    */
-  private readonly sessionIp = new Map<string, string | undefined>();
+  private sessionIp = new WeakMap<Client, string | undefined>();
   /** sessionId -> whether the user has OPTED IN to floor sync (default FALSE). */
   private readonly locationSync = new Map<string, boolean>();
   /** The desk seat a player spawned at (for optional return after meetings). */
@@ -559,12 +559,13 @@ export class OfficeRoom extends Room {
    * open-join behavior. PRIVACY: the IP is never logged/persisted here.
    */
   onAuth(client: Client, _options: unknown, request?: IncomingMessage): boolean {
+    if (this.disposed || client.state === ClientState.LEAVING) return false;
     const ip = clientIpFromRequest(
       request?.headers,
       request?.socket?.remoteAddress,
       TRUST_PROXY,
     );
-    this.sessionIp.set(client.sessionId, ip);
+    this.sessionIp.set(client, ip);
     return true;
   }
 
@@ -576,7 +577,10 @@ export class OfficeRoom extends Room {
   async onJoin(client: Client, options: unknown): Promise<void> {
     const id = client.sessionId;
     const cancelled = () => new ServerError(ErrorCode.MATCHMAKE_EXPIRED, "Session closed. Please reconnect.");
-    if (this.disposed || this.sessionClients.has(id) || client.state === ClientState.LEAVING) throw cancelled();
+    if (this.disposed || this.sessionClients.has(id) || client.state === ClientState.LEAVING) {
+      if (this.sessionClients.get(id) !== client) this.sessionIp.delete(client);
+      throw cancelled();
+    }
     this.sessionClients.set(id, client);
     try {
       // A socket can close during either await before the transport calls
@@ -710,9 +714,9 @@ export class OfficeRoom extends Room {
 
   onLeave(client: Client): void {
     const sessionId = client.sessionId;
+    this.sessionIp.delete(client);
     if (this.sessionClients.get(sessionId) !== client) return;
     this.sessionClients.delete(sessionId);
-    this.sessionIp.delete(sessionId);
     const leaving = this.players.get(sessionId);
     if (!leaving || leaving.isNpc) return;
     const wasAnnounced = !this.joining.has(sessionId);
@@ -780,7 +784,7 @@ export class OfficeRoom extends Room {
     // No shared service may retain our humans if the transport skipped leave.
     // Do not walk the global presence records or disconnect another room's tabs.
     for (const client of this.sessionClients.values()) this.onLeave(client);
-    this.sessionIp.clear();
+    this.sessionIp = new WeakMap();
 
     if (container.registry.room === this) {
       container.registry.room = null;
@@ -856,14 +860,17 @@ export class OfficeRoom extends Room {
   }
 
   /** Spend one token from a per-session bucket; true = allowed, false = drop. */
-  private allow(buckets: Map<string, TokenBucket>, sessionId: string): boolean {
-    const bucket = buckets.get(sessionId);
+  private allow(buckets: Map<string, TokenBucket>, client: Client): boolean {
+    // A queued packet from a departed socket cannot spend a replacement's
+    // budget, mutate its state or receive a response intended for it.
+    if (this.clientFor(client.sessionId) !== client) return false;
+    const bucket = buckets.get(client.sessionId);
     if (!bucket) return false; // unknown/already-left session
     return bucket.tryRemove(Date.now());
   }
 
   private handleMove(client: Client, payload: MovePayload): void {
-    if (!this.allow(this.moveBuckets, client.sessionId)) return;
+    if (!this.allow(this.moveBuckets, client)) return;
     const snap = this.players.get(client.sessionId);
     if (!snap) return;
 
@@ -969,7 +976,7 @@ export class OfficeRoom extends Room {
   }
 
   private handleSetStatus(client: Client, payload: SetStatusPayload): void {
-    if (!this.allow(this.actionBuckets, client.sessionId)) return;
+    if (!this.allow(this.actionBuckets, client)) return;
     const state = payload?.state;
     if (typeof state !== "string" || !VALID_STATUSES.has(state)) return;
 
@@ -997,7 +1004,7 @@ export class OfficeRoom extends Room {
    * persist it, and broadcast PLAYER_UPDATED. Never moves the avatar.
    */
   private handleUpdateProfile(client: Client, payload: UpdateProfilePayload): void {
-    if (!this.allow(this.actionBuckets, client.sessionId)) return;
+    if (!this.allow(this.actionBuckets, client)) return;
     const snap = this.players.get(client.sessionId);
     if (!snap || snap.isNpc) return; // NPCs never edit profiles
 
@@ -1057,7 +1064,7 @@ export class OfficeRoom extends Room {
    * never logged or persisted here.
    */
   private handleSetLocationSync(client: Client, payload: SetLocationSyncPayload): void {
-    if (!this.allow(this.actionBuckets, client.sessionId)) return;
+    if (!this.allow(this.actionBuckets, client)) return;
     const snap = this.players.get(client.sessionId);
     if (!snap || snap.isNpc) return; // NPCs never sync a location
     if (typeof payload?.enabled !== "boolean") return;
@@ -1097,7 +1104,7 @@ export class OfficeRoom extends Room {
       client.send(S2C.FLOOR_SYNC_CODE, codePayload);
     }
 
-    const ip = this.sessionIp.get(client.sessionId);
+    const ip = this.sessionIp.get(client);
     const place = container.floorLocation.classify(ip);
     snap.place = place;
 
@@ -1119,7 +1126,7 @@ export class OfficeRoom extends Room {
   }
 
   private handleChat(client: Client, payload: ChatPayload): void {
-    if (!this.allow(this.chatBuckets, client.sessionId)) return;
+    if (!this.allow(this.chatBuckets, client)) return;
     const snap = this.players.get(client.sessionId);
     if (!snap) return;
     const raw = typeof payload?.text === "string" ? payload.text.trim() : "";
@@ -1137,7 +1144,7 @@ export class OfficeRoom extends Room {
     // Emotes are an explicit social action — guard with the SAME per-session
     // action token-bucket as SET_STATUS / JOIN_* so a client cannot flood the
     // fan-out. Over-limit emotes are dropped, never broadcast.
-    if (!this.allow(this.actionBuckets, client.sessionId)) return;
+    if (!this.allow(this.actionBuckets, client)) return;
     const snap = this.players.get(client.sessionId);
     if (!snap) return; // unknown/already-left session
     const emote = payload?.emote;
@@ -1152,7 +1159,7 @@ export class OfficeRoom extends Room {
   }
 
   private handleJoinEvent(client: Client, payload: JoinEventPayload): void {
-    if (!this.allow(this.actionBuckets, client.sessionId)) return;
+    if (!this.allow(this.actionBuckets, client)) return;
     const eventId = payload?.eventId;
     if (typeof eventId !== "string") return;
 
@@ -1181,7 +1188,7 @@ export class OfficeRoom extends Room {
   }
 
   private handleLeaveEvent(client: Client, payload: JoinEventPayload): void {
-    if (!this.allow(this.actionBuckets, client.sessionId)) return;
+    if (!this.allow(this.actionBuckets, client)) return;
     const eventId = payload?.eventId;
     if (typeof eventId !== "string") return;
 
@@ -1192,7 +1199,7 @@ export class OfficeRoom extends Room {
   }
 
   private handleJoinMeeting(client: Client, payload: JoinMeetingPayload): void {
-    if (!this.allow(this.actionBuckets, client.sessionId)) return;
+    if (!this.allow(this.actionBuckets, client)) return;
     const meetingId = payload?.meetingId;
     if (typeof meetingId !== "string") return;
 
@@ -1255,7 +1262,7 @@ export class OfficeRoom extends Room {
   }
 
   private handleLeaveMeeting(client: Client): void {
-    if (!this.allow(this.actionBuckets, client.sessionId)) return;
+    if (!this.allow(this.actionBuckets, client)) return;
     // Presence-wise a no-op: the calendar still reports IN_MEETING until the
     // meeting ends. Optionally return the player to their desk seat (agency:
     // this only fires from an explicit Leave click).
@@ -1407,10 +1414,8 @@ export class OfficeRoom extends Room {
   private reportByIp(clientIp: string | undefined, floorId: string | null): number {
     if (!clientIp) return 0;
     let matched = 0;
-    // Snapshot the session ids first: changeFloor mutates while we iterate.
-    const sessionIds = Array.from(this.sessionIp.keys());
-    for (const sessionId of sessionIds) {
-      if (this.sessionIp.get(sessionId) !== clientIp) continue;
+    for (const [sessionId, client] of this.sessionClients) {
+      if (this.sessionIp.get(client) !== clientIp) continue;
       matched += this.applyFloorToSession(sessionId, floorId);
     }
     return matched;
@@ -1696,7 +1701,7 @@ export class OfficeRoom extends Room {
   }
 
   private handleCallInvite(client: Client, payload: CallInviteC2S): void {
-    if (!this.allow(this.actionBuckets, client.sessionId)) return;
+    if (!this.allow(this.actionBuckets, client)) return;
     const to = payload?.to;
     const kind = payload?.kind;
     if (typeof to !== "string" || (kind !== "audio" && kind !== "video")) return;
@@ -1709,7 +1714,7 @@ export class OfficeRoom extends Room {
   }
 
   private handleCallAnswer(client: Client, payload: CallAnswerC2S): void {
-    if (!this.allow(this.actionBuckets, client.sessionId)) return;
+    if (!this.allow(this.actionBuckets, client)) return;
     const callId = payload?.callId;
     const answer = payload?.answer;
     if (typeof callId !== "string" || !answer) return;
@@ -1722,7 +1727,7 @@ export class OfficeRoom extends Room {
   }
 
   private handleCallJoin(client: Client, payload: CallJoinC2S): void {
-    if (!this.allow(this.actionBuckets, client.sessionId)) return;
+    if (!this.allow(this.actionBuckets, client)) return;
     const callId = payload?.callId;
     if (typeof callId !== "string") return;
 
@@ -1738,7 +1743,7 @@ export class OfficeRoom extends Room {
   }
 
   private handleCallStartRoom(client: Client, payload: CallStartRoomC2S): void {
-    if (!this.allow(this.actionBuckets, client.sessionId)) return;
+    if (!this.allow(this.actionBuckets, client)) return;
     const roomName = payload?.roomName;
     const kind = payload?.kind;
     if (typeof roomName !== "string" || (kind !== "audio" && kind !== "video")) return;
@@ -1756,7 +1761,7 @@ export class OfficeRoom extends Room {
   }
 
   private handleCallLeave(client: Client, payload: CallLeaveC2S): void {
-    if (!this.allow(this.actionBuckets, client.sessionId)) return;
+    if (!this.allow(this.actionBuckets, client)) return;
     const callId = payload?.callId;
     if (typeof callId !== "string") return;
 
@@ -1767,7 +1772,7 @@ export class OfficeRoom extends Room {
   }
 
   private handleRtcSignal(client: Client, payload: RtcSignalC2S): void {
-    if (!this.allow(this.rtcBuckets, client.sessionId)) return;
+    if (!this.allow(this.rtcBuckets, client)) return;
     if (payload?.data === undefined || typeof payload?.to !== "string") return;
     if (!container.calls.sharesCall(client.sessionId, payload.to)) return;
 
@@ -1800,13 +1805,14 @@ export class OfficeRoom extends Room {
     const subs = this.wbSubs.get(board);
     if (!subs) return;
     for (const c of this.clients) {
+      if (this.clientFor(c.sessionId) !== c) continue;
       if (c.sessionId === exceptId) continue;
       if (subs.has(c.sessionId)) c.send(type, message);
     }
   }
 
   private handleWhiteboardOpen(client: Client, payload: WhiteboardOpenC2S): void {
-    if (!this.allow(this.actionBuckets, client.sessionId)) return;
+    if (!this.allow(this.actionBuckets, client)) return;
     const board = payload?.board;
     if (!WB_DEPARTMENTS.has(board)) return;
     const snap = this.players.get(client.sessionId);
@@ -1829,13 +1835,14 @@ export class OfficeRoom extends Room {
   }
 
   private handleWhiteboardClose(client: Client, payload: WhiteboardCloseC2S): void {
+    if (this.clientFor(client.sessionId) !== client) return;
     const board = payload?.board;
     if (typeof board !== "string") return;
     this.wbSubs.get(board)?.delete(client.sessionId);
   }
 
   private handleWhiteboardUpdate(client: Client, payload: WhiteboardUpdateC2S): void {
-    if (!this.allow(this.wbBuckets, client.sessionId)) return;
+    if (!this.allow(this.wbBuckets, client)) return;
     const board = payload?.board;
     if (!WB_DEPARTMENTS.has(board)) return;
     const snap = this.players.get(client.sessionId);
@@ -1852,7 +1859,7 @@ export class OfficeRoom extends Room {
   }
 
   private handleWhiteboardClear(client: Client, payload: WhiteboardClearC2S): void {
-    if (!this.allow(this.actionBuckets, client.sessionId)) return;
+    if (!this.allow(this.actionBuckets, client)) return;
     const board = payload?.board;
     if (!WB_DEPARTMENTS.has(board)) return;
     const snap = this.players.get(client.sessionId);
@@ -1869,7 +1876,7 @@ export class OfficeRoom extends Room {
   // -------------------------------------------------------------------------
 
   private handleJoinGame(client: Client, payload: { gameId: string; mode?: "ai" | "group" }): void {
-    if (!this.allow(this.actionBuckets, client.sessionId)) return;
+    if (!this.allow(this.actionBuckets, client)) return;
     const gameId = payload?.gameId;
     if (typeof gameId !== "string") return;
     const game = this.games.get(gameId);
@@ -1989,7 +1996,7 @@ export class OfficeRoom extends Room {
   }
 
   private handleLeaveGame(client: Client, payload: { gameId: string }): void {
-    if (!this.allow(this.actionBuckets, client.sessionId)) return;
+    if (!this.allow(this.actionBuckets, client)) return;
     const gameId = payload?.gameId;
     if (typeof gameId !== "string") return;
     const game = this.games.get(gameId);
@@ -2117,7 +2124,7 @@ export class OfficeRoom extends Room {
   }
 
   private handleGameInput(client: Client, payload: { gameId: string, input: any }): void {
-    if (!this.allow(this.actionBuckets, client.sessionId)) return;
+    if (!this.allow(this.actionBuckets, client)) return;
     const gameId = payload?.gameId;
     if (typeof gameId !== "string") return;
     const game = this.games.get(gameId);

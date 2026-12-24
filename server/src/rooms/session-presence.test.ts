@@ -206,6 +206,65 @@ describe("presence belongs to a live connection", () => {
     expect(sessions.getPresence("same")?.state).toBe(PresenceState.AVAILABLE);
   });
 
+  it("refuses all queued actions on a replaced socket before spending any tokens", async () => {
+    const room = createRoom();
+    const old = connect(room, "reused");
+    await old.joined;
+    room.onLeave(old.client);
+    const fresh = connect(room, "reused");
+    await fresh.joined;
+    room.clock.tick();
+    const before = room.listPlayers();
+    const actions = vi.spyOn(room["actionBuckets"].get("reused")!, "tryRemove");
+    const moves = vi.spyOn(room["moveBuckets"].get("reused")!, "tryRemove");
+    const board = new Set(["reused"]);
+    room["wbSubs"].set("example", board);
+    old.send.mockClear();
+    fresh.send.mockClear();
+    room["handleMove"](old.client, { x: -1, y: -1, dir: "left", moving: true });
+    room["handleUpdateProfile"](old.client, { name: "Changed" });
+    room["handleSetStatus"](old.client, { state: "FOCUS" });
+    room["handleWhiteboardClose"](old.client, { board: "example" });
+    expect(room.listPlayers()).toEqual(before);
+    expect(board.has("reused")).toBe(true);
+    expect(actions).not.toHaveBeenCalled();
+    expect(moves).not.toHaveBeenCalled();
+    expect(old.send).not.toHaveBeenCalled();
+    expect(fresh.send).not.toHaveBeenCalled();
+    room["handleSetStatus"](fresh.client, { state: "FOCUS" });
+    expect(sessions.getPresence("reused")?.state).toBe(PresenceState.FOCUS);
+    room["handleWhiteboardClose"](fresh.client, { board: "example" });
+    expect(board.size).toBe(0);
+  });
+
+  it("clears each rejected handshake without overwriting the live socket's entry", async () => {
+    const room = createRoom();
+    const socket = (sessionId: string) =>
+      ({ sessionId, state: ClientState.JOINING, send: vi.fn() } as unknown as Client);
+    const current = socket("same");
+    room.clients.push(current);
+    room.onAuth(current, {});
+    await room.onJoin(current, {});
+    const duplicate = socket("same");
+    const leaving = socket("closing");
+    for (const client of [duplicate, leaving]) {
+      room.onAuth(client, {});
+      expect(room["sessionIp"].has(client)).toBe(true);
+      if (client === leaving) client.state = ClientState.LEAVING;
+      await expect(room.onJoin(client, {})).rejects.toMatchObject({ code: ErrorCode.MATCHMAKE_EXPIRED });
+      expect(room["sessionIp"].has(client)).toBe(false);
+      room.onLeave(client);
+      expect(room["sessionIp"].has(current)).toBe(true);
+    }
+    const pending = socket("pending");
+    room.onAuth(pending, {});
+    room.onDispose();
+    await expect(room.onJoin(pending, {})).rejects.toMatchObject({ code: ErrorCode.MATCHMAKE_EXPIRED });
+    expect(room["sessionIp"].has(pending)).toBe(false);
+    expect(room["sessionIp"].has(current)).toBe(false);
+    expect(room.onAuth(pending, {})).toBe(false);
+  });
+
   it("does not replay a manual status or a cancelled welcome after immediate reconnect", async () => {
     const room = createRoom();
     const old = connect(room, "old");
