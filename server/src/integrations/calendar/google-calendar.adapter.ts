@@ -254,8 +254,8 @@ export class GoogleCalendarAdapter implements CalendarAdapter {
     let userIds: string[];
     try {
       userIds = await this.tokens.connectedUserIds();
-    } catch (err) {
-      this.warn(`[google-calendar] could not list connected users: ${asMsg(err)}`);
+    } catch {
+      this.warn("[google-calendar] connected user lookup unavailable");
       return;
     }
     // Drop cache entries for users who disconnected since the last round.
@@ -283,12 +283,12 @@ export class GoogleCalendarAdapter implements CalendarAdapter {
         } catch {
           /* best-effort */
         }
-        this.warn(`[google-calendar] invalid_grant for ${userId}; disconnected`);
+        this.warn("[google-calendar] invalid_grant, connection removed");
         return;
       }
       // Integrations are optional: degrade silently to "no meetings".
       this.cache.set(userId, []);
-      this.warn(`[google-calendar] refresh failed for ${userId}: ${asMsg(err)}`);
+      this.warn("[google-calendar] refresh unavailable");
     }
   }
 
@@ -444,10 +444,6 @@ function extractMeetLink(ev: GEvent): string | undefined {
     (e) => e.entryPointType === "video" && typeof e.uri === "string" && e.uri.length > 0,
   );
   return video?.uri;
-}
-
-function asMsg(err: unknown): string {
-  return err instanceof Error ? err.message : String(err);
 }
 
 export { CAL_SCOPES };

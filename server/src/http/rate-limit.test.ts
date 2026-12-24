@@ -213,6 +213,29 @@ describe("createRateLimiter middleware", () => {
     expect(next).toHaveBeenCalledTimes(50);
   });
 
+  it("keeps opaque per-instance bucket keys and reclaims them without a new request", () => {
+    vi.useFakeTimers();
+    try {
+      const input = makeReq({ ip: "192.0.2.61" });
+      const first = createRateLimiter({ capacity: 1, windowMs: 1000, sweepIntervalMs: 500 });
+      const other = createRateLimiter({ capacity: 1, windowMs: 1000, sweepIntervalMs: 500 });
+      first(input, makeRes(), vi.fn());
+      other(input, makeRes(), vi.fn());
+      const key = [...first.buckets.keys()][0];
+      expect(key).toMatch(/^[a-zA-Z0-9_-]{43}$/);
+      expect(key).not.toContain("192.0.2.61");
+      expect(other.buckets.has(key)).toBe(false);
+      vi.advanceTimersByTime(500);
+      expect(first.buckets.size).toBe(1);
+      vi.advanceTimersByTime(500);
+      expect(first.buckets.size).toBe(0);
+      expect(other.buckets.size).toBe(0);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("buckets per IP independently", () => {
     let now = 0;
     const mw = createRateLimiter({ capacity: 1, windowMs: 1000, now: () => now });

@@ -15,9 +15,6 @@ import { Router, type Request, type Response } from "express";
 import { BuildingParseError } from "@pixeloffice/shared";
 import { container } from "../container";
 import { createAdminGuard } from "../auth/middleware";
-import { createLogger } from "../logging/logger";
-
-const log = createLogger("maps");
 
 export function createMapsRouter(): Router {
   const router = Router();
@@ -58,7 +55,6 @@ export function createMapsRouter(): Router {
   router.post("/", guard, (req: Request, res: Response) => {
     try {
       const building = container.maps.saveMap(req.body);
-      log.info("map saved", { id: building.id, floors: building.floors.length });
       res.status(201).json({
         id: building.id,
         name: building.name,
@@ -80,7 +76,6 @@ export function createMapsRouter(): Router {
       res.status(404).json({ error: "Map not found" });
       return;
     }
-    log.info("map activated", { id: req.params.id });
     // NOTE: applies to NEW joins/rooms; live players keep their session.
     res.status(200).json({ ok: true, activeId: container.maps.getActiveId() });
   });

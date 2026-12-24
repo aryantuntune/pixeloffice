@@ -214,6 +214,26 @@ describe("GoogleCalendarAdapter — token mint, 401 retry, invalid_grant", () =>
     expect(a.getCurrentMeeting(USER, NOW)?.id).toBe("ev1");
   });
 
+  it("reports distinct failures without recording usernames or provider messages", async () => {
+    const warnings: string[] = [];
+    const warn = (line: string) => { warnings.push(line); };
+    const tokens = connectedStore();
+    const failure = async (): Promise<never> => { throw new Error("sensitive-provider-detail"); };
+    const a = adapter(failure, tokens, { warn });
+    await a.refreshUser(USER);
+    tokens.connectedUserIds = failure;
+    await a.refreshAll();
+    const { fetchImpl } = makeFetch({
+      token: () => ({ ok: false, status: 400, body: { error: "invalid_grant" } }),
+    });
+    await adapter(fetchImpl, tokens, { warn }).refreshUser(USER);
+    expect(warnings).toEqual([
+      "[google-calendar] refresh unavailable",
+      "[google-calendar] connected user lookup unavailable",
+      "[google-calendar] invalid_grant, connection removed",
+    ]);
+  });
+
   it("disconnects the user on invalid_grant (token mint rejected)", async () => {
     const tokens = connectedStore();
     const { fetchImpl } = makeFetch({

@@ -30,7 +30,7 @@ import {
   GreytHrAuthError,
   type GreytHrAuthService,
 } from "../auth/greythr/greythr-auth.service";
-import { createLogger } from "../logging/logger";
+import { diagnostic } from "../logging/logger";
 
 /**
  * Optional Google Calendar connect deps. Present ONLY when GOOGLE_CLIENT_ID +
@@ -107,8 +107,6 @@ const CAL_SCOPES = [
   "https://www.googleapis.com/auth/calendar.events.readonly",
   "https://www.googleapis.com/auth/calendar.events.owned",
 ] as const;
-
-const log = createLogger("http:auth");
 
 export function createAuthRouter(deps: AuthRouterDeps): Router {
   const router = Router();
@@ -285,18 +283,11 @@ function mountGreytHrLoginRoutes(
       res.json({ token, profile });
     } catch (err) {
       if (err instanceof GreytHrAuthError) {
-        log.warn("greytHR login failed", {
-          status: err.status,
-          message: err.message,
-          subdomain: subdomain ?? "",
-          loginIdLength: loginId.length,
-        });
+        diagnostic("auth.greythr_rejected", err.status);
         res.status(err.status).json({ error: err.message });
         return;
       }
-      log.warn("greytHR login failed unexpectedly", {
-        error: err instanceof Error ? err.name : typeof err,
-      });
+      diagnostic("auth.greythr_unavailable", 502);
       res.status(502).json({ error: "greytHR sign-in failed" });
     }
   });

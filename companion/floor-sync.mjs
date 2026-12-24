@@ -33,7 +33,7 @@ const SECRET = process.env.FLOOR_SYNC_SECRET || "";
 //                                     trusted office server on the LAN).
 const INSECURE = ["true", "1", "yes"].includes((process.env.FLOOR_SYNC_INSECURE || "").toLowerCase());
 const CA_PATH = (process.env.FLOOR_SYNC_CA || "").trim();
-const CA = CA_PATH ? (() => { try { return readFileSync(CA_PATH); } catch (e) { console.warn("! could not read FLOOR_SYNC_CA:", String(e)); return undefined; } })() : undefined;
+const CA = CA_PATH ? (() => { try { return readFileSync(CA_PATH); } catch { console.warn("Could not read FLOOR_SYNC_CA."); return undefined; } })() : undefined;
 // PAIRING CODE: shown in PixelOffice Settings after you enable "Sync my floor".
 // When set, it is sent as body.pairCode so the server ties this report to YOUR
 // exact session regardless of IP (works behind NAT, a VPN, Docker, or with
@@ -220,6 +220,7 @@ function postReport(ssid) {
 let lastSsid = null;
 let lastMatched = 0;
 let lastReportTime = 0;
+let connected = false;
 let stopped = false;
 
 async function tick() {
@@ -246,48 +247,28 @@ async function tick() {
     const res = await postReport(ssid);
     lastReportTime = now;
     if (res.status === 200 && res.body) {
-      const floor = res.body.floorId ? res.body.floorId : "no matching floor";
+      if (!connected) console.log("Floor sync server responded.");
+      connected = true;
       lastMatched = res.body.matched ?? 0;
       lastSsid = ssid;
-      if (lastMatched > 0 || ssidChanged) {
-        console.log(`On ${ssid} -> reported (${floor}, applied to ${lastMatched} active session${lastMatched === 1 ? "" : "s"})`);
-      }
     } else if (res.status === 401) {
-      console.warn(`On ${ssid} -> rejected (401): FLOOR_SYNC_SECRET is required or wrong.`);
+      console.warn("Floor sync authorization failed. Check the helper configuration.");
     } else if (res.status === 400) {
-      console.warn(`On ${ssid} -> rejected (400): server says the SSID was empty/invalid.`);
+      console.warn("The server rejected the floor report.");
     } else {
-      console.warn(`On ${ssid} -> unexpected response (status ${res.status}).`);
+      console.warn("Floor sync is unavailable. Will retry.");
     }
-  } catch (err) {
-    // Network down / server unreachable: warn once for this change, keep looping.
-    console.warn(`On ${ssid} -> could not reach ${SERVER} (${err.message}). Will retry.`);
+  } catch {
+    console.warn("Cannot reach the office. Will retry.");
     // Reset so the next tick re-reports the same SSID.
     lastSsid = null;
   }
 }
 
 function startupHelp() {
-  console.log("PixelOffice floor-sync companion");
-  console.log(`  server   : ${SERVER}`);
-  console.log(`  endpoint : ${ENDPOINT}`);
-  console.log(`  interval : ${INTERVAL} ms`);
-  console.log(`  secret   : ${SECRET ? "set" : "(none)"}`);
-  console.log(`  pairCode : ${PAIR_CODE ? `set (${PAIR_CODE}) — ties reports to your session, any IP` : "(none) — falls back to matching by your machine's IP"}`);
-  if (ENDPOINT.startsWith("https:")) {
-    console.log(`  tls      : ${CA ? "trusting FLOOR_SYNC_CA" : INSECURE ? "INSECURE (cert verification OFF)" : "verifying cert (set FLOOR_SYNC_INSECURE=true for a self-signed office server, or FLOOR_SYNC_CA=/path/ca.pem)"}`);
-  }
-  if (FAKE_SSID) console.log(`  FAKE SSID: ${FAKE_SSID} (testing override; OS WiFi not read)`);
-  console.log("  privacy  : reads only the WiFi name; nothing is stored. Enable");
-  console.log('             "Sync my floor" in PixelOffice Settings for it to take effect.');
-  if (!PAIR_CODE) {
-    console.log("  tip      : after enabling floor sync, copy the PAIRING CODE shown in");
-    console.log("             Settings and re-run with FLOOR_SYNC_PAIR_CODE=<code> so this");
-    console.log("             works behind NAT / a VPN / Docker / multiple browser tabs.");
-  }
-  console.log("  note     : run this on the SAME machine as your PixelOffice browser tab");
-  console.log("             (or set FLOOR_SYNC_PAIR_CODE to pair without sharing an IP).");
-  console.log("  (Ctrl+C to stop.)");
+  console.log("PixelOffice floor sync started. Press Ctrl+C to stop.");
+  if (INSECURE) console.warn("Certificate verification is disabled.");
+  if (!PAIR_CODE) console.warn("No pairing code set. Avoid using shared networks.");
 }
 
 async function loop() {

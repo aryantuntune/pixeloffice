@@ -18,6 +18,7 @@
 // in this version — there are intentionally no history query methods here.
 // ---------------------------------------------------------------------------
 
+import { diagnostic } from "../logging/logger";
 import type { PresenceSource, PresenceState } from "@pixeloffice/shared";
 import type { RedisStore } from "./redis";
 
@@ -106,11 +107,8 @@ export class RedisPresenceStore implements PresenceStore {
         )
         .ltrim(RedisPresenceStore.LOG_KEY, 0, PRESENCE_LOG_CAP - 1)
         .exec();
-    } catch (err) {
-      console.error(
-        "[PixelOffice][redis] presence record failed:",
-        err instanceof Error ? err.message : String(err),
-      );
+    } catch {
+      diagnostic("redis.presence_write_failed");
     }
   }
 
@@ -124,11 +122,8 @@ export class RedisPresenceStore implements PresenceStore {
         source: raw.source as PresenceSource,
         atMs: Number.parseInt(raw.atMs ?? "0", 10),
       };
-    } catch (err) {
-      console.error(
-        "[PixelOffice][redis] presence latest failed:",
-        err instanceof Error ? err.message : String(err),
-      );
+    } catch {
+      diagnostic("redis.presence_read_failed");
       return null;
     }
   }

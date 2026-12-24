@@ -1,56 +1,46 @@
-// ---------------------------------------------------------------------------
-// Minimal leveled logger. A real deployment can swap this for pino/winston —
-// the call sites only use this tiny surface.
-//
-// Privacy note (plan: presence, not surveillance): operational events only.
-// We log joins/leaves, social events, meetings, admin actions, and integration
-// failures. We NEVER log chat contents, movement, or per-user activity beyond
-// what the presence product itself shows to every coworker.
-// ---------------------------------------------------------------------------
-
+// Diagnostics describe service health. Do not accept arbitrary labels, error
+// objects, user fields, activity events or format strings from call sites.
 export type LogLevel = "debug" | "info" | "warn" | "error";
+const LEVELS: Record<LogLevel, number> = { debug: 10, info: 20, warn: 30, error: 40 };
 
-const LEVEL_ORDER: Record<LogLevel, number> = { debug: 10, info: 20, warn: 30, error: 40 };
+const DIAGNOSTICS = {
+  "http.request_failed": "error",
+  "realtime.unavailable": "error",
+  "realtime.transport_error": "error",
+  "realtime.transport_warning": "warn",
+  "profile.write_failed": "warn",
+  "calendar.create_fallback": "warn",
+  "auth.greythr_rejected": "warn",
+  "auth.greythr_unavailable": "warn",
+  "livekit.token_failed": "error",
+  "postgres.client_failed": "error",
+  "postgres.health_failed": "error",
+  "postgres.migration_fallback": "warn",
+  "redis.client_failed": "error",
+  "redis.health_failed": "error",
+  "redis.presence_write_failed": "error",
+  "redis.presence_read_failed": "error",
+} as const satisfies Record<string, LogLevel>;
 
-function configuredLevel(): LogLevel {
+export function diagnostic(event: keyof typeof DIAGNOSTICS, status?: number): void {
+  if (!Object.hasOwn(DIAGNOSTICS, event)) return;
+  const level = DIAGNOSTICS[event];
   const raw = (process.env.LOG_LEVEL ?? "info").toLowerCase();
-  return raw in LEVEL_ORDER ? (raw as LogLevel) : "info";
+  const minimum = Object.hasOwn(LEVELS, raw) ? LEVELS[raw as LogLevel] : LEVELS.info;
+  if (LEVELS[level] < minimum) return;
+  const suffix = status !== undefined && Number.isInteger(status) && status >= 400 && status <= 599
+    ? " status=" + status : "";
+  const line = new Date().toISOString() + " " + level.toUpperCase() + " [PixelOffice] " + event + suffix;
+  if (level === "error") console.error(line);
+  else console.warn(line);
 }
 
-export interface Logger {
-  debug(msg: string, fields?: Record<string, unknown>): void;
-  info(msg: string, fields?: Record<string, unknown>): void;
-  warn(msg: string, fields?: Record<string, unknown>): void;
-  error(msg: string, fields?: Record<string, unknown>): void;
-  child(namespace: string): Logger;
-}
-
-function format(level: LogLevel, ns: string, msg: string, fields?: Record<string, unknown>): string {
-  const ts = new Date().toISOString();
-  const extra =
-    fields && Object.keys(fields).length > 0
-      ? " " +
-        Object.entries(fields)
-          .map(([k, v]) => `${k}=${typeof v === "string" ? v : JSON.stringify(v)}`)
-          .join(" ")
-      : "";
-  return `${ts} ${level.toUpperCase().padEnd(5)} [${ns}] ${msg}${extra}`;
-}
-
-export function createLogger(namespace: string): Logger {
-  const min = LEVEL_ORDER[configuredLevel()];
-  const emit = (level: LogLevel, msg: string, fields?: Record<string, unknown>) => {
-    if (LEVEL_ORDER[level] < min) return;
-    const line = format(level, namespace, msg, fields);
-    if (level === "error") console.error(line);
-    else if (level === "warn") console.warn(line);
-    else console.log(line);
-  };
-  return {
-    debug: (m, f) => emit("debug", m, f),
-    info: (m, f) => emit("info", m, f),
-    warn: (m, f) => emit("warn", m, f),
-    error: (m, f) => emit("error", m, f),
-    child: (ns) => createLogger(`${namespace}:${ns}`),
-  };
-}
+// Transport log arguments can include a raw frame, room ID or provider stack.
+// Drop the arguments at the boundary, including for informational channels.
+export const transportLogger = {
+  debug() {},
+  trace() {},
+  info() {},
+  warn() { diagnostic("realtime.transport_warning"); },
+  error() { diagnostic("realtime.transport_error"); },
+};
