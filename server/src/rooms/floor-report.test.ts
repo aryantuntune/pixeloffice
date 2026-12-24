@@ -57,8 +57,26 @@ describe("companion reports", () => {
     expect(player).toEqual({ ...onGround, place: "REMOTE" });
     expect(send.mock.calls).toEqual([[S2C.LOCATION, { sessionId: "one", place: "REMOTE" }]]);
     expect(other.send).not.toHaveBeenCalled();
-    expect(room.applyRemoteReport(ip)).toBe(1);
     expect(other.player.place).toBeUndefined();
+  });
+
+  it("changes Office to Remote by IP and broadcasts the tag only to this floor", () => {
+    const { player, send } = connect("one");
+    const observer = connect("observer", false, "192.0.2.2");
+    const absent = connect("elsewhere", true, "192.0.2.3");
+    absent.player.floorId = "ground";
+    expect(room.applyFloorReport(ip, "floor-2")).toBe(1);
+    expect(player.place).toBe("OFFICE");
+    const before = { ...player };
+    for (const spy of [send, observer.send, absent.send]) spy.mockClear();
+
+    expect(room.applyRemoteReport(ip)).toBe(1);
+    expect(player).toEqual({ ...before, place: "REMOTE" });
+    const messages = [[S2C.LOCATION, { sessionId: "one", place: "REMOTE" }]];
+    expect(send.mock.calls).toEqual(messages);
+    expect(observer.send.mock.calls).toEqual(messages);
+    expect(absent.send).not.toHaveBeenCalled();
+    expect(observer.player.place).toBeUndefined();
   });
 
   it("ignores absent targets, opted-out people and NPCs for both places", () => {

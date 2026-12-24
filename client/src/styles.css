@@ -176,6 +176,21 @@ body:not(.office-route) #login-root {
   image-rendering: pixelated;
 }
 
+.map-retry {
+  position: fixed;
+  top: 72px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 50;
+  max-width: calc(100vw - 24px);
+  padding: 10px 16px;
+  border: 1px solid #f6b95b;
+  color: #fff5dc;
+  background: #352711;
+  border-radius: 8px;
+  cursor: pointer;
+}
+
 /* HUD overlay: transparent to clicks except for its interactive children. */
 #hud-root {
   position: fixed;

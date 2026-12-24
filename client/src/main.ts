@@ -50,15 +50,12 @@ import {
   type WhiteboardUpdateS2C,
   type WhiteboardClearS2C,
   type Department,
-  type Building,
-  type Floor,
   type PlayerSnapshot,
-  parseBuilding,
-  floorById,
 } from "@pixeloffice/shared";
 import { Connection, serverHttpBase } from "./net/connection";
 import { createOfficeGame, type OfficeGameHandle } from "./game";
 import { Store } from "./ui/state";
+import { FloorView, fetchBuilding } from "./floor-view";
 import {
   createLogin,
   persistLoginProfile,
@@ -167,50 +164,14 @@ let callPanel: CallPanelHandle | null = null;
 // live store + connection). Strokes sync through the server; never floor-scoped.
 let whiteboard: WhiteboardHandle | null = null;
 
-// Cached active building geometry (parsed from GET /api/maps/active). Multi-floor
-// rendering needs the full Floor geometry (areas/solid/desks/portals), but
-// WELCOME/FLOOR_CHANGED only carry the lightweight floor list + the player's
-// position. We fetch the geometry once per session and look up floors locally so
-// a floor change does not block on the network. Refetched on each (re)boot.
-let activeBuilding: Building | null = null;
-let buildingFetch: Promise<Building | null> | null = null;
-// The floor geometry the minimap should draw. The WELCOME floor fetch may resolve
-// before the minimap is mounted, so we stash the resolved floor here and apply it
-// right after mountMinimap (and on every FLOOR_CHANGED).
-let pendingMinimapFloor: Floor | null = null;
-
-/** Fetch + parse the active building geometry once, caching the promise so
- *  concurrent callers (WELCOME + a quick FLOOR_CHANGED) share one request. */
-async function loadActiveBuilding(): Promise<Building | null> {
-  if (activeBuilding) return activeBuilding;
-  if (!buildingFetch) {
-    buildingFetch = (async () => {
-      try {
-        const res = await fetch(`${serverHttpBase()}/api/maps/active`);
-        if (!res.ok) return null;
-        const body = (await res.json()) as { building?: unknown };
-        if (!body?.building) return null;
-        const parsed = parseBuilding(body.building);
-        activeBuilding = parsed;
-        return parsed;
-      } catch {
-        // Map service unavailable / pre-multifloor server: fall back to the
-        // legacy single-floor rendering already booted by createOfficeGame.
-        return null;
-      } finally {
-        buildingFetch = null;
-      }
-    })();
-  }
-  return buildingFetch;
-}
-
-/** Resolve a floor's geometry by id from the cached/fetched active building. */
-async function floorGeometry(floorId: string): Promise<Floor | null> {
-  const building = await loadActiveBuilding();
-  if (!building) return null;
-  return floorById(building, floorId);
-}
+let floorView: FloorView | null = null;
+const retryMap = document.createElement("button");
+retryMap.type = "button";
+retryMap.className = "map-retry";
+retryMap.textContent = "Map unavailable. Retry loading";
+retryMap.hidden = true;
+retryMap.addEventListener("click", () => void floorView?.show("retry"));
+hudRoot.appendChild(retryMap);
 
 // Chat-focus flag for the global keys-1-4 emote handler (we must NOT fire an
 // emote while the user is typing a chat message). Updated from the HUD's
@@ -267,6 +228,7 @@ async function start(opts: JoinSubmission): Promise<void> {
 
   // Banner reflects every state change; login only returns when truly offline.
   conn.onState((state) => {
+    if (conn !== activeConn) return;
     banner.setState(state);
     if (state === "offline") {
       teardown();
@@ -289,6 +251,9 @@ async function start(opts: JoinSubmission): Promise<void> {
   // Transient drops are handled by the banner (Reconnecting…). Do NOT show the
   // login screen here — that is driven by the "offline" state above.
   conn.onLeave(() => {
+    if (conn !== activeConn) return;
+    floorView?.dispose();
+    retryMap.hidden = true;
     toasts.show("Connection lost — reconnecting…", "broadcast");
   });
 
@@ -307,16 +272,11 @@ async function start(opts: JoinSubmission): Promise<void> {
 }
 
 async function boot(conn: Connection, welcome: WelcomePayload): Promise<void> {
+  if (conn !== activeConn) return;
   // On a reconnect welcome the sessionId changed: tear down the old game/HUD
   // and rebuild from the authoritative welcome (rare path — clarity over micro-
   // optimization). Idempotent: clears stale avatars + store before re-seeding.
   teardownSession();
-
-  // Drop any cached building geometry so this session fetches fresh — a reconnect
-  // may follow an admin map re-activation (new joins get the new active building).
-  activeBuilding = null;
-  buildingFetch = null;
-  pendingMinimapFloor = null;
 
   selfId = welcome.self.sessionId;
   const localStore = new Store(selfId);
@@ -341,6 +301,7 @@ async function boot(conn: Connection, welcome: WelcomePayload): Promise<void> {
     parent: gameRoot,
     self: welcome.self,
     onLocalMove: (x, y, dir, moving) => {
+      if (store !== localStore || activeConn !== conn) return;
       conn.send(C2S.MOVE, { x, y, dir, moving });
       // Mirror locally so the roster's "current area" tracks self movement.
       localStore.movePlayer(selfId, x, y, dir, moving);
@@ -366,6 +327,10 @@ async function boot(conn: Connection, welcome: WelcomePayload): Promise<void> {
     // so it is not solely behind the easy-to-miss double-click gesture.
     onProfileOpen: () => openSelfProfileEditor(),
   });
+  if (store !== localStore || activeConn !== conn) {
+    localGame.destroy();
+    return;
+  }
   game = localGame;
 
   // Open the LOCAL user's profile editor. Shared by the scene's double-click
@@ -406,24 +371,8 @@ async function boot(conn: Connection, welcome: WelcomePayload): Promise<void> {
     });
   }
 
-  // Render existing remote players into the scene.
-  for (const p of welcome.players) localGame.addPlayer(p);
-
-  // Load the player's AUTHORITATIVE floor geometry. The game booted on the
-  // legacy ground floor (buildOfficeMap()); if the player's real floor differs
-  // (e.g. a reconnect landed them on floor-1) we swap to it. We also do this for
-  // the ground floor so its geometry comes from the active building (which may be
-  // an admin-authored map), keeping render + collision in sync with the server.
-  // Guarded against a stale boot: only apply while this game is still live.
-  void (async () => {
-    const floor = await floorGeometry(welcome.self.floorId ?? "ground");
-    if (!floor || game !== localGame) return;
-    localGame.setActiveFloor(floor, welcome.self, welcome.players);
-    // Point the minimap at the player's actual floor (it is created below, but
-    // may not exist yet if this resolves first — re-applied after mount too).
-    minimap?.setFloor(floor);
-    pendingMinimapFloor = floor;
-  })();
+  // Messages can arrive while Phaser boots. Use the live roster.
+  for (const p of localStore.otherPlayers()) localGame.addPlayer(p);
 
   // Build the HUD now that we can wire its actions to the connection + game.
   hud = createHud(hudRoot, localStore, {
@@ -552,9 +501,16 @@ async function boot(conn: Connection, welcome: WelcomePayload): Promise<void> {
     onLocate: (sessionId) => locate(sessionId),
     isNpcHidden: () => readHideNpcs(),
   });
-  // If the WELCOME floor geometry already resolved (it loads concurrently above),
-  // point the freshly-mounted minimap at it so it never lingers on the ground map.
-  if (pendingMinimapFloor) minimap.setFloor(pendingMinimapFloor);
+  const localMinimap = minimap;
+  floorView = new FloorView({
+    store: localStore,
+    game: localGame,
+    load: (signal) => fetchBuilding(serverHttpBase(), readStoredToken(), signal),
+    onSwap: (floor) => localMinimap.setFloor(floor),
+    onUnavailable: (failed) => { retryMap.hidden = !failed; },
+  });
+  // A legacy single-floor server provides neither field nor a geometry route.
+  if (welcome.building || welcome.self.floorId) void floorView.show("welcome");
 
   // Settings popover + onboarding tour mount ONCE and persist across reconnects
   // (like admin). They read the LIVE game handle lazily through the `game` ref,
@@ -644,42 +600,42 @@ function openProfile(sessionId: string): void {
 // ----------------------------------------------------------------------
 function registerBridge(conn: Connection): void {
   conn.on<PlayerJoinedPayload>(S2C.PLAYER_JOINED, ({ player }) => {
-    if (!game || !store) return;
+    if (activeConn !== conn || !store) return;
     store.upsertPlayer(player);
-    game.addPlayer(player);
+    game?.addPlayer(player);
     toasts.show(`${player.name} joined the office.`, "info");
   });
 
   conn.on<PlayerLeftPayload>(S2C.PLAYER_LEFT, ({ sessionId }) => {
-    if (!game || !store) return;
+    if (activeConn !== conn || !store) return;
     store.removePlayer(sessionId);
-    game.removePlayer(sessionId);
+    game?.removePlayer(sessionId);
   });
 
   conn.on<PlayerUpdatedPayload>(S2C.PLAYER_UPDATED, ({ sessionId, name, department, avatarId }) => {
-    if (!game || !store) return;
+    if (activeConn !== conn || !store) return;
     const p = store.get().players.get(sessionId);
     if (p) store.upsertPlayer({ ...p, name, department, avatarId });
-    game.updatePlayer(sessionId, { name, department, avatarId });
+    game?.updatePlayer(sessionId, { name, department, avatarId });
   });
 
   conn.on<PlayerMovedPayload>(S2C.PLAYER_MOVED, ({ sessionId, x, y, dir, moving }) => {
-    if (!game || !store) return;
+    if (activeConn !== conn || !store) return;
     if (sessionId === selfId) return; // local avatar is authoritative client-side
     store.movePlayer(sessionId, x, y, dir, moving);
-    game.movePlayer(sessionId, x, y, dir, moving);
+    game?.movePlayer(sessionId, x, y, dir, moving);
   });
 
   conn.on<PlayerTeleportedPayload>(S2C.PLAYER_TELEPORTED, ({ sessionId, x, y }) => {
-    if (!game || !store) return;
+    if (activeConn !== conn || !store) return;
     store.teleportPlayer(sessionId, x, y);
-    game.teleportPlayer(sessionId, x, y); // may target self (after a Join click)
+    game?.teleportPlayer(sessionId, x, y); // may target self (after a Join click)
   });
 
   conn.on<PresencePayload>(S2C.PRESENCE, ({ sessionId, state, source }) => {
-    if (!game || !store) return;
+    if (activeConn !== conn || !store) return;
     store.setPresence(sessionId, state, source);
-    game.setPresence(sessionId, state);
+    game?.setPresence(sessionId, state);
   });
 
   conn.on<ChatBroadcastPayload>(S2C.CHAT, ({ sessionId, name, text }) => {
@@ -797,8 +753,7 @@ function registerBridge(conn: Connection): void {
   // indicator. The other floors' occupants learned of the crossing via
   // PLAYER_LEFT (old floor) / PLAYER_JOINED (new floor).
   conn.on<FloorChangedPayload>(S2C.FLOOR_CHANGED, (payload) => {
-    if (!game || !store) return;
-    const localGame = game;
+    if (activeConn !== conn || !store) return;
     const localStore = store;
 
     // The destination self snapshot: start from the known self, override floor +
@@ -832,55 +787,21 @@ function registerBridge(conn: Connection): void {
     // Locate/follow chip would now point at a player on the old floor — clear it.
     clearFollowChip();
 
-    // Swap the rendered world to the new floor's geometry. The scene tears down
-    // every avatar and rebuilds self + others; it NEVER auto-walks (the server
-    // already committed the crossing from the player's own step).
-    void (async () => {
-      const floor = await floorGeometry(payload.selfFloorId);
-      if (game !== localGame) return; // a reconnect re-booted under us
-      if (floor) {
-        localGame.setActiveFloor(floor, self, payload.players);
-        // Swap the minimap to the destination floor's geometry so it never shows
-        // the wrong floor after an elevator crossing.
-        minimap?.setFloor(floor);
-        pendingMinimapFloor = floor;
-      }
-    })();
+    void floorView?.show("floor");
   });
 
-  // Live Building/Map Update: sent when Map Studio saves and activates a map.
   conn.on<BuildingUpdatedPayload>(S2C.BUILDING_UPDATED, (payload) => {
-    if (!game || !store) return;
-    const localGame = game;
-    const localStore = store;
-    activeBuilding = null;
-    buildingFetch = null;
-
-    if (payload.building) {
-      localStore.setBuilding(payload.building);
-    }
-
-    void (async () => {
-      const b = await loadActiveBuilding();
-      if (!b || game !== localGame) return;
-      const currentFloorId = localStore.selfFloorId();
-      const currentFloor = b.floors.find((f) => f.id === currentFloorId) ?? b.floors[0];
-      if (currentFloor) {
-        const self = localStore.self();
-        if (self) {
-          const others = localStore.otherPlayers();
-          localGame.setActiveFloor(currentFloor, self, others);
-        }
-        minimap?.setFloor(currentFloor);
-        pendingMinimapFloor = currentFloor;
-        toasts.show("🗺️ Office floor map updated live", "info");
-      }
-    })();
+    if (activeConn !== conn || !store) return;
+    if (payload.building) store.setBuilding(payload.building);
+    void floorView?.show("publication");
   });
 }
 
 /** Tear down the per-session game/HUD/store (used on reconnect + on offline). */
 function teardownSession(): void {
+  floorView?.dispose();
+  floorView = null;
+  retryMap.hidden = true;
   storeUnsubscribe?.();
   storeUnsubscribe = null;
   attendance?.destroy();
