@@ -178,11 +178,11 @@ export class GoogleCalendarAdapter implements CalendarAdapter {
       conferenceDataVersion: "1",
       sendUpdates: "all",
     });
-    const attendees = [...new Set(input.attendeeEmails ?? [])]
-      .map((email) => email.trim().toLowerCase())
-      .filter((email) => email.length > 0)
-      .map((email) => ({ email }));
     const roomEmail = input.roomEmail?.trim().toLowerCase();
+    const addresses = new Set(input.attendeeEmails?.map((email) => email.trim().toLowerCase()));
+    const attendees = [...addresses]
+      .filter((email) => email && email !== roomEmail)
+      .map<{ email: string; resource?: true }>((email) => ({ email }));
     if (roomEmail) attendees.push({ email: roomEmail, resource: true });
     const requestId = `pixeloffice-${randomUUID()}`;
     const res = await this.timedFetch(

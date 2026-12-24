@@ -257,9 +257,8 @@ With neither set the feature is inert: the toggle resolves Remote and nobody mov
 ## Tests, smoke & CI
 
 ```bash
-npm test             # vitest: presence engine + auth/RBAC/OAuth + greytHR mapping +
-                     # attendance state machine + NPC determinism + repositories +
-                     # rate limiting + shutdown (server workspace)
+npm run typecheck    # TypeScript checks for both workspaces and shared contracts
+npm test             # typecheck, then Vitest server and client suites
 
 npm run dev          # in one terminal (or: npm run start -w server)
 npm run smoke        # in another — joins the room and exercises the wire protocol
@@ -388,7 +387,7 @@ SSH plus `80`/`443`; do not expose raw `2567` publicly.
 
 ### CI
 
-`.github/workflows/ci.yml` runs on every push and PR: `npm ci` → `npm test` →
+`.github/workflows/ci.yml` runs on every push and PR: `npm ci` → `npm test` (TypeScript, server, client) →
 `npm run build -w client` → boot the server → poll `/api/health` → `npm run smoke`.
 
 ---

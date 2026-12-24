@@ -20,10 +20,20 @@ import {
   PONG_PADDLE_H,
   PONG_PADDLE_1_FACE,
   PONG_PADDLE_2_FACE,
-  PONG_WIN_SCORE,
 } from "@pixeloffice/shared";
 import type { Store } from "./state";
 import type { HudCallbacks } from "./hud";
+
+function renderScore(badge: HTMLElement, name: string, points: number, first: boolean): void {
+  const player = document.createElement("span");
+  player.className = "game-avatar-icon dept-chip";
+  player.dataset.dept = first ? "Engineering" : "Design";
+  player.textContent = name;
+  const score = document.createElement("span");
+  score.className = "game-score";
+  score.textContent = String(points);
+  badge.replaceChildren(...(first ? [player, score] : [score, player]));
+}
 
 export interface GameOverlayHandle {
   render(game: ActiveGame): void;
@@ -154,10 +164,7 @@ export function mountGameOverlay(
 
       const p1Div = document.createElement("div");
       p1Div.className = `game-player-badge p1 ${isPlayer1 ? "self" : ""}`;
-      p1Div.innerHTML = `
-        <span class="game-avatar-icon dept-chip" data-dept="Engineering">${game.player1 ? game.player1.name : "Empty"}</span>
-        <span class="game-score">${game.score1}</span>
-      `;
+      renderScore(p1Div, game.player1?.name ?? "Empty", game.score1, true);
 
       const vs = document.createElement("span");
       vs.className = "game-vs";
@@ -165,10 +172,7 @@ export function mountGameOverlay(
 
       const p2Div = document.createElement("div");
       p2Div.className = `game-player-badge p2 ${isPlayer2 ? "self" : ""}`;
-      p2Div.innerHTML = `
-        <span class="game-score">${game.score2}</span>
-        <span class="game-avatar-icon dept-chip" data-dept="Design">${game.player2 ? game.player2.name : "Waiting..."}</span>
-      `;
+      renderScore(p2Div, game.player2?.name ?? "Waiting...", game.score2, false);
 
       scoreboard.append(p1Div, vs, p2Div);
       dialog.appendChild(scoreboard);
@@ -191,6 +195,7 @@ export function mountGameOverlay(
 
         if (game.type === "tic-tac-toe") {
           const state = game.state as TicTacToeState;
+          const isMyTurn = state.turn === selfId;
           turnInfo.textContent = isMyTurn ? "Your turn!" : "Opponent's turn...";
           turnInfo.className = `game-turn-info ${isMyTurn ? "active" : ""}`;
           content.appendChild(turnInfo);
@@ -497,16 +502,10 @@ function mountPongView(
       if (scoreStr !== lastScoreStr) {
         lastScoreStr = scoreStr;
         p1Div.className = `game-player-badge p1 ${isPlayer1 ? "self" : ""}`;
-        p1Div.innerHTML = `
-          <span class="game-avatar-icon dept-chip" data-dept="Engineering">${game.player1 ? game.player1.name : "Empty"}</span>
-          <span class="game-score">${game.score1}</span>
-        `;
+        renderScore(p1Div, game.player1?.name ?? "Empty", game.score1, true);
 
         p2Div.className = `game-player-badge p2 ${isPlayer2 ? "self" : ""}`;
-        p2Div.innerHTML = `
-          <span class="game-score">${game.score2}</span>
-          <span class="game-avatar-icon dept-chip" data-dept="Design">${game.player2 ? game.player2.name : "Waiting..."}</span>
-        `;
+        renderScore(p2Div, game.player2?.name ?? "Waiting...", game.score2, false);
       }
 
       if (game.status !== lastStatus) {
@@ -535,10 +534,13 @@ function mountPongView(
             ? "It's a tie!"
             : `${winnerName ?? "Someone"} won!`;
 
-          banner.innerHTML = `
-            <h3 class="game-over-title">${titleText}</h3>
-            <p class="game-over-subtitle">${subtitleText}</p>
-          `;
+          const heading = document.createElement("h3");
+          heading.className = "game-over-title";
+          heading.textContent = titleText;
+          const subtitle = document.createElement("p");
+          subtitle.className = "game-over-subtitle";
+          subtitle.textContent = subtitleText;
+          banner.replaceChildren(heading, subtitle);
           content.appendChild(banner);
         }
       }
