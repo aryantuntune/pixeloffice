@@ -1,26 +1,19 @@
-// ---------------------------------------------------------------------------
-// SSID -> floor resolver tests — substring matching (case-insensitive + band
-// suffix tolerance), the default KALVIUM map, custom SSID_FLOOR_MAP env, floor
-// validation against the active building, and {matched}/enabled() semantics.
-//
-// The resolver is pure + framework-free, so these are direct unit tests. PRIVACY
-// note: there is nothing to assert about logging because the module never logs.
-// ---------------------------------------------------------------------------
-
 import { describe, expect, it } from "vitest";
 import {
   DefaultSsidFloorResolver,
   createSsidFloorResolver,
   parseSsidFloorMap,
-  DEFAULT_SSID_FLOOR_MAP,
 } from "./ssid-floor";
 
+const EXAMPLE = "KALVIUMGF=ground,KALVIUM1F=floor-1,KALVIUM2F=floor-2";
+
 describe("parseSsidFloorMap", () => {
-  it("falls back to the KALVIUM default when unset/empty", () => {
-    expect(parseSsidFloorMap(undefined)).toHaveLength(3);
-    expect(parseSsidFloorMap("")).toHaveLength(3);
-    expect(parseSsidFloorMap("   ")).toHaveLength(3);
-    expect(parseSsidFloorMap(DEFAULT_SSID_FLOOR_MAP)).toHaveLength(3);
+  it("has no default organization or mapping", () => {
+    for (const raw of [undefined, "", "  ", "invalid"]) {
+      const resolver = createSsidFloorResolver({ SSID_FLOOR_MAP: raw });
+      expect(resolver.enabled()).toBe(false);
+      expect(resolver.ssidToFloorId("KALVIUMGF")).toBeNull();
+    }
   });
 
   it("lowercases the needle and preserves declaration order", () => {
@@ -35,8 +28,8 @@ describe("parseSsidFloorMap", () => {
   });
 });
 
-describe("DefaultSsidFloorResolver — default KALVIUM map", () => {
-  const r = new DefaultSsidFloorResolver(undefined);
+describe("DefaultSsidFloorResolver — explicit legacy example", () => {
+  const r = new DefaultSsidFloorResolver(EXAMPLE);
 
   it("maps the GF/1F/2F substrings to the right floors", () => {
     expect(r.ssidToFloorId("KALVIUMGF")).toBe("ground");
@@ -86,23 +79,7 @@ describe("DefaultSsidFloorResolver — custom map + first-match-wins", () => {
   });
 });
 
-describe("DefaultSsidFloorResolver — floor validation", () => {
-  it("drops rules whose floor id is not in the active building", () => {
-    const r = new DefaultSsidFloorResolver(
-      "KALVIUMGF=ground,KALVIUM9F=floor-9",
-      ["ground", "floor-1", "floor-2"],
-    );
-    expect(r.ssidToFloorId("KALVIUMGF")).toBe("ground");
-    expect(r.ssidToFloorId("KALVIUM9F")).toBeNull(); // floor-9 not in building
-    expect(r.ruleCount()).toBe(1);
-  });
-
-  it("keeps the full default map against the real floor ids", () => {
-    const r = createSsidFloorResolver(
-      { SSID_FLOOR_MAP: undefined } as NodeJS.ProcessEnv,
-      ["ground", "floor-1", "floor-2"],
-    );
-    expect(r.ruleCount()).toBe(3);
-    expect(r.ssidToFloorId("KALVIUM2F")).toBe("floor-2");
-  });
+it("does not permanently filter rules based on the building that happened to be active at startup", () => {
+  const resolver = createSsidFloorResolver({ SSID_FLOOR_MAP: "level-9=upper" });
+  expect(resolver.ssidToFloorId("level-9")).toBe("upper");
 });

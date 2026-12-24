@@ -1,123 +1,38 @@
-# PixelOffice floor-sync companion
+# Optional Wi-Fi helper
 
-> **For isolated testing only during the pairing upgrade.** The legacy server can
-> match several opted-in sessions at one network address. Some versions of
-> Settings do not display the code. Keep sync off on shared networks until the
-> session-only server and updated browser and helper are installed together.
+Use this if your administrator configured Wi-Fi names for the office. It runs in the foreground with Node.js 22 or later and has no npm dependencies. You can keep using PixelOffice without it.
 
-A tiny, zero-dependency helper that reads your computer's current **WiFi network
-name (SSID)** and tells your PixelOffice server which physical floor you're on,
-so your in-office avatar lands on the right floor automatically.
+## Pair one browser tab
 
-It exists because browsers can't read the WiFi SSID, and an office is often one
-flat subnet (so the server can't tell floors apart by IP alone). This helper
-runs alongside your browser and bridges that gap.
+1. Ask your administrator for the exact HTTPS address and a trusted copy of the helper. Verify the address before entering a code. Set the server address in the terminal where you will run the helper.
+2. In PixelOffice, open **Settings → Sync my floor → Pair a Wi-Fi helper**. Choose **Show pairing code**.
+3. Run the helper from the repository root and type or paste the code at its prompt. It expires in two minutes. Do not put the code on the command line.
+4. The terminal confirms pairing and Settings shows the result. **Replace helper** disconnects the old helper as soon as a fresh code is issued.
 
-## Privacy
-
-This is deliberately small and boring:
-
-- It reads **only** the WiFi network name (SSID) from your OS — nothing else. No
-  keystrokes, no mouse, no screenshots, no productivity tracking.
-- The SSID is sent to **your** PixelOffice server, mapped to a floor id, and
-  immediately **discarded**. Application diagnostics omit network names and
-  addresses. The legacy room still holds the socket address in memory for
-  matching until disconnect.
-- It does **nothing** unless you turn on **"Sync my floor to where I'm sitting"**
-  in PixelOffice Settings. That opt-in is what lets a report move your avatar.
-  Turn it off any time and reports are ignored.
-
-## Requirements
-
-- Node.js 18+ (uses only built-in modules — no `npm install` needed).
-- Either run it on the **same machine** as your PixelOffice browser tab (the
-  server then matches the report to your session by LAN IP), **or** pass a
-  **pairing code** (`FLOOR_SYNC_PAIR_CODE`, below) so it matches by session
-  regardless of IP. The pairing code is what makes this work behind shared
-  office WiFi / NAT, a VPN, Docker, or with several browser tabs.
-
-## Run it
-
-Linux / macOS:
-
-```sh
-FLOOR_SYNC_SERVER=http://<office-server>:2567 node companion/floor-sync.mjs
-```
-
-Windows (PowerShell):
+PowerShell
 
 ```powershell
-$env:FLOOR_SYNC_SERVER="http://<office-server>:2567"; node companion/floor-sync.mjs
+$env:FLOOR_SYNC_SERVER = 'https://office.example'
+node companion/floor-sync.mjs
 ```
 
-There's also a convenience wrapper for Linux/macOS:
+Linux or macOS
 
 ```sh
-FLOOR_SYNC_SERVER=http://<office-server>:2567 companion/floor-sync.sh
+FLOOR_SYNC_SERVER=https://office.example node companion/floor-sync.mjs
 ```
 
-Then open PixelOffice in your browser, go to Settings, and enable
-**"Sync my floor to where I'm sitting"**. That's it — when you move floors (and
-connect to that floor's WiFi), your avatar follows.
+For a local development office, `npm run companion` uses `http://localhost:2567`. Plain HTTP works only on direct loopback. Do not disable certificate verification. For an internal certificate authority, set `FLOOR_SYNC_CA` to the path of the CA's PEM file before starting the helper. Ask your administrator for this file. The old insecure override is rejected.
 
-## Pairing code (recommended)
+## What gets shared
 
-By default the server matches a report to your browser session by **LAN IP**.
-That breaks when several people share one egress IP (office WiFi / NAT, a VPN),
-in Docker, or when you have multiple browser tabs on `localhost` in dev — you
-can show **Remote** even with the toggle on.
+The helper first exchanges the code for an in-memory credential. It then reads the current Wi-Fi name with operating-system utilities and sends it to the configured office, normally every 20 seconds. Reads run sequentially. The office receives an unavailable indication if a read fails. No history file is written. A remote network changes the badge without moving you. Read the [operator guide](../docs/SSID-FLOOR-SYNC.md) for the exact matching rules.
 
-To fix that, use a **pairing code**:
-
-1. In PixelOffice **Settings**, enable **"Sync my floor"**. A short code (e.g.
-   `FA9UES`) appears under **WiFi auto-detect**, along with the exact command.
-2. Run the companion with that code:
-
-   ```sh
-   FLOOR_SYNC_SERVER=http://<office-server>:2567 \
-   FLOOR_SYNC_PAIR_CODE=FA9UES \
-   node companion/floor-sync.mjs
-   ```
-
-Now reports are tied to **your** session regardless of IP. The code is minted
-per session, expires, and is invalidated when you turn sync off or disconnect.
-It is never stored on disk and never logged by the server.
-
-## Configuration (env)
-
-| Var | Default | Meaning |
-|---|---|---|
-| `FLOOR_SYNC_SERVER` | `http://localhost:2567` | Base URL of your PixelOffice server. |
-| `FLOOR_SYNC_INTERVAL` | `20000` | How often (ms) to check the SSID. Min 1000. |
-| `FLOOR_SYNC_PAIR_CODE` | _(unset)_ | Pairing code shown in PixelOffice Settings after you enable floor sync. When set, sent as `body.pairCode` so reports match your session by code instead of IP (works behind shared WiFi / NAT / VPN / Docker / multiple tabs). |
-| `FLOOR_SYNC_SECRET` | _(unset)_ | Optional shared secret, sent as `body.secret`. Set this only if your operator configured `FLOOR_SYNC_SECRET` on the server. |
-| `FLOOR_SYNC_FAKE_SSID` | _(unset)_ | Testing override: report this literal SSID instead of reading WiFi (lets the companion run headless / in CI). |
-
-The companion only POSTs when the SSID **changes** since the last check, so it's
-quiet on the network and in your terminal. Press `Ctrl+C` to stop.
-
-## How it reads the SSID
-
-- **Linux:** `nmcli -t -f active,ssid dev wifi` (the active `yes:` line).
-- **macOS:** best-effort across `airport -I` (older), `system_profiler
-  SPAirPortDataType`, and `wdutil info` (newer macOS deprecated `airport`).
-- **Windows:** `netsh wlan show interfaces` (the `SSID` line, not `BSSID`).
-
-If Wi-Fi is off or the operating system cannot read a network name, the helper
-has no observation to report.
+**Stop with Ctrl+C and turn off sync in Settings.** Turning it off clears your badge and revokes the helper immediately. A disconnected helper exits when the server next rejects its token. A connection outage can delay that rejection. Restarting the helper, reconnecting the browser, signing out, refreshing a code or reaching the 24-hour limit requires pairing again.
 
 ## Troubleshooting
 
-- **"Floor sync server responded" but the avatar stays put.** This line confirms
-  that the server answered. It does not confirm which session received the
-  report. Check that the intended tab is open, that **Sync my floor** is
-  enabled and that your network is mapped to an existing floor. An avatar
-  already on that floor may have no reason to move. The helper omits match
-  counts, network names and floor details from its output.
-- **Shared office network or multiple tabs.** The current fallback can match
-  other opted-in sessions. Leave sync off and use the in-office elevators until
-  the session-only pairing rollout is complete.
-- **"Floor sync authorization failed."** Verify the configured deployment
-  secret with the operator. Keep it out of support messages and screenshots.
-- **"Cannot reach the office."** Check the configured server and network
-  connection. If the process has stopped, restart it after correcting the setup.
+- If pairing fails, check the configured address, trusted CA and whether your administrator requires an additional `FLOOR_SYNC_SECRET`. Obtain it through your organization's approved secret distribution channel. Request another code after correcting the configuration.
+- Wi-Fi detection is best effort. Check OS permissions and available tools. Linux uses NetworkManager or local wireless tools, Windows uses `netsh`, and macOS uses its network utilities. Ethernet alone, localized utility output and OS privacy restrictions can prevent a reading. You can still navigate manually.
+- A deployment launcher can provide `FLOOR_SYNC_PAIR_CODE` through a one-use environment value. Avoid shell history and persistent files. The default prompt is preferable. `FLOOR_SYNC_INTERVAL` accepts milliseconds from 1,000 to 3,600,000. Keep the default unless an administrator recommends otherwise.
+- For local tests only, set `FLOOR_SYNC_FAKE_SSID` to a synthetic name or an empty string for an unavailable reading. This bypasses real Wi-Fi inspection. Remove it after testing.

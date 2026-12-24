@@ -1,106 +1,253 @@
-import type { Client } from "colyseus";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { PresenceState, S2C, type PlayerSnapshot } from "@pixeloffice/shared";
+import { ClientState, type Client } from "colyseus";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { S2C, type FloorSyncCodePayload, type SetLocationSyncPayload } from "@pixeloffice/shared";
+import { container } from "../container";
+import { serveLocation } from "../http/location.routes.fixture";
+import { EnvFloorLocationAdapter } from "../location/floor-location.adapter";
+import { SessionFloorSync } from "../location/floor-sync.service";
+import { DefaultSsidFloorResolver } from "../location/ssid-floor";
 import { OfficeRoom } from "./office.room";
 
-// Exercise the actual room. Replace only the transport and seed the connected
-// snapshots so these tests do not require a listening socket or a real IdP.
-describe("companion reports", () => {
-  let room: OfficeRoom;
-  const ip = "192.0.2.1";
+let sync: SessionFloorSync;
+let api: Awaited<ReturnType<typeof serveLocation>>;
+let now: number;
+const rooms: OfficeRoom[] = [];
 
-  beforeEach(() => {
-    room = new OfficeRoom();
-    room.autoDispose = false;
-    room.setPatchRate(null);
+beforeEach(async () => {
+  now = Date.now();
+  const wifi = new DefaultSsidFloorResolver("studio=ground,annex=floor-1,unbuilt=missing");
+  sync = new SessionFloorSync(true, wifi, () => now);
+  vi.spyOn(container.floorSync, "open").mockImplementation(sync.open.bind(sync));
+  api = await serveLocation({
+    sync, auth: { authRequired: false, jwt: container.authConfig.jwt }, trustProxy: false,
+    networks: new EnvFloorLocationAdapter("127.0.0.1/32=ground", undefined),
   });
+});
 
-  afterEach(() => {
+afterEach(async () => {
+  await api.close();
+  for (const room of rooms.splice(0)) {
     room.onDispose();
     room.clock.clear();
     room.clock.stop();
-  });
-
-  function connect(id: string, optedIn = true, address = ip, isNpc = false) {
-    const send = vi.fn();
-    const player: PlayerSnapshot = {
-      sessionId: id, userId: id, name: "Test", department: "Design", avatarId: "ruby",
-      dir: "up", x: 31, y: 31, presence: PresenceState.AVAILABLE, source: "SYSTEM",
-      floorId: "floor-2", isNpc,
-    };
-    const client = { sessionId: id, send } as unknown as Client;
-    room.clients.push(client);
-    if (!isNpc) room["sessionClients"].set(id, client);
-    room["players"].set(id, player);
-    room["locationSync"].set(id, optedIn);
-    room["sessionIp"].set(client, address);
-    return { player, send };
   }
+  vi.restoreAllMocks();
+});
 
-  it("applies a floor once and only broadcasts the tag for a repeat", () => {
-    const { player, send } = connect("one");
-    expect(room.applyFloorReport(ip, "ground")).toBe(1);
-    expect(player).toMatchObject({ floorId: "ground", place: "OFFICE" });
-    expect(send).toHaveBeenCalledWith(S2C.FLOOR_CHANGED, expect.objectContaining({ selfFloorId: "ground" }));
-    send.mockClear();
-    expect(room.applyFloorReportBySession("one", "ground")).toBe(1);
-    expect(send).toHaveBeenCalledTimes(1);
-    expect(send).toHaveBeenCalledWith(S2C.LOCATION, { sessionId: "one", place: "OFFICE" });
+function office() {
+  const room = new OfficeRoom();
+  room.autoDispose = false;
+  room.setPatchRate(null);
+  room["wireServiceListeners"]();
+  rooms.push(room);
+  return room;
+}
+
+async function join(room: OfficeRoom, sessionId: string, userId = "same-user", options?: unknown) {
+  if (!options) vi.spyOn(container.auth, "authenticate").mockResolvedValueOnce({
+    userId, name: "Example", avatarId: "ruby", department: "Design", anonymousDev: true,
   });
+  const send = vi.fn();
+  const client = { sessionId, state: ClientState.JOINING, send } as unknown as Client;
+  room.clients.push(client);
+  await room.onJoin(client, options ?? {});
+  room.clock.tick();
+  send.mockClear();
+  const snap = room["players"].get(sessionId)!;
+  const toggle = (p: SetLocationSyncPayload) => room["handleSetLocationSync"](client, p);
+  const notices = () => send.mock.calls.filter(([type]) => type === S2C.FLOOR_SYNC_CODE)
+    .map(([, p]) => p as FloorSyncCodePayload);
+  const enable = (request?: "network" | "pair", consentId = 1) => {
+    toggle({ enabled: true, request, consentId });
+    return notices().at(-1)!;
+  };
+  const pair = async () => {
+    const { code } = enable("pair");
+    const res = await api.post("pair", { code });
+    expect(res.status).toBe(200);
+    return res.body.token as string;
+  };
+  return { client, send, snap, toggle, notices, enable, pair };
+}
 
-  it("returns to Remote without changing position or publishing outside this floor", () => {
-    const { player, send } = connect("one");
-    const other = connect("two", true, "192.0.2.2");
-    expect(room.applyFloorReportBySession("one", "ground")).toBe(1);
-    const onGround = { ...player };
-    send.mockClear();
-    other.send.mockClear();
-    expect(room.applyRemoteReportBySession("one")).toBe(1);
-    expect(player).toEqual({ ...onGround, place: "REMOTE" });
-    expect(send.mock.calls).toEqual([[S2C.LOCATION, { sessionId: "one", place: "REMOTE" }]]);
-    expect(other.send).not.toHaveBeenCalled();
-    expect(other.player.place).toBeUndefined();
+function report(token: string, sequence: number, ssid: string | null) {
+  return api.post("floor-report", ssid === null ? { sequence, unavailable: true } : { sequence, ssid }, token);
+}
+
+it("binds optional-auth JWT joins to the actual subject, ignoring a client-supplied dev flag", async () => {
+  const jwt = container.authConfig.jwt;
+  const room = office();
+  const sign = (sub: string) => jwt.sign({ sub, name: "Example", role: "member", email: "example@example.invalid" });
+  const token = sign("signed");
+  const member = await join(room, "member", "signed", { token, anonymousDev: true });
+  expect(member.snap.userId).toBe("signed");
+  expect(member.snap).not.toHaveProperty("anonymousDev");
+  const ticket = member.enable().networkTicket;
+  expect((await api.post("network", { ticket })).status).toBe(409);
+  expect((await api.post("network", { ticket }, sign("different"))).status).toBe(409);
+  expect(member.snap.place).toBeUndefined();
+  expect((await api.post("network", { ticket }, token)).status).toBe(200);
+  expect(member.snap).toMatchObject({ place: "OFFICE", floorId: "ground" });
+});
+
+it("only retries a blocked landing on an explicit network check", async () => {
+  const room = office();
+  const person = await join(room, "retry");
+  const land = vi.spyOn(container.arrivals, "land").mockReturnValueOnce(null);
+  const check = (request?: "network") =>
+    api.post("network", { ticket: person.enable(request).networkTicket });
+  await check();
+  expect(person.snap).toMatchObject({ place: "OFFICE", floorId: "floor-2" });
+  expect(person.send).toHaveBeenCalledWith(S2C.TOAST, expect.objectContaining({ message: expect.stringContaining("full") }));
+  await check("network");
+  expect(person.snap.floorId).toBe("ground");
+  expect(land).toHaveBeenCalledTimes(2);
+  const lift = room["floors"].get("ground")!.portals[0];
+  Object.assign(person.snap, { x: lift.x - 1, y: lift.y });
+  room["handleMove"](person.client, { x: lift.x, y: lift.y, dir: "right", moving: true });
+  expect(person.snap.floorId).toBe("floor-1");
+  await check("network");
+  expect(person.snap.floorId).toBe("floor-1");
+  expect(land).toHaveBeenCalledTimes(3); // includes the elevator, no second sync
+});
+
+it("keeps identical helper polls passive even after a full landing becomes free", async () => {
+  const person = await join(office(), "poll");
+  const land = vi.spyOn(container.arrivals, "land").mockReturnValueOnce(null);
+  person.enable();
+  const token = await person.pair();
+  await report(token, 1, "studio");
+  await report(token, 2, "studio");
+  expect(land).toHaveBeenCalledTimes(1);
+  expect(person.snap.floorId).toBe("floor-2");
+  await report(token, 3, "annex");
+  expect(person.snap.floorId).toBe("floor-1");
+});
+
+it("targets only the issuing tab in its own room even with a shared address, other tabs and coworkers", async () => {
+  const first = office();
+  const selected = await join(first, "selected");
+  const peer = await join(first, "peer", "other-user");
+  const otherRoom = office();
+  const sibling = await join(otherRoom, "sibling");
+  const ticket = selected.enable().networkTicket!;
+  const old = sync.claim(ticket)!;
+  peer.enable();
+  sibling.enable();
+  const token = await selected.pair();
+  expect((await report(token, 1, "annex")).status).toBe(200);
+  expect(old({ place: "OFFICE", floorId: "ground" })).toBe(false);
+  expect(selected.snap).toMatchObject({ floorId: "floor-1", place: "OFFICE" });
+  for (const other of [peer, sibling]) {
+    expect(other.snap.floorId).toBe("floor-2");
+    expect(other.snap.place).toBeUndefined();
+    expect(other.notices().map(p => p.status)).toEqual(["checking"]);
+    expect(other.send).not.toHaveBeenCalledWith(S2C.LOCATION, expect.anything());
+  }
+  expect(JSON.stringify(first.listPlayers())).not.toContain(ticket);
+  expect(JSON.stringify(first.listPlayers())).not.toContain(token);
+  const peerTicket = peer.notices()[0].networkTicket;
+  expect((await api.post("network", { ticket: peerTicket })).status).toBe(200);
+  expect(peer.snap).toMatchObject({ floorId: "ground", place: "OFFICE" });
+  expect(selected.snap.floorId).toBe("floor-1");
+});
+
+it("leaves a voluntary elevator ride alone through repeat, unknown, stale and Remote readings", async () => {
+  const room = office();
+  const person = await join(room, "rider");
+  person.enable();
+  const token = await person.pair();
+  await report(token, 1, "studio");
+  const lift = room["floors"].get("ground")!.portals[0];
+  Object.assign(person.snap, { x: lift.x - 1, y: lift.y });
+  room["handleMove"](person.client, { x: lift.x, y: lift.y, dir: "right", moving: true });
+  expect(person.snap.floorId).toBe("floor-1");
+  person.send.mockClear();
+  await report(token, 3, "studio");
+  await report(token, 2, "offsite");
+  expect(person.send).not.toHaveBeenCalled();
+  await report(token, 4, "unbuilt");
+  await report(token, 5, null);
+  expect(person.notices().at(-1)?.status).toBe("unavailable");
+  expect(person.snap).toMatchObject({ place: "OFFICE", floorId: "floor-1" });
+  await report(token, 6, "offsite");
+  expect(person.snap).toMatchObject({ place: "REMOTE", floorId: "floor-1" });
+  await report(token, 7, "studio");
+  expect(person.snap).toMatchObject({ place: "OFFICE", floorId: "ground" });
+  const replacement = await person.pair();
+  expect((await report(token, 8, "annex")).status).toBe(401);
+  expect((await report(replacement, 1, "annex")).status).toBe(200);
+  expect(person.snap.floorId).toBe("floor-1");
+});
+
+it("withdraws immediately despite throttling, clears only the current floor and ignores a stale retry", async () => {
+  const room = office();
+  const person = await join(room, "person");
+  const witness = await join(room, "witness");
+  const distant = await join(room, "distant");
+  witness.enable();
+  await report(await witness.pair(), 1, "studio");
+  person.enable();
+  const token = await person.pair();
+  await report(token, 1, "studio");
+  vi.spyOn(room["actionBuckets"].get("person")!, "tryRemove").mockReturnValue(false);
+  witness.send.mockClear();
+  distant.send.mockClear();
+  expect(person.enable("pair").status).toBe("busy");
+  person.toggle({ enabled: false });
+  expect(person.snap.place).toBeUndefined();
+  expect(person.snap.floorId).toBe("ground");
+  expect(witness.send).toHaveBeenCalledWith(S2C.LOCATION, {
+    sessionId: "person", place: "REMOTE", cleared: true,
   });
+  expect(distant.send).not.toHaveBeenCalledWith(S2C.LOCATION, expect.anything());
+  expect((await report(token, 2, "annex")).status).toBe(401);
+  expect(person.enable("network").status).toBe("denied");
+  expect(room["floorConsents"].has("person")).toBe(false);
+});
 
-  it("changes Office to Remote by IP and broadcasts the tag only to this floor", () => {
-    const { player, send } = connect("one");
-    const observer = connect("observer", false, "192.0.2.2");
-    const absent = connect("elsewhere", true, "192.0.2.3");
-    absent.player.floorId = "ground";
-    expect(room.applyFloorReport(ip, "floor-2")).toBe(1);
-    expect(player.place).toBe("OFFICE");
-    const before = { ...player };
-    for (const spy of [send, observer.send, absent.send]) spy.mockClear();
+it("cannot complete a delayed check after opt-out and re-enabling", async () => {
+  const person = await join(office(), "recheck");
+  const old = sync.claim(person.enable().networkTicket!)!;
+  person.toggle({ enabled: false });
+  const ticket = person.enable(undefined, 2).networkTicket;
+  expect(old({ place: "OFFICE", floorId: "ground" })).toBe(false);
+  expect(person.snap.place).toBeUndefined();
+  expect(person.enable("pair", 1).status).toBe("denied");
+  expect((await api.post("network", { ticket })).status).toBe(200);
+  expect(person.snap.floorId).toBe("ground");
+});
 
-    expect(room.applyRemoteReport(ip)).toBe(1);
-    expect(player).toEqual({ ...before, place: "REMOTE" });
-    const messages = [[S2C.LOCATION, { sessionId: "one", place: "REMOTE" }]];
-    expect(send.mock.calls).toEqual(messages);
-    expect(observer.send.mock.calls).toEqual(messages);
-    expect(absent.send).not.toHaveBeenCalled();
-    expect(observer.player.place).toBeUndefined();
-  });
+it.each(["leave", "dispose", "identity", "closing", "expiry"])("invalidates a paired run on %s", async end => {
+  const room = office();
+  const person = await join(room, "session");
+  person.enable();
+  const token = await person.pair();
+  if (end === "leave") room.onLeave(person.client);
+  if (end === "dispose") room.onDispose();
+  if (end === "identity") room["sessionUser"].set("session", { userId: "changed", anonymousDev: true });
+  if (end === "closing") person.client.state = ClientState.LEAVING;
+  if (end === "expiry") {
+    now += 86_400_000;
+    sync.prune();
+    expect(person.notices().at(-1)?.status).toBe("expired");
+  }
+  expect((await report(token, 1, "studio")).status).toBe(401);
+  expect(person.snap.place).toBeUndefined();
+});
 
-  it("ignores absent targets, opted-out people and NPCs for both places", () => {
-    const off = connect("off", false);
-    const npc = connect("npc", true, ip, true);
-    for (const id of ["off", "npc", "unknown"]) {
-      expect(room.applyFloorReportBySession(id, "ground")).toBe(0);
-      expect(room.applyRemoteReportBySession(id)).toBe(0);
-    }
-    expect(room.applyFloorReport(ip, "ground")).toBe(0);
-    expect(room.applyRemoteReport(ip)).toBe(0);
-    expect(off.send).not.toHaveBeenCalled();
-    expect(npc.send).not.toHaveBeenCalled();
-  });
-
-  it("requires a valid floor and an identified session", () => {
-    const { send } = connect("one");
-    expect(room.applyFloorReportBySession("one", "missing")).toBe(0);
-    expect(room.applyFloorReport(ip, "missing")).toBe(0);
-    expect(room.applyFloorReport(undefined, "ground")).toBe(0);
-    expect(room.applyRemoteReport(undefined)).toBe(0);
-    expect(room.applyFloorReport("192.0.2.2", "ground")).toBe(0);
-    expect(send).not.toHaveBeenCalled();
-  });
+it("does not transfer a code, tag or consent to a replacement socket", async () => {
+  const room = office();
+  const old = await join(room, "reused");
+  old.enable();
+  const { code } = old.enable("pair");
+  room.onLeave(old.client);
+  const fresh = await join(room, "reused");
+  expect(fresh.snap.place).toBeUndefined();
+  expect((await api.post("pair", { code })).status).toBe(401);
+  expect(fresh.enable("pair").status).toBe("denied");
+  const { networkTicket } = fresh.enable();
+  old.toggle({ enabled: false });
+  expect((await api.post("network", { ticket: networkTicket })).status).toBe(200);
+  expect(fresh.snap).toMatchObject({ floorId: "ground", place: "OFFICE" });
 });

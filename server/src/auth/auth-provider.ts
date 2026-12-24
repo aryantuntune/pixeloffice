@@ -21,6 +21,8 @@ export interface AuthenticatedUser {
   name: string;
   department: Department;
   avatarId: AvatarId;
+  /** Set only by the developer stand-in, never taken from join options. */
+  anonymousDev?: true;
   /** Verified account email when the IdP provides one. Server-side only. */
   email?: string;
 }
@@ -70,6 +72,6 @@ export class DevAuthProvider implements AuthProvider {
     const slug = name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "") || "user";
     const userId = `dev:${slug}:${Math.random().toString(36).slice(2, 8)}`;
 
-    return { userId, name, department: opts.department, avatarId: opts.avatarId };
+    return { userId, name, department: opts.department, avatarId: opts.avatarId, anonymousDev: true };
   }
 }

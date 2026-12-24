@@ -15,7 +15,6 @@
 // JOIN_EVENT / JOIN_MEETING message seats the sender at an anchor.
 // ---------------------------------------------------------------------------
 
-import type { IncomingMessage } from "node:http";
 import { ClientState, ErrorCode, Room, ServerError, type Client } from "colyseus";
 import type { Arrival, Occupancy } from "../maps/arrival.service";
 import {
@@ -116,7 +115,7 @@ import { TokenBucket } from "../http/rate-limit";
 import { SlotAllocator } from "./slot-allocator";
 import { NpcService, mulberry32, npcConfigFromEnv } from "../npcs/npc.service";
 import type { NpcEffect } from "../npcs/npc.service";
-import { clientIpFromRequest } from "../location/floor-location.adapter";
+import type { FloorConsent } from "../location/floor-sync.service";
 
 const TICK_MS = 3000;
 const MAX_CHAT = 140;
@@ -147,13 +146,6 @@ const WB_WINDOW_MS = 1000;
 const WB_MAX_ELEMENTS_PER_MSG = 2000; // cap a single update batch
 const WB_MAX_ELEMENT_BYTES = 131072; // 128KB — fits long freedraw strokes (points + pressures)
 const WB_DEPARTMENTS = new Set<string>(DEPARTMENTS);
-
-// Same trust-proxy decision the REST rate limiter uses (index.ts). Only when the
-// server sits behind a vetted reverse proxy is X-Forwarded-For honored for the
-// OPT-IN floor-location classification; otherwise the raw socket peer is used.
-const TRUST_PROXY = ["true", "1", "yes"].includes(
-  (process.env.TRUST_PROXY ?? "").toLowerCase(),
-);
 
 export class OfficeRoom extends Room {
   maxClients = 120;
@@ -192,22 +184,14 @@ export class OfficeRoom extends Room {
   private readonly eventFloor = new Map<string, string>();
   /** Live snapshots keyed by sessionId. The room is the source of truth. */
   private readonly players = new Map<string, PlayerSnapshot>();
-  /** sessionId -> stable userId (the calendar key; survives reconnect upstream). */
-  private readonly sessionUser = new Map<string, string>();
+  /** Server-only owner and authentication mode for each live socket. */
+  private readonly sessionUser = new Map<string, { userId: string; anonymousDev: boolean }>();
   // Covers pending joins too. A late completion for a previous socket with the
   // same session ID must never register, send to, or untrack its replacement.
   private readonly sessionClients = new Map<string, Client>();
   private disposed = false;
-  /**
-   * Socket -> the client IP captured in onAuth, for the OPT-IN floor-location
-   * classification ONLY. PRIVACY (plan Principle 2): this is transient in-memory
-   * state for the duration of the session, NEVER logged, NEVER persisted, NEVER
-   * put in any broadcast snapshot, and dropped on leave. It is read solely to
-   * classify Office/Remote when (and only when) the user enables floor sync.
-   */
-  private sessionIp = new WeakMap<Client, string | undefined>();
-  /** sessionId -> whether the user has OPTED IN to floor sync (default FALSE). */
-  private readonly locationSync = new Map<string, boolean>();
+  /** Present only after explicit opt-in. Revoked on leave, disposal or opt-out. */
+  private readonly floorConsents = new Map<string, FloorConsent>();
   /** Original arrival floor and tile, used only on an explicit meeting leave. */
   private readonly homeSeat = new Map<string, Arrival>();
   /** A stable preference. Actual occupancy is rechecked on every explicit join. */
@@ -359,7 +343,7 @@ export class OfficeRoom extends Room {
       container.presence.tick(now);
       container.events.tick(now);
       // Sweep expired pairing codes (privacy: nothing stale lingers in memory).
-      container.pairCodes.prune(now);
+      container.floorSync.prune();
       // Advance ambient NPCs PER FLOOR and translate their effects to wire
       // messages (floor-scoped). The NPC service is framework-free; the room is
       // the only Colyseus seam. Events are floor-scoped, so each floor's NPCs
@@ -534,24 +518,6 @@ export class OfficeRoom extends Room {
   // Lifecycle
   // -------------------------------------------------------------------------
 
-  /**
-   * Colyseus hands the raw HTTP upgrade request here. We capture ONLY the client
-   * IP (honoring the trust-proxy decision) and stash it transiently for the
-   * OPT-IN floor-location classification. We do NOT authenticate here (auth lives
-   * in onJoin via the AuthProvider); returning true preserves the existing
-   * open-join behavior. PRIVACY: the IP is never logged/persisted here.
-   */
-  onAuth(client: Client, _options: unknown, request?: IncomingMessage): boolean {
-    if (this.disposed || client.state === ClientState.LEAVING) return false;
-    const ip = clientIpFromRequest(
-      request?.headers,
-      request?.socket?.remoteAddress,
-      TRUST_PROXY,
-    );
-    this.sessionIp.set(client, ip);
-    return true;
-  }
-
   private owns(client: Client): boolean {
     return !this.disposed && client.state !== ClientState.LEAVING &&
       this.sessionClients.get(client.sessionId) === client;
@@ -561,7 +527,6 @@ export class OfficeRoom extends Room {
     const id = client.sessionId;
     const cancelled = () => new ServerError(ErrorCode.MATCHMAKE_EXPIRED, "Session closed. Please reconnect.");
     if (this.disposed || this.sessionClients.has(id) || client.state === ClientState.LEAVING) {
-      if (this.sessionClients.get(id) !== client) this.sessionIp.delete(client);
       throw cancelled();
     }
     this.sessionClients.set(id, client);
@@ -609,10 +574,9 @@ export class OfficeRoom extends Room {
     const seat = container.arrivals.enter(this.building, identity.department, this.occupancy());
     if (!seat) return false;
     this.homeSeat.set(client.sessionId, seat);
-    this.sessionUser.set(client.sessionId, identity.userId);
-    // Floor sync is OPT-IN and OFF by default. `place` stays absent on the
-    // snapshot until the user explicitly enables sync (SET_LOCATION_SYNC).
-    this.locationSync.set(client.sessionId, false);
+    this.sessionUser.set(client.sessionId, {
+      userId: identity.userId, anonymousDev: identity.anonymousDev === true,
+    });
 
     // Per-session rate-limit buckets (drop floods rather than fan them out).
     const now = Date.now();
@@ -699,9 +663,9 @@ export class OfficeRoom extends Room {
 
   onLeave(client: Client): void {
     const sessionId = client.sessionId;
-    this.sessionIp.delete(client);
     if (this.sessionClients.get(sessionId) !== client) return;
     this.sessionClients.delete(sessionId);
+    this.revokeFloorSync(sessionId);
     const leaving = this.players.get(sessionId);
     if (!leaving || leaving.isNpc) return;
     const wasAnnounced = !this.joining.has(sessionId);
@@ -727,11 +691,6 @@ export class OfficeRoom extends Room {
     }
     this.players.delete(sessionId);
     this.sessionUser.delete(sessionId);
-    this.locationSync.delete(sessionId);
-    // Invalidate any companion pairing code so it cannot resolve to a gone
-    // session (privacy: the transient code -> {sessionId,userId} entry is
-    // dropped the moment the session leaves).
-    container.pairCodes.invalidateSession(sessionId);
     this.homeSeat.delete(sessionId);
     this.meetingSlots.releaseEverywhere(sessionId);
     this.moveBuckets.delete(sessionId);
@@ -769,7 +728,6 @@ export class OfficeRoom extends Room {
     // No shared service may retain our humans if the transport skipped leave.
     // Do not walk the global presence records or disconnect another room's tabs.
     for (const client of this.sessionClients.values()) this.onLeave(client);
-    this.sessionIp = new WeakMap();
 
     if (container.registry.room === this) {
       container.registry.room = null;
@@ -1035,80 +993,67 @@ export class OfficeRoom extends Room {
     this.broadcastToFloor(snap.floorId ?? this.groundFloorId, S2C.PLAYER_UPDATED, updated);
   }
 
-  /**
-   * Toggle OPT-IN physical-floor sync (human agency + privacy).
-   *
-   * ON (enabled=true): classify the user's IP (Office/Remote), tag the snapshot,
-   *   broadcast S2C.LOCATION (floor-scoped). If the classification is OFFICE and
-   *   the IP maps to a REAL floor different from the user's current one, perform
-   *   the SAME server-side floor change the elevator uses — this is CONSENTED
-   *   (the user flipped the switch), not surveillance. When no office subnets are
-   *   configured (Noop adapter) every IP classifies REMOTE and nothing moves.
-   * OFF (enabled=false): clear `place` back to absent, broadcast a CLEARED
-   *   S2C.LOCATION, and NEVER move the avatar.
-   *
-   * Counts as activity (clears auto-AWAY). Rejects NPCs. Rate-limited via the
-   * shared action bucket. PRIVACY: the IP is read for classification only and is
-   * never logged or persisted here.
-   */
+  // Only a live socket may grant or withdraw its own consent. The HTTP
+  // exchange can reach this exact room through the capability it minted.
   private handleSetLocationSync(client: Client, payload: SetLocationSyncPayload): void {
-    if (!this.allow(this.actionBuckets, client)) return;
-    const snap = this.players.get(client.sessionId);
-    if (!snap || snap.isNpc) return; // NPCs never sync a location
-    if (typeof payload?.enabled !== "boolean") return;
+    const id = client.sessionId;
+    if (this.clientFor(id) !== client || typeof payload?.enabled !== "boolean") return;
+    const snap = this.players.get(id);
+    const owner = this.sessionUser.get(id);
+    if (!snap || snap.isNpc || !owner) return;
+    const current = this.floorConsents.get(id);
 
-    container.presence.activity(client.sessionId, Date.now());
-
+    // Opt-out always succeeds, even with a saturated action bucket.
     if (!payload.enabled) {
-      // Turn sync OFF: clear the tag, tell co-located clients to drop the badge.
-      // Never moves the avatar. Invalidate any pairing code (privacy: the
-      // code -> {sessionId,userId} entry must not outlive the opt-in).
-      this.locationSync.set(client.sessionId, false);
-      container.pairCodes.invalidateSession(client.sessionId);
-      if (snap.place === undefined) return; // already off — nothing to broadcast
-      snap.place = undefined;
-      const cleared: LocationPayload = {
-        sessionId: client.sessionId,
-        place: "REMOTE", // legacy hint for older clients; `cleared` is authoritative
-        cleared: true,
-      };
+      if (!current) return;
+      this.revokeFloorSync(id);
+      container.presence.activity(id, Date.now());
+      if (snap.place === undefined) return;
+      delete snap.place;
+      const cleared: LocationPayload = { sessionId: id, place: "REMOTE", cleared: true };
       this.broadcastToFloor(snap.floorId ?? this.groundFloorId, S2C.LOCATION, cleared);
       return;
     }
 
-    // Turn sync ON: classify the transient IP (never logged/persisted).
-    this.locationSync.set(client.sessionId, true);
+    const { request, consentId } = payload;
+    if (consentId !== undefined && (!Number.isSafeInteger(consentId) || consentId < 1)) return;
+    if (request !== undefined && request !== "network" && request !== "pair") return;
+    const reject = (status: "denied" | "busy") => {
+      const notice: FloorSyncCodePayload = { code: "", status, consentId };
+      client.send(S2C.FLOOR_SYNC_CODE, notice);
+    };
+    // A queued retry or refresh can never enable sync after withdrawal.
+    if ((request && !current) || (current && current.id !== consentId)) return reject("denied");
+    if (!this.allow(this.actionBuckets, client)) return reject(current ? "busy" : "denied");
+    container.presence.activity(id, Date.now());
+    if (current) return current.request(request ?? "network");
 
-    // Mint (or refresh) this session's companion PAIRING CODE and hand it to
-    // THIS client only. The user pastes it into the companion
-    // (FLOOR_SYNC_PAIR_CODE) so a floor report resolves to THIS exact session
-    // regardless of IP (fixes NAT / Docker / localhost multi-tab collisions).
-    // PRIVACY: the code maps only to {sessionId,userId} in memory with a TTL;
-    // it is never logged here (we do NOT include it in any log line).
-    const userId = this.sessionUser.get(client.sessionId);
-    if (userId) {
-      const code = container.pairCodes.mint(client.sessionId, userId, Date.now());
-      const codePayload: FloorSyncCodePayload = { code };
-      client.send(S2C.FLOOR_SYNC_CODE, codePayload);
-    }
+    const consent = container.floorSync.open({
+      ...owner,
+      live: () => this.floorConsents.get(id) === consent && this.players.get(id) === snap &&
+        this.sessionUser.get(id) === owner && this.clientFor(id) === client,
+      hasFloor: floor => this.floors.has(floor),
+      apply: reading => {
+        let blocked = false;
+        snap.place = reading.place;
+        if (reading.place === "OFFICE" && reading.floorId &&
+            reading.floorId !== (snap.floorId ?? this.groundFloorId)) {
+          const floor = this.floors.get(reading.floorId);
+          if (floor) blocked = !this.landOnDetectedFloor(client, snap, floor);
+        }
+        const location: LocationPayload = { sessionId: id, place: reading.place };
+        this.broadcastToFloor(snap.floorId ?? this.groundFloorId, S2C.LOCATION, location);
+        if (blocked) return "blocked";
+      },
+      notify: payload => client.send(S2C.FLOOR_SYNC_CODE, payload),
+    }, consentId);
+    this.floorConsents.set(id, consent);
+    consent.request("network");
+  }
 
-    const ip = this.sessionIp.get(client);
-    const place = container.floorLocation.classify(ip);
-    snap.place = place;
-
-    // Broadcast the new tag FLOOR-SCOPED (co-located clients only).
-    const location: LocationPayload = { sessionId: client.sessionId, place };
-    this.broadcastToFloor(snap.floorId ?? this.groundFloorId, S2C.LOCATION, location);
-
-    // Consented floor move: only when OFFICE and the IP maps to a real floor that
-    // differs from the current one. Reuses the elevator's floor-change machinery
-    // (PLAYER_LEFT/JOINED + FLOOR_CHANGED). Human agency holds: the user opted in.
-    if (place !== "OFFICE") return;
-    const detected = container.floorLocation.detectFloorId(ip);
-    if (!detected || !this.floors.has(detected)) return;
-    const currentFloorId = snap.floorId ?? this.groundFloorId;
-    if (detected === currentFloorId) return;
-    this.landOnDetectedFloor(client, snap, this.floors.get(detected)!);
+  private revokeFloorSync(id: string): void {
+    this.floorConsents.get(id)?.revoke();
+    this.floorConsents.delete(id);
   }
 
   private handleChat(client: Client, payload: ChatPayload): void {
@@ -1189,7 +1134,7 @@ export class OfficeRoom extends Room {
     const now = Date.now();
     container.presence.activity(client.sessionId, now);
 
-    const userId = this.sessionUser.get(client.sessionId);
+    const userId = this.sessionUser.get(client.sessionId)?.userId;
     if (!userId) return;
     let meeting: MeetingInfo | null = null;
     try {
@@ -1253,13 +1198,14 @@ export class OfficeRoom extends Room {
     client.send(S2C.TOAST, notice);
   }
 
-  private landOnDetectedFloor(client: Client, snap: PlayerSnapshot, floor: Floor): void {
+  private landOnDetectedFloor(client: Client, snap: PlayerSnapshot, floor: Floor): boolean {
     const seat = container.arrivals.land(floor, floor.spawn, this.occupancy(client.sessionId));
     if (!seat) {
       this.unavailable(client, "The detected floor is full or unavailable. You stayed where you were.");
-      return;
+      return false;
     }
     this.moveTo(client, snap, seat);
+    return true;
   }
 
   /** The destination has already passed the reachability and occupancy checks. */
@@ -1279,106 +1225,6 @@ export class OfficeRoom extends Room {
   /** Snapshot copy of every connected player (admin REST read model). */
   listPlayers(): PlayerSnapshot[] {
     return Array.from(this.players.values()).map((p) => ({ ...p }));
-  }
-
-  /** The active building's floor ids (for SSID->floor validation). */
-  floorIds(): string[] {
-    return this.building.floors.map((f) => f.id);
-  }
-
-  /**
-   * Apply an SSID-derived floor report to live HUMAN sessions sharing `clientIp`
-   * (the companion + browser run on the same machine, so they share a LAN IP).
-   * The floor-report HTTP route is the ONLY caller; the room stays the only
-   * Colyseus-aware module.
-   *
-   * For each matched session that has OPTED IN to floor sync (locationSync), set
-   * place="OFFICE" and, when the resolved floor differs from the current one,
-   * perform the SAME consented floor change the elevator/SET_LOCATION_SYNC path
-   * uses (free landing tile, PLAYER_LEFT/JOINED + FLOOR_CHANGED), then broadcast
-   * S2C.LOCATION (floor-scoped). Sessions that have NOT opted in are left
-   * untouched (human agency + opt-in). Returns how many sessions were updated.
-   *
-   * PRIVACY (AGENTS.md Principle 1): `clientIp` is matched against the transient
-   * per-session IP captured in onAuth and is NEVER logged or persisted here; the
-   * SSID never reaches this method (it was resolved to a floor id upstream).
-   */
-  applyFloorReport(clientIp: string | undefined, floorId: string): number {
-    if (!this.floors.has(floorId)) return 0;
-    return this.reportByIp(clientIp, floorId);
-  }
-
-  applyRemoteReport(clientIp: string | undefined): number {
-    return this.reportByIp(clientIp, null);
-  }
-
-  applyRemoteReportBySession(sessionId: string): number {
-    return this.applyFloorToSession(sessionId, null);
-  }
-
-  private reportByIp(clientIp: string | undefined, floorId: string | null): number {
-    if (!clientIp) return 0;
-    let matched = 0;
-    for (const [sessionId, client] of this.sessionClients) {
-      if (this.sessionIp.get(client) !== clientIp) continue;
-      matched += this.applyFloorToSession(sessionId, floorId);
-    }
-    return matched;
-  }
-
-  /**
-   * Apply an SSID-derived floor report to ONE explicitly identified session,
-   * IGNORING IP. The floor-report HTTP route calls this when the companion sent
-   * a valid PAIRING CODE (S2C.FLOOR_SYNC_CODE), which ties the report to the
-   * exact session that minted it — fixing the IP-match ambiguity behind NAT, a
-   * VPN egress, Docker, or several localhost tabs.
-   *
-   * The opt-in gate + consented-change + privacy rules are IDENTICAL to the
-   * IP-matched path (it delegates to the same applyFloorToSession helper):
-   * a code for a NOT-opted-in session is a benign no-op (returns 0). The caller
-   * resolved code -> sessionId; this method never sees the code, IP, or SSID.
-   */
-  applyFloorReportBySession(sessionId: string, floorId: string): number {
-    if (!this.floors.has(floorId)) return 0;
-    return this.applyFloorToSession(sessionId, floorId);
-  }
-
-  /**
-   * Apply the resolved floor to a single session IF it has opted in. Shared by
-   * the IP-matched and pair-code paths. Returns 1 when applied, else 0. Performs
-   * the consented floor change (when the floor differs) + the S2C.LOCATION tag.
-   * PRIVACY: no IP/SSID/code is referenced here — only the live session state.
-   */
-  private applyFloorToSession(sessionId: string, floorId: string | null): number {
-    // OPT-IN gate: only act for sessions that explicitly enabled floor sync.
-    if (this.locationSync.get(sessionId) !== true) return 0;
-    const snap = this.players.get(sessionId);
-    if (!snap || snap.isNpc) return 0;
-    const client = this.clientFor(sessionId);
-    if (!client) return 0;
-
-    if (floorId === null) {
-      // A Remote report clears the Office tag without changing floors.
-      snap.place = "REMOTE";
-      const location: LocationPayload = { sessionId, place: snap.place };
-      this.broadcastToFloor(snap.floorId ?? this.groundFloorId, S2C.LOCATION, location);
-      return 1;
-    }
-
-    // A floor report means the user is physically in the office.
-    snap.place = "OFFICE";
-    const currentFloorId = snap.floorId ?? this.groundFloorId;
-
-    if (currentFloorId !== floorId) {
-      // Consented floor change (the user opted in) — reuse elevator machinery.
-      const target = this.floors.get(floorId);
-      if (target) this.landOnDetectedFloor(client, snap, target);
-    }
-
-    // Broadcast the Office tag on the (possibly new) floor (co-located only).
-    const location: LocationPayload = { sessionId, place: "OFFICE" };
-    this.broadcastToFloor(snap.floorId ?? this.groundFloorId, S2C.LOCATION, location);
-    return 1;
   }
 
   /** Other players (excluding `sessionId`) currently on `floorId`. */

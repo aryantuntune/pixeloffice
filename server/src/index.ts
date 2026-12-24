@@ -115,13 +115,13 @@ async function main(): Promise<void> {
   // Reads open; writes admin-guarded (same pattern as admin routes).
   app.use("/api/maps", createMapsRouter());
 
-  // Location floor-report REST. A companion helper on the user's machine reports
-  // the WiFi SSID; we map it to a floor and apply it to that machine's live
-  // sessions — but ONLY to users who opted in to floor sync (the room enforces
-  // this). PRIVACY: never logs/persists the SSID or IP. Self-report has no abuse
-  // surface, so the shared secret (FLOOR_SYNC_SECRET) is optional. Honors the
-  // same trust-proxy decision as the rate limiter.
-  app.use("/api/location", createLocationRouter({ trustProxy, resolver: container.ssidFloor }));
+  app.use("/api/location", createLocationRouter({
+    trustProxy,
+    auth: container.authConfig,
+    sync: container.floorSync,
+    networks: container.floorLocation,
+    secret: process.env.FLOOR_SYNC_SECRET?.trim(),
+  }));
 
   // OAuth + session routes. With no providers configured the login/callback
   // routes 404 and /config reports an empty provider list (dev path unaffected).

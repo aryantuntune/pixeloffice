@@ -264,6 +264,7 @@ export class Connection {
     });
 
     room.onLeave((code: number) => {
+      if (this.room !== room) return;
       this.leaveHandler?.(code);
       this.room = null;
       const consented = code === CONSENTED_CLOSE_CODE || code === NORMAL_CLOSE_CODE;
@@ -283,7 +284,9 @@ export class Connection {
     }
     if (bound.has(type)) return;
     bound.add(type);
-    room.onMessage(type, (payload: unknown) => this.handlers.get(type)?.(payload));
+    room.onMessage(type, (payload: unknown) => {
+      if (room === this.room && !this.closedByUser) this.handlers.get(type)?.(payload);
+    });
   }
 
   private scheduleReconnect(): void {

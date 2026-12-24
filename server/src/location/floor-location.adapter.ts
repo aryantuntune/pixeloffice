@@ -10,9 +10,9 @@
 // This is sensitive (physical-location data), so the whole feature is built to
 // be constitution-safe (plan.md "presence, not surveillance"):
 //   * It is framework-free and lives behind the FloorLocationAdapter interface
-//     (no Colyseus/Express here — the room is the only seam that calls it).
+//     (no Colyseus/Express here).
 //   * It is OFF unless the operator configures OFFICE_SUBNETS / OFFICE_CIDRS. No
-//     env => NoopFloorLocationAdapter => everyone REMOTE/null, feature inert.
+//     env => NoopFloorLocationAdapter => unavailable, feature inert.
 //   * PRIVACY — HARD RULE: this module NEVER logs the IP, NEVER persists it, and
 //     NEVER stores a location history / movement trace / who-was-on-which-floor-
 //     when. The IP is a TRANSIENT argument to a pure classify()/detectFloorId()
@@ -29,9 +29,9 @@
 export interface FloorLocationAdapter {
   /**
    * "OFFICE" if `ip` is inside ANY configured office range (a subnet rule OR an
-   * office CIDR), else "REMOTE". Undefined/garbage IP => "REMOTE".
+   * office CIDR), else "REMOTE". Unreadable or unconfigured => null.
    */
-  classify(ip: string | undefined): "OFFICE" | "REMOTE";
+  classify(ip: string | undefined): "OFFICE" | "REMOTE" | null;
   /**
    * The floor id of the FIRST matching subnet rule, or null when the IP matches
    * no floor-specific subnet (including: matched only a floor-less OFFICE_CIDR,
@@ -40,34 +40,6 @@ export interface FloorLocationAdapter {
   detectFloorId(ip: string | undefined): string | null;
   /** True only when at least one rule parsed (the feature is actually active). */
   enabled(): boolean;
-}
-
-/**
- * Resolve the real client IP from a raw HTTP upgrade request, honoring the same
- * trust-proxy decision the REST rate limiter uses.
- *
- * SECURITY / PRIVACY: X-Forwarded-For is attacker-controlled and is only honored
- * when `trustProxy` is true (the server sits behind a vetted reverse proxy). In
- * that case the FIRST hop (the original client) is taken. When not trusted we use
- * the raw socket peer address. The returned value is transient — the caller
- * classifies it and DISCARDS it; it is never logged or persisted.
- *
- * `headers` is the request's header bag; `remoteAddress` is the socket peer.
- */
-export function clientIpFromRequest(
-  headers: Record<string, string | string[] | undefined> | undefined,
-  remoteAddress: string | undefined,
-  trustProxy: boolean,
-): string | undefined {
-  if (trustProxy && headers) {
-    const xff = headers["x-forwarded-for"];
-    const raw = Array.isArray(xff) ? xff[0] : xff;
-    if (typeof raw === "string" && raw.trim().length > 0) {
-      // The first hop is the original client (normalizeIpv4 also splits commas).
-      return raw.split(",")[0]!.trim();
-    }
-  }
-  return remoteAddress;
 }
 
 /** One parsed CIDR rule: a base address (as uint32), a prefix mask, and an
@@ -85,10 +57,10 @@ interface CidrRule {
  *   - IPv6-mapped IPv4 ("::ffff:10.1.2.3" and "::ffff:0a01:0203" rare hex form
  *     is NOT handled — only the common dotted tail) -> "10.1.2.3".
  *   - an X-Forwarded-For style comma list -> the FIRST hop (the original client).
- *   - surrounding whitespace and a bracketed/explicit port suffix on IPv4.
+ *   - surrounding whitespace and a numeric port suffix on IPv4.
  *
  * Returns null for undefined, empty, pure-IPv6, or otherwise unparseable input
- * (the caller treats null as REMOTE/no-floor). NEVER logs the value.
+ * (unavailable for classification). NEVER logs the value.
  */
 export function normalizeIpv4(ip: string | undefined): string | null {
   if (typeof ip !== "string") return null;
@@ -102,22 +74,9 @@ export function normalizeIpv4(ip: string | undefined): string | null {
   }
 
   // IPv6-mapped IPv4: "::ffff:10.1.2.3" (case-insensitive prefix).
-  const mappedIdx = s.toLowerCase().lastIndexOf("::ffff:");
-  if (mappedIdx !== -1) {
-    s = s.slice(mappedIdx + "::ffff:".length);
-  }
-
-  // Strip a trailing ":port" ONLY for a dotted-quad (IPv6 uses colons too, but
-  // we only support IPv4 matching, so anything still colon-bearing after the
-  // mapped-prefix strip and that is not a dotted quad is rejected below).
-  const colonIdx = s.indexOf(":");
-  if (colonIdx !== -1) {
-    const head = s.slice(0, colonIdx);
-    // Only treat as host:port when the head looks like a dotted quad.
-    if (/^\d{1,3}(\.\d{1,3}){3}$/.test(head)) {
-      s = head;
-    }
-  }
+  s = s.replace(/^::ffff:/i, "");
+  const port = /^(\d{1,3}(?:\.\d{1,3}){3}):(\d{1,5})$/.exec(s);
+  if (port && Number(port[2]) <= 65535) s = port[1];
 
   const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(s);
   if (!m) return null;
@@ -145,7 +104,9 @@ export function parseCidrRule(token: string, floorId: string | null): CidrRule |
   if (slash === -1) return null; // require an explicit prefix (e.g. /16, /32)
   const addr = normalizeIpv4(t.slice(0, slash));
   if (!addr) return null;
-  const prefix = Number(t.slice(slash + 1).trim());
+  const bits = t.slice(slash + 1).trim();
+  if (!/^\d{1,2}$/.test(bits)) return null;
+  const prefix = Number(bits);
   if (!Number.isInteger(prefix) || prefix < 0 || prefix > 32) return null;
   // Build the mask. A /0 means "match everything" (mask 0); avoid the JS
   // left-shift-by-32 quirk (32-bit shift counts are taken mod 32).
@@ -202,9 +163,9 @@ export class EnvFloorLocationAdapter implements FloorLocationAdapter {
       .filter((r): r is CidrRule => r !== null);
   }
 
-  classify(ip: string | undefined): "OFFICE" | "REMOTE" {
+  classify(ip: string | undefined): "OFFICE" | "REMOTE" | null {
     const dotted = normalizeIpv4(ip);
-    if (!dotted) return "REMOTE";
+    if (!dotted || !this.enabled()) return null;
     const ipInt = ipToUint32(dotted);
     for (const rule of this.subnetRules) {
       if (ruleMatches(rule, ipInt)) return "OFFICE";
@@ -232,13 +193,11 @@ export class EnvFloorLocationAdapter implements FloorLocationAdapter {
 
 /**
  * Inert adapter used when no office ranges are configured (the zero-config
- * default). Everyone is REMOTE / no floor, and enabled() is false so the room
- * can treat the whole feature as off. The toggle still works for the user — it
- * simply always resolves to REMOTE.
+ * default). No observation is available, so no badge or move is appropriate.
  */
 export class NoopFloorLocationAdapter implements FloorLocationAdapter {
-  classify(): "OFFICE" | "REMOTE" {
-    return "REMOTE";
+  classify(): null {
+    return null;
   }
   detectFloorId(): string | null {
     return null;

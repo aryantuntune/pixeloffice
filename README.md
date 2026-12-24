@@ -128,11 +128,10 @@ Everything below is **built and working today** in the zero-config dev experienc
   Check-out** actions. PixelOffice never stores your password.
 - **OAuth sign-in (optional).** Google / Microsoft OAuth replace the dev login behind
   the same `AuthProvider` interface; JWT sessions with RBAC.
-- **Opt-in office floor detection.** In Settings, a user can enable "sync my floor to
-  where I'm sitting." The server maps their client IP (subnet-based) to **Office /
-  Remote** and, when Office, to a floor — then moves them there via the normal
-  consented floor-change machinery. OFF by default; stores only the current tag +
-  floor, never IPs or a location history.
+- **Opt-in office floor detection.** Settings → Sync my floor shares an Office or
+  Remote badge for this login. A network check or an explicitly paired Wi-Fi
+  helper can move you to a detected floor. Repeat readings leave a voluntary
+  elevator trip alone. Turning sync off clears the badge without moving you.
 - **In-browser Map Studio.** A floor designer to edit the building (areas, desks,
   furniture, elevators), validate it, save, and activate it for new joins.
 - **Admin console.** The ⚙ Admin button opens a modal (plain REST) to create events,
@@ -283,8 +282,14 @@ or modify existing Redis data.
 |---|---|---|
 | `OFFICE_SUBNETS` | _(unset)_ | Comma-separated `CIDR=floorId` pairs (e.g. `10.1.0.0/16=floor-1`); maps a subnet to a floor. IPv4 only. |
 | `OFFICE_CIDRS` | _(unset)_ | Extra office ranges with no specific floor (classify Office, but don't move a floor). |
+| `SSID_FLOOR_MAP` | _(unset)_ | Optional ordered Wi-Fi substring to active floor ID rules, such as `studio=ground,annex=floor-1`. |
+| `FLOOR_SYNC_SECRET` | _(unset)_ | Optional deployment secret required on both helper requests, in addition to pairing. |
 
-With neither set the feature is inert: the toggle resolves Remote and nobody moves.
+With no mappings the feature reports unavailable and leaves the avatar in place.
+Use verified HTTPS outside direct loopback development. A trusted proxy must
+overwrite forwarded headers and send the original protocol and client address.
+See [floor sync setup and migration](docs/SSID-FLOOR-SYNC.md) and
+[the optional Wi-Fi helper](companion/README.md).
 
 ### Serving, CORS & rate limit
 

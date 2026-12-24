@@ -107,7 +107,7 @@ There is **no `@colyseus/schema` state sync** — everything is plain JSON messa
 | Auth | `auth/auth-provider.ts`, `jwt*.ts`, `oauth-provider.ts`, `google-oauth.provider.ts`, `microsoft-oauth.provider.ts`, `oauth-state.ts`, `rbac.ts`, `middleware.ts`, `auth-config.ts`, `super-admins.ts`, `greythr/*` | `AuthProvider` + JWT/OAuth/greytHR providers; RBAC via `ADMIN_EMAILS`; `createAdminGuard` (no-op unless `AUTH_REQUIRED`). |
 | Calendar | `integrations/calendar/{calendar-adapter,mock-calendar.adapter,google-calendar.adapter,composite-calendar.adapter}.ts`, `auth/google-token.store.ts` | `CalendarAdapter` interface; mock (admin-seeded) overlaid with real Google when configured. |
 | HR / attendance | `integrations/hr/{hr-adapter,mock-greythr.adapter,greythr-ess-attendance.adapter,attendance.service}.ts`, `integrations/greythr/greythr-ess.client.ts` | `HrAdapter` interface; framework-free explicit-action attendance state machine; greytHR ESS client (single egress). |
-| Location | `location/floor-location.adapter.ts` | Opt-in IP→Office/Remote+floor classification from `OFFICE_SUBNETS`/`OFFICE_CIDRS`. |
+| Location | `location/{floor-location.adapter,ssid-floor,floor-sync.service}.ts`, `http/location.routes.ts` | Opt-in classification, one-use tickets and an optional companion bound to one live consent. |
 | Maps | `maps/map-repository.ts` | `MapRepository` (in-memory, seeded with `buildDefaultBuilding()`); active building for new joins. |
 | Games | `games/pool/*` | Server-authoritative 8-ball pool (physics, rules, AI, deterministic PRNG); ping-pong / tic-tac-toe / connect-four live in the room. |
 | Persistence | `persistence/{database,redis,factories}.ts`, `auth/google-token.store.ts`, `repositories/{user.repository,postgres-user.repository}.ts`, `db/init.sql` | Postgres for identities and Redis for Calendar grants behind interfaces, in-memory defaults; factories select + fall back. |
@@ -162,7 +162,7 @@ Declared once in `shared/src/protocol.ts` as `C2S` (client→server) and `S2C`
 **S2C:** `WELCOME`, `PLAYER_JOINED`, `PLAYER_LEFT`, `PLAYER_MOVED`,
 `PLAYER_TELEPORTED`, `PLAYER_UPDATED`, `PRESENCE`, `CHAT`, `EMOTE`, `EVENT_CREATED`,
 `EVENT_UPDATED`, `EVENT_ENDED`, `FLOOR_CHANGED`, `MEETING_STARTED`, `MEETING_ENDED`,
-`TOAST`, `GAME_UPDATE`, `LOCATION`.
+`TOAST`, `GAME_UPDATE`, `LOCATION`, `FLOOR_SYNC_CODE`.
 
 Key flows:
 
@@ -186,9 +186,11 @@ Key flows:
 - **Games** → `JOIN_GAME` / `LEAVE_GAME` / `GAME_INPUT` drive server-authoritative game
   state rebroadcast as `GAME_UPDATE`. Stations: `lounge:pool`, `lounge:ping-pong`,
   `lounge:tic-tac-toe`, `lounge:connect-four`.
-- **Floor sync** → `SET_LOCATION_SYNC { enabled }`; the server classifies the IP and
-  replies with `LOCATION` (and, when Office + a different floor, a consented
-  `FLOOR_CHANGED`). Opt-out clears the tag and never moves the avatar.
+- **Floor sync** → `SET_LOCATION_SYNC { enabled, consentId? }` enables a single
+  live session. Its private `FLOOR_SYNC_CODE` can carry a short-lived network
+  ticket. Explicit `request: "pair"` creates a one-use code. Only changed, valid
+  observations can move an opted-in user. Floor-scoped `LOCATION` carries the
+  badge. Opt-out revokes all credentials, clears the tag and never moves the avatar.
 
 Geometry (areas/solid/desks/portals) is fetched from `GET /api/maps/active`, not carried
 in `WELCOME` (which holds only the lightweight floor list). Abuse guards: per-session
