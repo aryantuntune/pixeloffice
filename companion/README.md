@@ -1,5 +1,10 @@
 # PixelOffice floor-sync companion
 
+> **For isolated testing only during the pairing upgrade.** The legacy server can
+> match several opted-in sessions at one network address. Some versions of
+> Settings do not display the code. Keep sync off on shared networks until the
+> session-only server and updated browser and helper are installed together.
+
 A tiny, zero-dependency helper that reads your computer's current **WiFi network
 name (SSID)** and tells your PixelOffice server which physical floor you're on,
 so your in-office avatar lands on the right floor automatically.
@@ -15,8 +20,9 @@ This is deliberately small and boring:
 - It reads **only** the WiFi network name (SSID) from your OS — nothing else. No
   keystrokes, no mouse, no screenshots, no productivity tracking.
 - The SSID is sent to **your** PixelOffice server, mapped to a floor id, and
-  immediately **discarded**. The server never logs or persists the SSID or your
-  IP, and keeps no location history.
+  immediately **discarded**. Application diagnostics omit network names and
+  addresses. The legacy room still holds the socket address in memory for
+  matching until disconnect.
 - It does **nothing** unless you turn on **"Sync my floor to where I'm sitting"**
   in PixelOffice Settings. That opt-in is what lets a report move your avatar.
   Turn it off any time and reports are ignored.
@@ -97,15 +103,21 @@ quiet on the network and in your terminal. Press `Ctrl+C` to stop.
   SPAirPortDataType`, and `wdutil info` (newer macOS deprecated `airport`).
 - **Windows:** `netsh wlan show interfaces` (the `SSID` line, not `BSSID`).
 
-If it can't read an SSID (e.g. you're on Ethernet or WiFi is off), it stays
-quiet and keeps polling — nothing breaks.
+If Wi-Fi is off or the operating system cannot read a network name, the helper
+has no observation to report.
 
 ## Troubleshooting
 
-- **`matched: 0` in the logs / nothing happens:** you haven't enabled "Sync my
-  floor" in PixelOffice Settings, or no browser tab is open on this machine. If
-  you're behind shared WiFi / a VPN / Docker / multiple tabs, set
-  `FLOOR_SYNC_PAIR_CODE` to the code shown in Settings (see "Pairing code").
-- **`401` rejected:** the server requires `FLOOR_SYNC_SECRET`; set it to match.
-- **"could not reach ..." warnings:** the server URL is wrong or the server is
-  down. The companion keeps retrying.
+- **"Floor sync server responded" but the avatar stays put.** This line confirms
+  that the server answered. It does not confirm which session received the
+  report. Check that the intended tab is open, that **Sync my floor** is
+  enabled and that your network is mapped to an existing floor. An avatar
+  already on that floor may have no reason to move. The helper omits match
+  counts, network names and floor details from its output.
+- **Shared office network or multiple tabs.** The current fallback can match
+  other opted-in sessions. Leave sync off and use the in-office elevators until
+  the session-only pairing rollout is complete.
+- **"Floor sync authorization failed."** Verify the configured deployment
+  secret with the operator. Keep it out of support messages and screenshots.
+- **"Cannot reach the office."** Check the configured server and network
+  connection. If the process has stopped, restart it after correcting the setup.

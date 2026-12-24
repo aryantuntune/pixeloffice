@@ -20,6 +20,8 @@ beforeEach(() => {
   vi.stubEnv("LOG_LEVEL", "debug");
   lines.length = 0;
   vi.spyOn(console, "log").mockImplementation(capture);
+  vi.spyOn(console, "info").mockImplementation(capture);
+  vi.spyOn(console, "debug").mockImplementation(capture);
   vi.spyOn(console, "warn").mockImplementation(capture);
   vi.spyOn(console, "error").mockImplementation(capture);
 });
