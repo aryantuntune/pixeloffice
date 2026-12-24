@@ -17,7 +17,7 @@
 import type { Department } from "@pixeloffice/shared";
 import type {
   WhiteboardElement,
-  WhiteboardStateS2C,
+  WhiteboardStateChunkS2C,
   WhiteboardUpdateS2C,
   WhiteboardClearS2C,
 } from "@pixeloffice/shared";

@@ -12,6 +12,7 @@
 // ---------------------------------------------------------------------------
 
 import Phaser from "phaser";
+import type { FloorFrame } from "../floor-view";
 import {
   EMOTE_EMOJI,
   MAIN_OFFICE_FLOOR_ID,
@@ -132,6 +133,8 @@ export class OfficeScene extends Phaser.Scene {
   private wasd!: Record<"up" | "down" | "left" | "right", Phaser.Input.Keyboard.Key>;
   /** While true the local avatar ignores keyboard (chat input focused). */
   private inputLocked = false;
+  private floorPending = false;
+  private finishFade?: () => void;
   private lastArea = "Hallway";
   /** Timestamp of the last pointerdown on the self avatar (double-click detect). */
   private lastSelfClickAt = 0;
@@ -204,7 +207,7 @@ export class OfficeScene extends Phaser.Scene {
   }
 
   update(): void {
-    if (this.inputLocked) return;
+    if (this.inputLocked || this.floorPending) return;
 
     if (Phaser.Input.Keyboard.JustDown(this.keyE)) {
       this.triggerInteraction();
@@ -570,6 +573,8 @@ export class OfficeScene extends Phaser.Scene {
         a.stepTween = undefined;
         this.applyDepth(a);
         this.moveTags(a);
+        // A late stop on the old floor must not overwrite the new landing.
+        if (this.floorPending) return;
         this.reportArea(a);
         // If a movement key is still held the next update() continues walking;
         // otherwise settle to idle and tell the server we stopped.
@@ -690,35 +695,34 @@ export class OfficeScene extends Phaser.Scene {
     this.inputLocked = locked;
   }
 
-  /**
-   * Swap the rendered world to a different floor (multi-floor support). The UI
-   * bridge calls this on FLOOR_CHANGED (and may call it once right after WELCOME
-   * to load the player's authoritative floor geometry fetched from /api/maps).
-   *
-   * It tears down the current floor's world + ALL avatars, rebuilds the world for
-   * the new floor, re-creates the local avatar at `self` (x/y already set by the
-   * server for the destination floor), adds every co-located remote player, and
-   * snaps the camera to the local avatar behind a quick fade (instant under
-   * reduced-motion). Human agency is intact: the SERVER decided the floor change
-   * after the player's own committed step onto a portal; this only renders it.
-   *
-   * @param floor  the destination Floor geometry (areas/solid/desks/portals).
-   * @param self   the local player's snapshot ON the new floor (authoritative x/y/dir).
-   * @param others co-located remote players already on the new floor.
-   */
-  apiLoadFloor(floor: Floor, self: PlayerSnapshot, others: PlayerSnapshot[]): void {
-    const swap = () => this.rebuildForFloor(floor, self, others);
+  setFloorPending(pending: boolean): void {
+    this.floorPending = pending;
+  }
+
+  /** The bridge supplies the latest frame when the camera is ready to swap. */
+  apiLoadFloor(read: () => FloorFrame | null): void {
     const cam = this.cameras.main;
+    const event = Phaser.Cameras.Scene2D.Events.FADE_OUT_COMPLETE;
+    if (this.finishFade) {
+      cam.off(event, this.finishFade);
+      this.finishFade = undefined;
+    }
+    const swap = () => {
+      const frame = read();
+      if (frame) this.rebuildForFloor(frame.floor, frame.self, frame.others);
+    };
     if (this.reducedMotion) {
+      cam.fadeEffect.reset();
       swap();
       return;
     }
-    // Fade out, rebuild while black, then fade back in (a clean lift feel).
-    cam.fadeOut(FLOOR_FADE_MS, 14, 17, 22);
-    cam.once(Phaser.Cameras.Scene2D.Events.FADE_OUT_COMPLETE, () => {
+    this.finishFade = () => {
+      this.finishFade = undefined;
       swap();
       cam.fadeIn(FLOOR_FADE_MS, 14, 17, 22);
-    });
+    };
+    cam.once(event, this.finishFade);
+    cam.fadeOut(FLOOR_FADE_MS, 14, 17, 22);
   }
 
   /** Tear down the old floor + every avatar, then rebuild for the new floor. */

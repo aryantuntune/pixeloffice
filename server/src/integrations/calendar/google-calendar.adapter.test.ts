@@ -336,7 +336,8 @@ describe("GoogleCalendarAdapter — create Google Meet-backed events", () => {
       startTime: NOW + 60_000,
       endTime: NOW + 31 * 60_000,
       roomName: "Meeting Room B",
-      attendeeEmails: ["a@example.com", "b@example.com"],
+      attendeeEmails: ["a@example.com", "b@example.com", " A@example.com ", "room@example.com"],
+      roomEmail: " Room@Example.com ",
     });
 
     expect(meeting).toMatchObject({
@@ -360,7 +361,10 @@ describe("GoogleCalendarAdapter — create Google Meet-backed events", () => {
       location: "PixelOffice - Meeting Room B",
       start: { dateTime: iso(NOW + 60_000) },
       end: { dateTime: iso(NOW + 31 * 60_000) },
-      attendees: [{ email: "a@example.com" }, { email: "b@example.com" }],
+      attendees: [
+        { email: "a@example.com" }, { email: "b@example.com" },
+        { email: "room@example.com", resource: true },
+      ],
     });
     expect(body.conferenceData.createRequest.requestId).toMatch(/^pixeloffice-/);
   });

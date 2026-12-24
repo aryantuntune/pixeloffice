@@ -11,8 +11,9 @@ import Phaser from "phaser";
 import type { Direction, Floor, PlayerSnapshot, PresenceState } from "@pixeloffice/shared";
 import { BG_COLOR_NUM } from "./constants";
 import { OfficeScene } from "./scene";
+import type { FloorRenderer } from "../floor-view";
 
-export interface OfficeGameHandle {
+export interface OfficeGameHandle extends FloorRenderer {
   addPlayer(p: PlayerSnapshot): void; // remote players only
   removePlayer(sessionId: string): void;
   /** Apply a profile change (name/department/avatar) to any player, incl. self. */
@@ -43,21 +44,6 @@ export interface OfficeGameHandle {
   setNpcVisibility(visible: boolean): void;
   /** When on, skip decorative tweens (emote bounce, camera pan, dust, steam). */
   setReducedMotion(on: boolean): void;
-  /**
-   * Swap the rendered world to a different floor (multi-floor support).
-   *
-   * Call this on the network FLOOR_CHANGED message — and OPTIONALLY once right
-   * after WELCOME to load the player's authoritative floor geometry (fetched
-   * from `GET /api/maps/active`, then look up `building.floors` by `self.floorId`).
-   *
-   * It tears down the current floor's world + every avatar, rebuilds the world
-   * for `floor`, re-creates the local avatar at `self` (the server already set
-   * `self.x/y/dir` for the destination floor), adds the co-located `others`, and
-   * snaps the camera to the local avatar behind a quick fade (instant under
-   * reduced-motion). It NEVER auto-walks an avatar — the server already decided
-   * the floor change from the player's own committed step (human agency).
-   */
-  setActiveFloor(floor: Floor, self: PlayerSnapshot, others: PlayerSnapshot[]): void;
   /** The floor id currently being rendered (for a minimap / floor readout). */
   currentFloorId(): string;
   destroy(): void;
@@ -177,8 +163,11 @@ function makeHandle(game: Phaser.Game, scene: OfficeScene): OfficeGameHandle {
     setReducedMotion(on) {
       scene.apiSetReducedMotion(on);
     },
-    setActiveFloor(floor, self, others) {
-      scene.apiLoadFloor(floor, self, others);
+    setFloorPending(pending) {
+      scene.setFloorPending(pending);
+    },
+    setActiveFloor(read) {
+      scene.apiLoadFloor(read);
     },
     currentFloorId() {
       return scene.apiCurrentFloorId();

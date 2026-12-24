@@ -223,7 +223,11 @@ export class Store {
     this.emit();
   }
 
-  /** Convenience: the local player snapshot, if known. */
+  /** Roster for a fresh game scene, excluding the separately rendered self. */
+  otherPlayers(): PlayerSnapshot[] {
+    return [...this.state.players.values()].filter((p) => p.sessionId !== this.state.selfId);
+  }
+
   self(): PlayerSnapshot | undefined {
     return this.state.players.get(this.state.selfId);
   }
