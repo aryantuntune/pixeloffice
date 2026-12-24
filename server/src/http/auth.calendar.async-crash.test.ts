@@ -10,6 +10,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import express from "express";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
+import { requestErrorHandler } from "./request-error";
 import { createAuthRouter, type GoogleCalendarConnectDeps } from "./auth.routes";
 import type { AuthConfig } from "../auth/auth-config";
 import { JwtService } from "../auth/jwt.service";
@@ -65,10 +66,7 @@ describe("async route rejection does not crash the process", () => {
     const app = express();
     app.use(express.json());
     app.use("/api/auth", createAuthRouter({ config, users: new InMemoryUserRepository(), googleCalendar }));
-    // Same terminal error handler shape as server/src/index.ts.
-    app.use((_err: unknown, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
-      res.status(500).json({ error: "Internal server error" });
-    });
+    app.use(requestErrorHandler);
 
     server = createServer(app);
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));

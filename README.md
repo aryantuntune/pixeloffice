@@ -229,6 +229,21 @@ REDIS_URL=redis://localhost:6379 \
 npm run dev                       # the office now persists users + latest presence
 ```
 
+### Operational diagnostics
+
+Application failures use fixed categories such as `http.request_failed`,
+`calendar.create_fallback` and `redis.health_failed`. Some include a numeric
+HTTP status. The room emits no join, leave, movement or meeting activity logs.
+Raising `LOG_LEVEL` does not enable request bodies, private values or raw
+exception dumps. Each HTTP limiter uses its own in-memory key for bucketing.
+Idle buckets expire without further requests.
+
+Check infrastructure separately. Disable body and authorization-header logging
+in proxies, traces and crash reports. Avoid logging query strings, WebSocket
+payloads and client addresses. Limit access and set an appropriate retention
+period for externally managed logs. This change does not erase historical logs
+or modify existing Redis data.
+
 ### Opt-in floor detection
 
 | Variable | Default | Purpose |

@@ -19,7 +19,7 @@ import express, { type Express, type NextFunction, type Request, type Response }
 export interface StaticClientOptions {
   /** Absolute path to the built client (client/dist). Auto-detected if omitted. */
   distDir?: string;
-  /** Logger for the resolved path / warnings. Default: console. */
+  /** Logger for startup status and warnings. Default: console. */
   logger?: Pick<Console, "log" | "warn">;
 }
 
@@ -50,10 +50,7 @@ export function mountStaticClient(app: Express, options: StaticClientOptions = {
   const indexHtml = path.join(distDir, "index.html");
 
   if (!existsSync(indexHtml)) {
-    log.warn(
-      `[static-client] SERVE_CLIENT is on but no build found at ${distDir} — ` +
-        "run `npm run build -w client`. Serving API only.",
-    );
+    log.warn("[static-client] build missing. Run npm run build -w client before serving.");
     return false;
   }
 
@@ -69,6 +66,6 @@ export function mountStaticClient(app: Express, options: StaticClientOptions = {
     res.sendFile(indexHtml);
   });
 
-  log.log(`[static-client] serving client build from ${distDir}`);
+  log.log("[static-client] serving client build");
   return true;
 }

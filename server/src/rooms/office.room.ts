@@ -110,14 +110,11 @@ import {
   type PoolLifecycleResult,
 } from "../games/pool";
 import { container } from "../container";
-import { createLogger } from "../logging/logger";
 import { TokenBucket } from "../http/rate-limit";
 import { SlotAllocator } from "./slot-allocator";
 import { NpcService, mulberry32, npcConfigFromEnv } from "../npcs/npc.service";
 import type { NpcEffect } from "../npcs/npc.service";
 import { clientIpFromRequest } from "../location/floor-location.adapter";
-
-const log = createLogger("room");
 
 const TICK_MS = 3000;
 const MAX_CHAT = 140;
@@ -484,7 +481,6 @@ export class OfficeRoom extends Room {
       // A meeting already active at join time is delivered via WELCOME.meeting;
       // skip the redundant (and out-of-order) MEETING_STARTED before WELCOME.
       if (this.joining.has(sessionId)) return;
-      log.info("meeting started for participant", { meetingId: meeting.id, title: meeting.title, sessionId });
       client.send(S2C.MEETING_STARTED, { meeting });
     };
     presence.on("meeting-started", this.onMeetingStarted);
@@ -505,7 +501,6 @@ export class OfficeRoom extends Room {
       // on that floor's map for anchors to resolve.
       const floorId = this.eventFloor.get(event.id) ?? this.mainOfficeFloorId;
       this.eventFloor.set(event.id, floorId);
-      log.info("social event created", { type: event.type, title: event.title, area: event.areaName, floorId });
       this.broadcastToFloor(floorId, S2C.EVENT_CREATED, { event });
       const toast: ToastPayload = {
         message: `☕ ${event.title} started — join in the ${event.areaName}!`,
@@ -540,11 +535,6 @@ export class OfficeRoom extends Room {
       this.groundFloorId = (newBuilding.floors.find((f) => f.index === 0) ?? newBuilding.floors[0]).id;
       this.spawnFloorId = this.floors.has(SPAWN_FLOOR_ID) ? SPAWN_FLOOR_ID : this.groundFloorId;
       this.mainOfficeFloorId = this.floors.has(MAIN_OFFICE_FLOOR_ID) ? MAIN_OFFICE_FLOOR_ID : this.groundFloorId;
-
-      log.info("active building updated live across all sessions", {
-        buildingId: newBuilding.id,
-        floors: newBuilding.floors.length,
-      });
 
       const summary: BuildingSummary = {
         id: newBuilding.id,
@@ -680,19 +670,12 @@ export class OfficeRoom extends Room {
     this.joining.delete(client.sessionId);
 
     this.refreshRoom(client.sessionId);
-    log.info("player joined", {
-      name: identity.name,
-      department: identity.department,
-      sessionId: client.sessionId,
-      online: this.players.size,
-    });
   }
 
   onLeave(client: Client): void {
     const sessionId = client.sessionId;
     const leaving = this.players.get(sessionId);
     const leavingFloorId = leaving?.floorId ?? this.groundFloorId;
-    log.info("player left", { name: leaving?.name, sessionId, online: this.players.size - 1 });
     container.presence.untrack(sessionId);
     container.events.removeParticipant(sessionId);
     
@@ -822,9 +805,7 @@ export class OfficeRoom extends Room {
     // Colyseus disconnects the client (code 4002) on any unrecognised type, so a
     // newer client that adds an additive protocol message against a not-yet-
     // upgraded server would be hard-kicked. Drop it silently instead.
-    this.onMessage("*", (client, type) => {
-      log.warn("ignored unknown message", { type: String(type), sessionId: client.sessionId });
-    });
+    this.onMessage("*", () => {});
   }
 
   /** Spend one token from a per-session bucket; true = allowed, false = drop. */
@@ -938,12 +919,6 @@ export class OfficeRoom extends Room {
       events: this.activeEventsOnFloor(toFloorId, now),
     };
     client.send(S2C.FLOOR_CHANGED, payload);
-
-    log.info("player changed floor", {
-      sessionId: client.sessionId,
-      from: fromFloorId,
-      to: toFloorId,
-    });
   }
 
   private handleSetStatus(client: Client, payload: SetStatusPayload): void {

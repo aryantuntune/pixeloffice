@@ -22,7 +22,6 @@ import "./load-env";
 // terminal error handler below instead. Must load before any router is built.
 import "express-async-errors";
 import { createServer } from "node:http";
-import { networkInterfaces } from "node:os";
 import express from "express";
 import cors from "cors";
 import { Server } from "colyseus";
@@ -35,6 +34,7 @@ import { createLocationRouter } from "./http/location.routes";
 import { createAuthRouter } from "./http/auth.routes";
 import { createHrRouter, type SessionUser } from "./http/hr.routes";
 import { createLiveKitRouter } from "./http/livekit.routes";
+import { requestErrorHandler } from "./http/request-error";
 import { createRateLimiter } from "./http/rate-limit";
 import { mountStaticClient, shouldServeClient } from "./http/static-client";
 import { installShutdown } from "./lifecycle/shutdown";
@@ -224,24 +224,7 @@ async function main(): Promise<void> {
     mountStaticClient(app);
   }
 
-  // Terminal error handler: log server-side, return a generic JSON body. Without
-  // this Express's default finalhandler serializes err.stack (absolute paths,
-  // internal frames) into the response — reachable unauthenticated by POSTing
-  // malformed JSON to any /api route. Never echo err.message/err.stack.
-  app.use((err: unknown, _req: express.Request, res: express.Response, next: express.NextFunction) => {
-    console.error("[PixelOffice] unhandled request error:", err);
-    if (res.headersSent) {
-      next(err);
-      return;
-    }
-    const status =
-      typeof err === "object" && err !== null && "status" in err && typeof (err as { status: unknown }).status === "number"
-        ? (err as { status: number }).status
-        : typeof err === "object" && err !== null && "statusCode" in err && typeof (err as { statusCode: unknown }).statusCode === "number"
-          ? (err as { statusCode: number }).statusCode
-          : 500;
-    res.status(status).json({ error: "Internal server error" });
-  });
+  app.use(requestErrorHandler);
 
   const httpServer = createServer(app);
 
@@ -257,16 +240,9 @@ async function main(): Promise<void> {
 
   gameServer.define(ROOM_NAME, OfficeRoom);
 
-  // Bind on all interfaces (Node's default for listen(PORT)) so LAN devices can
-  // reach the API/ws at http://<lan-ip>:PORT, matching the client's host-derived
-  // dial target. Log the LAN address too so it's obvious the network is exposed.
+  // Keep the binding visible without disclosing host addresses.
   httpServer.listen(PORT, () => {
-    const lan = lanAddress();
-    console.log(
-      `[PixelOffice] server listening on http://localhost:${PORT} ` +
-        (lan ? `(LAN: http://${lan}:${PORT}) ` : "") +
-        `(ws room "${ROOM_NAME}", REST under /api)`,
-    );
+    console.log(`[PixelOffice] listening on all interfaces, port ${PORT} (ws room "${ROOM_NAME}", REST under /api)`);
   });
 
   // Graceful shutdown: broadcast a restart toast, drain Colyseus, close HTTP,
@@ -294,15 +270,4 @@ function readPort(): number {
   const raw = process.env.PORT;
   const parsed = raw ? Number.parseInt(raw, 10) : NaN;
   return Number.isFinite(parsed) && parsed > 0 ? parsed : DEFAULT_SERVER_PORT;
-}
-
-/** First non-internal IPv4 address (the LAN IP teammates dial), or null if
- *  none is found. Display-only — the server already binds on all interfaces. */
-function lanAddress(): string | null {
-  for (const addrs of Object.values(networkInterfaces())) {
-    for (const addr of addrs ?? []) {
-      if (addr.family === "IPv4" && !addr.internal) return addr.address;
-    }
-  }
-  return null;
 }

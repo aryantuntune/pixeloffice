@@ -14,6 +14,7 @@
 // the database connection it owns.
 // ---------------------------------------------------------------------------
 
+import { diagnostic } from "../logging/logger";
 import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
@@ -98,9 +99,7 @@ export class Database {
     this.autoMigrate = config.autoMigrate ?? true;
     // A pool-level error handler prevents an idle client error from crashing
     // the process (plan: recover from service restarts / graceful degradation).
-    this.pool.on("error", (err) => {
-      console.error("[PixelOffice][db] idle client error:", err.message);
-    });
+    this.pool.on("error", () => diagnostic("postgres.client_failed"));
   }
 
   /**
@@ -135,11 +134,8 @@ export class Database {
     try {
       await this.pool.query("SELECT 1");
       return true;
-    } catch (err) {
-      console.error(
-        "[PixelOffice][db] health check failed:",
-        err instanceof Error ? err.message : String(err),
-      );
+    } catch {
+      diagnostic("postgres.health_failed");
       return false;
     }
   }

@@ -18,6 +18,7 @@
 // connection on shutdown.
 // ---------------------------------------------------------------------------
 
+import { diagnostic } from "../logging/logger";
 import { Database } from "./database";
 import { RedisStore } from "./redis";
 import {
@@ -69,12 +70,8 @@ export async function createUserRepository(
 
   try {
     await database.migrate();
-  } catch (err) {
-    console.warn(
-      "[PixelOffice] Postgres reachable but schema migration failed — " +
-        "falling back to in-memory user storage:",
-      err instanceof Error ? err.message : String(err),
-    );
+  } catch {
+    diagnostic("postgres.migration_fallback");
     await safeEnd(database);
     return { repository: new InMemoryUserRepository(), database: null, backend: "memory" };
   }

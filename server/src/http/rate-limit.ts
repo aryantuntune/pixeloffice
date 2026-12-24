@@ -13,6 +13,7 @@
 // algorithm itself (TokenBucket) is framework-free and unit-tested directly.
 // ---------------------------------------------------------------------------
 
+import { createHmac, randomBytes } from "node:crypto";
 import type { NextFunction, Request, Response } from "express";
 
 export interface RateLimitOptions {
@@ -143,17 +144,26 @@ export function createRateLimiter(options: RateLimitOptions = {}) {
   const trustProxy = options.trustProxy ?? false;
   const keyFor = options.keyFor ?? ((req: Request) => clientIp(req, trustProxy));
   const now = options.now ?? (() => Date.now());
-  const sweepIntervalMs = options.sweepIntervalMs ?? DEFAULT_SWEEP_MS;
+  const sweepIntervalMs = Math.max(1, options.sweepIntervalMs ?? DEFAULT_SWEEP_MS);
+  // A caller's address is needed only while choosing a bucket. Each limiter
+  // has an independent, ephemeral key and never stores the source value.
+  const secret = randomBytes(32);
 
   const buckets = new Map<string, TokenBucket>();
-  let lastSweep = now();
+  let timer: NodeJS.Timeout | undefined;
 
-  function sweep(at: number): void {
-    if (at - lastSweep < sweepIntervalMs) return;
-    lastSweep = at;
-    for (const [key, bucket] of buckets) {
-      if (bucket.isFull(at)) buckets.delete(key);
-    }
+  // One timer for the collection. Idle buckets expire even if traffic stops.
+  function scheduleSweep(): void {
+    if (timer || !buckets.size) return;
+    timer = setTimeout(() => {
+      timer = undefined;
+      const at = now();
+      for (const [key, bucket] of buckets) {
+        if (bucket.isFull(at)) buckets.delete(key);
+      }
+      scheduleSweep();
+    }, sweepIntervalMs);
+    timer.unref();
   }
 
   const middleware = (req: Request, res: Response, next: NextFunction): void => {
@@ -162,13 +172,12 @@ export function createRateLimiter(options: RateLimitOptions = {}) {
       return;
     }
     const at = now();
-    sweep(at);
-
-    const key = keyFor(req);
+    const key = createHmac("sha256", secret).update(keyFor(req)).digest("base64url");
     let bucket = buckets.get(key);
     if (!bucket) {
       bucket = new TokenBucket(capacity, windowMs, at);
       buckets.set(key, bucket);
+      scheduleSweep();
     }
 
     if (bucket.tryRemove(at)) {

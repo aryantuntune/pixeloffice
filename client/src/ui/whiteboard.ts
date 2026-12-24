@@ -149,7 +149,6 @@ export function mountWhiteboard(parent: HTMLElement, deps: WhiteboardDeps): Whit
   }
 
   function open(board: Department): void {
-    console.log("[Whiteboard] Opening board", board);
     if (currentBoard === board) return;
     if (currentBoard) closeQuietly();
 
@@ -225,7 +224,6 @@ export function mountWhiteboard(parent: HTMLElement, deps: WhiteboardDeps): Whit
   const receivedChunks = new Map<string, WhiteboardStateChunkS2C[]>();
 
   function handleStateChunk(payload: WhiteboardStateChunkS2C): void {
-    console.log("[Whiteboard] Received chunk", payload.chunkIndex + 1, "/", payload.totalChunks);
     if (payload.board !== currentBoard) return;
 
     if (!receivedChunks.has(payload.board)) receivedChunks.set(payload.board, []);
@@ -245,13 +243,11 @@ export function mountWhiteboard(parent: HTMLElement, deps: WhiteboardDeps): Whit
     }
   }
   function handleUpdate(payload: WhiteboardUpdateS2C): void {
-    console.log("[Whiteboard] Received update", payload.board, payload.elements.length, "elements");
     if (payload.board !== currentBoard) return;
     reconcileIn(payload.elements);
     island?.updateScene([...merged.values()]);
   }
   function handleClear(payload: WhiteboardClearS2C): void {
-    console.log("[Whiteboard] Received clear", payload.board);
     if (payload.board !== currentBoard) return;
     applyClearLocally();
   }

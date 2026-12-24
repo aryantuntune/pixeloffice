@@ -90,8 +90,8 @@ export async function gracefulShutdown(deps: ShutdownDeps): Promise<void> {
       try {
         const toast: ToastPayload = { message: restartMessage, kind: "broadcast" };
         room.broadcast(S2C.TOAST, toast);
-      } catch (err) {
-        log.error("[shutdown] failed to broadcast restart toast", err);
+      } catch {
+        log.error("[shutdown] failed to broadcast restart toast");
       }
     }
 
@@ -99,8 +99,8 @@ export async function gracefulShutdown(deps: ShutdownDeps): Promise<void> {
     //    exit=false so WE control process termination after closing the rest.
     try {
       await deps.gameServer.gracefullyShutdown(false);
-    } catch (err) {
-      log.error("[shutdown] colyseus gracefullyShutdown error", err);
+    } catch {
+      log.error("[shutdown] colyseus gracefullyShutdown error");
     }
 
     // 4. Close the shared HTTP server (REST + ws transport live here).
@@ -114,8 +114,8 @@ export async function gracefulShutdown(deps: ShutdownDeps): Promise<void> {
 
     log.log("[shutdown] clean shutdown complete");
     exit(0);
-  } catch (err) {
-    log.error("[shutdown] unexpected error during shutdown", err);
+  } catch {
+    log.error("[shutdown] unexpected error during shutdown");
     exit(1);
   }
 }
@@ -145,12 +145,12 @@ function closeHttp(server: HttpServerLike, log: Pick<Console, "error">): Promise
         // Colyseus's gracefullyShutdown() already closes the shared server;
         // a second close reports ERR_SERVER_NOT_RUNNING — that's success here.
         if (err && err.code !== "ERR_SERVER_NOT_RUNNING") {
-          log.error("[shutdown] http close error", err);
+          log.error("[shutdown] http close error");
         }
         resolve();
       });
-    } catch (err) {
-      log.error("[shutdown] http close threw", err);
+    } catch {
+      log.error("[shutdown] http close threw");
       resolve();
     }
   });
@@ -163,7 +163,7 @@ async function closeClosable(c: ClosableLike, log: Pick<Console, "error">): Prom
     } else if (typeof c.end === "function") {
       await c.end();
     }
-  } catch (err) {
-    log.error("[shutdown] error closing resource", err);
+  } catch {
+    log.error("[shutdown] error closing resource");
   }
 }

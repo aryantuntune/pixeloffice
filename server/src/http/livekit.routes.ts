@@ -3,6 +3,7 @@
 // Framework-free router mounted at /api/livekit.
 // ---------------------------------------------------------------------------
 
+import { diagnostic } from "../logging/logger";
 import { Router, type Request, type Response } from "express";
 import { AccessToken } from "livekit-server-sdk";
 
@@ -57,8 +58,8 @@ export function createLiveKitRouter(config: LiveKitConfig = {}): Router {
 
       const token = await at.toJwt();
       res.json({ token, url: config.url });
-    } catch (err) {
-      console.error("[LiveKit] failed to generate access token:", err);
+    } catch {
+      diagnostic("livekit.token_failed", 500);
       res.status(500).json({ error: "Failed to generate token." });
     }
   });

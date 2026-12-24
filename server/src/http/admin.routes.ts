@@ -20,9 +20,7 @@ import {
 import { container } from "../container";
 import { isSocialEventType } from "../events/event.service";
 import { bearerToken, createAdminGuard, requireAuth, sessionOf } from "../auth/middleware";
-import { createLogger } from "../logging/logger";
-
-const log = createLogger("admin");
+import { diagnostic } from "../logging/logger";
 
 const MAX_BROADCAST = 500;
 const DEFAULT_EVENT_MINUTES = 15;
@@ -149,7 +147,6 @@ export function createAdminRouter(): Router {
     }
     const toast: ToastPayload = { message, kind: "broadcast" };
     room.broadcast(S2C.TOAST, toast);
-    log.info("broadcast sent", { length: message.length });
     res.status(202).json({ ok: true });
   });
 
@@ -207,25 +204,13 @@ export function createAdminRouter(): Router {
           now,
         );
         shadow.meetLink = googleMeeting.meetLink;
-        log.info("meeting scheduled", {
-          meetingId: googleMeeting.id,
-          title: googleMeeting.title,
-          room: googleMeeting.roomName,
-          startsInMinutes,
-          durationMinutes,
-          invitees: participantIds.length || "everyone",
-          source: "google",
-          roomBooked: Boolean(roomEmail),
-        });
         res.status(201).json({
           meeting: { ...googleMeeting, participantIds: [...participantIds] },
           source: "google",
         });
         return;
-      } catch (err) {
-        log.warn("google meeting create failed; falling back to mock", {
-          error: err instanceof Error ? err.message : String(err),
-        });
+      } catch {
+        diagnostic("calendar.create_fallback");
       }
     }
 
@@ -235,15 +220,6 @@ export function createAdminRouter(): Router {
       { title, startsInMinutes, durationMinutes, participantIds, roomName },
       now,
     );
-    log.info("meeting scheduled", {
-      meetingId: meeting.id,
-      title: meeting.title,
-      room: meeting.roomName,
-      startsInMinutes,
-      durationMinutes,
-      invitees: participantIds.length || "everyone",
-      source: "mock",
-    });
     res.status(201).json({ meeting, source: "mock" });
   });
 

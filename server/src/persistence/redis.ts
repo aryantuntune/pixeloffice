@@ -11,6 +11,7 @@
 // Framework-independent: imports no Colyseus / Express.
 // ---------------------------------------------------------------------------
 
+import { diagnostic } from "../logging/logger";
 import Redis, { type RedisOptions } from "ioredis";
 
 export interface RedisConfig {
@@ -56,9 +57,7 @@ export class RedisStore {
     this.client = new Redis(config.url, options);
     // Swallow connection errors at the client level so an unreachable Redis
     // never crashes the process (plan: office must keep working).
-    this.client.on("error", (err) => {
-      console.error("[PixelOffice][redis] client error:", err.message);
-    });
+    this.client.on("error", () => diagnostic("redis.client_failed"));
   }
 
   /**
@@ -82,11 +81,8 @@ export class RedisStore {
       }
       const pong = await this.client.ping();
       return pong === "PONG";
-    } catch (err) {
-      console.error(
-        "[PixelOffice][redis] health check failed:",
-        err instanceof Error ? err.message : String(err),
-      );
+    } catch {
+      diagnostic("redis.health_failed");
       return false;
     }
   }
