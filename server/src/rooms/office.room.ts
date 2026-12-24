@@ -653,29 +653,30 @@ export class OfficeRoom extends Room {
       snapshot.source = resolved.source;
     }
 
-    // Build WELCOME: self, all others, active events, current meeting (if any).
-    // Keyed by the STABLE userId (not sessionId) — the calendar seam's contract.
-    let currentMeeting: MeetingInfo | null = null;
-    try {
-      currentMeeting = container.calendar.getCurrentMeeting(identity.userId, now);
-    } catch {
-      currentMeeting = null;
-    }
-
-    const welcome: WelcomePayload = {
-      self: { ...snapshot },
-      confirmsMeetingSeats: true,
-      players: this.othersOnFloor(client.sessionId, seat.floorId),
-      events: this.activeEventsOnFloor(seat.floorId, now),
-      meeting: currentMeeting,
-      building: this.buildingSummary(),
-    };
     // Colyseus completes the matchmake/join response before the client wrapper
     // has a concrete Room instance to bind retained onMessage handlers to. Send
     // the first room messages on the next tick so the browser cannot miss the
     // bootstrap packet and get stuck after a successful websocket join.
     this.clock.setTimeout(() => {
       if (!this.owns(client) || this.players.get(client.sessionId) !== snapshot) return;
+      // A player may arrive, leave or change floors before this tick. Deltas
+      // received before bootstrap can't repair an earlier captured roster.
+      const at = Date.now();
+      const floorId = snapshot.floorId ?? this.groundFloorId;
+      let meeting: MeetingInfo | null = null;
+      try {
+        meeting = container.calendar.getCurrentMeeting(snapshot.userId, at);
+      } catch {
+        // The optional calendar must not block delivery of the office.
+      }
+      const welcome: WelcomePayload = {
+        self: { ...snapshot },
+        confirmsMeetingSeats: true,
+        players: this.othersOnFloor(client.sessionId, floorId),
+        events: this.activeEventsOnFloor(floorId, at),
+        meeting,
+        building: this.buildingSummary(),
+      };
       client.send(S2C.WELCOME, welcome);
 
       // Push the state of all active games to the newly joined player.

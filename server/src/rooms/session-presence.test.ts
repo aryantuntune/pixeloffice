@@ -265,6 +265,58 @@ describe("presence belongs to a live connection", () => {
     expect(room.onAuth(pending, {})).toBe(false);
   });
 
+  it("builds the welcome from the current roster, meeting and events on the delivery tick", async () => {
+    const room = createRoom();
+    const departing = connect(room, "departing");
+    const staying = connect(room, "staying");
+    await Promise.all([departing.joined, staying.joined]);
+    room.clock.tick();
+
+    const newcomer = connect(room, "newcomer");
+    await newcomer.joined;
+    room.onLeave(departing.client);
+    const arriving = connect(room, "arriving");
+    await arriving.joined;
+    room["handleSetStatus"](staying.client, { state: "FOCUS" });
+    room["handleSetStatus"](newcomer.client, { state: "AWAY" });
+    const event = container.events.createEvent("TEAM_GATHERING", "Test", 1, Date.now());
+    const meeting = {
+      id: "recent", roomName: "Meeting Room A", title: "Test",
+      participantIds: [identity.userId], startTime: Date.now(), endTime: Date.now() + 60_000,
+    };
+    vi.spyOn(container.calendar, "getCurrentMeeting").mockReturnValue(meeting);
+    try {
+      room.clock.tick();
+      const packets = newcomer.send.mock.calls.filter(([type]) => type === S2C.WELCOME);
+      expect(packets).toHaveLength(1);
+      const welcome = packets[0][1];
+      expect(welcome.players.map((p: { sessionId: string }) => p.sessionId)).toEqual(["staying", "arriving"]);
+      expect(welcome.players[0]).toMatchObject({ presence: PresenceState.FOCUS, source: "MANUAL" });
+      expect(welcome.self.presence).toBe(PresenceState.AWAY);
+      expect(welcome.meeting).toEqual(meeting);
+      expect(welcome.events).toEqual([event]);
+      expect(welcome.confirmsMeetingSeats).toBe(true);
+    } finally {
+      container.events.tick(event.endTime);
+    }
+  });
+
+  it("uses the player's actual floor if they cross before the first welcome", async () => {
+    const room = createRoom();
+    const peer = connect(room, "peer");
+    const newcomer = connect(room, "newcomer");
+    await Promise.all([peer.joined, newcomer.joined]);
+    const player = room["players"].get("newcomer")!;
+    const lift = room["floors"].get(player.floorId!)!.portals[0];
+    Object.assign(player, { x: lift.x - 1, y: lift.y });
+    room["handleMove"](newcomer.client, { x: lift.x, y: lift.y, dir: "right", moving: true });
+    room.clock.tick();
+    expect(newcomer.send).toHaveBeenCalledWith(S2C.WELCOME, expect.objectContaining({
+      self: expect.objectContaining({ floorId: lift.toFloorId, x: lift.toX, y: lift.toY }),
+      players: [],
+    }));
+  });
+
   it("does not replay a manual status or a cancelled welcome after immediate reconnect", async () => {
     const room = createRoom();
     const old = connect(room, "old");
