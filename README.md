@@ -132,8 +132,10 @@ Everything below is **built and working today** in the zero-config dev experienc
   Remote badge for this login. A network check or an explicitly paired Wi-Fi
   helper can move you to a detected floor. Repeat readings leave a voluntary
   elevator trip alone. Turning sync off clears the badge without moving you.
-- **In-browser Map Studio.** A floor designer to edit the building (areas, desks,
-  furniture, elevators), validate it, save, and activate it for new joins.
+- **In-browser Map Studio.** [Edit a local copy of the office](docs/office-layout.md#working-in-map-studio),
+  move desks and layered furniture, inspect blocked tiles, walk the preview and
+  export JSON. This version keeps changes in the current tab. Export before
+  signing out. Shared draft saving and publication are still pending.
 - **Admin console.** The ⚙ Admin button opens a modal (plain REST) to create events,
   schedule meetings, send broadcasts, and view the live roster.
 - **Auto-reconnect.** If the server restarts, the client shows a "Reconnecting…"

@@ -692,6 +692,7 @@ export class OfficeScene extends Phaser.Scene {
   // -------------------------------------------------------------------------
 
   setInputLocked(locked: boolean): void {
+    if (locked !== this.inputLocked) this.input.keyboard?.resetKeys();
     this.inputLocked = locked;
   }
 

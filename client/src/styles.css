@@ -2287,6 +2287,14 @@ body:not(.office-route) #login-root {
    "⚙ Admin" button (which is at bottom:12, ~38px tall). Both are admin chrome,
    so they share the bottom-right corner; the minimap sits above the pair. */
 .ms-trigger {
+  cursor: pointer;
+  background: var(--panel-2);
+  color: var(--text);
+  box-shadow: var(--elev-1);
+  font: 600 13px var(--font);
+  border-radius: var(--r-sm);
+  border: 1px solid var(--border);
+  padding: 10px 14px;
   position: fixed;
   right: 12px;
   bottom: 58px;
