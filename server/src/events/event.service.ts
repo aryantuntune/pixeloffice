@@ -4,6 +4,7 @@
 // messages. Never reads the system clock itself — callers pass `nowMs`.
 // ---------------------------------------------------------------------------
 
+import { SlotAllocator } from "../rooms/slot-allocator";
 import { EventEmitter } from "node:events";
 import {
   EVENT_AREA,
@@ -33,7 +34,7 @@ export function isSocialEventType(value: unknown): value is SocialEventType {
 export class EventService extends EventEmitter {
   private readonly events = new Map<string, SocialEvent>();
   /** Per-event stable seat slots: eventId -> (sessionId -> slotIndex). */
-  private readonly slots = new Map<string, Map<string, number>>();
+  private readonly slots = new SlotAllocator();
 
   createEvent(type: SocialEventType, title: string, durationMinutes: number, nowMs: number): SocialEvent {
     const start = nowMs;
@@ -62,6 +63,13 @@ export class EventService extends EventEmitter {
     return this.events.get(eventId) ?? null;
   }
 
+  /** Capacity checks must happen before allocating a slot or emitting an update. */
+  previewJoin(eventId: string, sessionId: string, nowMs: number): JoinResult | null {
+    const event = this.events.get(eventId);
+    if (!event || nowMs >= event.endTime) return null;
+    return { event, anchorIndex: this.slots.preview(eventId, sessionId) };
+  }
+
   /**
    * Join an event. `nowMs` rejects an already-expired event (the lazy tick may
    * not have removed it yet). The seat slot is the LOWEST FREE index and is
@@ -72,7 +80,7 @@ export class EventService extends EventEmitter {
     const event = this.events.get(eventId);
     if (!event) return null;
     if (nowMs >= event.endTime) return null; // expired-but-not-yet-swept
-    const anchorIndex = this.assignSlot(eventId, sessionId);
+    const anchorIndex = this.slots.assign(eventId, sessionId);
     if (!event.participantIds.includes(sessionId)) {
       event.participantIds.push(sessionId);
       this.emit("updated", event);
@@ -86,7 +94,7 @@ export class EventService extends EventEmitter {
     const idx = event.participantIds.indexOf(sessionId);
     if (idx !== -1) {
       event.participantIds.splice(idx, 1);
-      this.releaseSlot(eventId, sessionId);
+      this.slots.release(eventId, sessionId);
       this.emit("updated", event);
     }
     return event;
@@ -98,33 +106,10 @@ export class EventService extends EventEmitter {
       const idx = event.participantIds.indexOf(sessionId);
       if (idx !== -1) {
         event.participantIds.splice(idx, 1);
-        this.releaseSlot(event.id, sessionId);
+        this.slots.release(event.id, sessionId);
         this.emit("updated", event);
       }
     }
-  }
-
-  /** Lowest-free stable seat slot for a session in an event (idempotent). */
-  private assignSlot(eventId: string, sessionId: string): number {
-    let slots = this.slots.get(eventId);
-    if (!slots) {
-      slots = new Map<string, number>();
-      this.slots.set(eventId, slots);
-    }
-    const existing = slots.get(sessionId);
-    if (existing !== undefined) return existing;
-    const taken = new Set(slots.values());
-    let slot = 0;
-    while (taken.has(slot)) slot++;
-    slots.set(sessionId, slot);
-    return slot;
-  }
-
-  private releaseSlot(eventId: string, sessionId: string): void {
-    const slots = this.slots.get(eventId);
-    if (!slots) return;
-    slots.delete(sessionId);
-    if (slots.size === 0) this.slots.delete(eventId);
   }
 
   /** Is this session currently in any active (not-yet-expired) event as of `nowMs`? */
@@ -140,7 +125,7 @@ export class EventService extends EventEmitter {
     for (const [id, event] of this.events) {
       if (nowMs >= event.endTime) {
         this.events.delete(id);
-        this.slots.delete(id);
+        this.slots.clearSpace(id);
         this.emit("ended", id);
       }
     }

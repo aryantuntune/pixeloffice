@@ -161,14 +161,9 @@ export class Store {
     this.emit();
   }
 
-  markMeetingJoined(): void {
-    this.state.joinedMeeting = true;
-    this.emit();
-  }
-
-  /** Reset the joined flag (the user clicked Leave) — keeps the meeting card so they can rejoin. */
-  markMeetingLeft(): void {
-    this.state.joinedMeeting = false;
+  setMeetingSeat(meetingId: string, joined: boolean): void {
+    if (this.state.myMeeting?.id !== meetingId || this.state.joinedMeeting === joined) return;
+    this.state.joinedMeeting = joined;
     this.emit();
   }
 

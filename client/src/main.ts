@@ -26,6 +26,7 @@ import {
   type EventEndedPayload,
   type EventUpdatedPayload,
   type MeetingEndedPayload,
+  type MeetingSeatPayload,
   type MeetingStartedPayload,
   type PlayerJoinedPayload,
   type PlayerLeftPayload,
@@ -381,12 +382,11 @@ async function boot(conn: Connection, welcome: WelcomePayload): Promise<void> {
     onLeaveEvent: (eventId) => conn.send(C2S.LEAVE_EVENT, { eventId }),
     onJoinMeeting: (meetingId) => {
       conn.send(C2S.JOIN_MEETING, { meetingId });
-      localStore.markMeetingJoined();
+      if (!welcome.confirmsMeetingSeats) localStore.setMeetingSeat(meetingId, true);
     },
-    onLeaveMeeting: (_meetingId) => {
-      // LEAVE_MEETING takes no payload server-side (handleLeaveMeeting ignores args).
-      conn.send(C2S.LEAVE_MEETING, {});
-      localStore.markMeetingLeft();
+    onLeaveMeeting: (meetingId) => {
+      conn.send(C2S.LEAVE_MEETING, { meetingId });
+      if (!welcome.confirmsMeetingSeats) localStore.setMeetingSeat(meetingId, false);
     },
     onSendChat: (text) => conn.send(C2S.CHAT, { text }),
     onChatFocus: (focused) => localGame.setInputLocked(focused),
@@ -682,6 +682,9 @@ function registerBridge(conn: Connection): void {
     // Agency rule: show the Join button, NEVER auto-teleport.
     store?.setMeeting(meeting);
     toasts.show(`Meeting starting: ${meeting.title}. Click Join when ready.`, "meeting");
+  });
+  conn.on<MeetingSeatPayload>(S2C.MEETING_SEAT, ({ meetingId, joined }) => {
+    store?.setMeetingSeat(meetingId, joined);
   });
   conn.on<MeetingEndedPayload>(S2C.MEETING_ENDED, ({ meetingId }) => {
     store?.clearMeeting(meetingId);
