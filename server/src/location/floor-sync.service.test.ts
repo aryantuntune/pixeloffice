@@ -10,7 +10,7 @@ function fixture(network = true, mapping = "studio=one,kitchen=two") {
   const service = new SessionFloorSync(network, new DefaultSsidFloorResolver(mapping), () => now);
   const notify = vi.fn<(payload: FloorSyncCodePayload) => void>();
   const apply = vi.fn<FloorSyncTarget["apply"]>();
-  const target = { apply, notify, userId: "fixture", live: () => live, hasFloor: (id: string) => floors.has(id) };
+  const target = { apply, notify, userId: "fixture", anonymousDev: true, live: () => live, hasFloor: (id: string) => floors.has(id) };
   const consent = service.open(target, 1);
   const last = () => notify.mock.calls.at(-1)![0];
   const request = () => { consent.request("network"); return last().networkTicket!; };

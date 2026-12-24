@@ -11,7 +11,7 @@ const sign = (sub: string) => jwt.sign({ sub, role: "member", email: "", name: "
 const close: (() => Promise<void>)[] = [];
 afterEach(async () => { for (const stop of close.splice(0)) await stop(); });
 
-async function start(trustProxy = false, authRequired = false, secret?: string) {
+async function start(trustProxy = false, authRequired = false, secret?: string, anonymousDev = !authRequired) {
   const sync = new SessionFloorSync(true, new DefaultSsidFloorResolver("studio=annex"), Date.now);
   const networks = new EnvFloorLocationAdapter("127.0.0.1/32=lobby,192.0.2.0/24=annex", undefined);
   const classify = vi.spyOn(networks, "classify");
@@ -20,7 +20,7 @@ async function start(trustProxy = false, authRequired = false, secret?: string) 
   const apply = vi.fn();
   const notices: FloorSyncCodePayload[] = [];
   const consent = sync.open({
-    userId: "owner", live: () => true, hasFloor: () => true,
+    userId: "owner", anonymousDev, live: () => true, hasFloor: () => true,
     apply, notify: p => notices.push(p),
   });
   function issue(kind: "pair" | "network") {
@@ -45,6 +45,16 @@ it("requires a signed owner when configured, and consumes a request only once", 
   expect((await post("network", { ticket }, owner)).status).toBe(409);
   expect(classify).toHaveBeenCalledTimes(1);
   expect(apply).toHaveBeenCalledWith({ place: "OFFICE", floorId: "lobby" });
+});
+
+it("retains the signed subject requirement when the office also admits anonymous guests", async () => {
+  const { issue, post, classify } = await start(false, false, undefined, false);
+  const ticket = issue("network").networkTicket;
+  expect((await post("network", { ticket })).status).toBe(409);
+  expect((await post("network", { ticket }, sign("wrong"))).status).toBe(409);
+  expect(classify).not.toHaveBeenCalled();
+  expect((await post("network", { ticket }, sign("owner"))).status).toBe(200);
+  expect(classify).toHaveBeenCalledTimes(1);
 });
 
 it("accepts anonymous dev checks but never silently discards supplied credentials", async () => {

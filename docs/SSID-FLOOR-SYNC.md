@@ -25,7 +25,7 @@ SSID_FLOOR_MAP=studio=ground,annex=floor-1
 - `SSID_FLOOR_MAP` checks case-insensitive substrings in order, with the first match winning. Choose distinctive terms. A Wi-Fi name is a hint supplied by the helper. Never use it as evidence of attendance or for authorization.
 - `FLOOR_SYNC_SECRET` optionally adds a deployment credential to the two helper endpoints. Supply the same value through secure configuration on both sides. A browser receives no shared secret. Pairing is still mandatory.
 - Missing configuration, an unreadable address, a failed Wi-Fi read, and a mapping to an absent floor mean unavailable. A confirmed reading with enabled rules and no match means Remote. Unknown readings leave the last confirmed badge and the avatar alone.
-- A first or changed physical floor can move an opted-in person to a reachable free landing. A full floor leaves them where they are and shows an explanation. Walking to another floor does not reset the last physical reading. Repeat samples do not override a voluntary elevator ride. A confirmed Remote reading clears the detected floor without moving anyone. A later return to the same office can then move the avatar again.
+- A first or changed physical floor can move an opted-in person to a reachable free landing. A full floor leaves them where they are and shows an explanation. If that browser check could not find a landing, choose **Check network again** to retry once space is free. Automatic helper polls never retry an unchanged reading. Walking to another floor does not reset the last physical reading. Repeat samples do not override a voluntary elevator ride. A confirmed Remote reading clears the detected floor without moving anyone. A later return to the same office can then move the avatar again.
 
 ## Transport and privacy
 
@@ -41,7 +41,7 @@ The server privately acknowledges `SET_LOCATION_SYNC` via `FLOOR_SYNC_CODE`. New
 
 | Request | Authentication and effect |
 | --- | --- |
-| `POST /api/location/network` | Send a single-use 30-second ticket in the JSON body as `ticket`. Include the login bearer when signed in. Only a successful claim by the same subject can trigger classification. The private socket confirms detection. |
+| `POST /api/location/network` | Send a single-use 30-second ticket in the JSON body as `ticket`. A signed-in socket requires the matching login bearer even if the office accepts anonymous developer sessions. Only a successful claim by the same subject can trigger classification. The private socket confirms detection. |
 | `POST /api/location/pair` | Explicit **Show pairing code** or **Refresh code** creates a one-use 10-character code for two minutes. Send `code` and the optional `secret` in JSON. The exchange returns an opaque 24-hour helper token. It supersedes any outstanding network request. A fresh code immediately invalidates the previous code and helper. |
 | `POST /api/location/floor-report` | Use the helper token as a bearer. Send a positive integer `sequence`, optional deployment `secret`, and either an `ssid` or `unavailable: true`. Older or repeated sequences in this pairing are acknowledged without side effects. A new pairing starts a new sequence. |
 

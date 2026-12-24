@@ -184,8 +184,8 @@ export class OfficeRoom extends Room {
   private readonly eventFloor = new Map<string, string>();
   /** Live snapshots keyed by sessionId. The room is the source of truth. */
   private readonly players = new Map<string, PlayerSnapshot>();
-  /** sessionId -> stable userId (the calendar key; survives reconnect upstream). */
-  private readonly sessionUser = new Map<string, string>();
+  /** Server-only owner and authentication mode for each live socket. */
+  private readonly sessionUser = new Map<string, { userId: string; anonymousDev: boolean }>();
   // Covers pending joins too. A late completion for a previous socket with the
   // same session ID must never register, send to, or untrack its replacement.
   private readonly sessionClients = new Map<string, Client>();
@@ -574,7 +574,9 @@ export class OfficeRoom extends Room {
     const seat = container.arrivals.enter(this.building, identity.department, this.occupancy());
     if (!seat) return false;
     this.homeSeat.set(client.sessionId, seat);
-    this.sessionUser.set(client.sessionId, identity.userId);
+    this.sessionUser.set(client.sessionId, {
+      userId: identity.userId, anonymousDev: identity.anonymousDev === true,
+    });
 
     // Per-session rate-limit buckets (drop floods rather than fan them out).
     const now = Date.now();
@@ -997,8 +999,8 @@ export class OfficeRoom extends Room {
     const id = client.sessionId;
     if (this.clientFor(id) !== client || typeof payload?.enabled !== "boolean") return;
     const snap = this.players.get(id);
-    const userId = this.sessionUser.get(id);
-    if (!snap || snap.isNpc || !userId) return;
+    const owner = this.sessionUser.get(id);
+    if (!snap || snap.isNpc || !owner) return;
     const current = this.floorConsents.get(id);
 
     // Opt-out always succeeds, even with a saturated action bucket.
@@ -1027,19 +1029,21 @@ export class OfficeRoom extends Room {
     if (current) return current.request(request ?? "network");
 
     const consent = container.floorSync.open({
-      userId,
+      ...owner,
       live: () => this.floorConsents.get(id) === consent && this.players.get(id) === snap &&
-        this.sessionUser.get(id) === userId && this.clientFor(id) === client,
+        this.sessionUser.get(id) === owner && this.clientFor(id) === client,
       hasFloor: floor => this.floors.has(floor),
       apply: reading => {
+        let blocked = false;
         snap.place = reading.place;
         if (reading.place === "OFFICE" && reading.floorId &&
             reading.floorId !== (snap.floorId ?? this.groundFloorId)) {
           const floor = this.floors.get(reading.floorId);
-          if (floor) this.landOnDetectedFloor(client, snap, floor);
+          if (floor) blocked = !this.landOnDetectedFloor(client, snap, floor);
         }
         const location: LocationPayload = { sessionId: id, place: reading.place };
         this.broadcastToFloor(snap.floorId ?? this.groundFloorId, S2C.LOCATION, location);
+        if (blocked) return "blocked";
       },
       notify: payload => client.send(S2C.FLOOR_SYNC_CODE, payload),
     }, consentId);
@@ -1130,7 +1134,7 @@ export class OfficeRoom extends Room {
     const now = Date.now();
     container.presence.activity(client.sessionId, now);
 
-    const userId = this.sessionUser.get(client.sessionId);
+    const userId = this.sessionUser.get(client.sessionId)?.userId;
     if (!userId) return;
     let meeting: MeetingInfo | null = null;
     try {
@@ -1194,13 +1198,14 @@ export class OfficeRoom extends Room {
     client.send(S2C.TOAST, notice);
   }
 
-  private landOnDetectedFloor(client: Client, snap: PlayerSnapshot, floor: Floor): void {
+  private landOnDetectedFloor(client: Client, snap: PlayerSnapshot, floor: Floor): boolean {
     const seat = container.arrivals.land(floor, floor.spawn, this.occupancy(client.sessionId));
     if (!seat) {
       this.unavailable(client, "The detected floor is full or unavailable. You stayed where you were.");
-      return;
+      return false;
     }
     this.moveTo(client, snap, seat);
+    return true;
   }
 
   /** The destination has already passed the reachability and occupancy checks. */

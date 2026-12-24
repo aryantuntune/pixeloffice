@@ -43,14 +43,14 @@ function office() {
   return room;
 }
 
-async function join(room: OfficeRoom, sessionId: string, userId = "same-user") {
-  vi.spyOn(container.auth, "authenticate").mockResolvedValueOnce({
-    userId, name: "Example", avatarId: "ruby", department: "Design",
+async function join(room: OfficeRoom, sessionId: string, userId = "same-user", options?: unknown) {
+  if (!options) vi.spyOn(container.auth, "authenticate").mockResolvedValueOnce({
+    userId, name: "Example", avatarId: "ruby", department: "Design", anonymousDev: true,
   });
   const send = vi.fn();
   const client = { sessionId, state: ClientState.JOINING, send } as unknown as Client;
   room.clients.push(client);
-  await room.onJoin(client, {});
+  await room.onJoin(client, options ?? {});
   room.clock.tick();
   send.mockClear();
   const snap = room["players"].get(sessionId)!;
@@ -73,6 +73,56 @@ async function join(room: OfficeRoom, sessionId: string, userId = "same-user") {
 function report(token: string, sequence: number, ssid: string | null) {
   return api.post("floor-report", ssid === null ? { sequence, unavailable: true } : { sequence, ssid }, token);
 }
+
+it("binds optional-auth JWT joins to the actual subject, ignoring a client-supplied dev flag", async () => {
+  const jwt = container.authConfig.jwt;
+  const room = office();
+  const sign = (sub: string) => jwt.sign({ sub, name: "Example", role: "member", email: "example@example.invalid" });
+  const token = sign("signed");
+  const member = await join(room, "member", "signed", { token, anonymousDev: true });
+  expect(member.snap.userId).toBe("signed");
+  expect(member.snap).not.toHaveProperty("anonymousDev");
+  const ticket = member.enable().networkTicket;
+  expect((await api.post("network", { ticket })).status).toBe(409);
+  expect((await api.post("network", { ticket }, sign("different"))).status).toBe(409);
+  expect(member.snap.place).toBeUndefined();
+  expect((await api.post("network", { ticket }, token)).status).toBe(200);
+  expect(member.snap).toMatchObject({ place: "OFFICE", floorId: "ground" });
+});
+
+it("only retries a blocked landing on an explicit network check", async () => {
+  const room = office();
+  const person = await join(room, "retry");
+  const land = vi.spyOn(container.arrivals, "land").mockReturnValueOnce(null);
+  const check = (request?: "network") =>
+    api.post("network", { ticket: person.enable(request).networkTicket });
+  await check();
+  expect(person.snap).toMatchObject({ place: "OFFICE", floorId: "floor-2" });
+  expect(person.send).toHaveBeenCalledWith(S2C.TOAST, expect.objectContaining({ message: expect.stringContaining("full") }));
+  await check("network");
+  expect(person.snap.floorId).toBe("ground");
+  expect(land).toHaveBeenCalledTimes(2);
+  const lift = room["floors"].get("ground")!.portals[0];
+  Object.assign(person.snap, { x: lift.x - 1, y: lift.y });
+  room["handleMove"](person.client, { x: lift.x, y: lift.y, dir: "right", moving: true });
+  expect(person.snap.floorId).toBe("floor-1");
+  await check("network");
+  expect(person.snap.floorId).toBe("floor-1");
+  expect(land).toHaveBeenCalledTimes(3); // includes the elevator, no second sync
+});
+
+it("keeps identical helper polls passive even after a full landing becomes free", async () => {
+  const person = await join(office(), "poll");
+  const land = vi.spyOn(container.arrivals, "land").mockReturnValueOnce(null);
+  person.enable();
+  const token = await person.pair();
+  await report(token, 1, "studio");
+  await report(token, 2, "studio");
+  expect(land).toHaveBeenCalledTimes(1);
+  expect(person.snap.floorId).toBe("floor-2");
+  await report(token, 3, "annex");
+  expect(person.snap.floorId).toBe("floor-1");
+});
 
 it("targets only the issuing tab in its own room even with a shared address, other tabs and coworkers", async () => {
   const first = office();
@@ -175,7 +225,7 @@ it.each(["leave", "dispose", "identity", "closing", "expiry"])("invalidates a pa
   const token = await person.pair();
   if (end === "leave") room.onLeave(person.client);
   if (end === "dispose") room.onDispose();
-  if (end === "identity") room["sessionUser"].set("session", "changed");
+  if (end === "identity") room["sessionUser"].set("session", { userId: "changed", anonymousDev: true });
   if (end === "closing") person.client.state = ClientState.LEAVING;
   if (end === "expiry") {
     now += 86_400_000;

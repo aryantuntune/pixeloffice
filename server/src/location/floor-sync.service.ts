@@ -8,9 +8,11 @@ export type Observation = { place: "REMOTE" } | { place: "OFFICE"; floorId?: str
  * They do not look up a user by address or search another room. */
 export interface FloorSyncTarget {
   userId: string;
+  /** Only the explicit development stand-in can claim a ticket without a bearer. */
+  anonymousDev?: boolean;
   live(): boolean;
   hasFloor(id: string): boolean;
-  apply(observation: Observation): void;
+  apply(observation: Observation): void | "blocked";
   notify(payload: FloorSyncCodePayload): void;
 }
 
@@ -43,6 +45,7 @@ interface Session {
   id?: number;
   revoked: boolean;
   current?: Observation;
+  blocked?: boolean;
   lastStatus?: FloorSyncStatus;
   ticket?: Credential;
   code?: Credential;
@@ -96,12 +99,12 @@ export class SessionFloorSync implements FloorSyncService {
     const grant = this.lookup(ticket, "ticket");
     if (!grant || grant.sequence !== 0) return null;
     const { session } = grant;
-    if (subject !== undefined && subject !== session.target.userId) return null;
+    if (subject === undefined ? !session.target.anonymousDev : subject !== session.target.userId) return null;
     grant.sequence = 1;
     return reading => {
       if (this.lookup(ticket, "ticket") !== grant) return false;
       this.drop(session, "ticket");
-      this.observe(session, reading);
+      this.observe(session, reading, true);
       return true;
     };
   }
@@ -133,7 +136,7 @@ export class SessionFloorSync implements FloorSyncService {
     return true;
   }
 
-  private observe(session: Session, reading: Observation | null): void {
+  private observe(session: Session, reading: Observation | null, explicitCheck = false): void {
     const before = session.current;
     if (!reading || (reading.place === "OFFICE" && reading.floorId && !session.target.hasFloor(reading.floorId))) {
       if (session.lastStatus !== "unavailable") this.notify(session, "unavailable");
@@ -143,9 +146,11 @@ export class SessionFloorSync implements FloorSyncService {
     // Unknown does not clear this record. A confirmed Remote reading does.
     const same = before?.place === reading.place && (reading.place === "REMOTE" ||
       (before.place === "OFFICE" && before.floorId === reading.floorId));
-    if (!same) {
+    // Retry only a previously blocked landing after an explicit network check.
+    // A helper poll can never move someone again on the same reading.
+    if (!same || (session.blocked && explicitCheck)) {
       session.current = reading;
-      session.target.apply(reading);
+      session.blocked = session.target.apply(reading) === "blocked";
     }
     if (session.lastStatus !== "detected") this.notify(session, "detected");
   }
@@ -191,6 +196,7 @@ export class SessionFloorSync implements FloorSyncService {
     this.drop(session, "code");
     this.drop(session, "helper");
     delete session.current;
+    delete session.blocked;
   }
 
   private live(session: Session): boolean {
