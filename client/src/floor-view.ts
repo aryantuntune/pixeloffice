@@ -26,6 +26,8 @@ export async function fetchBuilding(base: string, token: string | null, signal: 
 interface FloorViewOptions {
   store: Store;
   game: FloorRenderer;
+  /** Recheck connection and session handles even before teardown has run. */
+  isActive(): boolean;
   load(signal: AbortSignal): Promise<Building>;
   onSwap(floor: Floor): void;
   onUnavailable(unavailable: boolean): void;
@@ -51,11 +53,11 @@ export class FloorView {
   }
 
   async show(reason: "welcome" | "floor" | "publication" | "retry"): Promise<void> {
-    if (this.disposed) return;
-    const { store, game, load, onSwap, onUnavailable } = this.options;
+    const { store, game, isActive, load, onSwap, onUnavailable } = this.options;
+    if (this.disposed || !isActive()) return;
     const transition = ++this.transition;
     const floorId = store.selfFloorId();
-    const current = () => !this.disposed && transition === this.transition && store.selfFloorId() === floorId;
+    const current = () => !this.disposed && isActive() && transition === this.transition && store.selfFloorId() === floorId;
     game.setFloorPending(true);
     onUnavailable(false);
     if (reason === "publication" || reason === "retry") this.invalidate();

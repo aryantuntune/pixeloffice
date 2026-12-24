@@ -505,6 +505,7 @@ async function boot(conn: Connection, welcome: WelcomePayload): Promise<void> {
   floorView = new FloorView({
     store: localStore,
     game: localGame,
+    isActive: () => activeConn === conn && game === localGame && store === localStore,
     load: (signal) => fetchBuilding(serverHttpBase(), readStoredToken(), signal),
     onSwap: (floor) => localMinimap.setFloor(floor),
     onUnavailable: (failed) => { retryMap.hidden = !failed; },

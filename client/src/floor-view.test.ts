@@ -52,14 +52,17 @@ function fixture(reducedMotion = false) {
   });
   const onSwap = vi.fn();
   const onUnavailable = vi.fn();
+  const handles = { conn: {}, game: scene, store };
+  const active = { ...handles };
   const view = new FloorView({
     store, load, onSwap, onUnavailable,
+    isActive: () => active.conn === handles.conn && active.game === scene && active.store === store,
     game: {
       setFloorPending: (pending) => scene.setFloorPending(pending),
       setActiveFloor: (read: () => FloorFrame | null) => scene.apiLoadFloor(read),
     },
   });
-  return { store, scene, camera, rebuild, loads, signals, onSwap, onUnavailable, view };
+  return { active, store, scene, camera, rebuild, loads, signals, onSwap, onUnavailable, view };
 }
 
 describe("active building and scene handoff", () => {
@@ -138,6 +141,49 @@ describe("active building and scene handoff", () => {
     camera.emit("black");
     expect(onSwap).not.toHaveBeenCalled();
     expect(rebuild).not.toHaveBeenCalled();
+  });
+
+  it.each(["conn", "game", "store"] as const)("discards a pending fade after replacing only the %s", async (key) => {
+    const { active, view, camera, rebuild, loads, onSwap } = fixture();
+    const update = view.show("publication");
+    loads[0].resolve(building("former"));
+    await update;
+    if (key === "game") active.game = new OfficeScene();
+    if (key === "store") active.store = new Store("replacement");
+    if (key === "conn") active.conn = {};
+    camera.emit("black");
+    expect(onSwap).not.toHaveBeenCalled();
+    expect(rebuild).not.toHaveBeenCalled();
+    await view.show("retry");
+    expect(loads).toHaveLength(1);
+  });
+
+  it("drops a failed load from an inactive session before showing its retry control", async () => {
+    const { active, view, loads, onUnavailable } = fixture();
+    const update = view.show("publication");
+    active.conn = {};
+    loads[0].reject(new Error("late"));
+    await update;
+    expect(onUnavailable).not.toHaveBeenCalledWith(true);
+  });
+
+  it("switches to reduced motion during a fade and renders the replacement exactly once", async () => {
+    const { view, camera, scene, loads, store, rebuild, onSwap } = fixture();
+    const welcome = view.show("welcome");
+    loads[0].resolve(building("HQ"));
+    await welcome;
+    expect(camera.listenerCount("black")).toBe(1);
+    scene.apiSetReducedMotion(true);
+    store.setSelfFloor("ground");
+    await view.show("floor");
+    expect(camera.fadeEffect.reset).toHaveBeenCalledTimes(1);
+    expect(camera.listenerCount("black")).toBe(0);
+    camera.emit("black");
+    expect(rebuild).toHaveBeenCalledTimes(1);
+    expect(rebuild.mock.calls[0][0].id).toBe("ground");
+    expect(onSwap).toHaveBeenCalledTimes(1);
+    expect(camera.fadeIn).not.toHaveBeenCalled();
+    expect(scene["floorPending"]).toBe(false);
   });
 
   it("never substitutes another floor and allows retry after a failure", async () => {
