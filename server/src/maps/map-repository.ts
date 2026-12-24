@@ -13,6 +13,8 @@
 import { EventEmitter } from "node:events";
 import {
   buildDefaultBuilding,
+  BuildingParseError,
+  usesLayoutMetadata,
   serializeBuilding,
   parseBuilding,
   type Building,
@@ -73,6 +75,14 @@ export class InMemoryMapRepository extends EventEmitter implements MapRepository
     // parseBuilding throws BuildingParseError on invalid geometry — the caller
     // (REST route) maps that to a 400.
     const building = parseBuilding(json);
+    const prior = this.maps.get(building.id);
+    // A stale grid editor may have loaded this ID before its metadata was added.
+    if (prior && usesLayoutMetadata(prior) && building.schemaVersion === undefined) {
+      throw new BuildingParseError([{
+        code: "UPGRADE_REQUIRED", path: "schemaVersion", severity: "error",
+        message: "This office has layout settings that require a versioned editor. Refresh before editing.",
+      }]);
+    }
     this.maps.set(building.id, serializeBuilding(building));
     if (building.id === this.activeId) {
       this.emit("map-activated", building);

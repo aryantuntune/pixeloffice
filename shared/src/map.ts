@@ -11,7 +11,8 @@ export const TILE = 32; // pixels per tile (client rendering)
 export const MAP_W = 48; // tiles
 export const MAP_H = 34; // tiles
 
-export type AreaType = "RECEPTION" | "DEPARTMENT" | "MEETING_ROOM" | "COFFEE" | "LOUNGE";
+export const AREA_TYPES = ["RECEPTION", "DEPARTMENT", "MEETING_ROOM", "COFFEE", "LOUNGE"] as const;
+export type AreaType = (typeof AREA_TYPES)[number];
 
 export interface Area {
   name: string;
@@ -27,42 +28,44 @@ export interface Desk {
   /** Top-left tile of the 2x1 desk (solid). */
   x: number;
   y: number;
-  /** The seat tile directly below the desk — walkable, used as spawn point. */
+  /** An adjacent seat tile (below the desk in the seed) — walkable, used as spawn point. */
   seatX: number;
   seatY: number;
   department: Department;
 }
 
-export type FurnitureKind =
-  | "desk"
-  | "desk-engineering"
-  | "desk-product"
-  | "desk-design"
-  | "desk-hr"
-  | "chair"
-  | "chair-engineering"
-  | "chair-product"
-  | "chair-design"
-  | "chair-hr"
-  | "table"
-  | "sofa"
-  | "plant"
-  | "counter"
-  | "coffee-machine"
-  | "reception-desk"
-  | "rug"
-  | "door-mat"
-  | "bookshelf"
-  | "vending-machine"
-  | "water-cooler"
-  | "ping-pong-table"
-  | "pool-table"
-  | "beanbag"
-  | "whiteboard"
-  | "desk-lamp"
-  | "chess-table"
-  | "arcade-cabinet"
-  | "elevator";
+export const FURNITURE_KINDS = [
+  "desk",
+  "desk-engineering",
+  "desk-product",
+  "desk-design",
+  "desk-hr",
+  "chair",
+  "chair-engineering",
+  "chair-product",
+  "chair-design",
+  "chair-hr",
+  "table",
+  "sofa",
+  "plant",
+  "counter",
+  "coffee-machine",
+  "reception-desk",
+  "rug",
+  "door-mat",
+  "bookshelf",
+  "vending-machine",
+  "water-cooler",
+  "ping-pong-table",
+  "pool-table",
+  "beanbag",
+  "whiteboard",
+  "desk-lamp",
+  "chess-table",
+  "arcade-cabinet",
+  "elevator",
+] as const;
+export type FurnitureKind = (typeof FURNITURE_KINDS)[number];
 
 export interface Furniture {
   kind: FurnitureKind;
@@ -319,11 +322,11 @@ export function buildOfficeMap(): OfficeMap {
       { x: 36, y: 16 }, { x: 37, y: 16 }, { x: 38, y: 16 },
       { x: 36, y: 18 }, { x: 37, y: 18 }, { x: 38, y: 18 },
       { x: 40, y: 16 }, { x: 40, y: 18 }, { x: 41, y: 17 }, { x: 40, y: 17 },
-      { x: 39, y: 21 }, { x: 41, y: 21 },
+      { x: 39, y: 20 }, { x: 41, y: 21 },
     ],
     Reception: [
       { x: 22, y: 31 }, { x: 24, y: 31 }, { x: 26, y: 31 }, { x: 28, y: 31 },
-      { x: 30, y: 31 }, { x: 32, y: 31 }, { x: 34, y: 31 }, { x: 36, y: 31 },
+      { x: 30, y: 31 }, { x: 32, y: 31 }, { x: 34, y: 30 }, { x: 36, y: 31 },
       { x: 38, y: 31 }, { x: 40, y: 31 }, { x: 25, y: 30 }, { x: 35, y: 30 },
       { x: 21, y: 30 }, { x: 39, y: 30 }, { x: 23, y: 30 }, { x: 37, y: 30 },
     ],
@@ -352,12 +355,14 @@ export function areaAt(map: OfficeMap, x: number, y: number): Area | null {
 }
 
 export function isWalkable(map: OfficeMap, x: number, y: number): boolean {
+  if (!Number.isInteger(x) || !Number.isInteger(y)) return false;
   if (x < 0 || y < 0 || x >= map.width || y >= map.height) return false;
-  return !map.solid[y][x];
+  return map.solid[y]?.[x] === false;
 }
 
 /** Pick the i-th anchor of an area, wrapping around when full. */
 export function anchorFor(map: OfficeMap, areaName: string, index: number): TilePos {
+  if (!Object.hasOwn(map.anchors, areaName)) return map.spawn;
   const list = map.anchors[areaName];
   if (!list || list.length === 0) return map.spawn;
   return list[index % list.length];
