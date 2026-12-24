@@ -284,6 +284,20 @@ it("rejects IDs that change when encoded by a database driver", async () => {
   expect((await repo.initialize(plan("Office", "a🌐b"))).id).toBe("a🌐b");
 });
 
+it("never infers a rollback from fallback memory after a commit in the authoritative store", async () => {
+  const primary = new VersionedLayouts((await memoryFixture()).store);
+  const fallback = new VersionedLayouts((await memoryFixture()).store, true);
+  const action = publish(2);
+  await primary.initialize(plan());
+  await primary.save(plan("Committed"), 1);
+  await primary.publish(action, () => []);
+  await fallback.initialize(plan());
+  await expect(fallback.reconcile(action)).rejects.toMatchObject({ code: "PUBLICATION_DISABLED" });
+  expect(await primary.reconcile(action)).toMatchObject({
+    receipt: { ...action, revision: 2 }, active: { revision: 2, name: "Committed" },
+  });
+});
+
 it("allows a degraded local draft and export but never publishes it", async () => {
   const { store } = await memoryFixture();
   const repo = new VersionedLayouts(store, true);

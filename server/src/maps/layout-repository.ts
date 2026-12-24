@@ -198,6 +198,8 @@ export class VersionedLayouts implements LayoutRepository {
   }
 
   async reconcile(input: PublishLayout): Promise<Reconciliation> {
+    // A fallback cannot establish what the original database committed.
+    if (this.mode === "degraded") throw new LayoutRequestError("PUBLICATION_DISABLED");
     const action = request(input);
     // This must queue behind the uncertain transaction, even on a new client.
     return this.store.transaction(async tx => ({
