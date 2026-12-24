@@ -6,26 +6,14 @@
 //   - DATABASE_URL set & reachable  -> PostgresUserRepository (migrated)
 //   - DATABASE_URL set but DOWN     -> warn + InMemoryUserRepository (fallback)
 //   - DATABASE_URL unset            -> InMemoryUserRepository (zero-config path)
-//   - REDIS_URL set & reachable     -> RedisPresenceStore
-//   - REDIS_URL set but DOWN        -> warn + InMemoryPresenceStore (fallback)
-//   - REDIS_URL unset               -> InMemoryPresenceStore (zero-config path)
-//
-// Falling back instead of crashing is non-negotiable: the office must keep
-// working if a configured datastore is unavailable (plan Principle 4).
-//
-// Each factory returns the chosen impl PLUS the owning connection (or null) so
-// the integrator can health-check, register a /api/health probe, and end() the
-// connection on shutdown.
+//   - REDIS_URL set & reachable     -> Redis for Calendar grants
+//   - REDIS_URL unset or down       -> in-memory grants
+// The container retains the connections for shutdown.
 // ---------------------------------------------------------------------------
 
 import { diagnostic } from "../logging/logger";
 import { Database } from "./database";
 import { RedisStore } from "./redis";
-import {
-  InMemoryPresenceStore,
-  RedisPresenceStore,
-  type PresenceStore,
-} from "./presence-store";
 import {
   InMemoryUserRepository,
   type UserRepository,
@@ -37,13 +25,6 @@ export interface UserRepositoryResult {
   /** Non-null only when Postgres was successfully selected (for health/shutdown). */
   database: Database | null;
   backend: "postgres" | "memory";
-}
-
-export interface PresenceStoreResult {
-  store: PresenceStore;
-  /** Non-null only when Redis was successfully selected (for health/shutdown). */
-  redis: RedisStore | null;
-  backend: "redis" | "memory";
 }
 
 /**
@@ -80,30 +61,22 @@ export async function createUserRepository(
   return { repository: new PostgresUserRepository(database), database, backend: "postgres" };
 }
 
-/**
- * Pick the presence store. Tries Redis when REDIS_URL is set (health check);
- * on any failure logs a clear warning and returns in-memory.
- */
-export async function createPresenceStore(
+/** Calendar grants are the only Redis consumer. A bad URL or a failed
+ * connection must leave the in-memory adapter in service. */
+export async function createGrantConnection(
   env: NodeJS.ProcessEnv = process.env,
-): Promise<PresenceStoreResult> {
-  const redis = RedisStore.fromEnv(env);
-  if (!redis) {
-    return { store: new InMemoryPresenceStore(), redis: null, backend: "memory" };
+): Promise<RedisStore | null> {
+  let redis: RedisStore | null = null;
+  try {
+    redis = RedisStore.fromEnv(env);
+    if (!redis) return null;
+    if (await redis.health()) return redis;
+  } catch {
+    // Connection errors can contain the configured URL. Report only the fallback.
   }
-
-  const ok = await redis.health();
-  if (!ok) {
-    console.warn(
-      "[PixelOffice] REDIS_URL is set but Redis is unreachable — " +
-        "falling back to in-memory presence storage (the office keeps working).",
-    );
-    await safeEnd(redis);
-    return { store: new InMemoryPresenceStore(), redis: null, backend: "memory" };
-  }
-
-  console.log("[PixelOffice] using Redis presence storage.");
-  return { store: new RedisPresenceStore(redis), redis, backend: "redis" };
+  diagnostic("redis.grants_fallback");
+  if (redis) await safeEnd(redis);
+  return null;
 }
 
 async function safeEnd(closable: { end(): Promise<void> }): Promise<void> {

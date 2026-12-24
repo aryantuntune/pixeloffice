@@ -28,10 +28,12 @@ describe("companion reports", () => {
       dir: "up", x: 31, y: 31, presence: PresenceState.AVAILABLE, source: "SYSTEM",
       floorId: "floor-2", isNpc,
     };
-    room.clients.push({ sessionId: id, send } as unknown as Client);
+    const client = { sessionId: id, send } as unknown as Client;
+    room.clients.push(client);
+    if (!isNpc) room["sessionClients"].set(id, client);
     room["players"].set(id, player);
     room["locationSync"].set(id, optedIn);
-    room["sessionIp"].set(id, address);
+    room["sessionIp"].set(client, address);
     return { player, send };
   }
 

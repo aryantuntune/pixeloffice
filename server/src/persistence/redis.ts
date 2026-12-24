@@ -1,14 +1,8 @@
 // ---------------------------------------------------------------------------
 // Redis connection wrapper (Layer 4 — Persistence).
 //
-// A thin wrapper over an ioredis client, used for presence + session storage
-// (plan Layer 4). Activated ONLY when REDIS_URL is present; with no env config
-// the office runs entirely in-memory (the zero-config path is sacred).
-//
-// Lifecycle mirrors Database: lazy connect (lazyConnect so construction never
-// throws), health(), graceful end().
-//
-// Framework-independent: imports no Colyseus / Express.
+// Optional Calendar grant storage. Use the in-memory grant adapter when
+// unconfigured or unreachable. Never store presence or session activity here.
 // ---------------------------------------------------------------------------
 
 import { diagnostic } from "../logging/logger";
@@ -89,6 +83,11 @@ export class RedisStore {
 
   /** Close the connection. Safe to call once at shutdown. */
   async end(): Promise<void> {
+    // Avoid queueing QUIT behind connection retries after a failed health check.
+    if (this.client.status !== "ready") {
+      this.client.disconnect();
+      return;
+    }
     try {
       await this.client.quit();
     } catch {

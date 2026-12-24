@@ -254,15 +254,7 @@ async function main(): Promise<void> {
     gameServer,
     httpServer,
     getRoom: () => container.registry.room,
-    closables: [
-      ...(container.database ? [container.database] : []),
-      ...(container.redis ? [container.redis] : []),
-      // Stop the Google Calendar background poll loop on shutdown (no-op when
-      // unconfigured). Wrap stop() as the closable close() contract.
-      ...(container.googleCalendar
-        ? [{ close: () => container.googleCalendar!.stop() }]
-        : []),
-    ],
+    closables: container.shutdownResources,
   });
 }
 

@@ -223,14 +223,37 @@ keeps only the JWT it mints.
 | `DATABASE_URL` | _(unset)_ | Postgres user storage. Down → warn + in-memory fallback. |
 | `AUTO_MIGRATE` | `true` (when DB set) | Run `server/db/init.sql` on boot (idempotent). |
 | `DATABASE_SSL` | `require` | Postgres TLS mode: `require`, `no-verify`, or `disable`. |
-| `REDIS_URL` | _(unset)_ | Redis storage for latest presence plus Google Calendar refresh-token grants. Down → warn + in-memory. |
+| `REDIS_URL` | _(unset)_ | Persists Google Calendar grants. If Redis is unreachable at startup, the server warns and uses memory. |
 
 ```bash
 docker compose up                # starts ONLY postgres + redis
 DATABASE_URL=postgres://pixeloffice:pixeloffice@localhost:5432/pixeloffice \
 REDIS_URL=redis://localhost:6379 \
-npm run dev                       # the office now persists users + latest presence
+npm run dev                       # persist user profiles and Google Calendar grants
 ```
+
+### Presence lifetime and upgrades
+
+Presence belongs to connected sessions in a single server process. A tab
+holds its own current status and source. Closing one tab keeps the other
+tabs connected. A new session resolves current inputs without restoring an
+old manual status. Room disposal removes the sessions that the room owns.
+The office has no persistent presence cache or transition log. Redis is
+optional for Calendar grants and provides no cross-process roster.
+
+Before rolling out this change, check for external readers of the previous
+Redis keys. The office itself has none. Stop older writers across all server
+instances. Mixed deployments and rollbacks can resume writes.
+
+- Earlier releases normally set a 24-hour expiry on each
+  `office:presence:<userId>` hash. A failed expiry command can leave data
+  for longer.
+- The old shared `office:presence-log` list held up to 1,000 changes and
+  had no automatic expiry. It can outlive the last status hash.
+- This release does not read, copy or delete either kind of key. Have the
+  deployment owner verify the installation and apply the organization's
+  retention policy to legacy data, snapshots and backups. Do not flush a
+  database or remove unrelated keys. Calendar grants use separate keys.
 
 ### Operational diagnostics
 

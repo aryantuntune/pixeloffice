@@ -12,7 +12,7 @@
 //
 // Everything env-driven is OPT-IN. With NO env vars set the container resolves
 // to the exact zero-config MVP behavior: dev auth, in-memory user repo,
-// in-memory presence store, mock calendar, and NO HR backend (the attendance
+// live session presence, mock calendar, and NO HR backend (the attendance
 // routes are only mounted when greytHR is configured). Real auth providers /
 // JWT / Postgres / Redis / GreytHR activate only when their env config is
 // present, and a configured-but-unreachable datastore degrades to in-memory
@@ -49,14 +49,8 @@ import {
   type GreytHrSessionStore,
 } from "./auth/greythr/greythr-session.store";
 import { buildGreytHrLoginConfig } from "./auth/greythr/greythr-auth.config";
-import {
-  createUserRepository,
-  createPresenceStore,
-} from "./persistence/factories";
-import {
-  InMemoryPresenceStore,
-  type PresenceStore,
-} from "./persistence/presence-store";
+import { createUserRepository, createGrantConnection } from "./persistence/factories";
+import type { ClosableLike } from "./lifecycle/shutdown";
 import type { Database } from "./persistence/database";
 import type { RedisStore } from "./persistence/redis";
 import { buildOfficeMap } from "@pixeloffice/shared";
@@ -236,7 +230,6 @@ const hrPortalUrl: string | undefined = hrConfigured
 
 // --- Persistence: defaults are in-memory; initContainer() may upgrade them --
 let users: UserRepository = new InMemoryUserRepository();
-let presenceStore: PresenceStore = new InMemoryPresenceStore();
 let database: Database | null = null;
 let redis: RedisStore | null = null;
 
@@ -313,16 +306,21 @@ export const container = {
   get users(): UserRepository {
     return users;
   },
-  get presenceStore(): PresenceStore {
-    return presenceStore;
-  },
   /** Non-null only when Postgres is the active user store (health/shutdown). */
   get database(): Database | null {
     return database;
   },
-  /** Non-null only when Redis is the active presence store (health/shutdown). */
+  /** Non-null only when Redis is the active Calendar grant store (health/shutdown). */
   get redis(): RedisStore | null {
     return redis;
+  },
+  /** Stop the grant consumer before closing its backing store. */
+  get shutdownResources(): ClosableLike[] {
+    const resources: ClosableLike[] = [];
+    if (googleCalendar) resources.push({ close: () => googleCalendar.stop() });
+    if (redis) resources.push(redis);
+    if (database) resources.push(database);
+    return resources;
   },
 };
 
@@ -346,9 +344,7 @@ export async function initContainer(
   users = userResult.repository;
   database = userResult.database;
 
-  const presenceStoreResult = await createPresenceStore(env);
-  presenceStore = presenceStoreResult.store;
-  redis = presenceStoreResult.redis;
+  redis = await createGrantConnection(env);
 
   if (redis) {
     activeGoogleTokenStore = new RedisGoogleTokenStore(
