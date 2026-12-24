@@ -95,9 +95,16 @@ export function portalAt(floor: Floor, x: number, y: number): Portal | null {
 /** An explicit missing entrance is an error. Only legacy plans use the fallback. */
 export function entryFloor(b: Building): Floor | null {
   if (b.entryFloorId !== undefined) return floorById(b, b.entryFloorId);
+  if (b.schemaVersion !== undefined) return null;
   return floorById(b, SPAWN_FLOOR_ID) ?? b.floors.reduce<Floor | null>(
     (first, f) => !first || f.index < first.index ? f : first, null,
   );
+}
+
+/** The original paint grid cannot represent any of these fields. */
+export function usesLayoutMetadata(b: Building): boolean {
+  return b.schemaVersion !== undefined || b.entryFloorId !== undefined ||
+    b.arrivalPolicy !== undefined || b.floors.some((f) => f.collisionOnly !== undefined);
 }
 
 export const LAYOUT_LIMITS = {

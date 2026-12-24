@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   BuildingParseError, LAYOUT_LIMITS, buildDefaultBuilding, entryFloor, parseBuilding,
-  parseBuildingDraft, serializeBuilding, type Building, type Floor,
+  parseBuildingDraft, serializeBuilding, validateLayout, type Building, type Floor,
 } from "@pixeloffice/shared";
 
 function seed(): Building {
@@ -48,7 +48,39 @@ describe("layout drafts", () => {
     old.floors[2].anchors.Reception[6] = { x: 34, y: 31 };
     old.floors[0].portals[0].toFloorId = "under-construction";
     expect(serializeBuilding(parseBuildingDraft(old))).toEqual(old);
-    expect(() => parseBuilding(old)).toThrow(BuildingParseError);
+    const issues = validateLayout(parseBuildingDraft(old));
+    expect(issues).toContainEqual(expect.objectContaining({
+      code: "PORTAL_TARGET_MISSING", floorId: "ground", path: "floors[0].portals[0]",
+    }));
+    expect(issues.filter((issue) => issue.code === "BAD_ANCHOR").map((issue) => issue.tile))
+      .toEqual([{ x: 39, y: 21 }, { x: 34, y: 31 }]);
+    expect(() => parseBuilding(old)).toThrow(/unknown floor/);
+  });
+
+  it("retains opaque Unicode IDs, surrounding spaces and both directions of a legacy lift", () => {
+    const b = seed();
+    b.id = "Main Office";
+    const ids = new Map([["ground", "First Floor"], ["floor-1", "階 2"], ["floor-2", " Étage 3 "]]);
+    for (const floor of b.floors) {
+      floor.id = ids.get(floor.id)!;
+      for (const portal of floor.portals) portal.toFloorId = ids.get(portal.toFloorId)!;
+    }
+    expect(serializeBuilding(parseBuildingDraft(b))).toEqual(b);
+    expect(serializeBuilding(parseBuilding(b))).toEqual(b);
+    b.entryFloorId = " Étage 3 ";
+    expect(entryFloor(parseBuilding(b))?.id).toBe(" Étage 3 ");
+    b.schemaVersion = 1;
+    expect(serializeBuilding(parseBuilding(b))).toEqual(b);
+  });
+
+  it("allows a versioned draft without an entrance but blocks its use until the entrance is explicit", () => {
+    const b = seed();
+    b.schemaVersion = 1;
+    expect(entryFloor(parseBuildingDraft(b))).toBeNull();
+    expect(validateLayout(b).map((e) => e.code)).toEqual(["BAD_ENTRY"]);
+    expect(() => parseBuilding(b)).toThrow(/entrance/);
+    b.entryFloorId = "ground";
+    expect(entryFloor(parseBuilding(b))?.id).toBe("ground");
   });
 
   it("resolves legacy entry by stable rich office ID, then index, and never guesses an explicit ID", () => {
@@ -99,7 +131,8 @@ describe("layout drafts", () => {
   it("rejects ambiguous names, invalid IDs, unknown schema and arrival policies", () => {
     const b = seed();
     expect(failure({ ...b, schemaVersion: 2 }).code).toBe("BAD_VERSION");
-    expect(failure({ ...b, id: "../plan" }).code).toBe("BAD_ID");
+    expect(failure({ ...b, id: "x".repeat(121) }).code).toBe("BAD_ID");
+    expect(failure({ ...b, id: "space\u0000reserved" }).code).toBe("BAD_ID");
     expect(failure({ ...b, arrivalPolicy: "teleport" }).path).toBe("arrivalPolicy");
     b.floors[0].areas[1].name = " reception ";
     expect(failure(b).code).toBe("DUP_AREA_NAME");

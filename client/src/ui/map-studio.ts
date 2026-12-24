@@ -11,9 +11,8 @@
 //   4. saves                          POST /api/maps           (handles 400 details)
 //   5. activates                      POST /api/maps/:id/activate
 //
-// Human agency: the studio NEVER moves a live player. Activating a map only
-// affects NEW joins ("Live — rejoin to see changes"); a live hot-swap is out of
-// scope (documented in the footer message).
+// The legacy Check layout action is local. Saving explicitly activates for
+// connected players. Refuse to project extended layouts into the paint grid.
 //
 // SELF-CONTAINED: imports only @pixeloffice/shared (domain types) and
 // serverHttpBase() from ../net/connection (pure transport-base helper). It does
@@ -42,6 +41,10 @@
 
 import {
   DEPARTMENTS,
+  BuildingParseError,
+  parseBuilding,
+  parseBuildingDraft,
+  usesLayoutMetadata,
   type AreaType,
   type BuildingJSON,
   type FloorJSON,
@@ -372,6 +375,7 @@ export function createMapStudio(
     paintErase: boolean;
     loading: boolean;
     loadError: string | null;
+    saveBlocked: boolean;
     validationErrors: BuildingValidationError[];
   } = {
     building: null,
@@ -384,6 +388,7 @@ export function createMapStudio(
     paintErase: false,
     loading: false,
     loadError: null,
+    saveBlocked: false,
     validationErrors: [],
   };
 
@@ -440,7 +445,7 @@ export function createMapStudio(
   const testBtn = document.createElement("button");
   testBtn.type = "button";
   testBtn.className = "ms-btn";
-  testBtn.textContent = "Test (preview)";
+  testBtn.textContent = "Check layout";
   const saveBtn = document.createElement("button");
   saveBtn.type = "button";
   saveBtn.className = "ms-btn ms-btn-primary";
@@ -736,70 +741,17 @@ export function createMapStudio(
   }
 
   // -------------------------------------------------------------------------
-  // Local validation (mirrors parseBuilding's rules so errors show inline)
+  // Shared geometry diagnostics on the serialized candidate, before any write.
   // -------------------------------------------------------------------------
 
   function validateLocal(json: BuildingJSON): BuildingValidationError[] {
-    const errs: BuildingValidationError[] = [];
-    if (!json.id || json.id.trim() === "") {
-      errs.push({ code: "BAD_ID", message: "Building needs a non-empty id" });
+    try {
+      parseBuilding(json);
+      return [];
+    } catch (error) {
+      if (error instanceof BuildingParseError) return error.errors;
+      throw error;
     }
-    if (!json.floors.length) {
-      errs.push({ code: "NO_FLOORS", message: "Building needs at least one floor" });
-      return errs;
-    }
-    const ids = new Set<string>();
-    const byId = new Map<string, FloorJSON>();
-    for (const f of json.floors) {
-      if (!f.id || f.id.trim() === "") {
-        errs.push({ code: "BAD_FLOOR_ID", message: "A floor has an empty id" });
-        continue;
-      }
-      if (ids.has(f.id)) {
-        errs.push({ code: "DUP_FLOOR_ID", message: `Duplicate floor id "${f.id}"`, floorId: f.id });
-        continue;
-      }
-      ids.add(f.id);
-      byId.set(f.id, f);
-    }
-    for (const f of json.floors) {
-      const onGrid = (x: number, y: number) => x >= 0 && y >= 0 && x < f.width && y < f.height;
-      if (!onGrid(f.spawn.x, f.spawn.y) || f.solid[f.spawn.y]?.[f.spawn.x] === true) {
-        errs.push({
-          code: "BAD_SPAWN",
-          message: `Floor "${f.name}": spawn point must sit on a walkable (non-wall) tile`,
-          floorId: f.id,
-        });
-      }
-      for (const p of f.portals) {
-        if (!onGrid(p.x, p.y)) {
-          errs.push({
-            code: "BAD_PORTAL_TILE",
-            message: `Floor "${f.name}": a portal is off the grid`,
-            floorId: f.id,
-          });
-          continue;
-        }
-        const target = byId.get(p.toFloorId);
-        if (!target) {
-          errs.push({
-            code: "PORTAL_TARGET_MISSING",
-            message: `Floor "${f.name}": portal targets unknown floor "${p.toFloorId}"`,
-            floorId: f.id,
-          });
-          continue;
-        }
-        const tOnGrid = p.toX >= 0 && p.toY >= 0 && p.toX < target.width && p.toY < target.height;
-        if (!tOnGrid || target.solid[p.toY]?.[p.toX] === true) {
-          errs.push({
-            code: "PORTAL_TARGET_BLOCKED",
-            message: `Floor "${f.name}": portal lands on a wall/off-grid tile of "${target.name}"`,
-            floorId: f.id,
-          });
-        }
-      }
-    }
-    return errs;
   }
 
   // -------------------------------------------------------------------------
@@ -1138,6 +1090,11 @@ export function createMapStudio(
       status.textContent = state.loadError;
       return;
     }
+    if (state.saveBlocked) {
+      status.className = "ms-status ms-err";
+      status.textContent = "Saving is disabled. This grid would lose objects from the original office. Your live layout is unchanged.";
+      return;
+    }
     if (state.validationErrors.length === 0) {
       status.className = "ms-status ms-ok";
       status.textContent = state.building
@@ -1377,7 +1334,24 @@ export function createMapStudio(
         throw new Error(body?.error || `Could not load active map (${res.status}).`);
       }
       const data = (await res.json()) as { building: BuildingJSON };
-      state.building = buildingFromJson(data.building);
+      if (usesLayoutMetadata(data.building)) {
+        state.building = null;
+        state.loadError = "This office uses settings that the grid editor cannot preserve. Use the updated Map Studio.";
+        saveBtn.disabled = testBtn.disabled = addFloorBtn.disabled = true;
+        return;
+      }
+      saveBtn.disabled = testBtn.disabled = addFloorBtn.disabled = false;
+      const original = parseBuildingDraft(data.building);
+      state.building = buildingFromJson(original);
+      // A pre-versioned office can also contain layers the grid cannot store.
+      // Compare normalized documents once on load, before the first edit.
+      try {
+        const projected = parseBuildingDraft(serializeBuildingModel(state.building));
+        state.saveBlocked = JSON.stringify(original) !== JSON.stringify(projected);
+      } catch {
+        state.saveBlocked = true;
+      }
+      saveBtn.disabled = state.saveBlocked;
       state.activeFloorIdx = 0;
       state.portalTargetFloorId = "";
       revalidate();
@@ -1390,7 +1364,7 @@ export function createMapStudio(
   }
 
   async function saveAndActivate(): Promise<void> {
-    if (!state.building) return;
+    if (!state.building || state.saveBlocked) return;
     const json = serializeBuildingModel(state.building);
     const localErrs = validateLocal(json);
     state.validationErrors = localErrs;
@@ -1446,15 +1420,6 @@ export function createMapStudio(
     }
   }
 
-  // "Test (preview)" = save + activate live.
-  async function testPreview(): Promise<void> {
-    await saveAndActivate();
-    if (state.validationErrors.length === 0 && !state.loadError) {
-      status.className = "ms-status ms-ok";
-      status.textContent = "Live map updated and hot-swapped in real time!";
-    }
-  }
-
   // -------------------------------------------------------------------------
   // Wiring
   // -------------------------------------------------------------------------
@@ -1474,7 +1439,7 @@ export function createMapStudio(
     renderAll();
   });
 
-  testBtn.addEventListener("click", () => void testPreview());
+  testBtn.addEventListener("click", revalidate);
   saveBtn.addEventListener("click", () => void saveAndActivate());
   closeBtn.addEventListener("click", () => handle.close());
   backdrop.addEventListener("mousedown", (ev) => {

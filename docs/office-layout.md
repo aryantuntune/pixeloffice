@@ -34,17 +34,17 @@ example is a complete playable floor without desks or integrations.
    invalid plans with `BuildingParseError.errors` and sorts floors by unique
    index. `serializeBuilding(building)` makes an independent copy.
 
-IDs consist of 1–64 ASCII letters, digits, underscores, hyphens or dots with
-no leading dot. Display names may contain Unicode and are limited to 120 UTF-16
-code units. Area names on one floor must remain distinct after trimming,
+Treat IDs as opaque strings. The reader preserves spaces, Unicode and links
+to those exact IDs without trimming or re-keying. IDs and display names are
+limited to 120 UTF-16 code units and exclude control characters and blank values. Area names on one floor must remain distinct after trimming,
 Unicode compatibility normalization and conversion to lowercase.
 
-The entrance is a floor ID. If omitted, older offices prefer `floor-2`, then
+The entrance is a required floor ID for publishing version 1. If omitted,
+versionless offices prefer `floor-2`, then
 the lowest index. Missing explicit references fail validation. The arrival
 preference is `desk-first` by default or `reception-first` for a lobby entrance.
 These fields describe new joins. Runtime handling, versioned publication and
-the Studio controls are separate changes. The legacy Save and Preview actions
-can still change a live office.
+the Studio controls are separate changes. The legacy Save action can still change a live office. Check layout validates locally.
 
 ## Collision and destinations
 

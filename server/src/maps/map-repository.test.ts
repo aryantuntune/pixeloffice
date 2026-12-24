@@ -28,6 +28,19 @@ describe("InMemoryMapRepository", () => {
     expect(repo.getActiveBuilding().floors[0].spawn.x).not.toBe(-999);
   });
 
+  it("blocks stale grid saves from stripping layout metadata or emitting a live update", () => {
+    const repo = new InMemoryMapRepository();
+    const stale = repo.getActiveBuilding();
+    const updated = repo.saveMap({
+      ...stale, entryFloorId: "ground", schemaVersion: 1, arrivalPolicy: "reception-first",
+    });
+    let changes = 0;
+    repo.on("map-activated", () => changes++);
+    expect(() => repo.saveMap(stale)).toThrow(/versioned editor/);
+    expect(repo.getActiveBuilding()).toEqual(updated);
+    expect(changes).toBe(0);
+  });
+
   it("saveMap validates geometry (throws on bad grid)", () => {
     const repo = new InMemoryMapRepository();
     expect(() =>

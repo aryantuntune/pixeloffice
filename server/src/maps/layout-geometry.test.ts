@@ -72,6 +72,7 @@ describe("physical layout", () => {
     expect(f.collisionOnly).toBeUndefined();
     expect(codes(f)).toEqual(["COLLISION_MISMATCH", "COLLISION_MISMATCH"]);
     b.schemaVersion = 1;
+    b.entryFloorId = f.id;
     expect(legacyObstacles(b).size).toBe(0);
     f.collisionOnly = suggestions.get(f.id);
     f.solid = deriveCollision(f);
@@ -96,6 +97,16 @@ describe("physical layout", () => {
     expect(codes(f)).toContain("BAD_SEAT");
     f.desks.pop();
     expect(codes(f)).toContain("DESK_WITHOUT_SEAT");
+  });
+
+  it("consumes each desk body once even when two seat records specify different free tiles", () => {
+    const f = blank();
+    const desk = { x: 1, y: 1, seatX: 1, seatY: 2, department: "Product" } as const;
+    f.desks = [desk, { ...desk, seatX: 2 }];
+    f.furniture = [{ x: 1, y: 1, w: 2, h: 1, kind: "desk-product", solid: true }];
+    f.solid = deriveCollision(f);
+    expect(codes(f)).toEqual(["BAD_DESK_BODY"]);
+    expect(() => parseBuilding(office(f))).toThrow(/matching/);
   });
 
   it("excludes inherited keys and malformed coordinates from movement and area lookup", () => {

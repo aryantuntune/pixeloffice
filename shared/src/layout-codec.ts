@@ -30,8 +30,10 @@ class Reader {
   }
 
   id(value: unknown, path: string): string {
-    if (typeof value !== "string" || !/^[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,63}$/.test(value)) {
-      this.fail(path, "BAD_ID", path + " must be a stable ID of up to 64 letters, digits, dots, underscores or hyphens");
+    // Opaque identity across versions. Never trim, normalize or regenerate
+    // legacy IDs here. All links must still refer to the exact same strings.
+    if (typeof value !== "string" || !value.trim() || value.length > 120 || /[\u0000-\u001f\u007f]/.test(value)) {
+      this.fail(path, "BAD_ID", path + " must be a non-empty ID of up to 120 printable characters");
     }
     return value;
   }
