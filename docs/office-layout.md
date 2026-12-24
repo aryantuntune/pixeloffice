@@ -43,8 +43,36 @@ The entrance is a required floor ID for publishing version 1. If omitted,
 versionless offices prefer `floor-2`, then
 the lowest index. Missing explicit references fail validation. The arrival
 preference is `desk-first` by default or `reception-first` for a lobby entrance.
-These fields describe new joins. Runtime handling, versioned publication and
-the Studio controls are separate changes. The legacy Save action can still change a live office. Check layout validates locally.
+These fields apply when joining the office. The legacy Save action can still
+change a live office. Check layout validates locally. Versioned publication
+and the new Studio controls are separate changes.
+
+## What happens when a destination is occupied
+
+- A new arrival uses the current entry floor. Desk-first tries free seats in
+  the user's department, then the spawn marker. Reception-first starts at
+  the spawn marker. Both use the nearest available tile along a walkable
+  path when the marker is taken. If the floor is full, the join fails with
+  a retry message and creates no live player.
+- Standing players and NPCs on that floor occupy their tile for arrival
+  decisions. A person can walk through a corridor that another person is
+  using. Walls, lifts and disconnected space cannot be used as shortcuts.
+- A lift uses its destination marker. If nobody can land safely, the rider
+  stays on the last confirmed tile and receives a private correction.
+  A consented floor change uses the target floor's spawn marker and also
+  leaves the avatar in place when it cannot land.
+- Meeting and event joins use free anchors in the named area. The current
+  floor takes priority for a meeting. When resolving a name on other floors
+  there must be exactly one match. Social events remain floor-scoped.
+  A full area cannot change participation. The meeting button waits for
+  a private `meeting-seat` confirmation when the server advertises
+  `confirmsMeetingSeats` in the welcome message. Calendar presence is
+  independent of that button.
+- Explicitly leaving a meeting releases the seat and tries the user's
+  original home floor. The server tries the original tile, then a nearby
+  free one, or starts from spawn if the tile no longer exists or is unsafe.
+  If that floor is full or gone the person stays put. Changing the entrance
+  never changes an existing person's home floor.
 
 ## Collision and destinations
 

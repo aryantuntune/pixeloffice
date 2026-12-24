@@ -156,6 +156,7 @@ export const S2C = {
   FLOOR_CHANGED: "floor-changed",
   MEETING_STARTED: "meeting-started",
   MEETING_ENDED: "meeting-ended",
+  MEETING_SEAT: "meeting-seat",
   TOAST: "toast",
   GAME_UPDATE: "game-update",
   /** A player changed their name / department / avatar (profile edit). */
@@ -243,6 +244,8 @@ export interface BuildingSummary {
 }
 
 export interface WelcomePayload {
+  /** This server confirms explicit meeting seats after checking availability. */
+  confirmsMeetingSeats?: boolean;
   self: PlayerSnapshot;
   /**
    * All OTHER players currently ON THE SELF PLAYER'S FLOOR (self excluded).
@@ -366,6 +369,12 @@ export interface EventEndedPayload {
 /** Sent only to participants. Client shows a "Join Meeting" button — NEVER auto-teleports. */
 export interface MeetingStartedPayload {
   meeting: MeetingInfo;
+}
+
+/** Private confirmation of an explicit seating action, independent of calendar presence. */
+export interface MeetingSeatPayload {
+  meetingId: string;
+  joined: boolean;
 }
 
 export interface MeetingEndedPayload {
