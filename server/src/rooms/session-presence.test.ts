@@ -237,32 +237,25 @@ describe("presence belongs to a live connection", () => {
     expect(board.size).toBe(0);
   });
 
-  it("clears each rejected handshake without overwriting the live socket's entry", async () => {
+  it("rejects duplicate, closing and post-disposal sockets without replacing the live owner", async () => {
     const room = createRoom();
     const socket = (sessionId: string) =>
       ({ sessionId, state: ClientState.JOINING, send: vi.fn() } as unknown as Client);
     const current = socket("same");
     room.clients.push(current);
-    room.onAuth(current, {});
     await room.onJoin(current, {});
     const duplicate = socket("same");
     const leaving = socket("closing");
     for (const client of [duplicate, leaving]) {
-      room.onAuth(client, {});
-      expect(room["sessionIp"].has(client)).toBe(true);
       if (client === leaving) client.state = ClientState.LEAVING;
       await expect(room.onJoin(client, {})).rejects.toMatchObject({ code: ErrorCode.MATCHMAKE_EXPIRED });
-      expect(room["sessionIp"].has(client)).toBe(false);
       room.onLeave(client);
-      expect(room["sessionIp"].has(current)).toBe(true);
+      expect(room["sessionClients"].get("same")).toBe(current);
     }
     const pending = socket("pending");
-    room.onAuth(pending, {});
     room.onDispose();
     await expect(room.onJoin(pending, {})).rejects.toMatchObject({ code: ErrorCode.MATCHMAKE_EXPIRED });
-    expect(room["sessionIp"].has(pending)).toBe(false);
-    expect(room["sessionIp"].has(current)).toBe(false);
-    expect(room.onAuth(pending, {})).toBe(false);
+    expect(room["sessionClients"].size).toBe(0);
   });
 
   it("builds the welcome from the current roster, meeting and events on the delivery tick", async () => {

@@ -10,14 +10,13 @@
 // ---------------------------------------------------------------------------
 
 import { CAMERA_ZOOM, ZOOM_MAX as ZOOM_MAX_CONST, ZOOM_MIN as ZOOM_MIN_CONST } from "../game/constants";
+import type { FloorSyncView } from "../floor-sync";
+import { createFloorSyncControls, type FloorSyncActions } from "./floor-sync";
 
 // v2: reset stale stored zooms so the 1.5x default takes effect for everyone.
 const ZOOM_KEY = "pixeloffice.settings.zoom.v2";
 const MOTION_KEY = "pixeloffice.settings.reducedMotion";
 const HIDE_NPC_KEY = "pixeloffice.settings.hideNpcs";
-// OPT-IN physical-floor sync. OFF by default; never set without the user flipping
-// the toggle (the constitution forbids employer-forced location tracking).
-const LOCATION_SYNC_KEY = "pixeloffice.settings.locationSync";
 
 // Slider bounds + default mirror the scene's camera constants.
 const ZOOM_MIN = ZOOM_MIN_CONST;
@@ -28,21 +27,12 @@ export interface SettingsValues {
   zoom: number;
   reducedMotion: boolean;
   hideNpcs: boolean;
-  /** OPT-IN: sync my floor to the office network I'm on. OFF by default. */
-  locationSync: boolean;
 }
 
-export interface SettingsCallbacks {
+export interface SettingsCallbacks extends FloorSyncActions {
   onZoom(zoom: number): void;
   onReducedMotion(on: boolean): void;
   onHideNpcs(hidden: boolean): void;
-  /**
-   * The OPT-IN floor-sync toggle changed. Forwards the intent only — the actual
-   * C2S.SET_LOCATION_SYNC send + any consented floor move happen server-side via
-   * the wiring in main.ts. `enabled: true` may result in the server moving the
-   * avatar to the detected floor (consented because the user flipped this switch).
-   */
-  onLocationSync(enabled: boolean): void;
   /** Re-arm + start the onboarding tour ("Show tour" link). */
   onShowTour(): void;
 }
@@ -53,14 +43,7 @@ export interface SettingsHandle {
   applyToGame(): void;
   /** Current persisted values (used to seed minimap/roster NPC filtering). */
   values(): SettingsValues;
-  /**
-   * Surface the companion PAIRING CODE the server minted for this session
-   * (S2C.FLOOR_SYNC_CODE), received after the user enabled floor sync. The WiFi
-   * help block then shows the exact companion command WITH the code, so a report
-   * is tied to THIS session regardless of IP (NAT / VPN / Docker / multi-tab).
-   * Per-session + transient: not persisted. Pass null to clear it (sync off).
-   */
-  setPairCode(code: string | null): void;
+  renderFloorSync(view: Readonly<FloorSyncView>): void;
   destroy(): void;
 }
 
@@ -81,7 +64,6 @@ function readValues(): SettingsValues {
     zoom: clampZoom(Number(read(ZOOM_KEY) ?? ZOOM_DEFAULT)),
     reducedMotion: read(MOTION_KEY) === "1",
     hideNpcs: read(HIDE_NPC_KEY) === "1",
-    locationSync: read(LOCATION_SYNC_KEY) === "1",
   };
 }
 
@@ -97,15 +79,6 @@ function write(key: string, value: string): void {
 export function readHideNpcs(): boolean {
   try {
     return localStorage.getItem(HIDE_NPC_KEY) === "1";
-  } catch {
-    return false;
-  }
-}
-
-/** Read-only accessor for persisted location sync consent. */
-export function readLocationSync(): boolean {
-  try {
-    return localStorage.getItem(LOCATION_SYNC_KEY) === "1";
   } catch {
     return false;
   }
@@ -189,34 +162,13 @@ export function mountSettings(parent: HTMLElement, cb: SettingsCallbacks): Setti
   });
   npcField.append(npcText, npcInput);
 
-  // --- Floor sync toggle (OPT-IN physical-location) -----------------------
-  // OFF by default. Browsers cannot read the WiFi SSID — detection is SERVER-SIDE
-  // from the client IP only. Turning it ON tags the user Office/Remote and, if
-  // their IP maps to a real floor, the server moves them there (consented: they
-  // flipped the switch). Privacy: we never store a location history. Fully
-  // revocable — turning it off clears the badge and never moves the avatar.
-  const locField = document.createElement("label");
-  locField.className = "settings-field settings-toggle settings-loc";
-  const locTextWrap = document.createElement("span");
-  locTextWrap.className = "settings-loc-text";
-  const locText = document.createElement("span");
-  locText.className = "settings-label";
-  locText.textContent = "📍 Sync my floor to where I'm sitting";
-  const locNote = document.createElement("span");
-  locNote.className = "settings-note";
-  locNote.textContent =
-    "Uses your office network to set your floor. Off when you're remote. We never store your location history.";
-  locTextWrap.append(locText, locNote);
-  const locInput = document.createElement("input");
-  locInput.type = "checkbox";
-  locInput.checked = state.locationSync;
-  locField.append(locTextWrap, locInput);
-
-  locInput.addEventListener("change", () => {
-    state.locationSync = locInput.checked;
-    write(LOCATION_SYNC_KEY, state.locationSync ? "1" : "0");
-    cb.onLocationSync(state.locationSync);
-  });
+  const floor = createFloorSyncControls(cb);
+  trigger.setAttribute("aria-expanded", "false");
+  function close() {
+    pop.hidden = true;
+    floor.collapse();
+    trigger.setAttribute("aria-expanded", "false");
+  }
 
   // --- Show tour link -----------------------------------------------------
   const tourRow = document.createElement("div");
@@ -226,12 +178,12 @@ export function mountSettings(parent: HTMLElement, cb: SettingsCallbacks): Setti
   tourLink.className = "settings-tour-link";
   tourLink.textContent = "Show tour again";
   tourLink.addEventListener("click", () => {
-    pop.hidden = true;
+    close();
     cb.onShowTour();
   });
   tourRow.appendChild(tourLink);
 
-  pop.append(heading, zoomField, motionField, npcField, locField, tourRow);
+  pop.append(heading, zoomField, motionField, npcField, floor.root, tourRow);
 
   const wrap = document.createElement("div");
   wrap.className = "settings-wrap";
@@ -247,7 +199,7 @@ export function mountSettings(parent: HTMLElement, cb: SettingsCallbacks): Setti
     parent.classList.toggle("hud-hidden", hidden);
     toggleBtn.textContent = hidden ? "👁‍🗨" : "👁";
     toggleBtn.title = hidden ? "Show HUD" : "Hide HUD (Full Screen)";
-    if (hidden) pop.hidden = true;
+    if (hidden) close();
   };
 
   toggleBtn.addEventListener("click", (e) => {
@@ -256,18 +208,32 @@ export function mountSettings(parent: HTMLElement, cb: SettingsCallbacks): Setti
     setHudHidden(isHidden);
   });
 
+  // Phaser globally captures Space and arrow keys. Let native checkboxes,
+  // buttons and sliders handle those keys while Settings has focus.
+  wrap.addEventListener("keydown", event => {
+    if (event.key !== "Escape") event.stopPropagation();
+  });
+  wrap.addEventListener("keyup", event => {
+    if (event.key === " ") event.stopPropagation();
+  });
   wrap.append(toggleBtn, trigger, pop);
   parent.appendChild(wrap);
 
   trigger.addEventListener("click", (e) => {
     e.stopPropagation();
-    pop.hidden = !pop.hidden;
+    if (pop.hidden) {
+      pop.hidden = false;
+      trigger.setAttribute("aria-expanded", "true");
+    } else close();
   });
   const onDocClick = (e: MouseEvent): void => {
-    if (!pop.hidden && !wrap.contains(e.target as Node)) pop.hidden = true;
+    if (!pop.hidden && !wrap.contains(e.target as Node)) close();
   };
   const onKey = (e: KeyboardEvent): void => {
-    if (!pop.hidden && e.key === "Escape") pop.hidden = true;
+    if (!pop.hidden && e.key === "Escape") {
+      close();
+      trigger.focus();
+    }
   };
   document.addEventListener("click", onDocClick);
   document.addEventListener("keydown", onKey);
@@ -277,17 +243,11 @@ export function mountSettings(parent: HTMLElement, cb: SettingsCallbacks): Setti
       cb.onZoom(state.zoom);
       cb.onReducedMotion(state.reducedMotion);
       cb.onHideNpcs(state.hideNpcs);
-      // Re-assert the persisted floor-sync preference on every (re)boot: each new
-      // server session starts the user untagged, so if they previously opted IN we
-      // re-send the consent to restore their badge (and any consented floor move).
-      // We only re-send when ON — never auto-disable on the server (it's already
-      // off there by default), keeping reconnects idempotent and honest.
-      if (state.locationSync) cb.onLocationSync(true);
     },
     values(): SettingsValues {
       return { ...state };
     },
-    setPairCode(_code: string | null): void {},
+    renderFloorSync: floor.render,
     destroy(): void {
       document.removeEventListener("click", onDocClick);
       document.removeEventListener("keydown", onKey);

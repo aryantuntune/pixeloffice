@@ -53,6 +53,7 @@ import {
   type Department,
   type PlayerSnapshot,
 } from "@pixeloffice/shared";
+import { FloorSyncController, networkCheck } from "./floor-sync";
 import { Connection, serverHttpBase } from "./net/connection";
 import { createOfficeGame, type OfficeGameHandle } from "./game";
 import { Store } from "./ui/state";
@@ -74,7 +75,7 @@ import { mountCalendarConnect, type CalendarConnectHandle } from "./ui/calendar-
 import { mountEmoteBar, type EmoteBarHandle } from "./ui/emote-bar";
 import { mountProfileCard, type ProfileCardHandle } from "./ui/profile-card";
 import { mountMinimap, type MinimapHandle } from "./ui/minimap";
-import { mountSettings, readHideNpcs, readLocationSync, type SettingsHandle } from "./ui/settings";
+import { mountSettings, readHideNpcs, type SettingsHandle } from "./ui/settings";
 import { mountOnboarding, type OnboardingHandle } from "./ui/onboarding";
 import { createMapStudio, type MapStudioHandle } from "./ui/map-studio";
 import { mountCallPanel, type CallPanelHandle } from "./ui/call-panel";
@@ -151,6 +152,10 @@ let emoteBar: EmoteBarHandle | null = null;
 let profileCard: ProfileCardHandle | null = null;
 let minimap: MinimapHandle | null = null;
 let settings: SettingsHandle | null = null;
+const floorSync = new FloorSyncController({
+  send: payload => activeConn?.send(C2S.SET_LOCATION_SYNC, payload),
+  render: view => settings?.renderFloorSync(view),
+});
 let onboarding: OnboardingHandle | null = null;
 // Map Studio (admin building authoring) mounts ONCE and persists across
 // reconnects (like admin/settings). It is self-contained: it fetches/saves
@@ -223,6 +228,7 @@ window.addEventListener("keydown", (e) => {
 async function start(opts: JoinSubmission): Promise<void> {
   // A relogin (after going offline) builds a fresh Connection; close the old one
   // so its retained handlers/room/client do not linger across cycles.
+  floorSync.reset();
   activeConn?.close();
   const conn = new Connection();
   activeConn = conn;
@@ -232,6 +238,7 @@ async function start(opts: JoinSubmission): Promise<void> {
     if (conn !== activeConn) return;
     banner.setState(state);
     if (state === "offline") {
+      floorSync.reset(false);
       teardown();
       login.show();
     }
@@ -240,7 +247,7 @@ async function start(opts: JoinSubmission): Promise<void> {
   // Register the WELCOME handler BEFORE connect so we never miss it. It is NOT
   // one-shot: the first welcome boots; every later (reconnect) welcome re-seeds.
   conn.on<WelcomePayload>(S2C.WELCOME, (welcome) => {
-    void boot(conn, welcome).catch((err) => {
+    void boot(conn, welcome, opts.token).catch((err) => {
       conn.close();
       login.showError(serverDownMessage(err));
     });
@@ -253,6 +260,7 @@ async function start(opts: JoinSubmission): Promise<void> {
   // login screen here — that is driven by the "offline" state above.
   conn.onLeave(() => {
     if (conn !== activeConn) return;
+    floorSync.disconnected();
     floorView?.dispose();
     retryMap.hidden = true;
     toasts.show("Connection lost — reconnecting…", "broadcast");
@@ -272,7 +280,7 @@ async function start(opts: JoinSubmission): Promise<void> {
   }
 }
 
-async function boot(conn: Connection, welcome: WelcomePayload): Promise<void> {
+async function boot(conn: Connection, welcome: WelcomePayload, token?: string): Promise<void> {
   if (conn !== activeConn) return;
   // On a reconnect welcome the sessionId changed: tear down the old game/HUD
   // and rebuild from the authoritative welcome (rare path — clarity over micro-
@@ -328,7 +336,7 @@ async function boot(conn: Connection, welcome: WelcomePayload): Promise<void> {
     // so it is not solely behind the easy-to-miss double-click gesture.
     onProfileOpen: () => openSelfProfileEditor(),
   });
-  if (store !== localStore || activeConn !== conn) {
+  if (store !== localStore || activeConn !== conn || conn.connectionState !== "online" || conn.sessionId !== selfId) {
     localGame.destroy();
     return;
   }
@@ -353,6 +361,8 @@ async function boot(conn: Connection, welcome: WelcomePayload): Promise<void> {
         localStore.upsertPlayer({ ...self, ...draft });
       },
       onLogout: () => {
+        if (activeConn !== conn || store !== localStore) return;
+        floorSync.reset();
         void (async () => {
           // End the real greytHR session server-side (best-effort), then drop
           // the local token and return to the sign-in screen.
@@ -526,17 +536,8 @@ async function boot(conn: Connection, welcome: WelcomePayload): Promise<void> {
         hud?.render();
         minimap?.render();
       },
-      // OPT-IN floor sync. Forward the user's consent to the server over the LIVE
-      // connection. `enabled: true` may be followed by a consented S2C.FLOOR_CHANGED
-      // (server moves the avatar to the detected floor) + an S2C.LOCATION tagging
-      // the badge; `enabled: false` clears the tag and never moves the avatar.
-      // Both are handled idempotently in the bridge below. No-op pre-connect.
-      onLocationSync: (enabled) => {
-        activeConn?.send(C2S.SET_LOCATION_SYNC, { enabled });
-        // Turning sync off invalidates the server-side pairing code; clear the
-        // one shown in Settings so a stale code is never displayed/copied.
-        if (!enabled) settings?.setPairCode(null);
-      },
+      onLocationSync: enabled => floorSync.enable(enabled),
+      onLocationRequest: kind => floorSync.request(kind),
       onShowTour: () => onboarding?.start(),
     });
   }
@@ -554,10 +555,7 @@ async function boot(conn: Connection, welcome: WelcomePayload): Promise<void> {
   // (the game is recreated on each WELCOME, so zoom/motion/NPC must be re-pushed).
   settings.applyToGame();
 
-  // If the user previously opted in to floor sync, auto-enable over the live connection.
-  if (readLocationSync()) {
-    conn.send(C2S.SET_LOCATION_SYNC, { enabled: true });
-  }
+  floorSync.connected(selfId, token ? welcome.self.userId : undefined, networkCheck(serverHttpBase(), token));
 
   login.hide();
 
@@ -713,13 +711,8 @@ function registerBridge(conn: Connection): void {
     store.setPlace(sessionId, cleared ? undefined : place);
   });
 
-  // Companion PAIRING CODE for THIS session (sent right after we enabled floor
-  // sync). Surface it in Settings: the WiFi help block then shows the exact
-  // companion command WITH the code, so a floor report is tied to this session
-  // regardless of IP (NAT / VPN / Docker / multiple localhost tabs). Transient
-  // per-session — never persisted.
-  conn.on<FloorSyncCodePayload>(S2C.FLOOR_SYNC_CODE, ({ code }) => {
-    settings?.setPairCode(code);
+  conn.on<FloorSyncCodePayload>(S2C.FLOOR_SYNC_CODE, payload => {
+    if (conn === activeConn) floorSync.receive(payload);
   });
 
   // Call session & WebRTC signaling bridge

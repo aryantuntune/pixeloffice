@@ -4214,15 +4214,15 @@ body.reduced-motion *::after {
   display: none;
 }
 .settings-pop {
+  --settings-link: color-mix(in srgb, var(--accent-2), white 50%);
   position: absolute;
   top: 120%;
-  /* Open to the LEFT of the right-hand sidebar so the popover never covers the
-     Team roster / Meetings / "Happening now" panels. The wrap is at right:12, so
-     `right: 0` here aligns with the viewport's right edge; offsetting by the
-     sidebar width + gutter (264 + 12 + 12) lands the 240px popover clear to the
-     left of the sidebar column. */
   right: calc(264px + 24px);
-  width: 240px;
+  width: min(308px, calc(100vw - 24px));
+  max-height: calc(100vh - 64px);
+  max-height: calc(100dvh - 64px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
   background: var(--panel);
   border: 1px solid var(--border);
   border-radius: 10px;
@@ -4275,7 +4275,7 @@ body.reduced-motion *::after {
 .settings-tour-link {
   background: transparent;
   border: none;
-  color: var(--accent-2);
+  color: var(--settings-link);
   font-family: var(--font);
   font-size: 12px;
   cursor: pointer;
@@ -4374,113 +4374,81 @@ body.reduced-motion *::after {
 
 /* ----------------- OPT-IN floor sync (Settings + badges) ---------------- */
 
-/* The floor-sync row stacks its label + privacy note on the left, checkbox on
-   the right. It opts back into the column-friendly toggle layout for the text. */
-.settings-field.settings-loc {
+.settings-floor {
+  border-block: 1px solid var(--border);
+  padding: 12px 0;
+  margin-bottom: 10px;
+}
+.settings-floor .settings-loc {
   align-items: flex-start;
-  gap: 10px;
+  gap: 12px;
+  margin: 0;
 }
 .settings-loc-text {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  flex: 1 1 auto;
-  min-width: 0;
+  display: grid;
+  gap: 5px;
 }
-.settings-note {
-  font-size: 10.5px;
-  line-height: 1.4;
+.settings-floor .settings-note,
+.settings-floor p {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.45;
   color: var(--muted);
 }
-.settings-loc input[type="checkbox"] {
-  margin-top: 2px;
+.settings-floor input {
   flex: 0 0 auto;
+  margin-top: 2px;
 }
-
-/* Collapsible "WiFi auto-detect (optional)" help, shown only under the floor-
-   sync toggle when it's ON. Informational only — explains the companion helper.
-   Sits a touch indented so it reads as a child of the floor-sync row above. */
-.settings-wifi[hidden] {
-  display: none;
-}
-.settings-wifi {
-  margin: -4px 0 12px;
-  padding-left: 2px;
-}
-.settings-wifi-summary {
-  font-size: 11px;
-  color: var(--accent-2);
+.settings-floor [hidden],
+.settings-floor p:empty { display: none; }
+.settings-floor p:not(:empty) { margin-top: 8px; }
+.settings-floor .settings-sync-state,
+.settings-floor .settings-copy-note { color: var(--text); }
+.settings-floor button,
+.settings-floor summary {
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  min-height: 34px;
+  color: var(--settings-link);
   cursor: pointer;
-  list-style: none;
-  user-select: none;
 }
-.settings-wifi-summary::-webkit-details-marker {
-  display: none;
-}
-.settings-wifi-summary::before {
-  content: "▸ ";
-  color: var(--muted);
-}
-.settings-wifi[open] .settings-wifi-summary::before {
-  content: "▾ ";
-}
-.settings-wifi-summary:hover {
-  filter: brightness(1.15);
-}
-.settings-wifi-body {
-  margin-top: 8px;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-.settings-wifi-help,
-.settings-wifi-privacy {
-  margin: 0;
-  font-size: 10.5px;
-  line-height: 1.4;
-  color: var(--muted);
-}
-/* Pairing-code note: only shown once the server mints a code (S2C.FLOOR_SYNC_CODE).
-   Tinted toward the accent so the code reads as the "this is your key" line; the
-   command box above carries the copyable text. */
-.settings-wifi-pair {
-  margin: 0;
-  font-size: 10.5px;
-  line-height: 1.4;
-  color: var(--accent);
-}
-.settings-wifi-pair[hidden] {
-  display: none;
-}
-.settings-wifi-cmd {
+.settings-floor summary { line-height: 34px; }
+.settings-floor button {
   display: block;
-  font-family: var(--font);
-  font-size: 10.5px;
-  line-height: 1.4;
-  color: var(--text);
-  background: var(--panel-2);
-  border: 1px solid var(--border);
   border-radius: var(--radius-sm);
-  padding: 6px 8px;
-  white-space: pre-wrap;
-  word-break: break-all;
+  border: 1px solid var(--border);
+  padding: 6px 10px;
+  background: var(--panel-2);
+  margin-top: 8px;
+}
+.settings-floor button:hover { border-color: var(--accent-2); }
+.settings-floor button[aria-disabled="true"] { opacity: .65; cursor: wait; }
+.settings-pop :focus-visible {
+  outline: 2px solid var(--settings-link);
+  outline-offset: 2px;
+}
+.settings-wifi { margin-top: 6px; }
+.settings-code {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  margin-top: 8px;
+}
+.settings-code button { margin: 0; }
+.settings-code code {
+  font-size: 16px;
+  letter-spacing: 1px;
+  font-weight: 600;
+  color: var(--text);
   user-select: all;
-  cursor: pointer;
-  transition: border-color 0.15s ease, color 0.15s ease;
+  cursor: text;
 }
-.settings-wifi-cmd:hover {
-  border-color: color-mix(in srgb, var(--accent-2) 45%, var(--border));
-}
-/* Brief click-to-copy confirmation: the box glows accent and shows "Copied". */
-.settings-wifi-cmd.is-copied {
-  border-color: var(--accent);
-  color: var(--accent);
-}
-.settings-wifi-cmd.is-copied::after {
-  content: " ✓ Copied";
-  color: var(--accent);
-  font-weight: 700;
-  user-select: none;
+@media (pointer: coarse) {
+  .settings-floor button, .settings-floor summary { min-height: 44px; }
+  .settings-floor summary { line-height: 44px; }
 }
 
 /* Office/Remote location pill. A subtle, rounded chip: Office uses the calm

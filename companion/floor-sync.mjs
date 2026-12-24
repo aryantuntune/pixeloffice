@@ -1,59 +1,60 @@
 #!/usr/bin/env node
-// PixelOffice floor-sync companion.
-//
-// Reads the current WiFi SSID from the OS and POSTs it to the PixelOffice
-// floor-report endpoint, so an opted-in user's in-office floor auto-updates to
-// match where they're physically sitting.
-//
-// PRIVACY: this only reads the WiFi network name (SSID). It is sent to your
-// PixelOffice server, mapped to a floor, and discarded. Nothing is stored on
-// disk. It has no effect at all unless you enable "Sync my floor" in
-// PixelOffice Settings. Must run on the SAME machine as your browser tab.
-//
-// Zero npm dependencies — Node built-ins only.
-
+// Optional, foreground helper. Read Wi-Fi only after a one-time exchange.
+// No cookies, persisted credentials, location cache, redirects or telemetry.
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { readFileSync } from "node:fs";
+import { createInterface } from "node:readline";
+import { Writable } from "node:stream";
+import { setTimeout as sleep } from "node:timers/promises";
 import http from "node:http";
 import https from "node:https";
-import { URL } from "node:url";
 
 const execFileAsync = promisify(execFile);
+const interval = Number(process.env.FLOOR_SYNC_INTERVAL);
+const INTERVAL = Number.isInteger(interval) && interval >= 1000 && interval <= 3600000 ? interval : 20000;
+const SECRET = process.env.FLOOR_SYNC_SECRET?.trim() || undefined;
+const FAKE_SSID = process.env.FLOOR_SYNC_FAKE_SSID;
+const CODE = process.env.FLOOR_SYNC_PAIR_CODE;
+// Child processes that inspect the adapter never need pairing credentials.
+delete process.env.FLOOR_SYNC_PAIR_CODE;
+delete process.env.FLOOR_SYNC_SECRET;
 
-// ---- Config (env) ----------------------------------------------------------
-
-const SERVER = (process.env.FLOOR_SYNC_SERVER || "http://localhost:2567").replace(/\/+$/, "");
-const INTERVAL = clampInterval(parseInt(process.env.FLOOR_SYNC_INTERVAL || "", 10), 20000);
-const SECRET = process.env.FLOOR_SYNC_SECRET || "";
-// TLS for HTTPS office servers with a self-signed / internal-CA cert (the common
-// LAN deployment, e.g. https://10.x:8443). Pick ONE:
-//   FLOOR_SYNC_CA=/path/to/ca.pem  -> trust that CA (secure, recommended).
-//   FLOOR_SYNC_INSECURE=true       -> skip cert verification (only for your own
-//                                     trusted office server on the LAN).
-const INSECURE = ["true", "1", "yes"].includes((process.env.FLOOR_SYNC_INSECURE || "").toLowerCase());
-const CA_PATH = (process.env.FLOOR_SYNC_CA || "").trim();
-const CA = CA_PATH ? (() => { try { return readFileSync(CA_PATH); } catch { console.warn("Could not read FLOOR_SYNC_CA."); return undefined; } })() : undefined;
-// PAIRING CODE: shown in PixelOffice Settings after you enable "Sync my floor".
-// When set, it is sent as body.pairCode so the server ties this report to YOUR
-// exact session regardless of IP (works behind NAT, a VPN, Docker, or with
-// several browser tabs on one machine — where the IP match alone is ambiguous).
-// Pair code may also be passed as the first CLI arg for convenience, e.g.
-//   npm run companion -- 88P3Q4      (or)   node companion/floor-sync.mjs 88P3Q4
-const PAIR_CODE = (process.argv[2] || process.env.FLOOR_SYNC_PAIR_CODE || "").trim();
-const FAKE_SSID = process.env.FLOOR_SYNC_FAKE_SSID || "";
-const ENDPOINT = SERVER + "/api/location/floor-report";
-
-function clampInterval(value, fallback) {
-  if (!Number.isFinite(value) || value < 1000) return fallback;
-  return value;
+function connection() {
+  const url = new URL(process.env.FLOOR_SYNC_SERVER || "http://localhost:2567");
+  const local = ["127.0.0.1", "[::1]", "localhost"].includes(url.hostname);
+  if (url.username || url.password || url.search || url.hash ||
+      (url.protocol !== "https:" && !(local && url.protocol === "http:")) ||
+      process.env.NODE_TLS_REJECT_UNAUTHORIZED === "0" ||
+      /^(true|1|yes|on)$/i.test(process.env.FLOOR_SYNC_INSECURE?.trim() || "")) {
+    throw new Error();
+  }
+  const path = process.env.FLOOR_SYNC_CA?.trim();
+  const ca = path ? readFileSync(path) : undefined;
+  if (ca && (!ca.length || url.protocol !== "https:")) throw new Error();
+  url.pathname = url.pathname.replace(/\/+$/, "") + "/api/location/";
+  return { url, ca };
 }
 
-// ---- SSID readers (per OS, best-effort) ------------------------------------
+async function pairingCode() {
+  if (CODE !== undefined) return CODE;
+  process.stdout.write("Enter the code from PixelOffice Settings (input hidden).\n");
+  const input = process.stdin;
+  const output = new Writable({ write(_chunk, _encoding, done) { done(); } });
+  const reader = createInterface({ input, output, terminal: Boolean(input.isTTY), historySize: 0 });
+  reader.on("SIGINT", () => reader.close());
+  try {
+    for await (const line of reader) return line;
+    return "";
+  } finally {
+    reader.close();
+    input.pause();
+  }
+}
 
 async function tryExec(cmd, args) {
   try {
-    const { stdout } = await execFileAsync(cmd, args, { timeout: 8000 });
+    const { stdout } = await execFileAsync(cmd, args, { timeout: 8000, windowsHide: true });
     return stdout || "";
   } catch {
     return "";
@@ -62,7 +63,7 @@ async function tryExec(cmd, args) {
 
 async function readSsidLinux() {
   // 1) NetworkManager nmcli
-  const out = await tryExec("nmcli", ["-t", "-f", "active,ssid", "dev", "wifi"]);
+  const out = await tryExec("nmcli", ["-t", "-e", "no", "-f", "active,ssid", "dev", "wifi", "--rescan", "no"]);
   for (const line of out.split("\n")) {
     if (line.startsWith("yes:")) {
       const ssid = line.slice("yes:".length).trim();
@@ -136,21 +137,13 @@ async function readSsidWindows() {
     }
   }
 
-  // 2) PowerShell Get-NetConnectionProfile fallback (handles non-English Windows locales)
-  const ps = await tryExec("powershell", [
-    "-NoProfile",
-    "-NonInteractive",
-    "-Command",
-    "(Get-NetConnectionProfile | Where-Object { $_.InterfaceAlias -match 'Wi-Fi|Wireless|WLAN' -or $_.IPv4Connectivity -eq 'Internet' } | Select-Object -First 1).Name",
-  ]);
-  const psName = ps.trim();
-  if (psName && !/error/i.test(psName)) return psName;
-
+  // A Windows network profile can be wired, renamed or stale. Never treat
+  // the profile name as the current wireless network.
   return "";
 }
 
 async function readSsid() {
-  if (FAKE_SSID) return FAKE_SSID;
+  if (FAKE_SSID !== undefined) return FAKE_SSID;
   switch (process.platform) {
     case "linux":
       return readSsidLinux();
@@ -163,134 +156,73 @@ async function readSsid() {
   }
 }
 
-// ---- HTTP report -----------------------------------------------------------
-
-function postReport(ssid) {
+function post({ url, ca }, action, fields, token) {
   return new Promise((resolve, reject) => {
-    const url = new URL(ENDPOINT);
-    const payload = { ssid };
-    if (PAIR_CODE) payload.pairCode = PAIR_CODE;
-    if (SECRET) payload.secret = SECRET;
-    const body = JSON.stringify(payload);
+    const body = JSON.stringify({ ...fields, secret: SECRET });
     const transport = url.protocol === "https:" ? https : http;
-    const req = transport.request(
-      {
-        hostname: url.hostname,
-        port: url.port || (url.protocol === "https:" ? 443 : 80),
-        path: url.pathname + url.search,
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "Content-Length": Buffer.byteLength(body),
-        },
-        timeout: 8000,
-        // HTTPS only: trust an internal CA, or skip verification when explicitly
-        // opted in (self-signed office server on the LAN). Ignored over plain http.
-        ...(url.protocol === "https:"
-          ? { rejectUnauthorized: !INSECURE, ...(CA ? { ca: CA } : {}) }
-          : {}),
+    const request = transport.request(new URL(action, url), {
+      method: "POST", ca, rejectUnauthorized: true, agent: false,
+      headers: {
+        "Content-Type": "application/json",
+        "Content-Length": Buffer.byteLength(body),
+        ...(token ? { Authorization: "Bearer " + token } : {}),
       },
-      (res) => {
-        let data = "";
-        res.on("data", (chunk) => {
-          data += chunk;
-        });
-        res.on("end", () => {
-          let parsed = null;
-          try {
-            parsed = JSON.parse(data);
-          } catch {
-            // non-JSON body; surface status only
-          }
-          resolve({ status: res.statusCode, body: parsed });
-        });
-      }
-    );
-    req.on("error", reject);
-    req.on("timeout", () => {
-      req.destroy(new Error("request timed out"));
+    }, (response) => {
+      let data = "";
+      response.setEncoding("utf8");
+      response.on("error", reject);
+      response.on("data", (part) => {
+        data += part;
+        if (data.length > 4096) response.destroy(new Error());
+      });
+      response.on("end", () => {
+        let result;
+        try { result = JSON.parse(data); } catch { /* inspect status only */ }
+        resolve({ status: response.statusCode, result });
+      });
     });
-    req.write(body);
-    req.end();
+    const deadline = setTimeout(() => request.destroy(new Error()), 10000);
+    request.on("error", reject);
+    request.on("close", () => clearTimeout(deadline));
+    request.end(body);
   });
 }
 
-// ---- Loop ------------------------------------------------------------------
+function stop(message) {
+  console.error(message);
+  process.exitCode = 1;
+}
 
-let lastSsid = null;
-let lastMatched = 0;
-let lastReportTime = 0;
-let connected = false;
-let stopped = false;
+async function run() {
+  let server;
+  try { server = connection(); }
+  catch { return stop("Check the server address and trusted CA. Verified HTTPS is required outside loopback."); }
+  if (process.argv.length > 2) return stop("Start without arguments and enter the code at the prompt.");
+  const code = (await pairingCode()).trim().toUpperCase();
+  if (!/^[23456789A-HJ-NP-Z]{10}$/.test(code)) return stop("Enter a fresh pairing code from Settings.");
 
-async function tick() {
-  let ssid = "";
-  try {
-    ssid = (await readSsid()).trim();
-  } catch {
-    ssid = "";
+  const pair = await post(server, "pair", { code }).catch(() => null);
+  const token = pair?.result?.token;
+  if (pair?.status !== 200 || typeof token !== "string" || !/^[A-Za-z0-9_-]{43}$/.test(token)) {
+    return stop("Pairing failed. Check your connection and deployment settings, then request a fresh code.");
   }
-
-  const now = Date.now();
-  const ssidChanged = ssid !== lastSsid;
-  const retryNeeded = lastMatched === 0 || (now - lastReportTime >= 45000);
-
-  if (!ssidChanged && !retryNeeded) return;
-
-  if (!ssid) {
-    // Not on WiFi (or couldn't read it). Stay quiet but keep looping.
-    lastSsid = "";
-    return;
-  }
-
-  try {
-    const res = await postReport(ssid);
-    lastReportTime = now;
-    if (res.status === 200 && res.body) {
-      if (!connected) console.log("Floor sync server responded.");
-      connected = true;
-      lastMatched = res.body.matched ?? 0;
-      lastSsid = ssid;
-    } else if (res.status === 401) {
-      console.warn("Floor sync authorization failed. Check the helper configuration.");
-    } else if (res.status === 400) {
-      console.warn("The server rejected the floor report.");
-    } else {
-      console.warn("Floor sync is unavailable. Will retry.");
+  console.log("Paired. Floor sync started. Press Ctrl+C to stop.");
+  for (let sequence = 1; ; sequence++) {
+    const ssid = (await readSsid()).trim();
+    const observation = ssid && ssid.length <= 128 && ssid !== "<redacted>" ? { ssid } : { unavailable: true };
+    const reply = await post(server, "floor-report", { sequence, ...observation }, token).catch(() => null);
+    if (reply && [401, 403].includes(reply.status)) {
+      return stop("Authorization ended. Pair again from Settings.");
     }
-  } catch {
-    console.warn("Cannot reach the office. Will retry.");
-    // Reset so the next tick re-reports the same SSID.
-    lastSsid = null;
-  }
-}
-
-function startupHelp() {
-  console.log("PixelOffice floor sync started. Press Ctrl+C to stop.");
-  if (INSECURE) console.warn("Certificate verification is disabled.");
-  if (!PAIR_CODE) console.warn("No pairing code set. Avoid using shared networks.");
-}
-
-async function loop() {
-  while (!stopped) {
-    await tick();
-    if (stopped) break;
+    if (reply?.status !== 200 || reply.result?.ok !== true) {
+      console.warn("Report unavailable. Retrying.");
+    }
     await sleep(INTERVAL);
   }
 }
 
-function sleep(ms) {
-  return new Promise((resolve) => {
-    const t = setTimeout(resolve, ms);
-    if (typeof t.unref === "function") t.unref();
-  });
-}
-
 process.on("SIGINT", () => {
-  stopped = true;
-  console.log("\nStopping floor-sync companion. Bye.");
+  console.log("Floor sync stopped.");
   process.exit(0);
 });
-
-startupHelp();
-loop();
+run().catch(() => stop("Floor sync stopped. Check the deployment settings."));

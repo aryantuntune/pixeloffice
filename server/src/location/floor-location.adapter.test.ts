@@ -14,7 +14,6 @@ import {
   createFloorLocationAdapter,
   normalizeIpv4,
   parseCidrRule,
-  clientIpFromRequest,
   type FloorLocationAdapter,
 } from "./floor-location.adapter";
 
@@ -37,6 +36,9 @@ describe("normalizeIpv4", () => {
   });
 
   it("returns null for undefined / empty / garbage / pure IPv6", () => {
+    expect(normalizeIpv4("10.1.2.3:no-port")).toBeNull();
+    expect(normalizeIpv4("10.1.2.3:65536")).toBeNull();
+    expect(normalizeIpv4("bad::ffff:10.1.2.3")).toBeNull();
     expect(normalizeIpv4(undefined)).toBeNull();
     expect(normalizeIpv4("")).toBeNull();
     expect(normalizeIpv4("   ")).toBeNull();
@@ -48,6 +50,10 @@ describe("normalizeIpv4", () => {
 });
 
 describe("parseCidrRule", () => {
+  it.each(["", " ", "0x10", "1e1", "0.0", "+0"])("never expands a malformed prefix (%s) to an office network", bits => {
+    expect(parseCidrRule("10.0.0.0/" + bits, "ground")).toBeNull();
+  });
+
   it("parses a valid CIDR with a floor id", () => {
     const rule = parseCidrRule("10.1.0.0/16", "floor-1");
     expect(rule).not.toBeNull();
@@ -111,11 +117,11 @@ describe("EnvFloorLocationAdapter — classify + detectFloorId", () => {
     expect(a.detectFloorId("10.2.0.9, 8.8.8.8")).toBe("floor-2");
   });
 
-  it("treats undefined / garbage as REMOTE / null", () => {
+  it("keeps unreadable addresses unclassified", () => {
     const a = new EnvFloorLocationAdapter(SUBNETS, undefined);
-    expect(a.classify(undefined)).toBe("REMOTE");
+    expect(a.classify(undefined)).toBeNull();
     expect(a.detectFloorId(undefined)).toBeNull();
-    expect(a.classify("garbage")).toBe("REMOTE");
+    expect(a.classify("garbage")).toBeNull();
     expect(a.detectFloorId("garbage")).toBeNull();
   });
 
@@ -147,9 +153,9 @@ describe("EnvFloorLocationAdapter — classify + detectFloorId", () => {
 });
 
 describe("NoopFloorLocationAdapter", () => {
-  it("classifies everyone REMOTE / null and is disabled", () => {
+  it("has no observation while disabled", () => {
     const a: FloorLocationAdapter = new NoopFloorLocationAdapter();
-    expect(a.classify("10.1.2.3")).toBe("REMOTE");
+    expect(a.classify("10.1.2.3")).toBeNull();
     expect(a.detectFloorId("10.1.2.3")).toBeNull();
     expect(a.enabled()).toBe(false);
   });
@@ -183,34 +189,5 @@ describe("createFloorLocationAdapter (env factory)", () => {
     expect(a.enabled()).toBe(true);
     expect(a.classify("203.0.113.5")).toBe("OFFICE");
     expect(a.detectFloorId("203.0.113.5")).toBeNull();
-  });
-});
-
-describe("clientIpFromRequest", () => {
-  it("uses the socket peer when trustProxy is false (ignores XFF)", () => {
-    const ip = clientIpFromRequest(
-      { "x-forwarded-for": "1.2.3.4" },
-      "10.0.0.9",
-      false,
-    );
-    expect(ip).toBe("10.0.0.9");
-  });
-
-  it("honors the first XFF hop when trustProxy is true", () => {
-    const ip = clientIpFromRequest(
-      { "x-forwarded-for": "1.2.3.4, 5.6.7.8" },
-      "10.0.0.9",
-      true,
-    );
-    expect(ip).toBe("1.2.3.4");
-  });
-
-  it("falls back to the socket peer when XFF is absent even if trusted", () => {
-    expect(clientIpFromRequest({}, "10.0.0.9", true)).toBe("10.0.0.9");
-    expect(clientIpFromRequest(undefined, "10.0.0.9", true)).toBe("10.0.0.9");
-  });
-
-  it("returns undefined when no IP can be resolved", () => {
-    expect(clientIpFromRequest(undefined, undefined, false)).toBeUndefined();
   });
 });

@@ -112,24 +112,13 @@ export interface UpdateProfilePayload {
   avatarId?: AvatarId;
 }
 
-/**
- * Toggle OPT-IN physical-floor sync (C2S.SET_LOCATION_SYNC).
- *
- * `enabled: true`  — the user consents: the server classifies their IP
- *   (OFFICE/REMOTE), broadcasts S2C.LOCATION (floor-scoped), and — ONLY if the
- *   classification is OFFICE and the IP maps to a real floor different from the
- *   user's current one — performs the SAME server-side floor change the elevator
- *   uses (a normal S2C.FLOOR_CHANGED follows). This movement is consented (the
- *   user flipped the switch), never employer-forced surveillance.
- * `enabled: false` — sync off: the server clears the user's `place` back to
- *   absent, broadcasts a "cleared" S2C.LOCATION (see LocationPayload), and NEVER
- *   moves the avatar. The game then behaves exactly as if sync were never on.
- *
- * When no office subnets are configured server-side (the zero-config default),
- * enabling sync still works but always classifies REMOTE (no office to match).
- */
+/** Explicit opt-in is scoped to one connection. A retry or pairing request
+ *  refines an existing consent and must never enable an inactive session. */
 export interface SetLocationSyncPayload {
   enabled: boolean;
+  request?: "network" | "pair";
+  /** Browser-local counter to ignore late replies after toggling. */
+  consentId?: number;
 }
 
 // ---------------------------- server -> client ----------------------------
@@ -169,20 +158,7 @@ export const S2C = {
    * turning it OFF clears the tag and NEVER moves the avatar.
    */
   LOCATION: "location",
-  /**
-   * A short, human-typable PAIRING CODE for the companion floor-sync helper.
-   * Sent ONLY to a client right after THAT client enables floor sync
-   * (C2S.SET_LOCATION_SYNC{enabled:true}), and re-sent on (re)join when the
-   * session is already enabled. The user pastes this code into the companion
-   * (FLOOR_SYNC_PAIR_CODE); the companion includes it as body.pairCode in its
-   * POST /api/location/floor-report so the server can tie the report to THIS
-   * exact session regardless of IP — fixing NAT / Docker / localhost multi-tab
-   * collisions where the IP match is ambiguous. See FloorSyncCodePayload.
-   *
-   * PRIVACY: the code maps ONLY to {sessionId,userId} in transient in-memory
-   * state with a TTL; it is never logged or persisted, and is invalidated on
-   * disable / leave. There is no new C2S message for this.
-   */
+  /** Private reply to this connection only. Never put tickets or codes in logs or URLs. */
   FLOOR_SYNC_CODE: "floor-sync-code",
   /** Someone is calling you (see CallRingS2C). */
   CALL_RING: "call-ring",
@@ -218,15 +194,20 @@ export interface WhiteboardStateChunkS2C {
   elements: WhiteboardElement[];
 }
 
-/**
- * The pairing code for the companion floor-sync helper (S2C.FLOOR_SYNC_CODE).
- * Backward-compatible additive message: older clients ignore the unknown type
- * (the room's "*" handler also tolerates it the other direction). The client
- * stores `code` and surfaces it in Settings as the exact companion command.
- */
+export type FloorSyncStatus =
+  | "checking" | "code" | "paired" | "detected" | "unavailable" | "expired" | "busy" | "denied";
+
+/** Existing clients understand code. New fields are optional on the wire.
+ *  A code is issued only for an explicit pairing request, otherwise empty. */
 export interface FloorSyncCodePayload {
-  /** A short, human-typable pairing code (e.g. 6 chars A-Z0-9). */
   code: string;
+  status?: FloorSyncStatus;
+  consentId?: number;
+  networkTicket?: string;
+  expiresInMs?: number;
+  paired?: boolean;
+  canPair?: boolean;
+  canCheck?: boolean;
 }
 
 /** A floor's identity as advertised to the client (no geometry — fetched via /api/maps). */

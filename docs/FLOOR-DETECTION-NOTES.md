@@ -1,78 +1,17 @@
-# Floor Detection Notes
+# Planning network rules
 
-Status: planning notes for the next pass.
+The [floor sync operator guide](SSID-FLOOR-SYNC.md) covers setup, consent, migration, transport and recovery. These notes describe how to select rules for a site.
 
-## Goal
+A browser-only deployment can classify an IPv4 network on request. Ask the network team whether the backend actually sees a distinct subnet for each floor. A shared public gateway or a VPN can collapse them. Use `OFFICE_CIDRS` for a known office range without enough information to identify a floor. If remote users can appear in the same range, omit that network and offer manual navigation.
 
-PixelOffice should show whether an opted-in user is in office or remote, and when
-in office, which floor they are on.
+For independent Wi-Fi names on a shared subnet, use an explicitly paired helper. When the same name spans several floors it cannot distinguish them. A changed physical reading can affect just one consenting browser tab. An existing building may have different IDs from the example below.
 
-Kalvium office SSIDs:
+## Existing deployment migration
 
-- `Hustle@KALVIUMGF`
-- `Hustle@KALVIUM1F5G`
-- `Hustle@KALVIUM2F5G`
-- same pattern for 2.4G networks
+The previous site-specific matching rules are no longer defaults. An existing operator using those names and the original three floor IDs can explicitly configure the following mapping.
 
-Expected product behavior:
+```dotenv
+SSID_FLOOR_MAP=KALVIUMGF=ground,KALVIUM1F=floor-1,KALVIUM2F=floor-2
+```
 
-- Ground floor Wi-Fi should map to `ground`.
-- First floor Wi-Fi should map to `floor-1`.
-- Second floor Wi-Fi should map to `floor-2`.
-- Any other network should be treated as `REMOTE`.
-- Detection must remain opt-in.
-- Store only the current `OFFICE` / `REMOTE` tag and current floor.
-- Do not store SSID history, IP history, movement history, or who-was-where-when.
-
-## Important Constraint
-
-A normal browser app cannot read the connected Wi-Fi SSID. Without a companion
-client/native helper, browser-only detection must be based on request metadata
-available to the server, mainly the client IP.
-
-That means the next implementation should use the per-floor IP ranges/patterns
-instead of trying to read SSID in the browser.
-
-## Next Input Needed
-
-Collect sample IPs for each floor:
-
-- Ground floor: several connected client IPs
-- First floor: several connected client IPs
-- Second floor: several connected client IPs
-- Remote / non-office: a few examples if available
-
-Once we have those, inspect the pattern:
-
-- Are floors separate subnets, for example `/24` ranges?
-- Are all floors inside one shared subnet?
-- Is there a stable gateway, VLAN, or DHCP range distinction?
-- Are IPs hidden behind NAT/proxy/VPN before reaching PixelOffice?
-
-## Likely Implementation Path
-
-If the IP pattern is reliable:
-
-1. Configure floor mapping through `OFFICE_SUBNETS`.
-2. Keep `OFFICE_CIDRS` for office-but-floor-unknown ranges.
-3. Update docs and `.env.example` with the actual Kalvium values.
-4. Add tests for each floor range and for remote fallback.
-5. Verify the Settings floor-sync toggle updates the location pill and moves the
-   avatar only after explicit opt-in.
-
-If the IP pattern is not reliable:
-
-- Browser-only floor detection will not be technically reliable.
-- The fallback should be explicit user-selected floor, still opt-in and
-  reversible.
-- A native/helper client remains the only way to read SSID automatically.
-
-## Current Code Areas
-
-- `server/src/location/floor-location.adapter.ts`
-- `server/src/location/ssid-floor.ts`
-- `server/src/http/location.routes.ts`
-- `server/src/rooms/office.room.ts`
-- `client/src/ui/settings.ts`
-- `docs/SSID-FLOOR-SYNC.md`
-
+Validate the floor IDs after a layout change. Test with synthetic values on a private instance. Never collect staff network lists, movement logs or attendance records to infer these rules.

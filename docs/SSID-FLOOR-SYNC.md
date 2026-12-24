@@ -1,145 +1,54 @@
-# SSID -> Floor Sync (companion floor reports)
+# Opt-in floor sync
 
-How a per-machine **companion helper** reports the WiFi SSID so the server can
-place an **opted-in** user on the right physical floor.
+The office works without floor detection. Each login starts with **Settings → Sync my floor** off. Enabling it allows an Office or Remote badge and a move to a detected floor. A colleague on the same virtual floor can see the badge. The helper is optional and requires a second, explicit pairing action.
 
-## Why this exists
+## Upgrade together
 
-Browsers cannot read the WiFi SSID, and a typical office is one flat `/16`
-subnet, so the IP-based floor detection (`OFFICE_SUBNETS`) cannot tell floors
-apart when they share a subnet. A small companion helper on each machine reads
-the SSID via the OS and POSTs it to the server, which maps `SSID -> floor` and
-applies it to the user sitting at that machine.
+1. Stop the old helpers. Upgrade the server, browser build and helper together. Close old tabs and reload the app before testing.
+2. Configure the network rules for this specific office. There is no bundled SSID mapping. The [network planning notes](FLOOR-DETECTION-NOTES.md) include the previous site's rules for operators who need them.
+3. The new browser ignores the previous browser-wide preference. Opt in again in each tab. Automatic transport recovery during the same login repeats a single browser check. Reloading, relogging or switching accounts starts over. Always pair again after disconnection, restarting the helper or changing servers.
+4. Older clients still support normal office use and manual navigation. They cannot submit the new browser ticket. Older helpers cannot pair. Reports that only contain a code, an SSID, a shared secret or a matching IP have no authority.
 
-## Constitution (non-negotiable)
+To disable the integration, turn off sync, stop helpers, remove the optional mappings and restart the office server. Keep manual navigation available. Never reinstate address-based targeting as a recovery step.
 
-- **Opt-in only.** A report is **applied** only to a user who has enabled
-  "Sync my floor to where I'm sitting" in Settings (the existing
-  `SET_LOCATION_SYNC` toggle). A report for a user who has not opted in returns
-  `matched: 0` and changes nothing — no move, no tag.
-- **Presence, not surveillance.** The server **never logs or persists the SSID
-  or the IP**, and keeps **no** location history. It stores only the current
-  `place` (`OFFICE`) + current floor.
-- **Human agency.** A report may move the avatar **only because the user opted
-  in** — that consent is the action. Opting out clears the tag and never moves.
+## Configure a building
 
-## Endpoint
+Use IDs from the active building. The defaults here are illustrative.
 
-```
-POST /api/location/floor-report
-Content-Type: application/json
-
-{ "ssid": "Hustle@KALVIUM2F5G", "pairCode": "<optional>", "secret": "<optional>" }
+```dotenv
+OFFICE_SUBNETS=10.1.0.0/16=floor-1,10.2.0.0/16=floor-2,10.0.0.0/16=ground
+OFFICE_CIDRS=203.0.113.0/24
+SSID_FLOOR_MAP=studio=ground,annex=floor-1
 ```
 
-Response (always `200` unless the secret is required and wrong, or the body is
-malformed):
+- `OFFICE_SUBNETS` checks IPv4 ranges in order. Put narrow rules first. `OFFICE_CIDRS` covers additional office networks with no known floor. Matching only such a range sets Office and leaves the avatar in place.
+- `SSID_FLOOR_MAP` checks case-insensitive substrings in order, with the first match winning. Choose distinctive terms. A Wi-Fi name is a hint supplied by the helper. Never use it as evidence of attendance or for authorization.
+- `FLOOR_SYNC_SECRET` optionally adds a deployment credential to the two helper endpoints. Supply the same value through secure configuration on both sides. A browser receives no shared secret. Pairing is still mandatory.
+- Missing configuration, an unreadable address, a failed Wi-Fi read, and a mapping to an absent floor mean unavailable. A confirmed reading with enabled rules and no match means Remote. Unknown readings leave the last confirmed badge and the avatar alone.
+- A first or changed physical floor can move an opted-in person to a reachable free landing. A full floor leaves them where they are and shows an explanation. Walking to another floor does not reset the last physical reading. Repeat samples do not override a voluntary elevator ride. A confirmed Remote reading clears the detected floor without moving anyone. A later return to the same office can then move the avatar again.
 
-```jsonc
-{ "floorId": "floor-2", "matched": 1 }   // resolved + applied to 1 opted-in session
-{ "floorId": null,      "matched": 0 }   // SSID matched no rule — benign no-op
-```
+## Transport and privacy
 
-- `floorId` — the resolved floor id, or `null` when the SSID matched no rule.
-- `matched` — how many of the **caller's own** live sessions were updated. `0`
-  is normal and fine: the user simply has not enabled floor sync (or no browser
-  session is open on that machine right now).
+Use HTTPS and WSS for the office. HTTP is supported only in direct loopback development. With `TRUST_PROXY=true`, the location endpoints require the secure protocol from the trusted proxy or TLS on the socket. Only enable it on a backend reachable exclusively through a vetted proxy which overwrites forwarded protocol, host and address headers. With no forwarded address the proxied browser check remains unavailable. An operator using an internal CA must install trust in the browser and supply a trusted CA file to the helper as needed.
 
-Status codes:
+The server consumes the peer address transiently during a requested browser check and the Wi-Fi name during a paired report. The room holds no list of network addresses. The active tag, last confirmed physical floor, short-lived credentials and sequence number live only in process memory. No history is kept. Disable request/response body logging and redact authorization headers in proxies, traces and monitoring. Review access-log retention outside the app. Never paste codes, tokens, network names or actual addresses into support tickets.
 
-- `200` — resolved (whether or not anything was applied; `matched` tells you).
-- `400` — missing/empty `ssid`.
-- `401` — `FLOOR_SYNC_SECRET` is configured and `body.secret` is missing/wrong.
+Each credential is bound to its issuing process, room, socket, user and consent. Route the HTTP exchanges to the process holding that socket. If a deployment cannot do so, keep this optional feature off. A shared IP cannot identify a tab. Rotating an internal CA or a deployment secret requires updating helper configuration.
 
-### Session-matching model (pairing code, then IP fallback)
+## Protocol and failure recovery
 
-A report has to land on the **right** session. There are two ways:
+The server privately acknowledges `SET_LOCATION_SYNC` via `FLOOR_SYNC_CODE`. New clients include a monotonically increasing consent ID within the page. The wire-compatible `code` field is empty except when the person requests a pairing code. Eligibility and progress flags are private. The only location update broadcast to the current floor is the coarse badge or its explicit removal.
 
-**1. Pairing code (preferred — IP-independent).** When a user enables floor sync,
-the server mints a short, human-typable code (6 chars, e.g. `FA9UES`) for that
-session and pushes it to that client as `S2C.FLOOR_SYNC_CODE`. The client shows
-it in **Settings** along with the exact companion command. The user pastes it
-into the companion as `FLOOR_SYNC_PAIR_CODE`, and the companion sends it as
-`body.pairCode`. The server resolves the code to the **exact session** that
-minted it and applies the floor there, **ignoring IP entirely**.
+| Request | Authentication and effect |
+| --- | --- |
+| `POST /api/location/network` | Send a single-use 30-second ticket in the JSON body as `ticket`. Include the login bearer when signed in. Only a successful claim by the same subject can trigger classification. The private socket confirms detection. |
+| `POST /api/location/pair` | Explicit **Show pairing code** or **Refresh code** creates a one-use 10-character code for two minutes. Send `code` and the optional `secret` in JSON. The exchange returns an opaque 24-hour helper token. It supersedes any outstanding network request. A fresh code immediately invalidates the previous code and helper. |
+| `POST /api/location/floor-report` | Use the helper token as a bearer. Send a positive integer `sequence`, optional deployment `secret`, and either an `ssid` or `unavailable: true`. Older or repeated sequences in this pairing are acknowledged without side effects. A new pairing starts a new sequence. |
 
-This is the fix for the fragile IP match: multiple clients behind **one egress
-IP** (shared office WiFi / NAT, a corporate VPN, Docker, or several browser tabs
-on `localhost` during dev) all collide on IP, so without a code a user could
-show **Remote** even with the toggle ON. The code makes floor sync work for
-**many users on one network** and in **local dev with multiple tabs**.
+No credential belongs in a URL. Network tickets are single-use even when classification fails. Choose **Check network again** for a fresh ticket. A helper must stop on 401 or 403. Check transport and operator settings, then request a new code. A 409 means the browser needs a fresh check. A 429 means pause before retrying. Pairing allows ten exchanges per minute per address bucket in addition to the API-wide limit. On shared gateways size the deployment for expected traffic and stagger setup.
 
-The code lives only in memory as `code -> { sessionId, userId }` with a TTL, is
-re-minted on every enable / re-join, and is **invalidated on disable or leave**.
-It is **never logged or persisted** and is never tied to an IP or SSID.
+Stopping the helper stops new reads. **Turn sync off in Settings** to revoke credentials immediately and clear the badge. This works even if ordinary socket actions are throttled. A late HTTP completion, report from a disconnected tab or earlier helper cannot change the current session.
 
-**2. IP fallback (zero-setup, single user).** With **no** `pairCode` (or an
-unknown/expired one), the server matches the report against the client IP it
-captured for each connected session (the same `X-Forwarded-For`/socket logic the
-rest of the app uses, honoring `TRUST_PROXY`) and applies the resolved floor to
-that IP's opted-in sessions. The companion and the browser run on the **same
-machine**, so they share a LAN IP. You can only ever affect your **own**
-machine's sessions, so a self-reported floor has no abuse surface — which is why
-the shared secret is optional. This keeps the single-user, one-machine case
-working with **no extra setup** (no code to copy).
+## Verify with synthetic inputs
 
-In both paths, the **opt-in gate is identical**: a report only applies to a
-session whose floor sync is ENABLED, so a pairing code (or IP match) for a user
-who has not opted in returns `matched: 0` and changes nothing.
-
-If the resolved floor differs from the user's current floor, the server performs
-the **same consented floor change** the elevator uses (free landing tile,
-`PLAYER_LEFT`/`PLAYER_JOINED` to the two floors, `FLOOR_CHANGED` to the mover)
-and broadcasts `S2C.LOCATION` (floor-scoped). If it's the same floor, the user
-is just tagged `OFFICE`.
-
-## Companion contract (what to build)
-
-1. Read the current WiFi SSID from the OS:
-   - macOS: `networksetup -getairportnetwork <iface>` or the CoreWLAN API.
-   - Windows: `netsh wlan show interfaces`.
-   - Linux: `nmcli -t -f active,ssid dev wifi`.
-2. POST it to `http://<server>:2567/api/location/floor-report` on a small
-   interval (e.g. every 30-60 s) and on SSID change. Include `pairCode` when the
-   user has supplied one (`FLOOR_SYNC_PAIR_CODE`) and `secret` if the operator
-   set `FLOOR_SYNC_SECRET`.
-3. Do **not** store the SSID anywhere; just report the current value. The server
-   is the same — it never logs/persists it (nor the pair code beyond its
-   in-memory TTL entry).
-
-The bundled companion (`companion/floor-sync.mjs`) does all of this. Point it at
-your server and, optionally, paste the pairing code:
-
-```sh
-FLOOR_SYNC_SERVER=http://<server>:2567 \
-FLOOR_SYNC_PAIR_CODE=FA9UES \
-node companion/floor-sync.mjs
-```
-
-The client/browser surfaces the **pairing code** in Settings (after the user
-enables floor sync) and the exact command to copy; the user's in-app
-**floor-sync toggle** is what gates whether a report is applied.
-
-## Configuration (env)
-
-| Var | Default | Meaning |
-|---|---|---|
-| `SSID_FLOOR_MAP` | `KALVIUMGF=ground,KALVIUM1F=floor-1,KALVIUM2F=floor-2` | Comma-separated `substring=floorId` rules. **Case-insensitive substring** match, evaluated in order, **first match wins**. `floorId` must exist in the active building. |
-| `FLOOR_SYNC_SECRET` | _(unset)_ | Optional shared secret the companion must send as `body.secret`. Unset = endpoint accepts the report (self-report has no abuse surface). Enforced (when set) even when a `pairCode` is supplied. |
-| `FLOOR_SYNC_PAIR_CODE` | _(unset)_ | **Companion-side** env (not a server env). The code shown in PixelOffice Settings after a user enables floor sync. When set, the companion sends it as `body.pairCode` so the report ties to that exact session regardless of IP. There is nothing to configure on the server — codes are minted per session in memory with a TTL. |
-
-Because `SSID_FLOOR_MAP` defaults to the KALVIUM map, SSID sync is effectively
-**always available** — but a report still only **applies** to opted-in users, so
-a zero-config or fully-remote deploy is unaffected.
-
-Substring matching tolerates band suffixes and prefixes: `KALVIUM2F`,
-`Hustle@KALVIUM2F5G`, and `Hustle@KALVIUM2F2.4G` all resolve to `floor-2`.
-
-## Privacy summary
-
-The SSID is resolved to a floor id and **discarded**; the IP is matched and
-**discarded**. Nothing about either is logged, persisted, or kept as history.
-The pairing code maps only to `{ sessionId, userId }` in memory with a TTL — it
-is never logged or persisted, and is invalidated on disable / leave. The only
-state retained is the current `place`/floor on the live session, which the user
-clears at will by turning floor sync off.
+Use a disposable local office with the example Wi-Fi rules. Join in two private windows and enable sync in just one. Pair the [helper](../companion/README.md) with `FLOOR_SYNC_FAKE_SSID=annex`. Confirm that only the selected avatar moves. Take an elevator and wait through two polls. The avatar should stay put. Turn off sync and confirm the badge disappears and the helper stops at its next poll. With no mappings, verify normal walking, meetings and elevators still work.

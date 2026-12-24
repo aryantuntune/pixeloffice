@@ -65,7 +65,7 @@ import {
   createSsidFloorResolver,
   type SsidFloorResolver,
 } from "./location/ssid-floor";
-import { PairCodeStore } from "./location/pair-code.store";
+import { SessionFloorSync, type FloorSyncService } from "./location/floor-sync.service";
 import type { OfficeRoom } from "./rooms/office.room";
 
 // --- Synchronous, framework-free services (shared by REST + room) ----------
@@ -128,31 +128,11 @@ const calls = new CallService({ maxParticipants: livekitEnabled ? 12 : 4 });
 const arrivals: ArrivalService = new ReachableArrivals();
 const maps: MapRepository = new InMemoryMapRepository();
 
-// --- OPT-IN physical-floor detection (off unless OFFICE_SUBNETS/OFFICE_CIDRS) -
-// Framework-free adapter that maps a client IP -> Office/Remote + an optional
-// floor id. With no env it resolves to the Noop impl (everyone REMOTE, feature
-// inert) so the zero-config dev path is untouched. PRIVACY: the adapter never
-// logs/persists the IP and never keeps a location history (plan Principle 2).
+// A browser check uses the peer transiently. A helper can address only a
+// specific consent in a live room. Neither adapter assumes a default office.
 const floorLocation: FloorLocationAdapter = createFloorLocationAdapter();
-
-// --- OPT-IN SSID -> floor resolver (companion floor reports) ----------------
-// Maps a reported WiFi SSID to a floor id (SSID_FLOOR_MAP; defaults to the
-// KALVIUM office map, so it is effectively always available). Validated against
-// the active building's floor ids. A report only APPLIES to opted-in users (the
-// room enforces the SET_LOCATION_SYNC gate). PRIVACY: the SSID is never logged
-// or persisted — it is resolved to a floor id and discarded.
-const ssidFloor: SsidFloorResolver = createSsidFloorResolver(
-  process.env,
-  maps.getActiveBuilding().floors.map((f) => f.id),
-);
-
-// --- Floor-sync PAIRING CODE store (companion <-> session, IP-independent) --
-// Minted when a user enables floor sync; the user pastes it into the companion
-// (FLOOR_SYNC_PAIR_CODE) so a floor report resolves to THAT session regardless
-// of IP (fixes NAT / Docker / localhost multi-tab collisions). PRIVACY: a code
-// maps ONLY to {sessionId,userId} in memory with a TTL; never logged/persisted,
-// invalidated on disable/leave. A resolved code is still opt-in gated downstream.
-const pairCodes = new PairCodeStore();
+const ssidFloor: SsidFloorResolver = createSsidFloorResolver();
+const floorSync: FloorSyncService = new SessionFloorSync(floorLocation.enabled(), ssidFloor, () => Date.now());
 
 // --- Ambient NPCs (so the office never feels empty) ------------------------
 // Framework-free behavior engine. Owns a seeded PRNG (NPC_SEED, default 42) so
@@ -261,27 +241,8 @@ export const container = {
   /** Active building + saved maps (the room reads the active building at create). */
   maps,
   arrivals,
-  /**
-   * OPT-IN physical-floor detection adapter (IP -> Office/Remote + floor). Noop
-   * (enabled()=false, everyone REMOTE) unless OFFICE_SUBNETS/OFFICE_CIDRS is set.
-   * Never logs/persists the IP (plan Principle 2).
-   */
   floorLocation,
-  /**
-   * OPT-IN SSID -> floor resolver (companion floor reports). Maps a reported
-   * WiFi SSID to a floor id via SSID_FLOOR_MAP (defaults to the KALVIUM map, so
-   * effectively always available). A report only APPLIES to opted-in users.
-   * Never logs/persists the SSID (AGENTS.md Principle 1).
-   */
-  ssidFloor,
-  /**
-   * Floor-sync PAIRING CODE store. Minted on SET_LOCATION_SYNC{enabled:true} and
-   * sent to that client (S2C.FLOOR_SYNC_CODE); the companion echoes it back as
-   * body.pairCode so POST /api/location/floor-report resolves to the exact
-   * session regardless of IP. PRIVACY: in-memory {sessionId,userId}+TTL only;
-   * never logged/persisted; invalidated on disable/leave (AGENTS.md Principle 1).
-   */
-  pairCodes,
+  floorSync,
   auth,
   /** Auth config (providers map, jwt service, RBAC, AUTH_REQUIRED gate). */
   authConfig,
