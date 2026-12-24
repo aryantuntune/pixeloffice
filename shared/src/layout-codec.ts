@@ -23,7 +23,7 @@ class Reader {
   }
 
   text(value: unknown, path: string): string {
-    if (typeof value !== "string" || !value.trim() || value.length > 120 || /[\u0000-\u001f\u007f]/.test(value)) {
+    if (typeof value !== "string" || !value.trim() || value.length > 120 || /[\u0000-\u001f\u007f\ud800-\udfff]/u.test(value)) {
       this.fail(path, "BAD_TEXT", path + " must contain 1 to 120 printable characters");
     }
     return value;
@@ -32,7 +32,7 @@ class Reader {
   id(value: unknown, path: string): string {
     // Opaque identity across versions. Never trim, normalize or regenerate
     // legacy IDs here. All links must still refer to the exact same strings.
-    if (typeof value !== "string" || !value.trim() || value.length > 120 || /[\u0000-\u001f\u007f]/.test(value)) {
+    if (typeof value !== "string" || !value.trim() || value.length > 120 || /[\u0000-\u001f\u007f\ud800-\udfff]/u.test(value)) {
       this.fail(path, "BAD_ID", path + " must be a non-empty ID of up to 120 printable characters");
     }
     return value;
@@ -179,16 +179,25 @@ export function parseBuildingDraft(json: unknown): Building {
   if (data.length > LAYOUT_LIMITS.floors) read.fail("floors", "FLOOR_LIMIT", "Too many floors");
   const ids = new Set<string>();
   let remainingTiles: number = LAYOUT_LIMITS.tiles;
+  // Bound the canonical UTF-8 document too. Defaults can make it larger than
+  // the original input. Count one floor at a time to bound temporary memory.
+  const bytes = new TextEncoder();
+  let size = data.length - 1; // commas between floors
+  function include(value: unknown) {
+    size += bytes.encode(JSON.stringify(value)).byteLength;
+    if (size > LAYOUT_LIMITS.bytes) read.fail("building", "BYTE_LIMIT", "Layout exceeds 4 MiB");
+  }
   const floors = Array.from(data, (raw, index) => {
     const floor = readFloor(raw, index, remainingTiles);
     if (ids.has(floor.id)) {
       new Reader(floor.id).fail("floors[" + index + "].id", "DUP_FLOOR_ID", "Duplicate floor ID");
     }
+    include(floor);
     ids.add(floor.id);
     remainingTiles -= floor.width * floor.height;
     return floor;
   });
-  return {
+  const building: Building = {
     id, name: root.name === undefined ? id : read.text(root.name, "name"), floors,
     ...(root.schemaVersion === 1 && { schemaVersion: 1 }),
     ...(root.entryFloorId !== undefined && { entryFloorId: read.id(root.entryFloorId, "entryFloorId") }),
@@ -196,6 +205,8 @@ export function parseBuildingDraft(json: unknown): Building {
       arrivalPolicy: read.oneOf(root.arrivalPolicy, "arrivalPolicy", ["desk-first", "reception-first"] as const),
     }),
   };
+  include({ ...building, floors: [] });
+  return building;
 }
 
 /** Runtime maps must also be playable. Keep the legacy floor ordering contract. */
