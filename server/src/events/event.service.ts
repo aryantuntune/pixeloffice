@@ -13,6 +13,15 @@ import {
   type SocialEventType,
 } from "@pixeloffice/shared";
 
+export interface EventDestinations {
+  readonly names: readonly string[];
+  release(): void;
+}
+
+export class EventCreationPaused extends Error {
+  constructor() { super("Office layout is changing. Try starting the event again shortly."); }
+}
+
 export interface JoinResult {
   event: SocialEvent;
   /** Stable seat slot (lowest free index) — used to pick the seating anchor. */
@@ -36,7 +45,19 @@ export class EventService extends EventEmitter {
   /** Per-event stable seat slots: eventId -> (sessionId -> slotIndex). */
   private readonly slots = new SlotAllocator();
 
+  private readonly holds = new Set<symbol>();
+
+  /** Reserve a stable set of destinations through a layout decision. Expiry,
+   * leave and disconnect can still remove dependencies during the hold. */
+  holdDestinations(nowMs: number): EventDestinations {
+    const key = Symbol();
+    const names = this.activeEvents(nowMs).map(event => event.areaName);
+    this.holds.add(key);
+    return { names, release: () => { this.holds.delete(key); } };
+  }
+
   createEvent(type: SocialEventType, title: string, durationMinutes: number, nowMs: number): SocialEvent {
+    if (this.holds.size) throw new EventCreationPaused();
     const start = nowMs;
     const event: SocialEvent = {
       // Derive the id from the injected clock (honors the "never reads the
@@ -63,10 +84,16 @@ export class EventService extends EventEmitter {
     return this.events.get(eventId) ?? null;
   }
 
+  private joinable(eventId: string, nowMs: number): SocialEvent | null {
+    if (this.holds.size) return null;
+    const event = this.events.get(eventId);
+    return event && nowMs < event.endTime ? event : null;
+  }
+
   /** Capacity checks must happen before allocating a slot or emitting an update. */
   previewJoin(eventId: string, sessionId: string, nowMs: number): JoinResult | null {
-    const event = this.events.get(eventId);
-    if (!event || nowMs >= event.endTime) return null;
+    const event = this.joinable(eventId, nowMs);
+    if (!event) return null;
     return { event, anchorIndex: this.slots.preview(eventId, sessionId) };
   }
 
@@ -77,9 +104,8 @@ export class EventService extends EventEmitter {
    * new joiner an index a still-seated participant occupies after a leave.
    */
   join(eventId: string, sessionId: string, nowMs: number): JoinResult | null {
-    const event = this.events.get(eventId);
+    const event = this.joinable(eventId, nowMs);
     if (!event) return null;
-    if (nowMs >= event.endTime) return null; // expired-but-not-yet-swept
     const anchorIndex = this.slots.assign(eventId, sessionId);
     if (!event.participantIds.includes(sessionId)) {
       event.participantIds.push(sessionId);

@@ -87,8 +87,11 @@ export function liveDependencies(
   const boards = new Set<Department>();
   for (const name of new Set(eventAreas)) {
     const old = arrivals.areaFloor(before, name, officeFloorId(before));
-    if (!old) continue; // No physical destination in the current office.
     const next = arrivals.areaFloor(after, name, officeFloorId(after));
+    if (!old) {
+      if (next) throw new LiveLayoutConflict("EVENT", next.id, name);
+      continue;
+    }
     if (next?.id !== old.id || !hasSameArea(old, next, name)) {
       throw new LiveLayoutConflict("EVENT", old.id, name);
     }

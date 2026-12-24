@@ -1,4 +1,5 @@
 import type { PublishedLayout, PublishLayout } from "@pixeloffice/shared";
+import type { EventDestinations } from "../events/event.service";
 import type { ArrivalService } from "./arrival.service";
 import type { LayoutRepository, PublishResult } from "./layout-repository";
 import { LayoutStorageError } from "./layout-store";
@@ -37,6 +38,7 @@ export class PublicationBusy extends Error {
 interface Handoff {
   action: PublishLayout;
   next: PublishedLayout;
+  events: EventDestinations;
   installs: Map<LiveOffice, LayoutInstall>;
 }
 
@@ -57,8 +59,8 @@ export class LiveLayoutService implements LiveLayouts {
     private readonly repository: LayoutRepository,
     private current: PublishedLayout,
     private readonly arrivals: ArrivalService,
-    private readonly activeEventAreas: () => Iterable<string>,
-    private readonly report: (category: "layout-notification" | "layout-recovery") => void,
+    private readonly holdEvents: () => EventDestinations,
+    private readonly report: (category: "layout-notification" | "layout-recovery") => void | Promise<void>,
   ) {}
 
   get active() { return this.current; }
@@ -80,7 +82,10 @@ export class LiveLayoutService implements LiveLayouts {
       this.handoff.installs.set(room, room.stage(this.handoff.next));
     }
     this.rooms.add(room);
+    let removed = false;
     return () => {
+      if (removed) return;
+      removed = true;
       if (this.rooms.delete(room)) this.handoff?.installs.delete(room);
     };
   }
@@ -104,7 +109,7 @@ export class LiveLayoutService implements LiveLayouts {
         }
         // Failed validation, rollback or failure before COMMIT. Nothing staged
         // was installed, so resume with the last complete snapshot.
-        this.handoff = undefined;
+        this.release();
         throw error;
       }
       if (result.applied) this.adopt();
@@ -117,13 +122,24 @@ export class LiveLayoutService implements LiveLayouts {
   private prepare(action: PublishLayout, next: PublishedLayout) {
     if (this.current.revision !== action.expectedActiveRevision) throw new LayoutStorageError();
     const installs = new Map<LiveOffice, LayoutInstall>();
-    this.handoff = { action, next, installs };
+    const events = this.holdEvents();
+    this.handoff = { action, next, installs, events };
     const points = liveDependencies(
       this.current.building, next.building, Array.from(this.rooms, room => room.dependencies()),
-      this.activeEventAreas(), this.arrivals,
+      events.names, this.arrivals,
     );
     for (const room of this.rooms) installs.set(room, room.stage(next));
     return points;
+  }
+
+  private release() {
+    this.handoff?.events.release();
+    this.handoff = undefined;
+  }
+
+  private diagnose(category: "layout-notification" | "layout-recovery") {
+    // Do not let a failing log sink affect room delivery or storage decisions.
+    try { this.report(category)?.catch(() => {}); } catch { /* best effort */ }
   }
 
   private adopt() {
@@ -134,14 +150,14 @@ export class LiveLayoutService implements LiveLayouts {
     try {
       for (const install of pending.installs.values()) install.apply();
     } catch {
-      this.report("layout-recovery");
+      this.diagnose("layout-recovery");
       throw new LayoutStorageError(true);
     }
     this.current = pending.next;
-    this.handoff = undefined;
+    this.release();
     for (const install of pending.installs.values()) {
       try { install.notify(); }
-      catch { this.report("layout-notification"); }
+      catch { this.diagnose("layout-notification"); }
     }
   }
 
@@ -163,7 +179,7 @@ export class LiveLayoutService implements LiveLayouts {
     try {
       const { receipt, active } = await this.repository.reconcile(pending.action);
       if (!receipt && samePublication(active, this.current)) {
-        this.handoff = undefined;
+        this.release();
         return null;
       }
       if (receipt && receipt.revision === pending.next.revision && samePublication(active, pending.next)) {
@@ -174,7 +190,7 @@ export class LiveLayoutService implements LiveLayouts {
       // A failed read does not prove whether the database committed. Keep
       // geometry changes paused, including new joins, until an ordered read.
     }
-    this.report("layout-recovery");
+    this.diagnose("layout-recovery");
     throw new LayoutStorageError(true);
   }
 }

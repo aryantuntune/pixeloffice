@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { BuildingJSON, PublishedLayout, PublishLayout } from "@pixeloffice/shared";
+import { EventCreationPaused, EventService } from "../events/event.service";
 import { ReachableArrivals } from "./arrival.service";
 import { VersionedLayouts, type PreparePublication } from "./layout-repository";
 import { LayoutStorageError } from "./layout-store";
@@ -34,7 +35,8 @@ async function setup() {
   floor.walls.push({ x: 1, y: 0 }, { x: 0, y: 1 }); // (0, 0) is isolated.
   await repository.save({ ...building, name: "Atrium" }, 1);
   const report = vi.fn();
-  const service = new LiveLayoutService(repository, active, new ReachableArrivals(), () => [], report);
+  const events = new EventService();
+  const service = new LiveLayoutService(repository, active, new ReachableArrivals(), () => events.holdDestinations(0), report);
   const publish = repository.publish.bind(repository);
   const log: string[] = [];
   function room(id: string, x?: number, y?: number) {
@@ -75,7 +77,7 @@ async function setup() {
       throw error;
     });
   }
-  return { service, repository, publish, report, log, room, delayed, lostReply, abort };
+  return { service, repository, publish, events, report, log, room, delayed, lostReply, abort };
 }
 
 describe("realtime handoff", () => {
@@ -147,6 +149,10 @@ describe("realtime handoff", () => {
     const { service, room } = await setup();
     const { office, notify } = room("one");
     const result = await service.publish(request);
+    expect(result.applied).toBe(true);
+    expect(office.dependencies).toHaveBeenCalledTimes(1);
+    expect(office.stage).toHaveBeenCalledTimes(1);
+    expect(notify).toHaveBeenCalledTimes(1);
     expect(await service.publish(request)).toEqual({ receipt: result.receipt, applied: false });
     expect(office.dependencies).toHaveBeenCalledTimes(1);
     expect(office.stage).toHaveBeenCalledTimes(1);
@@ -190,10 +196,24 @@ describe("realtime handoff", () => {
   });
 
   it("resumes the previous layout only after an ordered read proves rollback", async () => {
-    const { service, room, abort, log } = await setup();
+    const { service, room, abort, log, repository, events } = await setup();
     room("one");
     abort(new LayoutStorageError(true, "timeout"));
-    await expect(service.publish(request)).rejects.toMatchObject({ uncertain: false, reason: "timeout" });
+    const read = repository.reconcile.bind(repository);
+    const reading = signal(), permit = signal();
+    const probe = vi.spyOn(repository, "reconcile").mockImplementationOnce(async action => {
+      reading.release();
+      await permit.wait;
+      return read(action);
+    });
+    const writing = service.publish(request);
+    await reading.wait;
+    expect(service.paused).toBe(true);
+    expect(() => events.createEvent("TEA_BREAK", "Tea", 2, 100)).toThrow(EventCreationPaused);
+    expect(probe).toHaveBeenCalledWith(request);
+    permit.release();
+    await expect(writing).rejects.toMatchObject({ uncertain: false, reason: "timeout" });
+    expect(() => events.createEvent("TEA_BREAK", "Tea", 2, 100)).not.toThrow();
     expect(service.paused).toBe(false);
     expect(service.active.revision).toBe(1);
     expect(log).toEqual([]);
@@ -240,12 +260,44 @@ describe("realtime handoff", () => {
     expect(service.paused).toBe(true);
     expect(log).toEqual(["apply first"]);
     await service.recover();
-    expect(log.slice(-2)).toEqual(["notify first 2", "notify last 2"]);
+    expect(second.apply).toHaveBeenCalledTimes(2);
+    expect(log).toEqual(["apply first", "apply first", "apply last", "notify first 2", "notify last 2"]);
     expect(service.paused).toBe(false);
+  });
+
+  it("blocks new events and joins while allowing leave and expiry during a delayed decision", async () => {
+    const { service, events, delayed } = await setup();
+    const current = events.createEvent("COFFEE_BREAK", "Coffee", 1, 0);
+    events.join(current.id, "existing", 0);
+    const tx = delayed();
+    const result = service.publish(request);
+    await tx.started;
+    expect(() => events.createEvent("TEA_BREAK", "Tea", 1, 1)).toThrow(EventCreationPaused);
+    expect(events.previewJoin(current.id, "late", 1)).toBeNull();
+    expect(events.join(current.id, "late", 1)).toBeNull();
+    expect(events.leave(current.id, "existing")?.participantIds).toEqual([]);
+    events.tick(current.endTime);
+    expect(events.getEvent(current.id)).toBeNull();
+    tx.finish();
+    await result;
+    const next = events.createEvent("TEA_BREAK", "Tea", 1, current.endTime);
+    expect(events.join(next.id, "late", next.startTime)).not.toBeNull();
+  });
+
+  it("retains the event hold through failed reconciliation even if diagnostics throw", async () => {
+    const { service, events, lostReply, report, repository } = await setup();
+    lostReply();
+    report.mockImplementation(() => { throw new Error("sink offline"); });
+    vi.spyOn(repository, "reconcile").mockRejectedValueOnce(new LayoutStorageError());
+    await expect(service.publish(request)).rejects.toMatchObject({ uncertain: true });
+    expect(() => events.createEvent("TEA_BREAK", "Tea", 2, 100)).toThrow(EventCreationPaused);
+    await service.recover();
+    expect(() => events.createEvent("TEA_BREAK", "Tea", 2, 100)).not.toThrow();
   });
 
   it("never rolls a commit back or deprives later rooms of an update on a notification error", async () => {
     const { service, room, report } = await setup();
+    report.mockImplementation(() => { throw new Error("sink offline"); });
     room("first").notify.mockImplementationOnce(() => { throw new Error("disconnected"); });
     const second = room("last");
     expect((await service.publish(request)).applied).toBe(true);

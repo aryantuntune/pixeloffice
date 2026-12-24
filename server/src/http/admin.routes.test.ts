@@ -33,6 +33,23 @@ describe("admin/user meeting routes", () => {
     vi.restoreAllMocks();
   });
 
+  it("returns retry guidance without creating events during a layout decision", async () => {
+    container.authConfig.authRequired = false;
+    let base: string;
+    ({ server, base } = await boot());
+    const hold = container.events.holdDestinations(Date.now());
+    try {
+      const res = await fetch(base + "/api/events", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ type: "COFFEE_BREAK" }),
+      });
+      expect(res.status).toBe(503);
+      expect(res.headers.get("Retry-After")).toBe("1");
+      expect((await res.json()).error).toMatch(/layout is changing/);
+      expect(container.events.activeEvents(Date.now())).toEqual([]);
+    } finally { hold.release(); }
+  });
+
   it("lets a signed-in member create a Google Meet-backed calendar meeting", async () => {
     container.authConfig.authRequired = true;
     const token = container.authConfig.jwt.sign({

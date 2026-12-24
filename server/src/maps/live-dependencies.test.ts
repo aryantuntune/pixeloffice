@@ -67,6 +67,15 @@ describe("live geometry dependencies", () => {
     expect(check(() => {}, {}, ["Coffee Area", "No current destination"])).toEqual([]);
   });
 
+  it("rejects newly resolving destinations while an event is already active", () => {
+    blocked(() => check(building => {
+      const next = building.floors[2];
+      next.areas.find(a => a.name === "Lounge")!.name = "Garden";
+      next.anchors.Garden = next.anchors.Lounge;
+      delete next.anchors.Lounge;
+    }, {}, ["Garden"]), "EVENT", "Garden");
+  });
+
   it.each([
     ["pool", "pool-table"], ["connect-four", "arcade-cabinet"],
     ["ping-pong", "ping-pong-table"], ["tic-tac-toe", "chess-table"],
