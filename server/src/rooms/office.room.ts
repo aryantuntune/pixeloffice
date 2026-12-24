@@ -526,6 +526,7 @@ export class OfficeRoom extends Room {
         activeBuildingId: newBuilding.id,
         building: summary,
       });
+      this.refreshEventFloors(Date.now());
     };
     container.maps.on("map-activated", this.onMapActivated);
   }
@@ -1358,6 +1359,26 @@ export class OfficeRoom extends Room {
   }
 
   /** Active social events scoped to a floor (admin events default to ground). */
+  /** Reconcile the invitations visible to connected clients as well as the
+   * routing used by future joins. This never moves a player or adds a member. */
+  private refreshEventFloors(now: number): void {
+    const previous = new Map(this.eventFloor);
+    this.eventFloor.clear();
+    for (const event of container.events.activeEvents(now)) {
+      const floorId = this.floorForEvent(event);
+      const old = previous.get(event.id);
+      if (old === floorId) {
+        previous.delete(event.id);
+      } else if (floorId) {
+        this.broadcastToFloor(floorId, S2C.EVENT_CREATED, { event });
+      }
+    }
+    // Also retire invitations that expired before the normal sweep.
+    for (const [eventId, old] of previous) {
+      this.broadcastToFloor(old, S2C.EVENT_ENDED, { eventId });
+    }
+  }
+
   private floorForEvent(event: SocialEvent): string | undefined {
     const existing = this.eventFloor.get(event.id);
     if (existing) return existing;

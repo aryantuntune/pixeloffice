@@ -219,18 +219,74 @@ describe("office admission, crossings and explicit seating", () => {
     const seats = main.anchors[event.areaName];
     seats.forEach((p, i) => occupy(main, p, "chair" + i));
     send.mockClear();
+    const before = { ...snap };
     room["handleJoinEvent"](client, payload);
+    expect(snap).toEqual(before);
     expect(event.participantIds).toEqual([]);
     expect(send.mock.calls.map(([type]) => type)).toEqual([S2C.TOAST]);
     room["players"].delete("chair1");
     snap.floorId = middle.id;
+    const otherFloor = { ...snap };
     room["handleJoinEvent"](client, payload);
+    expect(snap).toEqual(otherFloor);
     expect(event.participantIds).toEqual([]);
     snap.floorId = main.id;
     room["handleJoinEvent"](client, payload);
     expect(event.participantIds).toEqual([client.sessionId]);
     expect(snap).toMatchObject(seats[1]);
     expect(snap.presence).toBe(PresenceState.BREAK);
+  });
+
+  it("refreshes active event routes when an area moves or its floor disappears", async () => {
+    const old = await join("old");
+    activate({ ...plan, entryFloorId: middle.id });
+    const next = await join("next");
+    const event = container.events.createEvent("COFFEE_BREAK", "Test", 1, Date.now());
+    const before = room.listPlayers();
+    expect(room["eventFloor"].get(event.id)).toBe(main.id);
+    old.send.mockClear();
+    next.send.mockClear();
+
+    const withoutCoffee = {
+      ...main, areas: main.areas.filter(a => a.name !== event.areaName), anchors: { ...main.anchors },
+    };
+    delete withoutCoffee.anchors[event.areaName];
+    activate({ ...plan, floors: [lobby, middle, withoutCoffee] });
+    expect(old.send.mock.calls).toEqual([[S2C.EVENT_ENDED, { eventId: event.id }]]);
+    expect(next.send.mock.calls).toEqual([[S2C.EVENT_CREATED, { event }]]);
+    expect(room["eventFloor"].get(event.id)).toBe(middle.id);
+    expect(event.participantIds).toEqual([]);
+    expect(room.listPlayers()).toEqual(before);
+
+    // Same assignment should not re-announce. Restoring the room and then
+    // dropping its floor must invalidate the cache a second time.
+    activate({ ...plan, floors: [lobby, middle, withoutCoffee] });
+    expect(next.send).toHaveBeenCalledTimes(1);
+    activate(plan);
+    expect(room["eventFloor"].get(event.id)).toBe(main.id);
+    room.onLeave(old.client);
+    next.send.mockClear();
+    activate({ ...plan, floors: [lobby, middle] });
+    expect(next.send.mock.calls).toEqual([[S2C.EVENT_CREATED, { event }]]);
+    expect(room["activeEventsOnFloor"](middle.id, Date.now())).toEqual([event]);
+    room["handleJoinEvent"](next.client, { eventId: event.id });
+    expect(event.participantIds).toEqual([next.client.sessionId]);
+    expect(middle.anchors[event.areaName]).toContainEqual({ x: next.snap.x, y: next.snap.y });
+  });
+
+  it("drops unresolved invitations and restores them when a destination returns", async () => {
+    const player = await join();
+    const event = container.events.createEvent("TEAM_GATHERING", "Test", 1, Date.now());
+    const empty = { ...main, anchors: { ...main.anchors } };
+    delete empty.anchors[event.areaName];
+    player.send.mockClear();
+    activate({ ...plan, floors: [lobby, middle, empty] });
+    expect(room["eventFloor"].has(event.id)).toBe(false);
+    expect(player.send.mock.calls).toEqual([[S2C.EVENT_ENDED, { eventId: event.id }]]);
+    room["handleJoinEvent"](player.client, { eventId: event.id });
+    expect(event.participantIds).toEqual([]);
+    activate(plan);
+    expect(player.send).toHaveBeenCalledWith(S2C.EVENT_CREATED, { event });
   });
 
   it("keeps an opted-in player in place when the detected floor is full", async () => {
