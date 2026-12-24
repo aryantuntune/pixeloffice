@@ -16,7 +16,7 @@
 // ---------------------------------------------------------------------------
 
 import type { IncomingMessage } from "node:http";
-import { ErrorCode, Room, ServerError, type Client } from "colyseus";
+import { ClientState, ErrorCode, Room, ServerError, type Client } from "colyseus";
 import {
   C2S,
   EMOTES,
@@ -207,6 +207,10 @@ export class OfficeRoom extends Room {
   private readonly players = new Map<string, PlayerSnapshot>();
   /** sessionId -> stable userId (the calendar key; survives reconnect upstream). */
   private readonly sessionUser = new Map<string, string>();
+  // Covers pending joins too. A late completion for a previous socket with the
+  // same session ID must never register, send to, or untrack its replacement.
+  private readonly sessionClients = new Map<string, Client>();
+  private disposed = false;
   /**
    * sessionId -> the client IP captured in onAuth, for the OPT-IN floor-location
    * classification ONLY. PRIVACY (plan Principle 2): this is transient in-memory
@@ -229,7 +233,7 @@ export class OfficeRoom extends Room {
 
   /**
    * Sessions still inside onJoin. While present, the presence "change" listener
-   * mutates/persists the snapshot but does NOT broadcast PRESENCE — the
+   * updates the live snapshot but does NOT broadcast PRESENCE — the
    * joining session's resolved presence rides on WELCOME + PLAYER_JOINED, so an
    * early PRESENCE for a session others have not yet been told about (it would
    * arrive before PLAYER_JOINED) is suppressed to keep wire ordering correct.
@@ -454,19 +458,10 @@ export class OfficeRoom extends Room {
     // leak listeners past Node's 10-listener warning threshold.
     this.onPresenceChange = ({ sessionId, state, source }) => {
       const snap = this.players.get(sessionId);
-      // Only react to sessions THIS room owns. A change for a session another
-      // room owns must never be persisted or rebroadcast here. NPC snapshots
-      // live in this.players too, but their presence is driven exclusively by
-      // the NPC service (NPCs are never tracked by the presence service), so
-      // guard against ever mutating/persisting an NPC via the human path.
+      // Shared emitter. Only this room's humans have live presence records.
       if (!snap || snap.isNpc) return;
       snap.presence = state;
       snap.source = source;
-      // Best-effort persist the LATEST presence (no-op for the in-memory
-      // store; RedisPresenceStore swallows its own errors so a Redis blip
-      // never affects the live broadcast). Stores only {state, source, atMs}
-      // keyed by userId — no surveillance data (plan Principle 2).
-      void container.presenceStore.record(snap.userId, state, source, Date.now());
       // Suppress the broadcast while the session is mid-join: WELCOME +
       // PLAYER_JOINED carry the resolved presence, and a PRESENCE that precedes
       // PLAYER_JOINED would reference a session others do not yet know.
@@ -573,32 +568,55 @@ export class OfficeRoom extends Room {
     return true;
   }
 
+  private owns(client: Client): boolean {
+    return !this.disposed && client.state !== ClientState.LEAVING &&
+      this.sessionClients.get(client.sessionId) === client;
+  }
+
   async onJoin(client: Client, options: unknown): Promise<void> {
-    // The transport forwards a rejected join's code and message to the client.
-    // Never forward an adapter exception or a provider-supplied numeric code.
-    let identity: AuthenticatedUser;
+    const id = client.sessionId;
+    const cancelled = () => new ServerError(ErrorCode.MATCHMAKE_EXPIRED, "Session closed. Please reconnect.");
+    if (this.disposed || this.sessionClients.has(id) || client.state === ClientState.LEAVING) throw cancelled();
+    this.sessionClients.set(id, client);
     try {
-      identity = await container.auth.authenticate(options);
-    } catch {
-      throw new ServerError(ErrorCode.AUTH_FAILED, "Unable to sign in. Check your profile and try again.");
-    }
-    try {
-      await this.joinOffice(client, identity);
-    } catch {
-      diagnostic("realtime.unavailable");
-      throw new ServerError(ErrorCode.APPLICATION_ERROR, "Unable to join the office. Please try again.");
+      // A socket can close during either await before the transport calls
+      // onLeave. Provider exceptions must never cross the wire.
+      let identity: AuthenticatedUser;
+      try {
+        identity = await container.auth.authenticate(options);
+      } catch {
+        throw new ServerError(ErrorCode.AUTH_FAILED, "Unable to sign in. Check your profile and try again.");
+      }
+      if (!this.owns(client)) throw cancelled();
+      try {
+        await container.users.save({
+          id: identity.userId,
+          name: identity.name,
+          department: identity.department,
+          avatarId: identity.avatarId,
+          ...(identity.email ? { email: identity.email } : {}),
+        });
+      } catch {
+        throw this.unavailableJoin();
+      }
+      if (!this.owns(client)) throw cancelled();
+      try {
+        this.registerPlayer(client, identity);
+      } catch {
+        throw this.unavailableJoin();
+      }
+    } catch (error) {
+      this.onLeave(client);
+      throw error;
     }
   }
 
-  private async joinOffice(client: Client, identity: AuthenticatedUser): Promise<void> {
-    await container.users.save({
-      id: identity.userId,
-      name: identity.name,
-      department: identity.department,
-      avatarId: identity.avatarId,
-      ...(identity.email ? { email: identity.email } : {}),
-    });
+  private unavailableJoin(): ServerError {
+    diagnostic("realtime.unavailable");
+    return new ServerError(ErrorCode.APPLICATION_ERROR, "Unable to join the office. Please try again.");
+  }
 
+  private registerPlayer(client: Client, identity: AuthenticatedUser): void {
     // New joiners spawn on the rich MAIN OFFICE floor (Floor 2) at a free desk
     // seat, so the default experience lands in the full office at a real desk.
     const spawnFloor = this.floors.get(this.spawnFloorId)!;
@@ -633,7 +651,7 @@ export class OfficeRoom extends Room {
 
     // Insert the snapshot BEFORE the immediate tick: the tick fires the shared
     // presence "change"/"meeting-started" listeners, which read this.players —
-    // they must see a consistent map (correct persist + snapshot mutation) and
+    // they must see a consistent map (correct snapshot mutation) and
     // any PRESENCE broadcast must follow WELCOME/PLAYER_JOINED, not precede it
     // (the `joining` guard suppresses the early broadcast).
     this.joining.add(client.sessionId);
@@ -670,10 +688,12 @@ export class OfficeRoom extends Room {
     // the first room messages on the next tick so the browser cannot miss the
     // bootstrap packet and get stuck after a successful websocket join.
     this.clock.setTimeout(() => {
+      if (!this.owns(client) || this.players.get(client.sessionId) !== snapshot) return;
       client.send(S2C.WELCOME, welcome);
 
       // Push the state of all active games to the newly joined player.
       for (const game of this.games.values()) {
+        if (!this.owns(client)) return;
         client.send(S2C.GAME_UPDATE, { game });
       }
     }, 0);
@@ -690,31 +710,34 @@ export class OfficeRoom extends Room {
 
   onLeave(client: Client): void {
     const sessionId = client.sessionId;
+    if (this.sessionClients.get(sessionId) !== client) return;
+    this.sessionClients.delete(sessionId);
+    this.sessionIp.delete(sessionId);
     const leaving = this.players.get(sessionId);
-    const leavingFloorId = leaving?.floorId ?? this.groundFloorId;
+    if (!leaving || leaving.isNpc) return;
+    const wasAnnounced = !this.joining.has(sessionId);
+    const leavingFloorId = leaving.floorId ?? this.groundFloorId;
     container.presence.untrack(sessionId);
     container.events.removeParticipant(sessionId);
     
-    // Remove the leaving player from any active game rooms.
-    for (const game of this.games.values()) {
-      if (game.player1?.sessionId === sessionId || game.player2?.sessionId === sessionId) {
-        this.leaveGame(game, sessionId);
+    const calls = container.calls.disconnect(sessionId);
+    if (!this.disposed) {
+      for (const game of this.games.values()) {
+        if (game.player1?.sessionId === sessionId || game.player2?.sessionId === sessionId) {
+          this.leaveGame(game, sessionId);
+        }
       }
+      this.applyCallEffect(calls);
     }
-
-    this.applyCallEffect(container.calls.disconnect(sessionId));
     const vacatedKey = this.playerRoom.get(sessionId);
     this.playerRoom.delete(sessionId);
-    if (vacatedKey) {
+    if (vacatedKey && !this.disposed) {
       for (const occupant of this.roomOccupants(vacatedKey)) {
         this.sendRoomCall(occupant.sessionId);
       }
     }
     this.players.delete(sessionId);
     this.sessionUser.delete(sessionId);
-    // Drop the transient IP + sync flag (privacy: nothing about the IP outlives
-    // the session — it was never logged or persisted in the first place).
-    this.sessionIp.delete(sessionId);
     this.locationSync.delete(sessionId);
     // Invalidate any companion pairing code so it cannot resolve to a gone
     // session (privacy: the transient code -> {sessionId,userId} entry is
@@ -732,12 +755,15 @@ export class OfficeRoom extends Room {
     for (const subs of this.wbSubs.values()) subs.delete(sessionId);
     this.joining.delete(sessionId);
 
+    if (!wasAnnounced || this.disposed) return;
     const left: PlayerLeftPayload = { sessionId };
     // Floor-scoped: only co-located players need to forget this avatar.
     this.broadcastToFloor(leavingFloorId, S2C.PLAYER_LEFT, left);
   }
 
   onDispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
     // Remove EXACTLY the listeners this instance added to the shared singleton
     // emitters. Without this a disposed/overflow room's closures stay attached,
     // cross-broadcast to the wrong room, pin this.players, and accumulate past
@@ -750,6 +776,11 @@ export class OfficeRoom extends Room {
     if (this.onEventUpdated) events.off("updated", this.onEventUpdated);
     if (this.onEventEnded) events.off("ended", this.onEventEnded);
     if (this.onMapActivated) container.maps.off("map-activated", this.onMapActivated);
+
+    // No shared service may retain our humans if the transport skipped leave.
+    // Do not walk the global presence records or disconnect another room's tabs.
+    for (const client of this.sessionClients.values()) this.onLeave(client);
+    this.sessionIp.clear();
 
     if (container.registry.room === this) {
       container.registry.room = null;
@@ -1470,12 +1501,15 @@ export class OfficeRoom extends Room {
   }
 
   private clientFor(sessionId: string): Client | undefined {
-    return this.clients.find((c) => c.sessionId === sessionId);
+    const client = this.sessionClients.get(sessionId);
+    return client && this.owns(client) && this.players.has(sessionId) ? client : undefined;
   }
 
-  /** The floorId a given client (human) is currently on. */
-  private floorIdOfClient(client: Client): string {
-    return this.players.get(client.sessionId)?.floorId ?? this.groundFloorId;
+  /** A pending or stale socket has no floor, including the ground floor. */
+  private floorIdOfClient(client: Client): string | undefined {
+    const player = this.players.get(client.sessionId);
+    if (!player || !this.owns(client)) return undefined;
+    return player.floorId ?? this.groundFloorId;
   }
 
   /** Send a message only to HUMAN clients currently on `floorId`. */

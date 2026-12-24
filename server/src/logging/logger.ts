@@ -18,8 +18,7 @@ const DIAGNOSTICS = {
   "postgres.migration_fallback": "warn",
   "redis.client_failed": "error",
   "redis.health_failed": "error",
-  "redis.presence_write_failed": "error",
-  "redis.presence_read_failed": "error",
+  "redis.grants_fallback": "warn",
 } as const satisfies Record<string, LogLevel>;
 
 export function diagnostic(event: keyof typeof DIAGNOSTICS, status?: number): void {

@@ -60,7 +60,7 @@ change would break one, it is wrong.
 - **Always use service layers.** Business logic is framework-independent and lives in
   plain TypeScript services.
 - **Define interfaces before implementations.** (`AuthProvider`, `CalendarAdapter`,
-  `HrAdapter`, `UserRepository`, `PresenceStore`, `MapRepository`, …)
+  `HrAdapter`, `UserRepository`, `GoogleTokenStore`, `MapRepository`, …)
 - **Use dependency injection.** Construct every service once in `server/src/container.ts`
   and inject through constructors. No DI framework — explicit and readable.
 - **Keep integrations isolated behind adapters.** Never call a third-party API from a UI
@@ -110,7 +110,7 @@ There is **no `@colyseus/schema` state sync** — everything is plain JSON messa
 | Location | `location/floor-location.adapter.ts` | Opt-in IP→Office/Remote+floor classification from `OFFICE_SUBNETS`/`OFFICE_CIDRS`. |
 | Maps | `maps/map-repository.ts` | `MapRepository` (in-memory, seeded with `buildDefaultBuilding()`); active building for new joins. |
 | Games | `games/pool/*` | Server-authoritative 8-ball pool (physics, rules, AI, deterministic PRNG); ping-pong / tic-tac-toe / connect-four live in the room. |
-| Persistence | `persistence/{database,redis,presence-store,factories}.ts`, `repositories/{user.repository,postgres-user.repository}.ts`, `db/init.sql` | Postgres/Redis behind interfaces, in-memory defaults; factories select + fall back. |
+| Persistence | `persistence/{database,redis,factories}.ts`, `auth/google-token.store.ts`, `repositories/{user.repository,postgres-user.repository}.ts`, `db/init.sql` | Postgres for identities and Redis for Calendar grants behind interfaces, in-memory defaults; factories select + fall back. |
 | HTTP | `http/{admin,auth,hr,maps}.routes.ts`, `http/{rate-limit,static-client}.ts` | Admin/auth/hr/maps REST; token-bucket rate limit; `SERVE_CLIENT` static + SPA fallback. |
 | Lifecycle | `lifecycle/shutdown.ts`, `logging/logger.ts` | Graceful SIGINT/SIGTERM drain; surveillance-free logger. |
 | Scripts | `scripts/{smoke,calendar-smoke,google-stub}.ts` | Protocol smoke test; calendar smoke; local Google stub for offline E2E. |

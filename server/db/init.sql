@@ -9,8 +9,8 @@
 --
 -- NO-SURVEILLANCE NOTE (plan Principle 2): we persist user identity for spawn /
 -- roster / OAuth + GreytHR sync only. There is intentionally NO activity-log,
--- keystroke, screenshot, or productivity table. Live presence lives in Redis
--- (latest value only); it is deliberately not modelled as browsable history.
+-- keystroke, screenshot, or productivity table. Presence belongs to live
+-- sessions in the server process and is never restored from a database.
 -- ---------------------------------------------------------------------------
 
 CREATE TABLE IF NOT EXISTS users (
