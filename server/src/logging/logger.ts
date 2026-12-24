@@ -5,6 +5,10 @@ const LEVELS: Record<LogLevel, number> = { debug: 10, info: 20, warn: 30, error:
 
 const DIAGNOSTICS = {
   "http.request_failed": "error",
+  "realtime.unavailable": "error",
+  "realtime.transport_error": "error",
+  "realtime.transport_warning": "warn",
+  "profile.write_failed": "warn",
   "calendar.create_fallback": "warn",
   "auth.greythr_rejected": "warn",
   "auth.greythr_unavailable": "warn",
@@ -30,3 +34,13 @@ export function diagnostic(event: keyof typeof DIAGNOSTICS, status?: number): vo
   if (level === "error") console.error(line);
   else console.warn(line);
 }
+
+// Transport log arguments can include a raw frame, room ID or provider stack.
+// Drop the arguments at the boundary, including for informational channels.
+export const transportLogger = {
+  debug() {},
+  trace() {},
+  info() {},
+  warn() { diagnostic("realtime.transport_warning"); },
+  error() { diagnostic("realtime.transport_error"); },
+};

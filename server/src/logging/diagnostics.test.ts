@@ -1,16 +1,18 @@
-import type { Client } from "colyseus";
+import { ErrorCode, Server, type Client } from "colyseus";
+import { Client as OfficeClient } from "colyseus.js";
+import { WebSocketTransport } from "@colyseus/ws-transport";
 import express from "express";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { S2C } from "@pixeloffice/shared";
+import { C2S, ROOM_NAME, S2C } from "@pixeloffice/shared";
 import { GreytHrAuthError, type GreytHrAuthService } from "../auth/greythr/greythr-auth.service";
 import { container } from "../container";
 import { createAdminRouter } from "../http/admin.routes";
 import { createAuthRouter } from "../http/auth.routes";
 import { requestErrorHandler } from "../http/request-error";
 import { OfficeRoom } from "../rooms/office.room";
-import { diagnostic } from "./logger";
+import { diagnostic, transportLogger } from "./logger";
 
 const sentinel = "PrivateSentinel";
 const lines: unknown[][] = [];
@@ -82,6 +84,61 @@ describe("operational diagnostics", () => {
       room.onDispose();
       room.clock.clear();
       room.clock.stop();
+    }
+  });
+
+  it("discards arbitrary transport logger arguments on every channel", () => {
+    for (const log of Object.values(transportLogger)) {
+      (log as (...args: unknown[]) => void)(sentinel, new Error(sentinel), { id: sentinel });
+    }
+    expect(lines).toEqual([
+      [expect.stringMatching(/WARN .* realtime\.transport_warning$/)],
+      [expect.stringMatching(/ERROR .* realtime\.transport_error$/)],
+    ]);
+  });
+
+  it("isolates rejected joins and profile writes across the actual WebSocket transport", async () => {
+    const http = createServer();
+    const game = new Server({
+      logger: transportLogger,
+      transport: new WebSocketTransport({ server: http }),
+      gracefullyShutdown: false,
+      greet: false,
+    });
+    game.define(ROOM_NAME, OfficeRoom);
+    const options = { name: "Probe", department: "Product", avatarId: "ruby" };
+    const failure = () => Object.assign(new Error("private-" + sentinel), { code: 12345 });
+    try {
+      await game.listen(0, "127.0.0.1");
+      const client = new OfficeClient("ws://127.0.0.1:" + (http.address() as AddressInfo).port);
+      vi.spyOn(container.auth, "authenticate").mockRejectedValueOnce(failure());
+      const auth = await client.joinOrCreate(ROOM_NAME, options).catch((err: unknown) => err);
+      const save = vi.spyOn(container.users, "save").mockRejectedValueOnce(failure());
+      const storage = await client.joinOrCreate(ROOM_NAME, options).catch((err: unknown) => err);
+
+      // A healthy join after two failures must be able to update and keep playing,
+      // even if persisting the first profile change fails in the background.
+      const room = await client.joinOrCreate(ROOM_NAME, options);
+      const names: string[] = [];
+      room.onMessage("*", () => {});
+      room.onMessage(S2C.PLAYER_UPDATED, (data: { name: string }) => names.push(data.name));
+      try {
+        save.mockRejectedValueOnce(failure());
+        room.send(C2S.UPDATE_PROFILE, { name: "First" });
+        await vi.waitFor(() => expect(names).toEqual(["First"]));
+        room.send(C2S.UPDATE_PROFILE, { name: "Second" });
+        await vi.waitFor(() => expect(names).toEqual(["First", "Second"]));
+        expect(save).toHaveBeenCalledTimes(4);
+      } finally {
+        await room.leave();
+      }
+      expect(auth).toMatchObject({ code: ErrorCode.AUTH_FAILED, message: "Unable to sign in. Check your profile and try again." });
+      expect(storage).toMatchObject({ code: ErrorCode.APPLICATION_ERROR, message: "Unable to join the office. Please try again." });
+      expect(lines).toContainEqual([expect.stringMatching(/ERROR .* realtime\.unavailable$/)]);
+      expect(lines).toContainEqual([expect.stringMatching(/WARN .* profile\.write_failed$/)]);
+      expect(JSON.stringify(lines)).not.toContain(sentinel);
+    } finally {
+      await game.gracefullyShutdown(false);
     }
   });
 

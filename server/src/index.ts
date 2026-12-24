@@ -27,6 +27,7 @@ import cors from "cors";
 import { Server } from "colyseus";
 import { WebSocketTransport } from "@colyseus/ws-transport";
 import { DEFAULT_SERVER_PORT, ROOM_NAME } from "@pixeloffice/shared";
+import { transportLogger } from "./logging/logger";
 import { OfficeRoom } from "./rooms/office.room";
 import { createAdminRouter } from "./http/admin.routes";
 import { createMapsRouter } from "./http/maps.routes";
@@ -229,6 +230,7 @@ async function main(): Promise<void> {
   const httpServer = createServer(app);
 
   const gameServer = new Server({
+    logger: transportLogger,
     transport: new WebSocketTransport({
       server: httpServer,
       maxPayload: 5 * 1024 * 1024, // 5 MB (Ample headroom for signaling 12+ peers & board states)

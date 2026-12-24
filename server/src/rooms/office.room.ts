@@ -16,7 +16,7 @@
 // ---------------------------------------------------------------------------
 
 import type { IncomingMessage } from "node:http";
-import { Room, type Client } from "colyseus";
+import { ErrorCode, Room, ServerError, type Client } from "colyseus";
 import {
   C2S,
   EMOTES,
@@ -109,6 +109,8 @@ import {
   type PoolDifficulty,
   type PoolLifecycleResult,
 } from "../games/pool";
+import type { AuthenticatedUser } from "../auth/auth-provider";
+import { diagnostic } from "../logging/logger";
 import { container } from "../container";
 import { TokenBucket } from "../http/rate-limit";
 import { SlotAllocator } from "./slot-allocator";
@@ -572,9 +574,23 @@ export class OfficeRoom extends Room {
   }
 
   async onJoin(client: Client, options: unknown): Promise<void> {
-    // Authenticate (validates name/department/avatar; rejects garbage).
-    const identity = await container.auth.authenticate(options);
+    // The transport forwards a rejected join's code and message to the client.
+    // Never forward an adapter exception or a provider-supplied numeric code.
+    let identity: AuthenticatedUser;
+    try {
+      identity = await container.auth.authenticate(options);
+    } catch {
+      throw new ServerError(ErrorCode.AUTH_FAILED, "Unable to sign in. Check your profile and try again.");
+    }
+    try {
+      await this.joinOffice(client, identity);
+    } catch {
+      diagnostic("realtime.unavailable");
+      throw new ServerError(ErrorCode.APPLICATION_ERROR, "Unable to join the office. Please try again.");
+    }
+  }
 
+  private async joinOffice(client: Client, identity: AuthenticatedUser): Promise<void> {
     await container.users.save({
       id: identity.userId,
       name: identity.name,
@@ -932,6 +948,19 @@ export class OfficeRoom extends Room {
     container.presence.tick(Date.now());
   }
 
+  private async saveProfile(snap: PlayerSnapshot): Promise<void> {
+    try {
+      await container.users.save({
+        id: snap.userId,
+        name: snap.name,
+        department: snap.department,
+        avatarId: snap.avatarId,
+      });
+    } catch {
+      diagnostic("profile.write_failed");
+    }
+  }
+
   /**
    * Apply a self-profile edit (name / department / avatar): update the snapshot,
    * persist it, and broadcast PLAYER_UPDATED. Never moves the avatar.
@@ -968,12 +997,7 @@ export class OfficeRoom extends Room {
     if (!changed) return;
 
     // Persist to the user record (best-effort) so the edit survives sessions.
-    void container.users.save({
-      id: snap.userId,
-      name: snap.name,
-      department: snap.department,
-      avatarId: snap.avatarId,
-    });
+    void this.saveProfile(snap);
 
     const updated: PlayerUpdatedPayload = {
       sessionId: client.sessionId,
