@@ -69,6 +69,8 @@ Everything below is **built and working today** in the zero-config dev experienc
   direction to turn in place. The top bar always shows the area you're standing in.
 - **Minimap & locate.** A live minimap of the current floor; click a teammate to
   **locate** them.
+- [Layout format and validation](docs/office-layout.md) covers editable drafts, collision layers,
+  accessible seating, linked floors and compatibility with older plans.
 
 ### Presence & status
 
