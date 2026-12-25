@@ -128,8 +128,11 @@ direction. The editor never assumes which other route is its reverse.
   zoom. Zero fits the floor. Use Pan or drag the background to move the view.
 - **Preview** checks the whole plan and lets you walk with a private marker
   using the arrows, directional controls or a tap on the neighboring tile.
-  Stepping onto stairs or an elevator follows its configured destination. This checks
-  static access only. Live occupants and meeting reservations are excluded.
+  Blue stairs and gold elevators lead to other floors. Stand next to an
+  entrance to see its direction and destination. Take one more step onto it to
+  cross. With the plan focused, use plus or minus to zoom and zero to fit.
+  The marker stays clear of the controls as you walk. Preview checks static
+  access only. Live occupants and meeting reservations are excluded.
 - **Export JSON** downloads the whole draft, including unfinished links and
   unsaved changes. **Import JSON** accepts files up to 4 MiB and checks them
   before replacement. Unrecognized fields are reported so an import cannot
