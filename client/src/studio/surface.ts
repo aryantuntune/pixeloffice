@@ -23,9 +23,9 @@ export interface Overlay {
 
 /** One static bitmap, refreshed only for changed floor geometry. Cap at
  * 2048 per side so opening a large floor does not allocate a 4k canvas. */
-function renderFloor(canvas: HTMLCanvasElement, floor: Floor, sprite: Sprite) {
+export function renderFloor(canvas: HTMLCanvasElement, floor: Floor, sprite: Sprite, maxSide = 2048) {
   const { width, height } = floor;
-  const t = Math.min(TILE, Math.floor(2048 / Math.max(width, height)));
+  const t = Math.min(TILE, Math.floor(maxSide / Math.max(width, height)));
   canvas.width = width * t;
   canvas.height = height * t;
   const ctx = canvas.getContext("2d")!;

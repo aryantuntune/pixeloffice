@@ -73,6 +73,7 @@ export const shell = `
         <label><input type="checkbox" value="collision">Blocked tiles</label>
         <label><input type="checkbox" value="seats">Seats and spots</label>
         <label><input type="checkbox" value="access">Reachable tiles</label>
+        <button data-id="compare" aria-haspopup="dialog" disabled>Compare with live</button>
       </div>
     </details>
   </div>

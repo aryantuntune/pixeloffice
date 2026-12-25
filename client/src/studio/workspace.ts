@@ -12,6 +12,7 @@ import { StudioPublisher } from "./publication";
 import { HttpDraftStore } from "./draft-http";
 import { openDrafts } from "./draft-dialog";
 import { openFloors } from "./floor-dialog";
+import { openComparison } from "./comparison-dialog";
 import { LinkPlacement } from "./floor-link";
 import { readPlanFile, StudioDocument, UnsupportedPlanField } from "./document";
 import { button, element, inspect } from "./inspector";
@@ -44,6 +45,7 @@ export function mountWorkspace(parent: HTMLElement, options: MapStudioOptions): 
   const checks = part<HTMLButtonElement>("checks");
   const upload = part<HTMLInputElement>("file");
   const guides = part<HTMLDetailsElement>("guides");
+  const compare = part<HTMLButtonElement>("compare");
   const canvas = find<HTMLCanvasElement>("canvas");
   const position = part("position");
   const hint = find("#ms-hint");
@@ -69,6 +71,7 @@ export function mountWorkspace(parent: HTMLElement, options: MapStudioOptions): 
   let mode: "select" | "pan" | "place" = "select";
   let preview: PreviewWalk | undefined;
   let floorPanel: HTMLDialogElement | undefined;
+  let review: HTMLDialogElement | undefined;
   let link: LinkPlacement | undefined;
   let problems: BuildingValidationError[] = [];
   let pending: AbortController | undefined;
@@ -225,7 +228,7 @@ export function mountWorkspace(parent: HTMLElement, options: MapStudioOptions): 
     part("state").classList.toggle("ms-alert", doc.dirty);
     tool("undo").disabled = !doc.canUndo;
     tool("redo").disabled = !doc.canRedo;
-    tool("add").disabled = tool("floors").disabled = tool("export").disabled = tool("preview").disabled = picker.disabled = false;
+    compare.disabled = tool("add").disabled = tool("floors").disabled = tool("export").disabled = tool("preview").disabled = picker.disabled = false;
     picker.replaceChildren(...[...plan.floors].sort((a, b) => a.index - b.index).map(f => new Option(f.name, f.id)));
     bindFloor((id && floorById(plan, id)) || entryFloor(plan) || plan.floors[0]);
     if (key) {
@@ -252,10 +255,17 @@ export function mountWorkspace(parent: HTMLElement, options: MapStudioOptions): 
   }
   function picking() { return !!(link || aiming); }
 
+  // An async import and every plan dialog share the same ownership check.
+  function editorBusy(): boolean {
+    return destroyed || !modal.open || !!preview || picking() ||
+      !!(draftPanel || review?.open || placementPanel?.open || floorPanel?.open);
+  }
+
   function updatePicking() {
     const active = picking();
     modal.classList.toggle("ms-connecting", active);
     part("trip").hidden = !active;
+    compare.disabled = active;
     checks.disabled = active || !problems.length;
     for (const id of ["drafts", "import", "export", "preview", "add"]) tool(id).disabled = active;
     guides.open = false;
@@ -302,7 +312,7 @@ export function mountWorkspace(parent: HTMLElement, options: MapStudioOptions): 
   }
 
   function configureDesk(source?: Item, edit = false) {
-    if (!doc || preview || picking() || !modal.open || destroyed || placementPanel?.open || floorPanel?.open) return;
+    if (!doc || editorBusy()) return;
     if (doc.collision) {
       message("Review the imported collision grid before editing.", true);
       checks.click();
@@ -377,7 +387,7 @@ export function mountWorkspace(parent: HTMLElement, options: MapStudioOptions): 
   part("trip-cancel").onclick = () => aiming ? stopAiming() : cancelLink();
 
   function manageFloors() {
-    if (destroyed || preview || picking() || placementPanel?.open || floorPanel?.open || pending) return;
+    if (pending || editorBusy()) return;
     cancelGesture();
     setMode("select");
     const current = doc?.plan;
@@ -485,6 +495,7 @@ export function mountWorkspace(parent: HTMLElement, options: MapStudioOptions): 
     const active = !!preview;
     modal.classList.toggle("ms-preview", active);
     find(".ms-pad").hidden = !active;
+    compare.disabled = active;
     // Long destination names can wrap below the visible directions.
     if (active) hint.tabIndex = 0;
     else hint.removeAttribute("tabindex");
@@ -540,15 +551,16 @@ export function mountWorkspace(parent: HTMLElement, options: MapStudioOptions): 
   upload.onchange = async () => {
     const file = upload.files?.[0];
     upload.value = "";
-    if (!file || preview || picking() || placementPanel?.open || floorPanel?.open || draftPanel) return;
+    if (!file || editorBusy()) return;
     const current = doc?.plan;
     const epoch = ++generation;
+    // A local import may supersede the initial active-plan fetch.
     pending?.abort();
     pending = undefined;
     try {
       if (file.size > LAYOUT_LIMITS.bytes) throw new Error("Choose a file up to 4 MiB.");
       const text = await file.text();
-      if (destroyed || !modal.open || preview || picking() || placementPanel?.open || floorPanel?.open || draftPanel || doc?.plan !== current || epoch !== generation) return;
+      if (editorBusy() || doc?.plan !== current || epoch !== generation) return;
       const next = new StudioDocument(readPlanFile(text));
       if (doc?.dirty && !confirm("Replace your unsaved edits with this file?")) return;
       doc = next;
@@ -571,7 +583,7 @@ export function mountWorkspace(parent: HTMLElement, options: MapStudioOptions): 
   tool("export").onclick = () => { if (!preview) exportCopy(); };
 
   function manageDrafts() {
-    if (destroyed || pending || preview || picking() || draftPanel || placementPanel?.open || floorPanel?.open || !modal.open) return;
+    if (pending || editorBusy()) return;
     generation++;
     cancelGesture();
     setMode("select");
@@ -604,6 +616,23 @@ export function mountWorkspace(parent: HTMLElement, options: MapStudioOptions): 
     const item = objects.get(inventory.value);
     select(item, item);
     if (item) surface.reveal(item);
+  };
+  compare.onclick = () => {
+    if (!doc || editorBusy()) return;
+    const source = doc.plan;
+    generation++;
+    cancelGesture();
+    guides.open = false;
+    setMode("select");
+    find("summary").focus();
+    const opened = review = openComparison(modal, source, floor.id, { texture: options.texture, storage }, selected => {
+      if (doc?.plan !== source || !modal.open) return;
+      goTo(selected);
+      drawer(false);
+      surface.fit();
+      canvas.focus();
+    });
+    opened.addEventListener("close", () => { if (review === opened) review = undefined; }, { once: true });
   };
   guides.onchange = e => {
     const input = e.target as HTMLInputElement;
@@ -735,6 +764,7 @@ export function mountWorkspace(parent: HTMLElement, options: MapStudioOptions): 
     },
     close() {
       if (!modal.open) return;
+      review?.close();
       draftPanel?.close();
       floorPanel?.close();
       placementPanel?.close();
