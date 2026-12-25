@@ -191,6 +191,7 @@ office keeps working. Copy `.env.example` to `.env` and uncomment only what you 
 
 | Variable | Default | Purpose |
 |---|---|---|
+| `OFFICE_DEPLOYMENT_PROFILE` | _(unset)_ | Explicit `enterprise` security preflight or local `demo`; unset keeps legacy compatibility. [Enterprise guide](docs/enterprise-deployment.md). |
 | `JWT_SECRET` | ephemeral | App JWT signing secret. Unset → random per-process secret + boot warning. Set in production. |
 | `JWT_EXPIRES_IN` | `12h` | Token lifetime (jsonwebtoken format). |
 | `AUTH_REQUIRED` | `false` | When `true`, a valid JWT is required to join and an admin JWT for admin writes. |

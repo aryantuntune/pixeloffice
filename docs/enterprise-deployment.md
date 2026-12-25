@@ -17,8 +17,7 @@ not a fallback to guest entry.
 2. Set `AUTH_REQUIRED=true` and configure **company OIDC** with a trusted issuer,
    application registration, a signed assignment claim or exact subject
    allowlist, and the matching public HTTPS origin. No provider requests are
-   made by health checks. Follow the company sign-in configuration guide in
-   releases that ship that feature. Do not copy sample credentials or point
+   made by health checks. Follow the [company sign-in configuration guide](company-sign-in.md). Do not copy sample credentials or point
    test registrations at your organization.
 3. Generate a fresh signing secret with `openssl rand -hex 32` and inject it
    privately as `JWT_SECRET` (64 hexadecimal characters). This is a format and
@@ -26,8 +25,7 @@ not a fallback to guest entry.
    between different offices. For an existing office changing admission policy,
    first plan the cutover: drain old room connections, rotate the secret and
    restart the office together so tokens from the earlier policy are not accepted.
-4. Disable Google/Microsoft legacy sign-in alternatives and greytHR login in
-   enterprise mode. This first certified configuration supports the
+4. Leave `OIDC_ALSO_ALLOW` unset and disable greytHR login in enterprise mode. This first certified configuration supports the
    assignment/subject-bound company sign-in method only. Legacy Google,
    Microsoft and greytHR offices remain compatible **outside** this profile,
    with their existing limitations. Adding them as enterprise alternatives
