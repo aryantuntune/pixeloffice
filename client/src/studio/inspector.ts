@@ -1,5 +1,6 @@
 import type { Floor, TilePos } from "@pixeloffice/shared";
 import type { Item } from "./items";
+import { entryFor, isLooseKind } from "./furniture-catalog";
 import { spotsFor } from "./rooms";
 
 export function element<K extends keyof HTMLElementTagNameMap>(tag: K, text?: string) {
@@ -20,6 +21,7 @@ interface Actions {
   pick(item: Item): void;
   apply(point: TilePos | null): void;
   place(): void;
+  furniture(item: Item, edit?: boolean): void;
   room(item: Item, spot?: boolean): void;
   desk(item: Item, edit: boolean): void;
   seatCount: number;
@@ -91,6 +93,18 @@ export function inspect(
     row.append(remove);
   }
   panel.append(form, row);
+  if (layer === "furniture") {
+    const { kind } = floor.furniture[index];
+    if (isLooseKind(kind)) {
+      const entry = entryFor(kind);
+      const controls = element("div");
+      controls.className = "ms-row";
+      controls.append(button("Copy item", () => actions.furniture(selected)));
+      if (entry.resizable || kind === "beanbag") controls.append(button("Edit item", () => actions.furniture(selected, true)));
+      panel.append(controls);
+      if (entry.hint) panel.append(element("p", entry.hint));
+    }
+  }
   if (layer === "area") {
     const area = floor.areas[index];
     const count = spotsFor(floor, area.name).length;
