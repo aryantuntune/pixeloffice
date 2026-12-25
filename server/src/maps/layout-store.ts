@@ -15,7 +15,16 @@ export interface LayoutReader {
   history(id: string): Promise<LayoutPublication[] | null>;
 }
 
-export interface LayoutTransaction extends LayoutReader {
+/** Durable process registrations are independent of sessions, rooms and
+ * connection pools. All checks and changes run under the layout write lock. */
+export interface ProcessRegistry {
+  registerProcess(token: string): Promise<void>;
+  processAuthority(token: string): Promise<"sole" | "shared" | "missing">;
+  removeProcess(token: string): Promise<boolean>;
+  registeredProcesses(): Promise<string[]>;
+}
+
+export interface LayoutTransaction extends LayoutReader, ProcessRegistry {
   empty(): Promise<boolean>;
   activeRevision(): Promise<number>;
   draftRevision(id: string): Promise<number>;
@@ -28,7 +37,7 @@ export interface LayoutTransaction extends LayoutReader {
  * repository validates inputs and returns independent copies to its callers. */
 export interface LayoutStore extends LayoutReader {
   readonly kind: "memory" | "postgres";
-  transaction<T>(work: (tx: LayoutTransaction) => Promise<T>): Promise<T>;
+  transaction<T>(work: (tx: LayoutTransaction) => Promise<T>, options?: { readOnly: boolean }): Promise<T>;
 }
 
 /** A client that lost a COMMIT acknowledgement must reconcile through a new

@@ -103,11 +103,11 @@ export class TokenBucket {
   }
 }
 
-/** Default skip: never throttle health checks (GET /api/health, mounted at /health). */
+/** Health and readiness probes must not share the normal API budget. */
 export function isHealthCheck(req: Request): boolean {
   if (req.method !== "GET") return false;
   // Mounted under /api, so req.path is "/health"; also tolerate a full path.
-  return req.path === "/health" || req.path === "/api/health";
+  return req.path === "/health" || req.path === "/api/health" || req.path === "/ready" || req.path === "/api/ready";
 }
 
 /**

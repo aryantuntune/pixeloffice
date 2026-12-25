@@ -1,15 +1,16 @@
 import type {
-  Department, WhiteboardClearS2C, WhiteboardRejectedS2C, WhiteboardStateChunkS2C, WhiteboardUpdateS2C,
+  Department, WhiteboardAckS2C, WhiteboardReadyS2C, WhiteboardClearS2C, WhiteboardRejectedS2C, WhiteboardStateChunkS2C, WhiteboardUpdateS2C,
 } from "@pixeloffice/shared";
 import { WhiteboardSession, type BoardProblem, type BoardTransport, type BoardView } from "../whiteboard-session";
 
 export interface WhiteboardDeps extends BoardTransport {
   onOpenChange(open: boolean): void;
-  onMissedUpdate(): void;
 }
 
 export interface WhiteboardHandle {
   open(board: Department): void;
+  handleReady(payload: WhiteboardReadyS2C): void;
+  handleAck(payload: WhiteboardAckS2C): void;
   handleStateChunk(payload: WhiteboardStateChunkS2C): void;
   handleUpdate(payload: WhiteboardUpdateS2C): void;
   handleClear(payload: WhiteboardClearS2C): void;
@@ -27,7 +28,9 @@ const messages: Record<BoardProblem, string> = {
   capacity: "The whiteboard is full. Keep a copy before clearing it with your team.",
   load: "The drawing editor couldn’t load. Check your connection and retry.",
   timeout: "The whiteboard didn’t respond in time.",
-  cleared: "Someone cleared this board before your changes were sent.",
+  cleared: "Someone cleared this board while your changes were waiting for confirmation.",
+  resync: "The shared drawing changed. Reload it to get the latest version.",
+  upgrade: "This server can’t confirm drawing changes. Ask your administrator to update the office.",
 };
 
 function button(label: string, onClick: () => void) {
@@ -43,6 +46,8 @@ function button(label: string, onClick: () => void) {
 export function mountWhiteboard(parent: HTMLElement, deps: WhiteboardDeps): WhiteboardHandle {
   let active: WhiteboardSession | undefined;
   let saved = false;
+  let attemptId = 0;
+  let nextBoard: Department | undefined;
   const dialog = document.createElement("dialog");
   dialog.className = "wb-overlay";
   dialog.setAttribute("aria-labelledby", "wb-title");
@@ -106,6 +111,10 @@ export function mountWhiteboard(parent: HTMLElement, deps: WhiteboardDeps): Whit
         dialog.close();
         canvas.replaceChildren();
         deps.onOpenChange(false);
+        active = undefined;
+        const next = nextBoard;
+        nextBoard = undefined;
+        if (next) open(next);
         return;
       }
       const editing = phase === "editing";
@@ -113,8 +122,10 @@ export function mountWhiteboard(parent: HTMLElement, deps: WhiteboardDeps): Whit
       canvas.inert = !editing;
       panel.hidden = editing;
       if (editing) return;
+      if (problem) nextBoard = undefined;
       const copy = Boolean(problem && active?.hasLocalEdits);
       status.textContent = problem ? (copy ? "Your latest changes may be unsaved" : "Whiteboard unavailable")
+        : phase === "closing" ? "Waiting for the team board to confirm your changes…"
         : phase === "clearing" ? "Waiting for the team board to clear…" : "Opening whiteboard…";
       explanation.textContent = problem ? messages[problem] : "";
       explanation.hidden = !problem;
@@ -132,16 +143,19 @@ export function mountWhiteboard(parent: HTMLElement, deps: WhiteboardDeps): Whit
         if (confirm("The office disconnected. Download a copy of your whiteboard before leaving?")) save();
       } else if (active.failed && !confirm("Discard this local copy and any unsaved changes?")) return false;
     }
-    if (!active.close(force)) return false;
-    active = undefined;
-    return true;
+    if (force) nextBoard = undefined;
+    return active.close(force);
   }
 
   function open(board: Department) {
-    if (active?.board === board || !close()) return;
+    if (active?.board === board) return;
+    if (!close()) {
+      if (!active?.failed) nextBoard = board;
+      return;
+    }
     saved = false;
     title.textContent = board + " Whiteboard";
-    active = new WhiteboardSession(board, deps, view);
+    active = new WhiteboardSession(board, deps, view, ++attemptId);
     deps.onOpenChange(true);
     dialog.showModal();
     done.focus();
@@ -150,13 +164,12 @@ export function mountWhiteboard(parent: HTMLElement, deps: WhiteboardDeps): Whit
 
   return {
     open,
-    handleStateChunk: p => { if (p.board === active?.board) active.snapshot(p); },
-    handleUpdate: p => { if (p.board === active?.board) active.update(p.elements); },
-    handleClear: p => { if (p.board === active?.board) active.cleared(); },
-    handleRejected: p => {
-      if (p.board === active?.board) active.fail(p.reason);
-      else if (p.action !== "open") deps.onMissedUpdate();
-    },
+    handleReady: p => active?.ready(p),
+    handleAck: p => active?.acknowledged(p),
+    handleStateChunk: p => active?.snapshot(p),
+    handleUpdate: p => active?.update(p),
+    handleClear: p => active?.cleared(p),
+    handleRejected: p => active?.rejected(p),
     destroy: () => { close(true); dialog.remove(); },
   };
 }

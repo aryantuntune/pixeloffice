@@ -56,7 +56,7 @@ it.each(["database", "role"])("checks the actual %s before any DDL", async at =>
   expect(test.end).toHaveBeenCalledOnce();
 });
 
-it("checks all four permanent tables before setup commit and discards a partial bootstrap", async () => {
+it("checks all five permanent tables before setup commit and discards a partial bootstrap", async () => {
   const test = recorder();
   test.fault.at = "missing";
   await expect(test.connect()).rejects.toThrow("setup failed");

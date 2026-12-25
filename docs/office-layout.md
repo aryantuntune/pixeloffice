@@ -96,6 +96,44 @@ before restarting it. Temporary plans cannot migrate to a recovered
 database automatically. No draft operation moves occupants or changes
 the active office.
 
+### Review a saved draft for publication
+
+This control is available only on servers that explicitly support the
+[publication contract](layout-storage.md). The current standard server
+keeps publication off. Opening, comparing, saving or restoring a draft
+never publishes it.
+
+1. Finish the layout checks. Open a saved draft or save your edits, then
+   reopen **Drafts**. A selected item in **Saved plans** must be opened
+   before it can replace the office.
+2. Choose **Review publication**. Studio reads the saved draft and live
+   version again. Check both plan IDs, the versions, affected floors,
+   desk and meeting-space counts, entrance and arrival policy. **Back to
+   drafts** and **Escape** leave the decision unsubmitted.
+3. Select **Publish draft** with the displayed number only when ready.
+   Everyone keeps their position. If an occupied space blocks the change,
+   revise the layout or wait until it is free. A competing save or
+   publication requires reviewing the updated versions. You can export
+   your original edits at any point.
+
+**Publication unconfirmed** means the reply was lost or could not be
+verified. Opening **Drafts** checks the live version. **Review retry**
+shows the original decision. **Retry publication** submits that same
+request. It can still publish the reviewed draft if the first attempt
+failed. A receipt can confirm an earlier version even after someone else
+has published a newer one.
+
+If a retry is refused, the original result stays unconfirmed. For
+example, the server may have accepted the first request before your
+session expired. Check the live version and history before continuing.
+Studio never retries automatically.
+
+**Stop retrying** forgets the pending request in this editor. It cannot
+cancel an operation already sent. Closing the editor during a submission
+does not roll it back. Reloading the page or changing accounts clears
+local retry information. Check the live version and history before making
+another decision.
+
 ### Set up a building
 
 1. Select **Manage floors** (the building icon), then **Office**. **New
@@ -161,8 +199,11 @@ direction. The editor never assumes which other route is its reverse.
   zoom. Zero fits the floor. Use Pan or drag the background to move the view.
 - **Preview** checks the whole plan and lets you walk with a private marker
   using the arrows, directional controls or a tap on the neighboring tile.
-  Stepping onto stairs or an elevator follows its configured destination. This checks
-  static access only. Live occupants and meeting reservations are excluded.
+  Blue stairs and gold elevators lead to other floors. Stand next to an
+  entrance to see its direction and destination. Take one more step onto it to
+  cross. With the plan focused, use plus or minus to zoom and zero to fit.
+  The marker stays clear of the controls as you walk. Preview checks static
+  access only. Live occupants and meeting reservations are excluded.
 - **Export JSON** downloads the whole draft, including unfinished links and
   unsaved changes. **Import JSON** accepts files up to 4 MiB and checks them
   before replacement. Unrecognized fields are reported so an import cannot
