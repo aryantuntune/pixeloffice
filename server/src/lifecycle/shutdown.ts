@@ -16,7 +16,7 @@
 // integrator calls installShutdown(deps) once in index.ts after listen().
 // ---------------------------------------------------------------------------
 
-import { S2C, type ToastPayload } from "@pixeloffice/shared";
+import type { ToastPayload } from "@pixeloffice/shared";
 
 /** Minimal slice of the Colyseus Server we depend on (keeps this testable). */
 export interface GameServerLike {
@@ -34,11 +34,6 @@ export interface ClosableLike {
   end?: () => unknown | Promise<unknown>;
 }
 
-/** Broadcasts a message to every connected client (the live room exposes this). */
-export interface BroadcasterLike {
-  broadcastToLive(type: string, message: unknown): void;
-}
-
 /** The transport can swallow an internal drain error. Require a positive
  * completion signal as well as the coordinator's own room checks. */
 export interface LayoutDrain {
@@ -51,8 +46,8 @@ export interface ShutdownDeps {
   layouts?: LayoutDrain;
   gameServer: GameServerLike;
   httpServer: HttpServerLike;
-  /** Lets us reach the live room to broadcast the restart toast (optional). */
-  getRoom?: () => BroadcasterLike | null | undefined;
+  /** Single process fan-out, best effort and never a delivery guarantee. */
+  enqueueRestartToast?: (toast: ToastPayload) => { partial: boolean };
   /** Optional persistence handles to close on the way down (best-effort). */
   closables?: ClosableLike[];
   /** Milliseconds before we stop waiting and force-exit. Default 8000. */
@@ -103,14 +98,13 @@ export async function gracefulShutdown(deps: ShutdownDeps): Promise<void> {
     }
 
     // 2. Tell everyone we're going down so clients can show a banner + backoff.
-    const room = deps.getRoom?.();
-    if (room) {
-      try {
-        const toast: ToastPayload = { message: restartMessage, kind: "broadcast" };
-        room.broadcastToLive(S2C.TOAST, toast);
-      } catch {
-        log.error("[shutdown] failed to broadcast restart toast");
+    try {
+      const toast: ToastPayload = { message: restartMessage, kind: "broadcast" };
+      if (deps.enqueueRestartToast?.(toast).partial) {
+        log.error("[shutdown] incomplete restart toast acceptance");
       }
+    } catch {
+      log.error("[shutdown] failed to enqueue restart toast");
     }
 
     // 3. Drain + dispose Colyseus rooms (also closes its transport). We pass

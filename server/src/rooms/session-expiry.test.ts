@@ -63,7 +63,7 @@ describe("office session deadline", () => {
       connected.delete(who);
       expect(container.presence.getPresence(who.sessionId)).toBeNull();
       await vi.waitFor(() => expect(departures).toContain(who.sessionId));
-      expect(container.registry.room?.listPlayers().some(p => p.sessionId === who.sessionId)).toBe(false);
+      expect(container.registry.roster(container.layouts.active.revision)?.some(row => row.player.sessionId === who.sessionId)).toBe(false);
       expect((await checkHttp()).status).toBe(401);
       await expect(client.joinById(guest.roomId, { ...options, token })).rejects.toMatchObject({ code: ErrorCode.AUTH_FAILED });
       const guestUpdated = vi.fn();
@@ -159,8 +159,7 @@ describe("office session deadline", () => {
     room.autoDispose = false;
     room.setPatchRate(null);
     room["wireServiceListeners"]();
-    const prior = container.registry.room;
-    container.registry.room = room;
+    const remove = container.registry.register(room);
     const oldSend = vi.fn(), guestSend = vi.fn();
     const expired = { sessionId: "signed", state: ClientState.JOINING, send: oldSend, leave: vi.fn() } as unknown as ServerClient;
     const guest = { sessionId: "guest", state: ClientState.JOINING, send: guestSend, leave: vi.fn() } as unknown as ServerClient;
@@ -188,7 +187,7 @@ describe("office session deadline", () => {
     } finally {
       await new Promise<void>(resolve => http.close(() => resolve()));
       room.onDispose(); room.clock.clear(); room.clock.stop();
-      container.registry.room = prior;
+      remove();
     }
   });
 

@@ -21,7 +21,7 @@ function setup() {
     createMeeting: async ({ resolveAttendeeEmails, ...input }: GoogleCreateMeetingInput) =>
       google({ ...input, attendeeEmails: await resolveAttendeeEmails() }),
   };
-  const online = vi.fn(() => [
+  const online = vi.fn((): { userId: string; isNpc?: boolean }[] | null => [
     { userId: "me" }, { userId: "person" }, { userId: "person" }, { userId: "bot", isNpc: true }, { userId: "unavailable" },
   ]);
   const lookup = vi.fn(async (ids: readonly string[]) => {
@@ -101,6 +101,23 @@ describe("meeting audience", () => {
     expect(lookup.mock.calls).toEqual([[["me", "person", "unavailable"]]]);
     expect(google.mock.calls[0][0].attendeeEmails).toEqual(["person@example.invalid"]);
     expect(result.calendar).toEqual({ status: "created", requestedAddresses: 1, omitted: 1 });
+  });
+
+  it("does not request a partial external whole-office invitation when the directory is incomplete", async () => {
+    const { scheduler, office, google, lookup, online, report } = setup();
+    online.mockReturnValue(null);
+    const result = await scheduler.schedule({ ...selected, participantIds: [], recipientMode: "everyone" }, organizer, now);
+    expect(result.calendar).toEqual({ status: "office-only" });
+    expect(result.meeting.participantIds).toEqual([]);
+    expect(google).not.toHaveBeenCalled(); expect(lookup).not.toHaveBeenCalled();
+    expect(report).toHaveBeenCalledOnce();
+    expect(office.getCurrentMeeting("arrives-later", now)?.title).toBe("Sync");
+    // Explicit selected/offline participants are independent of the failed
+    // directory and must not become an everyone request or be silently dropped.
+    const explicit = await scheduler.schedule({ ...selected, participantIds: ["person"] }, organizer, now);
+    expect(explicit.meeting.participantIds).toEqual(["person", "me"]);
+    expect(online).toHaveBeenCalledOnce();
+    expect(google).toHaveBeenCalledOnce();
   });
 
   it("excludes the current organizer even when the signed session carries a different address", async () => {

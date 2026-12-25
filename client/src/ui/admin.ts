@@ -190,13 +190,16 @@ export function createAdmin(parent: HTMLElement, options: AdminOptions) {
         return;
       }
       status.textContent = "Sending…";
-      const result = await scope.write<MeetingScheduleResult>(`/api/${tab}`, body);
+      const result = await scope.write<Partial<MeetingScheduleResult> & { partial?: boolean }>(`/api/${tab}`, body);
       if (!result) return;
       fields.disabled = !scope.writable;
-      status.className = result.ok ? "admin-status ok" : "admin-status error";
+      const partial = result.ok && tab === "broadcast" && result.data.partial === true;
+      status.className = result.ok && !partial ? "admin-status ok" : "admin-status error";
       status.textContent = !result.ok ? result.error :
         tab === "meetings" ? meetingConfirmation(result.data) :
-        tab === "events" ? "Event created." : "Broadcast sent.";
+        tab === "events" ? "Event created." : partial
+          ? "Broadcast partially accepted. Some recipients may not receive it. Delivery is unconfirmed."
+          : "Broadcast request accepted. Delivery is unconfirmed.";
       if (!scope.writable) scope.dispose();
       if (result.ok) {
         const again = document.createElement("button");

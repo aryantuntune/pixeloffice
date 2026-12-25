@@ -6,9 +6,8 @@
 // constructor-injected with their dependencies (interfaces, never concretes
 // from the room) — none of them import Colyseus.
 //
-// The `registry` holds a mutable reference to the live room so admin REST can
-// broadcast through it; the room sets it in onCreate. This is the single seam
-// where the otherwise framework-free services touch the room.
+// The live room directory registers small adapters for all room instances in
+// this process. Framework details stay inside OfficeRoom.
 //
 // Everything env-driven is OPT-IN. With NO env vars set the container resolves
 // to the exact zero-config MVP behavior: dev auth, in-memory user repo,
@@ -77,7 +76,7 @@ import { SessionFloorSync, type FloorSyncService } from "./location/floor-sync.s
 import { OfficePoolGames, type PoolGames } from "./games/pool/pool-matches";
 import { FairPoolOpponent, poolDifficulty } from "./games/pool/pool-opponent";
 import { OfficeTableGames, type TableGames } from "./games/paired-tables";
-import type { OfficeRoom } from "./rooms/office.room";
+import { LiveRoomDirectory } from "./rooms/live-room-directory";
 
 // --- Synchronous, framework-free services (shared by REST + room) ----------
 const meetingRooms: MeetingRooms = new OfficeMeetingRooms(() => layouts.active.building);
@@ -239,15 +238,12 @@ let users: UserRepository = new InMemoryUserRepository();
 let database: Database | null = null;
 let redis: RedisStore | null = null;
 
-/** Live-room registry. Set by OfficeRoom.onCreate; read by admin routes. */
-export interface RoomRegistry {
-  room: OfficeRoom | null;
-}
-const registry: RoomRegistry = { room: null };
+/** One office in this process. No shadow player state or interprocess routing. */
+const registry = new LiveRoomDirectory();
 const scheduler: MeetingScheduler = new OfficeMeetingScheduler({
   rooms: meetingRooms,
   users: usersProxy,
-  online: () => registry.room?.listPlayers() ?? [],
+  online: () => registry.roster(layouts.active.revision)?.map(row => row.player) ?? null,
   office: mockCalendar,
   calendar: () => container.googleCalendar,
   resourceEmails: () => process.env.GOOGLE_MEETING_ROOM_EMAILS,

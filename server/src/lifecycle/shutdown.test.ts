@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { S2C } from "@pixeloffice/shared";
+
 import { gracefulShutdown, type ShutdownDeps } from "./shutdown";
 
 const silentLogger = { log: () => {}, error: () => {} };
@@ -28,16 +28,15 @@ function makeDeps(over: Partial<ShutdownDeps> = {}): {
 
 describe("gracefulShutdown", () => {
   it("broadcasts a restart TOAST, drains colyseus, closes http, exits 0", async () => {
-    const broadcast = vi.fn();
+    const broadcast = vi.fn(() => ({ partial: false }));
     const { deps, exit, graceful, httpClose } = makeDeps({
-      getRoom: () => ({ broadcastToLive: broadcast }),
+      enqueueRestartToast: broadcast,
     });
 
     await gracefulShutdown(deps);
 
     expect(broadcast).toHaveBeenCalledTimes(1);
-    expect(broadcast.mock.calls[0][0]).toBe(S2C.TOAST);
-    expect(broadcast.mock.calls[0][1]).toMatchObject({ kind: "broadcast" });
+    expect(broadcast).toHaveBeenCalledWith({ message: "Office restarting… reconnecting shortly.", kind: "broadcast" });
     // gracefullyShutdown called with exit=false (we own process exit).
     expect(graceful).toHaveBeenCalledWith(false);
     expect(httpClose).toHaveBeenCalledTimes(1);
@@ -57,7 +56,7 @@ describe("gracefulShutdown", () => {
   });
 
   it("still exits 0 if there is no live room to broadcast to", async () => {
-    const { deps, exit } = makeDeps({ getRoom: () => null });
+    const { deps, exit } = makeDeps();
     await gracefulShutdown(deps);
     expect(exit).toHaveBeenCalledWith(0);
   });

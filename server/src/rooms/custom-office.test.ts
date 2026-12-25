@@ -33,14 +33,12 @@ function compact(desks: number): Building {
 
 describe("custom office startup", () => {
   let room: OfficeRoom;
-  const previous = container.registry.room;
 
   afterEach(() => {
     for (const client of room.clients) room.onLeave(client);
     room.onDispose();
     room.clock.clear();
     room.clock.stop();
-    container.registry.room = previous;
     vi.restoreAllMocks();
   });
 
