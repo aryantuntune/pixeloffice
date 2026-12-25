@@ -51,6 +51,13 @@ export class AdminPanel {
       if (response.ok) {
         const data = await response.json();
         if (!data || typeof data !== "object" || Array.isArray(data)) throw new Error("Invalid reply");
+        // Broadcast success is a specific enqueue receipt, not merely an
+        // arbitrary successful JSON response. Preserve the older {ok:true}
+        // response but never accept a malformed or contradictory receipt.
+        if (body && path === "/api/broadcast" && (
+          response.status !== 202 || !Object.hasOwn(data, "ok") || data.ok !== true ||
+          (Object.hasOwn(data, "partial") && typeof data.partial !== "boolean")
+        )) throw new Error("Invalid broadcast receipt");
         return { ok: true, data: data as T };
       }
       if (response.status === 401 || response.status === 403) {

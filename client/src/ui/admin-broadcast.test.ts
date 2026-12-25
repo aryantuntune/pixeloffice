@@ -14,6 +14,11 @@ describe("announcement acknowledgement", () => {
     [{ ok: true, partial: false }, 202, "Broadcast request accepted. Delivery is unconfirmed."],
     [{ ok: true, partial: true }, 202, "Broadcast partially accepted. Some recipients may not receive it. Delivery is unconfirmed."],
     [{ error: "No active recipient confirmed announcement acceptance" }, 503, "No broadcast confirmation received. Check with recipients before retrying."],
+    [{}, 202, "No broadcast confirmation received. Check with recipients before retrying."],
+    [{ ok: false }, 202, "No broadcast confirmation received. Check with recipients before retrying."],
+    [{ ok: true, partial: "unknown" }, 202, "No broadcast confirmation received. Check with recipients before retrying."],
+    [{ ok: true, partial: null }, 202, "No broadcast confirmation received. Check with recipients before retrying."],
+    [{ ok: true, partial: false }, 200, "No broadcast confirmation received. Check with recipients before retrying."],
   ])("renders truthful acknowledgement (%s, %s) and does not retry", async (body, code, message) => {
     const fetchFn = vi.fn<typeof fetch>().mockResolvedValueOnce(Response.json(body, { status: code }));
     vi.stubGlobal("fetch", fetchFn);
