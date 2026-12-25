@@ -3,9 +3,10 @@ import type { TabSession } from "../auth/tab-session";
 
 export type AccessState =
   | { kind: "allowed"; subject: string | null }
-  | { kind: "checking" | "unavailable" | "denied" | "expired" | "unsupported" | "changed" };
+  | { kind: "unsupported"; subject: string | null }
+  | { kind: "checking" | "unavailable" | "denied" | "expired" | "changed" };
 
-type Result = Extract<AccessState, { kind: "allowed" }> | "denied" | "expired" | "unsupported";
+type Result = Extract<AccessState, { kind: "allowed" | "unsupported" }> | "denied" | "expired";
 
 /** Neither a missing response nor a failed account check establishes dev mode. */
 export async function verifyManagement(base: string, token: string | null, signal: AbortSignal,
@@ -15,8 +16,8 @@ export async function verifyManagement(base: string, token: string | null, signa
   if (policy.status !== 200) throw new Error("Management policy unavailable");
   const methods = parseMethods(await policy.json());
   signal.throwIfAborted();
-  if (methods.type === "hr") return "unsupported";
-  if (!token) return methods.guest ? { kind: "allowed", subject: null } : "denied";
+  if (!token) return methods.type === "hr" ? { kind: "unsupported", subject: null } :
+    methods.guest ? { kind: "allowed", subject: null } : "denied";
   const account = await request(base + "/api/auth/me", { ...options, headers: { Authorization: "Bearer " + token } });
   if (account.status === 401) return "expired";
   if (account.status === 403) return "denied";
@@ -24,7 +25,11 @@ export async function verifyManagement(base: string, token: string | null, signa
   const data = await account.json();
   parseAccount(data);
   signal.throwIfAborted();
-  if (data.sub.startsWith("greythr:")) return "unsupported";
+  // HR-backed Studio remains disabled, but a restored, server-verified HR
+  // identity must retain its own logout cleanup path. No token decoding or
+  // policy-based guessing of the identity is permitted.
+  if (methods.type === "hr" || data.sub.startsWith("greythr:"))
+    return { kind: "unsupported", subject: data.sub };
   // In explicitly auth-disabled development, the existing maps guard is open.
   // A supplied token must still be checked and cannot fall back after expiry.
   if (!methods.guest && data.role !== "admin" && data.role !== "superadmin") return "denied";
@@ -55,6 +60,12 @@ export class ManagementAccess {
     this.cancel();
     this.set({ kind: "changed" });
     return false;
+  }
+  /** Only a verified original subject can request the existing server-side
+   * exact-owner HR logout. The caller's CAS still protects a newer tab token. */
+  linkedHrForLogout(): boolean {
+    return this.sameAccount() && typeof this.subject === "string" &&
+      this.subject.startsWith("greythr:") && this.subject.length > "greythr:".length;
   }
   private cancel() {
     this.pending?.abort();

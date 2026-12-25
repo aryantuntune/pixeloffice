@@ -32,10 +32,29 @@ describe("standalone management policy", () => {
     if (status === 503) await expect(pending).rejects.toThrow();
     else expect(await pending).toBe(status === 401 ? "expired" : "denied");
   });
-  it("holds standalone greytHR pending per-owner grant lifetime work", async () => {
-    const fetch = vi.fn().mockResolvedValueOnce(Response.json({ ...config, greythr: { enabled: true } }));
-    expect(await verifyManagement("", "old-hr-token", signal, fetch)).toBe("unsupported");
-    expect(fetch).toHaveBeenCalledOnce();
+  it("holds standalone greytHR but records only the verified HR identity for explicit sign-out", async () => {
+    const policy = { ...config, greythr: { enabled: true } };
+    const fetch = vi.fn().mockResolvedValueOnce(Response.json(policy))
+      .mockResolvedValueOnce(Response.json({ ...manager, sub: "greythr:employee" }))
+      .mockResolvedValueOnce(Response.json(policy)).mockResolvedValueOnce(Response.json(manager))
+      .mockResolvedValueOnce(Response.json(policy));
+    expect(await verifyManagement("", "old-hr-token", signal, fetch)).toEqual({
+      kind: "unsupported", subject: "greythr:employee",
+    });
+    expect(fetch.mock.calls[1][1].headers.Authorization).toBe("Bearer old-hr-token");
+    expect(await verifyManagement("", "non-hr-token", signal, fetch)).toEqual({
+      kind: "unsupported", subject: manager.sub,
+    });
+    expect(await verifyManagement("", null, signal, fetch)).toEqual({ kind: "unsupported", subject: null });
+    expect(fetch).toHaveBeenCalledTimes(5);
+  });
+  it("does not invent an HR linkage from policy or an expired/failed account check", async () => {
+    const policy = { ...config, greythr: { enabled: true } };
+    const fetch = vi.fn().mockResolvedValueOnce(Response.json(policy))
+      .mockResolvedValueOnce(Response.json({}, { status: 401 }))
+      .mockResolvedValueOnce(Response.json(policy)).mockResolvedValueOnce(Response.json({}, { status: 503 }));
+    expect(await verifyManagement("", "unverified", signal, fetch)).toBe("expired");
+    await expect(verifyManagement("", "unverified", signal, fetch)).rejects.toThrow();
   });
 });
 
@@ -54,6 +73,25 @@ describe("one verified owner", () => {
     const promise = new Promise<T>(done => { resolve = done; });
     return { promise, resolve };
   }
+  it("retains exact verified HR cleanup across an outage, but not across account replacement", async () => {
+    const session = tab();
+    const verify = vi.fn().mockResolvedValueOnce({ kind: "unsupported", subject: "greythr:employee" })
+      .mockRejectedValueOnce(new Error("unavailable"));
+    const access = new ManagementAccess("old", session, verify, vi.fn());
+    expect(access.linkedHrForLogout()).toBe(false);
+    await access.refresh();
+    expect(access.linkedHrForLogout()).toBe(true);
+    expect(() => access.check()).toThrow(); // still no Studio/draft access
+    await access.refresh();
+    expect(access.linkedHrForLogout()).toBe(true);
+    session.replace("old", "new");
+    expect(access.linkedHrForLogout()).toBe(false);
+    const other = new ManagementAccess("new", session,
+      async () => ({ kind: "unsupported", subject: "company:employee" }), vi.fn());
+    await other.refresh();
+    expect(other.linkedHrForLogout()).toBe(false);
+  });
+
   it("ignores a late accepted result after a new account takes the tab", async () => {
     const session = tab(), response = deferred<typeof granted>(), show = vi.fn();
     const access = new ManagementAccess("old", session, () => response.promise, show);

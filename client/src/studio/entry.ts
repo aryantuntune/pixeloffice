@@ -106,8 +106,12 @@ export function bootStudio(): void {
       if (leave(true)) location.assign("/app");
     }, true));
     actions.append(button(token ? "Sign out / return to sign-in" : "Return to sign-in", () => {
+      const ownedToken = token;
+      const linkedHr = gate?.linkedHrForLogout() ?? false;
       if (!leave(true)) return;
-      login.recover("logout", token ?? undefined);
+      // Explicit sign-out of a verified HR owner retires only that owner's
+      // local grant. This never enables Studio or logs out another device.
+      login.recover("logout", ownedToken ?? undefined, linkedHr);
       token = null;
     }, true));
   }
