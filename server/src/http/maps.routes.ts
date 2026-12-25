@@ -1,5 +1,6 @@
+import { randomUUID } from "node:crypto";
 import { Router, json, type Request, type RequestHandler, type Response } from "express";
-import { BuildingParseError, isLayoutId, LAYOUT_LIMITS, type LayoutOverview } from "@pixeloffice/shared";
+import { BuildingParseError, isLayoutId, isLayoutStoreId, LAYOUT_LIMITS, type LayoutOverview, type StudioActive } from "@pixeloffice/shared";
 import type { AuthConfig } from "../auth/auth-config";
 import { createAdminGuard, requireAuth } from "../auth/middleware";
 import { LayoutConflict, LayoutRequestError } from "../maps/layout-repository";
@@ -63,12 +64,38 @@ export function createMapsRouter(layouts: DraftAccess, auth: Pick<AuthConfig, "j
   // The shared codec also caps the normalized document itself at 4 MiB.
   const document = json({ limit: LAYOUT_LIMITS.bytes + 1024 });
   const { drafts } = layouts;
+  const storeId = randomUUID();
+
+  function matches(value: unknown, res: Response): boolean {
+    // Earlier documented clients send only expectedDraftRevision.
+    if (value === undefined || value === storeId) return true;
+    if (!isLayoutStoreId(value)) {
+      res.status(400).json({ code: "INVALID_REQUEST", error: "Invalid layout store ID." });
+    } else {
+      res.status(409).json({
+        code: "STORE_CHANGED", error: "Draft storage changed. Keep your edits and reopen the draft or save a new copy.",
+      });
+    }
+    return false;
+  }
+
+  router.use((req, res, next) => {
+    if (matches(req.query.storeId, res)) next();
+  });
+
+  router.get("/studio/active", (_req, res) => {
+    // Capture the plan, geometry and both revisions from one immutable read.
+    const active = layouts.active;
+    const snapshot: StudioActive = { ...active, storeId, storageMode: drafts.mode };
+    res.json(snapshot);
+  });
+
   router.get("/", handle(async (_req, res) => {
     const plans = await drafts.plans();
     const active = layouts.active;
     const result: LayoutOverview = {
       maps: plans.map(plan => ({ ...plan, active: active.id === plan.id })),
-      activeId: active.id, activeRevision: active.revision,
+      activeId: active.id, activeRevision: active.revision, activeDraftRevision: active.draftRevision, storeId,
       storageMode: drafts.mode, publicationEnabled: false,
     };
     res.json(result);
@@ -78,24 +105,29 @@ export function createMapsRouter(layouts: DraftAccess, auth: Pick<AuthConfig, "j
   async function readDraft(value: unknown, res: Response) {
     const draft = await drafts.draft(planId(value));
     if (!draft) throw new LayoutRequestError("NOT_FOUND");
-    res.json(draft);
+    res.json({ ...draft, storeId });
   }
   router.get("/draft", handle((req, res) => readDraft(req.query.id, res)));
   router.get("/history", handle(async (req, res) => {
-    res.json({ history: await drafts.history(planId(req.query.id)) });
+    const id = planId(req.query.id);
+    res.json({ id, storeId, history: await drafts.history(id) });
   }));
   router.put("/draft", document, handle(async (req, res) => {
+    if (!matches(req.body?.storeId, res)) return;
     const draft = await drafts.save(req.body?.building, req.body?.expectedDraftRevision);
-    res.status(draft.draftRevision === 1 ? 201 : 200).json(draft);
+    res.status(draft.draftRevision === 1 ? 201 : 200).json({ ...draft, storeId });
   }));
   router.post("/restore", json({ limit: 4096 }), handle(async (req, res) => {
-    res.json(await drafts.restore(planId(req.body?.id), req.body.revision, req.body.expectedDraftRevision));
+    if (!matches(req.body?.storeId, res)) return;
+    const draft = await drafts.restore(planId(req.body?.id), req.body.revision, req.body.expectedDraftRevision);
+    res.json({ ...draft, storeId });
   }));
 
   // Compatibility for old Studio clients. A raw POST may create a new
   // draft, never overwrite an existing one or change the live layout.
   router.get("/:id", handle((req, res) => readDraft(req.params.id, res)));
   router.post("/", document, handle(async (req, res) => {
+    if (!matches(req.body?.storeId, res)) return;
     let saved;
     try {
       saved = await drafts.save(req.body, 0);
@@ -105,7 +137,7 @@ export function createMapsRouter(layouts: DraftAccess, auth: Pick<AuthConfig, "j
     }
     const { building, draftRevision } = saved;
     res.status(201).json({
-      id: building.id, name: building.name, draftRevision,
+      id: building.id, name: building.name, draftRevision, storeId,
       floors: building.floors.map(({ id, name, index }) => ({ id, name, index })),
     });
   }));

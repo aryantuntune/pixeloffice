@@ -50,6 +50,7 @@ import {
   type WhiteboardStateChunkS2C,
   type WhiteboardUpdateS2C,
   type WhiteboardClearS2C,
+  type WhiteboardRejectedS2C,
   type Department,
 } from "@pixeloffice/shared";
 import { FloorSyncController, networkCheck } from "./floor-sync";
@@ -57,7 +58,7 @@ import { Connection, serverHttpBase } from "./net/connection";
 import { createOfficeGame, type OfficeGameHandle } from "./game";
 import { Store } from "./ui/state";
 import { onFloor } from "./floor-display";
-import { FloorView, fetchBuilding, fetchActive } from "./floor-view";
+import { FloorView, fetchBuilding } from "./floor-view";
 import {
   createLogin,
   persistLoginProfile,
@@ -270,6 +271,8 @@ async function start(opts: JoinSubmission): Promise<void> {
     if (conn !== activeConn) return;
     studio.suspend();
     profileEditor.endSession();
+    whiteboard?.destroy();
+    whiteboard = null;
     floorSync.disconnected();
     floorView?.dispose();
     retryMap.hidden = true;
@@ -331,7 +334,7 @@ async function boot(conn: Connection, welcome: WelcomePayload, token?: string): 
     // Walking to a department's white table + [E] opens that team's Excalidraw
     // board. The board overlay is created lazily by the whiteboard controller.
     onWhiteboardInteract: (department) => {
-      whiteboard?.open(department as Department);
+      if (store === localStore && activeConn === conn) whiteboard?.open(department as Department);
     },
     // Double-clicking the local avatar opens the profile modal. The same editor
     // is reachable from the HUD status menu's "Edit profile" item (wired below)
@@ -505,13 +508,24 @@ async function boot(conn: Connection, welcome: WelcomePayload, token?: string): 
 
   // Per-department Excalidraw whiteboard (per session). Opened by walking to a
   // department's white table and pressing [E]; locks avatar movement while open.
-  whiteboard = mountWhiteboard(hudRoot, {
-    open: (b) => conn.send(C2S.WHITEBOARD_OPEN, { board: b }),
-    close: (b) => conn.send(C2S.WHITEBOARD_CLOSE, { board: b }),
-    update: (b, elements) => conn.send(C2S.WHITEBOARD_UPDATE, { board: b, elements }),
-    clear: (b) => conn.send(C2S.WHITEBOARD_CLEAR, { board: b }),
+  const ownsBoard = () => store === localStore && conn === activeConn && conn.connectionState === "online"
+    && conn.sessionId === welcome.self.sessionId;
+  const sendBoard = (type: string, payload: unknown) => {
+    if (!ownsBoard()) throw Error("Whiteboard disconnected");
+    conn.send(type, payload);
+  };
+  const boardView = whiteboard = mountWhiteboard(hudRoot, {
+    open: board => sendBoard(C2S.WHITEBOARD_OPEN, { board }),
+    close: board => sendBoard(C2S.WHITEBOARD_CLOSE, { board }),
+    update: (board, elements) => sendBoard(C2S.WHITEBOARD_UPDATE, { board, elements }),
+    clear: board => sendBoard(C2S.WHITEBOARD_CLEAR, { board }),
     onOpenChange: open => inputLocks.set("whiteboard", open),
+    onMissedUpdate: () => toasts.show("A whiteboard change wasn’t accepted. Reopen the board to check it.", "broadcast"),
   });
+  conn.on<WhiteboardStateChunkS2C>(S2C.WHITEBOARD_STATE_CHUNK, p => { if (ownsBoard()) boardView.handleStateChunk(p); });
+  conn.on<WhiteboardUpdateS2C>(S2C.WHITEBOARD_UPDATE, p => { if (ownsBoard()) boardView.handleUpdate(p); });
+  conn.on<WhiteboardClearS2C>(S2C.WHITEBOARD_CLEAR, p => { if (ownsBoard()) boardView.handleClear(p); });
+  conn.on<WhiteboardRejectedS2C>(S2C.WHITEBOARD_REJECTED, p => { if (ownsBoard()) boardView.handleRejected(p); });
 
   // Profile card (per session — its Wave button emotes from the live connection).
   profileCard = mountProfileCard(hudRoot, localStore, {
@@ -561,7 +575,7 @@ async function boot(conn: Connection, welcome: WelcomePayload, token?: string): 
   }
   enableStudio(() =>
     createMapStudio(hudRoot, {
-      load: signal => fetchActive(serverHttpBase(), token ?? null, signal),
+      storage: { base: serverHttpBase(), token: token ?? null },
       texture: key => game?.texture(key) ?? null,
       onOpenChange: open => inputLocks.set("studio", open),
     }),
@@ -751,17 +765,6 @@ function registerBridge(conn: Connection): void {
   });
   conn.on<RoomCallS2C>(S2C.ROOM_CALL, (payload) => {
     if (activeConn === conn) store?.setRoomCall(payload);
-  });
-
-  // Whiteboard sync (department-scoped). The controller owns the canvas state.
-  conn.on<WhiteboardStateChunkS2C>(S2C.WHITEBOARD_STATE_CHUNK, (payload) => {
-    whiteboard?.handleStateChunk(payload);
-  });
-  conn.on<WhiteboardUpdateS2C>(S2C.WHITEBOARD_UPDATE, (payload) => {
-    whiteboard?.handleUpdate(payload);
-  });
-  conn.on<WhiteboardClearS2C>(S2C.WHITEBOARD_CLEAR, (payload) => {
-    whiteboard?.handleClear(payload);
   });
 
   conn.on<FloorChangedPayload>(S2C.FLOOR_CHANGED, (payload) => {

@@ -36,6 +36,7 @@ import {
   type GoogleTokenStore,
 } from "./auth/google-token.store";
 import { EventService } from "./events/event.service";
+import { WhiteboardHub } from "./whiteboard/whiteboard-hub";
 import { WhiteboardService } from "./whiteboard/whiteboard.service";
 import { CallService } from "./calls/call.service";
 import { PresenceService } from "./presence/presence.service";
@@ -118,6 +119,7 @@ const events = new EventService();
 const presence = new PresenceService(calendar, events);
 // Per-department collaborative whiteboards (in-memory; cleared on restart).
 const whiteboard = new WhiteboardService();
+const boards = new WhiteboardHub(whiteboard);
 
 // Call sessions (voice/video). The cap depends on transport: LiveKit routes N
 // streams server-side, a P2P mesh does not scale past ~4.
@@ -236,6 +238,7 @@ export const container = {
   presence,
   /** Per-department collaborative whiteboards (in-memory stroke store). */
   whiteboard,
+  boards,
   /** Call sessions (voice/video conferences and meeting-room calls). */
   calls,
   /** Ambient office NPCs (framework-free; the room wires effects to the wire). */

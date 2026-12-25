@@ -63,6 +63,39 @@ Open **Map Studio** from the office. It loads a local copy of the active
 building the first time. Switch floors with the menu at the top. Closing
 and reopening the editor retains the document during the same session.
 
+### Save and recover drafts
+
+Choose **Drafts** (the folder icon) or press **Ctrl+S** or **Cmd+S**. Opening
+this dialog does not write anything. The live version and the draft number
+are separate. An office can stay on version 1 while you work on draft 5.
+
+- The first working copy uses the **live** plan and its source draft
+  number. If another draft is newer, Studio offers a copy or an explicit
+  reload. It never overwrites that newer work with the live plan.
+- **Open draft** loads the latest saved document for the selected plan ID.
+  Check the ID when multiple plans have the same name. Opening a plan
+  starts a new undo history. Studio asks before replacing unsaved edits.
+- **Save draft** creates a draft for a new ID, or saves changes to a draft
+  you opened. A file with an existing ID never replaces the server copy.
+  Use **Save a copy** to create and open a separate plan with a new ID.
+  A draft can contain unfinished links. For a legacy grid, first review any
+  collision differences. Saving records the effective entrance in version 1
+  format. You can still export the original file separately.
+- **Restore as draft** copies a retained publication of the open plan into
+  a new draft revision after confirmation. It replaces the last saved draft
+  and any local edits. Export any work you want to keep first.
+- If someone saves first, Studio keeps your edits. Export them or save a
+  separate copy. **Refresh list** only refreshes the available plans.
+  **Open draft** deliberately reloads the selected plan. An interrupted
+  save may already have reached the server. Check before saving again.
+  A server change also blocks replacing an earlier draft, even if its
+  revision number happens to match. Save a separate copy to keep both.
+
+The dialog warns when the server uses temporary storage. Export a copy
+before restarting it. Temporary plans cannot migrate to a recovered
+database automatically. No draft operation moves occupants or changes
+the active office.
+
 ### Set up a building
 
 1. Select **Manage floors** (the building icon), then **Office**. **New
@@ -135,8 +168,9 @@ direction. The editor never assumes which other route is its reverse.
   before replacement. Unrecognized fields are reported so an import cannot
   silently remove them. Keep your source file until you have reviewed any edits.
 
-The editor does not send map writes or persist private layouts in browser
-storage. Save a file before leaving the tab or changing accounts. Undo history
+The editor keeps local changes in memory. Preview, import and export make
+no server writes. Save or export before leaving the tab or changing accounts.
+Undo history
 is local, capped at 80 edits and an estimated 12 MiB of changes. A successful
 new edit after undo replaces the redo history.
 

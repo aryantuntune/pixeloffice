@@ -1,5 +1,5 @@
 import type { BuildingJSON, Floor } from "@pixeloffice/shared";
-import type { MapStudioOptions } from "../ui/map-studio";
+import type { DraftStore } from "./drafts";
 import { ComparisonRequest, type FieldChange, type FloorChange, type LayerChange, type PlanComparison } from "./comparison";
 import { drawComparison } from "./comparison-picture";
 import { button, element } from "./inspector";
@@ -144,14 +144,14 @@ export function renderComparison(parent: HTMLElement, comparison: PlanComparison
 /** A private read-only snapshot. Returning to the plan keeps the current
  * editor, revision, selection and history unless the user explicitly jumps. */
 export function openComparison(parent: HTMLDialogElement, plan: BuildingJSON, floorId: string,
-  options: MapStudioOptions, inspect: (floor: Floor) => void) {
+  options: { texture: Sprite; storage: Pick<DraftStore, "active"> }, inspect: (floor: Floor) => void) {
   const dialog = element("dialog");
   dialog.className = "ms-review";
   dialog.setAttribute("aria-labelledby", "ms-review-title");
   const title = element("h2", "Compare with live");
   title.id = "ms-review-title";
   const close = button("Close", () => dialog.close());
-  const request = new ComparisonRequest(options.load);
+  const request = new ComparisonRequest(signal => options.storage.active(signal));
   const status = element("span");
   status.setAttribute("role", "status");
   const body = group("body");

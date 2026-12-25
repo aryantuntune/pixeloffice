@@ -14,19 +14,18 @@ export interface FloorRenderer {
   setActiveFloor(read: () => FloorFrame | null, done: (built: boolean) => void): void;
 }
 
-export async function fetchActive(base: string, token: string | null, signal: AbortSignal):
-  Promise<{ building: unknown; revision?: number }> {
+export async function fetchLayout(base: string, token: string | null, signal: AbortSignal): Promise<unknown> {
   const response = await fetch(`${base}/api/maps/active`, {
     signal,
     headers: token ? { Authorization: `Bearer ${token}` } : {},
     cache: "no-store",
   });
   if (!response.ok) throw new Error("Map unavailable");
-  return response.json();
+  return (await response.json()).building;
 }
 
 export async function fetchBuilding(base: string, token: string | null, signal: AbortSignal): Promise<Building> {
-  return parseBuilding((await fetchActive(base, token, signal)).building);
+  return parseBuilding(await fetchLayout(base, token, signal));
 }
 
 interface FloorViewOptions {
