@@ -51,6 +51,8 @@ import {
   type WhiteboardUpdateS2C,
   type WhiteboardClearS2C,
   type WhiteboardRejectedS2C,
+  type WhiteboardReadyS2C,
+  type WhiteboardAckS2C,
   type Department,
 } from "@pixeloffice/shared";
 import { FloorSyncController, networkCheck } from "./floor-sync";
@@ -515,13 +517,15 @@ async function boot(conn: Connection, welcome: WelcomePayload, token?: string): 
     conn.send(type, payload);
   };
   const boardView = whiteboard = mountWhiteboard(hudRoot, {
-    open: board => sendBoard(C2S.WHITEBOARD_OPEN, { board }),
-    close: board => sendBoard(C2S.WHITEBOARD_CLOSE, { board }),
-    update: (board, elements) => sendBoard(C2S.WHITEBOARD_UPDATE, { board, elements }),
-    clear: board => sendBoard(C2S.WHITEBOARD_CLEAR, { board }),
+    open: request => sendBoard(C2S.WHITEBOARD_OPEN, request),
+    confirm: request => sendBoard(C2S.WHITEBOARD_CONFIRM, request),
+    close: request => sendBoard(C2S.WHITEBOARD_CLOSE, request),
+    update: request => sendBoard(C2S.WHITEBOARD_UPDATE, request),
+    clear: request => sendBoard(C2S.WHITEBOARD_CLEAR, request),
     onOpenChange: open => inputLocks.set("whiteboard", open),
-    onMissedUpdate: () => toasts.show("A whiteboard change wasn’t accepted. Reopen the board to check it.", "broadcast"),
   });
+  conn.on<WhiteboardReadyS2C>(S2C.WHITEBOARD_READY, p => { if (ownsBoard()) boardView.handleReady(p); });
+  conn.on<WhiteboardAckS2C>(S2C.WHITEBOARD_ACK, p => { if (ownsBoard()) boardView.handleAck(p); });
   conn.on<WhiteboardStateChunkS2C>(S2C.WHITEBOARD_STATE_CHUNK, p => { if (ownsBoard()) boardView.handleStateChunk(p); });
   conn.on<WhiteboardUpdateS2C>(S2C.WHITEBOARD_UPDATE, p => { if (ownsBoard()) boardView.handleUpdate(p); });
   conn.on<WhiteboardClearS2C>(S2C.WHITEBOARD_CLEAR, p => { if (ownsBoard()) boardView.handleClear(p); });

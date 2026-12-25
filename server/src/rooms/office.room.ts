@@ -72,11 +72,12 @@ import {
   type RtcSignalC2S,
   type RtcSignalS2C,
   type WhiteboardOpenC2S,
+  type WhiteboardConfirmC2S,
   type WhiteboardCloseC2S,
   type WhiteboardUpdateC2S,
   type WhiteboardClearC2S,
   type WhiteboardRejectedS2C,
-  BOARD_LIMITS,
+  BOARD_LIMITS, boardId,
   areaAt,
   type SocialEvent,
   type ToastPayload,
@@ -816,6 +817,9 @@ export class OfficeRoom extends Room {
     );
     this.onMessage(C2S.WHITEBOARD_OPEN, (client, payload: WhiteboardOpenC2S) =>
       this.handleWhiteboardOpen(client, payload),
+    );
+    this.onMessage(C2S.WHITEBOARD_CONFIRM, (client, payload: WhiteboardConfirmC2S) =>
+      this.handleWhiteboardConfirm(client, payload),
     );
     this.onMessage(C2S.WHITEBOARD_CLOSE, (client, payload: WhiteboardCloseC2S) =>
       this.handleWhiteboardClose(client, payload),
@@ -1609,27 +1613,23 @@ export class OfficeRoom extends Room {
   // -------------------------------------------------------------------------
 
   private rejectBoard(client: Client, board: Department, action: WhiteboardRejectedS2C["action"],
-    reason: WhiteboardRejectedS2C["reason"]): void {
+    reason: WhiteboardRejectedS2C["reason"], attemptId?: number): void {
     if (!this.allow(this.wbNotices, client)) return;
     const out: WhiteboardRejectedS2C = { board, action, reason };
+    if (boardId(attemptId)) out.attemptId = attemptId;
     this.deliver(client, S2C.WHITEBOARD_REJECTED, out);
   }
 
   private handleWhiteboardOpen(client: Client, payload: WhiteboardOpenC2S): void {
     const board = payload?.board;
     if (!knownBoard(board) || this.clientFor(client.sessionId) !== client) return;
-    container.boards.close(client);
-    if (!this.allow(this.actionBuckets, client) || !this.allow(this.wbOpens, client)) {
-      return this.rejectBoard(client, board, "open", "rate");
-    }
-    if (this.layoutBusy(client)) return this.rejectBoard(client, board, "open", "busy");
 
-    // A new snapshot must not queue behind another large drawing. ws.send
+    // A snapshot must not queue behind another large drawing. ws.send
     // silently skips closed transports, so check readiness before each chunk.
     const socket = client.ref as { readyState?: number; bufferedAmount?: number } | undefined;
-    if ((socket?.bufferedAmount ?? 0) > BOARD_LIMITS.frameBytes) {
-      return this.rejectBoard(client, board, "open", "delivery");
-    }
+    const refused = !this.allow(this.actionBuckets, client) || !this.allow(this.wbOpens, client) ? "rate"
+      : this.layoutBusy(client) ? "busy"
+      : (socket?.bufferedAmount ?? 0) > BOARD_LIMITS.frameBytes ? "delivery" : undefined;
     const failure = container.boards.open({
       room: this, key: client,
       deliver: (type, message) => {
@@ -1639,29 +1639,38 @@ export class OfficeRoom extends Room {
           : BOARD_LIMITS.boardBytes;
         return (socket?.bufferedAmount ?? 0) <= limit && this.deliver(client, type, message);
       },
-    }, board);
-    if (failure) this.rejectBoard(client, board, "open", failure);
+    }, board, payload.attemptId, this.layout.revision, refused);
+    if (failure) this.rejectBoard(client, board, "open", failure, payload.attemptId);
+  }
+
+  private handleWhiteboardConfirm(client: Client, payload: WhiteboardConfirmC2S): void {
+    const board = payload?.board;
+    if (!knownBoard(board) || this.clientFor(client.sessionId) !== client) return;
+    // Renewing the drawing subscription is transport upkeep, never user activity.
+    const failure = this.allow(this.wbBuckets, client)
+      ? container.boards.confirm(client, payload, this.layout.revision, container.layouts.paused) : "rate";
+    if (failure) this.rejectBoard(client, board, "open", failure, payload.attemptId);
   }
 
   private handleWhiteboardClose(client: Client, payload: WhiteboardCloseC2S): void {
     if (this.clientFor(client.sessionId) !== client || !knownBoard(payload?.board)) return;
-    container.boards.close(client, payload.board);
+    container.boards.close(client, payload.board, payload.attemptId);
   }
 
   private handleWhiteboardUpdate(client: Client, payload: WhiteboardUpdateC2S): void {
     const board = payload?.board;
     if (!knownBoard(board)) return;
-    if (!this.allow(this.wbBuckets, client)) return this.rejectBoard(client, board, "update", "rate");
-    const failure = container.boards.update(client, board, payload.elements);
-    if (failure) this.rejectBoard(client, board, "update", failure);
+    const failure = this.allow(this.wbBuckets, client)
+      ? container.boards.update(client, board, payload.elements, payload) : "rate";
+    if (failure) this.rejectBoard(client, board, "update", failure, payload.attemptId);
   }
 
   private handleWhiteboardClear(client: Client, payload: WhiteboardClearC2S): void {
     const board = payload?.board;
     if (!knownBoard(board)) return;
-    if (!this.allow(this.actionBuckets, client)) return this.rejectBoard(client, board, "clear", "rate");
-    const failure = container.boards.clear(client, board);
-    if (failure) this.rejectBoard(client, board, "clear", failure);
+    const failure = this.allow(this.actionBuckets, client)
+      ? container.boards.clear(client, board, payload) : "rate";
+    if (failure) this.rejectBoard(client, board, "clear", failure, payload.attemptId);
   }
 
   // -------------------------------------------------------------------------
