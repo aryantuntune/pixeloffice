@@ -43,16 +43,65 @@ The entrance is a required floor ID for publishing version 1. If omitted,
 versionless offices prefer `floor-2`, then
 the lowest index. Missing explicit references fail validation. The arrival
 preference is `desk-first` by default or `reception-first` for a lobby entrance.
-These fields apply when joining the office. Older API clients can still change
-the active office through the legacy save endpoint. Avoid that endpoint when
-trying out a draft.
+These fields apply when joining the office. The [draft API](layout-storage.md)
+keeps an edited plan separate from the live office. An older client can
+create a draft with an unused ID. Legacy activation requests are refused.
 
 ## Working in Map Studio
 
 Open **Map Studio** from the office. It loads a local copy of the active
-building the first time. Switch floors with the menu at the top. Each floor
-keeps its original ID and position in the file. Closing and reopening the
-editor retains the document during the same session.
+building the first time. Switch floors with the menu at the top. Closing
+and reopening the editor retains the document during the same session.
+
+### Set up a building
+
+1. Select **Manage floors** (the building icon), then **Office**. **New
+   office** starts with a blank floor and a centered arrival point. **Make a
+   copy** gives the current plan a new office ID, keeping floor IDs and all
+   routes. Both start a fresh undo history. Export your current plan first.
+   If the active map cannot load, **New office** also works from the error view.
+2. Use **Floors** to add, duplicate, rename or resize a level. A duplicate
+   keeps the original layers and outgoing links. Links from other levels
+   still lead to the original. A new floor may have route warnings while
+   you connect it. You can export an unfinished plan.
+3. **Stack position** changes the order without renaming IDs or moving the
+   entrance. The editor keeps existing level numbers, including basement
+   levels and gaps. Check any handwritten labels after renaming a floor.
+4. In **Office**, choose the **Entrance floor** for new arrivals. **Department
+   desk first** uses the green marker as a fallback. **Reception first**
+   favors the marker or a nearby free tile. Move the marker like other items.
+   Existing participants stay in place.
+
+A floor can be 1 to 128 tiles on each axis, with at most 24 floors and 150,000
+tiles per building. Resizing keeps the top left fixed. Move anything that
+would be clipped, including incoming landings, before shrinking. Even an
+empty strip can be the only path to a seat. Check warnings after resizing and
+undo if a route was lost. To remove a floor, pick a different entrance if
+needed, remove incoming links and keep at least one floor.
+
+### Connect floors
+
+Select **Manage floors → Links**. Pick the source, destination and link type,
+then choose **Place on plan**. For a return trip, select four tiles in order.
+
+1. Place an entrance on the first floor.
+2. Choose a landing on the destination floor.
+3. Place a separate return entrance on that floor.
+4. Choose the return landing on the first floor.
+
+Click or tap, or focus the plan and use the arrow keys and Enter. An amber
+marker shows an earlier choice on this floor. Use **Back** to revise a
+choice and **Cancel** or Escape to discard the unfinished route. Keep
+entrances away from arrival markers, landings, seats and named spots.
+Stepping on an entrance ends a walk on that floor, so leave a way around it.
+
+Both directions form one undo step. For a one-way link, clear **Include a
+return trip**. A complete office needs a path back to its entrance from
+each floor. **Links** lists both incoming and outgoing routes. Select the
+specific entrance to move or delete. To change a landing, replace that
+direction. The editor never assumes which other route is its reverse.
+
+### Inspect and test the plan
 
 - Select an object or choose it in the inspector. **Layers here** selects items
   sharing a tile. The inspector folds into the bottom of a narrow screen.
@@ -69,7 +118,7 @@ editor retains the document during the same session.
   zoom. Zero fits the floor. Use Pan or drag the background to move the view.
 - **Preview** checks the whole plan and lets you walk with a private marker
   using the arrows, directional controls or a tap on the neighboring tile.
-  Stepping onto an elevator follows its configured destination. This checks
+  Stepping onto stairs or an elevator follows its configured destination. This checks
   static access only. Live occupants and meeting reservations are excluded.
 - **Export JSON** downloads the whole draft, including unfinished links and
   unsaved changes. **Import JSON** accepts files up to 4 MiB and checks them

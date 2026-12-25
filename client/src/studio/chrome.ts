@@ -5,6 +5,7 @@ const paths = {
   redo: "m15 5 6 6-6 6m6-6H10a6 6 0 0 0-6 6v2",
   select: "M4 3l16 8-7 2 4 7-3 1-4-7-5 5z",
   pan: "M5 12V7a1.5 1.5 0 0 1 3 0v4-7a1.5 1.5 0 0 1 3 0v7-8a1.5 1.5 0 0 1 3 0v8-6a1.5 1.5 0 0 1 3 0v7l2-2a1.8 1.8 0 0 1 3 2l-5 8q-1 2-5 2-6 0-7-6z",
+  floors: "M3 21h18M5 21V5h14v16M9 5V2h6v3M9 9h2m2 0h2M9 13h2m2 0h2M10 21v-4h4v4",
   layers: "m3 8 9-5 9 5-9 5zM3 12l9 5 9-5M3 16l9 5 9-5",
   import: "M4 14v6h16v-6M12 3v13M6 9l6-6 6 6",
   export: "M4 14v6h16v-6M12 3v13M6 10l6 6 6-6",
@@ -48,6 +49,12 @@ export const shell = `
   </header>
   <div class="ms-tools">
     <select data-id="floor" aria-label="Current floor"></select>
+    <button data-tool="floors" title="Manage floors" aria-label="Manage floors">${icon("floors")}<span>Floors</span></button>
+    <div data-id="trip" hidden>
+      <strong data-id="trip-step" role="status"></strong>
+      <button data-id="trip-back">Back</button>
+      <button data-id="trip-cancel">Cancel</button>
+    </div>
     <span data-id="size" class="ms-mono"></span>
     <div class="ms-edit">
       ${tool("select", "Select")} ${tool("pan", "Pan")}
@@ -78,6 +85,7 @@ export const shell = `
       <div class="ms-empty" data-id="empty">
         <strong data-id="loading" role="status">Loading office…</strong>
         <button data-id="retry" hidden>Retry</button>
+        <button data-id="new" hidden>New office</button>
       </div>
     </div>
     <aside>

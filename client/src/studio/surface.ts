@@ -15,6 +15,7 @@ export interface Overlay {
   ghost?: Item;
   blocked?: boolean;
   marker?: TilePos;
+  placed?: TilePos[];
   guides: Set<Guide>;
 }
 
@@ -271,6 +272,7 @@ export class PlanSurface {
       badge(floor.spawn, "#45ffb3", .52);
       for (const p of floor.portals) badge(p, "#7edbff", .38);
     }
+    for (const p of this.overlay.placed ?? []) badge(p, "#ffb552", .56);
     if (selected) {
       outline(selected, "#fff286");
       if (selected.seat) outline({ ...selected.seat, w: 1, h: 1 }, "#fff286");

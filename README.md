@@ -135,9 +135,10 @@ Everything below is **built and working today** in the zero-config dev experienc
   helper can move you to a detected floor. Repeat readings leave a voluntary
   elevator trip alone. Turning sync off clears the badge without moving you.
 - **In-browser Map Studio.** [Edit a local copy of the office](docs/office-layout.md#working-in-map-studio),
-  move desks and layered furniture, inspect blocked tiles, walk the preview and
-  export JSON. This version keeps changes in the current tab. Export before
-  signing out. Shared draft saving and publication are still pending.
+  start a blank building, arrange floors, choose an entrance and connect levels
+  with stairs or elevators. Move desks and layered furniture, inspect blocked
+  tiles and walk the preview. Studio keeps changes in the current tab. Export
+  JSON before signing out. The [draft API](docs/layout-storage.md) is separate.
 - **Admin console.** The ⚙ Admin button opens a modal (plain REST) to create events,
   schedule meetings, send broadcasts, and view the live roster.
 - **Auto-reconnect.** If the server restarts, the client shows a "Reconnecting…"
