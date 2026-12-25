@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { readMeetingStart, suggestMeetingStart } from "./meeting-time";
+import { MeetingStartField, readMeetingStart, suggestMeetingStart } from "./meeting-time";
 
 afterEach(() => vi.unstubAllEnvs());
 
@@ -81,5 +81,49 @@ describe("meeting form validation", () => {
     ["2026-03-10", "9:05"], ["2026-03-10", "09:04"], ["2026-03-10", "09:06"],
   ])("does not normalize or round %s %s", (date, time) => {
     expect(readMeetingStart(date, time, 0).ok).toBe(false);
+  });
+});
+
+describe("meeting form across machine timezone changes", () => {
+  it("requires a second confirmation before sending a different instant for the same manual choice", () => {
+    vi.stubEnv("TZ", "Asia/Kolkata");
+    const now = Date.parse("2026-12-25T02:00:00Z");
+    const form = new MeetingStartField(now);
+    const first = form.check("2026-12-26", "09:20", now, true);
+    expect(first.changedZone).toBe(false);
+    expect(first.result).toEqual({ ok: true, start: new Date("2026-12-26T03:50Z"), offset: "UTC+05:30" });
+    vi.stubEnv("TZ", "UTC");
+    const changed = form.check(first.date, first.time, now);
+    expect(changed).toMatchObject({ date: first.date, time: first.time, changedZone: true });
+    expect(changed.result).toEqual({ ok: true, start: new Date("2026-12-26T09:20Z"), offset: "UTC+00:00" });
+    expect(form.check(first.date, first.time, now)).toEqual({ ...changed, changedZone: false });
+    vi.stubEnv("TZ", "Asia/Kathmandu");
+    expect(form.check(first.date, first.time, now).changedZone).toBe(true);
+    expect(form.check(first.date, "09:25", now, true).changedZone).toBe(false);
+  });
+
+  it("updates the displayed date and offset for an untouched suggestion without changing its instant", () => {
+    vi.stubEnv("TZ", "Asia/Kolkata");
+    const now = Date.parse("2026-12-25T20:03:00Z");
+    const form = new MeetingStartField(now);
+    expect(form.suggested).toMatchObject({ date: "2026-12-26", time: "01:40" });
+    vi.stubEnv("TZ", "UTC");
+    const revised = form.check(form.suggested.date, form.suggested.time, now);
+    expect(revised).toEqual({
+      date: "2026-12-25", time: "20:10", changedZone: true,
+      result: { ok: true, start: new Date(form.suggested.instant), offset: "UTC+00:00" },
+    });
+    expect(form.check(revised.date, revised.time, now)).toEqual({ ...revised, changedZone: false });
+    expect(form.check(revised.date, revised.time, form.suggested.instant).result.ok).toBe(false);
+  });
+
+  it("retains manual provenance even if a repeated label matches the original suggestion", () => {
+    vi.stubEnv("TZ", "America/New_York");
+    const now = Date.parse("2026-11-01T05:57:01Z");
+    const form = new MeetingStartField(now);
+    const { date, time } = form.suggested;
+    expect(form.check(date, time, now).result).toMatchObject({ ok: true, offset: "UTC-05:00" });
+    expect(form.check(date, time, now, true).result).toMatchObject({ ok: false });
+    expect(form.check(date, time, now).result).toMatchObject({ ok: false });
   });
 });

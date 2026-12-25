@@ -13,7 +13,7 @@ import {
 import { serverHttpBase } from "../net/connection";
 import { readStoredToken } from "./login";
 import { readHideNpcs } from "./settings";
-import { localDate, MEETING_STEP_MINUTES, readMeetingStart, suggestMeetingStart } from "../meeting-time";
+import { localDate, MEETING_STEP_MINUTES, MeetingStartField } from "../meeting-time";
 
 /** Attach the OAuth bearer token when one exists so admin writes work under
  *  AUTH_REQUIRED. On the dev path no token exists and the header is omitted. */
@@ -257,18 +257,17 @@ export function createAdmin(parent: HTMLElement): void {
     titleInput.maxLength = 60;
 
     const now = Date.now();
-    const suggested = suggestMeetingStart(now);
-    let edited = false;
+    const startField = new MeetingStartField(now);
     const dateInput = document.createElement("input");
     dateInput.type = "date";
-    dateInput.value = suggested.date;
+    dateInput.value = startField.suggested.date;
     dateInput.min = localDate(new Date(now));
     dateInput.setAttribute("aria-label", "Meeting date");
 
     const timeInput = document.createElement("input");
     timeInput.type = "time";
     timeInput.step = String(MEETING_STEP_MINUTES * 60);
-    timeInput.value = suggested.time;
+    timeInput.value = startField.suggested.time;
     timeInput.setAttribute("aria-label", "Meeting time");
 
     const dateTimeWrap = document.createElement("div");
@@ -288,8 +287,12 @@ export function createAdmin(parent: HTMLElement): void {
     feedback.setAttribute("role", "status");
     dateTimeWrap.append(label, controls, feedback);
 
-    function checkStart(): Date | null {
-      const result = readMeetingStart(dateInput.value, timeInput.value, Date.now(), edited ? undefined : suggested);
+    function checkStart(edited = false): Date | null {
+      const current = Date.now();
+      dateInput.min = localDate(new Date(current));
+      const { date, time, result, changedZone } = startField.check(dateInput.value, timeInput.value, current, edited);
+      if (dateInput.value !== date) dateInput.value = date;
+      if (timeInput.value !== time) timeInput.value = time;
       dateInput.setCustomValidity("");
       timeInput.setCustomValidity("");
       dateInput.removeAttribute("aria-invalid");
@@ -302,6 +305,11 @@ export function createAdmin(parent: HTMLElement): void {
         feedback.textContent = result.error;
         return null;
       }
+      if (changedZone) {
+        feedback.className = "admin-status error";
+        feedback.textContent = `Your time zone changed. Check ${time} (${result.offset}) and press Schedule meeting again to confirm.`;
+        return null;
+      }
       feedback.className = "admin-status";
       feedback.textContent = `Local time (${result.offset})`;
       return result.start;
@@ -309,8 +317,7 @@ export function createAdmin(parent: HTMLElement): void {
 
     function onEdit(): void {
       // Retyping the same label is a real choice during a repeated hour.
-      edited = true;
-      checkStart();
+      checkStart(true);
     }
 
     for (const input of [dateInput, timeInput]) {
@@ -319,7 +326,7 @@ export function createAdmin(parent: HTMLElement): void {
       input.addEventListener("input", onEdit);
       input.addEventListener("change", onEdit);
       // Native validation can stop the form before submit fires.
-      input.addEventListener("invalid", checkStart);
+      input.addEventListener("invalid", () => checkStart());
     }
     checkStart();
 

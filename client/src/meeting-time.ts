@@ -39,6 +39,10 @@ export function suggestMeetingStart(now: number): Suggestion {
     date.setTime(date.getTime() + MINUTE_MS);
   }
   if (!Number.isFinite(date.getTime())) throw new RangeError("Invalid clock for meeting start");
+  return fieldsFor(date);
+}
+
+function fieldsFor(date: Date): Suggestion {
   return { date: localDate(date), time: localTime(date), instant: date.getTime() };
 }
 
@@ -71,4 +75,34 @@ export function readMeetingStart(
     return { ok: false, field, error: `That start is no longer in the future (${offset}). Choose a later date or time.` };
   }
   return { ok: true, start, offset };
+}
+
+/** One form, one last displayed choice. A change to the machine timezone
+ * must not turn a click on one displayed time into a booking for another. */
+export class MeetingStartField {
+  readonly suggested: Suggestion;
+  private automatic = true;
+  private displayed: Suggestion & { offset: string };
+
+  constructor(now: number) {
+    this.suggested = suggestMeetingStart(now);
+    this.displayed = { ...this.suggested, offset: utcOffset(new Date(this.suggested.instant)) };
+  }
+
+  check(date: string, time: string, now: number, edited = false) {
+    const previous = this.displayed;
+    if (edited || previous.date !== date || previous.time !== time) this.automatic = false;
+    // Keep the actual instant of an untouched suggestion. A manual entry
+    // instead keeps its wall label and must be parsed in the current zone.
+    const suggestion = this.automatic ? fieldsFor(new Date(this.suggested.instant)) : undefined;
+    if (suggestion) ({ date, time } = suggestion);
+    const result = readMeetingStart(date, time, now, suggestion);
+    let changedZone = false;
+    if (result.ok) {
+      const instant = result.start.getTime();
+      changedZone = !edited && (previous.instant !== instant || previous.offset !== result.offset);
+      this.displayed = { date, time, instant, offset: result.offset };
+    }
+    return { date, time, result, changedZone };
+  }
 }
