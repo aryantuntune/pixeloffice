@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { OFFICE_SESSION_EXPIRED_CLOSE_CODE } from "@pixeloffice/shared";
 import { ErrorCode } from "colyseus.js";
 import { Connection, isRejectedJoin } from "./connection";
 
@@ -17,7 +18,7 @@ function room(sessionId: string) {
     sessionId, leave: vi.fn(), onMessage: vi.fn(),
     onLeave(callback: typeof drop) { drop = callback; },
     onError(callback: typeof error) { error = callback; },
-    disconnect: () => drop(1006), fail: () => error(123),
+    disconnect: (code = 1006) => drop(code), fail: () => error(123),
   };
 }
 
@@ -58,6 +59,22 @@ describe("connection recovery", () => {
     expect(join).toHaveBeenCalledTimes(2);
     expect(state.mock.calls.flat()).toEqual(["connecting", "online", "reconnecting", "offline"]);
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("treats the signed office deadline as a definitive refusal, not a reconnect event", async () => {
+    const first = room("expired");
+    join.mockResolvedValueOnce(first);
+    const removed = vi.spyOn(document, "removeEventListener");
+    const conn = new Connection({ baseDelayMs: 10 });
+    await conn.connect(profile, "fixture");
+    first.disconnect(OFFICE_SESSION_EXPIRED_CLOSE_CODE);
+    await vi.advanceTimersByTimeAsync(120_000);
+    document.dispatchEvent(new Event("visibilitychange"));
+    expect(conn.authRejected).toBe(true);
+    expect(conn.connectionState).toBe("offline");
+    expect(join).toHaveBeenCalledOnce();
+    expect(vi.getTimerCount()).toBe(0);
+    expect(removed).toHaveBeenCalledWith("visibilitychange", expect.any(Function));
   });
 
   it("continues transient retries, resends the current profile and ignores obsolete room errors", async () => {

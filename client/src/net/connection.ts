@@ -18,7 +18,7 @@
 import { Client, ErrorCode, Room } from "colyseus.js";
 import {
   DEFAULT_SERVER_PORT,
-  ROOM_NAME,
+  ROOM_NAME, OFFICE_SESSION_EXPIRED_CLOSE_CODE,
   type JoinOptions,
 } from "@pixeloffice/shared";
 
@@ -272,6 +272,11 @@ export class Connection {
       if (this.room !== room) return;
       this.leaveHandler?.(code);
       this.room = null;
+      if (code === OFFICE_SESSION_EXPIRED_CLOSE_CODE) {
+        this.rejected = true;
+        this.close();
+        return;
+      }
       const consented = code === CONSENTED_CLOSE_CODE || code === NORMAL_CLOSE_CODE;
       if (this.closedByUser || consented || !this.reconnectOpts.autoReconnect) {
         this.setState("offline");

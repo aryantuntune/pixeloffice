@@ -19,6 +19,8 @@ import type {
 
 export const ROOM_NAME = "office";
 export const DEFAULT_SERVER_PORT = 2567;
+/** Realtime session reached its signed office deadline; reauthenticate, not reconnect. */
+export const OFFICE_SESSION_EXPIRED_CLOSE_CODE = 4401;
 
 // ---------------------------- client -> server ----------------------------
 

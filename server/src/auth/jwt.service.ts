@@ -123,9 +123,8 @@ export class JwtService {
     const decoded = jwt.verify(token, this.secret, {
       algorithms: [SIGNING_ALGORITHM],
       issuer: this.issuer,
-      // A few seconds of slack absorbs minor inter-host clock skew (multi-
-      // instance deploys) without meaningfully weakening expiry enforcement.
-      clockTolerance: 5,
+      // Room and HTTP authorization share the exact signed expiration.
+      clockTolerance: 0,
     }) as JwtPayload;
 
     const sub = decoded.sub;
@@ -134,6 +133,10 @@ export class JwtService {
     const role = decoded.role;
     const department = decoded.department;
 
+    if (typeof decoded.exp !== "number" || !Number.isSafeInteger(decoded.exp * 1000) ||
+        !Number.isInteger(decoded.exp) || decoded.exp * 1000 <= Date.now()) {
+      throw new Error("Invalid token: expired or missing session deadline");
+    }
     if (typeof sub !== "string" || sub.length === 0) {
       throw new Error("Invalid token: missing subject");
     }
@@ -155,7 +158,7 @@ export class JwtService {
         typeof decoded.hrTenant === "string" && /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(decoded.hrTenant) &&
         { hrLoginId: decoded.hrLoginId, hrTenant: decoded.hrTenant }),
       iat: typeof decoded.iat === "number" ? decoded.iat : 0,
-      exp: typeof decoded.exp === "number" ? decoded.exp : 0,
+      exp: decoded.exp,
     };
   }
 
