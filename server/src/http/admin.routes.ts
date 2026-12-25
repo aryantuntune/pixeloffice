@@ -49,7 +49,14 @@ export function createAdminRouter(): Router {
   // GET /api/health -------------------------------------------------------
   // Always open: container/load-balancer probes must never require a token.
   router.get("/health", (_req: Request, res: Response) => {
-    res.json({ ok: true });
+    res.set("Cache-Control", "no-store").json({ ok: true, ready: container.layouts.ready });
+  });
+
+  // A configured fallback can serve its own temporary office but must not
+  // receive traffic intended for a registered, durable office.
+  router.get("/ready", (_req: Request, res: Response) => {
+    const ready = container.layouts.ready;
+    res.set("Cache-Control", "no-store").status(ready ? 200 : 503).json({ ready });
   });
 
   // GET /api/users — connected players with presence + current area --------

@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import {
   FloorNavigation, isLayoutId, parseBuilding, parseBuildingDraft, usesLayoutMetadata, type BuildingJSON, type LayoutConflictCode, type LayoutDraft,
   type LayoutPlanInfo, type LayoutPublication, type LayoutStorageMode, type PublicationReceipt,
@@ -11,7 +12,7 @@ export class LayoutConflict extends Error {
 
 export class LayoutRequestError extends Error {
   constructor(readonly code: "INVALID_REQUEST" | "NOT_FOUND" | "PUBLICATION_DISABLED" |
-    "UPGRADE_REQUIRED" | "OCCUPIED", readonly floorId?: string) { super(code); }
+    "UPGRADE_REQUIRED" | "OCCUPIED" | "MULTIPLE_PROCESSES", readonly floorId?: string) { super(code); }
 }
 
 export interface PublishResult {
@@ -51,6 +52,9 @@ function verifyOccupied(building: BuildingJSON, points: readonly OccupiedPoint[]
 
 export interface LayoutRepository {
   readonly mode: LayoutStorageMode;
+  readonly accepting: boolean;
+  stopWrites(): void;
+  releaseProcess(): Promise<void>;
   initialize(seed: BuildingJSON): Promise<PublishedLayout>;
   plans(): Promise<LayoutPlanInfo[]>;
   draft(id: string): Promise<LayoutDraft | null>;
@@ -122,24 +126,63 @@ async function stage(
 
 export class VersionedLayouts implements LayoutRepository {
   readonly mode: LayoutStorageMode;
+  private readonly token = randomUUID();
+  private status: "new" | "active" | "stopping" | "lost" | "stopped" = "new";
+  private opening?: Promise<PublishedLayout>;
 
   constructor(private readonly store: LayoutStore, degraded = false) {
     if (degraded && store.kind !== "memory") throw new LayoutStorageError();
     this.mode = degraded ? "degraded" : store.kind;
   }
 
+  get accepting() { return this.status === "active"; }
+
+  private requireActive() {
+    if (!this.accepting) throw new LayoutStorageError();
+  }
+
   async initialize(seed: BuildingJSON): Promise<PublishedLayout> {
-    const building = parseBuilding(seed);
-    return this.store.transaction(async tx => {
-      const existing = await tx.active();
-      if (existing) return checked(existing);
-      // A missing pointer with existing records is not an empty installation.
-      if (!await tx.empty()) throw new LayoutStorageError();
-      const first = { id: building.id, name: building.name, draftRevision: 1, revision: 1, building };
-      await tx.putDraft({ building, draftRevision: 1 });
-      await tx.append(first);
-      return structuredClone(first);
+    if (this.accepting) return checked(await this.store.active());
+    if (this.status !== "new") throw new LayoutStorageError();
+    if (!this.opening) {
+      const building = parseBuilding(seed);
+      this.opening = this.store.transaction(async tx => {
+        const existing = await tx.active();
+        let initial: PublishedLayout;
+        if (existing) initial = checked(existing);
+        else {
+          // A missing pointer with existing records is not an empty installation.
+          if (!await tx.empty()) throw new LayoutStorageError();
+          initial = { id: building.id, name: building.name, draftRevision: 1, revision: 1, building };
+          await tx.putDraft({ building, draftRevision: 1 });
+          await tx.append(initial);
+        }
+        await tx.registerProcess(this.token);
+        return initial;
+      }).then(initial => {
+        // Only a confirmed COMMIT permits serving this snapshot. An uncertain
+        // registration may have committed. Never attempt automatic removal.
+        this.status = "active";
+        return initial;
+      }).catch(error => {
+        this.status = "lost";
+        throw error;
+      }).finally(() => { this.opening = undefined; });
+    }
+    return structuredClone(await this.opening);
+  }
+
+  stopWrites() {
+    if (this.status === "active") this.status = "stopping";
+  }
+
+  async releaseProcess() {
+    if (this.status === "stopped") return;
+    if (this.status !== "stopping") throw new LayoutStorageError();
+    await this.store.transaction(async tx => {
+      if (!await tx.removeProcess(this.token)) throw new LayoutStorageError();
     });
+    this.status = "stopped";
   }
 
   async plans() {
@@ -153,11 +196,15 @@ export class VersionedLayouts implements LayoutRepository {
   }
 
   async save(raw: unknown, expectedDraftRevision: number) {
+    this.requireActive();
     revision(expectedDraftRevision, 0);
     // The shape-safe clone is captured before awaiting any storage locks.
     // Unfinished geometry is editable. Only publish requires playability.
     const building = parseBuildingDraft(raw);
-    return this.store.transaction(tx => stage(tx, building, expectedDraftRevision));
+    return this.store.transaction(tx => {
+      this.requireActive();
+      return stage(tx, building, expectedDraftRevision);
+    });
   }
 
   async history(id: string) {
@@ -167,9 +214,11 @@ export class VersionedLayouts implements LayoutRepository {
   }
 
   async restore(id: string, publication: number, expectedDraftRevision: number) {
+    this.requireActive();
     revision(publication);
     revision(expectedDraftRevision);
     return this.store.transaction(async tx => {
+      this.requireActive();
       const saved = await tx.publication(id, publication);
       if (!saved) throw new LayoutRequestError("NOT_FOUND");
       return stage(tx, checked(saved).building, expectedDraftRevision, true);
@@ -178,11 +227,21 @@ export class VersionedLayouts implements LayoutRepository {
 
   async publish(input: PublishLayout, prepare: PreparePublication): Promise<PublishResult> {
     if (this.mode === "degraded") throw new LayoutRequestError("PUBLICATION_DISABLED");
+    this.requireActive();
     const action = request(input);
     return this.store.transaction(async tx => {
       // Check the operation first, even if subsequent drafts/publishes exist.
       const receipt = await previous(tx, action);
       if (receipt) return { receipt, applied: false };
+      // Check ownership inside the same serialized transaction as preflight
+      // and commit. A read-only receipt replay above needs no exclusive owner.
+      const authority = await tx.processAuthority(this.token);
+      if (authority === "missing") {
+        this.status = "lost";
+        throw new LayoutStorageError();
+      }
+      if (authority !== "sole") throw new LayoutRequestError("MULTIPLE_PROCESSES");
+      this.requireActive();
       const current = await tx.activeRevision();
       if (current !== action.expectedActiveRevision) throw new LayoutConflict("ACTIVE_CONFLICT", current);
       const draft = await expectDraft(tx, action.id, action.expectedDraftRevision);
@@ -193,6 +252,7 @@ export class VersionedLayouts implements LayoutRepository {
         revision: current + 1, building,
       };
       const record = { ...action, revision: next.revision };
+      this.requireActive();
       verifyOccupied(building, prepare(structuredClone(next)));
       await tx.append(next, record);
       return { receipt: { ...record }, applied: true };
@@ -206,6 +266,6 @@ export class VersionedLayouts implements LayoutRepository {
     // This must queue behind the uncertain transaction, even on a new client.
     return this.store.transaction(async tx => ({
       receipt: await previous(tx, action), active: checked(await tx.active()),
-    }));
+    }), { readOnly: true });
   }
 }

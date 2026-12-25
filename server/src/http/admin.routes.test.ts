@@ -35,6 +35,19 @@ describe("admin/user meeting routes", () => {
     vi.restoreAllMocks();
   });
 
+  it.each([true, false])("distinguishes liveness from deployment readiness when ready is %s", async ready => {
+    vi.spyOn(container.layouts, "ready", "get").mockReturnValue(ready);
+    let base: string;
+    ({ server, base } = await boot());
+    const liveness = await fetch(base + "/api/health");
+    expect(liveness.status).toBe(200);
+    expect(await liveness.json()).toEqual({ ok: true, ready });
+    const readiness = await fetch(base + "/api/ready");
+    expect(readiness.status).toBe(ready ? 200 : 503);
+    expect(readiness.headers.get("cache-control")).toBe("no-store");
+    expect(await readiness.json()).toEqual({ ready });
+  });
+
   it("returns retry guidance without creating events during a layout decision", async () => {
     container.authConfig.authRequired = false;
     let base: string;

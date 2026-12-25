@@ -418,3 +418,104 @@ describe("realtime handoff", () => {
     expect(service.paused).toBe(false);
   });
 });
+
+describe("layout process lifetime", () => {
+  it("backs off receipt reads, never republishes and releases the barrier once", async () => {
+    vi.useFakeTimers();
+    try {
+      const { service, repository, room, lostReply } = await setup();
+      const first = room("first");
+      lostReply();
+      const reads = vi.spyOn(repository, "reconcile");
+      const read = repository.reconcile.bind(repository);
+      for (let i = 0; i < 7; i++) reads.mockRejectedValueOnce(new LayoutStorageError());
+      await expect(service.publish(request)).rejects.toMatchObject({ uncertain: true });
+      expect(service.ready).toBe(false);
+      for (const [i, delay] of [1_000, 2_000, 4_000, 8_000, 16_000, 30_000, 30_000].entries()) {
+        await vi.advanceTimersByTimeAsync(delay - 1);
+        expect(reads).toHaveBeenCalledTimes(i + 1);
+        expect(service.paused).toBe(true);
+        await vi.advanceTimersByTimeAsync(1);
+      }
+      expect(reads).toHaveBeenCalledTimes(8);
+      expect(service.ready).toBe(true);
+      expect(service.active.revision).toBe(2);
+      expect(first.notify).toHaveBeenCalledOnce();
+      expect(repository.publish).toHaveBeenCalledOnce();
+      expect(vi.getTimerCount()).toBe(0);
+      expect((await read(request)).active.revision).toBe(2);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("cancels scheduled retries, keeps a pending token on an unresolved commit and does no new I/O", async () => {
+    vi.useFakeTimers();
+    try {
+      const { service, repository, lostReply } = await setup();
+      lostReply();
+      const reads = vi.spyOn(repository, "reconcile").mockRejectedValue(new LayoutStorageError());
+      await expect(service.publish(request)).rejects.toMatchObject({ uncertain: true });
+      const release = vi.spyOn(repository, "releaseProcess");
+      await service.beginDrain();
+      expect(service.admitting).toBe(false);
+      await service.recover();
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(reads).toHaveBeenCalledOnce();
+      expect(vi.getTimerCount()).toBe(0);
+      await expect(service.releaseAfterDrain()).rejects.toBeInstanceOf(LayoutStorageError);
+      expect(release).not.toHaveBeenCalled();
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("awaits an in-flight receipt read without re-enabling admissions after it completes", async () => {
+    const { service, repository, room, lostReply } = await setup();
+    const one = room("one");
+    lostReply();
+    const read = repository.reconcile.bind(repository);
+    const entered = signal(), done = signal();
+    vi.spyOn(repository, "reconcile")
+      .mockRejectedValueOnce(new LayoutStorageError())
+      .mockImplementationOnce(async action => {
+        entered.release();
+        await done.wait;
+        return read(action);
+      });
+    await expect(service.publish(request)).rejects.toMatchObject({ uncertain: true });
+    const reading = service.recover();
+    await entered.wait;
+    let drained = false;
+    const stopping = service.beginDrain().then(() => { drained = true; });
+    expect(service.admitting).toBe(false);
+    expect(() => room("late")).toThrow(LayoutStorageError);
+    await expect(service.publish(request)).rejects.toBeInstanceOf(LayoutStorageError);
+    expect(drained).toBe(false);
+    done.release();
+    await Promise.all([reading, stopping]);
+    expect(drained).toBe(true);
+    expect(service.paused).toBe(false);
+    expect(service.ready).toBe(false);
+    expect(service.admitting).toBe(false);
+    expect(one.notify).toHaveBeenCalledOnce();
+    await expect(service.releaseAfterDrain()).rejects.toBeInstanceOf(LayoutStorageError);
+    one.remove();
+    await service.releaseAfterDrain();
+  });
+
+  it("waits for the last acknowledged publication and requires explicit room disposal", async () => {
+    const { service, room, delayed } = await setup();
+    const member = room("member");
+    const pending = delayed();
+    const writing = service.publish(request);
+    await pending.started;
+    let done = false;
+    const drain = service.beginDrain().then(() => { done = true; });
+    await expect(service.releaseAfterDrain()).rejects.toBeInstanceOf(LayoutStorageError);
+    expect(done).toBe(false);
+    pending.finish();
+    await Promise.all([writing, drain]);
+    expect(member.notify).toHaveBeenCalledOnce();
+    await expect(service.releaseAfterDrain()).rejects.toBeInstanceOf(LayoutStorageError);
+    member.remove();
+    await service.releaseAfterDrain();
+    expect(service.admitting).toBe(false);
+  });
+});
