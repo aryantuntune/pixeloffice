@@ -15,18 +15,26 @@ export function studioSignInUrl(url: string, storage: Storage, random: Crypto = 
 export function studioLoginReturn(hash: string, strip: () => void, session: Pick<TabSession, "read">, storage: () => Storage = () => sessionStorage): LoginReturn {
   const params = new URLSearchParams(hash.replace(/^#/, ""));
   const isReturn = params.has("token") || params.has("error") || params.has("studioAttempt");
-  let expected: string | null = null;
-  try {
-    const tab = storage();
-    expected = tab.getItem(attemptKey);
-    tab.removeItem(attemptKey);
-    if (tab.getItem(attemptKey) !== null) expected = null;
-  } catch { expected = null; }
-  if (!isReturn) return undefined;
-  const received = params.getAll("studioAttempt");
-  if (!valid(expected) || received.length !== 1 || received[0] !== expected || session.read() !== null) {
+  const failed = () => {
     strip();
     return { error: "This Map Studio sign-in is no longer current. Please try again." };
+  };
+  try {
+    const tab = storage();
+    if (!isReturn) {
+      // A fresh direct visit explicitly abandons any previous attempt.
+      tab.removeItem(attemptKey);
+      return undefined;
+    }
+    const expected = tab.getItem(attemptKey);
+    const received = params.getAll("studioAttempt");
+    if (!valid(expected) || received.length !== 1 || received[0] !== expected) return failed();
+    // Only this matched attempt can be consumed; an older returned fragment
+    // must not cancel another, newer pending redirect in the same tab.
+    tab.removeItem(attemptKey);
+    if (tab.getItem(attemptKey) !== null || session.read() !== null) return failed();
+  } catch {
+    return isReturn ? failed() : undefined;
   }
   const result = loginReturn(hash, strip);
   if (!result) strip();

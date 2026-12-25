@@ -32,9 +32,10 @@ describe("Studio redirect ownership", () => {
     expect(studioLoginReturn(hash, strip, empty, () => other)).toHaveProperty("error");
     expect(studioLoginReturn(hash, strip, { read: () => "new-account" }, () => tab)).toHaveProperty("error");
     const old = start(tab);
-    start(tab);
+    const newer = start(tab);
     expect(studioLoginReturn("#token=fixture&studioAttempt=" + old, strip, empty, () => tab)).toHaveProperty("error");
-    expect(strip).toHaveBeenCalledTimes(3);
+    expect(studioLoginReturn("#token=new-account&studioAttempt=" + newer, strip, empty, () => tab)).toEqual({ token: "new-account" });
+    expect(strip).toHaveBeenCalledTimes(4);
   });
   it("does not take a Calendar callback into live office", () => {
     const tab = storage(), strip = vi.fn();

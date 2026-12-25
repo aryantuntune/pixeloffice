@@ -76,6 +76,20 @@ describe("one verified owner", () => {
     expect(request).not.toHaveBeenCalled();
     expect(() => access.check()).toThrow();
   });
+  it("rechecks the account in the continuation immediately before a protected write", async () => {
+    const session = tab(), access = new ManagementAccess("old", session, async () => granted, vi.fn());
+    await access.refresh();
+    const beforeWrite = access.beforeWrite.bind(access);
+    vi.spyOn(access, "beforeWrite").mockImplementation(async signal => {
+      await beforeWrite(signal);
+      queueMicrotask(() => session.replace("old", "new"));
+    });
+    const request = vi.fn().mockResolvedValue(Response.json({}));
+    vi.stubGlobal("fetch", request);
+    const store = new HttpDraftStore("", "old", access);
+    await expect(store.save({} as never, signal)).rejects.toThrow("No request was sent");
+    expect(request).not.toHaveBeenCalled();
+  });
   it("permits a still-owned in-flight receipt during routine revalidation but rejects it after suspension", async () => {
     const next = deferred<typeof granted>();
     const verify = vi.fn().mockResolvedValueOnce(granted).mockImplementationOnce(() => next.promise);

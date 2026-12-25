@@ -65,6 +65,10 @@ export class HttpDraftStore implements DraftStore, PublicationStore {
     try {
       this.guard?.check();
       if (writing) await this.guard?.beforeWrite(signal);
+      // The awaited preflight creates a new microtask boundary. Recheck in
+      // this exact continuation before capturing a lease or sending anything.
+      signal.throwIfAborted();
+      this.guard?.check();
     } catch {
       if (path === "/publish") throw new PublicationRejected("Publishing requires verified management access.");
       throw new DraftRequestError("Management access must be verified. No request was sent.");
