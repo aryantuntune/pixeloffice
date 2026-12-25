@@ -15,7 +15,7 @@ interface Gesture {
 
 interface Actions {
   mode(): "select" | "pan" | "place" | "preview" | "draw";
-  rectangle(origin: TilePos, end: TilePos, done: boolean): void;
+  draw(origin: TilePos, end: TilePos, done: boolean): void;
   hit(point: TilePos): Item | undefined;
   hover(point: TilePos, dragged?: Item): void;
   select(point: TilePos): void;
@@ -63,7 +63,7 @@ export function bindPointer(view: PlanSurface, action: Actions) {
     if (e.pointerId !== g.id) return;
     if (!g.dragged && Math.hypot(e.clientX - g.start.x, e.clientY - g.start.y) < 5) return;
     g.dragged = true;
-    if (g.origin) action.rectangle(g.origin, point, false);
+    if (g.origin) action.draw(g.origin, point, false);
     else if (g.item) action.hover(target(point, g), g.item);
     else view.pan(e.clientX - g.last.x, e.clientY - g.last.y);
     g.last = pos(e);
@@ -73,7 +73,7 @@ export function bindPointer(view: PlanSurface, action: Actions) {
     const g = gesture;
     gesture = undefined;
     const point = view.tileAt(e);
-    if (g.origin && g.dragged) action.rectangle(g.origin, point, true);
+    if (g.origin && g.dragged) action.draw(g.origin, point, true);
     else if (g.item && (g.dragged || action.mode() === "place")) action.drop(g.item, target(point, g));
     else if (!g.pan && !g.dragged) action.select(point);
   };

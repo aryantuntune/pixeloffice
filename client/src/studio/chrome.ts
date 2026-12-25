@@ -7,6 +7,7 @@ const paths = {
   select: "M4 3l16 8-7 2 4 7-3 1-4-7-5 5z",
   pan: "M5 12V7a1.5 1.5 0 0 1 3 0v4-7a1.5 1.5 0 0 1 3 0v7-8a1.5 1.5 0 0 1 3 0v8-6a1.5 1.5 0 0 1 3 0v7l2-2a1.8 1.8 0 0 1 3 2l-5 8q-1 2-5 2-6 0-7-6z",
   floors: "M3 21h18M5 21V5h14v16M9 5V2h6v3M9 9h2m2 0h2M9 13h2m2 0h2M10 21v-4h4v4",
+  walls: "M3 5h18v14H3zM3 12h18M9 5v7m7-7v7m-4 0v7",
   layers: "m3 8 9-5 9 5-9 5zM3 12l9 5 9-5M3 16l9 5 9-5",
   drafts: "M3 6V4h7l3 3h8v3M3 6v14h16l3-10H6L3 20",
   import: "M4 14v6h16v-6M12 3v13M6 9l6-6 6 6",
@@ -54,6 +55,8 @@ export const shell = `
     <select data-id="floor" aria-label="Current floor"></select>
     <button data-tool="floors" title="Manage floors" aria-label="Manage floors">${icon("floors")}<span>Floors</span></button>
     ${tool("add", "Add", true)}
+    ${tool("walls", "Walls", true)}
+    <div data-id="wallbar" hidden></div>
     <div data-id="trip" hidden>
       <strong data-id="trip-step" role="status"></strong>
       <button data-id="trip-back">Back</button>
@@ -73,6 +76,7 @@ export const shell = `
         <label><input type="checkbox" value="collision">Blocked tiles</label>
         <label><input type="checkbox" value="seats">Seats and spots</label>
         <label><input type="checkbox" value="access">Reachable tiles</label>
+        <label><input type="checkbox" value="trapped">Unreachable tiles</label>
         <button data-id="compare" aria-haspopup="dialog" disabled>Compare with live</button>
       </div>
     </details>

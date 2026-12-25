@@ -254,6 +254,28 @@ meeting spot. Use the floor link tool for an elevator so it has a destination.
   before replacing unusual imported dimensions with a supported size.
   Select a layer to move or remove it without removing what is underneath.
 
+### Draw a partition or open a doorway
+
+Choose **Walls** (the brick icon). Drag a line or tap both ends. For an
+L-shaped wall, choose **Across first** or **Down first**. On the plan, use
+the arrow keys and Enter for each end. **Coordinates** accepts exact tile
+positions. **Pan** lets you reposition a zoomed plan without losing the
+selection. Dragging previews the change until you choose **Apply**.
+
+- **Build** uses existing wall tiles at intersections. A conflict blocks
+  the whole stroke. Move the obstacle or change the route.
+- **Erase** removes only wall records. Whiteboards, furniture and hidden
+  obstacles stay in place and may still block passage.
+- **Doorway** opens one wall tile. Both sides of the opening must be
+  reachable once that tile is removed. Use **Erase** to make wider gaps.
+
+Amber marks open tiles that cannot be reached from the green point.
+A partition can enclose an empty space while drafting. It cannot block
+the last route to a usable seat, named spot, floor link or room. Check
+**View → Unreachable tiles** after closing a space, then cut a doorway.
+**Reset** clears the selection. **Cancel** or Escape leaves without
+applying the stroke. Undo reverses one entire stroke.
+
 ### Inspect and test the plan
 
 - Select an object or choose it in the inspector. **Layers here** selects items
