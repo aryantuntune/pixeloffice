@@ -1,4 +1,5 @@
 import { floorById, parseBuilding, type Building, type Floor, type PlayerSnapshot } from "@pixeloffice/shared";
+import { displayFloor, onFloor } from "./floor-display";
 import type { Store } from "./ui/state";
 
 export interface FloorFrame {
@@ -10,7 +11,7 @@ export interface FloorFrame {
 export interface FloorRenderer {
   setFloorPending(pending: boolean): void;
   /** Read the frame at the actual swap, which can be after a camera fade. */
-  setActiveFloor(read: () => FloorFrame | null): void;
+  setActiveFloor(read: () => FloorFrame | null, done: (built: boolean) => void): void;
 }
 
 export async function fetchLayout(base: string, token: string | null, signal: AbortSignal): Promise<unknown> {
@@ -33,7 +34,6 @@ interface FloorViewOptions {
   /** Recheck connection and session handles even before teardown has run. */
   isActive(): boolean;
   load(signal: AbortSignal): Promise<Building>;
-  onSwap(floor: Floor): void;
   onUnavailable(unavailable: boolean): void;
 }
 
@@ -51,19 +51,27 @@ export class FloorView {
   }
 
   dispose(): void {
+    if (this.disposed) return;
     this.disposed = true;
     this.transition++;
     this.invalidate();
+    this.options.game.setFloorPending(true);
+    this.options.store.invalidateFloor();
   }
 
   async show(reason: "welcome" | "floor" | "publication" | "retry"): Promise<void> {
-    const { store, game, isActive, load, onSwap, onUnavailable } = this.options;
+    const { store, game, isActive, load, onUnavailable } = this.options;
     if (this.disposed || !isActive()) return;
     const transition = ++this.transition;
-    const floorId = store.selfFloorId();
-    const current = () => !this.disposed && isActive() && transition === this.transition && store.selfFloorId() === floorId;
+    const floorId = store.self()?.floorId;
+    const current = () => !this.disposed && isActive() && transition === this.transition && store.self()?.floorId === floorId;
     game.setFloorPending(true);
+    store.invalidateFloor();
     onUnavailable(false);
+    if (floorId === undefined) {
+      onUnavailable(true);
+      return;
+    }
     if (reason === "publication" || reason === "retry") this.invalidate();
 
     // The promise is the cache. A late older request cannot overwrite the
@@ -77,21 +85,30 @@ export class FloorView {
     const request = this.request;
     const building = await request.result.catch(() => null);
     if (!current() || request !== this.request) return;
-    const floor = building && floorById(building, floorId);
-    if (!floor) {
+    const selected = building && floorById(building, floorId);
+    const failed = () => {
       this.invalidate();
       onUnavailable(true);
-      return;
-    }
+    };
+    if (!building || !selected) return failed();
 
-    game.setActiveFloor(() => {
-      if (!current()) return null;
-      const self = store.self();
-      if (!self) return null;
-      const frame = { floor, self, others: store.otherPlayers() };
-      onSwap(floor);
-      game.setFloorPending(false);
-      return frame;
-    });
+    const floor = displayFloor(building, selected);
+    let complete = false;
+    const done = (built: boolean) => {
+      if (complete || !current()) return;
+      complete = true;
+      if (!built) return failed();
+      store.acceptFloor(floor);
+      if (current()) game.setFloorPending(false);
+    };
+    try {
+      game.setActiveFloor(() => {
+        const self = store.self();
+        if (!current() || complete || !self || !onFloor(floor, self)) return null;
+        return { floor, self, others: store.otherPlayers().filter(p => onFloor(floor, p)) };
+      }, done);
+    } catch {
+      done(false);
+    }
   }
 }

@@ -67,9 +67,11 @@ Everything below is **built and working today** in the zero-config dev experienc
   between floors — nothing teleports you automatically. Each floor is floor-scoped:
   you only see and hear players on your current floor.
 - **Pokémon-style movement.** Arrow keys / WASD step one tile at a time; tap a
-  direction to turn in place. The top bar always shows the area you're standing in.
-- **Minimap & locate.** A live minimap of the current floor; click a teammate to
-  **locate** them.
+  direction to turn in place. The top bar shows the current area on wider screens.
+- **Minimap and Team.** Select a dot or focus a teammate in **Team** and
+  press Enter to pan the camera. The avatar stays in place. Select **Map** to
+  collapse or expand it. While a floor loads, room labels and camera controls
+  wait for the matching map. If loading fails, choose **Retry loading**.
 - [Layout format and validation](docs/office-layout.md) covers editable drafts, collision layers,
   accessible seating, linked floors and compatibility with older plans.
 - [Draft administration](docs/layout-storage.md#draft-api) explains who can
@@ -93,9 +95,10 @@ Everything below is **built and working today** in the zero-config dev experienc
 
 - **Chat & emotes.** Send a short message that pops as a speech bubble over your
   avatar; trigger quick **emotes** from the emote bar.
-- **Click-to-view profiles.** Click any avatar to see their profile card; **double-click
-  your own avatar** to edit your display name, department, and avatar color — changes
-  broadcast live and persist (never moves your avatar).
+- **Profiles.** Choose ⓘ on a Team row for a live profile. It follows the person's
+  current room and closes when they leave the visible roster. Double-click your own
+  avatar or use the status menu to edit your display name, department and color
+  without changing your position.
 - **Coffee breaks & social events.** An admin starts a **Coffee Break**, **Tea Break**,
   **Team Gathering**, or **Town Hall**. Everyone gets a toast and a "Happening now"
   entry with a **Join** button; joining walks you to the venue and sets `BREAK`.

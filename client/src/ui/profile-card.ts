@@ -5,23 +5,18 @@
 // and a "👋 Wave" button that sends the WAVE emote FROM YOU (your own emote —
 // kept enabled even when viewing an NPC, since waving is your action).
 //
-// Opens from the game's onAvatarClick (clicking an avatar in-scene) and from the
-// roster row's ⓘ affordance. Pure display: reads a PlayerSnapshot + area string
-// passed in, forwards the Wave intent through a callback. No business logic.
+// The card reads the latest visible roster entry on every store update.
 // ---------------------------------------------------------------------------
 
 import {
   AVATAR_IDS,
   PRESENCE_META,
-  areaAt,
-  buildOfficeMap,
   type AvatarId,
-  type PlayerSnapshot,
   type PresenceSource,
   type RtcCallKind,
 } from "@pixeloffice/shared";
-
-const MAP = buildOfficeMap();
+import type { Store } from "./state";
+import { areaNameFor } from "../floor-display";
 
 // Avatar swatch colors — mirror the in-game palette order (AVATAR_IDS) so the
 // card's color swatch reads the same as the avatar on the map. These are gem
@@ -55,18 +50,17 @@ export interface ProfileCardCallbacks {
   onCall?(sessionId: string, kind: RtcCallKind): void;
   /** True when the local user is already in a call (labels flip to "Add to call"). */
   isInCall?(): boolean;
-  /** The local user's own sessionId (self gets no call buttons). */
-  selfId?(): string;
+  isNpcHidden(): boolean;
 }
 
 export interface ProfileCardHandle {
-  /** Open (or re-target) the card for a player. Closes if player is undefined. */
-  open(player: PlayerSnapshot | undefined): void;
+  open(sessionId: string): void;
+  render(): void;
   close(): void;
   destroy(): void;
 }
 
-export function mountProfileCard(parent: HTMLElement, cb: ProfileCardCallbacks): ProfileCardHandle {
+export function mountProfileCard(parent: HTMLElement, store: Store, cb: ProfileCardCallbacks): ProfileCardHandle {
   const card = document.createElement("div");
   card.className = "profile-card";
   card.hidden = true;
@@ -74,160 +68,115 @@ export function mountProfileCard(parent: HTMLElement, cb: ProfileCardCallbacks):
   card.setAttribute("aria-label", "Player profile");
   parent.appendChild(card);
 
-  let open = false;
-
-  function close(): void {
-    open = false;
-    card.hidden = true;
-    card.innerHTML = "";
+  function node<K extends keyof HTMLElementTagNameMap>(tag: K, classes: string, parent: HTMLElement) {
+    const item = document.createElement(tag);
+    item.className = classes;
+    parent.appendChild(item);
+    return item;
+  }
+  function text(element: HTMLElement, value: string) {
+    if (element.textContent !== value) element.textContent = value;
   }
 
-  function render(player: PlayerSnapshot): void {
-    card.innerHTML = "";
-
-    // Header: avatar color swatch + name (+ bot tag).
-    const head = document.createElement("div");
-    head.className = "profile-head";
-
-    const swatch = document.createElement("span");
-    swatch.className = "profile-swatch";
-    swatch.style.background = avatarColor(player.avatarId);
-
-    const nameWrap = document.createElement("div");
-    nameWrap.className = "profile-name-wrap";
-    const nameEl = document.createElement("div");
-    nameEl.className = "profile-name";
-    nameEl.textContent = player.name;
-    nameWrap.appendChild(nameEl);
-    if (player.isNpc) {
-      const bot = document.createElement("span");
-      bot.className = "profile-bot";
-      bot.textContent = "· bot";
-      nameWrap.appendChild(bot);
-    }
-
-    const closeBtn = document.createElement("button");
-    closeBtn.type = "button";
-    closeBtn.className = "profile-close";
-    closeBtn.setAttribute("aria-label", "Close profile");
-    closeBtn.textContent = "✕";
-    closeBtn.addEventListener("click", close);
-
-    head.append(swatch, nameWrap, closeBtn);
-
-    // Department chip.
-    const deptRow = document.createElement("div");
-    deptRow.className = "profile-row";
-    const chip = document.createElement("span");
-    chip.className = "dept-chip";
-    chip.dataset.dept = player.department;
-    chip.textContent = player.department;
-    deptRow.appendChild(chip);
-
-    // Presence dot + label + source.
-    const meta = PRESENCE_META[player.presence];
-    const presRow = document.createElement("div");
-    presRow.className = "profile-row profile-presence";
-    const dot = document.createElement("span");
-    dot.className = "presence-dot";
-    dot.style.background = meta.color;
-    const presLabel = document.createElement("span");
-    presLabel.className = "profile-presence-label";
-    presLabel.textContent = `${meta.label} · ${SOURCE_LABEL[player.source] ?? "system"}`;
-    presRow.append(dot, presLabel);
-
-    // Current area.
-    const areaRow = document.createElement("div");
-    areaRow.className = "profile-row profile-area";
-    const areaIcon = document.createElement("span");
-    areaIcon.className = "profile-area-icon";
-    areaIcon.textContent = "📍";
-    const areaLabel = document.createElement("span");
-    areaLabel.textContent = areaAt(MAP, player.x, player.y)?.name ?? "Hallway";
-    areaRow.append(areaIcon, areaLabel);
-
-    // Call buttons (audio / video) — omitted for NPCs and self.
-    const isSelf = cb.selfId?.() === player.sessionId;
-    let callBtnsRow: HTMLElement | null = null;
-    if (cb.onCall && !player.isNpc && !isSelf) {
-      callBtnsRow = document.createElement("div");
-      callBtnsRow.className = "profile-call-btns";
-
-      const inCall = cb.isInCall?.() ?? false;
-
-      const callAudioBtn = document.createElement("button");
-      callAudioBtn.type = "button";
-      callAudioBtn.className = "profile-wave-btn profile-call-btn";
-      callAudioBtn.textContent = inCall ? "🎤 Add to call" : "🎤 Call";
-      callAudioBtn.addEventListener("click", () => {
-        cb.onCall?.(player.sessionId, "audio");
-        close();
-      });
-
-      const callVideoBtn = document.createElement("button");
-      callVideoBtn.type = "button";
-      callVideoBtn.className = "profile-wave-btn profile-call-btn";
-      callVideoBtn.textContent = inCall ? "📹 Add to call" : "📹 Video";
-      callVideoBtn.addEventListener("click", () => {
-        cb.onCall?.(player.sessionId, "video");
-        close();
-      });
-
-      callBtnsRow.append(callAudioBtn, callVideoBtn);
-    }
-
-    // Wave button — always your own emote (enabled for NPCs too; it pops over
-    // YOUR avatar, not theirs). Closes the card after sending.
-    const waveBtn = document.createElement("button");
-    waveBtn.type = "button";
-    waveBtn.className = "profile-wave-btn";
-    waveBtn.textContent = "👋 Wave";
-    waveBtn.addEventListener("click", () => {
-      cb.onWave();
+  // Retain focus and button identity across updates. Keep only the selected ID,
+  // never a frozen copy of someone's position or a detached roster row.
+  let selected: string | null = null;
+  const head = node("div", "profile-head", card);
+  const swatch = node("span", "profile-swatch", head);
+  const nameWrap = node("div", "profile-name-wrap", head);
+  const name = node("div", "profile-name", nameWrap);
+  const bot = node("span", "profile-bot", nameWrap);
+  bot.textContent = "· bot";
+  const closeBtn = node("button", "profile-close", head);
+  closeBtn.type = "button";
+  closeBtn.setAttribute("aria-label", "Close profile");
+  closeBtn.textContent = "✕";
+  closeBtn.onclick = close;
+  const chip = node("span", "dept-chip", node("div", "profile-row", card));
+  const presence = node("div", "profile-row profile-presence", card);
+  const dot = node("span", "presence-dot", presence);
+  const label = node("span", "profile-presence-label", presence);
+  const area = node("div", "profile-row profile-area", card);
+  node("span", "profile-area-icon", area).textContent = "📍";
+  const room = node("span", "profile-area-name", area);
+  const calls = node("div", "profile-call-btns", card);
+  function call(kind: RtcCallKind) {
+    const btn = node("button", "profile-wave-btn profile-call-btn", calls);
+    btn.type = "button";
+    btn.onclick = () => {
+      if (selected && !calls.hidden) cb.onCall?.(selected, kind);
       close();
-    });
-
-    card.append(head, deptRow, presRow, areaRow, ...(callBtnsRow ? [callBtnsRow] : []), waveBtn);
+    };
+    return btn;
   }
-
-  // Dismiss on outside click. Capture phase so it runs before the next open's
-  // click handler; the avatar click that opened the card originates inside the
-  // canvas (not inside the card), so we guard with the `open` flag + a
-  // microtask-free check: ignore clicks that land within the card.
-  const onDocClick = (e: MouseEvent): void => {
-    if (!open) return;
-    if (card.contains(e.target as Node)) return;
+  const audio = call("audio");
+  const video = call("video");
+  const wave = node("button", "profile-wave-btn", card);
+  wave.type = "button";
+  wave.textContent = "👋 Wave";
+  wave.onclick = () => {
+    if (selected) cb.onWave();
     close();
   };
-  // Defer attaching until the opening click has fully propagated, so the very
-  // click that requested open() does not immediately close it.
-  const onKey = (e: KeyboardEvent): void => {
-    if (open && e.key === "Escape") close();
+
+  function close(): void {
+    const restore = card.contains(document.activeElement);
+    const id = selected;
+    selected = null;
+    card.hidden = true;
+    room.textContent = "";
+    if (restore && id) {
+      parent.querySelector<HTMLElement>('.roster-row[data-session="' + CSS.escape(id) + '"] .roster-info-btn')
+        ?.focus({ preventScroll: true });
+    }
+  }
+
+  function render(): void {
+    if (!selected) return;
+    const { players, selfId, floor } = store.get();
+    const player = players.get(selected);
+    if (!player || (player.isNpc && cb.isNpcHidden())) return close();
+    swatch.style.background = avatarColor(player.avatarId);
+    text(name, player.name);
+    bot.hidden = !player.isNpc;
+    chip.dataset.dept = player.department;
+    text(chip, player.department);
+    const meta = PRESENCE_META[player.presence];
+    dot.style.background = meta.color;
+    text(label, meta.label + " · " + (SOURCE_LABEL[player.source] ?? "system"));
+    const location = areaNameFor(floor, player);
+    text(room, location ?? "");
+    area.hidden = location === null;
+    calls.hidden = !cb.onCall || !!player.isNpc || selfId === selected;
+    const inCall = cb.isInCall?.();
+    text(audio, inCall ? "🎤 Add to call" : "🎤 Call");
+    text(video, inCall ? "📹 Add to call" : "📹 Video");
+    card.hidden = false;
+  }
+
+  // Capture runs before the roster's click handler opens the card, so there
+  // is no deferred listener that can outlive a session.
+  const outside = (e: MouseEvent) => {
+    if (selected && !card.contains(e.target as Node)) close();
   };
-  document.addEventListener("keydown", onKey);
+  const escape = (e: KeyboardEvent) => {
+    if (selected && e.key === "Escape") close();
+  };
+  document.addEventListener("click", outside, true);
+  document.addEventListener("keydown", escape);
 
   return {
-    open(player: PlayerSnapshot | undefined): void {
-      if (!player) {
-        close();
-        return;
-      }
-      render(player);
-      card.hidden = false;
-      if (!open) {
-        open = true;
-        // Attach the outside-click listener on the NEXT tick so the triggering
-        // click (which may be a roster ⓘ or a canvas avatar click handled
-        // elsewhere) does not bubble into an immediate close.
-        setTimeout(() => {
-          if (open) document.addEventListener("click", onDocClick, true);
-        }, 0);
-      }
+    open(sessionId) {
+      selected = sessionId;
+      render();
+      if (!card.hidden) closeBtn.focus({ preventScroll: true });
     },
+    render,
     close,
-    destroy(): void {
-      document.removeEventListener("keydown", onKey);
-      document.removeEventListener("click", onDocClick, true);
+    destroy() {
+      close();
+      document.removeEventListener("keydown", escape);
+      document.removeEventListener("click", outside, true);
       card.remove();
     },
   };

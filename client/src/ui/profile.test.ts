@@ -1,0 +1,90 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { ProfileEditor } from "./profile";
+
+class NodeStub extends EventTarget {
+  value = "";
+  textContent = "";
+  style = {};
+  classList = { toggle: vi.fn() };
+  appendChild = vi.fn();
+  append = vi.fn();
+  remove = vi.fn();
+  setAttribute = vi.fn();
+  focus = vi.fn();
+  select = vi.fn();
+}
+
+function fixture() {
+  const elements = new Map<string, NodeStub[]>();
+  const doc = Object.assign(new EventTarget(), {
+    createElement(tag: string) {
+      const node = new NodeStub();
+      if (!elements.has(tag)) elements.set(tag, []);
+      elements.get(tag)!.push(node);
+      return node;
+    },
+  });
+  vi.stubGlobal("document", doc);
+  const removed = vi.spyOn(doc, "removeEventListener");
+  const parent = new NodeStub();
+  const onSave = vi.fn(), onLogout = vi.fn(), discard = vi.fn(), lock = vi.fn();
+  const editor = new ProfileEditor(lock, discard);
+  const open = (name: string) => editor.open({
+    parent: parent as unknown as HTMLElement,
+    current: { name, department: "Design", avatarId: "ruby" },
+    onSave, onLogout,
+  });
+  const last = (tag: string) => elements.get(tag)!.at(-1)!;
+  return { open, end: () => editor.endSession(), last, onSave, onLogout, discard, lock, removed, parent, doc };
+}
+
+afterEach(() => { vi.unstubAllGlobals(); });
+
+describe("self profile editor", () => {
+  it("cleans up once on disconnect, ignores detached actions and edits a fresh session", () => {
+    const f = fixture();
+    f.open("Sam");
+    f.open("Duplicate");
+    expect(f.parent.appendChild).toHaveBeenCalledTimes(1);
+    const overlay = f.parent.appendChild.mock.calls[0][0] as NodeStub;
+    const oldForm = f.last("form"), logout = f.last("button");
+    expect(logout.textContent).toBe("Log out");
+    f.last("input").value = "Unsaved";
+    f.end();
+    f.end();
+    expect(f.discard).toHaveBeenCalledOnce();
+    expect(overlay.remove).toHaveBeenCalledOnce();
+    expect(f.removed).toHaveBeenCalledWith("keydown", expect.any(Function));
+
+    f.open("Rowan");
+    oldForm.dispatchEvent(new Event("submit"));
+    logout.dispatchEvent(new Event("click"));
+    expect(f.onSave).not.toHaveBeenCalled();
+    expect(f.onLogout).not.toHaveBeenCalled();
+    expect(f.last("input").value).toBe("Rowan");
+    f.last("input").value = "Quinn";
+    f.last("form").dispatchEvent(new Event("submit"));
+    f.end();
+    expect(f.onSave).toHaveBeenCalledOnce();
+    expect(f.onSave).toHaveBeenCalledWith({ name: "Quinn", department: "Design", avatarId: "ruby" });
+    expect(f.lock.mock.calls).toEqual([[true], [false], [true], [false]]);
+    expect(f.discard).toHaveBeenCalledOnce();
+  });
+
+  it("distinguishes session loss with a changed selection from pristine or intentional dismissal", () => {
+    const f = fixture();
+    f.open("Sam");
+    f.end();
+    f.open("Sam");
+    f.last("select").value = "Engineering";
+    f.doc.dispatchEvent(Object.assign(new Event("keydown"), { key: "Escape" }));
+    f.end();
+    expect(f.discard).not.toHaveBeenCalled();
+    f.open("Sam");
+    f.last("select").value = "Engineering";
+    f.end();
+    expect(f.discard).toHaveBeenCalledOnce();
+    expect(f.onSave).not.toHaveBeenCalled();
+    expect(f.removed).toHaveBeenCalledTimes(3);
+  });
+});

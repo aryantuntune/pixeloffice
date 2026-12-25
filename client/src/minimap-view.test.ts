@@ -1,0 +1,63 @@
+import { describe, expect, it } from "vitest";
+import { buildDefaultBuilding, PresenceState, type PlayerSnapshot } from "@pixeloffice/shared";
+import { markers, minimapFrame, nearestMarker } from "./minimap-view";
+
+const base = buildDefaultBuilding().floors[0];
+const self: PlayerSnapshot = {
+  sessionId: "one", userId: "local", name: "Local", department: "Design", avatarId: "ruby",
+  dir: "up", x: 0, y: 0, presence: PresenceState.AVAILABLE, source: "SYSTEM", floorId: base.id,
+};
+const wide = { width: 1440, height: 900, top: 64, dpr: 1 };
+const compact = { width: 700, height: 320, top: 108, dpr: 3 };
+const phone = { width: 320, height: 568, top: 161, dpr: 4 };
+
+describe("minimap projection", () => {
+  it.each([[1, 128], [128, 1], [1, 1], [80, 60], [128, 128]])(
+    "fits %i × %i on wide, short and narrow screens without stretching or cropping markers", (width, height) => {
+      const floor = { ...base, width, height };
+      for (const viewport of [wide, compact, phone, { ...wide, dpr: 1.25 }]) {
+        const frame = minimapFrame(floor, viewport);
+        expect(frame.pixelsWide).toBeLessThanOrEqual(528);
+        expect(frame.pixelsHigh).toBeLessThanOrEqual(456);
+        expect(frame.pixelsWide).toBe(Math.round(176 * Math.min(3, viewport.dpr)));
+        expect(frame.width - frame.left * 2).toBeCloseTo(width * frame.scale);
+        expect(frame.height - frame.top * 2).toBeCloseTo(height * frame.scale);
+        expect(viewport.height - 104 - 34 - frame.height).toBeGreaterThanOrEqual(viewport.top);
+        for (const x of [0, width - 1]) for (const y of [0, height - 1]) {
+          const points = markers(floor, frame, [{ ...self, x, y }], self.sessionId, false);
+          const [dot] = points;
+          expect(Math.min(dot.x, dot.y, frame.width - dot.x, frame.height - dot.y)).toBeGreaterThan(4);
+          const rect = { width: frame.width / 2, height: frame.height * 1.5, left: 31, top: 48 };
+          expect(nearestMarker(points, frame, rect, 31 + dot.x / 2, 48 + dot.y * 1.5)).toBe(self.sessionId);
+        }
+      }
+    },
+  );
+
+  it("leaves room for Team and frees more space when folded", () => {
+    const normal = minimapFrame(base, wide);
+    expect(normal.beside).toBe(false);
+    expect(normal.sidebarBottom).toBeGreaterThan(104 + 34 + normal.height);
+    expect(minimapFrame(base, wide, true).sidebarBottom).toBe(normal.sidebarBottom - normal.height);
+    expect(minimapFrame(base, compact).beside).toBe(true);
+    expect(minimapFrame(base, phone).beside).toBe(false);
+  });
+
+  it("matches the nearest visible player, with self on top for a tie, and ignores missing or collapsed hits", () => {
+    const box = minimapFrame(base, wide);
+    const rect = { width: box.width, height: box.height, top: 0, left: 0 };
+    const others = [
+      { ...self, sessionId: "bot", isNpc: true }, { ...self, sessionId: "next", x: 1 },
+      { ...self, sessionId: "remote", floorId: "other" }, { ...self, sessionId: "bad", x: -1 },
+    ];
+    const dots = markers(base, box, [self, ...others], self.sessionId, false);
+    expect(dots.map(d => d.sessionId)).toEqual(["bot", "next", "one"]);
+    expect(markers(base, box, others, self.sessionId, true).map(d => d.sessionId)).toEqual(["next"]);
+    const [bot, next] = dots;
+    expect(nearestMarker(dots, box, rect, bot.x, bot.y)).toBe("one");
+    expect(nearestMarker(dots, box, rect, next.x, next.y)).toBe("next");
+    expect(nearestMarker(dots, box, rect, box.width, box.height)).toBeUndefined();
+    expect(nearestMarker([], box, rect, next.x, next.y)).toBeUndefined();
+    expect(nearestMarker(dots, box, { ...rect, width: 0 }, next.x, next.y)).toBeUndefined();
+  });
+});

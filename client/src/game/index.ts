@@ -8,9 +8,10 @@
 // ---------------------------------------------------------------------------
 
 import Phaser from "phaser";
-import type { Direction, Floor, PlayerSnapshot, PresenceState } from "@pixeloffice/shared";
+import type { Direction, PlayerSnapshot, PresenceState } from "@pixeloffice/shared";
 import { BG_COLOR_NUM } from "./constants";
 import { OfficeScene } from "./scene";
+import type { DisplayFloor } from "../floor-display";
 import type { FloorRenderer } from "../floor-view";
 
 export interface OfficeGameHandle extends FloorRenderer {
@@ -54,14 +55,9 @@ export interface OfficeGameHandle extends FloorRenderer {
 export interface CreateGameOptions {
   parent: HTMLElement;
   self: PlayerSnapshot; // the game creates and controls the local avatar itself
-  /**
-   * The geometry of the player's current floor (multi-floor support). OPTIONAL
-   * and backward-compatible: when omitted the game renders the legacy single
-   * office (`buildOfficeMap()`), which matches the default building's Ground
-   * floor — the UI bridge can then call `setActiveFloor()` once it has fetched
-   * the authoritative geometry from `GET /api/maps/active`.
-   */
-  floor?: Floor;
+  /** Legacy geometry may arrive up front. Otherwise defer drawing until the first accepted frame. */
+  floor?: DisplayFloor;
+  waitForFloor?: boolean;
   onLocalMove(x: number, y: number, dir: Direction, moving: boolean): void;
   onAreaChange?(areaName: string): void; // local player entered a named area ("Hallway" when none)
   onInteractPrompt?(prompt: string | null, gameId?: string): void;
@@ -70,6 +66,7 @@ export interface CreateGameOptions {
   onWhiteboardInteract?(department: string): void;
   /** The local user double-clicked their own avatar (open the profile modal). */
   onProfileOpen?(): void;
+  onLocateEnd?(): void;
 }
 
 export function createOfficeGame(opts: CreateGameOptions): Promise<OfficeGameHandle> {
@@ -96,6 +93,7 @@ export function createOfficeGame(opts: CreateGameOptions): Promise<OfficeGameHan
       onAreaChange: (areaName: string) => opts.onAreaChange?.(areaName),
       onInteractPrompt: (prompt: string | null, gameId?: string) => opts.onInteractPrompt?.(prompt, gameId),
       onProfileOpen: () => opts.onProfileOpen?.(),
+      onLocateEnd: () => opts.onLocateEnd?.(),
     };
 
     // Listen for interact event from the scene and bridge it to the UI
@@ -116,7 +114,7 @@ export function createOfficeGame(opts: CreateGameOptions): Promise<OfficeGameHan
     // + callbacks so init() always receives its data.
     game.events.once(Phaser.Core.Events.READY, () => {
       game.scene.add("office", scene, false);
-      game.scene.start("office", { self: opts.self, cb: callbacks, floor: opts.floor });
+      game.scene.start("office", { self: opts.self, cb: callbacks, floor: opts.floor, waitForFloor: opts.waitForFloor });
     });
   });
 }
@@ -168,8 +166,8 @@ function makeHandle(game: Phaser.Game, scene: OfficeScene): OfficeGameHandle {
     setFloorPending(pending) {
       scene.setFloorPending(pending);
     },
-    setActiveFloor(read) {
-      scene.apiLoadFloor(read);
+    setActiveFloor(read, done) {
+      scene.apiLoadFloor(read, done);
     },
     texture(key) {
       const image = game.textures.exists(key) ? game.textures.get(key).getSourceImage() : null;

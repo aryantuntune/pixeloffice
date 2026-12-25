@@ -1,7 +1,7 @@
 import { EventEmitter } from "node:events";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { buildDefaultBuilding, PresenceState, type Building, type PlayerSnapshot } from "@pixeloffice/shared";
-import { FloorView, fetchBuilding, type FloorFrame } from "./floor-view";
+import { FloorView, fetchBuilding } from "./floor-view";
 import { OfficeScene } from "./game/scene";
 import { Store } from "./ui/state";
 
@@ -30,10 +30,14 @@ function deferred() {
   return { promise, resolve, reject };
 }
 
+function arrive(store: Store, selfFloorId: string) {
+  store.changeFloor({ selfFloorId, x: 12, y: 14, dir: "up", players: [], events: [] });
+}
+
 function fixture(reducedMotion = false) {
   const store = new Store("self");
   store.upsertPlayer(player("self"));
-  store.setSelfFloor("floor-2");
+  arrive(store, "floor-2");
   const camera = Object.assign(new EventEmitter(), {
     fadeIn: vi.fn(), fadeOut: vi.fn(), fadeEffect: { reset: vi.fn() },
     panEffect: { isRunning: false, reset: vi.fn(), destination: { x: 48, y: 96 } },
@@ -42,7 +46,7 @@ function fixture(reducedMotion = false) {
     width: 1440, height: 900, displayWidth: 960, displayHeight: 600,
   });
   const scene = new OfficeScene();
-  Object.assign(scene, { cameras: { main: camera } });
+  Object.assign(scene, { cameras: { main: camera }, map: buildDefaultBuilding().floors[2] });
   scene.apiSetReducedMotion(reducedMotion);
   const rebuild = vi.fn();
   scene["rebuildForFloor"] = rebuild;
@@ -54,16 +58,16 @@ function fixture(reducedMotion = false) {
     loads.push(call);
     return call.promise;
   });
-  const onSwap = vi.fn();
+  const onSwap = vi.spyOn(store, "acceptFloor");
   const onUnavailable = vi.fn();
   const handles = { conn: {}, game: scene, store };
   const active = { ...handles };
   const view = new FloorView({
-    store, load, onSwap, onUnavailable,
+    store, load, onUnavailable,
     isActive: () => active.conn === handles.conn && active.game === scene && active.store === store,
     game: {
       setFloorPending: (pending) => scene.setFloorPending(pending),
-      setActiveFloor: (read: () => FloorFrame | null) => scene.apiLoadFloor(read),
+      setActiveFloor: (read, done) => scene.apiLoadFloor(read, done),
     },
   });
   return { active, store, scene, camera, rebuild, loads, signals, onSwap, onUnavailable, view };
@@ -189,12 +193,12 @@ describe("active building and scene handoff", () => {
   it("reuses a pending welcome fetch and renders only the latest elevator destination", async () => {
     const { view, store, camera, loads, rebuild } = fixture();
     const welcome = view.show("welcome");
-    store.setSelfFloor("ground");
+    arrive(store, "ground");
     const change = view.show("floor");
     expect(loads).toHaveLength(1);
     loads[0].resolve(building("HQ"));
     await Promise.all([welcome, change]);
-    store.setSelfFloor("floor-1");
+    arrive(store, "floor-1");
     await view.show("floor");
     expect(camera.listenerCount("black")).toBe(1);
     camera.emit("black");
@@ -250,7 +254,7 @@ describe("active building and scene handoff", () => {
     await welcome;
     expect(camera.listenerCount("black")).toBe(1);
     scene.apiSetReducedMotion(true);
-    store.setSelfFloor("ground");
+    arrive(store, "ground");
     await view.show("floor");
     expect(camera.fadeEffect.reset).toHaveBeenCalledTimes(1);
     expect(camera.listenerCount("black")).toBe(0);
@@ -280,6 +284,96 @@ describe("active building and scene handoff", () => {
     expect(camera.fadeOut).not.toHaveBeenCalled();
     expect(scene["floorPending"]).toBe(false);
     expect(onUnavailable).toHaveBeenLastCalledWith(false);
+  });
+
+  it.each([true, false])("publishes geometry only after a successful rebuild, then invalidates on disconnect (reduced %s)", async reduced => {
+    const { store, view, scene, rebuild, camera, loads, onUnavailable } = fixture(reduced);
+    const load = async (reason: "welcome" | "retry", name: string) => {
+      const pending = view.show(reason);
+      loads.at(-1)!.resolve(building(name));
+      await pending;
+      if (!reduced) camera.emit("black");
+    };
+    const during: unknown[] = [];
+    rebuild.mockImplementationOnce(() => {
+      during.push(store.get().floor, store.get().selfArea, scene["floorPending"]);
+      store.setInteractPrompt("stale");
+      throw new Error("missing texture");
+    });
+    await load("welcome", "broken");
+    expect(during).toEqual([null, null, true]);
+    expect(store.get()).toMatchObject({ floor: null, selfArea: null, interactPrompt: null });
+    expect(scene["floorPending"]).toBe(true);
+    expect(onUnavailable).toHaveBeenLastCalledWith(true);
+    await load("retry", "fixed");
+    expect(store.get().floor?.name).toBe("fixed");
+    expect(scene["floorPending"]).toBe(false);
+    store.setInteractPrompt("New floor");
+    view.dispose();
+    expect(store.get()).toMatchObject({ floor: null, selfArea: null, interactPrompt: null });
+    expect(scene["floorPending"]).toBe(true);
+  });
+
+  it("reads a frame without effects and ignores an old acknowledgement on the same floor", async () => {
+    const { view, store, loads, scene } = fixture();
+    const callbacks: Parameters<OfficeScene["apiLoadFloor"]>[] = [];
+    scene.apiLoadFloor = (...args) => { callbacks.push(args); };
+    for (const name of ["Before", "After"]) {
+      const change = view.show("publication");
+      loads.at(-1)!.resolve(building(name));
+      await change;
+      const [read] = callbacks.at(-1)!;
+      expect(read()?.floor.name).toBe(name);
+      expect(read()?.floor.name).toBe(name);
+      expect(store.get().floor).toBeNull();
+      expect(scene["floorPending"]).toBe(true);
+    }
+    callbacks[0][1](true);
+    expect(callbacks[0][0]()).toBeNull();
+    expect(store.get().floor).toBeNull();
+    callbacks[1][1](true);
+    expect(store.get().floor?.name).toBe("After");
+    expect(scene["floorPending"]).toBe(false);
+    const next = view.show("publication");
+    expect(store.get().floor).toBeNull();
+    expect(store.get().selfArea).toBeNull();
+    loads[2].reject(new Error("outage"));
+    await next;
+    expect(store.get().floor).toBeNull();
+    expect(store.self()?.name).toBe("self");
+  });
+
+  it("does not guess a modern floor or accept an invalid self tile", async () => {
+    const { view, store, loads, scene, rebuild, onUnavailable } = fixture(true);
+    store.upsertPlayer({ ...player("self"), floorId: undefined });
+    await view.show("welcome");
+    expect(loads).toHaveLength(0);
+    expect(onUnavailable).toHaveBeenLastCalledWith(true);
+    store.upsertPlayer({ ...player("self"), x: -1 });
+    const next = view.show("retry");
+    loads[0].resolve(building("HQ"));
+    await next;
+    expect(scene["floorPending"]).toBe(true);
+    expect(rebuild).not.toHaveBeenCalled();
+    expect(onUnavailable).toHaveBeenLastCalledWith(true);
+  });
+
+  it("cancels a departing player's Locate and rejects camera actions during a handoff", () => {
+    const { scene, camera } = fixture();
+    const onLocateEnd = vi.fn(), remove = vi.fn(), locate = vi.fn();
+    Object.assign(scene, {
+      cb: { onLocateEnd }, locating: { sessionId: "leaving", resume: { remove } },
+      portals: [{ x: 2, y: 4 }], locate,
+    });
+    scene.apiRemovePlayer("leaving");
+    expect(remove).toHaveBeenCalledOnce();
+    expect(onLocateEnd).toHaveBeenCalledOnce();
+    expect(camera.panEffect.reset).toHaveBeenCalledOnce();
+    scene.setFloorPending(true);
+    scene["avatars"].set("self", { sprite: { x: 12, y: 14 } } as never);
+    scene.apiPanToPlayer("self");
+    expect(scene.apiPanToNearestPortal()).toBe(false);
+    expect(locate).not.toHaveBeenCalled();
   });
 });
 
