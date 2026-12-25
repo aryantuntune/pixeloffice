@@ -86,7 +86,7 @@ function defaultClientAppUrl(env: NodeJS.ProcessEnv): string {
   }
 }
 
-/** Build a JwtService (exposed so callers can reuse its secret for state). */
+/** Construct only completely configured providers. */
 function buildProviders(
   env: NodeJS.ProcessEnv,
 ): Map<OAuthProviderId, OAuthProvider> {

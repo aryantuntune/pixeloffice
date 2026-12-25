@@ -2105,6 +2105,48 @@ body:not(.office-route) #login-root {
   to   { transform: translate(-50%, -50%) rotate(360deg); }
 }
 
+/* The account identifier appears only in the signed-in user's own editor. */
+.profile-overlay .login-card {
+  max-height: calc(100vh - 24px);
+  max-height: calc(100dvh - 24px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
+
+.profile-overlay .profile-cancel,
+.profile-overlay .profile-logout { color: #fff; box-shadow: none; }
+.profile-overlay .profile-cancel { background: #39424f; }
+.profile-overlay .profile-logout { background: #7a2f2f; }
+.profile-overlay .login-swatches { gap: 6px; }
+.profile-account {
+  font-size: 13px;
+  color: var(--text);
+  border-top: 1px solid var(--border);
+  padding-top: 8px;
+}
+.profile-account summary { cursor: pointer; padding: 5px 0; font-weight: 600; }
+.profile-account p { margin: 4px 0 10px; line-height: 1.45; color: var(--muted); }
+.profile-account p:empty { margin: 0; }
+.profile-account > div { display: flex; gap: 6px; }
+.profile-account input, .profile-account button {
+  min-height: 38px;
+  border-radius: 8px;
+  color: var(--text);
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  padding: 7px 9px;
+}
+.profile-account input { flex: 1; min-width: 0; font: 13px monospace; user-select: text; }
+.profile-account button { cursor: pointer; font: inherit; font-weight: 600; }
+.profile-account button:hover { border-color: var(--accent); }
+.profile-account :focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+
+@media (max-height: 620px), (max-width: 360px) {
+  .profile-overlay .login-card { padding: 18px 16px; }
+  .profile-overlay .login-form { gap: 10px; }
+}
+
 .login-card {
   position: relative;
   z-index: 1;

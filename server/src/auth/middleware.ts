@@ -31,14 +31,14 @@ export function requireAuth(jwt: JwtService): RequestHandler {
     const token = bearerToken(req);
     if (!token) {
       res.status(401).json({
-        error: "You're not signed in. Please sign in with greytHR to continue.",
+        error: "Please sign in to your office to continue.",
       });
       return;
     }
     const session = jwt.tryVerify(token);
     if (!session) {
       res.status(401).json({
-        error: "Your session has expired. Please sign in with greytHR again.",
+        error: "Your session has expired. Please sign in again.",
       });
       return;
     }

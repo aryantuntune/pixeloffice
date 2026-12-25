@@ -50,7 +50,7 @@ describe("provider-owned invitation addresses", () => {
   });
 
   async function callback(code: string, calendarId?: string) {
-    const state = createState(container.authConfig.stateSecret, { userId: calendarId });
+    const state = createState(container.authConfig.stateSecret, { userId: calendarId, provider: calendarId ? undefined : "google" });
     const response = await fetch(base + "/api/auth/google/callback?" + new URLSearchParams({ state, code }),
       { redirect: "manual" });
     return response.headers.get("location") ?? "";
@@ -93,7 +93,7 @@ describe("provider-owned invitation addresses", () => {
     let finish!: (result: OAuthIdentity) => void;
     exchange.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
     const pending = callback("slow");
-    await vi.waitFor(() => expect(exchange).toHaveBeenCalledWith("slow"));
+    await vi.waitFor(() => expect(exchange).toHaveBeenCalledWith("slow", expect.any(String)));
     expect(await callback("fast")).toContain("#token=");
     finish({ ...identity, email: "earlier@example.invalid" });
     expect(await pending).toMatch(/#error=sign_in_superseded$/);

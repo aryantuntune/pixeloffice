@@ -210,10 +210,6 @@ export function createAuthRouter(deps: AuthRouterDeps): Router {
       return;
     }
 
-    if (state.userId !== undefined) {
-      res.status(400).json({ error: "Invalid sign-in state" });
-      return;
-    }
     let identity, revision;
     try {
       revision = await users.beginSignIn();

@@ -376,6 +376,8 @@ async function boot(conn: Connection, welcome: WelcomePayload, attendanceReview:
         conn.connectionState !== "online" || conn.sessionId !== self.sessionId) return;
     profileEditor.open({
       parent: hudRoot,
+      account: token && typeof welcome.accountIdEligible === "boolean" ?
+        { id: welcome.self.userId, eligible: welcome.accountIdEligible } : undefined,
       current: { name: self.name, department: self.department, avatarId: self.avatarId },
       onSave: (draft) => {
         if (activeConn !== conn || store !== localStore || game !== localGame ||

@@ -22,8 +22,9 @@ export interface ProfileDraft {
 export interface ProfileModalOptions {
   parent: HTMLElement;
   current: ProfileDraft;
+  account?: { id: string; eligible: boolean };
   onSave(profile: ProfileDraft): void;
-  /** Log out: end the greytHR session and return to the sign-in screen. */
+  /** Return to sign-in, ending a linked greytHR session where available. */
   onLogout?(): void;
 }
 
@@ -54,6 +55,54 @@ export class ProfileEditor {
   }
 }
 
+/** The authenticated user can share only this ID with their administrator.
+ * The value comes from the private welcome and never enters profile updates. */
+function accountDetails(account: NonNullable<ProfileModalOptions["account"]>): HTMLDetailsElement {
+  const details = document.createElement("details");
+  details.className = "profile-account";
+  const label = document.createElement("summary");
+  label.textContent = "Account ID";
+  const note = document.createElement("p");
+  details.append(label, note);
+  if (!account.eligible) {
+    note.textContent = "This sign-in cannot be used for an ID-based role. Ask your administrator to check your sign-in provider.";
+    return details;
+  }
+  note.textContent = "Share this ID privately with your office administrator to request access.";
+  const row = document.createElement("div");
+  const id = document.createElement("input");
+  id.type = "text";
+  id.readOnly = true;
+  id.value = account.id;
+  id.spellcheck = false;
+  id.autocomplete = "off";
+  id.setAttribute("aria-label", "Your account ID");
+  id.addEventListener("click", () => id.select());
+  id.addEventListener("keydown", event => {
+    if (event.key === "Enter") event.preventDefault();
+  });
+  const copy = document.createElement("button");
+  copy.type = "button";
+  copy.textContent = "Copy ID";
+  const status = document.createElement("p");
+  status.setAttribute("role", "status");
+  copy.addEventListener("click", async () => {
+    if (!details.isConnected || !details.open) return;
+    try {
+      await navigator.clipboard.writeText(account.id);
+      status.textContent = "Account ID copied.";
+    } catch {
+      if (!details.isConnected || !details.open) return;
+      id.focus();
+      id.select();
+      status.textContent = "Copy the selected ID manually.";
+    }
+  });
+  row.append(id, copy);
+  details.append(row, status);
+  return details;
+}
+
 function openProfileModal(opts: ProfileModalOptions, onClose: () => void): ProfileModalHandle {
   let closed = false;
 
@@ -61,7 +110,7 @@ function openProfileModal(opts: ProfileModalOptions, onClose: () => void): Profi
     ? opts.current.avatarId
     : AVATAR_IDS[0];
 
-  // --- overlay + card (inline styles so no styles.css change is required) ---
+  // --- overlay + card ---
   const overlay = document.createElement("div");
   overlay.className = "profile-overlay";
   Object.assign(overlay.style, {
@@ -151,8 +200,7 @@ function openProfileModal(opts: ProfileModalOptions, onClose: () => void): Profi
 
   const cancel = document.createElement("button");
   cancel.type = "button";
-  cancel.className = "login-submit";
-  cancel.style.background = "#39424f";
+  cancel.className = "login-submit profile-cancel";
   cancel.textContent = "Cancel";
 
   const save = document.createElement("button");
@@ -163,11 +211,10 @@ function openProfileModal(opts: ProfileModalOptions, onClose: () => void): Profi
 
   actions.append(cancel, save);
 
-  // Log out — ends your greytHR session (server-side) and returns to sign-in.
+  // Return to the configured sign-in choices.
   const logout = document.createElement("button");
   logout.type = "button";
-  logout.className = "login-submit";
-  logout.style.background = "#7a2f2f";
+  logout.className = "login-submit profile-logout";
   logout.style.marginTop = "4px";
   logout.textContent = "Log out";
   logout.addEventListener("click", () => {
@@ -178,7 +225,9 @@ function openProfileModal(opts: ProfileModalOptions, onClose: () => void): Profi
 
   const form = document.createElement("form");
   form.className = "login-form";
-  form.append(nameLabel, deptLabel, avatarLabel, swatches, actions, logout);
+  form.append(nameLabel, deptLabel, avatarLabel, swatches);
+  if (opts.account) form.append(accountDetails(opts.account));
+  form.append(actions, logout);
 
   card.append(title, subtitle, form);
   overlay.appendChild(card);
