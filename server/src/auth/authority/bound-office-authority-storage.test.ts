@@ -1,0 +1,244 @@
+import { EventEmitter } from "node:events";
+import type { QueryResultRow } from "pg";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { Database } from "../../persistence/database";
+import { companyId } from "../company/identity";
+import { prepareBoundOfficeAuthorityStorage } from "./bound-office-authority-storage";
+import { bindAuthorityStorage, BoundedTransactions, type AuthorityBoundClient, type AuthorityBindingOptions, type BoundOfficeAuthorityStorage } from "./bound-authority-storage.internal";
+import { OfficeAuthorityUnavailable } from "./office-authority.repository";
+
+const issuer = "https://fixture.example.test", owner = companyId(issuer, "owner"), member = companyId(issuer, "member");
+const expected = { database: "fixture_database", role: "fixture_role", schema: "fixture_schema", issuer, owners: [owner], roles: { company: (id: string) => id === owner ? "superadmin" as const : "member" as const } } satisfies AuthorityBindingOptions;
+const base = Object.freeze({ database_name: expected.database, role_name: expected.role, session_role: expected.role, schema_name: expected.schema,
+  database_oid: "11", role_oid: "12", schema_oid: "13", authority_oid: "14", sequence_oid: "15", users_oid: "16", users_sequence_oid: "17", version_num: "160006", compatible: true });
+const users = { database: expected.database, role: expected.role, schema: expected.schema, owner: "fixture_migration_owner", namespace: "13", relation: "16", primary: "18", legacy: null, replacement: "19", sequence: "17", compatible: true, attested: true, legacy_ok: false, replacement_ok: true, sequence_ok: true };
+const authority = { database_oid: "11", role_oid: "12", schema_oid: "13", authority_oid: "14", sequence_oid: "15", compatible: true };
+const generic = /Office authorization storage is unavailable/;
+const qresult = (rows: unknown[], command = "SELECT") => ({ rows, command });
+function deferred<T>() { let resolve!: (value: T) => void; const promise = new Promise<T>(yes => { resolve = yes; }); return { promise, resolve }; }
+class FakeClient extends EventEmitter implements AuthorityBoundClient {
+  readonly statements: string[] = [];
+  readonly releases: boolean[] = [];
+  constructor(private readonly answer: (sql: string) => Promise<unknown>) { super(); }
+  async query<R extends QueryResultRow>(sql: string): Promise<{ rows: R[]; command: string }> {
+    this.statements.push(sql); return await this.answer(sql) as { rows: R[]; command: string };
+  }
+  release(discard = false) { this.releases.push(discard); }
+}
+const bindings: BoundOfficeAuthorityStorage[] = [];
+afterEach(() => { for (const b of bindings.splice(0)) b.close(); vi.useRealTimers(); });
+function fixture(limits: { budgetMs?: number; maxPending?: number } = {}) {
+  let mono = 1000;
+  const hooks = {
+    compact: async () => qresult([base] as unknown[]),
+    users: async () => qresult([users] as unknown[]),
+    authority: async () => qresult([authority] as unknown[]),
+    commit: async () => qresult([], "COMMIT"),
+    read: async () => qresult([{ subject: member, revision: "1", enabled: true }]),
+  };
+  const answer = async (sql: string): Promise<unknown> => {
+    if (sql.startsWith("BEGIN")) return qresult([], "BEGIN");
+    if (sql.startsWith("SET LOCAL")) return qresult([], "SET");
+    if (sql === "COMMIT") return hooks.commit();
+    if (sql.includes("server_version_num")) return hooks.compact();
+    if (sql.includes("users_invitation_email_idx")) return hooks.users();
+    if (sql.includes("users_invitation_revision_seq") && sql.includes("s.last_value")) return qresult([{ ready: true }]);
+    if (sql.includes("WITH target AS") && sql.includes("office_subject_authority")) return hooks.authority();
+    if (sql.includes("ORDER BY a.revision DESC")) return qresult([]);
+    if (sql === "SELECT last_value::text AS last_value, is_called FROM office_authority_revision_seq") return qresult([{ last_value: "1", is_called: false }]);
+    if (sql.startsWith("SELECT subject, enabled")) return hooks.read();
+    throw Error("private synthetic driver detail");
+  };
+  const clients: FakeClient[] = [];
+  const makeClient = () => { const client = new FakeClient(answer); clients.push(client); return client; };
+  const checkout = vi.fn(async () => makeClient());
+  const bind = async (options: AuthorityBindingOptions = expected) => {
+    const binding = await bindAuthorityStorage(checkout, { ...options, monotonicNow: () => mono }, limits);
+    bindings.push(binding); return binding;
+  };
+  return { hooks, checkout, clients, makeClient, bind, advance: (ms: number) => { mono += ms; } };
+}
+
+const isPrivateRead = (sql: string) => sql.startsWith("SELECT subject, enabled");
+
+describe("unwired exact PostgreSQL office authority binding", () => {
+  it("rejects a structural or real legacy Database before any checkout", async () => {
+    const checkout = vi.fn();
+    await expect(prepareBoundOfficeAuthorityStorage({ connect: checkout } as unknown as Database, expected)).rejects.toThrow(generic);
+    expect(checkout).not.toHaveBeenCalled();
+    const legacy = new Database({ connectionString: "postgresql://synthetic:synthetic@127.0.0.1:5432/fixture_database", autoMigrate: false }, {});
+    try {
+      const spy = vi.spyOn(legacy, "connect");
+      await expect(prepareBoundOfficeAuthorityStorage(legacy, expected)).rejects.toThrow(generic);
+      expect(spy).not.toHaveBeenCalled();
+    } finally { await legacy.end(); }
+  });
+
+  it("attests actual user and authority catalogs in one read-only checkout; runtime uses one compact check and verifies COMMIT", async () => {
+    const f = fixture(), binding = await f.bind();
+    expect(Object.isFrozen(binding)).toBe(true);
+    expect(Object.keys(binding).sort()).toEqual(["close", "repository"]);
+    expect(f.checkout).toHaveBeenCalledTimes(1);
+    const init = f.clients[0];
+    expect(init.statements[0]).toBe("BEGIN ISOLATION LEVEL READ COMMITTED READ ONLY");
+    expect(init.statements.filter(s => s.includes("server_version_num"))).toHaveLength(2);
+    expect(init.statements.filter(s => s.includes("WITH target AS"))).toHaveLength(3);
+    expect(init.statements.at(-1)).toBe("COMMIT"); expect(init.releases).toEqual([false]);
+    expect(init.statements.every(s => /^(BEGIN|SET LOCAL (statement_timeout|lock_timeout|idle_in_transaction_session_timeout)|SELECT|WITH|COMMIT)\b/.test(s.trim()))).toBe(true);
+    expect(init.statements.join("\n")).not.toMatch(/\b(nextval|setval|CREATE|INSERT INTO|SET LOCAL search_path|UPDATE office_subject_authority)\b/i);
+    expect(await binding.repository.read(member)).toEqual({ subject: member, revision: "1", enabled: true });
+    const runtime = f.clients[1];
+    expect(runtime.statements[0]).toBe("BEGIN ISOLATION LEVEL READ COMMITTED");
+    expect(runtime.statements.filter(s => s.includes("server_version_num"))).toHaveLength(1);
+    expect(runtime.statements.filter(isPrivateRead)).toHaveLength(1);
+    expect(runtime.statements.some(s => s.includes("WITH target AS"))).toBe(false);
+    expect(runtime.statements.at(-1)).toBe("COMMIT"); expect(runtime.releases).toEqual([false]);
+    binding.close(); binding.close();
+    await expect(binding.repository.read(member)).rejects.toThrow(generic);
+    expect(f.checkout).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    { schema: "public" }, { schema: "pg_temp" }, { schema: "wrong, public" }, { schema: "UPPER" },
+    { database: "" }, { role: "bad\nrole" }, { issuer: "http://unverified.test" },
+    { owners: [] }, { owners: [owner, owner] }, { owners: [companyId("https://different.test", "owner")] },
+    { owners: [member] }, { roles: { company: () => "member" as const } },
+  ])("rejects malformed explicit binding/owner options before checkout", async patch => {
+    const f = fixture();
+    await expect(f.bind({ ...expected, ...patch })).rejects.toThrow(generic);
+    expect(f.checkout).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { compatible: false }, { compatible: "true" }, { database_name: "other" }, { role_name: "other" },
+    { session_role: "other" }, { schema_name: "other" }, { version_num: "150025" }, { version_num: "170001" },
+    { version_num: "16000" }, { version_num: 160006 }, { database_oid: "0" }, { role_oid: "4294967296" },
+    { users_oid: null }, { users_sequence_oid: "01" }, { authority_oid: 14 }, { sequence_oid: null },
+  ])("fails closed on inconsistent original connection identity before schema reads", async patch => {
+    const f = fixture(); f.hooks.compact = async () => qresult([{ ...base, ...patch }]);
+    await expect(f.bind()).rejects.toThrow(generic);
+    const client = f.clients[0]; expect(client.releases).toEqual([true]);
+    expect(client.statements.filter(s => s.includes("WITH target AS"))).toHaveLength(0);
+    expect(client.statements).not.toContain("COMMIT"); expect(client.statements).not.toContain("ROLLBACK");
+  });
+
+  it.each([[], [null], [base, base], {}])("rejects malformed driver identity row evidence", async rows => {
+    const f = fixture(); f.hooks.compact = async () => ({ rows, command: "SELECT" }) as ReturnType<typeof qresult>;
+    await expect(f.bind()).rejects.toThrow(generic);
+    expect(f.clients[0].releases).toEqual([true]);
+  });
+
+  it.each([{ relation: "31" }, { namespace: "31" }, { sequence: "31" }, { schema: "other" }, { database: "other" }, { role: "other" }, { compatible: false }])(
+    "requires actual user schema readiness to match the same connection receipt", async patch => {
+      const f = fixture(); f.hooks.users = async () => qresult([{ ...users, ...patch }]);
+      await expect(f.bind()).rejects.toThrow(generic); expect(f.clients[0].releases).toEqual([true]);
+    });
+
+  it.each(["database_oid", "role_oid", "schema_oid", "authority_oid", "sequence_oid"] as const)("requires the actual authority catalog receipt to match %s", async key => {
+    const f = fixture(); f.hooks.authority = async () => qresult([{ ...authority, [key]: "90" }]);
+    await expect(f.bind()).rejects.toThrow(generic); expect(f.clients[0].releases).toEqual([true]);
+  });
+
+  it("refuses a changed compact receipt between initial and final observations", async () => {
+    const f = fixture(); let seen = 0;
+    f.hooks.compact = async () => qresult([{ ...base, users_oid: ++seen === 1 ? "16" : "98" }]);
+    await expect(f.bind()).rejects.toThrow(generic);
+    expect(f.clients[0].statements).not.toContain("COMMIT"); expect(f.clients[0].releases).toEqual([true]);
+  });
+
+  it.each(["database_oid", "role_oid", "schema_oid", "authority_oid", "sequence_oid", "users_oid", "users_sequence_oid", "version_num"] as const)(
+    "does not run private queries on a later checkout with changed %s", async key => {
+      const f = fixture(), binding = await f.bind();
+      f.hooks.compact = async () => qresult([{ ...base, [key]: key === "version_num" ? "160007" : "99" }]);
+      await expect(binding.repository.read(member)).rejects.toThrow(generic);
+      expect(f.clients[1].statements.some(isPrivateRead)).toBe(false); expect(f.clients[1].releases).toEqual([true]);
+      expect(f.clients[1].statements).not.toContain("COMMIT");
+    });
+
+  it("does not acknowledge driver COMMIT answered with ROLLBACK, in initial or ongoing binding", async () => {
+    const a = fixture(); a.hooks.commit = async () => qresult([], "ROLLBACK");
+    await expect(a.bind()).rejects.toThrow(generic); expect(a.clients[0].releases).toEqual([true]);
+    const b = fixture(), binding = await b.bind(); b.hooks.commit = async () => qresult([], "ROLLBACK");
+    await expect(binding.repository.read(member)).rejects.toThrow(generic);
+    expect(b.clients[1].statements.filter(s => s === "COMMIT")).toHaveLength(1);
+    expect(b.clients[1].statements).not.toContain("ROLLBACK"); expect(b.clients[1].releases).toEqual([true]);
+  });
+});
+
+describe("bounded original-pool checkout and transaction ownership", () => {
+  it("retains a timed-out checkout reservation until actual late release; no use or double release", async () => {
+    vi.useFakeTimers(); const f = fixture({ budgetMs: 100, maxPending: 1 }), binding = await f.bind();
+    const entered = deferred<void>(), held = deferred<FakeClient>();
+    f.checkout.mockImplementationOnce(async () => { entered.resolve(); return held.promise; });
+    const pending = binding.repository.read(member), rejected = expect(pending).rejects.toThrow(generic); await entered.promise;
+    await vi.advanceTimersByTimeAsync(100); await rejected;
+    await expect(binding.repository.read(member)).rejects.toThrow(generic); expect(f.checkout).toHaveBeenCalledTimes(2);
+    const late = f.makeClient(); held.resolve(late); await vi.advanceTimersByTimeAsync(0);
+    expect(late.statements).toEqual([]); expect(late.releases).toEqual([true]);
+    expect(await binding.repository.read(member)).toMatchObject({ subject: member });
+  });
+
+  it("destroys a timed-out checked-out client but reserves the underlying query until it actually settles", async () => {
+    vi.useFakeTimers(); const f = fixture({ budgetMs: 100, maxPending: 1 }), binding = await f.bind();
+    const entered = deferred<void>(), held = deferred<ReturnType<typeof qresult>>();
+    f.hooks.compact = async () => { entered.resolve(); return held.promise; };
+    const pending = binding.repository.read(member), rejected = expect(pending).rejects.toThrow(generic); await entered.promise;
+    await vi.advanceTimersByTimeAsync(100); await rejected;
+    expect(f.clients[1].releases).toEqual([true]); await expect(binding.repository.read(member)).rejects.toThrow(generic);
+    expect(f.checkout).toHaveBeenCalledTimes(2); expect(f.clients[1].statements.some(isPrivateRead)).toBe(false);
+    held.resolve(qresult([base])); await vi.advanceTimersByTimeAsync(0);
+    f.hooks.compact = async () => qresult([base]);
+    expect(await binding.repository.read(member)).toMatchObject({ subject: member });
+    expect(f.clients[1].releases).toEqual([true]); expect(f.clients[1].statements).not.toContain("ROLLBACK");
+  });
+
+  it("refuses a delayed successful COMMIT reply at the monotonic deadline even before timeout timer dispatch", async () => {
+    const f = fixture({ budgetMs: 100 }), binding = await f.bind(), entered = deferred<void>(), held = deferred<ReturnType<typeof qresult>>();
+    f.hooks.commit = async () => { entered.resolve(); return held.promise; };
+    const pending = binding.repository.read(member), rejected = expect(pending).rejects.toThrow(generic); await entered.promise;
+    f.advance(100); held.resolve(qresult([], "COMMIT")); await rejected;
+    expect(f.clients[1].releases).toEqual([true]); expect(f.clients[1].statements.at(-1)).toBe("COMMIT");
+    expect(f.checkout).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not dispatch SQL after a late checkout already exceeded a withheld monotonic deadline", async () => {
+    const f = fixture({ budgetMs: 100 }), binding = await f.bind(), entered = deferred<void>(), held = deferred<FakeClient>();
+    f.checkout.mockImplementationOnce(async () => { entered.resolve(); return held.promise; });
+    const pending = binding.repository.read(member), rejected = expect(pending).rejects.toThrow(generic); await entered.promise;
+    f.advance(100); const late = f.makeClient(); held.resolve(late); await rejected;
+    expect(late.statements).toEqual([]); expect(late.releases).toEqual([true]);
+  });
+
+  it("stops on checked-out socket failure without queuing SQL or rollback, and ignores late results", async () => {
+    const f = fixture({ maxPending: 1 }), binding = await f.bind(), entered = deferred<void>(), held = deferred<ReturnType<typeof qresult>>();
+    f.hooks.read = async () => { entered.resolve(); return held.promise; };
+    const pending = binding.repository.read(member), rejected = expect(pending).rejects.toThrow(generic); await entered.promise;
+    f.clients[1].emit("error", Error("private-driver-detail")); await rejected;
+    expect(f.clients[1].releases).toEqual([true]); await expect(binding.repository.read(member)).rejects.toThrow(generic);
+    held.resolve(qresult([{ subject: member, enabled: true, revision: "1" }]));
+    await Promise.resolve(); expect(f.clients[1].statements).not.toContain("COMMIT"); expect(f.clients[1].releases).toEqual([true]);
+  });
+
+  it("keeps a hung operation reservation after timeout, blocks its late SQL and releases one exact client", async () => {
+    vi.useFakeTimers(); const f = fixture(), driver = new BoundedTransactions(f.checkout, () => 1000, { budgetMs: 100, maxPending: 1 });
+    const entered = deferred<void>(), held = deferred<void>();
+    const pending = driver.run(false, async db => { entered.resolve(); await held.promise; return db.query("SELECT forbidden_late"); });
+    const rejected = expect(pending).rejects.toThrow(generic); await entered.promise;
+    await vi.advanceTimersByTimeAsync(100); await rejected;
+    await expect(driver.run(false, async () => true)).rejects.toThrow(generic);
+    held.resolve(); await vi.advanceTimersByTimeAsync(0);
+    expect(f.clients[0].statements).not.toContain("SELECT forbidden_late"); expect(f.clients[0].releases).toEqual([true]);
+    expect(await driver.run(false, async () => true)).toBe(true); driver.close();
+  });
+
+  it("close synchronously fences a pending operation, discards exactly once and never owns the shared pool", async () => {
+    const f = fixture(), driver = new BoundedTransactions(f.checkout);
+    const entered = deferred<void>(), held = deferred<void>();
+    const pending = driver.run(false, async db => { entered.resolve(); await held.promise; return db.query("SELECT forbidden_late"); });
+    const rejected = expect(pending).rejects.toThrow(generic); await entered.promise;
+    driver.close(); driver.close(); await rejected;
+    expect(f.clients[0].releases).toEqual([true]); held.resolve(); await Promise.resolve();
+    expect(f.clients[0].statements).not.toContain("SELECT forbidden_late"); expect(f.clients[0].releases).toEqual([true]);
+    await expect(driver.run(false, async () => true)).rejects.toThrow(generic); expect(f.checkout).toHaveBeenCalledTimes(1);
+  });
+});

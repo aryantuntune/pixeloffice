@@ -49,3 +49,64 @@ The disposable PostgreSQL acceptance suite uses only a literal-loopback
 explicit `TEST_DATABASE_URL`, an exact migration hash and private per-case
 schemas inside rolled-back transactions. Never point it at a production or
 shared database.
+
+
+## Binding the original enterprise database pool (unwired)
+
+The separate `prepareBoundOfficeAuthorityStorage` composer takes only the
+existing genuinely strict enterprise `Database` instance. A private
+checkout capability is minted from that original pool at construction; a
+legacy or structural substitute cannot select it. The composer does not
+parse an alternate DSN, create a pool, change a role/search path, listen,
+bootstrap authority, enroll users, start timers, call an IdP or activate
+routing. No runtime caller selects it yet.
+
+The future trusted caller must supply the intended database, role, exact
+lower-case private schema (not public/system), issuer, and the exact
+issuer-bound owner list from the same role policy used by sign-in.
+A checked-out read-only initial transaction verifies the original
+connection's database/current and session role, PostgreSQL 16 version,
+namespace/search path and absence of even an existing temporary namespace.
+It inspects the real ready user schema and the unmodified authority catalog
+shape on that same transaction, verifies both table/owned-sequence identities
+and confirms a second exact compact receipt before acknowledging startup.
+The original boolean attestation API remains unchanged. OIDs and role/schema
+identifiers remain internal, rather than a public readiness response.
+
+Every later repository transaction checks the same database/role/PG version,
+original path and schema/table/sequence OIDs, including both identity and
+authority relations, before any private reads or mutations. It checks their
+required runtime privileges, not proof of least privilege. An object or
+connection substitution, mismatch or error fails closed; it does not switch
+to a different schema, retry an unknown write, or re-attest changed storage
+automatically. This compact runtime receipt does not repeat the full
+catalog/sequence/progression scan on every request and does not certify an
+in-place administrator DDL/sequence change, a restored/other cluster with
+coincidental OIDs, concurrent external writers or multiple app processes.
+An operator re-attestation/single-process lifecycle and the same reviewed
+pin on the rest of the shared application's checkouts remain prerequisites.
+
+Checkout, statements, trusted callback work and COMMIT share one guarded
+eight-second monotonic budget, with checks before/after asynchronous work;
+a delayed timer cannot turn a stale receipt into success. The existing
+short PostgreSQL lock/statement bounds are retained. At most 64 outstanding
+reservations include driver promises or callbacks which have timed out
+locally but not actually settled; capacity fails closed, never evicts a
+pending one. A late checkout is destroyed once without issuing SQL; a
+failed, uncertain, or timed-out checked-out transaction is destroyed
+without queuing rollback/extra queries or recycling a possibly unfinished
+transaction. Only an explicit driver `COMMIT` command response within the
+budget confirms a result; `ROLLBACK` or lost/late replies are unavailable,
+including an already committed write whose confirmation was lost. Destruction
+does not claim an already dispatched COMMIT was undone. A later explicit
+fresh authorized read must reconcile current state. Closing this binding
+synchronously refuses new work and ends its local attempt ownership; the
+shared Database pool remains owned by its caller.
+
+The additional mandatory PostgreSQL 16 hosted suite uses a dedicated
+fixture database and roles with private schema and original role-level
+search-path settings. It verifies the real strict Database pool, both
+reviewed migrations, no allocations on startup attestation, role/path/temp
+and object substitutions, actual committed-write receipt loss and late
+checkout cleanup. Synthetic fixtures inject delayed callbacks/driver
+responses and malformed evidence without real provider or production data.

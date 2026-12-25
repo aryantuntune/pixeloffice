@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { AuthorityQueries, AuthorityTransactions } from "./office-authority.repository";
-import { inspectOfficeAuthoritySchema } from "./office-authority-schema";
+import { inspectOfficeAuthoritySchema, inspectOfficeAuthoritySchemaOnConnection } from "./office-authority-schema";
 
 const row = {
   database_oid: "19", role_oid: "22", schema_oid: "31",
@@ -43,6 +43,17 @@ describe("unwired authority schema attestation", () => {
       expect(sql.trim()).toMatch(/^(WITH|SELECT)\b/i);
       expect(sql).not.toMatch(/\b(nextval|setval|CREATE SCHEMA|ALTER TABLE|DROP TABLE|INSERT INTO|UPDATE office_subject_authority)\b/i);
     }
+  });
+
+  it("provides an internal exact matcher without serializing schema receipt identifiers", async () => {
+    const f = fixture([[row], [], sequence("1", false), [row]]);
+    const result = await f.tx.transaction(db => inspectOfficeAuthoritySchemaOnConnection(db, "office_fixture"));
+    expect(result.ready).toBe(true);
+    if (!result.ready) throw Error();
+    expect(result.receipt.matches(row)).toBe(true);
+    expect(result.receipt.matches({ ...row, sequence_oid: "99" })).toBe(false);
+    expect(JSON.stringify(result)).toBe('{"ready":true,"receipt":{}}');
+    expect(Object.isFrozen(result.receipt)).toBe(true);
   });
 
   it.each(["", "pg_catalog", "pg_temp_1", "information_schema", "public, evil", "UPPER", "x".repeat(64), "x;DROP TABLE a"])(
