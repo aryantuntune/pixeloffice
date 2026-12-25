@@ -109,7 +109,7 @@ There is **no `@colyseus/schema` state sync** — everything is plain JSON messa
 | HR / attendance | `integrations/hr/{hr-adapter,mock-greythr.adapter,greythr-ess-attendance.adapter,attendance.service}.ts`, `integrations/greythr/greythr-ess.client.ts` | `HrAdapter` interface; framework-free explicit-action attendance state machine; greytHR ESS client (single egress). |
 | Location | `location/{floor-location.adapter,ssid-floor,floor-sync.service}.ts`, `http/location.routes.ts` | Opt-in classification, one-use tickets and an optional companion bound to one live consent. |
 | Maps | `maps/{open-layouts,layout-repository,live-layout.service}.ts` | `LayoutRepository` with revisioned drafts, published geometry and history. `LiveLayouts` owns the active snapshot. |
-| Games | `games/pool/*` | Server-authoritative 8-ball pool (physics, rules, AI, deterministic PRNG); ping-pong / tic-tac-toe / connect-four live in the room. |
+| Games | `games/pool/*`, `games/paired-tables.ts`, `games/board-match.ts`, `games/pong/*` | Server-authoritative pool, two-player seat lifecycle, board rules and independent ping-pong simulations. The room provides one clock while any court is playing. |
 | Persistence | `persistence/{database,redis,factories}.ts`, `auth/google-token.store.ts`, `repositories/{user.repository,postgres-user.repository}.ts`, `db/init.sql` | Postgres for identities and Redis for Calendar grants behind interfaces, in-memory defaults; factories select + fall back. |
 | HTTP | `http/{admin,auth,hr,maps}.routes.ts`, `http/{rate-limit,static-client}.ts` | Admin/auth/hr/maps REST; token-bucket rate limit; `SERVE_CLIENT` static + SPA fallback. |
 | Lifecycle | `lifecycle/shutdown.ts`, `logging/logger.ts` | Graceful SIGINT/SIGTERM drain; surveillance-free logger. |
@@ -178,13 +178,13 @@ Key flows:
   auto-moves a player.
 - **Floor-scoping** → `PLAYER_*`, `PRESENCE`, `CHAT`, `EMOTE`, `EVENT_*`, `LOCATION`
   go only to clients on the same floor as the subject. `MEETING_STARTED`/`ENDED` are
-  participant-targeted; `GAME_UPDATE` is global (keyed by `gameId`).
+  participant-targeted. Ping-pong and board `GAME_UPDATE` frames go to the seated players and a final update reaches a departing player. Pool has separate delivery.
 - **Meetings** → admin REST seeds the calendar adapter; the tick detects the window and
   sends `MEETING_STARTED` **to participants only**. Nothing moves until `JOIN_MEETING`.
 - **Events** → `EVENT_CREATED` + toast; `JOIN_EVENT` teleports **the sender only** to an
   area anchor and sets `BREAK` via the `EVENT` source.
 - **Games** → `JOIN_GAME` / `LEAVE_GAME` / `GAME_INPUT` drive server-authoritative game
-  state rebroadcast as `GAME_UPDATE`. Stations: `lounge:pool`, `lounge:ping-pong`,
+  state sent as `GAME_UPDATE`. Echo the current `turnId` on controls. A ping-pong match shares one generation across its frames. Stations: `lounge:pool`, `lounge:ping-pong`,
   `lounge:tic-tac-toe`, `lounge:connect-four`.
 - **Floor sync** → `SET_LOCATION_SYNC { enabled, consentId? }` enables a single
   live session. Its private `FLOOR_SYNC_CODE` can carry a short-lived network

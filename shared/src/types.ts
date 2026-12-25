@@ -349,7 +349,8 @@ export interface ActiveGame {
    * a synthetic GamePlayer with sessionId "AI".
    */
   vsAi?: boolean;
-  /** Opaque pool action generation, renewed on each seating, rack or shot. */
+  /** Opaque action generation. Changes on each seating, pool rack or shot,
+   * and accepted board move. Stable for the duration of a ping-pong match. */
   turnId?: number;
 }
 

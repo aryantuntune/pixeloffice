@@ -1,4 +1,18 @@
 import type { WhiteboardElement } from "./types";
+import type { WhiteboardCursor } from "./protocol";
+
+export const BOARD_TIMING = {
+  timeout: 15_000, provisional: 20_000, renew: 20_000, lease: 75_000,
+} as const;
+
+/** Protocol counters fit in the installed codecs' plain unsigned integer range. */
+export function boardId(n: unknown): n is number {
+  return typeof n === "number" && Number.isInteger(n) && n > 0 && n <= 0xffffffff;
+}
+
+export function boardCursor(value: Partial<WhiteboardCursor>): value is WhiteboardCursor {
+  return boardId(value.attemptId) && boardId(value.epoch) && (value.revision === 0 || boardId(value.revision));
+}
 
 /** One drawing record and one bounded update are the largest atomic units.
  * Leave room for the Colyseus message type and the small, typed envelope. */

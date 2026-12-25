@@ -170,6 +170,11 @@
 #ms-hint { color: var(--secondary); min-width: 0; overflow-wrap: anywhere; max-height: 56px; overflow: auto; }
 #ms-hint.ms-alert { color: #ffc581; }
 .ms-shell [data-id="position"] { margin-left: auto; }
+/* Keep the stage still as direction and destination hints wrap or scroll. */
+.ms-shell.ms-preview footer { height: 58px; }
+.ms-shell.ms-preview [data-id="checks"] { display: none; }
+.ms-shell.ms-preview #ms-hint { max-height: 100%; white-space: pre-line; overscroll-behavior: contain; }
+.ms-shell.ms-preview #ms-hint:focus-visible { outline-offset: 0; }
 
 @media (max-width: 1000px), (max-height: 680px) {
   .ms-shell { width: 100vw; height: 100dvh; border: 0; border-radius: 0; }
@@ -218,6 +223,7 @@
   .ms-shell i { margin: 0 2px; }
   .ms-shell [data-id="checks"] { font-size: 12px; }
   .ms-shell footer { padding-block: 2px; line-height: 1.24; }
+  .ms-shell.ms-preview footer { height: 52px; }
   .ms-shell.ms-preview [data-tool="preview"] span { display: inline; }
   .ms-shell.ms-preview :is([data-tool="import"], [data-tool="export"]) { display: none; }
 }

@@ -4,11 +4,15 @@ import { WhiteboardSession, type BoardView } from "./whiteboard-session";
 
 const board = "Engineering";
 const one = { id: "x", version: 2, versionNonce: 80 };
-const chunk = { board, elements: [one], chunkIndex: 0, totalChunks: 1 };
+const address = { board, attemptId: 1 };
+const position = { ...address, epoch: 1, revision: 0 };
+const batch = { ...position, operationId: 1 };
+const afterClear = { ...address, epoch: 2, revision: 1 };
+const chunk = { ...position, elements: [one], chunkIndex: 0, totalChunks: 1 };
 
 function fixture() {
-  const wire = { open: vi.fn(), close: vi.fn(), clear: vi.fn(), update: vi.fn() };
-  const editor = { updateScene: vi.fn(), destroy: vi.fn() };
+  const wire = { open: vi.fn(), confirm: vi.fn(), close: vi.fn(), clear: vi.fn(), update: vi.fn() };
+  const editor = { ready: Promise.resolve(), updateScene: vi.fn(), destroy: vi.fn() };
   const show = vi.fn();
   const factory = vi.fn((_initial: WhiteboardElement[], _change: (elements: WhiteboardElement[]) => void) => editor);
   let ready!: () => void;
@@ -18,7 +22,7 @@ function fixture() {
     fail = () => reject(Error("import"));
   });
   const view: BoardView = { show, load: () => loading };
-  const session = new WhiteboardSession(board, wire, view);
+  const session = new WhiteboardSession(board, wire, view, 1);
   session.start();
   return { wire, editor, factory, session, show, ready, fail };
 }
@@ -28,6 +32,7 @@ async function editing() {
   f.ready();
   f.session.snapshot(chunk);
   await vi.advanceTimersByTimeAsync(1);
+  f.session.ready(position);
   return { ...f, change: f.factory.mock.calls[0][1] };
 }
 
@@ -41,15 +46,19 @@ describe("whiteboard baseline and local edits", () => {
     session.snapshot({ ...chunk, chunkIndex: 1, totalChunks: 2, elements: [second] });
     session.snapshot({ ...chunk, chunkIndex: 1, totalChunks: 2 });
     session.snapshot({ ...chunk, totalChunks: 2 });
-    session.update([{ ...one, versionNonce: 81 }]);
+    session.update({ ...position, revision: 1, elements: [{ ...one, versionNonce: 81 }] });
     session.snapshot(chunk);
     session.requestClear();
     expect(wire.clear).not.toHaveBeenCalled();
     expect(factory).not.toHaveBeenCalled();
     ready();
-    await vi.advanceTimersByTimeAsync(16_000);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(wire.confirm).toHaveBeenCalledWith({ ...position, revision: 1, renew: false });
+    expect(show).toHaveBeenLastCalledWith("loading");
+    session.ready({ ...position, revision: 1 });
     expect(factory.mock.calls[0][0]).toEqual([{ ...one, versionNonce: 81 }, second]);
     expect(show).toHaveBeenLastCalledWith("editing");
+    session.close();
     expect(vi.getTimerCount()).toBe(0);
   });
 
@@ -58,7 +67,7 @@ describe("whiteboard baseline and local edits", () => {
     ready();
     session.snapshot({ ...chunk, totalChunks: 2 });
     await vi.advanceTimersByTimeAsync(15_001);
-    expect(wire.close).toHaveBeenCalledWith(board);
+    expect(wire.close).toHaveBeenCalledWith(address);
     expect(show).toHaveBeenLastCalledWith("failed", "timeout");
     session.snapshot({ ...chunk, totalChunks: 2, chunkIndex: 1 });
     expect(factory).not.toHaveBeenCalled();
@@ -70,7 +79,7 @@ describe("whiteboard baseline and local edits", () => {
     { chunkIndex: NaN }, { elements: Array(401).fill(one) }])("rejects invalid snapshot metadata", bad => {
     const { session, wire, show } = fixture();
     session.snapshot({ ...chunk, ...bad });
-    expect(wire.close).toHaveBeenCalledWith(board);
+    expect(wire.close).toHaveBeenCalledWith(address);
     expect(show).toHaveBeenLastCalledWith("failed", "invalid");
   });
 
@@ -96,11 +105,12 @@ describe("whiteboard baseline and local edits", () => {
     elem.versionNonce++;
     change([elem]);
     await vi.advanceTimersByTimeAsync(151);
-    expect(wire.update).toHaveBeenCalledWith(board, [elem]);
+    expect(wire.update).toHaveBeenCalledWith({ ...batch, elements: [elem] });
+    session.acknowledged({ ...batch, action: "update", result: "applied", revision: 1, elements: [{ ...elem }] });
     elem.version++;
     change([elem]);
     const incoming = { ...one, version: 4, isDeleted: true };
-    session.update([incoming]);
+    session.update({ ...position, revision: 2, elements: [incoming] });
     expect(editor.updateScene).toHaveBeenLastCalledWith([]);
     change([elem, incoming]);
     await vi.advanceTimersByTimeAsync(301);
@@ -110,8 +120,11 @@ describe("whiteboard baseline and local edits", () => {
   it("flushes the last change before close and ignores callbacks after disposal", async () => {
     const { session, change, wire, editor } = await editing();
     change([{ ...one, version: 3 }]);
-    session.close();
+    expect(session.close()).toBe(false);
+    expect(wire.close).not.toHaveBeenCalled();
     change([{ ...one, version: 4 }]);
+    session.acknowledged({ ...batch, action: "update", result: "applied", revision: 1,
+      elements: [{ ...one, version: 3 }] });
     await vi.advanceTimersByTimeAsync(300);
     expect(wire.update).toHaveBeenCalledTimes(1);
     expect(wire.update.mock.invocationCallOrder[0]).toBeLessThan(wire.close.mock.invocationCallOrder[0]);
@@ -136,10 +149,10 @@ describe("whiteboard baseline and local edits", () => {
   it("waits for a confirmed clear and discards the old editor's undo callbacks", async () => {
     const { session, factory, wire, editor, change } = await editing();
     session.requestClear();
-    expect(wire.clear).toHaveBeenCalledWith(board);
+    expect(wire.clear).toHaveBeenCalledWith(batch);
     expect(editor.destroy).not.toHaveBeenCalled();
     expect(JSON.parse(session.exportScene()).elements).toEqual([one]);
-    session.cleared();
+    session.acknowledged({ ...batch, ...afterClear, action: "clear", result: "applied", elements: [] });
     expect(editor.destroy).toHaveBeenCalledTimes(1);
     expect(factory.mock.calls[1][0]).toEqual([]);
     change([{ ...one, version: 999 }]);
@@ -150,10 +163,222 @@ describe("whiteboard baseline and local edits", () => {
   it("keeps work locally when a peer clears during the throttle window", async () => {
     const { wire, session, change, show } = await editing();
     change([{ ...one, version: 4 }]);
-    session.cleared();
+    session.cleared(afterClear);
     await vi.advanceTimersByTimeAsync(500);
     expect(show).toHaveBeenLastCalledWith("failed", "cleared");
     expect(JSON.parse(session.exportScene()).elements[0].version).toBe(4);
     expect(wire.update).not.toHaveBeenCalled();
+  });
+});
+
+describe("whiteboard confirmations and receipts", () => {
+  it("waits for the editor and server and ignores an older attempt on the same board", async () => {
+    const { session, factory, editor, wire, ready, show } = fixture();
+    let render!: () => void;
+    editor.ready = new Promise<void>(resolve => { render = resolve; });
+    ready();
+    session.snapshot({ ...chunk, attemptId: 2, elements: [] });
+    session.ready(position);
+    session.snapshot(chunk);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(factory.mock.calls[0][0]).toEqual([one]);
+    expect(wire.confirm).not.toHaveBeenCalled();
+    render();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(wire.confirm).toHaveBeenCalledWith({ ...position, renew: false });
+    session.ready({ ...position, attemptId: 2 });
+    session.rejected({ ...address, attemptId: 2, action: "open", reason: "closed" });
+    factory.mock.calls[0][1]([{ ...one, version: 4 }]);
+    session.requestClear();
+    await vi.advanceTimersByTimeAsync(250);
+    expect(show).toHaveBeenLastCalledWith("loading");
+    expect(wire.clear).not.toHaveBeenCalled();
+    expect(wire.update).not.toHaveBeenCalled();
+    session.ready(position);
+    expect(show).toHaveBeenLastCalledWith("editing");
+    session.close();
+  });
+
+  it("applies changes that land while Excalidraw is still loading before confirming", async () => {
+    const { session, editor, wire, ready } = fixture();
+    let render!: () => void;
+    editor.ready = new Promise<void>(resolve => { render = resolve; });
+    ready();
+    session.snapshot(chunk);
+    await vi.advanceTimersByTimeAsync(1);
+    const late = { ...one, version: 3 };
+    session.update({ ...position, revision: 1, elements: [late] });
+    expect(editor.updateScene).not.toHaveBeenCalled();
+    expect(wire.confirm).not.toHaveBeenCalled();
+    render();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(editor.updateScene).toHaveBeenCalledOnce();
+    expect(editor.updateScene).toHaveBeenCalledWith([late]);
+    expect(wire.confirm).toHaveBeenCalledWith({ ...position, revision: 1, renew: false });
+    session.close();
+  });
+
+  it("drains multiple frames once in order, then closes without a second submission", async () => {
+    const { session, change, wire, show } = await editing();
+    const first = { ...one, version: 3, text: "a".repeat(130_000) };
+    const last = { ...first, id: "b" };
+    change([first, last]);
+    expect(session.close()).toBe(false);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(wire.update).toHaveBeenCalledTimes(1);
+    session.acknowledged({ ...batch, action: "update", result: "applied", elements: [first], revision: 1 });
+    await vi.advanceTimersByTimeAsync(42);
+    expect(wire.update).toHaveBeenLastCalledWith({ ...batch, operationId: 2, elements: [last], revision: 1 });
+    expect(wire.close).not.toHaveBeenCalled();
+    session.acknowledged({ ...batch, operationId: 2, action: "update", result: "applied", elements: [last], revision: 2 });
+    expect(wire.update).toHaveBeenCalledTimes(2);
+    expect(show).toHaveBeenLastCalledWith("closed");
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("cannot partly overwrite the local copy with an invalid acknowledgement", async () => {
+    const { session, change, show } = await editing();
+    const first = { ...one, version: 3 };
+    const last = { ...first, id: "b" };
+    change([first, last]);
+    await vi.advanceTimersByTimeAsync(151);
+    session.acknowledged({ ...batch, action: "update", result: "applied", revision: 1,
+      elements: [{ ...first, version: 4, x: 12 }, first] });
+    expect(show).toHaveBeenLastCalledWith("failed", "invalid");
+    expect(JSON.parse(session.exportScene()).elements).toEqual([first, last]);
+  });
+
+  it("renews a confirmed editor across a concurrent Clear and uses the fresh epoch", async () => {
+    const { session, factory, wire, show } = await editing();
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(wire.confirm).toHaveBeenLastCalledWith({ ...position, renew: true });
+    session.cleared(afterClear);
+    session.ready(afterClear);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(show).toHaveBeenLastCalledWith("editing");
+    const fresh = { id: "y", version: 1 };
+    factory.mock.calls[1][1]([fresh]);
+    await vi.advanceTimersByTimeAsync(151);
+    expect(wire.update).toHaveBeenCalledWith({ ...afterClear, operationId: 1, elements: [fresh] });
+    session.close(true);
+  });
+
+  it.each(["server", "renewal", "closing"])("fails closed on a lost %s reply", async scenario => {
+    const f = fixture();
+    f.ready();
+    f.session.snapshot(chunk);
+    await vi.advanceTimersByTimeAsync(1);
+    if (scenario !== "server") f.session.ready(position);
+    if (scenario === "renewal") {
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(f.wire.confirm).toHaveBeenLastCalledWith({ ...position, renew: true });
+    }
+    if (scenario === "closing") {
+      f.factory.mock.calls[0][1]([{ ...one, version: 3 }]);
+      expect(f.session.close()).toBe(false);
+      expect(f.session.close()).toBe(false);
+      expect(f.show).toHaveBeenLastCalledWith("closing");
+    }
+    await vi.advanceTimersByTimeAsync(15_001);
+    expect(f.show).toHaveBeenLastCalledWith("failed", "timeout");
+    expect(f.wire.update).toHaveBeenCalledTimes(scenario === "closing" ? 1 : 0);
+    expect(f.editor.destroy).toHaveBeenCalledOnce();
+    expect(f.session.hasLocalEdits).toBe(scenario === "closing");
+    expect(f.wire.close).toHaveBeenCalledTimes(1);
+    if (scenario === "closing") expect(JSON.parse(f.session.exportScene()).elements[0].version).toBe(3);
+    f.session.ready(position);
+    expect(f.session.failed).toBe(true);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("rejects a mixed snapshot, old server and missing live revision before editing", async () => {
+    const a = fixture(), b = fixture(), c = fixture();
+    a.session.snapshot({ ...chunk, totalChunks: 2 });
+    a.session.snapshot({ ...chunk, totalChunks: 2, chunkIndex: 1, revision: 1 });
+    b.session.snapshot({ board, elements: [], totalChunks: 1, chunkIndex: 0 });
+    c.session.snapshot(chunk);
+    c.session.update({ ...position, revision: 2, elements: [one] });
+    for (const f of [a, b, c]) {
+      f.ready();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(f.factory).not.toHaveBeenCalled();
+      expect(f.wire.close).toHaveBeenCalledOnce();
+    }
+    expect(a.show).toHaveBeenLastCalledWith("failed", "invalid");
+    expect(b.show).toHaveBeenLastCalledWith("failed", "upgrade");
+    expect(c.show).toHaveBeenLastCalledWith("failed", "resync");
+  });
+
+  it("adopts the canonical same-version nonce winner and ignores the same receipt after a newer edit", async () => {
+    const { session, change, editor, wire } = await editing();
+    const local = { ...one, versionNonce: 81 }, peer = { ...one, versionNonce: 82 };
+    change([local]);
+    await vi.advanceTimersByTimeAsync(150);
+    session.update({ ...position, elements: [peer], revision: 1 });
+    const ack = { ...batch, action: "update", revision: 1, result: "noop", elements: [peer] } as const;
+    session.acknowledged({ ...ack, elements: [peer] });
+    expect(session.hasLocalEdits).toBe(false);
+    expect(editor.updateScene).toHaveBeenLastCalledWith([peer]);
+    const latest = { ...one, version: 4 };
+    change([latest]);
+    await vi.advanceTimersByTimeAsync(150);
+    session.acknowledged({ ...ack, duplicate: true, elements: [peer] });
+    expect(JSON.parse(session.exportScene()).elements).toEqual([latest]);
+    expect(wire.update).toHaveBeenLastCalledWith({ ...batch, operationId: 2, revision: 1, elements: [latest] });
+    expect(session.hasLocalEdits).toBe(true);
+    session.close(true);
+  });
+
+  it("replaces equal-stamp conflicts without stripping a newer unsent change", async () => {
+    const { session, change, editor, wire } = await editing();
+    const local = { ...one, version: 3, x: 50 }, canonical = { ...local, x: 17 };
+    change([local]);
+    await vi.advanceTimersByTimeAsync(150);
+    const accepted = { ...batch, action: "update" as const, result: "noop" as const, elements: [canonical] };
+    session.acknowledged(accepted);
+    expect(editor.updateScene).toHaveBeenCalledWith([canonical]);
+    change([{ ...local, version: 4 }]);
+    await vi.advanceTimersByTimeAsync(150);
+    const newer = { ...local, version: 5 };
+    change([newer]);
+    session.acknowledged({ ...accepted, operationId: 2, elements: [{ ...canonical, version: 4 }] });
+    await vi.advanceTimersByTimeAsync(41);
+    expect(wire.update).toHaveBeenLastCalledWith({ ...batch, operationId: 3, elements: [newer] });
+    expect(JSON.parse(session.exportScene()).elements).toEqual([newer]);
+    session.close(true);
+  });
+
+  it("waits for the last edit before sending Clear and keeps Close pending through Clear", async () => {
+    const { session, change, wire, show } = await editing();
+    const newer = { ...one, version: 3 };
+    change([newer]);
+    session.requestClear();
+    expect(wire.clear).not.toHaveBeenCalled();
+    expect(session.close()).toBe(false);
+    session.acknowledged({ ...batch, action: "update", result: "applied", revision: 1, elements: [newer] });
+    expect(wire.clear).toHaveBeenCalledWith({ ...batch, operationId: 2, revision: 1 });
+    expect(wire.close).not.toHaveBeenCalled();
+    session.acknowledged({ ...batch, operationId: 2, action: "clear",
+      result: "applied", epoch: 2, revision: 2, elements: [] });
+    expect(show).toHaveBeenLastCalledWith("closed");
+    expect(wire.close).toHaveBeenCalledTimes(1);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("keeps unconfirmed edits when a peer clears and ignores the late ACK, even with multiple queued frames", async () => {
+    const { session, change, wire, show } = await editing();
+    const big = { ...one, text: "a".repeat(130_000), version: 3 };
+    const more = { ...big, id: "y" };
+    change([big, more]);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(wire.update).toHaveBeenCalledTimes(1);
+    session.cleared(afterClear);
+    session.acknowledged({ ...batch, action: "update", result: "applied", revision: 1, elements: [big] });
+    await vi.advanceTimersByTimeAsync(45_000);
+    expect(wire.update).toHaveBeenCalledTimes(1);
+    expect(wire.confirm).toHaveBeenCalledTimes(1);
+    expect(show).toHaveBeenLastCalledWith("failed", "cleared");
+    expect(JSON.parse(session.exportScene()).elements).toEqual([big, more]);
+    expect(vi.getTimerCount()).toBe(0);
   });
 });

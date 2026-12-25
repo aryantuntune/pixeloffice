@@ -38,12 +38,15 @@ export const layoutDriver: LayoutFixtureDriver = {
 };
 
 // Exact reviewed bytes in LF and CRLF checkouts. Changes require reviewing the
-// four unqualified tables and history index before changing either pin.
+// five unqualified tables and history index before changing either pin.
 const REVIEWED = new Set([
-  "f15c6c12804c9ca8e288fa1f959b62549d457dc0fadcd86019045c0cb3c4fb1f",
-  "8b18ca10c39249992f9f92b4f3f8c660d4b0497b685549456c13e5777c1a8b7e",
+  "6a33634b1085a9f5ceb842cc687ac97bc6aa9820a309c8b62e11f7b6fcc713e0",
+  "2ced834fc447d729ce8348b2e7562f4539b15aecaa9a9cc22e04b168b6ed749a",
 ]);
-const TABLES = ["office_layout_drafts", "office_layout_publications", "office_layout_active", "office_layout_receipts"];
+const TABLES = [
+  "office_layout_drafts", "office_layout_publications", "office_layout_active",
+  "office_layout_receipts", "office_layout_processes",
+];
 
 async function reviewedMigration(driver: LayoutFixtureDriver) {
   try {
