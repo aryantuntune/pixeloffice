@@ -15,6 +15,7 @@ interface Configuration {
   origin: TilePos;
   fields: HTMLElement[];
   update(): void;
+  catalog?(choose: () => void): { panel: HTMLElement; browse: HTMLButtonElement };
   resize?(box: Box): void;
   place?(): Placement;
   edit?(): PlacementEdit;
@@ -46,7 +47,36 @@ export function openPlacementDialog(
   if (config.place) fields.append(field("Placement", method), coordinates);
   fields.append(status);
   form.append(fields, submit);
-  dialog.append(row(element("h2", config.title), cancel), form);
+  dialog.append(row(element("h2", config.title), cancel));
+  const catalog = config.catalog?.(() => {
+    dialog.dataset.step = "options";
+    refresh();
+    fields.scrollTop = 0;
+    focusOptions();
+  });
+  if (catalog) {
+    dialog.classList.add("ms-catalog");
+    dialog.dataset.step = "browse";
+    const split = element("div");
+    split.className = "ms-split";
+    split.append(catalog.panel, form);
+    dialog.append(split);
+    catalog.browse.onclick = () => {
+      dialog.dataset.step = "browse";
+      focusCatalog();
+    };
+  } else dialog.append(form);
+
+  function focusCatalog() {
+    const active = catalog?.panel.querySelector<HTMLElement>("button[tabindex='0']");
+    (active ?? catalog?.panel.querySelector("input"))?.focus({ preventScroll: true });
+    active?.scrollIntoView({ block: "nearest" });
+  }
+  function focusOptions() {
+    const first = catalog?.browse.getClientRects().length ? catalog.browse :
+      form.querySelector<HTMLElement>("input:enabled, select:enabled");
+    first?.focus({ preventScroll: true });
+  }
 
   function warn(error: unknown) {
     status.textContent = error instanceof BuildingParseError ? error.errors[0].message :
@@ -62,7 +92,7 @@ export function openPlacementDialog(
   form.oninput = refresh;
   form.onsubmit = event => {
     event.preventDefault();
-    if (!dialog.open || !parent.open) return;
+    if (!dialog.open || !parent.open || !form.getClientRects().length) return;
     try {
       if (config.edit) actions.accept(config.edit());
       else {
@@ -95,7 +125,8 @@ export function openPlacementDialog(
   function show() {
     if (!dialog.isConnected) parent.append(dialog);
     dialog.showModal();
-    form.querySelector<HTMLElement>("select, input")?.focus({ preventScroll: true });
+    if (dialog.dataset.step === "browse") focusCatalog();
+    else focusOptions();
     fields.scrollTop = 0;
   }
   refresh();

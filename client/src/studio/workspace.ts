@@ -4,6 +4,7 @@ import {
 } from "@pixeloffice/shared";
 import type { MapStudioHandle, MapStudioOptions } from "../ui/map-studio";
 import { shell } from "./chrome";
+import { openFurniture } from "./furniture-dialog";
 import { usableSeats } from "./desks";
 import { openDesks } from "./desk-dialog";
 import { openRooms } from "./room-dialog";
@@ -17,7 +18,7 @@ import { openComparison } from "./comparison-dialog";
 import { LinkPlacement } from "./floor-link";
 import { readPlanFile, StudioDocument, UnsupportedPlanField } from "./document";
 import { button, element, inspect } from "./inspector";
-import { blockedBy, editItem, hits, itemKey, itemsFor, shifted, type Box, type Item } from "./items";
+import { editItem, hits, itemKey, itemsFor, moveCheck, shifted, type Box, type Item } from "./items";
 import { ObjectPicker } from "./object-picker";
 import { bindPointer } from "./pointer";
 import { PreviewWalk } from "./preview";
@@ -68,6 +69,7 @@ export function mountWorkspace(parent: HTMLElement, options: MapStudioOptions): 
   let cursor: TilePos | undefined;
   let selected: Item | undefined;
   let ghost: Item | undefined;
+  let drag: { item: Item; check: ReturnType<typeof moveCheck> } | undefined;
   let blocked: string | null = null;
   let mode: "select" | "pan" | "place" = "select";
   let preview: PreviewWalk | undefined;
@@ -121,6 +123,7 @@ export function mountWorkspace(parent: HTMLElement, options: MapStudioOptions): 
   function setMode(next: typeof mode) {
     mode = next;
     ghost = undefined;
+    drag = undefined;
     blocked = null;
     canvas.dataset.mode = preview ? "preview" : mode;
     for (const name of ["select", "pan"]) tool(name).setAttribute("aria-pressed", String(name === mode));
@@ -137,6 +140,7 @@ export function mountWorkspace(parent: HTMLElement, options: MapStudioOptions): 
     inspect(part("inspector"), floor, layers, selected, {
       desk: (item, edit) => configure(openDesks, item, edit), seatCount,
       room: (item, spot) => configure(openRooms, item, spot),
+      furniture: (item, edit) => configure(openFurniture, item, edit),
       destinationName: id => floorById(doc!.plan, id)?.name ?? "Missing floor",
       pick: item => select(item, cursor),
       apply: point => { if (selected) change(selected, point); },
@@ -289,7 +293,7 @@ export function mountWorkspace(parent: HTMLElement, options: MapStudioOptions): 
     const { problem } = aiming.preview;
     const hint = aiming.placement.resize ? "Tap or press Enter to place. Drag to draw a rectangle." :
       "Tap or press Enter to place. Drag to pan.";
-    message(problem ?? hint, !!problem);
+    message(problem ?? aiming.preview.hint ?? hint, !!problem);
     draw();
   }
 
@@ -363,6 +367,7 @@ export function mountWorkspace(parent: HTMLElement, options: MapStudioOptions): 
     for (const [label, note, open] of [
       ["Room or area", "Meeting rooms, cabins and shared spaces", openRooms],
       ["Desks", "A seat or a row of team desks", openDesks],
+      ["Furniture", "Seating, storage, plants and game tables", openFurniture],
     ] as const) {
       const item = button("", () => {
         if (!dialog.open || placementPanel !== dialog) return;
@@ -498,6 +503,13 @@ export function mountWorkspace(parent: HTMLElement, options: MapStudioOptions): 
     select(items.find(i => hits(i, point)), point);
   }
 
+  function previewMove(item: Item, point: TilePos) {
+    if (!doc || (drag?.item === item && ghost?.x === point.x && ghost.y === point.y)) return;
+    if (drag?.item !== item) drag = { item, check: moveCheck(doc.plan, item, items) };
+    ghost = shifted(item, point);
+    blocked = drag.check(ghost);
+  }
+
   const cancelGesture = bindPointer(surface, {
     mode: () => aiming?.placement.resize ? "draw" : preview || picking() ? "preview" : mode,
     rectangle(origin, end, done) {
@@ -529,8 +541,7 @@ export function mountWorkspace(parent: HTMLElement, options: MapStudioOptions): 
         draw();
       }
       if (!item) return;
-      ghost = shifted(item, point);
-      blocked = blockedBy(ghost, items, item);
+      previewMove(item, point);
       message(blocked ?? "Release or tap to place " + item.label + ".", !!blocked);
       draw();
     },
@@ -771,8 +782,7 @@ export function mountWorkspace(parent: HTMLElement, options: MapStudioOptions): 
         cursor = next;
         draw();
       } else if (mode === "place" && selected) {
-        ghost = shifted(selected, next);
-        blocked = blockedBy(ghost, items, selected);
+        previewMove(selected, next);
         message(blocked ?? "Enter to place. Escape cancels.", !!blocked);
         draw();
       } else {

@@ -52,13 +52,13 @@ export class FloorAccess {
 export class PlacementGrid {
   private readonly cells: (string | undefined)[];
 
-  constructor(plan: BuildingJSON, private readonly floor: Floor, items: Item[], ignore?: Item) {
+  constructor(plan: BuildingJSON, private readonly floor: Floor, items: Item[], ignore?: Item, reserveGround = false) {
     if (!plan.floors.includes(floor)) throw new Error("Select this floor again.");
     this.cells = Array(floor.width * floor.height);
     const reserve = (x: number, y: number, name: string) => { this.cells[y * floor.width + x] ??= name; };
     for (const item of items) {
       if (item === ignore || item.layer === "area") continue;
-      if (item.layer === "furniture" && ["rug", "door-mat"].includes(floor.furniture[item.index].kind)) continue;
+      if (!reserveGround && item.layer === "furniture" && ["rug", "door-mat"].includes(floor.furniture[item.index].kind)) continue;
       for (let y = item.y; y < item.y + item.h; y++) {
         for (let x = item.x; x < item.x + item.w; x++) reserve(x, y, item.label);
       }
@@ -98,6 +98,7 @@ export interface PlacementPreview {
   walls?: TilePos[];
   spots?: TilePos[];
   door?: TilePos;
+  hint?: string;
   problem: string | null;
 }
 
