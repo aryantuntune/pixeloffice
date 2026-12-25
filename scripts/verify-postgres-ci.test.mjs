@@ -49,6 +49,7 @@ const expectations = {
     "returns actual advisory try-lock busy without registry queries and re-observes only after release",
     "admits a same-shape copied token before first proof but terminally refuses replacement after the first pin",
     "pins actual primary-key identity independently of the same registry table",
+    "refuses actual concurrent in-place index DDL after the locked catalog receipt before membership can confirm sole",
     "refuses actual registry catalog mutation without a data SELECT: extra column",
     "refuses actual registry catalog mutation without a data SELECT: dropped column",
     "refuses actual registry catalog mutation without a data SELECT: extra index",

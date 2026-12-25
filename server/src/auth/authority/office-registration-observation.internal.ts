@@ -40,6 +40,7 @@ WITH target AS (
      AND t.relnamespace = $2::pg_catalog.oid AND n.nspname = $3
      AND pg_catalog.current_schema() = $3 AND pg_catalog.pg_my_temp_schema() = 0
      AND t.relkind = 'r' AND t.relpersistence = 'p'
+     AND t.relam=(SELECT oid FROM pg_catalog.pg_am WHERE amname='heap' AND amtype='t')
      AND NOT t.relispartition AND NOT t.relrowsecurity AND NOT t.relforcerowsecurity
      AND NOT EXISTS (SELECT FROM pg_catalog.pg_inherits h WHERE t.oid IN (h.inhrelid, h.inhparent))
      AND NOT EXISTS (SELECT FROM pg_catalog.pg_trigger g WHERE g.tgrelid = t.oid)
@@ -147,7 +148,15 @@ export function createRegistrationObservation(connection: RegistrationConnection
         const sole = await local.readSole(db);
         guard();
         if (typeof sole !== "boolean") throw unavailable();
-        return sole ? { kind: "sole", receipt: after } : { kind: "lost" };
+        if (!sole) return { kind: "lost" };
+        // ACCESS SHARE prevents relation replacement, not all in-place DDL
+        // (e.g. CREATE INDEX). Confirm the registry shape/IDs once more
+        // AFTER the bounded row observation. This is not a guarantee
+        // against administrator changes after this last observation.
+        const final = await catalog(db, table, namespace, schema);
+        guard();
+        if (!final || !same(after, final) || (first && !same(final, first))) return { kind: "lost" };
+        return { kind: "sole", receipt: final };
       });
       // readOnly returns only after its exact verified COMMIT. Always fence
       // local stop/close/retirement after that async boundary, even on busy.

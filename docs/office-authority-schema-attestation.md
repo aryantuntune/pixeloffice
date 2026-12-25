@@ -135,8 +135,12 @@ a structural store, an independent pool, a legacy/memory store, or the
 injectable authority test binding do not qualify. One claim per original
 binding and per concrete local registration is irrevocable, even after
 closing/loss. The handle has no raw process UUID, DB identifier, role or OID
-fields. Its `locallyOwned()` predicate is only the exact coordinator/binding
-lifetime, NOT proof of sole durable registration. Nothing invokes this
+fields. The internal layout claim passes its private synthetic/actual UUID
+only as a parameter to the trusted bound query callback; an arbitrary
+in-process callback is not a trust boundary and must never be exposed by
+a route, DTO, public handle or diagnostic. Its `locallyOwned()` predicate is
+only the exact coordinator/binding lifetime, NOT proof of sole durable
+registration. Nothing invokes this
 handle in the runtime, and no registration is created, removed or changed
 by the observation.
 
@@ -147,7 +151,7 @@ layout advisory transaction lock in a separate READ COMMITTED statement;
 a busy lock yields **busy**, never a cached successful observation or a
 queued wait behind publication. The current qualified
 `office_layout_processes` relation is strictly attested as the reviewed
-ordinary permanent one-column UUID primary-key catalog, with required
+ordinary permanent built-in heap one-column UUID primary-key catalog, with required
 SELECT/namespace privileges and no extra behavior, RLS, temporary shadow,
 index, dropped column, rewrite, inheritance, or trigger. The verifier takes
 a short qualified ACCESS SHARE NOWAIT lock on that already-attested
@@ -155,8 +159,12 @@ relation, rechecks its exact shape and table/primary-index identities under
 the lock, then reads only a bounded boolean aggregate over at most two
 rows. No registration UUID (including other process tokens) is returned
 from SQL. A false result means **not sole**; it does not diagnose which
-other/missing registration exists. The original bound identity is checked
-again under the held locks. An unexpected relation lock conflict fails
+other/missing registration exists. Before a positive result the registry
+shape and both OIDs are checked once more AFTER the row observation:
+ACCESS SHARE allows some in-place DDL such as a concurrent administrator
+CREATE INDEX. This last catalog receipt narrows the observation boundary,
+not a guarantee against changes after that receipt. The original bound
+identity is checked again under the held locks. An unexpected relation lock conflict fails
 closed, rather than waiting behind administrator DDL. Only a positive
 confirmed COMMIT, with the exact local coordinator/binding still active,
 may return **sole** for that observation.

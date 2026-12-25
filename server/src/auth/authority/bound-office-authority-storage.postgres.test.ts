@@ -412,6 +412,7 @@ describe.skipIf(!url)("dedicated real PostgreSQL 16 bound office authority stora
 
   describe("current own-registration observation (not registration provenance)", () => {
     const registryRead = (sql: string) => sql.includes("bounded_registry");
+    const registryCatalog = (sql: string) => sql.includes("WITH target AS") && sql.includes("office_layout_processes");
     async function countRegistrations() {
       const { rows } = await database.query("SELECT count(*)::integer AS n FROM office_layout_processes");
       return rows[0].n;
@@ -485,6 +486,7 @@ describe.skipIf(!url)("dedicated real PostgreSQL 16 bound office authority stora
           expect(await witness.observe()).toBe("sole");
           expect(seen.statements[0]).toBe("BEGIN ISOLATION LEVEL READ COMMITTED READ ONLY");
           expect(seen.statements.filter(registryRead)).toHaveLength(1);
+          expect(seen.statements.filter(registryCatalog)).toHaveLength(3);
           expect(seen.statements.filter(sql => sql.includes("server_version_num"))).toHaveLength(2);
           expect(seen.statements.join("\n")).not.toMatch(/INSERT INTO|DELETE FROM|UPDATE office_|DROP TABLE/i);
           expect(seen.statements.at(-1)).toBe("COMMIT");
@@ -586,6 +588,37 @@ describe.skipIf(!url)("dedicated real PostgreSQL 16 bound office authority stora
         expect(await witness.observe()).toBe("lost");
         expect(own.accepting).toBe(true); expect(await countRegistrations()).toBe(1);
       } finally { witness.close(); binding.close(); await drain(own); }
+      expect(await countRegistrations()).toBe(0);
+    }, 20000);
+
+    it("refuses actual concurrent in-place index DDL after the locked catalog receipt before membership can confirm sole", async () => {
+      const own = await layouts(), binding = await prepareBoundOfficeAuthorityStorage(database, expected);
+      const witness = prepareObservedOwnRegistration(binding, own);
+      const reached = deferred<void>(), response = deferred<void>();
+      let reads = 0, changed = false;
+      const seen = await watchNextCheckout(async sql => {
+        if (registryCatalog(sql) && ++reads === 2) { reached.resolve(); await response.promise; }
+      });
+      try {
+        const pending = witness.observe();
+        await Promise.race([reached.promise, pending.then(() => { throw Error("Actual locked registry catalog receipt was not held"); })]);
+        // ACCESS SHARE permits actual CREATE INDEX on another client. No
+        // membership query has yet been sent and the original second
+        // catalog response cannot be treated as the last shape evidence.
+        expect(seen.statements.some(registryRead)).toBe(false);
+        await registryDdl("CREATE INDEX fixture_registry_concurrent ON office_layout_processes(token)");
+        changed = true;
+        response.resolve();
+        expect(await pending).toBe("lost");
+        expect(seen.statements.filter(registryRead)).toHaveLength(1);
+        expect(seen.statements.filter(registryCatalog)).toHaveLength(3);
+        expect(await witness.observe()).toBe("lost");
+        expect(own.accepting).toBe(true);
+      } finally {
+        response.resolve(); seen.restore(); witness.close(); binding.close();
+        if (changed) await registryDdl("DROP INDEX fixture_registry_concurrent");
+        await drain(own);
+      }
       expect(await countRegistrations()).toBe(0);
     }, 20000);
 

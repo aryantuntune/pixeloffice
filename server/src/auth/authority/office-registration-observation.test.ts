@@ -55,12 +55,13 @@ describe("unwired current own-registration observation", () => {
     expect(f.query).not.toHaveBeenCalled();
     expect(await f.witness.observe()).toBe("sole");
     const calls = f.query.mock.calls.map(c => c[0]);
-    expect(calls).toHaveLength(4);
+    expect(calls).toHaveLength(5);
     expect(calls[0]).toContain("pg_try_advisory_xact_lock");
     expect(f.query).toHaveBeenNthCalledWith(1, expect.any(String), [LAYOUT_TRANSACTION_LOCK]);
     expect(catalog(calls[1])).toBe(true);
     expect(calls[2]).toBe('LOCK TABLE ONLY "fixture_schema".office_layout_processes IN ACCESS SHARE MODE NOWAIT');
     expect(calls[3]).toBe(calls[1]);
+    expect(calls[4]).toBe(calls[1]);
     expect(f.query).toHaveBeenNthCalledWith(2, expect.any(String), ['"fixture_schema".office_layout_processes', namespace, schema]);
     expect(f.local.readSole).toHaveBeenCalledOnce();
     expect(await f.witness.observe()).toBe("sole");
@@ -121,6 +122,18 @@ describe("unwired current own-registration observation", () => {
     expect(await f.witness.observe()).toBe("unavailable"); expect(f.local.readSole).not.toHaveBeenCalled();
   });
 
+  it("requires the built-in heap table access method by catalog OID, not a same-handler alternate AM", async () => {
+    const f = fixture();
+    // The actual registry catalog must reject a different table AM even if
+    // the ordinary relation, UUID column and primary-index identities match.
+    f.hooks.catalog = async () => result([]);
+    expect(await f.witness.observe()).toBe("lost");
+    const catalogSql = f.query.mock.calls.find(([sql]) => catalog(sql))?.[0] ?? "";
+    expect(catalogSql).toContain("t.relam=(SELECT oid FROM pg_catalog.pg_am WHERE amname='heap' AND amtype='t')");
+    expect(f.local.readSole).not.toHaveBeenCalled();
+    expect(f.query.mock.calls.some(([sql]) => lock(sql))).toBe(false);
+  });
+
   it("confirmed missing/incompatible registry is terminal, never reads or locks a possible shadow", async () => {
     const f = fixture(); f.hooks.catalog = async () => result([]);
     expect(await f.witness.observe()).toBe("lost");
@@ -136,6 +149,24 @@ describe("unwired current own-registration observation", () => {
     expect(await f.witness.observe()).toBe("lost"); expect(f.local.readSole).not.toHaveBeenCalled();
     expect(f.query.mock.calls.filter(([sql]) => catalog(sql))).toHaveLength(2);
   });
+
+  it.each(["extra catalog behavior", "relation_oid", "primary_oid", "malformed"] as const)(
+    "rechecks the exact registry after membership and rejects %s before reporting sole", async kind => {
+      const f = fixture(); let reads = 0;
+      f.hooks.catalog = async () => {
+        if (++reads < 3) return result([base]);
+        // The first two exact observations are not the final catalog state.
+        expect(f.local.readSole).toHaveBeenCalledOnce();
+        if (kind === "extra catalog behavior") return result([]);
+        if (kind === "malformed") return result([{ ...base, relation_oid: "01" }]);
+        return result([{ ...base, [kind]: "19" }]);
+      };
+      expect(await f.witness.observe()).toBe(kind === "malformed" ? "unavailable" : "lost");
+      expect(reads).toBe(3); expect(f.local.readSole).toHaveBeenCalledOnce();
+      f.hooks.catalog = async () => result([base]);
+      expect(await f.witness.observe()).toBe("lost");
+      expect(f.local.locallyOwned()).toBe(true);
+    });
 
   it.each(["unexpected command", "unexpected rows", "throws"] as const)("refuses unconfirmed relation lock: %s", async kind => {
     const f = fixture();
@@ -159,13 +190,17 @@ describe("unwired current own-registration observation", () => {
     expect(await f.witness.observe()).toBe("unavailable"); expect(await f.witness.observe()).toBe("lost");
   });
 
-  it.each(["try", "catalog", "lock", "sole", "commit"] as const)("one in-flight and no late revival after local stop at %s", async phase => {
+  it.each(["try", "catalog", "lock", "sole", "final catalog", "commit"] as const)("one in-flight and no late revival after local stop at %s", async phase => {
     const f = fixture(), entered = deferred<void>(), held = deferred<void>();
     const pause = async () => { entered.resolve(); await held.promise; };
     if (phase === "try") f.hooks.tryLock = async () => { await pause(); return result([{ locked: true }]); };
     if (phase === "catalog") f.hooks.catalog = async () => { await pause(); return result([base]); };
     if (phase === "lock") f.hooks.lock = async () => { await pause(); return result([], "LOCK"); };
     if (phase === "sole") f.hooks.sole = async () => { await pause(); return true; };
+    if (phase === "final catalog") {
+      let reads = 0;
+      f.hooks.catalog = async () => { if (++reads === 3) await pause(); return result([base]); };
+    }
     if (phase === "commit") f.hooks.after = pause;
     const pending = f.witness.observe(); await entered.promise;
     expect(await f.witness.observe()).toBe("busy"); expect(f.readOnly).toHaveBeenCalledOnce();

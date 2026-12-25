@@ -51,6 +51,7 @@ const required = new Map([
     "returns actual advisory try-lock busy without registry queries and re-observes only after release",
     "admits a same-shape copied token before first proof but terminally refuses replacement after the first pin",
     "pins actual primary-key identity independently of the same registry table",
+    "refuses actual concurrent in-place index DDL after the locked catalog receipt before membership can confirm sole",
     "refuses actual registry catalog mutation without a data SELECT: extra column",
     "refuses actual registry catalog mutation without a data SELECT: dropped column",
     "refuses actual registry catalog mutation without a data SELECT: extra index",
@@ -116,7 +117,7 @@ export function verifyPostgresReport(report) {
     const minimum = path.endsWith("/office-authority-schema.postgres.test.ts") ? 20 :
       path.endsWith("/owned-calendar-grants.postgres.test.ts") ? 9 :
       path.endsWith("/owned-calendar-grant-schema.postgres.test.ts") ? 20 :
-      path.endsWith("/bound-office-authority-storage.postgres.test.ts") ? 30 : 1;
+      path.endsWith("/bound-office-authority-storage.postgres.test.ts") ? 31 : 1;
     const exact = path.endsWith("/owned-calendar-grant-schema.postgres.test.ts") || path.endsWith("/owned-calendar-grants.postgres.test.ts") ||
       path.endsWith("/bound-office-authority-storage.postgres.test.ts");
     if (!Array.isArray(cases) || cases.length < minimum || cases.some(result => result.status !== "passed") ||
