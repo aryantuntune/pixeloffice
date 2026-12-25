@@ -4,6 +4,8 @@
 import type { QueryResultRow } from "pg";
 import { isCompanyId, isIssuer } from "../company/identity";
 import { authorityClock, type AuthorityTime } from "./authority-clock";
+import { authorityRevision } from "./office-authority-claims";
+export { authorityRevision } from "./office-authority-claims";
 
 export interface OfficeAccess {
   readonly subject: string;
@@ -84,9 +86,6 @@ export class OfficeAuthorityUnavailable extends Error {
   constructor() { super("Office authorization storage is unavailable."); this.name = "OfficeAuthorityUnavailable"; }
 }
 
-const MAX = 9223372036854775807n;
-export const authorityRevision = (value: unknown): value is string =>
-  typeof value === "string" && /^[1-9][0-9]{0,18}$/.test(value) && BigInt(value) <= MAX;
 const columns = "subject, enabled, revision::text AS revision";
 
 // A separate lock from schema/user/meeting locks. Serialize the small number

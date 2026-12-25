@@ -12,6 +12,7 @@
 
 import { randomBytes } from "node:crypto";
 import jwt, { type JwtPayload, type SignOptions } from "jsonwebtoken";
+import { officeSessionStamp } from "./authority/office-authority-claims";
 
 /**
  * The ONLY signature algorithm we sign and accept. Pinning this (a) prevents the
@@ -36,6 +37,9 @@ export interface SessionClaims {
   /** Private, server-minted ownership of one greytHR login. */
   hrLoginId?: string;
   hrTenant?: string;
+  /** Private, paired company-office authority revision and login owner. */
+  officeRevision?: string;
+  officeLoginId?: string;
   /**
    * Optional office department, set by IdPs that know it (e.g. greytHR). Used as
    * the initial department; absent on the OAuth/dev paths.
@@ -95,12 +99,18 @@ export class JwtService {
 
   /** Sign a session token from our claims. */
   sign(claims: SessionClaims): string {
+    const stamped = claims.officeRevision !== undefined || claims.officeLoginId !== undefined;
+    const office = officeSessionStamp(claims.sub, claims.officeRevision, claims.officeLoginId);
+    if (stamped && (!office || claims.hrLoginId !== undefined || claims.hrTenant !== undefined)) {
+      throw new Error("Invalid company-office authority stamp");
+    }
     const payload = {
       email: claims.email,
       name: claims.name,
       role: claims.role,
       ...(typeof claims.accountIdEligible === "boolean" && { accountIdEligible: claims.accountIdEligible }),
       ...(claims.hrLoginId && { hrLoginId: claims.hrLoginId, hrTenant: claims.hrTenant }),
+      ...(office ?? {}),
       // Included only when the IdP supplied a department (e.g. greytHR).
       ...(typeof claims.department === "string" ? { department: claims.department } : {}),
     };
@@ -147,6 +157,11 @@ export class JwtService {
       throw new Error("Invalid token: bad role");
     }
 
+    const stamped = decoded.officeRevision !== undefined || decoded.officeLoginId !== undefined;
+    const office = officeSessionStamp(sub, decoded.officeRevision, decoded.officeLoginId);
+    if (stamped && (!office || decoded.hrLoginId !== undefined || decoded.hrTenant !== undefined)) {
+      throw new Error("Invalid token: company-office authority stamp");
+    }
     return {
       sub,
       email,
@@ -154,6 +169,7 @@ export class JwtService {
       role,
       ...(typeof decoded.accountIdEligible === "boolean" && { accountIdEligible: decoded.accountIdEligible }),
       ...(typeof department === "string" ? { department } : {}),
+      ...(office ?? {}),
       ...(/^greythr:.+/.test(sub) && typeof decoded.hrLoginId === "string" && /^[A-Za-z0-9_-]{43}$/.test(decoded.hrLoginId) &&
         typeof decoded.hrTenant === "string" && /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(decoded.hrTenant) &&
         { hrLoginId: decoded.hrLoginId, hrTenant: decoded.hrTenant }),

@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import jwt from "jsonwebtoken";
 import { JwtService, type SessionClaims } from "./jwt.service";
+import { companyId } from "./company/identity";
 
 const claims: SessionClaims = {
   sub: "google:123",
@@ -24,6 +25,33 @@ describe("JwtService", () => {
     expect(v.name).toBe(claims.name);
     expect(v.role).toBe("admin");
     expect(v.exp).toBeGreaterThan(v.iat);
+  });
+
+  it("round-trips paired authority claims only for canonical company subjects, preserving legacy tokens", () => {
+    const service = svc();
+    const company = { ...claims, sub: companyId("https://id.example.test", "Sub") };
+    const officeRevision = "9223372036854775807", officeLoginId = Buffer.alloc(32, 1).toString("base64url");
+    const stamp = { officeRevision, officeLoginId };
+    expect(service.verify(service.sign({ ...company, ...stamp }))).toMatchObject(stamp);
+    expect(service.verify(service.sign(company))).not.toHaveProperty("officeRevision");
+    expect(service.verify(service.sign(claims))).not.toHaveProperty("officeLoginId");
+    for (const bad of [
+      { ...claims, ...stamp },
+      { ...company, officeRevision },
+      { ...company, officeLoginId },
+      { ...company, ...stamp, officeRevision: "01" },
+      { ...company, ...stamp, officeRevision: "9223372036854775808" },
+      { ...company, ...stamp, officeLoginId: "x" },
+      { ...company, ...stamp, hrLoginId: officeLoginId, hrTenant: "test" },
+    ]) {
+      expect(() => service.sign(bad)).toThrow(/authority stamp/i);
+      const { sub, ...payload } = bad;
+      const signed = jwt.sign(payload, "test-secret-xyz", { subject: sub, issuer: "pixeloffice", expiresIn: 300 });
+      expect(service.tryVerify(signed)).toBeNull();
+    }
+    const signedNull = jwt.sign({ email: company.email, role: company.role, officeRevision: null, officeLoginId },
+      "test-secret-xyz", { subject: company.sub, issuer: "pixeloffice", expiresIn: 300 });
+    expect(service.tryVerify(signedNull)).toBeNull();
   });
 
   it("rejects a tampered token", () => {
