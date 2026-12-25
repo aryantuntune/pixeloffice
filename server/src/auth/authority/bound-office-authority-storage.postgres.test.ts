@@ -4,6 +4,7 @@
 // receipts without replacing actual SQL/COMMIT. The CI service is destroyed.
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
+import { performance } from "node:perf_hooks";
 import type { PoolClient, QueryResultRow } from "pg";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { Database, enterpriseAuthorityCheckout } from "../../persistence/database";
@@ -115,6 +116,20 @@ async function rejectPoisonedRuntime(sql: string) {
   } finally { await separate.end(); }
 }
 
+// pg rejects a failed query when ErrorResponse arrives; its subsequent
+// ReadyForQuery message can arrive in a different packet/event-loop turn.
+// Do not release or assert the poisoned transaction until the *actual*
+// driver's status byte and readiness both report the intended completed
+// state. No SQL, fixed-delay assumption or simulated status is involved.
+async function awaitReadyStatus(raw: AuthorityBoundClient, expected: "T" | "E") {
+  const deadline = performance.now() + 2000;
+  while (performance.now() < deadline) {
+    if (raw.readyForQuery === true && raw.getTransactionStatus?.() === expected) return;
+    await new Promise<void>(resolve => setTimeout(resolve, 1));
+  }
+  throw Error("Disposable poisoned transaction did not reach its expected ReadyForQuery state");
+}
+
 async function poisonReleasedTransaction(checkout: AuthorityCheckout, id: string, status: "T" | "E") {
   const raw = await checkout();
   try {
@@ -122,6 +137,7 @@ async function poisonReleasedTransaction(checkout: AuthorityCheckout, id: string
     await raw.query("BEGIN");
     await raw.query("INSERT INTO bound_transaction_sentinel (id) VALUES ($1)", [id]);
     if (status === "E") await expect(raw.query("SELECT 1/0")).rejects.toThrow();
+    await awaitReadyStatus(raw, status);
     expect(raw.getTransactionStatus?.()).toBe(status); expect(raw.readyForQuery).toBe(true);
   } catch (error) { raw.release(true); throw error; }
   // Deliberately model a previous failed borrower returning a dirty socket
