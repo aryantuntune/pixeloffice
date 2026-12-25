@@ -1,8 +1,10 @@
 import {
-  entryFloor, LAYOUT_LIMITS, type BuildingJSON, type Floor, type Portal, type TilePos,
+  entryFloor, LAYOUT_LIMITS, type BuildingJSON, type Floor, type TilePos,
 } from "@pixeloffice/shared";
 import { replaceFloor, withCollision } from "./document";
 import { itemsFor } from "./items";
+import { linksTo } from "./placement";
+export { linksTo, type FloorLink } from "./placement";
 
 export interface FloorDetails {
   name: string;
@@ -10,19 +12,8 @@ export interface FloorDetails {
   height: number;
 }
 
-export interface FloorLink {
-  from: Floor;
-  portal: Portal;
-}
-
 export function orderedFloors(plan: BuildingJSON): Floor[] {
   return [...plan.floors].sort((a, b) => a.index - b.index);
-}
-
-export function linksTo(plan: BuildingJSON, floor: Floor): FloorLink[] {
-  return plan.floors.flatMap(from => from.portals
-    .filter(portal => portal.toFloorId === floor.id)
-    .map(portal => ({ from, portal })));
 }
 
 function checkBudget(plan: BuildingJSON, width: number, height: number, replacing?: Floor): void {

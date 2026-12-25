@@ -1,6 +1,6 @@
-import { FloorNavigation, type Area, type BuildingJSON, type Floor, type Portal, type PortalKind, type TilePos } from "@pixeloffice/shared";
+import { FloorNavigation, type BuildingJSON, type Floor, type Portal, type PortalKind, type TilePos } from "@pixeloffice/shared";
 import { replaceFloor } from "./document";
-import { linksTo } from "./floor-edits";
+import { FloorAccess, linksTo } from "./placement";
 import { hits, itemsFor } from "./items";
 
 const same = (a: TilePos, b: TilePos) => a.x === b.x && a.y === b.y;
@@ -11,36 +11,6 @@ function addEntrance(plan: BuildingJSON, from: Floor, portal: Portal): BuildingJ
     next.furniture = [...from.furniture, { x: portal.x, y: portal.y, w: 1, h: 1, solid: false, kind: "elevator" }];
   }
   return replaceFloor(plan, from, next);
-}
-
-function accessible(nav: FloorNavigation, area: Area): boolean {
-  for (let y = area.y; y < area.y + area.h; y++) {
-    for (let x = area.x; x < area.x + area.w; x++) {
-      if (nav.canStand(x, y)) return true;
-    }
-  }
-  return false;
-}
-
-function checkApproach(plan: BuildingJSON, from: Floor, portal: Portal, prior: FloorNavigation) {
-  const nav = new FloorNavigation({ ...from, portals: [...from.portals, portal] });
-  if (!nav.canApproach(portal.x, portal.y)) throw new Error("Choose an entrance with a clear approach.");
-  // Placing a pad ends a walking route. Keep existing usable seats, links
-  // and standing points on the reachable side of it.
-  const protectedTiles = [
-    ...from.desks.map(d => ({ x: d.seatX, y: d.seatY })),
-    ...Object.values(from.anchors).flat(),
-    ...linksTo(plan, from).map(({ portal: p }) => ({ x: p.toX, y: p.toY })),
-  ];
-  if (protectedTiles.some(p => prior.canStand(p.x, p.y) && !nav.canStand(p.x, p.y)) ||
-      from.portals.some(p => prior.canApproach(p.x, p.y) && !nav.canApproach(p.x, p.y))) {
-    throw new Error("This entrance would cut off an existing seat, spot or link.");
-  }
-  // Departments can be empty. Require one surviving place to stand in
-  // each previously accessible area, including those without named spots.
-  const cutOff = from.areas.find(area => !accessible(nav, area) && accessible(prior, area));
-  if (cutOff) throw new Error("This entrance would cut off " + cutOff.name + ".");
-  return nav;
 }
 
 export interface LinkOptions {
@@ -89,8 +59,8 @@ export class LinkPlacement {
     const point = { x, y };
     const { floor, entrance } = this.step;
     const { from, to, kind, paired } = this.options;
-    const prior = new FloorNavigation(floor);
-    if (!prior.canStand(x, y)) throw new Error("Choose a reachable tile away from other entrances.");
+    const access = new FloorAccess(this.plan, floor);
+    if (!access.before.canStand(x, y)) throw new Error("Choose a reachable tile away from other entrances.");
     if (this.points.some(p => same(p, point))) throw new Error("Use separate tiles for the entrance and landing.");
     if (entrance) {
       const reserved = itemsFor(floor).find(i => hits(i, point) && (i.layer === "spawn" || i.layer === "anchor" ||
@@ -102,9 +72,11 @@ export class LinkPlacement {
       // Use a temporary target only to inspect the walkable component.
       // The actual landing is picked independently on the other floor.
       const target = floor === from ? to : from;
-      const nav = checkApproach(this.plan, floor, {
-        x, y, kind, toFloorId: target.id, toX: target.spawn.x, toY: target.spawn.y,
-      }, prior);
+      const portal = { x, y, kind, toFloorId: target.id, toX: target.spawn.x, toY: target.spawn.y };
+      const nav = new FloorNavigation({ ...floor, portals: [...floor.portals, portal] });
+      if (!nav.canApproach(x, y)) throw new Error("Choose an entrance with a clear approach.");
+      const conflict = access.conflict(nav, "This entrance");
+      if (conflict) throw new Error(conflict);
       if (this.points.some(p => !nav.canStand(p.x, p.y))) throw new Error("Keep a path to the chosen landing.");
     }
     if (this.index + 1 < this.count) {
