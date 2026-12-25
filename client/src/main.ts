@@ -45,6 +45,7 @@ import {
   type FloorSyncCodePayload,
   type CallRingS2C,
   type CallStateS2C,
+  type CallDecisionS2C,
   type CallEndedS2C,
   type RoomCallS2C,
   type RtcSignalS2C,
@@ -253,6 +254,8 @@ async function start(opts: JoinSubmission): Promise<void> {
     if (conn !== activeConn) return;
     banner.setState(state);
     if (state === "reconnecting") {
+      callPanel?.destroy();
+      callPanel = null;
       attendance?.destroy();
       attendance = null;
     }
@@ -391,6 +394,8 @@ async function boot(conn: Connection, welcome: WelcomePayload, attendanceReview:
       onLogout: () => {
         if (activeConn !== conn || store !== localStore) return;
         if (studio.current?.dirty && !confirm("Signing out discards your local map edits. Sign out anyway?")) return;
+        callPanel?.destroy();
+        callPanel = null;
         forgetLegacyHrLogin();
         attendance?.destroy();
         attendance = null;
@@ -442,8 +447,8 @@ async function boot(conn: Connection, welcome: WelcomePayload, attendanceReview:
     onJoinGame: (gameId, mode, turnId) => conn.send(C2S.JOIN_GAME, { gameId, mode, turnId }),
     onLocate: (sessionId) => locate(sessionId),
     onOpenProfile: (sessionId) => openProfile(sessionId),
-    onStartRoomCall: (roomName, kind) => conn.send(C2S.CALL_START_ROOM, { roomName, kind }),
-    onJoinRoomCall: (callId) => conn.send(C2S.CALL_JOIN, { callId }),
+    onStartRoomCall: (roomName, kind) => calls.request(page => conn.send(C2S.CALL_START_ROOM, { roomName, kind, ...page })),
+    onJoinRoomCall: (callId) => calls.request(page => conn.send(C2S.CALL_JOIN, { callId, ...page })),
     onEditSelfProfile: () => openSelfProfileEditor(),
     isNpcHidden: () => readHideNpcs(),
     // Camera-only "Find the elevator": pan to the nearest portal on the current
@@ -518,16 +523,16 @@ async function boot(conn: Connection, welcome: WelcomePayload, attendanceReview:
     onEmote: (emote: Emote) => conn.send(C2S.EMOTE, { emote }),
   });
 
-  // Proximity voice/video (per session). Subscribes to the store internally to
-  // detect who is within 2 tiles, surfaces the Speak/Video buttons, and drives
-  // the WebRTC calls. C2S goes over the live connection; the S2C relay messages
-  // are routed in here from the bridge below.
-  callPanel = mountCallPanel(hudRoot, {
+  // A delayed teardown must never send media or Leave on a replacement socket.
+  const ownsCall = () => store === localStore && conn === activeConn &&
+    conn.connectionState === "online" && conn.sessionId === selfId;
+  const calls = callPanel = mountCallPanel(hudRoot, {
     getSelfId: () => selfId,
-    sendInvite: (p) => conn.send(C2S.CALL_INVITE, p),
-    sendAnswer: (p) => conn.send(C2S.CALL_ANSWER, p),
-    sendLeave: (p) => conn.send(C2S.CALL_LEAVE, p),
-    sendSignal: (p) => conn.send(C2S.RTC_SIGNAL, p),
+    fetchBase: serverHttpBase(),
+    sendInvite: (p) => { if (ownsCall()) conn.send(C2S.CALL_INVITE, p); },
+    sendAnswer: (p) => { if (ownsCall()) conn.send(C2S.CALL_ANSWER, p); },
+    sendLeave: (p) => { if (ownsCall()) conn.send(C2S.CALL_LEAVE, p); },
+    sendSignal: (p) => { if (ownsCall()) conn.send(C2S.RTC_SIGNAL, p); },
     toast: (m) => toasts.show(m, "info"),
   });
 
@@ -557,7 +562,7 @@ async function boot(conn: Connection, welcome: WelcomePayload, attendanceReview:
   // Profile card (per session — its Wave button emotes from the live connection).
   profileCard = mountProfileCard(hudRoot, localStore, {
     onWave: () => conn.send(C2S.EMOTE, { emote: "WAVE" }),
-    onCall: (sid, kind) => conn.send(C2S.CALL_INVITE, { to: sid, kind }),
+    onCall: (sid, kind) => calls.request(page => conn.send(C2S.CALL_INVITE, { to: sid, kind, ...page })),
     isInCall: () => callPanel?.isInCall() ?? false,
     isNpcHidden: () => readHideNpcs(),
   });
@@ -779,16 +784,19 @@ function registerBridge(conn: Connection): void {
 
   // Call session & WebRTC signaling bridge
   conn.on<CallRingS2C>(S2C.CALL_RING, (payload) => {
-    callPanel?.handleRing(payload);
+    if (activeConn === conn) callPanel?.handleRing(payload);
+  });
+  conn.on<CallDecisionS2C>(S2C.CALL_DECISION, payload => {
+    if (activeConn === conn) callPanel?.handleDecision(payload);
   });
   conn.on<CallStateS2C>(S2C.CALL_STATE, (payload) => {
-    callPanel?.handleState(payload);
+    if (activeConn === conn) callPanel?.handleState(payload);
   });
   conn.on<CallEndedS2C>(S2C.CALL_ENDED, (payload) => {
-    callPanel?.handleEnded(payload);
+    if (activeConn === conn) callPanel?.handleEnded(payload);
   });
   conn.on<RtcSignalS2C>(S2C.RTC_SIGNAL, (payload) => {
-    callPanel?.handleSignal(payload);
+    if (activeConn === conn) callPanel?.handleSignal(payload);
   });
   conn.on<RoomCallS2C>(S2C.ROOM_CALL, (payload) => {
     if (activeConn === conn) store?.setRoomCall(payload);

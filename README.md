@@ -209,6 +209,34 @@ OAuth replaces the dev card with "Sign in with Google/Microsoft". Set
 `${OAUTH_REDIRECT_BASE}/api/auth/microsoft/callback`. With no providers configured the
 auth routes 404 and the dev card is shown.
 
+### Voice and video calls
+
+Start a call from a colleague's profile. A ringing invitation waits for an
+explicit answer. You can leave while the browser is asking for permissions.
+A late grant is released and does not reopen a closed call. If you start with
+the camera off, you can turn it on later. Mute and camera preferences stay
+in this browser. Hang up to release the devices. Browser capture requires
+HTTPS or localhost and device permissions.
+
+| Configuration | Behavior |
+|---|---|
+| All three LiveKit settings unset | Direct WebRTC calls for up to four people. Clients use a public STUN server for network discovery. Restrictive networks may prevent a connection. |
+| `LIVEKIT_URL`, `LIVEKIT_API_KEY` and `LIVEKIT_API_SECRET` set | The managed call path uses the configured service. Use a `wss://` URL without credentials, query or fragment. Plain WebSocket is for loopback development only. Keep both key and secret on the server. |
+| Partial configuration, invalid URL or unavailable service | Call setup fails visibly. Office access continues. No automatic switch to direct media. |
+
+Deploy the client and server together and drain old calls. New clients and
+servers identify each participant's particular admission, even on rejoining
+the same call. A legacy unlabeled signal can establish current co-membership
+only. It cannot establish which earlier visit produced the signal. The
+ephemeral labels are ordering checks, never media credentials.
+
+**Managed media rollout is pending.** Keep this option off for organization
+use until the membership-bound grant and provider-removal work in
+[#93](https://github.com/aryantuntune/pixeloffice/issues/93) is verified.
+Stopping local capture does not establish that a provider has removed
+another participant. Neither office sign-in nor calendar consent is a
+substitute for media authorization.
+
 ### Google Calendar (presence + Meet)
 
 | Variable | Default | Purpose |

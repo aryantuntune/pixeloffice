@@ -13,6 +13,37 @@ describe("CallService", () => {
     });
   });
 
+  it("fences both ends of a signal and a delayed departure across same-call reentry", () => {
+    service.startRoomCall("a", "floor\0studio", "video", ["a", "b", "c"]);
+    service.answer("b", "c1", "accept");
+    service.answer("c", "c1", "accept");
+    const members = service.get("c1")!.participants;
+    const first = { callId: "c1", fromMembership: members.get("a"), toMembership: members.get("b") };
+    const send = { to: "b", data: { candidate: {} }, ...first };
+    expect(service.relay("a", send)).toEqual({ from: "a", data: send.data, ...first });
+    expect(service.relay("a", { ...send, callId: "other" })).toBeUndefined();
+    expect(service.relay("a", { ...send, toMembership: undefined })).toBeUndefined();
+    expect(service.relay("b", send)).toBeUndefined();
+    expect(service.relay("outsider", send)).toBeUndefined();
+    expect(service.join("b", "c1").updated).toEqual([]);
+    expect(members.get("b")).toBe(first.toMembership);
+
+    const end = service.leave("b", "c1", first.toMembership);
+    expect(end.ended[0]).toMatchObject({ to: "b", membership: first.toMembership });
+    expect(service.relay("a", send)).toBeUndefined();
+    service.join("b", "c1");
+    expect(members.get("b")).not.toBe(first.toMembership);
+    expect(service.relay("a", send)).toBeUndefined();
+    expect(service.relay("b", { ...send, to: "a", toMembership: first.fromMembership,
+      fromMembership: first.toMembership })).toBeUndefined();
+    expect(service.leave("b", "c1", first.toMembership).ended).toEqual([]);
+    expect(members.size).toBe(3);
+    // Old clients can only prove co-membership at relay time.
+    expect(service.relay("a", { to: "b", data: {} })).toMatchObject({
+      callId: "c1", fromMembership: first.fromMembership, toMembership: members.get("b"),
+    });
+  });
+
   it("creates a call on invite and rings the target", () => {
     const effect = service.invite("alice", "bob", "video");
     expect(effect.ring).toEqual([{ to: "bob", callId: "c1", from: "alice" }]);
@@ -75,7 +106,7 @@ describe("CallService", () => {
 
     // Bob answers c2 with "switch" -> leaves c1 (alice gets empty), joins c2
     const switchEffect = service.answer("bob", "c2", "switch");
-    expect(switchEffect.ended).toContainEqual({ to: "alice", callId: "c1", reason: "empty" });
+    expect(switchEffect.ended).toContainEqual({ to: "alice", callId: "c1", membership: expect.any(String), reason: "empty" });
     expect(switchEffect.updated).toContain("c2");
 
     expect(service.get("c1")).toBeUndefined();
@@ -141,7 +172,7 @@ describe("CallService", () => {
     service.answer("bob", "c1", "accept");
 
     const dcEffect = service.disconnect("alice");
-    expect(dcEffect.ended).toContainEqual({ to: "bob", callId: "c1", reason: "empty" });
+    expect(dcEffect.ended).toContainEqual({ to: "bob", callId: "c1", membership: expect.any(String), reason: "empty" });
     expect(service.get("c1")).toBeUndefined();
   });
 
@@ -150,7 +181,7 @@ describe("CallService", () => {
     const rejectEffect = service.answer("bob", "c1", "reject");
 
     expect(rejectEffect.ended).toContainEqual({ to: "bob", callId: "c1", reason: "rejected" });
-    expect(rejectEffect.ended).toContainEqual({ to: "alice", callId: "c1", reason: "empty" });
+    expect(rejectEffect.ended).toContainEqual({ to: "alice", callId: "c1", membership: expect.any(String), reason: "empty" });
     expect(rejectEffect.notice).toEqual([{ to: "alice", kind: "declined", about: "bob" }]);
     expect(service.get("c1")).toBeUndefined();
   });
