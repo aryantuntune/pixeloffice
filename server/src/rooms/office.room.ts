@@ -59,6 +59,8 @@ import {
   type SetLocationSyncPayload,
   type LocationPayload,
   type FloorSyncCodePayload,
+  type CallCommand,
+  type CallPage,
   type CallInviteC2S,
   type CallAnswerC2S,
   type CallJoinC2S,
@@ -70,7 +72,6 @@ import {
   type RoomCallS2C,
   type CallParticipantInfo,
   type RtcSignalC2S,
-  type RtcSignalS2C,
   type WhiteboardOpenC2S,
   type WhiteboardConfirmC2S,
   type WhiteboardCloseC2S,
@@ -182,6 +183,7 @@ export class OfficeRoom extends Room {
   private readonly actionBuckets = new Map<string, TokenBucket>();
   /** Per-session WebRTC signaling bucket (bursty ICE; created on join). */
   private readonly rtcBuckets = new Map<string, TokenBucket>();
+  private readonly callSequence = new WeakMap<Client, number>();
   /** Per-session whiteboard-stroke bucket (created on join). */
   private readonly wbBuckets = new Map<string, TokenBucket>();
   private readonly wbOpens = new Map<string, TokenBucket>();
@@ -1371,7 +1373,20 @@ export class OfficeRoom extends Room {
     }
   }
 
-  private applyCallEffect(e: CallEffect): void {
+  /** Order roster and departure messages only within the receiving socket. */
+  private nextCallSequence(client: Client): number {
+    const value = (this.callSequence.get(client) ?? 0) + 1;
+    this.callSequence.set(client, value);
+    return value;
+  }
+
+  private performCall(client: Client, payload: CallCommand, action: () => CallEffect, answering?: string): void {
+    const { effect, admission, decision } = container.calls.perform(client.sessionId, payload, action, answering);
+    this.applyCallEffect(effect, client, admission);
+    if (decision) this.deliver(client, S2C.CALL_DECISION, decision);
+  }
+
+  private applyCallEffect(e: CallEffect, sender?: Client, admission?: CallPage): void {
     // 1. Ring recipients
     for (const r of e.ring) {
       const call = container.calls.get(r.callId);
@@ -1381,7 +1396,7 @@ export class OfficeRoom extends Room {
         from: r.from,
         fromName: this.name(r.from),
         kind: call.kind,
-        participants: this.infos(call.participants),
+        participants: this.infos(call.participants.keys()),
       };
       this.deliver(this.clientFor(r.to), S2C.CALL_RING, payload);
     }
@@ -1394,23 +1409,34 @@ export class OfficeRoom extends Room {
       const payload: CallStateS2C = {
         callId,
         kind: call.kind,
-        participants: this.infos(call.participants),
+        participants: Array.from(call.participants, ([sessionId, membership]) => ({
+          sessionId, name: this.name(sessionId), membership,
+        })),
         pending: this.infos(call.invites.keys()),
         roomName,
       };
-      const recipients = new Set([...call.participants, ...call.invites.keys()]);
+      const recipients = new Set([...call.participants.keys(), ...call.invites.keys()]);
       for (const sessionId of recipients) {
-        this.deliver(this.clientFor(sessionId), S2C.CALL_STATE, payload);
+        const client = this.clientFor(sessionId);
+        if (!client) continue;
+        const echo = client === sender && call.participants.has(sessionId) ? admission : undefined;
+        this.deliver(client, S2C.CALL_STATE, {
+          ...payload, sequence: this.nextCallSequence(client), ...echo,
+        });
       }
     }
 
     // 3. Ended calls
     for (const end of e.ended) {
+      const client = this.clientFor(end.to);
+      if (!client) continue;
       const payload: CallEndedS2C = {
+        sequence: this.nextCallSequence(client),
+        membership: end.membership,
         callId: end.callId,
         reason: end.reason,
       };
-      this.deliver(this.clientFor(end.to), S2C.CALL_ENDED, payload);
+      this.deliver(client, S2C.CALL_ENDED, payload);
     }
 
     // 4. Notices / Toasts
@@ -1445,7 +1471,7 @@ export class OfficeRoom extends Room {
     const them = this.players.get(to);
     if (!me || me.isNpc || !them || them.isNpc) return;
 
-    this.applyCallEffect(container.calls.invite(client.sessionId, to, kind));
+    this.performCall(client, payload, () => container.calls.invite(client.sessionId, to, kind));
   }
 
   private handleCallAnswer(client: Client, payload: CallAnswerC2S): void {
@@ -1458,7 +1484,7 @@ export class OfficeRoom extends Room {
     const me = this.players.get(client.sessionId);
     if (!me || me.isNpc) return;
 
-    this.applyCallEffect(container.calls.answer(client.sessionId, callId, answer));
+    this.performCall(client, payload, () => container.calls.answer(client.sessionId, callId, answer), callId);
   }
 
   private handleCallJoin(client: Client, payload: CallJoinC2S): void {
@@ -1475,7 +1501,7 @@ export class OfficeRoom extends Room {
     const myRoom = this.playerRoom.get(client.sessionId);
     if (myRoom !== call.roomKey) return;
 
-    this.applyCallEffect(container.calls.join(client.sessionId, callId));
+    this.performCall(client, payload, () => container.calls.join(client.sessionId, callId));
   }
 
   private handleCallStartRoom(client: Client, payload: CallStartRoomC2S): void {
@@ -1494,29 +1520,28 @@ export class OfficeRoom extends Room {
     if (keyRoom !== roomName) return;
 
     const occupants = this.roomOccupants(key).map((o) => o.sessionId);
-    this.applyCallEffect(container.calls.startRoomCall(client.sessionId, key, kind, occupants));
+    this.performCall(client, payload, () => container.calls.startRoomCall(client.sessionId, key, kind, occupants));
   }
 
   private handleCallLeave(client: Client, payload: CallLeaveC2S): void {
-    if (!this.allow(this.actionBuckets, client)) return;
     const callId = payload?.callId;
-    if (typeof callId !== "string") return;
+    if (typeof callId !== "string" || this.clientFor(client.sessionId) !== client) return;
+    // An exhausted action budget must not trap someone in a call. Only an
+    // existing seat with the exact stamp can be released once in this path.
+    if (!this.allow(this.actionBuckets, client) && (!payload.membership ||
+        container.calls.get(callId)?.participants.get(client.sessionId) !== payload.membership)) return;
 
     const me = this.players.get(client.sessionId);
     if (!me || me.isNpc) return;
 
-    this.applyCallEffect(container.calls.leave(client.sessionId, callId));
+    this.applyCallEffect(container.calls.leave(client.sessionId, callId, payload.membership));
   }
 
   private handleRtcSignal(client: Client, payload: RtcSignalC2S): void {
     if (!this.allow(this.rtcBuckets, client)) return;
     if (payload?.data === undefined || typeof payload?.to !== "string") return;
-    if (!container.calls.sharesCall(client.sessionId, payload.to)) return;
-
-    const peer = this.clientFor(payload.to);
-    if (!peer) return;
-    const out: RtcSignalS2C = { from: client.sessionId, data: payload.data };
-    peer.send(S2C.RTC_SIGNAL, out);
+    const out = container.calls.relay(client.sessionId, payload);
+    if (out) this.deliver(this.clientFor(payload.to), S2C.RTC_SIGNAL, out);
   }
   // -------------------------------------------------------------------------
   // Per-department collaborative whiteboards.

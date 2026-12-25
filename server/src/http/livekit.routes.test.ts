@@ -39,6 +39,23 @@ describe("livekit.routes", () => {
     expect(res.body).toEqual({ enabled: false });
   });
 
+  it.each([
+    { apiKey: "only" },
+    { url: "wss://example.test" },
+    { url: "wss://example.test", apiKey: " ", apiSecret: "present" },
+    { url: "https://example.test", apiKey: "present", apiSecret: "present" },
+    { url: "ws://example.test", apiKey: "present", apiSecret: "present" },
+    { url: "wss://example.test/?unexpected", apiKey: "present", apiSecret: "present" },
+  ])("keeps partial or invalid media configuration distinct from disabled", async config => {
+    const app = express();
+    app.use("/api/livekit", createLiveKitRouter(config));
+    for (const [method, route] of [["GET", "config"], ["POST", "token"]] as const) {
+      const response = await request(app, method, "/api/livekit/" + route);
+      expect(response.status).toBe(503);
+      expect(response.body).toEqual({ error: "Call service configuration is incomplete." });
+    }
+  });
+
   it("returns 404 on token request when unconfigured", async () => {
     const app = express();
     app.use(express.json());
