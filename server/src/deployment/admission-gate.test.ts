@@ -12,10 +12,12 @@ import { ROOM_NAME } from "@pixeloffice/shared";
 import { describe, expect, it } from "vitest";
 import { JwtService } from "../auth/jwt.service";
 import { createAdmissionGate, installAdmissionServerGate } from "./admission-gate";
+import { verifiedEnterpriseFixture } from "./enterprise-postgres.fixture";
 
 const entry=fileURLToPath(new URL("../index.ts",import.meta.url));
 const loader=createRequire(import.meta.url).resolve("tsx/cjs");
 const fixtureKey=createHash("sha256").update("pixeloffice public admission gate fixture").digest("hex");
+const enterpriseUrl=process.env.TEST_ENTERPRISE_DATABASE_URL;
 const delay=(ms:number)=>new Promise<void>(r=>setTimeout(r,ms));
 async function localPort():Promise<number> {
   const allocator=createServer();
@@ -35,6 +37,8 @@ async function stop(child:ChildProcess) {
   if(timer) clearTimeout(timer);
 }
 async function office(root:string, marker:string, registration=true) {
+  const databaseUrl=enterpriseUrl!;
+  await verifiedEnterpriseFixture(databaseUrl,"enterprise");
   const port=await localPort();
   const cwd=join(root,"cwd");mkdirSync(cwd);
   const child=spawn(process.execPath,["--require",loader,entry],{
@@ -43,6 +47,7 @@ async function office(root:string, marker:string, registration=true) {
       SystemRoot:process.env.SystemRoot,TMPDIR:root,TEMP:root,TMP:root,
       PORT:String(port),NPC_COUNT:"0",OFFICE_DEPLOYMENT_PROFILE:"enterprise",
       OFFICE_ADMISSION_GATE_FILE:marker,AUTH_REQUIRED:"true",TRUST_PROXY:"true",
+      DATABASE_URL:databaseUrl,AUTO_MIGRATE:"true",
       JWT_SECRET:fixtureKey,OIDC_ENABLED:"true",OIDC_ISSUER:"https://id.example.invalid/realm",
       OIDC_CLIENT_ID:"fixture",OIDC_CLIENT_SECRET:"fixture-only",OIDC_REQUIRED_ASSIGNMENT:registration?"staff":"",
       OAUTH_REDIRECT_BASE:"https://office.example.invalid",
@@ -54,7 +59,7 @@ async function office(root:string, marker:string, registration=true) {
   const base="http://127.0.0.1:"+port;
   try {
     for(let i=0;i<150;i++) {
-      if(child.exitCode!==null || child.signalCode!==null) throw Error("Fixture failed before listener: "+output.replaceAll(fixtureKey,"[fixture]"));
+      if(child.exitCode!==null || child.signalCode!==null) throw Error("Fixture failed before listener: "+output.replaceAll(fixtureKey,"[fixture]").replaceAll(databaseUrl,"[fixture database]"));
       if(output.includes("listening on all interfaces")) {
         const health=await fetch(base+"/api/health");
         if(health.status===200) return {port,base,child};
@@ -103,7 +108,7 @@ describe("standalone admission gate",()=>{
     const server=createServer((_req,res)=>res.end());
     expect(()=>installAdmissionServerGate(server,()=>false)).toThrow(/admission gate/);
   });
-  it("blocks actual HTTP, matchmaking and raw websocket upgrades until ready permit, then allows a signed synthetic room join",async()=>{
+  it.skipIf(!enterpriseUrl)("blocks actual HTTP, matchmaking and raw websocket upgrades until ready permit, then allows a signed synthetic room join",async()=>{
     const root=mkdtempSync(join(tmpdir(),"pixeloffice-gated-office-"));
     const marker=join(root,"open");
     let child:ChildProcess|undefined;
@@ -145,7 +150,7 @@ describe("standalone admission gate",()=>{
       rmSync(root,{recursive:true,force:true});
     }
   },30_000);
-  it("a lingering open permit cannot expose an internally unready restarted office",async()=>{
+  it.skipIf(!enterpriseUrl)("a lingering open permit cannot expose an internally unready restarted office",async()=>{
     const root=mkdtempSync(join(tmpdir(),"pixeloffice-unready-gated-"));
     const marker=join(root,"open");writeFileSync(marker,"open\n");
     let child:ChildProcess|undefined;

@@ -8,6 +8,7 @@ const enterprise = {
   OFFICE_DEPLOYMENT_PROFILE: "enterprise",
   TRUST_PROXY: "true",
   JWT_SECRET: secret,
+  DATABASE_URL: "postgresql://fixture:fixture@127.0.0.1:5432/fixture?sslmode=disable",
 };
 
 function services(overrides: Partial<DeploymentServices> = {}): DeploymentServices {
@@ -42,7 +43,7 @@ describe("deployment preflight and readiness", () => {
     deps.authConfig.authRequired = false;
     deps.authConfig.jwt.ephemeral = true;
     const release = createDeploymentReadiness({ OFFICE_DEPLOYMENT_PROFILE: "enterprise", JWT_SECRET: "fixture-key-value" }, deps);
-    expect(release.preflightErrors).toHaveLength(3);
+    expect(release.preflightErrors).toHaveLength(4);
     expect(release.preflightErrors.join()).not.toContain("fixture-key-value");
     expect(release.status().ready).toBe(false);
   });
@@ -50,6 +51,18 @@ describe("deployment preflight and readiness", () => {
   it.each(["", "a".repeat(64), "0123456789abcdef".repeat(4), " z".repeat(32)])("refuses malformed and repeating signing placeholders", key => {
     expect(createDeploymentReadiness({ ...enterprise, JWT_SECRET: key }, services()).preflightErrors).toHaveLength(1);
   });
+
+  it.each(["", "postgresql://fixture:private-value@db.example.invalid/db?sslmode=disable"])(
+    "refuses missing or unsafe durable enterprise storage without exposing connection details", DATABASE_URL => {
+      const release = createDeploymentReadiness({ ...enterprise, DATABASE_URL }, services({
+        companySignIn: { status: () => ({ enabled: true }) },
+      }));
+      expect(release.preflightErrors).toHaveLength(1);
+      expect(release.preflightErrors[0]).toContain("Enterprise");
+      expect(release.preflightErrors[0]).not.toContain("private-value");
+      expect(release.status().ready).toBe(false);
+    },
+  );
 
   it("both legacy and enterprise require an actually configured sign-in method when auth is required", () => {
     for (const env of [{}, enterprise]) {
