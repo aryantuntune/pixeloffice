@@ -2,6 +2,7 @@ import {
   canLayerObstacles, isDeskBody,
   type BuildingJSON, type Floor, type FurnitureKind, type TilePos,
 } from "@pixeloffice/shared";
+import { furnitureOrder } from "../game/furniture-plan";
 import { replaceFloor, withCollision } from "./document";
 
 export type Layer = "desk" | "furniture" | "wall" | "collision" | "spawn" | "portal" | "area" | "anchor";
@@ -72,15 +73,25 @@ export function itemsFor(floor: Floor): Item[] {
     add("portal", i, p.label || (p.kind === "elevator" ? "Elevator" : "Stairs"), p, { artwork });
   });
   add("spawn", 0, "Arrival point", floor.spawn);
-  for (let i = floor.furniture.length - 1; i >= 0; i--) {
-    if (taken.has(i)) continue;
-    const f = floor.furniture[i];
-    add("furniture", i, furnitureName(f.kind), f, { obstacle: f.solid ? f.kind : undefined, artwork: [i] });
+  // Reverse the surface's ground -> walls -> fixtures paint passes while
+  // preserving exact source indices and the explicit metadata controls.
+  const frontToBack = furnitureOrder(floor.furniture).reverse();
+  function addFurniture(ground: boolean) {
+    for (const piece of frontToBack) {
+      const i = piece.index;
+      if (piece.ground !== ground || taken.has(i)) continue;
+      const f = floor.furniture[i];
+      add("furniture", i, furnitureName(f.kind), f, { obstacle: f.solid ? f.kind : undefined, artwork: [i] });
+    }
   }
+  addFurniture(false);
+  floor.walls.forEach((p, i) => add("wall", i, "Wall", p, { obstacle: "wall" }));
+  addFurniture(true);
+  // A standing spot can be hidden under a rug. Keep it available in the
+  // inspector without making an ordinary click delete invisible metadata.
   for (const [room, points] of Object.entries(floor.anchors)) {
     points.forEach((p, i) => add("anchor", i, room + " · spot " + (i + 1), p, { room }));
   }
-  floor.walls.forEach((p, i) => add("wall", i, "Wall", p, { obstacle: "wall" }));
   floor.collisionOnly?.forEach((p, i) => add("collision", i, "Collision only", p, { obstacle: "legacy" }));
   floor.areas.forEach((a, i) => add("area", i, a.name, a, { room: a.name }));
   return items;
