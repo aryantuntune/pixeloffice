@@ -32,6 +32,17 @@ not a fallback to guest entry.
    requires independently verified organization membership at those entry
    points. A verified email address or a configured HR company label alone
    does not prove employer membership.
+   Leave the legacy `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` unset or
+   genuinely empty. Even if the company policy hides the Google login
+   provider, those credentials independently activate the legacy Calendar
+   consent and polling path, which is not certified for enterprise. Any
+   nonempty/partial or whitespace-only legacy credential fails preflight
+   before connecting to the database or starting Calendar. The distinct
+   `OIDC_CLIENT_ID`, `OIDC_CLIENT_SECRET` and `OIDC_ISSUER` settings remain
+   appropriate for company sign-in, including a trusted Google OIDC issuer
+   that satisfies the required admission policy. Enterprise Calendar will
+   need separately verified owner consent, grants and adapter fencing; there
+   is no legacy fallback.
 5. Supply a complete durable PostgreSQL `DATABASE_URL`, with an explicit
    username, password, hostname and database (port defaults to 5432). Encode
    reserved characters in the user/password/database components. The enterprise
