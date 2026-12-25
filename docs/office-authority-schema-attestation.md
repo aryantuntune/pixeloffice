@@ -125,3 +125,63 @@ and object substitutions, prior dirty and in-flight borrower transactions
 whose unrelated sentinel must never commit, actual committed-write receipt
 loss and late checkout cleanup. Synthetic fixtures inject delayed callbacks/driver
 responses and malformed evidence without real provider or production data.
+
+## Current own layout-registration observation (unwired)
+
+`prepareObservedOwnRegistration` claims one observation handle on a genuine
+bound authority storage object and the exact active `VersionedLayouts`
+coordinator on its original strict enterprise Database object. Matching DSNs,
+a structural store, an independent pool, a legacy/memory store, or the
+injectable authority test binding do not qualify. One claim per original
+binding and per concrete local registration is irrevocable, even after
+closing/loss. The handle has no raw process UUID, DB identifier, role or OID
+fields. Its `locallyOwned()` predicate is only the exact coordinator/binding
+lifetime, NOT proof of sole durable registration. Nothing invokes this
+handle in the runtime, and no registration is created, removed or changed
+by the observation.
+
+Every explicit `observe()` uses the original bound executor's bounded
+read-only transaction and exact compact database/session role/schema/user
+and authority relation receipt. It first attempts the existing serialized
+layout advisory transaction lock in a separate READ COMMITTED statement;
+a busy lock yields **busy**, never a cached successful observation or a
+queued wait behind publication. The current qualified
+`office_layout_processes` relation is strictly attested as the reviewed
+ordinary permanent one-column UUID primary-key catalog, with required
+SELECT/namespace privileges and no extra behavior, RLS, temporary shadow,
+index, dropped column, rewrite, inheritance, or trigger. The verifier takes
+a short qualified ACCESS SHARE NOWAIT lock on that already-attested
+relation, rechecks its exact shape and table/primary-index identities under
+the lock, then reads only a bounded boolean aggregate over at most two
+rows. No registration UUID (including other process tokens) is returned
+from SQL. A false result means **not sole**; it does not diagnose which
+other/missing registration exists. The original bound identity is checked
+again under the held locks. An unexpected relation lock conflict fails
+closed, rather than waiting behind administrator DDL. Only a positive
+confirmed COMMIT, with the exact local coordinator/binding still active,
+may return **sole** for that observation.
+
+The first successful observation pins the CURRENT table/primary-index
+OIDs. Later incompatible shape, replacement or confirmed not-sole
+observation, storage/unknown COMMIT, lost local lifetime or close retires
+the witness permanently; no late receipt can revive it. Known advisory
+busy is distinct, permits a later explicit observation, and contributes
+no new proof. There is at most one in-flight attempt, no timer or polling
+here. Terminal loss does not change the layout repository's status or
+remove its registration. Its already-confirmed own token can still be
+released through the existing separately verified transport/drain path.
+
+**This is not original registration provenance or an authorization
+lease.** A same-shape registry replacement copying the UUID BEFORE the
+first observation may pass; AFTER the first confirmed observation a
+different table or primary index OID is terminal. It is a point-in-time
+observation serialized with cooperating layout writers, not evidence that
+a second process cannot register afterward. Existing shared layout
+initialization remains unchanged. It does not certify past/in-place
+administrator DDL, external writers, restored/other clusters, or malicious
+in-process use of trusted private seams. Enterprise activation still
+requires a strict, exclusive initializer that captures the original
+registry receipt during the same confirmed registration transaction,
+drains older deployments, and an independently reviewed lifecycle/
+authority-use fence. This slice adds no startup gate, route, claim,
+credential, provider or readiness policy.

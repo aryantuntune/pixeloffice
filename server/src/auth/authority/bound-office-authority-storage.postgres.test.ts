@@ -8,6 +8,11 @@ import { performance } from "node:perf_hooks";
 import type { PoolClient, QueryResultRow } from "pg";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { Database, enterpriseAuthorityCheckout } from "../../persistence/database";
+import { buildDefaultBuilding } from "@pixeloffice/shared";
+import { VersionedLayouts } from "../../maps/layout-repository";
+import { MemoryLayoutStore } from "../../maps/memory-layout-store";
+import { PostgresLayoutStore, LAYOUT_TRANSACTION_LOCK } from "../../maps/postgres-layout-store";
+import { prepareObservedOwnRegistration } from "./office-registration-observation";
 import { testPostgresConfig } from "../../persistence/postgres-test-config";
 import { companyId } from "../company/identity";
 import { prepareBoundOfficeAuthorityStorage } from "./bound-office-authority-storage";
@@ -23,7 +28,7 @@ const ident = (value: string) => {
 };
 function deferred<T>() { let resolve!: (value: T) => void; return { promise: new Promise<T>(yes => { resolve = yes; }), resolve: (value: T) => resolve(value) }; }
 const clientFor = (raw: string) => Database.fromEnv({ OFFICE_DEPLOYMENT_PROFILE: "enterprise", DATABASE_URL: raw, AUTO_MIGRATE: "false" })!;
-let database: Database, expected: AuthorityBindingOptions, alternateRole: string, authoritySql: string, usersSql: string;
+let database: Database, expected: AuthorityBindingOptions, alternateRole: string, authoritySql: string, usersSql: string, layoutsSql: string;
 
 async function withClient<T>(db: Database, operation: (client: PoolClient) => Promise<T>): Promise<T> {
   const client = await db.connect();
@@ -50,6 +55,7 @@ async function fixtureSetup() {
     roles: { company: (id: string) => id === owner ? "superadmin" as const : "member" as const } });
   usersSql = await reviewedSql("../../../db/init.sql", "4c46eee3f170cf8c37cf5b72a82ae8b1b2be64efe387563969e30394eb71d96b");
   authoritySql = await reviewedSql("../../../db/office-authority.sql", "5766a09b2fb33a199665aa33a9844ba484144133efbad0c73c3d7574c64ccc03");
+  layoutsSql = await reviewedSql("../../../db/layouts.sql", "6a33634b1085a9f5ceb842cc687ac97bc6aa9820a309c8b62e11f7b6fcc713e0");
   database = clientFor(url);
   await withClient(database, async client => {
     // Verify isolation before any DDL, not just an env variable or URL pattern.
@@ -66,6 +72,7 @@ async function fixtureSetup() {
     await client.query("BEGIN"); await client.query(usersSql); await client.query(authoritySql);
     // A fixture-only, unrelated transaction sentinel; never a runtime table.
     await client.query("CREATE TABLE bound_transaction_sentinel (id text PRIMARY KEY)");
+    await client.query(layoutsSql); // reviewed layout migration, same private fixture schema
     await grantAlternate(client); await client.query("COMMIT");
   });
 }
@@ -402,4 +409,301 @@ describe.skipIf(!url)("dedicated real PostgreSQL 16 bound office authority stora
       expect(await binding.repository.read(member)).toEqual(actual.rows.length ? { subject: member, ...actual.rows[0] } : null); expect(attempts).toBe(3);
     } finally { response.resolve(); binding.close(); }
   }, 20000);
+
+  describe("current own-registration observation (not registration provenance)", () => {
+    const registryRead = (sql: string) => sql.includes("bounded_registry");
+    async function countRegistrations() {
+      const { rows } = await database.query("SELECT count(*)::integer AS n FROM office_layout_processes");
+      return rows[0].n;
+    }
+    async function layouts(source = database) {
+      const repository = new VersionedLayouts(new PostgresLayoutStore(source));
+      await repository.initialize(buildDefaultBuilding());
+      return repository;
+    }
+    async function drain(repository: VersionedLayouts) {
+      repository.stopWrites();
+      await repository.releaseProcess();
+    }
+    async function checkScope(client: PoolClient) {
+      const { rows } = await client.query(`SELECT current_database()::text AS db, current_user::text AS role,
+        session_user::text AS session_role, current_schema()::text AS schema, pg_catalog.pg_get_userbyid(n.nspowner) AS owner,
+        pg_catalog.current_schemas(false) = ARRAY[$1::pg_catalog.name] AS exact_schema
+        FROM pg_catalog.pg_namespace n WHERE n.nspname=current_schema()`, [expected.schema]);
+      if (rows.length !== 1 || rows[0].db !== expected.database || rows[0].role !== expected.role ||
+          rows[0].session_role !== expected.role || rows[0].schema !== expected.schema || rows[0].owner !== expected.role ||
+          rows[0].exact_schema !== true) throw Error("Disposable registry fixture scope mismatch");
+    }
+    async function registryDdl(sql: string) {
+      await withClient(database, async client => {
+        await checkScope(client); await client.query("BEGIN");
+        await client.query(sql); await client.query("COMMIT");
+      });
+    }
+    async function replaceRegistryCopyingOwnToken() {
+      // Adversarial test only: preserve the private synthetic row while
+      // changing relation/PK identities. Never log or return the UUID.
+      await withClient(database, async client => {
+        await checkScope(client); await client.query("BEGIN");
+        const { rows } = await client.query("SELECT token::text AS token FROM office_layout_processes LIMIT 2");
+        if (rows.length !== 1 || typeof rows[0].token !== "string") throw Error("Expected one private synthetic registration");
+        await client.query(`DROP TABLE ${ident(expected.schema)}.office_layout_processes`);
+        await client.query(layoutsSql);
+        await client.query("INSERT INTO office_layout_processes(token) VALUES ($1)", [rows[0].token]);
+        await client.query("COMMIT");
+      });
+    }
+    // Real strict original pool, exact driver methods. Holding or observing
+    // a response does not substitute another source, connection, or status.
+    async function watchNextCheckout(hold?: (sql: string) => Promise<void>) {
+      const raw = await actualCheckout()();
+      const original = raw.query.bind(raw);
+      const statements: string[] = [];
+      const wrapped: AuthorityBoundClient["query"] = async <R extends QueryResultRow>(sql: string, parameters?: unknown[]) => {
+        statements.push(sql);
+        const value = await original<R>(sql, parameters);
+        await hold?.(sql);
+        return value;
+      };
+      const spy = vi.spyOn(raw, "query").mockImplementation(wrapped);
+      raw.release(false);
+      return { statements, restore: () => spy.mockRestore() };
+    }
+
+    it("observes one actual current own registration on the same strict Database without changing it", async () => {
+      const layout = await layouts(), binding = await prepareBoundOfficeAuthorityStorage(database, expected);
+      const secondBinding = await prepareBoundOfficeAuthorityStorage(database, expected);
+      try {
+        expect(await countRegistrations()).toBe(1);
+        expect(() => prepareObservedOwnRegistration({ ...binding }, layout)).toThrow(generic);
+        expect(() => prepareObservedOwnRegistration(binding, new VersionedLayouts(new PostgresLayoutStore(database)))).toThrow(generic);
+        const witness = prepareObservedOwnRegistration(binding, layout);
+        const seen = await watchNextCheckout();
+        try {
+          expect(Object.keys(witness).sort()).toEqual(["close", "locallyOwned", "observe"]);
+          expect(witness.locallyOwned()).toBe(true);
+          expect(await witness.observe()).toBe("sole");
+          expect(seen.statements[0]).toBe("BEGIN ISOLATION LEVEL READ COMMITTED READ ONLY");
+          expect(seen.statements.filter(registryRead)).toHaveLength(1);
+          expect(seen.statements.filter(sql => sql.includes("server_version_num"))).toHaveLength(2);
+          expect(seen.statements.join("\n")).not.toMatch(/INSERT INTO|DELETE FROM|UPDATE office_|DROP TABLE/i);
+          expect(seen.statements.at(-1)).toBe("COMMIT");
+        } finally { seen.restore(); }
+        expect(await countRegistrations()).toBe(1);
+        expect(() => prepareObservedOwnRegistration(binding, layout)).toThrow(generic);
+        expect(() => prepareObservedOwnRegistration(secondBinding, layout)).toThrow(generic);
+        witness.close();
+        expect(await witness.observe()).toBe("lost");
+        expect(await countRegistrations()).toBe(1);
+        expect(layout.accepting).toBe(true);
+      } finally { binding.close(); secondBinding.close(); await drain(layout); }
+      expect(await countRegistrations()).toBe(0);
+    }, 20000);
+
+    it("denies a different genuine Database object with the same DSN and memory/legacy layouts before observation", async () => {
+      const binding = await prepareBoundOfficeAuthorityStorage(database, expected);
+      const other = clientFor(url!);
+      const legacy = new Database({ connectionString: url!, autoMigrate: false }, {});
+      const wrong = await layouts(other), old = await layouts(legacy);
+      const memory = new VersionedLayouts(new MemoryLayoutStore()); await memory.initialize(buildDefaultBuilding());
+      try {
+        const seen = await watchNextCheckout();
+        try {
+          expect(() => prepareObservedOwnRegistration(binding, wrong)).toThrow(generic);
+          expect(() => prepareObservedOwnRegistration(binding, old)).toThrow(generic);
+          expect(() => prepareObservedOwnRegistration(binding, memory)).toThrow(generic);
+          expect(() => prepareObservedOwnRegistration(binding, { accepting: true } as VersionedLayouts)).toThrow(generic);
+          expect(seen.statements).toEqual([]);
+        } finally { seen.restore(); }
+      } finally {
+        binding.close(); await drain(wrong); await drain(old); await drain(memory);
+        await other.end(); await legacy.end();
+      }
+      expect(await countRegistrations()).toBe(0);
+    }, 20000);
+
+    it("retires on a confirmed actual not-sole registry and never revives after the other process drains", async () => {
+      const own = await layouts(), binding = await prepareBoundOfficeAuthorityStorage(database, expected);
+      const witness = prepareObservedOwnRegistration(binding, own);
+      try {
+        expect(await witness.observe()).toBe("sole");
+        const second = await layouts(), third = await layouts();
+        try {
+          expect(await countRegistrations()).toBe(3);
+          // One claim per bound context even for a different actual process.
+          expect(() => prepareObservedOwnRegistration(binding, second)).toThrow(generic);
+          expect(await witness.observe()).toBe("lost");
+          expect(witness.locallyOwned()).toBe(false); expect(own.accepting).toBe(true);
+        } finally { await drain(second); await drain(third); }
+        expect(await countRegistrations()).toBe(1);
+        expect(await witness.observe()).toBe("lost");
+      } finally { witness.close(); binding.close(); await drain(own); }
+      expect(await countRegistrations()).toBe(0);
+    }, 20000);
+
+    it("returns actual advisory try-lock busy without registry queries and re-observes only after release", async () => {
+      const own = await layouts(), binding = await prepareBoundOfficeAuthorityStorage(database, expected);
+      const witness = prepareObservedOwnRegistration(binding, own);
+      const holder = await database.connect();
+      try {
+        expect(await witness.observe()).toBe("sole");
+        await holder.query("BEGIN"); await holder.query("SELECT pg_advisory_xact_lock($1)", [LAYOUT_TRANSACTION_LOCK]);
+        const seen = await watchNextCheckout();
+        try {
+          expect(await witness.observe()).toBe("busy"); // holder remains locked until this resolves
+          expect(seen.statements.filter(sql => sql.includes("pg_try_advisory_xact_lock"))).toHaveLength(1);
+          expect(seen.statements.some(sql => sql.includes("office_layout_processes"))).toBe(false);
+        } finally { seen.restore(); }
+        await holder.query("ROLLBACK");
+        expect(await witness.observe()).toBe("sole");
+      } finally { holder.release(true); witness.close(); binding.close(); await drain(own); }
+      expect(await countRegistrations()).toBe(0);
+    }, 20000);
+
+    it("admits a same-shape copied token before first proof but terminally refuses replacement after the first pin", async () => {
+      const own = await layouts(), binding = await prepareBoundOfficeAuthorityStorage(database, expected);
+      const witness = prepareObservedOwnRegistration(binding, own);
+      try {
+        await replaceRegistryCopyingOwnToken(); // deliberate limitation: not init provenance
+        expect(await witness.observe()).toBe("sole");
+        await replaceRegistryCopyingOwnToken();
+        const seen = await watchNextCheckout();
+        try {
+          expect(await witness.observe()).toBe("lost");
+          expect(seen.statements.some(registryRead)).toBe(false);
+        } finally { seen.restore(); }
+        expect(await witness.observe()).toBe("lost"); expect(own.accepting).toBe(true);
+      } finally { witness.close(); binding.close(); await drain(own); }
+      expect(await countRegistrations()).toBe(0);
+    }, 20000);
+
+    it("pins actual primary-key identity independently of the same registry table", async () => {
+      const own = await layouts(), binding = await prepareBoundOfficeAuthorityStorage(database, expected);
+      const witness = prepareObservedOwnRegistration(binding, own);
+      try {
+        expect(await witness.observe()).toBe("sole");
+        await registryDdl("ALTER TABLE office_layout_processes DROP CONSTRAINT office_layout_processes_pkey; ALTER TABLE office_layout_processes ADD PRIMARY KEY(token)");
+        expect(await witness.observe()).toBe("lost");
+        expect(own.accepting).toBe(true); expect(await countRegistrations()).toBe(1);
+      } finally { witness.close(); binding.close(); await drain(own); }
+      expect(await countRegistrations()).toBe(0);
+    }, 20000);
+
+    // Use distinct exact named cases, with each synthetic DDL reverted before
+    // the normal owner release. No real source or external table is touched.
+    it.each([
+      ["extra column", "ALTER TABLE office_layout_processes ADD COLUMN extra text", "ALTER TABLE office_layout_processes DROP COLUMN extra"],
+      ["dropped column", "ALTER TABLE office_layout_processes ADD COLUMN extra text; ALTER TABLE office_layout_processes DROP COLUMN extra", "SELECT 1"],
+      ["extra index", "CREATE INDEX fixture_registry_extra ON office_layout_processes(token)", "DROP INDEX fixture_registry_extra"],
+      ["row security", "ALTER TABLE office_layout_processes ENABLE ROW LEVEL SECURITY", "ALTER TABLE office_layout_processes DISABLE ROW LEVEL SECURITY"],
+      ["policy without RLS", "CREATE POLICY fixture_registry_policy ON office_layout_processes USING (true)", "DROP POLICY fixture_registry_policy ON office_layout_processes"],
+      ["same-name view", "ALTER TABLE office_layout_processes RENAME TO fixture_registry_backing; CREATE VIEW office_layout_processes AS SELECT token FROM fixture_registry_backing", "DROP VIEW office_layout_processes; ALTER TABLE fixture_registry_backing RENAME TO office_layout_processes"],
+    ])("refuses actual registry catalog mutation without a data SELECT: %s", async (kind, change, restore) => {
+      const own = await layouts(), binding = await prepareBoundOfficeAuthorityStorage(database, expected);
+      const witness = prepareObservedOwnRegistration(binding, own);
+      try {
+        await registryDdl(change);
+        const seen = await watchNextCheckout();
+        try {
+          expect(await witness.observe()).toBe("lost");
+          expect(seen.statements.some(registryRead)).toBe(false);
+          expect(seen.statements.some(sql => sql.startsWith("LOCK TABLE"))).toBe(false);
+        } finally {
+          seen.restore(); await registryDdl(restore);
+          // DROP COLUMN retains catalog evidence. Restore the exact reviewed
+          // one-column fixture via a fresh relation, preserving only its own
+          // synthetic token until the normal coordinator releases it.
+          await replaceRegistryCopyingOwnToken();
+        }
+        expect(await witness.observe()).toBe("lost");
+      } finally { witness.close(); binding.close(); await drain(own); }
+      expect(await countRegistrations()).toBe(0);
+    }, 20000);
+
+    it.each([
+      ["temporary namespace shadow", "CREATE TEMP TABLE office_layout_processes (token uuid)"],
+      ["wrong base search path", "SET search_path TO pg_catalog, pg_temp"],
+      ["wrong current role", ""],
+    ] as const)("rejects a genuine %s before any registry observation", async (kind, statement) => {
+      const own = await layouts(), binding = await prepareBoundOfficeAuthorityStorage(database, expected);
+      const witness = prepareObservedOwnRegistration(binding, own);
+      try {
+        const raw = await actualCheckout()();
+        try { await raw.query(kind === "wrong current role" ? `SET ROLE ${ident(alternateRole)}` : statement); }
+        catch (error) { raw.release(true); throw error; }
+        const statements: string[] = [], original = raw.query.bind(raw);
+        const wrapped: AuthorityBoundClient["query"] = async <R extends QueryResultRow>(sql: string, parameters?: unknown[]) => {
+          statements.push(sql); return original<R>(sql, parameters);
+        };
+        const spy = vi.spyOn(raw, "query").mockImplementation(wrapped);
+        raw.release(false);
+        try {
+          expect(await witness.observe()).toBe("unavailable");
+          expect(statements.filter(sql => sql.includes("server_version_num"))).toHaveLength(1);
+          expect(statements.some(sql => sql.includes("office_layout_processes"))).toBe(false);
+          expect(await witness.observe()).toBe("lost");
+        } finally { spy.mockRestore(); }
+      } finally { witness.close(); binding.close(); await drain(own); }
+      expect(await countRegistrations()).toBe(0);
+    }, 20000);
+
+    it("fails terminally on an actual NOWAIT relation lock conflict instead of waiting or reading data", async () => {
+      const own = await layouts(), binding = await prepareBoundOfficeAuthorityStorage(database, expected);
+      const witness = prepareObservedOwnRegistration(binding, own);
+      const holder = await database.connect();
+      try {
+        await holder.query("BEGIN");
+        await holder.query("LOCK TABLE ONLY office_layout_processes IN ACCESS EXCLUSIVE MODE");
+        const seen = await watchNextCheckout();
+        try {
+          expect(await witness.observe()).toBe("unavailable"); // exclusive holder still in tx
+          expect(seen.statements.filter(sql => sql.startsWith("LOCK TABLE"))).toHaveLength(1);
+          expect(seen.statements.some(registryRead)).toBe(false);
+        } finally { seen.restore(); }
+        await holder.query("ROLLBACK");
+        expect(await witness.observe()).toBe("lost");
+      } finally { holder.release(true); witness.close(); binding.close(); await drain(own); }
+      expect(await countRegistrations()).toBe(0);
+    }, 20000);
+
+    it("local drain during a held actual COMMIT receipt refuses sole and still releases the exact own registration", async () => {
+      const own = await layouts(), binding = await prepareBoundOfficeAuthorityStorage(database, expected);
+      const witness = prepareObservedOwnRegistration(binding, own);
+      const reached = deferred<void>(), response = deferred<void>();
+      const seen = await watchNextCheckout(async sql => {
+        if (sql === "COMMIT") { reached.resolve(); await response.promise; }
+      });
+      try {
+        const pending = witness.observe();
+        await Promise.race([reached.promise, pending.then(() => { throw Error("Actual registry COMMIT was not held"); })]);
+        expect(await witness.observe()).toBe("busy");
+        expect(seen.statements.filter(registryRead)).toHaveLength(1);
+        own.stopWrites();
+        expect(witness.locallyOwned()).toBe(false);
+        response.resolve(); expect(await pending).toBe("lost");
+        expect(await countRegistrations()).toBe(1);
+        expect(await witness.observe()).toBe("lost");
+      } finally { response.resolve(); seen.restore(); witness.close(); binding.close(); await drain(own); }
+      expect(await countRegistrations()).toBe(0);
+    }, 20000);
+
+    it("does not report sole from a real committed read whose receipt crosses its bounded deadline", async () => {
+      const own = await layouts(); let mono = 1000;
+      const binding = await prepareBoundOfficeAuthorityStorage(database, { ...expected, monotonicNow: () => mono });
+      const witness = prepareObservedOwnRegistration(binding, own);
+      const reached = deferred<void>(), response = deferred<void>();
+      const seen = await watchNextCheckout(async sql => {
+        if (sql === "COMMIT") { reached.resolve(); await response.promise; }
+      });
+      try {
+        const pending = witness.observe();
+        await Promise.race([reached.promise, pending.then(() => { throw Error("Actual registry COMMIT was not held"); })]);
+        mono += 8000; response.resolve(); expect(await pending).toBe("unavailable");
+        expect(await witness.observe()).toBe("lost"); expect(own.accepting).toBe(true);
+        expect(seen.statements.filter(sql => sql === "COMMIT")).toHaveLength(1);
+        expect(await countRegistrations()).toBe(1);
+      } finally { response.resolve(); seen.restore(); witness.close(); binding.close(); await drain(own); }
+      expect(await countRegistrations()).toBe(0);
+    }, 20000);
+  });
 });

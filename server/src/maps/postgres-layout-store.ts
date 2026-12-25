@@ -1,6 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { performance } from "node:perf_hooks";
 import type { QueryResult, QueryResultRow } from "pg";
+import { enterpriseAuthorityCheckout, type Database } from "../persistence/database";
 import type {
   BuildingJSON, LayoutDraft, LayoutPlanInfo, LayoutPublication, PublicationReceipt, PublishedLayout,
 } from "@pixeloffice/shared";
@@ -24,7 +25,7 @@ type Query = <R extends QueryResultRow = QueryResultRow>(
 // Transactions take this same lock even for seeding and reconciliation.
 // A new connection cannot decide an interrupted COMMIT failed by reading an
 // older snapshot while the original backend is still committing.
-const TRANSACTION_LOCK = 0x504f4c59;
+export const LAYOUT_TRANSACTION_LOCK = 0x504f4c59;
 const IO_BUDGET_MS = 4500;
 
 function number(value: unknown): number {
@@ -247,7 +248,7 @@ async function transact<T>(source: Source, work: (query: Query) => Promise<T>, r
     try {
       await query("SET LOCAL statement_timeout = '3s'; SET LOCAL lock_timeout = '1500ms'; " +
         "SET LOCAL idle_in_transaction_session_timeout = '5s'");
-      await query("SELECT pg_advisory_xact_lock($1)", [TRANSACTION_LOCK]);
+      await query("SELECT pg_advisory_xact_lock($1)", [LAYOUT_TRANSACTION_LOCK]);
       result = await within(work(query));
     } catch (error) {
       // A broken socket is destroyed by useConnection. No COMMIT was sent.
@@ -263,11 +264,21 @@ async function transact<T>(source: Source, work: (query: Query) => Promise<T>, r
   });
 }
 
+// An observed registration may only use the genuine original strict
+// Database object, not a structural store, a second pool or matching DSN.
+const strictLayoutSources = new WeakMap<PostgresLayoutStore, Database>();
+export function sameStrictLayoutDatabase(store: LayoutStore, database: Database): boolean {
+  const original = strictLayoutSources.get(store as PostgresLayoutStore);
+  return original !== undefined && original === database;
+}
+
 export class PostgresLayoutStore extends Reader implements LayoutStore {
   readonly kind = "postgres";
 
   constructor(private readonly source: Source) {
     super((sql, params) => useConnection(source, query => query(sql, params)));
+    const database = source as Database;
+    if (enterpriseAuthorityCheckout(database)) strictLayoutSources.set(this, database);
   }
 
   async migrate() {
