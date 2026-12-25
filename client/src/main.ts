@@ -605,6 +605,7 @@ async function boot(
   compactViewport = mountCompactViewport(hudRoot, gameRoot, {
     resizeGame: () => localGame.refreshViewport(),
     onInputLock: open => inputLocks.set("compactHud", open),
+    onSettled: () => { localHud.fitMenus(); settings?.fitPopup(); },
   });
   // Re-apply persisted settings to the freshly-built game handle every boot
   // (the game is recreated on each WELCOME, so zoom/motion/NPC must be re-pushed).

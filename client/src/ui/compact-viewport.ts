@@ -3,6 +3,8 @@ import { compactMenu, compactOffice, intersectRect, rectHeight, rectWidth, safeP
 interface CompactOptions {
   resizeGame(): void;
   onInputLock(locked: boolean): void;
+  /** Open HUD menus must use the final measured anchor, including position-only changes. */
+  onSettled?(): void;
 }
 
 const controls = [
@@ -125,6 +127,7 @@ export function mountCompactViewport(hud: HTMLElement, game: HTMLElement, option
       tight = false;
       lock(view);
       apply(null);
+      options.onSettled?.();
       return;
     }
     [view.left, view.top, rectWidth(view), rectHeight(view)].forEach((n,i) => property(hud,viewportProperties[i],n));
@@ -149,6 +152,10 @@ export function mountCompactViewport(hud: HTMLElement, game: HTMLElement, option
     // Even a transient zero-size viewport never gives Phaser negative
     // dimensions or presents an offscreen walking surface as usable.
     apply(safe ?? { left: region.left, top: region.top, right: region.left + 1, bottom: region.top + 1 });
+    // VisualViewport scroll listeners may run before we move the HUD.
+    // A position-only move need not fire ResizeObserver. Refit after the
+    // root's new CSS positions are assigned and measured, before paint.
+    options.onSettled?.();
   }
 
   function schedule() {
@@ -213,6 +220,7 @@ export function mountCompactViewport(hud: HTMLElement, game: HTMLElement, option
       notice.remove();
       if (locked) options.onInputLock(false);
       apply(null);
+      options.onSettled?.();
     },
   };
 }

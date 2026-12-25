@@ -231,6 +231,51 @@ describe("compact viewport session ownership",()=>{
     expect(callbacks[0].disconnect).toHaveBeenCalledOnce();
   });
 
+  it("refits visible menus after an offset-only visual scroll settles the HUD anchor",async()=>{
+    dimensionsLike(264,260,30,44);
+    // The actual CSS anchor changes only after the controller's rAF assigns
+    // its new position. Offset-only movement does not resize its box, so
+    // ResizeObserver cannot repair a pre-measure fit.
+    const applied=(key:string, fallback:number)=>{
+      const n=parseFloat(hud.style.getPropertyValue("--office-visible-"+key));
+      return Number.isFinite(n)?n:fallback;
+    };
+    const parentRect=()=>rect(applied("left",0)+12,applied("top",0)+8,
+      applied("left",0)+applied("width",264)-10,applied("top",0)+applied("height",260)-16);
+    installBox(hud,parentRect);
+    const settings=mountSettings(hud,{onZoom:vi.fn(),onReducedMotion:vi.fn(),onHideNpcs:vi.fn(),
+      onShowTour:vi.fn(),onLocationSync:vi.fn(),onLocationRequest:vi.fn()});
+    const wrap=hud.querySelector<HTMLElement>(".settings-wrap")!;
+    installBox(wrap,()=>{const r=parentRect();return rect(r.right-82,r.top+8,r.right-8,r.top+42)});
+    const gear=wrap.querySelector<HTMLButtonElement>('button[aria-label="Settings"]')!;
+    const pop=wrap.querySelector<HTMLElement>(".settings-pop")!;
+    const floor=child("hud-floor",()=>{const r=parentRect();return rect(r.left+8,r.top+8,r.left+80,r.top+42)});
+    const floorMenu=document.createElement("div");floorMenu.className="hud-floor-menu";floor.append(floorMenu);
+    installBox(floorMenu,()=>rect(0,0,1,1));
+    // Same ordering as createHud's existing visual scroll listener.
+    const prefit=()=>fitCompactMenu(hud,floor,floorMenu,304);
+    visual.addEventListener("scroll",prefit);
+    const handle=mountCompactViewport(hud,game,{resizeGame:vi.fn(),onInputLock:vi.fn(),
+      onSettled:()=>{settings.fitPopup();prefit()}});
+    sessions.push(handle);
+    try{
+      gear.click();
+      expect(pop.hidden).toBe(false);
+      const inBounds=(anchor:HTMLElement,menu:HTMLElement)=>{
+        const x=anchor.getBoundingClientRect().left+parseFloat(menu.style.left);
+        expect(x).toBeGreaterThanOrEqual(dimensions.offsetLeft+20);
+        expect(x+parseFloat(menu.style.width)).toBeLessThanOrEqual(dimensions.offsetLeft+dimensions.width-18);
+      };
+      inBounds(wrap,pop);inBounds(floor,floorMenu);
+      Object.assign(dimensions,{offsetLeft:420});
+      visual.dispatchEvent(new Event("scroll"));
+      // No fake ResizeObserver notification. The post-measure callback, not
+      // a resize event, must fix both menus after the anchor moves.
+      await vi.waitFor(()=>expect(applied("left",0)).toBe(420));
+      inBounds(wrap,pop);inBounds(floor,floorMenu);
+    }finally{handle.destroy();visual.removeEventListener("scroll",prefit);settings.destroy()}
+  });
+
   it("keeps compact popup bounds in the visible safe-area and removes only compact styles on desktop",()=>{
     hud.classList.add("compact-office");
     const anchor=child("hud-floor",()=>rect(300,90,370,126));

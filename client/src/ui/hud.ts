@@ -146,6 +146,8 @@ export interface HudHandle {
   flashRow(sessionId: string): void;
   /** The DOM node hosting the chat input — emote buttons dock beside it. */
   chatBar(): HTMLElement;
+  /** Refit any visible navigation menu after the HUD settles. */
+  fitMenus(): void;
   /** Tear down: remove the HUD DOM + its timer/global listeners. MUST be called
    *  on reconnect/teardown or the 1s interval and document listener leak. */
   destroy(): void;
@@ -1045,6 +1047,7 @@ export function createHud(parent: HTMLElement, store: Store, cb: HudCallbacks): 
     chatBar(): HTMLElement {
       return chatBar;
     },
+    fitMenus,
     destroy(): void {
       window.clearInterval(timerId);
       unsubscribeGame();

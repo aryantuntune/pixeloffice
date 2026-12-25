@@ -45,6 +45,7 @@ export interface SettingsHandle {
   /** Current persisted values (used to seed minimap/roster NPC filtering). */
   values(): SettingsValues;
   renderFloorSync(view: Readonly<FloorSyncView>): void;
+  fitPopup(): void;
   destroy(): void;
 }
 
@@ -264,6 +265,7 @@ export function mountSettings(parent: HTMLElement, cb: SettingsCallbacks): Setti
       return { ...state };
     },
     renderFloorSync: floor.render,
+    fitPopup: fit,
     destroy(): void {
       document.removeEventListener("click", onDocClick);
       document.removeEventListener("keydown", onKey);
