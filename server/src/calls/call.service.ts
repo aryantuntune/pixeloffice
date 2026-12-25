@@ -81,6 +81,18 @@ export class CallService {
     return false;
   }
 
+  /** Calls keep their room binding even when everyone walks away. Return
+   * destinations only, without copying participant or invitation records. */
+  roomDestinations(): Array<{ floorId: string; areaName: string }> {
+    const destinations = [];
+    for (const call of this.calls.values()) {
+      if (!call.roomKey) continue;
+      const [floorId, areaName] = call.roomKey.split("\u0000");
+      destinations.push({ floorId, areaName });
+    }
+    return destinations;
+  }
+
   roomCall(roomKey: string): CallSession | undefined {
     if (!roomKey) return undefined;
     for (const call of this.calls.values()) {

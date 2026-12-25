@@ -11,7 +11,7 @@ export class LayoutConflict extends Error {
 
 export class LayoutRequestError extends Error {
   constructor(readonly code: "INVALID_REQUEST" | "NOT_FOUND" | "PUBLICATION_DISABLED" |
-    "UPGRADE_REQUIRED" | "OCCUPIED") { super(code); }
+    "UPGRADE_REQUIRED" | "OCCUPIED", readonly floorId?: string) { super(code); }
 }
 
 export interface PublishResult {
@@ -39,12 +39,12 @@ function verifyOccupied(building: BuildingJSON, points: readonly OccupiedPoint[]
     let nav = navigation.get(floorId);
     if (!nav) {
       const floor = building.floors.find(f => f.id === floorId);
-      if (!floor) throw new LayoutRequestError("OCCUPIED");
+      if (!floor) throw new LayoutRequestError("OCCUPIED", floorId);
       nav = new FloorNavigation(floor);
       navigation.set(floorId, nav);
     }
     if (!Number.isSafeInteger(x) || !Number.isSafeInteger(y) || !nav.canStand(x, y)) {
-      throw new LayoutRequestError("OCCUPIED");
+      throw new LayoutRequestError("OCCUPIED", floorId);
     }
   }
 }

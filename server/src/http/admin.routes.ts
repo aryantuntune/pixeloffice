@@ -18,7 +18,7 @@ import {
   type ToastPayload,
 } from "@pixeloffice/shared";
 import { container } from "../container";
-import { isSocialEventType } from "../events/event.service";
+import { EventCreationPaused, isSocialEventType } from "../events/event.service";
 import { bearerToken, createAdminGuard, requireAuth, sessionOf } from "../auth/middleware";
 import { diagnostic } from "../logging/logger";
 
@@ -123,8 +123,13 @@ export function createAdminRouter(): Router {
     const durationMinutes = positiveNumber(body.durationMinutes, DEFAULT_EVENT_MINUTES);
 
     // The room's "created" listener handles broadcasting + the toast.
-    const event = container.events.createEvent(type, title, durationMinutes, Date.now());
-    res.status(201).json({ event });
+    try {
+      const event = container.events.createEvent(type, title, durationMinutes, Date.now());
+      res.status(201).json({ event });
+    } catch (error) {
+      if (!(error instanceof EventCreationPaused)) throw error;
+      res.set("Retry-After", "1").status(503).json({ error: error.message });
+    }
   });
 
   // POST /api/broadcast { message } ---------------------------------------

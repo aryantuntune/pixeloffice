@@ -2,6 +2,10 @@ import { describe, expect, it, vi } from "vitest";
 import {
   buildDefaultBuilding, BuildingParseError, type BuildingJSON, type PublishLayout,
 } from "@pixeloffice/shared";
+import { CallService } from "../calls/call.service";
+import { EventService } from "../events/event.service";
+import { ReachableArrivals } from "./arrival.service";
+import { LiveLayoutService } from "./live-layout.service";
 import { VersionedLayouts } from "./layout-repository";
 import { LayoutStorageError } from "./layout-store";
 import { PostgresLayoutStore, type LayoutConnection } from "./postgres-layout-store";
@@ -205,6 +209,27 @@ function contract(make: () => Promise<LayoutFixture>) {
     });
     await repo.publish(publish(15, 15), () => []);
     expect(await fixture.store.active()).toMatchObject({ name: "Update 4", revision: 16, draftRevision: 15 });
+  });
+
+  test("installs the same furnished snapshot after losing a successful publish response", async repo => {
+    const initial = await repo.initialize(plan());
+    const office = buildDefaultBuilding();
+    await repo.save(office, 0);
+    const events = new EventService();
+    const service = new LiveLayoutService(
+      repo, initial, new ReachableArrivals(), () => events.holdDestinations(0), new CallService(), vi.fn(),
+    );
+    const publishOnce = repo.publish.bind(repo);
+    vi.spyOn(repo, "publish").mockImplementationOnce(async (request, prepare) => {
+      await publishOnce(request, prepare);
+      throw new LayoutStorageError(true, "disconnect");
+    });
+    const action = publish(1, 1, office.id);
+    const { receipt } = await service.publish(action);
+    expect(service.active).toEqual((await repo.reconcile(action)).active);
+    expect(service.active.building).toStrictEqual(office);
+    expect(service.paused).toBe(false);
+    expect(await service.publish(action)).toEqual({ receipt, applied: false });
   });
 
   test("releases the transaction after failed preflight without consuming the receipt", async (repo, fixture) => {
