@@ -349,6 +349,8 @@ export interface ActiveGame {
    * a synthetic GamePlayer with sessionId "AI".
    */
   vsAi?: boolean;
+  /** Opaque pool action generation, renewed on each seating, rack or shot. */
+  turnId?: number;
 }
 
 /** The synthetic sessionId used for the server AI opponent in solo pool. */

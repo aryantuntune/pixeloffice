@@ -214,3 +214,69 @@ describe("leave / normalize — table never left locked", () => {
     expect(g.player2?.sessionId).toBe("bob");
   });
 });
+
+describe("pool handoffs", () => {
+  it.each([A, B])("keeps the result when $name forfeits, then racks once for two people", leaver => {
+    const g = freshTable();
+    const winner = leaver === A ? B : A;
+    joinPool(g, A, "group");
+    joinPool(g, B, "group");
+    const previous = g.state as PoolState;
+    previous.trajectory = [[], []];
+    expect(leavePool(g, leaver.sessionId).unlock).toEqual([leaver.sessionId]);
+    expect(g).toMatchObject({ status: "gameover", winnerSessionId: winner.sessionId });
+    expect(previous.trajectory).toBeUndefined();
+    const before = structuredClone(g);
+    expect(rematchPool(g, winner.sessionId).broadcast).toBe(false);
+    expect(joinPool(g, C, "ai")).toEqual({ lock: [], unlock: [], broadcast: false });
+    expect(joinPool(g, winner, "group").broadcast).toBe(false);
+    expect(g).toEqual(before);
+
+    expect(joinPool(g, C, "group")).toEqual({ lock: [C.sessionId], unlock: [], broadcast: true });
+    expect(g).toMatchObject({
+      player1: winner, player2: C, status: "playing", vsAi: false, winnerSessionId: null,
+      state: { currentTurn: winner.sessionId, lastEvent: null },
+    });
+    expect(g.state).not.toBe(previous);
+    const rack = g.state;
+    expect(joinPool(g, C, undefined).broadcast).toBe(false);
+    expect(g.state).toBe(rack);
+  });
+
+  it.each([A, B])("lets the sole winner choose a bot when $name leaves", leaver => {
+    const g = freshTable();
+    const winner = leaver === A ? B : A;
+    joinPool(g, A, "group");
+    joinPool(g, B, "group");
+    leavePool(g, leaver.sessionId);
+    expect(joinPool(g, winner, "ai")).toEqual({ lock: [], unlock: [], broadcast: true });
+    expect(g).toMatchObject({
+      player1: winner, player2: { sessionId: POOL_AI_SESSION_ID },
+      vsAi: true, status: "playing", winnerSessionId: null, state: { currentTurn: winner.sessionId },
+    });
+    expect(leavePool(g, winner.sessionId).unlock).toEqual([winner.sessionId]);
+    expect(g).toMatchObject({ status: "idle", player1: null, player2: null });
+  });
+
+  it("switches a waiting host atomically without unlocking or replacing a human", () => {
+    const g = freshTable();
+    joinPool(g, A, undefined);
+    expect(joinPool(g, C, "ai").broadcast).toBe(false);
+    expect(joinPool(g, A, "ai")).toEqual({ lock: [], unlock: [], broadcast: true });
+    const rack = g.state;
+    expect(joinPool(g, A, "ai").broadcast).toBe(false);
+    expect(leavePool(g, POOL_AI_SESSION_ID).broadcast).toBe(false);
+    expect(g.state).toBe(rack);
+    expect(joinPool(g, B, undefined).lock).toEqual([B.sessionId]);
+    expect(joinPool(g, A, "ai").broadcast).toBe(false);
+    expect(joinPool(g, C, "ai").broadcast).toBe(false);
+    expect(g).toMatchObject({ player1: A, player2: B, status: "playing", vsAi: false });
+  });
+
+  it("ignores unexpected modes and synthetic players", () => {
+    const g = freshTable();
+    expect(joinPool(g, A, "unknown" as "ai").broadcast).toBe(false);
+    expect(joinPool(g, { ...A, sessionId: POOL_AI_SESSION_ID }, "group").broadcast).toBe(false);
+    expect(g).toEqual(freshTable());
+  });
+});
