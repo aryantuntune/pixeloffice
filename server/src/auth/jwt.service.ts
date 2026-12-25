@@ -31,6 +31,8 @@ export interface SessionClaims {
   email: string;
   name: string;
   role: Role;
+  /** Only an eligible provider subject can be copied for named grants. */
+  accountIdEligible?: boolean;
   /**
    * Optional office department, set by IdPs that know it (e.g. greytHR). Used as
    * the initial department; absent on the OAuth/dev paths.
@@ -94,6 +96,7 @@ export class JwtService {
       email: claims.email,
       name: claims.name,
       role: claims.role,
+      ...(typeof claims.accountIdEligible === "boolean" && { accountIdEligible: claims.accountIdEligible }),
       // Included only when the IdP supplied a department (e.g. greytHR).
       ...(typeof claims.department === "string" ? { department: claims.department } : {}),
     };
@@ -142,6 +145,7 @@ export class JwtService {
       email,
       name: typeof name === "string" ? name : "",
       role,
+      ...(typeof decoded.accountIdEligible === "boolean" && { accountIdEligible: decoded.accountIdEligible }),
       ...(typeof department === "string" ? { department } : {}),
       iat: typeof decoded.iat === "number" ? decoded.iat : 0,
       exp: typeof decoded.exp === "number" ? decoded.exp : 0,

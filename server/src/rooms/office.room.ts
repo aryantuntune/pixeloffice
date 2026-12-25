@@ -154,7 +154,7 @@ export class OfficeRoom extends Room {
   /** Live snapshots keyed by sessionId. The room is the source of truth. */
   private readonly players = new Map<string, PlayerSnapshot>();
   /** Server-only owner and authentication mode for each live socket. */
-  private readonly sessionUser = new Map<string, { userId: string; anonymousDev: boolean; canManageOffice?: boolean }>();
+  private readonly sessionUser = new Map<string, { userId: string; anonymousDev: boolean; canManageOffice?: boolean; accountIdEligible?: boolean }>();
   // Covers pending joins too. A late completion for a previous socket with the
   // same session ID must never register, send to, or untrack its replacement.
   private readonly sessionClients = new Map<string, Client>();
@@ -517,6 +517,7 @@ export class OfficeRoom extends Room {
     this.sessionUser.set(client.sessionId, {
       userId: identity.userId, anonymousDev: identity.anonymousDev === true,
       canManageOffice: identity.canManageOffice === true,
+      accountIdEligible: identity.accountIdEligible,
     });
 
     // Per-session rate-limit buckets (drop floods rather than fan them out).
@@ -599,6 +600,7 @@ export class OfficeRoom extends Room {
       self: { ...self },
       confirmsMeetingSeats: true,
       canManageOffice: this.sessionUser.get(id)?.canManageOffice === true,
+      accountIdEligible: this.sessionUser.get(id)?.accountIdEligible,
       players: this.othersOnFloor(id, floorId),
       events: this.activeEventsOnFloor(floorId, at),
       meeting: container.presence.welcomeMeeting(id, at),

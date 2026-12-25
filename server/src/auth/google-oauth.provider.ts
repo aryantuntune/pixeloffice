@@ -99,7 +99,7 @@ export class GoogleOAuthProvider implements OAuthProvider {
       name?: string;
       given_name?: string;
     };
-    if (!info.sub || !info.email) {
+    if (typeof info.sub !== "string" || !info.sub.trim() || typeof info.email !== "string" || !info.email) {
       throw new Error("Google userinfo missing sub/email");
     }
     // The email drives RBAC (admin) downstream, so it MUST be verified. Google's
@@ -110,6 +110,7 @@ export class GoogleOAuthProvider implements OAuthProvider {
     }
     return {
       subject: info.sub,
+      grantProvider: this.id,
       email: info.email,
       name: info.name || info.given_name || info.email,
     };

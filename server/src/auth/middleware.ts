@@ -56,8 +56,7 @@ export function requireRole(jwt: JwtService, role: Role): RequestHandler {
       if (!session || !hasRole(session.role, role)) {
         res.status(403).json({
           error:
-            "You don't have permission for this. It needs admin access — " +
-            "ask an office creator (super admin) or your manager in greytHR.",
+            "This action requires admin access. Contact your office administrator.",
         });
         return;
       }

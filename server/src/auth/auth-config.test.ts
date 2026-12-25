@@ -66,7 +66,7 @@ describe("buildAuthConfig — provider gating", () => {
       }),
     );
     expect(cfg.authRequired).toBe(true);
-    expect(cfg.adminEmails.has("admin@example.com")).toBe(true);
+    expect(cfg.roles.greytHr("admin@example.com", false)).toBe("admin");
     expect(cfg.defaultDepartment).toBe("Product");
     expect(cfg.clientAppUrl).toBe("https://office.company.com");
     expect(cfg.jwt.ephemeral).toBe(false);

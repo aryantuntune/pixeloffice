@@ -9,6 +9,8 @@
 // MS_CLIENT_ID/SECRET are present (plan: integrations are optional).
 // ---------------------------------------------------------------------------
 
+import type { JWTVerifyGetKey } from "jose";
+import { microsoftSubjectVerifier, type MicrosoftSubjectVerifier } from "./microsoft-subject";
 import {
   redirectUriFor,
   type FetchLike,
@@ -38,14 +40,17 @@ export class MicrosoftOAuthProvider implements OAuthProvider {
 
   private readonly redirectUri: string;
   private readonly tenant: string;
+  private readonly proof?: MicrosoftSubjectVerifier;
   private readonly warn: (message: string) => void;
 
   constructor(
     private readonly config: MicrosoftConfig,
     private readonly fetchImpl: FetchLike = globalThis.fetch as unknown as FetchLike,
+    keyResolver?: JWTVerifyGetKey,
   ) {
     this.redirectUri = redirectUriFor("microsoft", config.redirectBase);
     this.tenant = config.tenant && config.tenant.length > 0 ? config.tenant : DEFAULT_TENANT;
+    this.proof = microsoftSubjectVerifier(this.tenant, config.clientId, keyResolver);
     this.warn = config.warn ?? ((m: string) => console.warn(m));
   }
 
@@ -57,19 +62,20 @@ export class MicrosoftOAuthProvider implements OAuthProvider {
     return `https://login.microsoftonline.com/${this.tenant}/oauth2/v2.0/token`;
   }
 
-  authorizationUrl(state: string): string {
+  authorizationUrl(state: string, nonce?: string): string {
     const params = new URLSearchParams({
       client_id: this.config.clientId,
       redirect_uri: this.redirectUri,
       response_type: "code",
       scope: SCOPE,
       state,
+      ...(nonce && { nonce }),
       response_mode: "query",
     });
     return `${this.authEndpoint()}?${params.toString()}`;
   }
 
-  async exchangeCode(code: string): Promise<OAuthIdentity> {
+  async exchangeCode(code: string, nonce?: string): Promise<OAuthIdentity> {
     const tokenRes = await this.fetchImpl(this.tokenEndpoint(), {
       method: "POST",
       headers: { "Content-Type": "application/x-www-form-urlencoded" },
@@ -85,7 +91,7 @@ export class MicrosoftOAuthProvider implements OAuthProvider {
     if (!tokenRes.ok) {
       throw new Error(`Microsoft token exchange failed (${tokenRes.status})`);
     }
-    const token = (await tokenRes.json()) as { access_token?: string };
+    const token = (await tokenRes.json()) as { access_token?: string; id_token?: unknown };
     if (!token.access_token) {
       throw new Error("Microsoft token exchange returned no access_token");
     }
@@ -105,25 +111,23 @@ export class MicrosoftOAuthProvider implements OAuthProvider {
       name?: string;
     };
     const subject = info.sub || info.oid;
-    // `preferred_username` is a login HINT, not a verified email — Microsoft
-    // documents it as unsuitable for authorization/uniqueness. Prefer the
-    // verified `email` claim; only fall back to preferred_username when it looks
-    // like an email, and warn. The real authorization gate is the ALLOWED email
-    // domain allowlist + a pinned tenant (MS_TENANT) in auth.routes/config — do
-    // NOT default the tenant to "common" in production.
+    // Preserve both historical profile keys. Neither email nor a username hint
+    // proves tenant membership or eligibility for management privileges.
     let email = info.email ?? null;
     if (!email && looksLikeEmail(info.preferred_username)) {
       this.warn(
-        "[PixelOffice] Microsoft userinfo had no verified email; falling back to " +
-          "preferred_username. Pin MS_TENANT and set ALLOWED_EMAIL_DOMAINS to gate access.",
+        "[PixelOffice] Using a Microsoft username hint for the profile. Check the tenant configuration.",
       );
       email = info.preferred_username!;
     }
-    if (!subject || !email) {
+    if (typeof subject !== "string" || !subject.trim() || typeof email !== "string" || !email) {
       throw new Error("Microsoft userinfo missing subject/email");
     }
+    const proof = info.sub ? this.proof : undefined;
+    if (proof) await proof.verify(token.id_token, subject, nonce);
     return {
       subject,
+      ...(proof && { grantProvider: this.id }),
       email,
       name: info.name || email,
     };

@@ -74,6 +74,7 @@ export class JwtAuthProvider implements AuthProvider {
       const avatarId = isAvatarId(o.avatarId) ? o.avatarId : AVATAR_IDS[0];
       return {
         userId: claims.sub, name, department, avatarId, email: claims.email,
+        accountIdEligible: claims.accountIdEligible,
         canManageOffice: !this.opts.authRequired || hasRole(claims.role, "admin"),
       };
     }

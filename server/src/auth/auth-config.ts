@@ -4,7 +4,7 @@
 // This is the single place env vars are read for auth. It builds:
 //   - the JwtService (ephemeral secret in dev)
 //   - the enabled OAuth providers (only those whose credentials are present)
-//   - the admin-email set (RBAC), default department, client app URL, and the
+//   - the office role policy, default department, client app URL, and the
 //     AUTH_REQUIRED gate.
 // With NO env set: no OAuth providers, ephemeral JWT, AUTH_REQUIRED=false — the
 // zero-config dev path is untouched (plan: integrations are optional).
@@ -13,7 +13,7 @@
 import type { SignOptions } from "jsonwebtoken";
 import { DEPARTMENTS, type Department } from "@pixeloffice/shared";
 import { JwtService } from "./jwt.service";
-import { parseAdminEmails } from "./rbac";
+import { createRolePolicy, type RolePolicy } from "./rbac";
 import { GoogleOAuthProvider } from "./google-oauth.provider";
 import { MicrosoftOAuthProvider } from "./microsoft-oauth.provider";
 import type { OAuthProvider, OAuthProviderId } from "./oauth-provider";
@@ -24,8 +24,8 @@ export interface AuthConfig {
   jwt: JwtService;
   /** Enabled OAuth providers keyed by id (empty in zero-config dev). */
   providers: Map<OAuthProviderId, OAuthProvider>;
-  /** Emails granted the `admin` role. */
-  adminEmails: Set<string>;
+  /** Deployment-specific grants, applied only on successful sign-in. */
+  roles: RolePolicy;
   /** Department assigned to OAuth users unless overridden at login. */
   defaultDepartment: Department;
   /** Where to redirect the browser after a successful OAuth callback. */
@@ -142,7 +142,7 @@ export function buildAuthConfig(env: NodeJS.ProcessEnv = process.env): AuthConfi
   return {
     jwt,
     providers: buildProviders(env),
-    adminEmails: parseAdminEmails(env.ADMIN_EMAILS),
+    roles: createRolePolicy(env),
     defaultDepartment: pickDepartment(env.DEFAULT_DEPARTMENT),
     clientAppUrl: defaultClientAppUrl(env),
     authRequired: env.AUTH_REQUIRED === "true",
