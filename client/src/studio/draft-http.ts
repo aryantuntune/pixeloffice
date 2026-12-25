@@ -43,9 +43,17 @@ function publicationFailure(status: number, body: { code?: string; error?: strin
   return new Error("Publication unconfirmed.");
 }
 
+export interface DraftAccessGuard {
+  check(): void;
+  denied(): void;
+  beforeWrite(signal: AbortSignal): Promise<void>;
+  lifetime(): AbortSignal;
+  complete(lease: AbortSignal): void;
+}
+
 /** Session-bound requests. Never retry an ambiguous write behind the editor's back. */
 export class HttpDraftStore implements DraftStore, PublicationStore {
-  constructor(private readonly base: string, private readonly token: string | null) {}
+  constructor(private readonly base: string, private readonly token: string | null, private readonly guard?: DraftAccessGuard) {}
 
   private async request(path: string, signal: AbortSignal, method = "GET", data?: unknown) {
     const writing = method !== "GET";
@@ -54,16 +62,30 @@ export class HttpDraftStore implements DraftStore, PublicationStore {
     if (writing) headers["Content-Type"] = "application/json";
 
     signal.throwIfAborted();
+    try {
+      this.guard?.check();
+      if (writing) await this.guard?.beforeWrite(signal);
+    } catch {
+      if (path === "/publish") throw new PublicationRejected("Publishing requires verified management access.");
+      throw new DraftRequestError("Management access must be verified. No request was sent.");
+    }
+    signal.throwIfAborted();
     const timer = new AbortController();
     const timeout = setTimeout(() => timer.abort(), 15000);
+    const lease = this.guard?.lifetime();
     const cancel = () => timer.abort();
+    if (lease?.aborted) timer.abort();
+    lease?.addEventListener("abort", cancel, { once: true });
     signal.addEventListener("abort", cancel, { once: true });
     try {
       const response = await fetch(this.base + "/api/maps" + path, {
         method, headers, body: writing ? JSON.stringify(data) : undefined,
-        signal: timer.signal, cache: "no-store",
+        signal: timer.signal, cache: "no-store", ...(this.guard ? { redirect: "error" as const } : {}),
       });
       const body = await response.json().catch(() => null);
+      signal.throwIfAborted();
+      if (lease) this.guard?.complete(lease);
+      if (response.status === 401 || response.status === 403) this.guard?.denied();
       if (!response.ok || !body) {
         if (path === "/publish") throw publicationFailure(response.status, body);
         throw failure(response.status, body, writing);
@@ -74,6 +96,7 @@ export class HttpDraftStore implements DraftStore, PublicationStore {
       throw failure(0, null, writing);
     } finally {
       signal.removeEventListener("abort", cancel);
+      lease?.removeEventListener("abort", cancel);
       clearTimeout(timeout);
     }
   }

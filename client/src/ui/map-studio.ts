@@ -1,4 +1,5 @@
 import type { Sprite } from "../studio/surface";
+import type { DraftAccessGuard } from "../studio/draft-http";
 
 export interface MapStudioHandle {
   open(): void;
@@ -16,7 +17,7 @@ export interface StudioLauncher extends MapStudioHandle {
 
 export interface MapStudioOptions {
   mountTrigger?: boolean;
-  storage: { base: string; token: string | null };
+  storage: { base: string; token: string | null; guard?: DraftAccessGuard };
   /** In-office callers share their game's artwork. Standalone callers omit
    * this; Studio then owns a bounded Canvas2D source until teardown. */
   texture?: Sprite;
@@ -45,12 +46,14 @@ export function createMapStudio(parent: HTMLElement, options: MapStudioOptions):
     get dirty() { return !!workspace?.dirty; },
     open() {
       if (destroyed || opening || trigger.disabled) return;
+      try { options.storage.guard?.check(); } catch { return; }
       if (workspace) return workspace.open();
       const request = {};
       opening = request;
       trigger.setAttribute("aria-busy", "true");
       void import("../studio/workspace").then(({ mountWorkspace }) => {
         if (destroyed || opening !== request) return;
+        options.storage.guard?.check();
         workspace = mountWorkspace(parent, options);
         workspace.open();
         trigger.textContent = "Map Studio";

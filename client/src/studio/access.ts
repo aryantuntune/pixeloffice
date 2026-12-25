@@ -1,0 +1,123 @@
+import { parseAccount, parseMethods } from "../auth/sign-in-source";
+import type { TabSession } from "../auth/tab-session";
+
+export type AccessState =
+  | { kind: "allowed"; subject: string | null }
+  | { kind: "checking" | "unavailable" | "denied" | "expired" | "unsupported" | "changed" };
+
+type Result = Extract<AccessState, { kind: "allowed" }> | "denied" | "expired" | "unsupported";
+
+/** Neither a missing response nor a failed account check establishes dev mode. */
+export async function verifyManagement(base: string, token: string | null, signal: AbortSignal,
+  request: typeof fetch = fetch): Promise<Result> {
+  const options: RequestInit = { cache: "no-store", redirect: "error", signal };
+  const policy = await request(base + "/api/auth/config", options);
+  if (policy.status !== 200) throw new Error("Management policy unavailable");
+  const methods = parseMethods(await policy.json());
+  signal.throwIfAborted();
+  if (methods.type === "hr") return "unsupported";
+  if (!token) return methods.guest ? { kind: "allowed", subject: null } : "denied";
+  const account = await request(base + "/api/auth/me", { ...options, headers: { Authorization: "Bearer " + token } });
+  if (account.status === 401) return "expired";
+  if (account.status === 403) return "denied";
+  if (account.status !== 200) throw new Error("Management session unavailable");
+  const data = await account.json();
+  parseAccount(data);
+  signal.throwIfAborted();
+  if (data.sub.startsWith("greythr:")) return "unsupported";
+  // In explicitly auth-disabled development, the existing maps guard is open.
+  // A supplied token must still be checked and cannot fall back after expiry.
+  if (!methods.guest && data.role !== "admin" && data.role !== "superadmin") return "denied";
+  return { kind: "allowed", subject: data.sub };
+}
+
+/** One editor and all its HTTP requests belong to the same tab session. A late
+ * verification (even from a mock that ignores abort) cannot restore access. */
+export class ManagementAccess {
+  private pending?: AbortController;
+  private state: AccessState = { kind: "checking" };
+  private subject?: string | null;
+  private disposed = false;
+  private leases = new AbortController();
+  constructor(private readonly token: string | null, private readonly session: TabSession,
+    private readonly verify: (signal: AbortSignal) => Promise<Result>, private readonly show: (state: AccessState) => void) {}
+
+  private set(state: AccessState) {
+    if (this.disposed) return;
+    if (state.kind !== "allowed" && state.kind !== "checking") this.leases.abort();
+    if (state.kind === "allowed" && this.leases.signal.aborted) this.leases = new AbortController();
+    this.state = state;
+    this.show(state);
+  }
+  sameAccount(): boolean {
+    if (this.disposed || this.state.kind === "changed") return false;
+    if (this.session.read() === this.token) return true;
+    this.cancel();
+    this.set({ kind: "changed" });
+    return false;
+  }
+  private cancel() {
+    this.pending?.abort();
+    this.pending = undefined;
+  }
+  async refresh(): Promise<void> {
+    if (!this.sameAccount() || this.pending) return;
+    this.set({ kind: "checking" });
+    const attempt = this.pending = new AbortController();
+    const timeout = setTimeout(() => {
+      if (this.pending !== attempt) return;
+      this.cancel();
+      if (this.sameAccount()) this.set({ kind: "unavailable" });
+    }, 12000);
+    attempt.signal.addEventListener("abort", () => clearTimeout(timeout), { once: true });
+    try {
+      const stopped = new Promise<"cancelled">(resolve =>
+        attempt.signal.addEventListener("abort", () => resolve("cancelled"), { once: true }));
+      const result = await Promise.race([this.verify(attempt.signal), stopped]);
+      if (result === "cancelled") return;
+      if (this.pending !== attempt || !this.sameAccount()) return;
+      if (typeof result === "string") this.set({ kind: result });
+      else if (this.subject !== undefined && this.subject !== result.subject) this.set({ kind: "changed" });
+      else {
+        this.subject = result.subject;
+        this.set(result);
+      }
+    } catch {
+      if (this.pending === attempt && this.sameAccount()) this.set({ kind: "unavailable" });
+    } finally {
+      clearTimeout(timeout);
+      if (this.pending === attempt) this.pending = undefined;
+    }
+  }
+  check(): void {
+    if (!this.sameAccount() || this.state.kind !== "allowed") throw new Error("Management access unavailable");
+  }
+  lifetime(): AbortSignal { return this.leases.signal; }
+  complete(lease: AbortSignal): void {
+    // Revalidation freezes new writes but does not turn an acknowledged,
+    // still-owned in-flight write into a spurious uncertain result.
+    if (!this.sameAccount() || lease !== this.leases.signal || lease.aborted)
+      throw new Error("Management session no longer current");
+  }
+  async beforeWrite(signal: AbortSignal): Promise<void> {
+    signal.throwIfAborted();
+    this.check();
+    await this.refresh();
+    signal.throwIfAborted();
+    this.check();
+  }
+  denied(): void {
+    this.cancel();
+    if (this.sameAccount()) this.set({ kind: "denied" });
+  }
+  suspend(): void {
+    this.leases.abort();
+    this.cancel();
+    if (this.sameAccount()) this.set({ kind: "checking" });
+  }
+  dispose(): void {
+    this.disposed = true;
+    this.leases.abort();
+    this.cancel();
+  }
+}

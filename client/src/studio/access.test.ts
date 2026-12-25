@@ -1,0 +1,111 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { ManagementAccess, verifyManagement } from "./access";
+import { HttpDraftStore } from "./draft-http";
+
+const config = { authRequired: true, providers: [], greythr: { enabled: false } };
+const manager = { sub: "google:manager", email: "manager@example.invalid", name: "Manager", role: "admin" };
+const signal = new AbortController().signal;
+
+afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); });
+describe("standalone management policy", () => {
+  it.each(["admin", "superadmin", "member"])("verifies policy and %s with no presence requests", async role => {
+    const fetch = vi.fn().mockResolvedValueOnce(Response.json(config)).mockResolvedValueOnce(Response.json({ ...manager, role }));
+    const result = await verifyManagement("https://office.invalid", "credential", signal, fetch);
+    expect(result).toEqual(role === "member" ? "denied" : { kind: "allowed", subject: manager.sub });
+    expect(fetch.mock.calls.map(([url]) => url)).toEqual([
+      "https://office.invalid/api/auth/config", "https://office.invalid/api/auth/me",
+    ]);
+    expect(fetch.mock.calls[1][1].headers.Authorization).toBe("Bearer credential");
+  });
+  it("accepts development only from an explicit positive policy", async () => {
+    const fetch = vi.fn().mockResolvedValueOnce(Response.json({ ...config, authRequired: false }))
+      .mockResolvedValueOnce(Response.json(config)).mockResolvedValueOnce(Response.json({}));
+    expect(await verifyManagement("", null, signal, fetch)).toEqual({ kind: "allowed", subject: null });
+    expect(await verifyManagement("", null, signal, fetch)).toBe("denied");
+    await expect(verifyManagement("", null, signal, fetch)).rejects.toThrow();
+    expect(fetch.mock.calls.length).toBe(3);
+  });
+  it.each([401, 403, 503])("does not silently downgrade an expired/unavailable %s token to dev", async status => {
+    const fetch = vi.fn().mockResolvedValueOnce(Response.json({ ...config, authRequired: false }))
+      .mockResolvedValueOnce(Response.json({}, { status }));
+    const pending = verifyManagement("", "credential", signal, fetch);
+    if (status === 503) await expect(pending).rejects.toThrow();
+    else expect(await pending).toBe(status === 401 ? "expired" : "denied");
+  });
+  it("holds standalone greytHR pending per-owner grant lifetime work", async () => {
+    const fetch = vi.fn().mockResolvedValueOnce(Response.json({ ...config, greythr: { enabled: true } }));
+    expect(await verifyManagement("", "old-hr-token", signal, fetch)).toBe("unsupported");
+    expect(fetch).toHaveBeenCalledOnce();
+  });
+});
+
+describe("one verified owner", () => {
+  const granted = { kind: "allowed", subject: "google:manager" } as const;
+  const tab = (token: string | null = "old") => {
+    let current = token;
+    return { read: () => current, replace(old: string | null, value: string | null) {
+      if (old !== current) return "changed" as const;
+      current = value;
+      return "saved" as const;
+    } };
+  };
+  function deferred<T>() {
+    let resolve!: (value: T) => void;
+    const promise = new Promise<T>(done => { resolve = done; });
+    return { promise, resolve };
+  }
+  it("ignores a late accepted result after a new account takes the tab", async () => {
+    const session = tab(), response = deferred<typeof granted>(), show = vi.fn();
+    const access = new ManagementAccess("old", session, () => response.promise, show);
+    const checking = access.refresh();
+    session.replace("old", "new");
+    response.resolve(granted);
+    await checking;
+    expect(show).toHaveBeenLastCalledWith({ kind: "changed" });
+    expect(() => access.check()).toThrow();
+  });
+  it("revokes the lease on denial and never issues the mutation before fresh verification", async () => {
+    const session = tab(), verify = vi.fn().mockResolvedValueOnce(granted).mockResolvedValueOnce("denied");
+    const access = new ManagementAccess("old", session, verify, vi.fn());
+    await access.refresh();
+    const lease = access.lifetime();
+    const request = vi.fn();
+    vi.stubGlobal("fetch", request);
+    await expect(new HttpDraftStore("", "old", access).save({} as never, signal)).rejects.toThrow("No request was sent");
+    expect(lease.aborted).toBe(true);
+    expect(request).not.toHaveBeenCalled();
+    expect(() => access.check()).toThrow();
+  });
+  it("permits a still-owned in-flight receipt during routine revalidation but rejects it after suspension", async () => {
+    const next = deferred<typeof granted>();
+    const verify = vi.fn().mockResolvedValueOnce(granted).mockImplementationOnce(() => next.promise);
+    const access = new ManagementAccess("old", tab(), verify, vi.fn());
+    await access.refresh();
+    const lease = access.lifetime();
+    const checking = access.refresh();
+    expect(() => access.check()).toThrow();
+    expect(() => access.complete(lease)).not.toThrow();
+    access.suspend();
+    expect(lease.aborted).toBe(true);
+    expect(() => access.complete(lease)).toThrow();
+    next.resolve(granted);
+    await checking;
+    expect(() => access.check()).toThrow();
+  });
+  it("discards late protected reads on account change and keeps a current 403 definitive", async () => {
+    const session = tab(), access = new ManagementAccess("old", session, async () => granted, vi.fn());
+    await access.refresh();
+    const response = deferred<Response>();
+    vi.stubGlobal("fetch", vi.fn(() => response.promise));
+    const result = new HttpDraftStore("", "old", access).active(signal);
+    session.replace("old", "new");
+    response.resolve(Response.json({ secret: "prior account draft" }));
+    await expect(result).rejects.toThrow();
+    const access2 = new ManagementAccess("old", tab(), async () => granted, vi.fn());
+    await access2.refresh();
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json({}, { status: 403 })));
+    await expect(new HttpDraftStore("", "old", access2).publish({} as never, signal))
+      .rejects.toThrow("Publishing needs management access");
+    expect(access2.lifetime().aborted).toBe(true);
+  });
+});

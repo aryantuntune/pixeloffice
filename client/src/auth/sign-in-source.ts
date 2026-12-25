@@ -54,7 +54,7 @@ export function parseMethods(input: unknown): SignInMethods {
   return enabled ? { type: "hr", subdomain } : { type: "office", guest: !input.authRequired, providers };
 }
 
-function parseAccount(input: unknown): SessionProfile {
+export function parseAccount(input: unknown): SessionProfile {
   if (!object(input) || typeof input.sub !== "string" || !input.sub.trim() ||
       typeof input.email !== "string" || typeof input.name !== "string" ||
       !["member", "admin", "superadmin"].includes(input.role as string)) invalid();
