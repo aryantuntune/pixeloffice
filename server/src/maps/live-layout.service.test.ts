@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { BuildingJSON, PublishedLayout, PublishLayout } from "@pixeloffice/shared";
+import { CallService } from "../calls/call.service";
 import { EventCreationPaused, EventService } from "../events/event.service";
 import { ReachableArrivals } from "./arrival.service";
 import { VersionedLayouts, type PreparePublication } from "./layout-repository";
@@ -18,7 +19,7 @@ function signal() {
   return { wait, release };
 }
 
-async function setup() {
+async function setup(removeRoom = false) {
   const building: BuildingJSON = {
     id: request.id, name: "Office", schemaVersion: 1, entryFloorId: "entry",
     floors: [{
@@ -29,14 +30,25 @@ async function setup() {
     }],
   };
   const repository = new VersionedLayouts(new MemoryLayoutStore());
-  const active = await repository.initialize(building);
   const floor = building.floors[0];
+  if (removeRoom) {
+    floor.areas.push({ name: "Planning", type: "MEETING_ROOM", x: 2, y: 2, w: 2, h: 2 });
+    floor.anchors.Planning = [{ x: 2, y: 3 }];
+  }
+  const active = await repository.initialize(building);
+  if (removeRoom) {
+    floor.areas = [];
+    floor.anchors = {};
+  }
   floor.solid[0][1] = floor.solid[1][0] = true;
   floor.walls.push({ x: 1, y: 0 }, { x: 0, y: 1 }); // (0, 0) is isolated.
   await repository.save({ ...building, name: "Atrium" }, 1);
   const report = vi.fn();
   const events = new EventService();
-  const service = new LiveLayoutService(repository, active, new ReachableArrivals(), () => events.holdDestinations(0), report);
+  const calls = new CallService();
+  const service = new LiveLayoutService(
+    repository, active, new ReachableArrivals(), () => events.holdDestinations(0), calls, report,
+  );
   const publish = repository.publish.bind(repository);
   const log: string[] = [];
   function room(id: string, x?: number, y?: number) {
@@ -44,7 +56,7 @@ async function setup() {
       people: x === undefined ? [] : [{ position: { floorId: "entry", x, y: y ?? 0 } }],
       meetings: [], boards: [], games: [],
     };
-    const apply = vi.fn(() => { log.push("apply " + id); });
+    const apply = vi.fn((): undefined => { log.push("apply " + id); });
     const notify = vi.fn(() => { log.push("notify " + id + " " + service.active.revision); });
     const office: LiveOffice = {
       dependencies: vi.fn(() => dependencies),
@@ -77,7 +89,7 @@ async function setup() {
       throw error;
     });
   }
-  return { service, repository, publish, events, report, log, room, delayed, lostReply, abort };
+  return { service, repository, publish, active, events, calls, report, log, room, delayed, lostReply, abort };
 }
 
 describe("realtime handoff", () => {
@@ -91,6 +103,47 @@ describe("realtime handoff", () => {
     expect(service.active.revision).toBe(1);
     expect((await repository.reconcile(request)).receipt).toBeNull();
     first.remove();
+    expect((await service.publish(request)).applied).toBe(true);
+  });
+
+  it("detaches the seed and freezes the complete graph shared between rooms and active reads", async () => {
+    const { service, active, room, repository } = await setup();
+    active.building.floors[0].solid[2][3] = true;
+    expect(service.active.building.floors[0].solid[2][3]).toBe(false);
+    expect(() => { service.active.building.floors[0].solid[2][3] = true; }).toThrow();
+    expect(() => { service.active.name = "changed"; }).toThrow();
+    const first = room("first", 3, 2), second = room("second", 3, 2);
+    vi.mocked(first.office.stage).mockImplementationOnce(next => {
+      expect(() => { next.building.floors[0].solid[2][3] = true; }).toThrow();
+      expect(() => { next.building.floors[0].walls.pop(); }).toThrow();
+      return first;
+    });
+    vi.mocked(second.office.stage).mockImplementationOnce(next => {
+      expect(next.building.floors[0].solid[2][3]).toBe(false);
+      return second;
+    });
+    await service.publish(request);
+    expect(service.active).toStrictEqual((await repository.reconcile(request)).active);
+    expect(service.active.building.floors[0].solid[2][3]).toBe(false);
+    expect(Object.isFrozen(service.active.building.floors[0].walls[0])).toBe(true);
+  });
+
+  it("protects room calls independently of people, meeting slots and participant positions", async () => {
+    const { service, calls, room } = await setup(true);
+    room("hall", 3, 1);
+    room("other", 1, 3);
+    const start = calls.startRoomCall("first", "entry\u0000Planning", "audio", ["first", "second"]);
+    const callId = start.updated[0];
+    calls.answer("second", callId, "accept");
+    expect(calls.sharesCall("first", "second")).toBe(true);
+    expect(calls.roomDestinations()).toEqual([{ floorId: "entry", areaName: "Planning" }]);
+    await expect(service.publish(request)).rejects.toMatchObject({
+      reason: "CALL", areaName: "Planning", floorId: "entry",
+    });
+    expect(service.paused).toBe(false);
+    expect(calls.sharesCall("first", "second")).toBe(true);
+    calls.leave("second", callId);
+    expect(calls.roomDestinations()).toEqual([]);
     expect((await service.publish(request)).applied).toBe(true);
   });
 
@@ -239,6 +292,24 @@ describe("realtime handoff", () => {
     expect(log).toEqual(["apply initial", "apply new", "notify initial 2", "notify new 2"]);
   });
 
+  it("does not equate matching revision labels with identical recovered geometry", async () => {
+    const { service, repository, room, lostReply } = await setup();
+    const first = room("one", 3, 2);
+    lostReply();
+    const read = repository.reconcile.bind(repository);
+    vi.spyOn(repository, "reconcile").mockImplementationOnce(async action => {
+      const result = await read(action);
+      result.active.building.floors[0].solid[2][3] = true;
+      return result;
+    });
+    await expect(service.publish(request)).rejects.toMatchObject({ uncertain: true });
+    expect(first.apply).not.toHaveBeenCalled();
+    expect(service.paused).toBe(true);
+    await service.recover();
+    expect(service.active.revision).toBe(2);
+    expect(first.notify).toHaveBeenCalledTimes(1);
+  });
+
   it("repairs on explicit retry as well as periodic recovery", async () => {
     const { service, repository, room, lostReply } = await setup();
     const { notify } = room("one");
@@ -263,6 +334,47 @@ describe("realtime handoff", () => {
     expect(second.apply).toHaveBeenCalledTimes(2);
     expect(log).toEqual(["apply first", "apply first", "apply last", "notify first 2", "notify last 2"]);
     expect(service.paused).toBe(false);
+  });
+
+  it.each(["acknowledged", "reconciled"])("retries a partially installed %s commit without accepting rollback", async kind => {
+    const { service, repository, room, lostReply, report } = await setup();
+    const first = room("first"), last = room("last");
+    const initial = service.active;
+    if (kind === "reconciled") lostReply();
+    last.apply.mockImplementationOnce(() => { throw new Error("partial"); });
+    await expect(service.publish(request)).rejects.toMatchObject({ uncertain: true });
+    expect(service.paused).toBe(true);
+    expect(first.notify).not.toHaveBeenCalled();
+    expect(report).toHaveBeenCalledWith("layout-recovery");
+    // A stale read must never undo a commit already proven by acknowledgement
+    // or receipt. Repair here is entirely local, even with storage unavailable.
+    const stale = vi.spyOn(repository, "reconcile").mockResolvedValue({ receipt: null, active: initial });
+    await service.recover();
+    expect(stale).not.toHaveBeenCalled();
+    expect(first.apply).toHaveBeenCalledTimes(2);
+    expect(last.apply).toHaveBeenCalledTimes(2);
+    expect(first.notify).toHaveBeenCalledTimes(1);
+    expect(last.notify).toHaveBeenCalledTimes(1);
+    expect(service.active.revision).toBe(2);
+    expect(service.paused).toBe(false);
+  });
+
+  it("isolates asynchronous notification and diagnostic failures from later rooms", async () => {
+    const { service, room, report } = await setup();
+    const finish = signal();
+    const first = room("first"), last = room("last");
+    first.notify.mockImplementationOnce(async () => {
+      await finish.wait;
+      throw new Error("socket closed");
+    });
+    report.mockRejectedValueOnce(new Error("log sink closed"));
+    await service.publish(request);
+    expect(last.notify).toHaveBeenCalledTimes(1);
+    expect(report).not.toHaveBeenCalled();
+    finish.release();
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect(report).toHaveBeenCalledWith("layout-notification");
+    expect(service.state).toBe("ready");
   });
 
   it("blocks new events and joins while allowing leave and expiry during a delayed decision", async () => {

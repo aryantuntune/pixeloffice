@@ -1,4 +1,6 @@
-import type { PublishedLayout, PublishLayout } from "@pixeloffice/shared";
+import { isDeepStrictEqual } from "node:util";
+import type { CallService } from "../calls/call.service";
+import type { PublicationReceipt, PublishedLayout, PublishLayout } from "@pixeloffice/shared";
 import type { EventDestinations } from "../events/event.service";
 import type { ArrivalService } from "./arrival.service";
 import type { LayoutRepository, PublishResult } from "./layout-repository";
@@ -8,9 +10,9 @@ import { liveDependencies, type LiveDependencies } from "./live-dependencies";
 export interface LayoutInstall {
   /** Synchronous, idempotent assignment of precomputed state. No I/O, sends,
    * callbacks or changes to human positions, membership or presence. */
-  apply(): void;
+  apply(): undefined;
   /** Runs once, after ALL participating rooms have adopted the revision. */
-  notify(): void;
+  notify(): void | Promise<void>;
 }
 
 export interface LiveOffice {
@@ -39,11 +41,22 @@ interface Handoff {
   action: PublishLayout;
   next: PublishedLayout;
   events: EventDestinations;
+  /** An acknowledged commit can only finish installing, never roll back. */
+  committed?: PublicationReceipt;
   installs: Map<LiveOffice, LayoutInstall>;
 }
 
-function samePublication(a: PublishedLayout, b: PublishedLayout) {
-  return a.id === b.id && a.revision === b.revision && a.draftRevision === b.draftRevision;
+/** Layouts have already passed the bounded JSON decoder. Every adapter gets
+ * the same read-only graph. Derived indexes must live outside the snapshot. */
+function snapshot(layout: PublishedLayout): PublishedLayout {
+  function freeze(value: unknown) {
+    if (!value || typeof value !== "object" || Object.isFrozen(value)) return;
+    Object.freeze(value);
+    for (const child of Object.values(value)) freeze(child);
+  }
+  const copy = structuredClone(layout);
+  freeze(copy);
+  return copy;
 }
 
 /** Single realtime writer. The edit transaction and movement barrier have
@@ -60,8 +73,11 @@ export class LiveLayoutService implements LiveLayouts {
     private current: PublishedLayout,
     private readonly arrivals: ArrivalService,
     private readonly holdEvents: () => EventDestinations,
+    private readonly calls: Pick<CallService, "roomDestinations">,
     private readonly report: (category: "layout-notification" | "layout-recovery") => void | Promise<void>,
-  ) {}
+  ) {
+    this.current = snapshot(current);
+  }
 
   get active() { return this.current; }
   get drafts(): LiveLayouts["drafts"] { return this.repository; }
@@ -92,8 +108,9 @@ export class LiveLayoutService implements LiveLayouts {
 
   async publish(input: PublishLayout): Promise<PublishResult> {
     if (this.writing || this.repairing) throw new PublicationBusy();
+    const { id, expectedActiveRevision, expectedDraftRevision, operationId } = input;
+    const action = { id, expectedActiveRevision, expectedDraftRevision, operationId };
     this.writing = true;
-    const action = { ...input };
     try {
       // A retry of a lost response can finish the original operation. A new
       // request still goes through normal compare-and-set after reconciliation.
@@ -112,21 +129,22 @@ export class LiveLayoutService implements LiveLayouts {
         this.release();
         throw error;
       }
-      if (result.applied) this.adopt();
+      if (result.applied) this.adopt(result.receipt);
       return result;
     } finally {
       this.writing = false;
     }
   }
 
-  private prepare(action: PublishLayout, next: PublishedLayout) {
+  private prepare(action: PublishLayout, candidate: PublishedLayout) {
     if (this.current.revision !== action.expectedActiveRevision) throw new LayoutStorageError();
+    const next = snapshot(candidate);
     const installs = new Map<LiveOffice, LayoutInstall>();
     const events = this.holdEvents();
     this.handoff = { action, next, installs, events };
     const points = liveDependencies(
       this.current.building, next.building, Array.from(this.rooms, room => room.dependencies()),
-      events.names, this.arrivals,
+      events.names, this.arrivals, this.calls.roomDestinations(),
     );
     for (const room of this.rooms) installs.set(room, room.stage(next));
     return points;
@@ -142,9 +160,10 @@ export class LiveLayoutService implements LiveLayouts {
     try { this.report(category)?.catch(() => {}); } catch { /* best effort */ }
   }
 
-  private adopt() {
+  private adopt(receipt: PublicationReceipt) {
     const pending = this.handoff;
     if (!pending) throw new LayoutStorageError(true);
+    pending.committed = { ...receipt };
     // If an adapter violates its assignment-only contract, keep the barrier.
     // A later repair can repeat idempotent assignments without a second send.
     try {
@@ -156,7 +175,7 @@ export class LiveLayoutService implements LiveLayouts {
     this.current = pending.next;
     this.release();
     for (const install of pending.installs.values()) {
-      try { install.notify(); }
+      try { install.notify()?.catch(() => this.diagnose("layout-notification")); }
       catch { this.diagnose("layout-notification"); }
     }
   }
@@ -176,14 +195,19 @@ export class LiveLayoutService implements LiveLayouts {
   private async reconcile(): Promise<PublishResult | null> {
     const pending = this.handoff;
     if (!pending) return null;
+    if (pending.committed) {
+      this.adopt(pending.committed);
+      return { receipt: pending.committed, applied: true };
+    }
     try {
       const { receipt, active } = await this.repository.reconcile(pending.action);
-      if (!receipt && samePublication(active, this.current)) {
+      if (!receipt && isDeepStrictEqual(active, this.current)) {
         this.release();
         return null;
       }
-      if (receipt && receipt.revision === pending.next.revision && samePublication(active, pending.next)) {
-        this.adopt();
+      if (receipt && isDeepStrictEqual(receipt, { ...pending.action, revision: pending.next.revision }) &&
+          isDeepStrictEqual(active, pending.next)) {
+        this.adopt(receipt);
         return { receipt, applied: true };
       }
     } catch {

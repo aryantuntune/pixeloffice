@@ -16,7 +16,7 @@ export interface LiveDependencies {
 /** Safe to return to the editor. Never include an occupant or their coordinates. */
 export class LiveLayoutConflict extends Error {
   constructor(
-    readonly reason: "POSITION" | "HOME" | "ROOM" | "MEETING" | "EVENT" | "GAME" | "BOARD",
+    readonly reason: "POSITION" | "HOME" | "ROOM" | "MEETING" | "EVENT" | "GAME" | "BOARD" | "CALL",
     readonly floorId: string,
     readonly areaName?: string,
   ) { super("Layout is in use"); }
@@ -81,10 +81,17 @@ function protectStations(before: Building, after: Building, games: Set<GameType>
 export function liveDependencies(
   before: Building, after: Building, rooms: Iterable<LiveDependencies>,
   eventAreas: Iterable<string>, arrivals: ArrivalService,
+  callAreas: Iterable<{ floorId: string; areaName: string }>,
 ): OccupiedPoint[] {
   const occupied: OccupiedPoint[] = [];
   const games = new Set<GameType>();
   const boards = new Set<Department>();
+  for (const { floorId, areaName } of callAreas) {
+    const old = floorById(before, floorId);
+    if (!old || !hasSameArea(old, floorById(after, floorId), areaName)) {
+      throw new LiveLayoutConflict("CALL", floorId, areaName);
+    }
+  }
   for (const name of new Set(eventAreas)) {
     const old = arrivals.areaFloor(before, name, officeFloorId(before));
     const next = arrivals.areaFloor(after, name, officeFloorId(after));
@@ -108,7 +115,7 @@ export function liveDependencies(
       if (previous !== current || (previous && !hasSameArea(old, next, previous))) {
         throw new LiveLayoutConflict("ROOM", old.id, previous ?? current);
       }
-      occupied.push(position);
+      occupied.push({ ...position });
       if (home) {
         const from = floorById(before, home.floorId);
         const to = floorById(after, home.floorId);
@@ -118,7 +125,7 @@ export function liveDependencies(
           d.department === desk.department))) {
           throw new LiveLayoutConflict("HOME", home.floorId);
         }
-        occupied.push(home);
+        occupied.push({ ...home });
       }
     }
     // A person may have walked away from a meeting while retaining its slot.

@@ -14,7 +14,7 @@ const empty: LiveDependencies = { people: [], meetings: [], games: [], boards: [
 function check(changes: (b: Building) => void, live: Partial<LiveDependencies>, events: string[] = []) {
   const after = structuredClone(before);
   changes(after);
-  return liveDependencies(before, after, [empty, { ...empty, ...live }], events, new ReachableArrivals());
+  return liveDependencies(before, after, [empty, { ...empty, ...live }], events, new ReachableArrivals(), []);
 }
 
 function blocked(run: () => unknown, reason: string, areaName?: string) {
