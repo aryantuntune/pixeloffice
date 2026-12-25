@@ -14,13 +14,13 @@ export interface ObservedOwnRegistration {
   /** Terminal local retirement only: never delete a process registration. */
   close(): void;
 }
-interface RegistrationConnection {
+export interface RegistrationConnection {
   readonly schema: string;
   readonly namespace: string;
   readonly current: () => boolean;
   readonly readOnly: <T>(work: (db: AuthorityQueries) => Promise<T>) => Promise<T>;
 }
-interface RegistryIdentity { readonly relation: string; readonly primary: string; readonly namespace: string }
+export interface RegistryIdentity { readonly relation: string; readonly primary: string; readonly namespace: string }
 type Probe = { kind: "busy" | "lost" } | { kind: "sole"; receipt: RegistryIdentity };
 
 const unavailable = () => new OfficeAuthorityUnavailable();
@@ -32,7 +32,7 @@ const schemaName = (v: unknown): v is string => typeof v === "string" && /^[a-z_
 // This catalog is intentionally just the reviewed one-column registry, not
 // other layout tables or authority rows. The original strict bound checkout
 // has already confirmed the database, session/current role and schema.
-const CATALOG = `
+const registryCatalog = (write: boolean) => `
 WITH target AS (
   SELECT t.oid, t.relnamespace, t.relowner
     FROM pg_catalog.pg_class t JOIN pg_catalog.pg_namespace n ON n.oid = t.relnamespace
@@ -48,6 +48,7 @@ WITH target AS (
      AND NOT EXISTS (SELECT FROM pg_catalog.pg_policy p WHERE p.polrelid = t.oid)
      AND pg_catalog.has_schema_privilege(t.relnamespace, 'USAGE')
      AND pg_catalog.has_table_privilege(t.oid, 'SELECT')
+     ${write ? "AND pg_catalog.has_table_privilege(t.oid, 'INSERT') AND pg_catalog.has_table_privilege(t.oid, 'DELETE')" : ""}
 ), token AS (
   SELECT a.* FROM target t JOIN pg_catalog.pg_attribute a ON a.attrelid = t.oid
    WHERE a.attnum = 1 AND a.attname = 'token' AND NOT a.attisdropped
@@ -79,18 +80,20 @@ SELECT t.oid::text AS relation_oid, k.indexrelid::text AS primary_oid, t.relname
    AND (SELECT count(*) FROM pg_catalog.pg_index i WHERE i.indrelid = t.oid) = 1
 `;
 
-function exactRows(result: unknown, command: "SELECT" | "LOCK"): unknown[] {
+export function exactRegistryRows(result: unknown, command: "SELECT" | "LOCK"): unknown[] {
   if (!record(result) || result.command !== command || !Array.isArray(result.rows)) throw unavailable();
   return result.rows;
 }
-function booleanReceipt(result: unknown, field: string): boolean {
-  const rows = exactRows(result, "SELECT");
+export function registryBooleanReceipt(result: unknown, field: string): boolean {
+  const rows = exactRegistryRows(result, "SELECT");
   if (rows.length !== 1 || !record(rows[0]) || Object.keys(rows[0]).length !== 1 ||
       !Object.hasOwn(rows[0],field) || typeof rows[0][field] !== "boolean") throw unavailable();
   return rows[0][field];
 }
-async function catalog(db: AuthorityQueries, table: string, namespace: string, schema: string): Promise<RegistryIdentity | null> {
-  const rows = exactRows(await db.query(CATALOG, [table, namespace, schema]), "SELECT");
+export async function inspectRegistry(db: AuthorityQueries, table: string, namespace: string, schema: string, write = false): Promise<RegistryIdentity | null> {
+  const result: unknown = await db.query(registryCatalog(write), [table, namespace, schema]);
+  const rows = exactRegistryRows(result, "SELECT");
+  if (write && (!record(result) || result.rowCount !== rows.length)) throw unavailable();
   if (!rows.length) return null; // real incompatible/missing catalog, not malformed evidence
   const row = rows[0];
   if (rows.length !== 1 || !record(row) || Object.keys(row).length !== 3 ||
@@ -99,17 +102,19 @@ async function catalog(db: AuthorityQueries, table: string, namespace: string, s
       row.relation_oid === row.primary_oid) throw unavailable();
   return Object.freeze({ relation: row.relation_oid, primary: row.primary_oid, namespace });
 }
-const same = (a: RegistryIdentity, b: RegistryIdentity) =>
+export const sameRegistry = (a: RegistryIdentity, b: RegistryIdentity) =>
   a.relation === b.relation && a.primary === b.primary && a.namespace === b.namespace;
 
 /** Internal unit seam. The actual binding provides this connection port and
  * the exact local claim. No structural port is accepted by its public entry. */
-export function createRegistrationObservation(connection: RegistrationConnection, local: LayoutRegistrationClaim): ObservedOwnRegistration {
+export function createRegistrationObservation(connection: RegistrationConnection, local: LayoutRegistrationClaim, original?: RegistryIdentity): ObservedOwnRegistration {
   const { schema, namespace, readOnly, current } = connection;
   if (!schemaName(schema) || !oid(namespace)) throw unavailable();
   const table = '"' + schema + '".office_layout_processes';
   let state: "observing" | "lost" | "closed" = "observing", running = false;
-  let first: RegistryIdentity | undefined;
+  // Strict initialization pins the original same-transaction receipt.
+  if (original && (original.namespace !== namespace || !oid(original.relation) || !oid(original.primary) || original.relation === original.primary)) throw unavailable();
+  let first = original;
   const retire = () => { if (state === "observing") state = "lost"; };
   const locallyOwned = () => {
     if (state !== "observing") return false;
@@ -128,23 +133,23 @@ export function createRegistrationObservation(connection: RegistrationConnection
         guard();
         // A separate statement before catalog/data under READ COMMITTED.
         // Do not queue behind layout publication, registration or DDL.
-        const locked = booleanReceipt(await db.query(
+        const locked = registryBooleanReceipt(await db.query(
           "SELECT pg_catalog.pg_try_advisory_xact_lock($1) AS locked", [LAYOUT_TRANSACTION_LOCK]), "locked");
         guard();
         if (!locked) return { kind: "busy" };
 
-        const before = await catalog(db, table, namespace, schema);
+        const before = await inspectRegistry(db, table, namespace, schema);
         guard();
-        if (!before || (first && !same(before, first))) return { kind: "lost" };
+        if (!before || (first && !sameRegistry(before, first))) return { kind: "lost" };
         // The qualified ordinary relation was attested before locking it.
         // Repeat exact shape/OIDs under the held relation lock before data;
         // NOWAIT avoids waiting behind unexpected administrator DDL.
         const lock: unknown = await db.query(`LOCK TABLE ONLY ${table} IN ACCESS SHARE MODE NOWAIT`);
-        if (exactRows(lock, "LOCK").length !== 0) throw unavailable();
+        if (exactRegistryRows(lock, "LOCK").length !== 0) throw unavailable();
         guard();
-        const after = await catalog(db, table, namespace, schema);
+        const after = await inspectRegistry(db, table, namespace, schema);
         guard();
-        if (!after || !same(before, after) || (first && !same(after, first))) return { kind: "lost" };
+        if (!after || !sameRegistry(before, after) || (first && !sameRegistry(after, first))) return { kind: "lost" };
         const sole = await local.readSole(db);
         guard();
         if (typeof sole !== "boolean") throw unavailable();
@@ -153,9 +158,9 @@ export function createRegistrationObservation(connection: RegistrationConnection
         // (e.g. CREATE INDEX). Confirm the registry shape/IDs once more
         // AFTER the bounded row observation. This is not a guarantee
         // against administrator changes after this last observation.
-        const final = await catalog(db, table, namespace, schema);
+        const final = await inspectRegistry(db, table, namespace, schema);
         guard();
-        if (!final || !same(after, final) || (first && !same(final, first))) return { kind: "lost" };
+        if (!final || !sameRegistry(after, final) || (first && !sameRegistry(final, first))) return { kind: "lost" };
         return { kind: "sole", receipt: final };
       });
       // readOnly returns only after its exact verified COMMIT. Always fence

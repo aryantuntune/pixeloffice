@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import {
   BuildingParseError, FloorNavigation, isLayoutId, parseBuilding, parseBuildingDraft, usesLayoutMetadata, type BuildingJSON, type LayoutConflictCode, type LayoutDraft,
   type LayoutPlanInfo, type LayoutPublication, type LayoutStorageMode, type PublicationReceipt,
@@ -6,7 +7,7 @@ import {
 } from "@pixeloffice/shared";
 import { LayoutStorageError, type LayoutStore, type LayoutTransaction } from "./layout-store";
 import type { Database } from "../persistence/database";
-import { sameStrictLayoutDatabase } from "./postgres-layout-store";
+import { sameStrictLayoutDatabase, strictInitialLayoutTransaction, type InitialLayoutTransaction, type StrictLayoutQueries } from "./postgres-layout-store";
 
 export class LayoutConflict extends Error {
   constructor(readonly code: LayoutConflictCode, readonly currentRevision: number) { super(code); }
@@ -162,6 +163,25 @@ async function stage(
   return structuredClone(draft);
 }
 
+// Use the same active/empty/seed policy for ordinary and strict startup.
+async function initializeSnapshot(tx: InitialLayoutTransaction, building: BuildingJSON, verifySeed = false): Promise<PublishedLayout> {
+  const existing = await tx.active();
+  if (existing) return checked(existing);
+  if (!await tx.empty()) throw new UnreadablePublishedLayout();
+  const initial = { id: building.id, name: building.name, draftRevision: 1, revision: 1, building };
+  const draft = { building, draftRevision: 1 };
+  await tx.putDraft(draft);
+  await tx.append(initial);
+  if (verifySeed) {
+    const stored = await tx.active(), storedDraft = await tx.draft(building.id);
+    // Compare the already parsed canonical seed without normalizing away
+    // missing/substituted fields in the actual stored receipt.
+    if (!stored || !storedDraft || !isDeepStrictEqual(stored, initial) || !isDeepStrictEqual(storedDraft, draft)) throw new LayoutStorageError();
+    checked(stored); checkedDraft(storedDraft, building.id);
+  }
+  return initial;
+}
+
 // This is a one-time internal *current local registration* claim, not
 // a durable sole-owner receipt. Keep the exact UUID in this module/its
 // private query closure; never return it in a caller-visible object.
@@ -170,6 +190,9 @@ interface LocalRegistration {
   readonly token: string;
   readonly accepting: () => boolean;
   claimed: boolean;
+  ordinaryStarted: boolean;
+  strictCancelled: boolean;
+  strict?: StrictLayoutReservation;
 }
 const localRegistrations = new WeakMap<VersionedLayouts, LocalRegistration>();
 export interface LayoutRegistrationClaim {
@@ -193,20 +216,87 @@ export function claimLayoutRegistration(
   const table = '"' + schema + '".office_layout_processes';
   return Object.freeze({
     locallyOwned: local.accepting,
-    async readSole(db: Parameters<LayoutRegistrationClaim["readSole"]>[0]) {
-      if (!local.accepting()) throw new LayoutStorageError();
-      const result: unknown = await db.query(
-        `SELECT count(*) = 1 AND COALESCE(bool_and(token = $1::pg_catalog.uuid), false) AS sole
-          FROM (SELECT token FROM ONLY ${table} LIMIT 2) AS bounded_registry`, [local.token],
-      );
-      if (!result || typeof result !== "object" || !("command" in result) || result.command !== "SELECT" ||
-          !("rows" in result) || !Array.isArray(result.rows) || result.rows.length !== 1) throw new LayoutStorageError();
-      const row = result.rows[0];
-      if (!row || typeof row !== "object" || Array.isArray(row) || Object.keys(row).length !== 1 ||
-          !Object.hasOwn(row, "sole") || typeof row.sole !== "boolean" || !local.accepting()) throw new LayoutStorageError();
-      return row.sole;
-    },
+    readSole: (db: Parameters<LayoutRegistrationClaim["readSole"]>[0]) => readRegistrationSole(db, table, local.token, local.accepting),
   });
+}
+
+async function readRegistrationSole(db: Parameters<LayoutRegistrationClaim["readSole"]>[0], table: string, token: string, current: () => boolean, strictCount = false) {
+  if (!current()) throw new LayoutStorageError();
+  const result: unknown = await db.query(
+    `SELECT count(*) = 1 AND COALESCE(bool_and(token = $1::pg_catalog.uuid), false) AS sole
+      FROM (SELECT token FROM ONLY ${table} LIMIT 2) AS bounded_registry`, [token],
+  );
+  if (!result || typeof result !== "object" || !("command" in result) || result.command !== "SELECT" ||
+      !("rows" in result) || !Array.isArray(result.rows) || result.rows.length !== 1 ||
+      (strictCount && (!("rowCount" in result) || result.rowCount !== 1))) throw new LayoutStorageError();
+  const row = result.rows[0];
+  if (!row || typeof row !== "object" || Array.isArray(row) || Object.keys(row).length !== 1 ||
+      !Object.hasOwn(row, "sole") || typeof row.sole !== "boolean" || !current()) throw new LayoutStorageError();
+  return row.sole;
+}
+
+type StrictPhase = "opening" | "owned" | "stopping" | "releasing" | "released" | "lost";
+/** Trusted internal reservation; no raw token leaves the closure.
+ * No activation method or caller-provided assertion of drain exists. */
+export interface StrictLayoutReservation extends LayoutRegistrationClaim {
+  readonly phase: StrictPhase;
+  starting(): boolean;
+  stop(): void;
+  initial(db: StrictLayoutQueries, canonicalSeed: BuildingJSON): Promise<PublishedLayout>;
+  insert(db: StrictLayoutQueries): Promise<void>;
+  confirm(): void;
+  fail(): void;
+  beginRelease(): boolean;
+  removing(): boolean;
+  remove(db: StrictLayoutQueries): Promise<void>;
+  released(): void;
+}
+
+export function reserveStrictLayoutRegistration(owner: VersionedLayouts, database: Database, schema: string): StrictLayoutReservation | null {
+  const local = localRegistrations.get(owner);
+  if (!local || local.claimed || local.ordinaryStarted || local.strictCancelled || !sameStrictLayoutDatabase(local.store, database) ||
+      !/^[a-z_][a-z0-9_]{0,62}$/.test(schema) || schema.startsWith("pg_") || schema === "public" || schema === "information_schema") return null;
+  local.claimed = true;
+  const table = '"' + schema + '".office_layout_processes';
+  let phase: StrictPhase = "opening", cancelled = false;
+  const starting = () => phase === "opening" && !cancelled;
+  const locallyOwned = () => phase === "owned" && !cancelled;
+  const removing = () => phase === "releasing";
+  function guardStart() { if (!starting()) throw new LayoutStorageError(); }
+  function exactMutation(result: unknown, command: "INSERT" | "DELETE") {
+    if (!result || typeof result !== "object" || !("command" in result) || result.command !== command ||
+        !("rowCount" in result) || result.rowCount !== 1 || !("rows" in result) ||
+        !Array.isArray(result.rows) || result.rows.length !== 0) throw new LayoutStorageError();
+  }
+  const reservation: StrictLayoutReservation = {
+    get phase() { return phase; },
+    starting, locallyOwned, removing,
+    stop() { cancelled = true; if (phase === "owned") phase = "stopping"; },
+    initial: (db, seed) => { guardStart(); return initializeSnapshot(strictInitialLayoutTransaction(local.store, database, db, guardStart), seed, true); },
+    async insert(db) {
+      guardStart();
+      exactMutation(await db.query(`INSERT INTO ${table} (token) VALUES ($1::pg_catalog.uuid)`, [local.token]), "INSERT");
+      guardStart();
+    },
+    readSole: db => readRegistrationSole(db, table, local.token, () => starting() || locallyOwned(), true),
+    // Only after the exact acknowledged COMMIT; no I/O or parsing here.
+    confirm() { phase = cancelled ? "stopping" : "owned"; },
+    fail() { phase = "lost"; cancelled = true; },
+    beginRelease() {
+      if (phase !== "owned" && phase !== "stopping") return false;
+      // Ordinary initialization is permanently blocked, so this owner
+      // has never exposed a room. Runtime drain remains a separate gate.
+      cancelled = true; phase = "releasing"; return true;
+    },
+    async remove(db) {
+      if (!removing()) throw new LayoutStorageError();
+      exactMutation(await db.query(`DELETE FROM ${table} WHERE token = $1::pg_catalog.uuid`, [local.token]), "DELETE");
+      if (!removing()) throw new LayoutStorageError();
+    },
+    released() { phase = "released"; },
+  };
+  local.strict = Object.freeze(reservation);
+  return local.strict;
 }
 
 export class VersionedLayouts implements LayoutRepository {
@@ -219,7 +309,7 @@ export class VersionedLayouts implements LayoutRepository {
     if (degraded && store.kind !== "memory") throw new LayoutStorageError();
     this.mode = degraded ? "degraded" : store.kind;
     localRegistrations.set(this, {
-      store, token: this.token, accepting: () => this.status === "active", claimed: false,
+      store, token: this.token, accepting: () => this.status === "active", claimed: false, ordinaryStarted: false, strictCancelled: false,
     });
   }
 
@@ -230,21 +320,16 @@ export class VersionedLayouts implements LayoutRepository {
   }
 
   async initialize(seed: BuildingJSON): Promise<PublishedLayout> {
+    const local = localRegistrations.get(this)!;
+    if (local.strict) throw new LayoutStorageError();
+    // Even a failed or reentrant ordinary attempt is no longer never-started.
+    local.ordinaryStarted = true;
     if (this.accepting) return checked(await this.store.active());
     if (this.status !== "new") throw new LayoutStorageError();
     if (!this.opening) {
       const building = parseBuilding(seed, strict);
       this.opening = this.store.transaction(async tx => {
-        const existing = await tx.active();
-        let initial: PublishedLayout;
-        if (existing) initial = checked(existing);
-        else {
-          // A missing pointer with existing records is not an empty installation.
-          if (!await tx.empty()) throw new UnreadablePublishedLayout();
-          initial = { id: building.id, name: building.name, draftRevision: 1, revision: 1, building };
-          await tx.putDraft({ building, draftRevision: 1 });
-          await tx.append(initial);
-        }
+        const initial = await initializeSnapshot(tx, building);
         await tx.registerProcess(this.token);
         return initial;
       }).then(initial => {
@@ -261,10 +346,13 @@ export class VersionedLayouts implements LayoutRepository {
   }
 
   stopWrites() {
+    const local = localRegistrations.get(this);
+    if (local) { local.strictCancelled = true; local.strict?.stop(); }
     if (this.status === "active") this.status = "stopping";
   }
 
   async releaseProcess() {
+    if (localRegistrations.get(this)?.strict) throw new LayoutStorageError();
     if (this.status === "stopped") return;
     if (this.status !== "stopping") throw new LayoutStorageError();
     await this.store.transaction(async tx => {

@@ -27,7 +27,7 @@ type TransactionCommand = "BEGIN" | "COMMIT" | "ROLLBACK";
 type Control = (command: TransactionCommand, readOnly?: boolean) => Promise<void>;
 type Query = <R extends QueryResultRow = QueryResultRow>(
   text: string, values?: unknown[],
-) => Promise<QueryResult<R>>;
+) => Promise<Pick<QueryResult<R>, "command" | "rows" | "rowCount">>;
 
 // Transactions take this same lock even for seeding and reconciliation.
 // A new connection cannot decide an interrupted COMMIT failed by reading an
@@ -262,7 +262,7 @@ async function useConnection<T>(
   let listening = false, completed = false;
   async function run<R extends QueryResultRow>(
     text: string, values?: unknown[], command?: TransactionCommand,
-  ): Promise<QueryResult<R>> {
+  ): Promise<Pick<QueryResult<R>, "command" | "rows" | "rowCount">> {
     guard();
     if (inFlight || (command === "BEGIN" && phase !== "I") ||
         (command !== undefined && command !== "BEGIN" && phase !== "T")) throw fault("query");
@@ -356,6 +356,36 @@ const strictLayoutSources = new WeakMap<PostgresLayoutStore, Database>();
 export function sameStrictLayoutDatabase(store: LayoutStore, database: Database): boolean {
   const original = strictLayoutSources.get(store as PostgresLayoutStore);
   return original !== undefined && original === database;
+}
+
+/** Fixed-query startup bridge on the already owned bounded transaction.
+ * Never opens a nested checkout. Require actual typed driver receipts. */
+export interface StrictLayoutQueries {
+  query<R extends QueryResultRow = QueryResultRow>(sql: string, values?: readonly unknown[]): Promise<{
+    command: string; rows: R[]; rowCount?: number | null;
+  }>;
+}
+export type InitialLayoutTransaction = Pick<LayoutTransaction, "active" | "empty" | "putDraft" | "append" | "draft">;
+export function strictInitialLayoutTransaction(store: LayoutStore, database: Database, db: StrictLayoutQueries, guard: () => void): InitialLayoutTransaction {
+  if (!sameStrictLayoutDatabase(store, database)) throw new LayoutStorageError();
+  const query: Query = async <R extends QueryResultRow = QueryResultRow>(sql: string, values?: unknown[]) => {
+    const command = /^\s*(SELECT|INSERT)\b/.exec(sql)?.[1];
+    if (!command) throw new LayoutStorageError();
+    guard(); const result = await db.query<R>(sql, values); guard();
+    if (!result || result.command !== command || !Array.isArray(result.rows) ||
+        typeof result.rowCount !== "number" || !Number.isSafeInteger(result.rowCount)) throw new LayoutStorageError();
+    if (command === "INSERT") {
+      if (result.rowCount !== 1 || result.rows.length !== 0) throw new LayoutStorageError();
+    } else {
+      if (result.rowCount !== result.rows.length || result.rows.length > 1 ||
+          result.rows.some(row => !row || typeof row !== "object" || Array.isArray(row))) throw new LayoutStorageError();
+      if (sql.includes("AS empty") && (result.rows.length !== 1 || typeof result.rows[0].empty !== "boolean")) throw new LayoutStorageError();
+    }
+    return { command: result.command, rows: result.rows, rowCount: result.rowCount };
+  };
+  const tx = new Transaction(query);
+  return { active: () => tx.active(), empty: () => tx.empty(), putDraft: draft => tx.putDraft(draft),
+    append: publication => tx.append(publication), draft: id => tx.draft(id) };
 }
 
 export class PostgresLayoutStore extends Reader implements LayoutStore {
