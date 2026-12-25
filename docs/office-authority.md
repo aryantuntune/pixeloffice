@@ -1,0 +1,84 @@
+# Office subject authority (storage slice)
+
+**Status: storage contract only.** This change does not mount an access
+management endpoint, authorize a token or make offboarding effective. It must
+not be treated as a production release or as approval to run a migration. It
+is a prerequisite for the separate enterprise-only runtime integration of
+#115. The current office still relies on signed session deadlines and, for
+immediate rollout changes, a controlled drain/key rotation.
+
+## Authority model
+
+The existing certified company OIDC entry method verifies the organization's
+admission policy. The future durable authority adds an independent deny gate.
+It is not an identity provider, a new password flow, or an alternative way to
+admit staff. Only a verified company identity of the configured exact issuer can
+enter the authority store. Each subject has its current enabled/disabled state
+and a strictly increasing, globally assigned revision. No employee names,
+mailboxes, activity logs, provider tokens or access history are retained.
+
+A first fresh, verified provider admission may create an enabled row. Later
+verified admissions read the current row, including disabled rows. Never
+implicitly enable a disabled subject, or create an enabled subject through the
+administration interface. A disabled subject remains disabled even after
+process restart. A configured owner may disable a known subject before it has
+signed in, or re-enable an existing disabled subject; any re-enabled employee
+still needs a fresh successful provider sign-in. Every actual state change
+allocates a new revision. Retries with stale versions are conflicts, not
+permission to overwrite a newer decision.
+
+Owner changes are serialized inside a database transaction that checks the
+current, enabled actor revision against the private deployment owner's
+configured identity list. The acting owner cannot change their own status.
+Two owners cannot concurrently disable each other; the one whose current
+enabled authority commits first survives. Configuration must contain at least
+one valid company owner of the exact issuer, and operators should verify two
+independent assigned owners. This checks the office's configured owners,
+not the IdP directory's live assignment. Removing the entire owner list or
+losing those IdP accounts is an operational recovery case, never an automatic
+promotion. Recovery requires a separately reviewed explicit offline procedure
+with database/operator authority, validated company owner assignment and
+fresh office signing key. There is no HTTP recovery bypass.
+
+## Migration and rollback
+
+`server/db/office-authority.sql` is an independent schema migration, not a
+change to the user-profile schema. For a future approved deployment, verify
+the single office database, schema, ownership/privileges and backup. Apply
+this file once using a transactional migration tool in the verified schema
+(e.g. `psql --single-transaction -f server/db/office-authority.sql`). An already
+existing relation is an error to investigate, not permission to adopt or
+replace it. Automatic application startup deliberately does not run it.
+A future readiness gate must inspect the actual table/sequence, constraints,
+permissions and bounded connection health, with no fallback to memory.
+
+Keep disabled authority rows and the owned non-cycling sequence. Do not
+truncate, reset, drop, or restore an earlier sequence/authority snapshot while
+tokens signed with the same office key may still be valid. Backup restore,
+issuer changes and a rollback to pre-authority code require an office drain,
+a new isolated signing secret, independent re-verification of assigned owners
+and disabled subjects, and a traffic gate until the intended policy works.
+Keep the authority relation on rollback; ignoring it while admitting staff
+would silently resurrect access. Do not automatically destroy access decisions
+as a down migration.
+
+## Remaining implementation and acceptance
+
+Wire durable reads into fresh certified OIDC admission before minting a signed
+private authority revision and login owner. Reject older tokens lacking that
+revision in enterprise mode after a deliberate reauthentication rollout. Check
+current role and authority revision at every HTTP authentication boundary and
+live room admission; never expose private revisions in public DTOs. A
+single-process running office must invalidate affected room ownership and
+future capability issuance before acknowledging an owner change, bound
+cache freshness and fail closed on authority loss. Use expected revisions
+and revalidate after asynchronous work; an uncertain database commit must
+be reconciled by reading current authority, not blindly retrying.
+
+The separate managed media (#93) and Calendar grant lifecycle (#120) must
+enforce their own authority and stale completion gates, or be unavailable
+in enterprise mode until corrected. Session deadlines and local room
+retirement do not revoke already-issued upstream capabilities. Multi-process
+revocation coordination requires its own tested deployment contract. The
+zero-config and unprofiled office workflows are not changed by this storage
+slice.
