@@ -197,7 +197,7 @@ const greytHrAuthService: GreytHrAuthService | null = greytHrLoginConfig
       }),
       jwt: authConfig.jwt,
       users: usersProxy,
-      adminEmails: authConfig.adminEmails,
+      roles: authConfig.roles,
       defaultDepartment: authConfig.defaultDepartment,
       allowedEmailDomains: authConfig.allowedEmailDomains,
       sessions: greytHrSessionStore,

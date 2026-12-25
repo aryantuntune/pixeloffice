@@ -46,7 +46,7 @@ describe("GoogleOAuthProvider", () => {
     });
     const p = new GoogleOAuthProvider(base, fetchImpl);
     const id = await p.exchangeCode("the-code");
-    expect(id).toEqual({ subject: "g-123", email: "a@b.com", name: "Ada" });
+    expect(id).toEqual({ subject: "g-123", grantProvider: "google", email: "a@b.com", name: "Ada" });
   });
 
   it.each([
@@ -99,7 +99,7 @@ describe("MicrosoftOAuthProvider", () => {
     expect(id).toEqual({ subject: "m-9", email: "user@org.com", name: "Mo" });
   });
 
-  it("prefers the verified email claim over preferred_username", async () => {
+  it("prefers the email claim over preferred_username for profile compatibility", async () => {
     const fetchImpl = fakeFetch({
       "oauth2/v2.0/token": { access_token: "AT" },
       "oidc/userinfo": {

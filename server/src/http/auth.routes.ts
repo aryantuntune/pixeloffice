@@ -20,8 +20,7 @@ import type { AvatarId, Department } from "@pixeloffice/shared";
 import { AVATAR_IDS, DEPARTMENTS } from "@pixeloffice/shared";
 import type { AuthConfig } from "../auth/auth-config";
 import { invitationEmail, type UserRepository } from "../repositories/user.repository";
-import { resolveRole } from "../auth/rbac";
-import { createState, verifyState } from "../auth/oauth-state";
+import { createState, loginState, verifyState } from "../auth/oauth-state";
 import { bearerToken } from "../auth/middleware";
 import type { OAuthProviderId } from "../auth/oauth-provider";
 import type { GoogleTokenStore } from "../auth/google-token.store";
@@ -159,6 +158,7 @@ export function createAuthRouter(deps: AuthRouterDeps): Router {
       name: session.name,
       department: pickDepartment(session.department, config.defaultDepartment),
       role: session.role,
+      accountIdEligible: session.accountIdEligible,
     });
   });
 
@@ -175,12 +175,14 @@ export function createAuthRouter(deps: AuthRouterDeps): Router {
       return;
     }
     const department = pickDepartment(req.query.department, config.defaultDepartment);
-    const state = createState(config.stateSecret, { department });
-    res.redirect(provider.authorizationUrl(state));
+    const { state, nonce } = loginState(config.stateSecret, id, department);
+    res.set("Cache-Control", "no-store");
+    res.redirect(provider.authorizationUrl(state, nonce));
   });
 
   // GET /api/auth/:provider/callback --------------------------------------
   router.get("/:provider/callback", async (req: Request, res: Response) => {
+    res.set("Cache-Control", "no-store");
     const id = req.params.provider;
     if (!isProviderId(id)) {
       res.status(404).json({ error: "Unknown provider" });
@@ -205,27 +207,22 @@ export function createAuthRouter(deps: AuthRouterDeps): Router {
       return;
     }
     const state = verifyState(stateRaw, config.stateSecret);
-    if (!state) {
+    if (!state || state.provider !== id || provider.id !== id || state.userId !== undefined) {
       res.status(400).json({ error: "Invalid or expired state" });
       return;
     }
 
-    if (state.userId !== undefined) {
-      res.status(400).json({ error: "Invalid sign-in state" });
-      return;
-    }
     let identity, revision;
     try {
       revision = await users.beginSignIn();
-      identity = await provider.exchangeCode(code);
+      identity = await provider.exchangeCode(code, state.nonce);
     } catch {
       res.redirect(`${config.clientAppUrl}/#error=oauth_exchange_failed`);
       return;
     }
 
-    // Domain allowlist: when ALLOWED_EMAIL_DOMAINS is set, only verified emails
-    // in those domains may enter (a corporate office should not admit arbitrary
-    // external Google/Microsoft accounts). Unset = no restriction (dev default).
+    // Apply the deployment's admission filter before evaluating any grants.
+    // Microsoft profile addresses are hints and never establish a role.
     if (!emailDomainAllowed(identity.email, config.allowedEmailDomains)) {
       res.redirect(`${config.clientAppUrl}/#error=domain_not_allowed`);
       return;
@@ -252,13 +249,14 @@ export function createAuthRouter(deps: AuthRouterDeps): Router {
       return;
     }
 
-    const role = resolveRole(identity.email, { adminEmails: config.adminEmails });
+    const { role, accountIdEligible } = config.roles.oauth(id, identity);
     const token = config.jwt.sign({
       sub: userId,
       email: identity.email,
       name: identity.name,
       department,
       role,
+      accountIdEligible,
     });
 
     // Redirect to the client app with the token in the fragment (never logged
@@ -437,7 +435,7 @@ function mountGoogleCalendarRoutes(
       return;
     }
     const state = verifyState(stateRaw, config.stateSecret);
-    if (!state || !state.userId) {
+    if (!state || state.provider !== undefined || !state.userId) {
       res.status(400).json({ error: "Invalid or expired state" });
       return;
     }
