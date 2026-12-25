@@ -15,6 +15,13 @@ const expectations = {
     ...Array.from({ length: 18 }, (_, i) => "other verified schema case " + i),
   ],
   "src/auth/authority/office-authority-contention.postgres.test.ts": ["real concurrent owner changes", "rolled-back authority write"],
+  "src/auth/calendar/owned-calendar-grants.postgres.test.ts": [
+    "atomically binds accepted grants to stable subject and latest owner-specific intent, denies stale disconnect",
+    "atomically excludes disabled and superseded authority revisions from grants and paged index",
+    "rolls back a real grant write when the initiating owner retires before commit dispatch",
+    "serializes actual concurrent grant intent CAS through the durable authority subject lock",
+    "fails closed when encrypted storage is corrupted, never accepting plaintext as a legacy migration",
+  ],
   "src/deployment/admission-gate.test.ts": ["blocks actual HTTP, matchmaking and raw websocket upgrades", "lingering open permit"],
   "src/deployment/startup-durable.postgres.test.ts": ["held migration startup", "held identity startup", "held layout startup"],
 };
@@ -25,7 +32,7 @@ const fixture = () => ({
   })),
 });
 test("accepts only a report which includes all named real PostgreSQL cases", () => {
-  assert.equal(verifyPostgresReport(fixture()).length, 10);
+  assert.equal(verifyPostgresReport(fixture()).length, 11);
   const skipped = fixture(); skipped.numPendingTests = 1;
   assert.throws(() => verifyPostgresReport(skipped), /skipped/);
   const misleading = fixture(); misleading.testResults[2].assertionResults[1].status = "pending";
@@ -35,6 +42,9 @@ test("accepts only a report which includes all named real PostgreSQL cases", () 
   const incompleteSchema = fixture();
   incompleteSchema.testResults.find(file => file.name.endsWith("office-authority-schema.postgres.test.ts")).assertionResults.pop();
   assert.throws(() => verifyPostgresReport(incompleteSchema), /Missing executed/);
+  const incompleteGrants = fixture();
+  incompleteGrants.testResults.find(file => file.name.endsWith("owned-calendar-grants.postgres.test.ts")).assertionResults.pop();
+  assert.throws(() => verifyPostgresReport(incompleteGrants), /Missing executed/);
   const omitted = fixture(); omitted.testResults.pop();
   assert.throws(() => verifyPostgresReport(omitted), /Missing executed/);
 });

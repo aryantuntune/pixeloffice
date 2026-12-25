@@ -16,6 +16,13 @@ const required = new Map([
     "orders actual bigint revisions numerically across digit boundaries and refuses a colliding sequence rewind",
   ]],
   ["src/auth/authority/office-authority-contention.postgres.test.ts", ["real concurrent owner changes", "rolled-back authority write"]],
+  ["src/auth/calendar/owned-calendar-grants.postgres.test.ts", [
+    "atomically binds accepted grants to stable subject and latest owner-specific intent, denies stale disconnect",
+    "atomically excludes disabled and superseded authority revisions from grants and paged index",
+    "rolls back a real grant write when the initiating owner retires before commit dispatch",
+    "serializes actual concurrent grant intent CAS through the durable authority subject lock",
+    "fails closed when encrypted storage is corrupted, never accepting plaintext as a legacy migration",
+  ]],
   ["src/deployment/admission-gate.test.ts", ["blocks actual HTTP, matchmaking and raw websocket upgrades", "lingering open permit"]],
   ["src/deployment/startup-durable.postgres.test.ts", ["held migration startup", "held identity startup", "held layout startup"]],
 ]);
@@ -28,7 +35,8 @@ export function verifyPostgresReport(report) {
   for (const [path, markers] of required) {
     const file = report.testResults.find(entry => String(entry.name).replaceAll("\\", "/").endsWith("/" + path));
     const cases = file?.assertionResults;
-    const minimum = path.endsWith("/office-authority-schema.postgres.test.ts") ? 20 : 1;
+    const minimum = path.endsWith("/office-authority-schema.postgres.test.ts") ? 20 :
+      path.endsWith("/owned-calendar-grants.postgres.test.ts") ? 5 : 1;
     if (!Array.isArray(cases) || cases.length < minimum || cases.some(result => result.status !== "passed") ||
         markers.some(marker => !cases.some(result => String(result.fullName).includes(marker)))) {
       throw Error("Missing executed PostgreSQL coverage: " + path);
