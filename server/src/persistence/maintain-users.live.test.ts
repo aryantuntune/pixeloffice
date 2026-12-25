@@ -242,13 +242,36 @@ describe.skipIf(!url)("isolated user schema maintenance", () => {
 
   it("refuses the wrong target, a competing path and a shadow table", () => isolated(async ({ db, target }) => {
     await db.query(legacy);
+    const before = await inspectUserSchema(db);
+    expect(before?.state).toBe("legacy");
     await expect(maintainUserSchema(db, { ...target, database: "other" })).rejects.toThrow();
     await expect(maintainUserSchema(db, { ...target, schema: "other" })).rejects.toThrow();
-    await db.query(`SET search_path TO "${target.schema}", public`);
-    await expect(maintainUserSchema(db, target)).rejects.toThrow();
+
+    // PostgreSQL excludes namespaces without USAGE from the effective path.
+    // CI intentionally revokes public from the fixture role, so naming public
+    // would not establish a competing namespace. Create and verify a genuinely
+    // accessible role-owned schema in this same disposable database instead.
+    const competing = target.schema + "_competing";
+    await db.query(`CREATE SCHEMA "${competing}"`);
+    await db.query(`SET search_path TO "${target.schema}", "${competing}"`);
+    const effective = await db.query(
+      "SELECT pg_catalog.current_schemas(false)::text[] AS path, pg_catalog.has_schema_privilege($1, 'USAGE') AS usable",
+      [competing],
+    );
+    expect(effective.rows).toEqual([{ path: [target.schema, competing], usable: true }]);
+    await expect(maintainUserSchema(db, target)).rejects.toThrow(/verify/);
+
+    // Eliminate that independent rejection cause before testing the temporary
+    // relation shadow. Omitting explicit pg_temp puts it first for relations.
+    await db.query(`SET search_path TO "${target.schema}", pg_catalog`);
+    expect(await inspectUserSchema(db)).toEqual(before);
     await db.query("CREATE TEMPORARY TABLE users(id text PRIMARY KEY)");
+    const shadow = await db.query(
+      "SELECT pg_catalog.to_regclass('users')::oid = pg_catalog.to_regclass('pg_temp.users')::oid AS shadows",
+    );
+    expect(shadow.rows).toEqual([{ shadows: true }]);
     expect(await inspectUserSchema(db)).toBeNull();
-    await expect(maintainUserSchema(db, target)).rejects.toThrow();
+    await expect(maintainUserSchema(db, target)).rejects.toThrow(/verify/);
   }));
 
   it("detects old bootstrap returning on a new schema and a changed generation sequence", () =>
