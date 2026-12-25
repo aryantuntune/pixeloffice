@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildDefaultBuilding, type Building } from "@pixeloffice/shared";
+import { buildDefaultBuilding, gameStation, type Building } from "@pixeloffice/shared";
 import { ReachableArrivals } from "./arrival.service";
 import { LiveLayoutConflict, liveDependencies, type LiveDependencies } from "./live-dependencies";
 
@@ -108,6 +108,28 @@ describe("live geometry dependencies", () => {
       const t = f.furniture.find(v => v.kind === kind && (kind !== "whiteboard" || v.x === 13))!;
       f.portals.push({ ...f.portals[0], x: t.x - 2, y: t.y - 1 });
     }, live), reason);
+  });
+
+  it("protects the last effective approach for an exact game reference after both new portal and board hints", () => {
+    const station = gameStation(main.id, main.furniture.find(f => f.kind === "pool-table")!)!;
+    for (const change of ["portal", "board", "none"]) {
+      const edit = (b: Building) => {
+        const f = b.floors[2];
+        const { x, y, w, h } = station;
+        for (let i = x - 1; i <= x + w; i++) {
+          for (let j = y - 1; j <= y + h; j++) f.solid[j][i] = i !== x - 1 || j !== y - 1;
+        }
+        const at = { x: x - 2, y: y - 1 };
+        if (change === "portal") f.portals.push({ ...f.portals[0], ...at });
+        if (change === "board") {
+          f.furniture.push({ ...at, w: 1, h: 1, kind: "whiteboard", solid: true });
+          f.solid[at.y][at.x] = true;
+          f.areas.unshift({ ...at, w: 1, h: 1, name: "Design", type: "DEPARTMENT", department: "Design" });
+        }
+      };
+      if (change === "none") expect(check(edit, { games: [station] })).toEqual([]);
+      else blocked(() => check(edit, { games: [station] }), "GAME");
+    }
   });
 
   it("does not call the last approach usable when a board takes over its prompt", () => {

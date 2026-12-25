@@ -74,6 +74,17 @@ function fixture(reducedMotion = false) {
 }
 
 describe("active building and scene handoff", () => {
+  it("discards interactions pressed before or during a floor handoff", () => {
+    const { scene } = fixture();
+    const resetKeys = vi.fn(), clear = vi.fn();
+    Object.assign(scene, { input: { keyboard: { resetKeys } }, prompts: { clear } });
+    scene.setFloorPending(true);
+    expect(clear).toHaveBeenCalledOnce();
+    expect(resetKeys).toHaveBeenCalledOnce();
+    scene.setFloorPending(false);
+    expect(resetKeys).toHaveBeenCalledTimes(2);
+  });
+
   it("keeps Locate on its target through a resize and cancels its return timer on a switch", () => {
     const { scene, camera } = fixture();
     const remove = vi.fn();

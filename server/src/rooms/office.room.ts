@@ -344,7 +344,8 @@ export class OfficeRoom extends Room {
     return {
       people,
       meetings: this.meetingSlots.destinations(),
-      games: Array.from(this.games.values()).filter(g => g.player1 || g.player2).map(g => g.type),
+      games: Array.from(this.games.values()).filter(g => g.player1 || g.player2)
+        .map(g => this.layout.findStation(g.id) ?? g.type),
       boards: DEPARTMENTS.filter(board => this.wbSubs.get(board)?.size),
     };
   }
@@ -1699,11 +1700,14 @@ export class OfficeRoom extends Room {
     if (this.layoutBusy(client)) return;
     const gameId = payload?.gameId;
     if (typeof gameId !== "string") return;
-    const game = this.games.get(gameId);
-    if (!game) return;
-
     const snap = this.players.get(client.sessionId);
     if (!snap) return;
+    const index = this.layout.interactions.get(snap.floorId ?? this.groundFloorId);
+    const station = index?.gameAt(gameId, snap);
+    const game = this.games.get(gameId);
+    if (!station || !game || station.type !== game.type) {
+      return this.unavailable(client, "Walk up to an available game table and try again.");
+    }
 
     // Only an in-place pool mode change can reuse the current seat.
     if (payload.turnId !== undefined && payload.turnId !== game.turnId) return;
