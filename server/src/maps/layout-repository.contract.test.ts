@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 import {
   buildDefaultBuilding, BuildingParseError, type BuildingJSON, type PublishLayout,
@@ -578,6 +579,8 @@ it.skipIf(!live)("takes its baseline after a concurrent COMMIT and waits for reg
   const fixture = await postgresFixture(live!, client => ({
     on: (_, fn) => client.on("error", fn),
     off: (_, fn) => client.off("error", fn),
+    getTransactionStatus: () => client.getTransactionStatus?.(),
+    get readyForQuery() { return client.readyForQuery; },
     release: discard => client.release(discard),
     async query<R extends QueryResultRow>(sql: string, values?: unknown[]) {
       if (mode === "joining" && sql.includes("pg_advisory_xact_lock")) newLock.release();
@@ -627,6 +630,8 @@ it.skipIf(!live)("a lost registration reply leaves the token in place and never 
   const fixture = await postgresFixture(live!, client => ({
     on: (_, fn) => client.on("error", fn),
     off: (_, fn) => client.off("error", fn),
+    getTransactionStatus: () => client.getTransactionStatus?.(),
+    get readyForQuery() { return client.readyForQuery; },
     release: discard => client.release(discard),
     async query<R extends QueryResultRow>(sql: string, values?: unknown[]) {
       const result = await client.query<R>(sql, values);
@@ -661,6 +666,8 @@ it.skipIf(!live).each(["committed", "rolled back"])(
     const fixture = await postgresFixture(live!, client => ({
       on: (_, fn) => client.on("error", fn),
       off: (_, fn) => client.off("error", fn),
+      getTransactionStatus: () => client.getTransactionStatus?.(),
+      get readyForQuery() { return client.readyForQuery; },
       release: discard => client.release(discard),
       async query<R extends QueryResultRow>(text: string, values?: unknown[]) {
         if (blocked && text.includes("pg_advisory_xact_lock")) recoveryStarted.release();
@@ -707,6 +714,133 @@ it.skipIf(!live).each(["committed", "rolled back"])(
   }, 15000,
 );
 
+// Inject only after the fixture verifies its exact private namespace and
+// tables. The returned client is the real driver checkout, with dynamic
+// state (not fake flags); every production SQL call and release is observed.
+// No SQL outside the owned disposable fixture, no actual organization data.
+for (const kind of ["T", "E", "in-flight I"] as const) {
+  it.skipIf(!live)(`rejects real ${kind} layout checkout before read or transaction SQL and discards only that socket`, async () => {
+    interface Dirty {
+      marker: string;
+      read: boolean;
+      pid?: number;
+      status?: unknown;
+      ready?: unknown;
+      commands: string[];
+      releases: (boolean | undefined)[];
+      flight?: Promise<unknown>;
+    }
+    let armed: Dirty | undefined;
+    let retiredPid: number | undefined;
+    let confirmedFresh = false;
+    async function waitUntil(condition: () => boolean | Promise<boolean>) {
+      const end = performance.now() + 3000;
+      while (!await condition()) {
+        if (performance.now() >= end) throw Error("Disposable driver state did not settle");
+        await new Promise(resolve => setTimeout(resolve, 10));
+      }
+    }
+    const fixture = await postgresFixture(live!, async client => {
+      const { rows: [connection] } = await client.query("SELECT pg_catalog.pg_backend_pid() AS pid");
+      if (!armed) {
+        if (retiredPid !== undefined) {
+          expect(connection.pid).not.toBe(retiredPid);
+          // Confirm the exact prior backend has actually quit, not just that
+          // the uncommitted sentinel is invisible to another connection.
+          await waitUntil(async () => (await client.query(
+            "SELECT NOT EXISTS (SELECT 1 FROM pg_catalog.pg_stat_activity WHERE pid = $1) AS gone", [retiredPid],
+          )).rows[0]?.gone === true);
+          confirmedFresh = true;
+          retiredPid = undefined;
+        }
+        return client;
+      }
+      const dirty = armed;
+      armed = undefined;
+      dirty.pid = connection.pid;
+      expect(client.getTransactionStatus?.()).toBe("I");
+      expect(client.readyForQuery).toBe(true);
+      if (kind === "in-flight I") {
+        // Generated UUID, not an interpolated caller input. The last ReadyForQuery
+        // byte is still I while the preceding BEGIN/insert are actually in flight.
+        const flight = client.query(`BEGIN; INSERT INTO office_layout_processes (token) VALUES ('${dirty.marker}'); SELECT pg_catalog.pg_sleep(1)`);
+        dirty.flight = flight.then(() => {}, () => {});
+        expect(client.getTransactionStatus?.()).toBe("I");
+        expect(client.readyForQuery).toBe(false);
+      } else {
+        await client.query("BEGIN");
+        await client.query("INSERT INTO office_layout_processes (token) VALUES ($1)", [dirty.marker]);
+        if (dirty.read) await client.query("UPDATE office_layout_drafts SET draft_revision = 2, name = $1, document = $2 WHERE id = $3", [
+          "Uncommitted", JSON.stringify(plan("Uncommitted")), "hq",
+        ]);
+        if (kind === "E") {
+          await expect(client.query("SELECT 1/0")).rejects.toThrow();
+          // pg can reject before the following ReadyForQuery(E) arrives. Wait
+          // for both actual observations instead of guessing with a sleep.
+          await waitUntil(() => client.getTransactionStatus?.() === "E" && client.readyForQuery === true);
+        }
+        expect(client.getTransactionStatus?.()).toBe(kind);
+        expect(client.readyForQuery).toBe(true);
+      }
+      dirty.status = client.getTransactionStatus?.();
+      dirty.ready = client.readyForQuery;
+      return {
+        on: (_, fn) => client.on("error", fn), off: (_, fn) => client.off("error", fn),
+        getTransactionStatus: () => client.getTransactionStatus?.(),
+        get readyForQuery() { return client.readyForQuery; },
+        release(discard?: boolean) { dirty.releases.push(discard); client.release(discard); },
+        async query<R extends QueryResultRow>(text: string, values?: unknown[]) {
+          dirty.commands.push(text);
+          return client.query<R>(text, values);
+        },
+      };
+    });
+    try {
+      const repo = new VersionedLayouts(fixture.store);
+      const initial = await repo.initialize(plan());
+      const tokens = await fixture.store.transaction(tx => tx.registeredProcesses());
+      expect(tokens).toHaveLength(1);
+      // Cover a draft mutation, a nominally read-only ordered receipt read,
+      // and an ordinary Reader query on the same real checkout boundary.
+      for (const [read, operation] of [
+        [false, () => repo.save(plan("Would overwrite"), 1)],
+        [false, () => repo.reconcile(publish())],
+        [true, () => repo.draft("hq")],
+      ] as const) {
+        const dirty: Dirty = { marker: randomUUID(), read, commands: [], releases: [] };
+        armed = dirty;
+        await expect(operation()).rejects.toMatchObject({ reason: "checkout", uncertain: false });
+        expect(armed).toBeUndefined();
+        expect(dirty.pid).toEqual(expect.any(Number));
+        expect(dirty.status).toBe(kind === "in-flight I" ? "I" : kind);
+        expect(dirty.ready).toBe(kind !== "in-flight I");
+        expect(dirty.commands).toEqual([]);
+        expect(dirty.releases).toEqual([true]);
+        retiredPid = dirty.pid;
+        confirmedFresh = false;
+        expect(await fixture.store.transaction(tx => tx.registeredProcesses())).toEqual(tokens);
+        expect(confirmedFresh).toBe(true);
+        expect(await repo.draft("hq")).toEqual({ building: plan(), draftRevision: 1 });
+        expect(await fixture.store.active()).toEqual(initial);
+        expect(await repo.history("hq")).toHaveLength(1);
+        if (dirty.flight) {
+          let timer: ReturnType<typeof setTimeout> | undefined;
+          try {
+            await Promise.race([dirty.flight, new Promise<never>((_, reject) => {
+              timer = setTimeout(() => reject(Error("Discarded synthetic query did not settle")), 3000);
+            })]);
+          } finally { clearTimeout(timer); }
+        }
+      }
+      expect(await repo.save(plan("Clean checkout"), 1)).toEqual({ building: plan("Clean checkout"), draftRevision: 2 });
+      expect((await repo.reconcile(publish(2))).receipt).toBeNull();
+      expect(await fixture.store.active()).toEqual(initial);
+      repo.stopWrites(); await repo.releaseProcess();
+      expect(await fixture.store.transaction(tx => tx.registeredProcesses())).toEqual([]);
+    } finally { await fixture.close(); }
+  }, 30000);
+}
+
 it.each([
   ["checkout", ""], ["query", "XX000"], ["schema", "42P01"], ["timeout", "57014"],
 ])("returns only a safe %s category for database failure", async (reason, code) => {
@@ -714,7 +848,8 @@ it.each([
   const store = new PostgresLayoutStore({
     async connect() {
       if (reason === "checkout") throw error;
-      return { release: vi.fn(), on: vi.fn(), off: vi.fn(), async query() { throw error; } };
+      return { release: vi.fn(), on: vi.fn(), off: vi.fn(),
+        getTransactionStatus: () => "I", readyForQuery: true, async query() { throw error; } };
     },
   });
   const failure = await store.plans().catch(e => e);
@@ -728,14 +863,22 @@ it.each(["checkout", "query", "work", "commit"])("bounds a stalled %s and discar
   const deferred = gate();
   const release = vi.fn();
   const commands: string[] = [];
+  let phase = "I", ready = true;
   const client: LayoutConnection = {
     release, on: vi.fn(), off: vi.fn(),
+    getTransactionStatus: () => phase,
+    get readyForQuery() { return ready; },
     async query<R extends QueryResultRow>(text: string) {
       commands.push(text);
+      ready = false;
       if ((at === "query" && text.includes("advisory")) || (at === "commit" && text === "COMMIT")) {
         await deferred.wait;
       }
-      return { command: text, rows: [] } as unknown as QueryResult<R>;
+      const command = text.split(" ")[0];
+      if (command === "BEGIN") phase = "T";
+      else if (command === "COMMIT" || command === "ROLLBACK") phase = "I";
+      ready = true;
+      return { command, rows: [] } as unknown as QueryResult<R>;
     },
   };
   const store = new PostgresLayoutStore({
