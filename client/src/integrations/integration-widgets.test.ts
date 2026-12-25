@@ -250,6 +250,14 @@ describe("real DOM optional integration widget lifecycle", () => {
     expect(parent.childElementCount).toBe(0);
   });
 
+  it("labels a connected grant without claiming calendar data is fresh", async () => {
+    const fetchFn = vi.fn<typeof fetch>().mockResolvedValueOnce(status(true));
+    calendar(fetchFn, { offered: true });
+    await settle();
+    expect(parent.querySelector(".calendar-connect-label")?.textContent).toBe("Google Workspace connected");
+    expect(parent.querySelector(".calendar-connect-label")?.textContent).not.toContain("synced");
+  });
+
   it("coalesces reads, requires explicit disconnect, and never retries an uncertain write", async () => {
     const first = delay(), write = delay();
     const fetchFn = vi.fn<typeof fetch>().mockReturnValueOnce(first.promise).mockReturnValueOnce(write.promise)

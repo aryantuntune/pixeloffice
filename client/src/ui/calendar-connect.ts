@@ -70,7 +70,7 @@ export function mountCalendarConnect(container: HTMLElement, opts: MountCalendar
   function render() {
     root.hidden = state === "hidden" || !active();
     const connected = state === "connected", disconnected = state === "disconnected";
-    label.textContent = connected ? "Google Workspace synced" : disconnected ? "Sign in with Google to sync Workspace" :
+    label.textContent = connected ? "Google Workspace connected" : disconnected ? "Sign in with Google to sync Workspace" :
       pending ? "Checking Google Calendar…" : "Calendar status unavailable";
     label.classList.toggle("is-connected", connected);
     connectBtn.hidden = !disconnected;
