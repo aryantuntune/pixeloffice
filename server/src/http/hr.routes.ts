@@ -134,8 +134,11 @@ export function createHrRouter(deps: HrRouterDeps): Router {
     const user = resolveActingUser(req, res, deps, authRequired);
     if (!user) return;
     const email = deps.resolveEmployeeByEmail ? user.email : undefined;
+    // Capture before the read. Even a local-only fallback may carry private
+    // cached fields; never serialize them after the initiating binding retires.
+    const ownership = deps.hr.captureConnection?.(user.userId, user.hrOwner);
     let view = await deps.attendance.describeStatus(user.userId, email, user.hrOwner);
-    if (view.stillConfirmed && !view.stillConfirmed()) {
+    if ((deps.hr.captureConnection && !ownership?.()) || (view.stillConfirmed && !view.stillConfirmed())) {
       view = { ...deps.attendance.emptyState(user.userId), remote: null };
     }
     const status: AttendanceStatus = view.status;
