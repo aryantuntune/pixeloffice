@@ -301,10 +301,17 @@ export class OfficeRoom extends Room {
         const payload: BuildingUpdatedPayload = {
           activeBuildingId: building.id, building, floor: this.floorSnapshot(self, now),
         };
-        client.send(S2C.BUILDING_UPDATED, payload);
+        if (!this.deliver(client, S2C.BUILDING_UPDATED, payload)) {
+          // Expiry during the (potentially large) floor snapshot is normal
+          // departure, not a failed layout publication.
+          if (this.expired(id)) this.retireExpired(client);
+          else if (this.clientFor(id) === client) failed = true;
+        }
       } catch {
-        // One closed socket cannot suppress the rest of this room.
-        failed = true;
+        // A real still-current failure is reported; an expired/departed
+        // recipient cannot invalidate the newly published layout.
+        if (this.expired(id)) this.retireExpired(client);
+        else if (this.clientFor(id) === client) failed = true;
       }
     }
     if (failed) throw new Error("Layout delivery incomplete");
@@ -646,7 +653,10 @@ export class OfficeRoom extends Room {
 
   private sendWelcome(client: Client): void {
     const id = client.sessionId;
-    if (this.clientFor(id) !== client || this.welcomed.has(id)) return;
+    if (this.clientFor(id) !== client || this.welcomed.has(id)) {
+      this.retireExpired(client);
+      return;
+    }
     const { active, paused, admitting } = container.layouts;
     if (!admitting) {
       this.onLeave(client);
@@ -672,6 +682,11 @@ export class OfficeRoom extends Room {
       building: this.buildingSummary(),
     };
     if (!this.deliver(client, S2C.WELCOME, welcome)) {
+      if (this.expired(id)) {
+        this.retireExpired(client);
+        return;
+      }
+      if (this.clientFor(id) !== client) return;
       this.onLeave(client);
       try { client.leave(4011); } catch { /* already disconnected */ }
       return;
@@ -870,7 +885,7 @@ export class OfficeRoom extends Room {
       if (payload && !matchesView(floorId, this.layout.revision, payload)) {
         tp.supersededBy = { revision: this.layout.revision, floorId };
       }
-      client.send(S2C.PLAYER_TELEPORTED, tp);
+      this.deliver(client, S2C.PLAYER_TELEPORTED, tp);
       return;
     }
 
@@ -888,7 +903,7 @@ export class OfficeRoom extends Room {
       );
       if (!land) {
         const correction: PlayerTeleportedPayload = { sessionId: client.sessionId, x: snap.x, y: snap.y };
-        client.send(S2C.PLAYER_TELEPORTED, correction);
+        this.deliver(client, S2C.PLAYER_TELEPORTED, correction);
         this.unavailable(client, "That landing is full or unavailable. Please try again.");
         return;
       }
@@ -944,7 +959,7 @@ export class OfficeRoom extends Room {
 
     this.refreshRoom(client.sessionId);
     // Tell the mover about their new surroundings (full re-sync of the floor).
-    client.send(S2C.FLOOR_CHANGED, this.floorSnapshot(snap, now));
+    this.deliver(client, S2C.FLOOR_CHANGED, this.floorSnapshot(snap, now));
   }
 
   private handleSetStatus(client: Client, payload: SetStatusPayload): void {
@@ -1046,7 +1061,7 @@ export class OfficeRoom extends Room {
     if (request !== undefined && request !== "network" && request !== "pair") return;
     const reject = (status: "denied" | "busy") => {
       const notice: FloorSyncCodePayload = { code: "", status, consentId };
-      client.send(S2C.FLOOR_SYNC_CODE, notice);
+      this.deliver(client, S2C.FLOOR_SYNC_CODE, notice);
     };
     // A queued retry or refresh can never enable sync after withdrawal.
     if ((request && !current) || (current && current.id !== consentId)) return reject("denied");
@@ -1071,7 +1086,7 @@ export class OfficeRoom extends Room {
         this.broadcastToFloor(snap.floorId ?? this.groundFloorId, S2C.LOCATION, location);
         if (blocked) return "blocked";
       },
-      notify: payload => client.send(S2C.FLOOR_SYNC_CODE, payload),
+      notify: payload => { this.deliver(client, S2C.FLOOR_SYNC_CODE, payload); },
     }, consentId);
     this.floorConsents.set(id, consent);
     consent.request("network");
@@ -1185,7 +1200,7 @@ export class OfficeRoom extends Room {
     this.moveTo(client, snap, seat);
     container.presence.tick(now);
     const confirmed: MeetingSeatPayload = { meetingId, joined: true };
-    client.send(S2C.MEETING_SEAT, confirmed);
+    this.deliver(client, S2C.MEETING_SEAT, confirmed);
   }
 
   private handleLeaveMeeting(client: Client, requestedId?: string): void {
@@ -1199,7 +1214,7 @@ export class OfficeRoom extends Room {
     container.presence.activity(client.sessionId, Date.now());
     this.meetingSlots.release(meetingId, client.sessionId);
     const confirmed: MeetingSeatPayload = { meetingId, joined: false };
-    client.send(S2C.MEETING_SEAT, confirmed);
+    this.deliver(client, S2C.MEETING_SEAT, confirmed);
     const home = this.homeSeat.get(client.sessionId);
     const seat = home && container.arrivals.returnHome(this.building, home, this.occupancy(client.sessionId));
     if (!seat) {
@@ -1307,6 +1322,15 @@ export class OfficeRoom extends Room {
       name: this.building.name,
       floors: this.building.floors.map((f) => ({ id: f.id, name: f.name, index: f.index })),
     };
+  }
+
+  /** App-wide messages (admin notices and shutdown) use the same final
+   * ownership/deadline gate as floor and private messages. Never use the
+   * transport's inherited broadcast for authenticated office data. */
+  broadcastToLive(type: string, message: unknown): void {
+    for (const client of this.sessionClients.values()) {
+      if (this.clientFor(client.sessionId) === client) this.deliver(client, type, message);
+    }
   }
 
   // A transport failure is local to its recipient. Never log payloads or

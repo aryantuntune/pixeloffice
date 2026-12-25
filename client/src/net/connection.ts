@@ -138,6 +138,7 @@ export class Connection {
   private closedByUser = false;
   private retrying = false;
   private rejected = false;
+  private expired = false;
 
   private readonly visible = () => {
     if (document.visibilityState !== "visible" || this.state !== "reconnecting" || this.retrying) return;
@@ -146,6 +147,7 @@ export class Connection {
   };
 
   get authRejected(): boolean { return this.rejected; }
+  get sessionExpired(): boolean { return this.expired; }
 
   constructor(reconnect: ConnectionReconnectOptions = {}) {
     this.client = new Client(serverWsEndpoint());
@@ -165,6 +167,7 @@ export class Connection {
     this.authToken = authToken;
     this.closedByUser = false;
     this.rejected = false;
+    this.expired = false;
     this.setState("connecting");
     const room = await this.client.joinOrCreate(ROOM_NAME, this.joinPayload());
     // close() may have been called while the join was in flight; honour it
@@ -270,10 +273,13 @@ export class Connection {
 
     room.onLeave((code: number) => {
       if (this.room !== room) return;
+      if (code === OFFICE_SESSION_EXPIRED_CLOSE_CODE) {
+        this.expired = true;
+        this.rejected = true;
+      }
       this.leaveHandler?.(code);
       this.room = null;
-      if (code === OFFICE_SESSION_EXPIRED_CLOSE_CODE) {
-        this.rejected = true;
+      if (this.expired) {
         this.close();
         return;
       }

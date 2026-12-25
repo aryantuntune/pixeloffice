@@ -5,11 +5,12 @@ import { WebSocketTransport } from "@colyseus/ws-transport";
 import { ClientState, ErrorCode, Server, type Client as ServerClient } from "colyseus";
 import { Client, type Room } from "colyseus.js";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { C2S, S2C, ROOM_NAME, OFFICE_SESSION_EXPIRED_CLOSE_CODE } from "@pixeloffice/shared";
+import { C2S, S2C, ROOM_NAME, OFFICE_SESSION_EXPIRED_CLOSE_CODE, type PlayerSnapshot, type FloorChangedPayload, type BuildingSummary } from "@pixeloffice/shared";
 import { container, initContainer } from "../container";
 import { DevAuthProvider } from "../auth/auth-provider";
 import { JwtAuthProvider } from "../auth/jwt-auth.provider";
 import { JwtService } from "../auth/jwt.service";
+import { createAdminRouter } from "../http/admin.routes";
 import { requireAuth } from "../auth/middleware";
 import { transportLogger } from "../logging/logger";
 import { OfficeRoom } from "./office.room";
@@ -149,5 +150,126 @@ describe("office session deadline", () => {
       room.clock.clear();
       room.clock.stop();
     }
+  });
+
+  it("sends the actual admin broadcast only to the live guest at the exact expired JWT deadline before cleanup", async () => {
+    const jwt = auth(60), token = jwt.sign(claims), expires = jwt.verify(token).exp * 1000;
+    const clock = vi.spyOn(Date, "now").mockReturnValue(expires - 3000);
+    const room = new OfficeRoom();
+    room.autoDispose = false;
+    room.setPatchRate(null);
+    room["wireServiceListeners"]();
+    const prior = container.registry.room;
+    container.registry.room = room;
+    const oldSend = vi.fn(), guestSend = vi.fn();
+    const expired = { sessionId: "signed", state: ClientState.JOINING, send: oldSend, leave: vi.fn() } as unknown as ServerClient;
+    const guest = { sessionId: "guest", state: ClientState.JOINING, send: guestSend, leave: vi.fn() } as unknown as ServerClient;
+    room.clients.push(expired, guest);
+    const app = express();
+    app.use(express.json());
+    app.use("/api", createAdminRouter());
+    const http = createServer(app);
+    try {
+      await room.onJoin(expired, { ...options, token });
+      await room.onJoin(guest, { ...options, name: "Guest" });
+      room["sendWelcome"](expired); room["sendWelcome"](guest);
+      oldSend.mockClear(); guestSend.mockClear();
+      clock.mockReturnValue(expires); // room timer has not run
+      expect(room.listPlayers().map(p => p.sessionId)).toEqual(["guest"]);
+      await new Promise<void>(resolve => http.listen(0, "127.0.0.1", resolve));
+      const response = await fetch("http://127.0.0.1:" + (http.address() as AddressInfo).port + "/api/broadcast", {
+        method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ message: "Fixture notice" }),
+      });
+      expect(response.status).toBe(202);
+      expect(oldSend).not.toHaveBeenCalled();
+      expect(guestSend.mock.calls.filter(([kind]) => kind === S2C.TOAST)).toEqual([
+        [S2C.TOAST, { message: "Fixture notice", kind: "broadcast" }],
+      ]);
+    } finally {
+      await new Promise<void>(resolve => http.close(() => resolve()));
+      room.onDispose(); room.clock.clear(); room.clock.stop();
+      container.registry.room = prior;
+    }
+  });
+
+  it("uses the definitive expiry close when the deadline elapses inside deferred WELCOME construction", async () => {
+    const jwt = auth(60), token = jwt.sign(claims), expires = jwt.verify(token).exp * 1000;
+    const clock = vi.spyOn(Date, "now").mockReturnValue(expires - 3000);
+    const room = new OfficeRoom();
+    room.autoDispose = false;
+    room.setPatchRate(null);
+    room["wireServiceListeners"]();
+    const send = vi.fn(), leave = vi.fn();
+    const peer = { sessionId: "welcome", state: ClientState.JOINING, send, leave } as unknown as ServerClient;
+    room.clients.push(peer);
+    try {
+      await room.onJoin(peer, { ...options, token });
+      send.mockClear();
+      const original = room["buildingSummary"].bind(room);
+      vi.spyOn(room as unknown as { buildingSummary(): BuildingSummary }, "buildingSummary").mockImplementationOnce(() => {
+        const value = original(); clock.mockReturnValue(expires); return value;
+      });
+      room["sendWelcome"](peer);
+      expect(send).not.toHaveBeenCalled();
+      expect(leave.mock.calls).toEqual([[OFFICE_SESSION_EXPIRED_CLOSE_CODE]]);
+      expect(room.listPlayers()).toEqual([]);
+      expect(container.presence.getPresence(peer.sessionId)).toBeNull();
+    } finally { room.onDispose(); room.clock.clear(); room.clock.stop(); }
+  });
+
+  it("skips a layout publication notification that expires during snapshot construction and still informs the live guest", async () => {
+    const jwt = auth(60), token = jwt.sign(claims), expires = jwt.verify(token).exp * 1000;
+    const clock = vi.spyOn(Date, "now").mockReturnValue(expires - 3000);
+    const room = new OfficeRoom();
+    room.autoDispose = false;
+    room.setPatchRate(null);
+    room["wireServiceListeners"]();
+    const send = vi.fn(), leave = vi.fn(), guestSend = vi.fn();
+    const first = { sessionId: "layout-signed", state: ClientState.JOINING, send, leave } as unknown as ServerClient;
+    const guest = { sessionId: "layout-guest", state: ClientState.JOINING, send: guestSend, leave: vi.fn() } as unknown as ServerClient;
+    room.clients.push(first, guest);
+    try {
+      await room.onJoin(first, { ...options, token });
+      await room.onJoin(guest, options);
+      room["sendWelcome"](first); room["sendWelcome"](guest);
+      send.mockClear(); guestSend.mockClear();
+      const original = room["floorSnapshot"].bind(room);
+      vi.spyOn(room as unknown as { floorSnapshot(self: PlayerSnapshot, now: number): FloorChangedPayload }, "floorSnapshot")
+        .mockImplementationOnce((self, now) => {
+          expect(self.sessionId).toBe(first.sessionId);
+          const value = original(self, now); clock.mockReturnValue(expires); return value;
+        });
+      expect(() => room["notifyLayout"]()).not.toThrow();
+      expect(send).not.toHaveBeenCalled();
+      expect(leave.mock.calls).toEqual([[OFFICE_SESSION_EXPIRED_CLOSE_CODE]]);
+      expect(guestSend.mock.calls.filter(([kind]) => kind === S2C.BUILDING_UPDATED)).toHaveLength(1);
+      expect(room.listPlayers().map(p => p.sessionId)).toEqual([guest.sessionId]);
+    } finally { room.onDispose(); room.clock.clear(); room.clock.stop(); }
+  });
+
+  it("does not disclose a floor snapshot when an already-admitted crossing reaches the deadline during construction", async () => {
+    const jwt = auth(60), token = jwt.sign(claims), expires = jwt.verify(token).exp * 1000;
+    const clock = vi.spyOn(Date, "now").mockReturnValue(expires - 3000);
+    const room = new OfficeRoom();
+    room.autoDispose = false;
+    room.setPatchRate(null);
+    room["wireServiceListeners"]();
+    const send = vi.fn();
+    const peer = { sessionId: "crossing", state: ClientState.JOINING, send, leave: vi.fn() } as unknown as ServerClient;
+    room.clients.push(peer);
+    try {
+      await room.onJoin(peer, { ...options, token });
+      room["sendWelcome"](peer);
+      send.mockClear();
+      const player = room["players"].get(peer.sessionId)!;
+      const original = room["floorSnapshot"].bind(room);
+      vi.spyOn(room as unknown as { floorSnapshot(self: PlayerSnapshot, now: number): FloorChangedPayload }, "floorSnapshot")
+        .mockImplementationOnce((self, now) => {
+          const value = original(self, now); clock.mockReturnValue(expires); return value;
+        });
+      room["changeFloor"](peer, player, player.floorId!, player.floorId!, player.x, player.y, player.dir);
+      expect(send.mock.calls.some(([kind]) => kind === S2C.FLOOR_CHANGED)).toBe(false);
+      expect(room.listPlayers()).toEqual([]);
+    } finally { room.onDispose(); room.clock.clear(); room.clock.stop(); }
   });
 });

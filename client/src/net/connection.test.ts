@@ -67,10 +67,14 @@ describe("connection recovery", () => {
     const removed = vi.spyOn(document, "removeEventListener");
     const conn = new Connection({ baseDelayMs: 10 });
     await conn.connect(profile, "fixture");
+    const onLeave = vi.fn(() => expect(conn.sessionExpired).toBe(true));
+    conn.onLeave(onLeave);
     first.disconnect(OFFICE_SESSION_EXPIRED_CLOSE_CODE);
     await vi.advanceTimersByTimeAsync(120_000);
     document.dispatchEvent(new Event("visibilitychange"));
     expect(conn.authRejected).toBe(true);
+    expect(conn.sessionExpired).toBe(true);
+    expect(onLeave).toHaveBeenCalledOnce();
     expect(conn.connectionState).toBe("offline");
     expect(join).toHaveBeenCalledOnce();
     expect(vi.getTimerCount()).toBe(0);

@@ -30,7 +30,7 @@ describe("gracefulShutdown", () => {
   it("broadcasts a restart TOAST, drains colyseus, closes http, exits 0", async () => {
     const broadcast = vi.fn();
     const { deps, exit, graceful, httpClose } = makeDeps({
-      getRoom: () => ({ broadcast }),
+      getRoom: () => ({ broadcastToLive: broadcast }),
     });
 
     await gracefulShutdown(deps);
