@@ -39,7 +39,16 @@ export interface BroadcasterLike {
   broadcast(type: string, message: unknown): void;
 }
 
+/** The transport can swallow an internal drain error. Require a positive
+ * completion signal as well as the coordinator's own room checks. */
+export interface LayoutDrain {
+  beginDrain(): Promise<void>;
+  transportDrained(): boolean;
+  releaseAfterDrain(): Promise<void>;
+}
+
 export interface ShutdownDeps {
+  layouts?: LayoutDrain;
   gameServer: GameServerLike;
   httpServer: HttpServerLike;
   /** Lets us reach the live room to broadcast the restart toast (optional). */
@@ -76,7 +85,9 @@ export async function gracefulShutdown(deps: ShutdownDeps): Promise<void> {
   const restartMessage = deps.restartMessage ?? DEFAULT_RESTART_MESSAGE;
 
   // Failsafe: never let a stuck pool/socket wedge the process forever.
+  let expired = false;
   const timer = setTimer(() => {
+    expired = true;
     log.error("[shutdown] deadline reached — forcing exit");
     exit(1);
   }, deadlineMs);
@@ -84,6 +95,13 @@ export async function gracefulShutdown(deps: ShutdownDeps): Promise<void> {
   if (typeof timer.unref === "function") timer.unref();
 
   try {
+    let clean = true;
+    try { await deps.layouts?.beginDrain(); }
+    catch {
+      clean = false;
+      log.error("[shutdown] failed to settle layout writes");
+    }
+
     // 2. Tell everyone we're going down so clients can show a banner + backoff.
     const room = deps.getRoom?.();
     if (room) {
@@ -99,12 +117,25 @@ export async function gracefulShutdown(deps: ShutdownDeps): Promise<void> {
     //    exit=false so WE control process termination after closing the rest.
     try {
       await deps.gameServer.gracefullyShutdown(false);
+      if (deps.layouts && !deps.layouts.transportDrained()) {
+        clean = false;
+        log.error("[shutdown] realtime drain unconfirmed");
+      }
     } catch {
+      clean = false;
       log.error("[shutdown] colyseus gracefullyShutdown error");
     }
 
     // 4. Close the shared HTTP server (REST + ws transport live here).
-    await closeHttp(deps.httpServer, log);
+    if (!await closeHttp(deps.httpServer, log)) clean = false;
+
+    if (clean && !expired) {
+      try { await deps.layouts?.releaseAfterDrain(); }
+      catch {
+        clean = false;
+        log.error("[shutdown] could not verify layout registration release");
+      }
+    }
 
     // 5. End optional persistence pools (postgres/redis) if the integrator
     //    wired any. Best-effort and order-independent.
@@ -112,8 +143,9 @@ export async function gracefulShutdown(deps: ShutdownDeps): Promise<void> {
       await closeClosable(c, log);
     }
 
-    log.log("[shutdown] clean shutdown complete");
-    exit(0);
+    if (clean && !expired) log.log("[shutdown] clean shutdown complete");
+    else log.error("[shutdown] incomplete drain, verify registration before publishing");
+    exit(clean && !expired ? 0 : 1);
   } catch {
     log.error("[shutdown] unexpected error during shutdown");
     exit(1);
@@ -138,20 +170,21 @@ export function installShutdown(deps: ShutdownDeps): void {
   process.on("SIGTERM", handler);
 }
 
-function closeHttp(server: HttpServerLike, log: Pick<Console, "error">): Promise<void> {
-  return new Promise<void>((resolve) => {
+function closeHttp(server: HttpServerLike, log: Pick<Console, "error">): Promise<boolean> {
+  return new Promise<boolean>((resolve) => {
     try {
       server.close((err?: Error & { code?: string }) => {
         // Colyseus's gracefullyShutdown() already closes the shared server;
         // a second close reports ERR_SERVER_NOT_RUNNING — that's success here.
         if (err && err.code !== "ERR_SERVER_NOT_RUNNING") {
           log.error("[shutdown] http close error");
+          return resolve(false);
         }
-        resolve();
+        resolve(true);
       });
     } catch {
       log.error("[shutdown] http close threw");
-      resolve();
+      resolve(false);
     }
   });
 }

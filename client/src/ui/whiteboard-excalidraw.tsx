@@ -6,7 +6,7 @@
 // It is a thin, render-from-state bridge: it mounts <Excalidraw>, reports local
 // element changes up via onChange, and exposes updateScene() so the controller
 // can push remote edits in. NO networking, presence, or business logic here —
-// whiteboard.ts owns the sync + the protocol.
+// whiteboard-session.ts owns the sync + the protocol.
 // ---------------------------------------------------------------------------
 
 import { createRoot, type Root } from "react-dom/client";
@@ -32,6 +32,8 @@ if (typeof window !== "undefined" && !window.EXCALIDRAW_ASSET_PATH) {
 type ExcalidrawApi = WhiteboardSceneApi;
 
 export interface BoardIsland {
+  /** Resolves only once Excalidraw has finished loading its initial scene. */
+  ready: Promise<void>;
   /** Replace the scene's elements with the reconciled set (remote edits in). */
   updateScene(elements: WhiteboardElement[]): void;
   /** Unmount the React tree and free the canvas. */
@@ -48,21 +50,29 @@ export function createBoardIsland(container: HTMLElement, opts: BoardIslandOpts)
   let api: ExcalidrawApi | null = null;
   const root: Root = createRoot(container);
   const sceneUpdater = new DeferredSceneUpdater();
+  let loaded!: () => void;
+  const ready = new Promise<void>(resolve => { loaded = resolve; });
 
   root.render(
     <div style={{ width: "100%", height: "100%" }}>
       <Excalidraw
         initialData={{ elements: opts.initialElements as never, scrollToContent: true }}
+        handleKeyboardGlobally={false}
         excalidrawAPI={(a) => {
           api = a as unknown as ExcalidrawApi;
           sceneUpdater.setApi(api);
         }}
-        onChange={(elements) => opts.onChange(elements as unknown as WhiteboardElement[])}
+        onChange={(elements, state) => {
+          if (!api || state.isLoading) return;
+          loaded();
+          opts.onChange(elements as unknown as WhiteboardElement[]);
+        }}
       />
     </div>,
   );
 
   return {
+    ready,
     updateScene(elements) {
       // Excalidraw ignores externally-injected elements that haven't been
       // normalized. restoreElements() fills derived fields while PRESERVING
