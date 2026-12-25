@@ -281,6 +281,10 @@ describe("persistent accessible multiplayer board overlay", () => {
     expect(f.leave).toHaveBeenCalledTimes(1);
     expect(f.status().textContent).toContain("Leave not confirmed");
     expect(f.header().getAttribute("aria-disabled")).toBe("false");
+    const held = new KeyboardEvent("keydown", { key: "Escape", repeat: true, bubbles: true, cancelable: true });
+    f.dialog.dispatchEvent(held);
+    expect(held.defaultPrevented).toBe(true);
+    expect(f.leave).toHaveBeenCalledTimes(1);
     escape();
     expect(f.leave).toHaveBeenCalledTimes(2);
     f.overlay.destroy();

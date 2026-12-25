@@ -68,6 +68,12 @@ export function mountGameOverlay(
     });
   }
 
+  // A held Escape must not act as a new deliberate retry after the
+  // board's no-ack cooldown. Other games keep their existing behavior.
+  dialog.addEventListener("keydown", event => {
+    if (boardView && event.repeat && event.key === "Escape") event.preventDefault();
+  });
+
   // Handle ESC key or cancel event
   dialog.addEventListener("cancel", (e) => {
     e.preventDefault();
