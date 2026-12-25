@@ -1,11 +1,14 @@
 import { ErrorCode, type Client } from "colyseus";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   buildDefaultBuilding, FloorNavigation, PresenceState, S2C,
   type Building, type Floor, type MeetingInfo, type PlayerSnapshot, type TilePos,
 } from "@pixeloffice/shared";
-import { container } from "../container";
+import { container, initContainer } from "../container";
+import { indexFloors } from "../maps/office-floors";
 import { OfficeRoom } from "./office.room";
+
+beforeAll(() => initContainer({}));
 
 const profile = { name: "Example", department: "Design", avatarId: "ruby" };
 const meeting = (roomName: string): MeetingInfo => ({
@@ -41,7 +44,8 @@ describe("office admission, crossings and explicit seating", () => {
   });
 
   function activate(building: Building) {
-    room["onMapActivated"]!(building);
+    room["layout"] = indexFloors(building);
+    room["refreshEventFloors"](Date.now());
   }
 
   function socket(sessionId: string) {

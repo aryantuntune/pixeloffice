@@ -1,10 +1,12 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import express from "express";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import type { MeetingInfo } from "@pixeloffice/shared";
 import { createAdminRouter } from "./admin.routes";
-import { container } from "../container";
+import { container, initContainer } from "../container";
+
+beforeAll(() => initContainer({}));
 
 async function boot(): Promise<{ server: Server; base: string }> {
   const app = express();

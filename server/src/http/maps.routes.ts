@@ -1,84 +1,115 @@
-// ---------------------------------------------------------------------------
-// Maps REST API (mounted at /api/maps). Plain Express router.
-//
-// Map Studio (Phase 2) uses these to list / load / save / activate buildings.
-// Reads are open; WRITES (save + activate) are guarded by the SAME admin guard
-// pattern as admin.routes.ts (createAdminGuard): a no-op in dev, requireRole
-// ('admin') when AUTH_REQUIRED=true.
-//
-// Validation is HARD: POST bodies go through parseBuilding(), which throws a
-// BuildingParseError listing every geometry problem -> 400 with the error list.
-// The services/repository stay framework- and auth-agnostic.
-// ---------------------------------------------------------------------------
+import { Router, json, type Request, type RequestHandler, type Response } from "express";
+import { BuildingParseError, isLayoutId, LAYOUT_LIMITS, type LayoutOverview } from "@pixeloffice/shared";
+import type { AuthConfig } from "../auth/auth-config";
+import { createAdminGuard, requireAuth } from "../auth/middleware";
+import { LayoutConflict, LayoutRequestError } from "../maps/layout-repository";
+import { LayoutStorageError } from "../maps/layout-store";
+import type { LiveLayouts } from "../maps/live-layout.service";
 
-import { Router, type Request, type Response } from "express";
-import { BuildingParseError } from "@pixeloffice/shared";
-import { container } from "../container";
-import { createAdminGuard } from "../auth/middleware";
+type DraftAccess = Pick<LiveLayouts, "active" | "drafts">;
 
-export function createMapsRouter(): Router {
+function planId(value: unknown): string {
+  if (!isLayoutId(value)) {
+    throw new LayoutRequestError("INVALID_REQUEST");
+  }
+  return value;
+}
+
+function handle(action: (req: Request, res: Response) => Promise<void>): RequestHandler {
+  return (req, res, next) => {
+    void action(req, res).catch((error: unknown) => {
+      if (error instanceof BuildingParseError) {
+        res.status(400).json({ code: "INVALID_LAYOUT", error: "Invalid layout", details: error.errors });
+      } else if (error instanceof LayoutConflict) {
+        res.status(409).json({
+          code: error.code, currentRevision: error.currentRevision,
+          error: "The saved revision changed. Keep your work and reload or save a copy.",
+        });
+      } else if (error instanceof LayoutRequestError) {
+        if (error.code === "UPGRADE_REQUIRED") upgrade(res);
+        else if (error.code === "NOT_FOUND") res.status(404).json({ code: error.code, error: "Layout not found" });
+        else res.status(400).json({ code: error.code, error: "Invalid layout request" });
+      } else if (error instanceof LayoutStorageError) {
+        res.set("Retry-After", "2").status(503).json({
+          code: "STORAGE_UNAVAILABLE", error: "Cannot confirm the saved layout. Keep your work and refresh before retrying.",
+        });
+      } else next(error);
+    });
+  };
+}
+
+function upgrade(res: Response) {
+  res.status(409).json({
+    code: "UPGRADE_REQUIRED", error: "Export your work and refresh Map Studio to use versioned drafts and explicit publication.",
+  });
+}
+
+export function createMapsRouter(layouts: DraftAccess, auth: Pick<AuthConfig, "jwt" | "authRequired">): Router {
   const router = Router();
-
-  const guard = createAdminGuard(
-    container.authConfig.jwt,
-    container.authConfig.authRequired,
-  );
-
-  // GET /api/maps — list stored maps (id/name/active) -----------------------
-  router.get("/", (_req: Request, res: Response) => {
-    res.json({ maps: container.maps.listMaps(), activeId: container.maps.getActiveId() });
+  router.use((_req, res, next) => {
+    res.set("Cache-Control", "private, no-store");
+    next();
   });
 
-  // GET /api/maps/active — the active building (full geometry) ---------------
-  // Registered BEFORE "/:id" so "active" is never treated as an id.
-  router.get("/active", (_req: Request, res: Response) => {
-    const id = container.maps.getActiveId();
-    const building = container.maps.getMap(id);
-    if (!building) {
-      res.status(404).json({ error: "No active map" });
-      return;
-    }
-    res.json({ building });
+  // One immutable read. A draft write can never change this response.
+  if (auth.authRequired) router.get("/active", requireAuth(auth.jwt));
+  router.get("/active", (_req, res) => {
+    const { building, revision } = layouts.active;
+    res.json({ building, revision });
   });
 
-  // GET /api/maps/:id — one stored building (full geometry) ------------------
-  router.get("/:id", (req: Request, res: Response) => {
-    const building = container.maps.getMap(req.params.id);
-    if (!building) {
-      res.status(404).json({ error: "Map not found" });
-      return;
-    }
-    res.json({ building });
-  });
+  router.use(createAdminGuard(auth.jwt, auth.authRequired));
+  // Only authenticated editors (or zero-config dev) reach the large parser.
+  // The shared codec also caps the normalized document itself at 4 MiB.
+  const document = json({ limit: LAYOUT_LIMITS.bytes + 1024 });
+  const { drafts } = layouts;
+  router.get("/", handle(async (_req, res) => {
+    const plans = await drafts.plans();
+    const active = layouts.active;
+    const result: LayoutOverview = {
+      maps: plans.map(plan => ({ ...plan, active: active.id === plan.id })),
+      activeId: active.id, activeRevision: active.revision,
+      storageMode: drafts.mode, publicationEnabled: false,
+    };
+    res.json(result);
+  }));
 
-  // POST /api/maps — validate + save a building (Map Studio save) ------------
-  router.post("/", guard, (req: Request, res: Response) => {
+  // Query parameters preserve opaque IDs including slashes, dots and "active".
+  async function readDraft(value: unknown, res: Response) {
+    const draft = await drafts.draft(planId(value));
+    if (!draft) throw new LayoutRequestError("NOT_FOUND");
+    res.json(draft);
+  }
+  router.get("/draft", handle((req, res) => readDraft(req.query.id, res)));
+  router.get("/history", handle(async (req, res) => {
+    res.json({ history: await drafts.history(planId(req.query.id)) });
+  }));
+  router.put("/draft", document, handle(async (req, res) => {
+    const draft = await drafts.save(req.body?.building, req.body?.expectedDraftRevision);
+    res.status(draft.draftRevision === 1 ? 201 : 200).json(draft);
+  }));
+  router.post("/restore", json({ limit: 4096 }), handle(async (req, res) => {
+    res.json(await drafts.restore(planId(req.body?.id), req.body.revision, req.body.expectedDraftRevision));
+  }));
+
+  // Compatibility for old Studio clients. A raw POST may create a new
+  // draft, never overwrite an existing one or change the live layout.
+  router.get("/:id", handle((req, res) => readDraft(req.params.id, res)));
+  router.post("/", document, handle(async (req, res) => {
+    let saved;
     try {
-      const building = container.maps.saveMap(req.body);
-      res.status(201).json({
-        id: building.id,
-        name: building.name,
-        floors: building.floors.map((f) => ({ id: f.id, name: f.name, index: f.index })),
-      });
-    } catch (err) {
-      if (err instanceof BuildingParseError) {
-        res.status(400).json({ error: "Invalid building geometry", details: err.errors });
-        return;
-      }
-      throw err;
+      saved = await drafts.save(req.body, 0);
+    } catch (error) {
+      if (error instanceof LayoutConflict) return upgrade(res);
+      throw error;
     }
-  });
-
-  // POST /api/maps/:id/activate — make a stored map the active one -----------
-  router.post("/:id/activate", guard, (req: Request, res: Response) => {
-    const ok = container.maps.setActive(req.params.id);
-    if (!ok) {
-      res.status(404).json({ error: "Map not found" });
-      return;
-    }
-    // NOTE: applies to NEW joins/rooms; live players keep their session.
-    res.status(200).json({ ok: true, activeId: container.maps.getActiveId() });
-  });
-
+    const { building, draftRevision } = saved;
+    res.status(201).json({
+      id: building.id, name: building.name, draftRevision,
+      floors: building.floors.map(({ id, name, index }) => ({ id, name, index })),
+    });
+  }));
+  router.post("/:id/activate", (_req, res) => upgrade(res));
+  router.use((_req, res) => { res.status(404).json({ error: "Layout route not found" }); });
   return router;
 }

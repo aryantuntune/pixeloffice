@@ -4,15 +4,17 @@ import { WebSocketTransport } from "@colyseus/ws-transport";
 import express from "express";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { C2S, ROOM_NAME, S2C } from "@pixeloffice/shared";
 import { GreytHrAuthError, type GreytHrAuthService } from "../auth/greythr/greythr-auth.service";
-import { container } from "../container";
+import { container, initContainer } from "../container";
 import { createAdminRouter } from "../http/admin.routes";
 import { createAuthRouter } from "../http/auth.routes";
 import { requestErrorHandler } from "../http/request-error";
 import { OfficeRoom } from "../rooms/office.room";
 import { diagnostic, transportLogger } from "./logger";
+
+beforeAll(() => initContainer({}));
 
 const sentinel = "PrivateSentinel";
 const lines: unknown[][] = [];

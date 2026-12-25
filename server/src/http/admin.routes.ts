@@ -66,7 +66,7 @@ export function createAdminRouter(): Router {
     // (24,19) on Floor 2 sit in different rooms; using one map for everyone
     // mislabels every off-floor player and all ground-floor NPCs. The active
     // building owns every floor's geometry (the room joined the same building).
-    const building = container.maps.getActiveBuilding();
+    const building = container.layouts.active.building;
     // The default floor id the room uses when a snapshot omits floorId.
     const defaultFloorId = building.floors[0]?.id ?? "ground";
     const floorCache = new Map<string, Floor | null>();

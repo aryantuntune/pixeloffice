@@ -72,6 +72,8 @@ Everything below is **built and working today** in the zero-config dev experienc
   **locate** them.
 - [Layout format and validation](docs/office-layout.md) covers editable drafts, collision layers,
   accessible seating, linked floors and compatibility with older plans.
+- [Draft administration](docs/layout-storage.md#draft-api) explains who can
+  access a plan, how to handle a stale edit and how to restore a draft.
 
 ### Presence & status
 
@@ -221,8 +223,8 @@ keeps only the JWT it mints.
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `DATABASE_URL` | _(unset)_ | Postgres user storage. Down → warn + in-memory fallback. |
-| `AUTO_MIGRATE` | `true` (when DB set) | Run `server/db/init.sql` on boot (idempotent). |
+| `DATABASE_URL` | _(unset)_ | Postgres users and versioned office layouts. A configured outage enables temporary drafts and disables publication. |
+| `AUTO_MIGRATE` | `true` (when DB set) | Run `server/db/init.sql` and `server/db/layouts.sql` on boot (idempotent). |
 | `DATABASE_SSL` | `require` | Postgres TLS mode: `require`, `no-verify`, or `disable`. |
 | `REDIS_URL` | _(unset)_ | Persists Google Calendar grants. If Redis is unreachable at startup, the server warns and uses memory. |
 

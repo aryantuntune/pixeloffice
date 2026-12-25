@@ -89,7 +89,6 @@ async function main(): Promise<void> {
         }
       };
   app.use(cors({ origin: corsOrigin }));
-  app.use(express.json());
 
   // Behind a vetted reverse proxy (the single-container prod deploy), trust the
   // forwarded chain so the rate limiter keys off the real client IP rather than
@@ -107,13 +106,14 @@ async function main(): Promise<void> {
     }),
   );
 
+  // Rate-limit before parsing. Layouts guard their larger JSON parser
+  // separately so unrelated endpoints keep Express's normal body limit.
+  app.use("/api/maps", createMapsRouter(container.layouts, container.authConfig));
+  app.use(express.json());
+
   // Admin REST (events / meetings / broadcast / users / health). The router
   // guards protected writes itself when AUTH_REQUIRED=true (open in dev).
   app.use("/api", createAdminRouter());
-
-  // Maps REST (multi-floor building list/load/save/activate for Map Studio).
-  // Reads open; writes admin-guarded (same pattern as admin routes).
-  app.use("/api/maps", createMapsRouter());
 
   app.use("/api/location", createLocationRouter({
     trustProxy,
