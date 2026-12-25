@@ -118,6 +118,19 @@ export function buildDefaultBuilding(): Building {
   return cachedBuilding;
 }
 
+/** Bounded three-sided nests sit off a through-route. An open fourth side
+ * lets an avatar walk in; decoration never creates a new interaction. */
+function readingPocket(x: number, y: number, width: number, reverse = false): Furniture[] {
+  const at = (kind: FurnitureKind, dx: number, dy: number, w = 1, h = 1, solid = true): Furniture =>
+    ({ kind, x: x + (reverse ? width - dx - w : dx), y: y + dy, w, h, solid });
+  return [
+    at("rug", 0, 0, width, 5, false),
+    at("sofa", 1, 0, 3), at("bookshelf", width - 2, 0, 2),
+    at("table", 2, 2, 2), at("beanbag", 1, 4), at("chair", 4, 4, 1, 1, false),
+    at("plant", 0, 0),
+  ];
+}
+
 /**
  * Pick a walkable lift-lobby landing tile near (x,y) on `floor`.
  *
@@ -356,6 +369,21 @@ function buildGroundFloor(): Floor {
     { kind: "table", x: 33, y: 23, w: 1, h: 1, solid: true },
     { kind: "plant", x: 35, y: 21, w: 1, h: 1, solid: true },
   );
+  // The north wall is a waiting gallery with a clear central crossing, not
+  // desks in a second work area. Refreshments to the right, reading to the left.
+  furniture.push(...readingPocket(11, 2, 8), ...readingPocket(29, 2, 8, true));
+  // Tables set back from the notice wall and a side reading ledge frame the
+  // public landing without forcing guests through furniture to find the lift.
+  furniture.push(
+    { kind: "rug", x: 35, y: 19, w: 7, h: 5, solid: false },
+    { kind: "bookshelf", x: 39, y: 19, w: 3, h: 1, solid: true },
+    { kind: "sofa", x: 37, y: 20, w: 2, h: 1, solid: true },
+    { kind: "chair", x: 38, y: 23, w: 1, h: 1, solid: false },
+    { kind: "rug", x: 5, y: 22, w: 4, h: 5, solid: false },
+    { kind: "bookshelf", x: 5, y: 22, w: 3, h: 1, solid: true },
+    { kind: "beanbag", x: 6, y: 25, w: 1, h: 1, solid: true },
+    { kind: "plant", x: 8, y: 24, w: 1, h: 1, solid: true },
+  );
   // Collision grid.
   const solid: boolean[][] = Array.from({ length: height }, () => Array<boolean>(width).fill(false));
   for (const w of walls) solid[w.y][w.x] = true;
@@ -583,6 +611,23 @@ function buildUpperFloor(spec: UpperFloorSpec): Floor {
     { kind: "rug", x: 18, y: 25, w: 3, h: 2, solid: false },
     { kind: "sofa", x: 17, y: 25, w: 2, h: 1, solid: true },
     { kind: "bookshelf", x: 33, y: 24, w: 2, h: 1, solid: true },
+  );
+  // Glass cabins share a quiet south waiting library; a pin-up stopping
+  // point and an informal project table anchor the cross-axis to the coffee bar.
+  furniture.push(...readingPocket(9, 26, 7), ...readingPocket(32, 26, 7, true));
+  furniture.push(
+    { kind: "rug", x: 10, y: 5, w: 6, h: 4, solid: false },
+    { kind: "bookshelf", x: 10, y: 5, w: 3, h: 1, solid: true },
+    { kind: "sofa", x: 13, y: 6, w: 2, h: 1, solid: true },
+    { kind: "table", x: 11, y: 7, w: 1, h: 1, solid: true },
+    { kind: "rug", x: 33, y: 12, w: 6, h: 6, solid: false },
+    { kind: "table", x: 34, y: 14, w: 3, h: 2, solid: true },
+    { kind: "chair", x: 34, y: 13, w: 1, h: 1, solid: false },
+    { kind: "chair", x: 36, y: 13, w: 1, h: 1, solid: false },
+    { kind: "chair", x: 34, y: 16, w: 1, h: 1, solid: false },
+    { kind: "chair", x: 36, y: 16, w: 1, h: 1, solid: false },
+    { kind: "plant", x: 38, y: 12, w: 1, h: 1, solid: true },
+    { kind: "bookshelf", x: 34, y: 7, w: 3, h: 1, solid: true },
   );
   const solid: boolean[][] = Array.from({ length: height }, () => Array<boolean>(width).fill(false));
   for (const w of walls) solid[w.y][w.x] = true;

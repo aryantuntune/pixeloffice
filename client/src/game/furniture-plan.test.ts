@@ -69,8 +69,8 @@ describe("furniture projection", () => {
       }
       return [different, solid, aisles.size];
     });
-    expect(count).toBe(227);
-    expect(delta).toEqual([[11, 7, 14], [12, 10, 33], [19, 16, 35]]);
+    expect(count).toBe(275);
+    expect(delta).toEqual([[22, 14, 23], [24, 18, 47], [19, 16, 35]]);
     expect(JSON.stringify(building)).toBe(initial);
   });
 

@@ -38,7 +38,7 @@ export const FLOOR_FADE_MS = 220;
 
 export const DEPTH_FLOOR = 0;
 export const DEPTH_RUG = 1;
-export const DEPTH_AREA_LABEL = 2;
+export const DEPTH_AREA_LABEL = 6; // mounted on walls, always under moving people
 export const DEPTH_WALL = 5;
 /** y-sorted entities (furniture + characters) get setDepth(pixelY + this). */
 export const DEPTH_ENTITY_BASE = 10;

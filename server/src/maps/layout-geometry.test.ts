@@ -35,7 +35,7 @@ describe("physical layout", () => {
     const b = parseBuilding(serializeBuilding(buildDefaultBuilding()));
     expect(b.floors.flatMap((f) => f.desks)).toHaveLength(36);
     expect(b.floors.flatMap((f) => f.portals)).toHaveLength(4);
-    expect(b.floors.flatMap((f) => f.furniture)).toHaveLength(227);
+    expect(b.floors.flatMap((f) => f.furniture)).toHaveLength(275);
     expect(b.floors.flatMap((f) => Object.values(f.anchors).flat())).toHaveLength(118);
     expect(b.floors[2].anchors.Lounge[10]).toEqual({ x: 39, y: 20 });
     expect(b.floors[2].anchors.Reception[6]).toEqual({ x: 34, y: 30 });
