@@ -27,8 +27,9 @@ function recordingRedis(healthy: boolean) {
     },
   });
   const end = vi.fn(async () => {});
-  const connection = { client, health: vi.fn(async () => healthy), end } as unknown as RedisStore;
-  return { connection, calls, values, end };
+  const discard = vi.fn();
+  const connection = { client, health: vi.fn(async () => healthy), end, discard } as unknown as RedisStore;
+  return { connection, calls, values, end, discard };
 }
 
 afterEach(() => {
@@ -72,8 +73,8 @@ describe("container grant selection and live-only presence", () => {
           expect(warn).toHaveBeenCalledWith(expect.stringContaining("redis.grants_fallback"));
         }
         expect(JSON.stringify(warn.mock.calls)).not.toContain(url);
-        if (mode === "unreachable") expect(fake.end).toHaveBeenCalledOnce();
-        if (healthy) expect(fake.end).not.toHaveBeenCalled();
+        expect(fake.discard).toHaveBeenCalledTimes(mode === "unreachable" ? 1 : 0);
+        expect(fake.end).not.toHaveBeenCalled();
 
         const grants = container.googleTokenStore;
         const record = { refreshToken: "test-grant", connectedAtMs: 10 };
@@ -120,7 +121,8 @@ describe("container grant selection and live-only presence", () => {
         });
         expect(exit).toHaveBeenCalledWith(0);
         expect(stop).toHaveBeenCalledOnce();
-        expect(fake.end).toHaveBeenCalledTimes(healthy || mode === "unreachable" ? 1 : 0);
+        expect(fake.end).toHaveBeenCalledTimes(healthy ? 1 : 0);
+        expect(fake.discard).toHaveBeenCalledTimes(mode === "unreachable" ? 1 : 0);
         if (healthy) expect(stop.mock.invocationCallOrder[0]).toBeLessThan(fake.end.mock.invocationCallOrder[0]);
       } finally {
         calendar.stop();
@@ -167,5 +169,6 @@ describe("disabled actual Calendar consumer leaves Redis entirely dormant", () =
     expect(fake.calls).toEqual([]);
     expect(fetcher).not.toHaveBeenCalled();
     expect(fake.end).not.toHaveBeenCalled();
+    expect(fake.discard).not.toHaveBeenCalled();
   });
 });

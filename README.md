@@ -291,7 +291,14 @@ substitute for media authorization.
 Reuses the Google OAuth client. Users click **Connect Google Calendar** in the HUD to
 grant `calendar.events.readonly` plus `calendar.events.owned` (incremental offline
 grant). Refresh tokens are stored server-side: Redis when `REDIS_URL` is healthy,
-otherwise in-memory for zero-config dev. Read access drives presence and Meet links;
+otherwise in-memory for zero-config dev. Once a Redis grant store is selected,
+a connection interruption uses its existing reconnect behavior, not a new
+in-memory grant backend. Shutdown allows up to 1.5 seconds for a ready Redis
+connection to acknowledge QUIT, then terminally disconnects (the driver can
+take up to two further seconds to destroy a lingering socket). A missing
+acknowledgment is reported without endpoint or grant details; closing the
+connection does not establish that every concurrent grant write was persisted.
+Read access drives presence and Meet links;
 owned-event write access lets a signed-in user create Meet-backed events from
 PixelOffice. Register the extra redirect URI
 `${OAUTH_REDIRECT_BASE}/api/auth/google/calendar/callback`. See
@@ -337,7 +344,7 @@ confirming a new check-out. The office never resubmits a previous action.
 | `AUTO_MIGRATE` | `true` (when DB set) | Bootstrap fresh users and initialize office layouts. Existing user tables require explicit maintenance. |
 | `DATABASE_SSL` | Enterprise: verified TLS; legacy/demo: unset | Enterprise accepts `require` or `verify-full` (both verify certificate/host), or explicit `disable` only on literal loopback. Legacy URL/driver options remain compatible; use TLS for remote storage. |
 | `DATABASE_SSL_CA_FILE` | _(unset)_ | Optional enterprise trusted PEM CA bundle for the intended database. Omit for the Node trust store. |
-| `REDIS_URL` | _(unset)_ | Used only when the legacy Google Calendar adapter is configured, to persist its grants. If the startup Redis health check fails, the server warns and uses memory. |
+| `REDIS_URL` | _(unset)_ | Used only when the legacy Google Calendar adapter is configured, to persist its grants. The complete startup connection/handshake/PING has a five-second budget; a failed selection is discarded and the server warns and uses memory. |
 
 ```bash
 docker compose up                # starts ONLY postgres + redis
