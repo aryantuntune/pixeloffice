@@ -22,6 +22,7 @@ import {
 } from "@pixeloffice/shared";
 import type { AuthenticatedUser, AuthProvider } from "./auth-provider";
 import type { JwtService } from "./jwt.service";
+import { hasRole } from "./rbac";
 
 /** JoinOptions as this provider reads them (token is an additive field). */
 interface TokenJoinOptions {
@@ -71,7 +72,10 @@ export class JwtAuthProvider implements AuthProvider {
           ? claims.department
           : this.opts.defaultDepartment;
       const avatarId = isAvatarId(o.avatarId) ? o.avatarId : AVATAR_IDS[0];
-      return { userId: claims.sub, name, department, avatarId, email: claims.email };
+      return {
+        userId: claims.sub, name, department, avatarId, email: claims.email,
+        canManageOffice: !this.opts.authRequired || hasRole(claims.role, "admin"),
+      };
     }
 
     if (this.opts.authRequired) {
@@ -79,6 +83,6 @@ export class JwtAuthProvider implements AuthProvider {
     }
 
     // Zero-config dev path: validate the plain profile (no JWT).
-    return this.opts.fallback.authenticate(options);
+    return { ...await this.opts.fallback.authenticate(options), canManageOffice: true };
   }
 }

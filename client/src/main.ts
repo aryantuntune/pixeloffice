@@ -78,7 +78,8 @@ import { mountMinimap, type MinimapHandle } from "./ui/minimap";
 import { mountSettings, readHideNpcs, type SettingsHandle } from "./ui/settings";
 import { mountOnboarding, type OnboardingHandle } from "./ui/onboarding";
 import { OfficeInputLocks } from "./input-locks";
-import { createMapStudio, type MapStudioHandle } from "./ui/map-studio";
+import { createMapStudio } from "./ui/map-studio";
+import { StudioSession } from "./studio/session";
 import { mountCallPanel, type CallPanelHandle } from "./ui/call-panel";
 import { mountWhiteboard, type WhiteboardHandle } from "./ui/whiteboard";
 import { appRedirectForPublicHash, routeForPath } from "./public-routes";
@@ -159,7 +160,7 @@ const floorSync = new FloorSyncController({
 });
 let onboarding: OnboardingHandle | null = null;
 // Keep a local editing session across a reconnect. Logout discards it.
-let mapStudio: MapStudioHandle | null = null;
+const studio = new StudioSession();
 // Call sessions (voice/video conferences and 1:1 calls). Rebuilt per session
 // (binds to the live connection). C2S goes over the live connection; the S2C
 // relay messages are routed in here from the bridge below. Media flows over
@@ -263,6 +264,7 @@ async function start(opts: JoinSubmission): Promise<void> {
   // login screen here — that is driven by the "offline" state above.
   conn.onLeave(() => {
     if (conn !== activeConn) return;
+    studio.suspend();
     profileEditor.endSession();
     floorSync.disconnected();
     floorView?.dispose();
@@ -289,6 +291,7 @@ async function boot(conn: Connection, welcome: WelcomePayload, token?: string): 
   // On a reconnect welcome the sessionId changed: tear down the old game/HUD
   // and rebuild from the authoritative welcome (rare path — clarity over micro-
   // optimization). Idempotent: clears stale avatars + store before re-seeding.
+  studio.suspend();
   teardownSession();
 
   selfId = welcome.self.sessionId;
@@ -338,7 +341,6 @@ async function boot(conn: Connection, welcome: WelcomePayload, token?: string): 
   }
   game = localGame;
   inputLocks.attach(localGame);
-  mapStudio?.refreshArtwork();
 
   // Open the LOCAL user's profile editor. Shared by the scene's double-click
   // gesture and the HUD status menu's "Edit profile" item so editing your
@@ -363,9 +365,8 @@ async function boot(conn: Connection, welcome: WelcomePayload, token?: string): 
       },
       onLogout: () => {
         if (activeConn !== conn || store !== localStore) return;
-        if (mapStudio?.dirty && !confirm("Signing out discards your local map edits. Sign out anyway?")) return;
-        mapStudio?.destroy();
-        mapStudio = null;
+        if (studio.current?.dirty && !confirm("Signing out discards your local map edits. Sign out anyway?")) return;
+        studio.clear();
         floorSync.reset();
         void (async () => {
           // End the real greytHR session server-side (best-effort), then drop
@@ -554,13 +555,13 @@ async function boot(conn: Connection, welcome: WelcomePayload, token?: string): 
   if (!onboarding) {
     onboarding = mountOnboarding(hudRoot);
   }
-  if (!mapStudio) {
-    mapStudio = createMapStudio(hudRoot, {
-      load: signal => fetchLayout(serverHttpBase(), readStoredToken(), signal),
+  studio.welcome(conn, token ? welcome.self.userId : null, welcome.canManageOffice, () =>
+    createMapStudio(hudRoot, {
+      load: signal => fetchLayout(serverHttpBase(), token ?? null, signal),
       texture: key => game?.texture(key) ?? null,
       onOpenChange: open => inputLocks.set("studio", open),
-    });
-  }
+    }),
+  );
   // Re-apply persisted settings to the freshly-built game handle every boot
   // (the game is recreated on each WELCOME, so zoom/motion/NPC must be re-pushed).
   settings.applyToGame();
@@ -809,11 +810,10 @@ function teardownSession(): void {
 
 /** Full teardown when the connection is gone for good (return to login). */
 function teardown(): void {
-  if (mapStudio?.dirty && confirm("The office disconnected. Download your local map before returning to login?")) {
-    mapStudio.exportCopy();
+  if (studio.current?.dirty && confirm("The office disconnected. Download your local map before returning to login?")) {
+    studio.current.exportCopy();
   }
-  mapStudio?.destroy();
-  mapStudio = null;
+  studio.clear();
   teardownSession();
 }
 

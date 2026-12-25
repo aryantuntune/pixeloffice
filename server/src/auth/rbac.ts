@@ -9,6 +9,13 @@
 import type { Role } from "./jwt.service";
 import { SUPER_ADMIN_EMAILS } from "./super-admins";
 
+const ROLE_RANK: Record<Role, number> = { member: 0, admin: 1, superadmin: 2 };
+
+/** Same verified-role hierarchy for the room capability and HTTP guards. */
+export function hasRole(role: Role, minimum: Role): boolean {
+  return ROLE_RANK[role] >= ROLE_RANK[minimum];
+}
+
 const SUPER_ADMINS = new Set(SUPER_ADMIN_EMAILS.map((e) => e.trim().toLowerCase()));
 
 /** True when the email is a configured super admin (see super-admins.ts). */

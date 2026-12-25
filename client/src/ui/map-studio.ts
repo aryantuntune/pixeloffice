@@ -10,6 +10,10 @@ export interface MapStudioHandle {
   readonly dirty: boolean;
 }
 
+export interface StudioLauncher extends MapStudioHandle {
+  setAvailable(available: boolean): void;
+}
+
 export interface MapStudioOptions {
   mountTrigger?: boolean;
   load(signal: AbortSignal): Promise<unknown>;
@@ -19,7 +23,7 @@ export interface MapStudioOptions {
 
 /** Load the editor and its stylesheet only for people who open it. The
  * workspace persists through a reconnect but never through a logout. */
-export function createMapStudio(parent: HTMLElement, options: MapStudioOptions): MapStudioHandle {
+export function createMapStudio(parent: HTMLElement, options: MapStudioOptions): StudioLauncher {
   const trigger = document.createElement("button");
   trigger.className = "ms-trigger";
   trigger.type = "button";
@@ -28,33 +32,48 @@ export function createMapStudio(parent: HTMLElement, options: MapStudioOptions):
   if (options.mountTrigger !== false) parent.appendChild(trigger);
   let workspace: MapStudioHandle | undefined;
   let destroyed = false;
-  let opening = false;
-  const handle: MapStudioHandle = {
+  let opening: object | undefined;
+  const handle: StudioLauncher = {
+    setAvailable(available) {
+      if (destroyed) return;
+      trigger.disabled = trigger.hidden = !available;
+      if (!available) handle.close();
+    },
     get isOpen() { return !!workspace?.isOpen; },
     get dirty() { return !!workspace?.dirty; },
     open() {
-      if (destroyed || opening) return;
+      if (destroyed || opening || trigger.disabled) return;
       if (workspace) return workspace.open();
-      opening = true;
+      const request = {};
+      opening = request;
       trigger.setAttribute("aria-busy", "true");
       void import("../studio/workspace").then(({ mountWorkspace }) => {
-        if (destroyed || !opening) return;
+        if (destroyed || opening !== request) return;
         workspace = mountWorkspace(parent, options);
         workspace.open();
         trigger.textContent = "Map Studio";
       }).catch(() => {
-        trigger.textContent = "Retry Map Studio";
+        if (opening === request) trigger.textContent = "Retry Map Studio";
       }).finally(() => {
-        opening = false;
+        if (opening !== request) return;
+        opening = undefined;
         trigger.removeAttribute("aria-busy");
       });
     },
     exportCopy() { workspace?.exportCopy(); },
     refreshArtwork() { workspace?.refreshArtwork(); },
-    close() { opening = false; workspace?.close(); },
+    close() {
+      opening = undefined;
+      trigger.removeAttribute("aria-busy");
+      workspace?.close();
+    },
     destroy() {
+      if (destroyed) return;
       destroyed = true;
+      opening = undefined;
       workspace?.destroy();
+      workspace = undefined;
+      trigger.removeEventListener("click", handle.open);
       trigger.remove();
     },
   };
