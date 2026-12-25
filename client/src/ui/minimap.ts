@@ -1,26 +1,8 @@
-// ---------------------------------------------------------------------------
-// Corner minimap. A small canvas drawn from the static office map data (area
-// rects tinted like the office, walls dark) with a live dot per player from the
-// store (presence colors; self gets a white ring; NPCs are dimmer). Clicking a
-// dot pans the CAMERA to that player (game.panToPlayer) — it NEVER moves any
-// avatar (human-agency rule: camera panning is fine, teleporting is not).
-//
-// Cheap full redraw on every store change (the map is tiny, ~48x34 tiles).
-// Collapsible; the collapsed state persists in localStorage. Reads the live
-// "hide NPCs" setting via a getter so it stays in sync with the settings popover.
-// No business logic — pure rendering + a pan callback.
-// ---------------------------------------------------------------------------
+import { PRESENCE_META, type AreaType } from "@pixeloffice/shared";
+import type { DisplayFloor } from "../floor-display";
+import { markers, minimapFrame, nearestMarker, type Marker, type MinimapFrame } from "../minimap-view";
+import type { Store } from "./state";
 
-import {
-  PRESENCE_META,
-  buildOfficeMap,
-  type AreaType,
-  type OfficeMap,
-} from "@pixeloffice/shared";
-import type { Store, UiState } from "./state";
-
-const MAP: OfficeMap = buildOfficeMap();
-const CANVAS_W = 176; // device-independent px (the CSS width)
 const COLLAPSE_KEY = "pixeloffice.minimap.collapsed";
 
 // Area fills — muted tints echoing the in-game floor palette. Display-only.
@@ -44,21 +26,7 @@ export interface MinimapCallbacks {
 export interface MinimapHandle {
   /** Redraw from the current store snapshot (call on every store change). */
   render(): void;
-  /**
-   * Point the minimap at the geometry of the floor currently being rendered
-   * (areas/walls/dims). Call after WELCOME and on every FLOOR_CHANGED so the map
-   * always matches the floor the player is on — otherwise the minimap would draw
-   * the legacy ground layout on every floor. Recomputes scale/canvas size since
-   * floors can differ in dimensions. Passing null falls back to the ground map.
-   */
-  setFloor(floor: OfficeMap | null): void;
   destroy(): void;
-}
-
-interface DotHit {
-  sessionId: string;
-  px: number;
-  py: number;
 }
 
 function readCollapsed(): boolean {
@@ -77,155 +45,133 @@ function writeCollapsed(v: boolean): void {
 }
 
 export function mountMinimap(parent: HTMLElement, store: Store, cb: MinimapCallbacks): MinimapHandle {
-  // The geometry currently drawn. Defaults to the legacy ground map (back-compat
-  // / pre-multifloor); setFloor() swaps it to the player's current floor so the
-  // map and dots always match the floor being rendered. Both scale (px/tile) and
-  // the canvas height depend on the floor's dimensions, so they are recomputed
-  // whenever the floor changes.
-  let currentMap: OfficeMap = MAP;
-  let scale = CANVAS_W / currentMap.width; // px per tile
-  let canvasH = Math.round(currentMap.height * scale);
-
   const wrap = document.createElement("div");
   wrap.className = "minimap";
-
-  const header = document.createElement("div");
-  header.className = "minimap-head";
+  const toggle = document.createElement("button");
+  toggle.type = "button";
+  toggle.className = "minimap-head minimap-toggle";
   const title = document.createElement("span");
   title.className = "minimap-title";
   title.textContent = "Map";
-  const toggle = document.createElement("button");
-  toggle.type = "button";
-  toggle.className = "minimap-toggle";
-  toggle.setAttribute("aria-label", "Collapse minimap");
-  header.append(title, toggle);
+  const caret = document.createElement("span");
+  toggle.append(title, caret);
 
   const canvas = document.createElement("canvas");
   canvas.className = "minimap-canvas";
-  // Render at devicePixelRatio for crisp dots, but lay out at CSS px.
-  const dpr = Math.max(1, Math.min(3, window.devicePixelRatio || 1));
+  canvas.setAttribute("role", "img");
+  canvas.setAttribute("aria-label", "Current floor. Use Team to locate someone with the keyboard.");
   const ctx = canvas.getContext("2d");
-
-  /** Size the canvas (backing store + CSS) for the current floor's dimensions. */
-  function sizeCanvas(): void {
-    canvas.width = Math.round(CANVAS_W * dpr);
-    canvas.height = Math.round(canvasH * dpr);
-    canvas.style.width = `${CANVAS_W}px`;
-    canvas.style.height = `${canvasH}px`;
-    // setTransform (not scale) so repeated re-sizes don't compound the dpr scale.
-    if (ctx) ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  }
-  sizeCanvas();
-
-  wrap.append(header, canvas);
+  const background = document.createElement("canvas");
+  const base = background.getContext("2d");
+  wrap.append(toggle, canvas);
   parent.appendChild(wrap);
 
   let collapsed = readCollapsed();
-  let hits: DotHit[] = [];
+  let current: DisplayFloor | null = null;
+  let frame: MinimapFrame | undefined;
+  let hits: Marker[] = [];
+  const topBar = parent.querySelector<HTMLElement>(".hud-topbar");
 
-  function applyCollapsed(): void {
-    wrap.classList.toggle("collapsed", collapsed);
-    toggle.textContent = collapsed ? "▸" : "▾";
-    canvas.hidden = collapsed;
-  }
-  applyCollapsed();
-
-  toggle.addEventListener("click", () => {
-    collapsed = !collapsed;
-    writeCollapsed(collapsed);
-    applyCollapsed();
-    if (!collapsed) render();
-  });
-
-  function drawMap(c: CanvasRenderingContext2D): void {
+  function drawMap(c: CanvasRenderingContext2D, floor: DisplayFloor, box: MinimapFrame): void {
+    const { left, top, width, height, scale } = box;
     c.fillStyle = BG_FILL;
-    c.fillRect(0, 0, CANVAS_W, canvasH);
-    // Area rects.
-    for (const a of currentMap.areas) {
+    c.fillRect(0, 0, width, height);
+    c.fillStyle = "#1c2530";
+    c.fillRect(left, top, floor.width * scale, floor.height * scale);
+    // areaAt returns the first matching area. Paint it last on overlapping plans.
+    for (let i = floor.areas.length - 1; i >= 0; i--) {
+      const a = floor.areas[i];
       c.fillStyle = AREA_FILL[a.type] ?? "#1c2530";
-      c.fillRect(a.x * scale, a.y * scale, a.w * scale, a.h * scale);
+      c.fillRect(left + a.x * scale, top + a.y * scale, a.w * scale, a.h * scale);
     }
-    // Walls (dark) — drawn as small filled tiles.
     c.fillStyle = WALL_FILL;
-    for (const w of currentMap.walls) {
-      c.fillRect(w.x * scale, w.y * scale, scale + 0.5, scale + 0.5);
-    }
+    for (const w of floor.walls) c.fillRect(left + w.x * scale, top + w.y * scale, scale + 0.5, scale + 0.5);
   }
 
-  function drawDots(c: CanvasRenderingContext2D, state: UiState): void {
+  function layout(): void {
+    const top = Math.max(window.innerWidth <= 820 ? 108 : 64, (topBar?.offsetHeight ?? 0) + 20);
+    const visible = !collapsed && !!current && !!ctx && !!base;
+    const next = minimapFrame(current ?? { width: 1, height: 1 }, {
+      width: window.innerWidth, height: window.innerHeight, dpr: window.devicePixelRatio, top,
+    }, !visible);
+    frame = next;
+    parent.style.setProperty("--team-top", top + "px");
+    parent.style.setProperty("--team-bottom", next.sidebarBottom + "px");
+    wrap.classList.toggle("beside", next.beside);
+    wrap.classList.toggle("collapsed", !visible);
+    wrap.style.width = next.width + 2 + "px";
+    canvas.hidden = !visible;
+    toggle.setAttribute("aria-expanded", String(visible));
+    toggle.setAttribute("aria-label", collapsed ? "Expand minimap" : "Collapse minimap");
+    toggle.disabled = !current;
+    caret.textContent = !current ? "…" : collapsed ? "▸" : "▾";
     hits = [];
-    const hideNpcs = cb.isNpcHidden();
-    // Draw self last so its ring sits on top.
-    const players = [...state.players.values()];
-    players.sort((a, b) => {
-      const aSelf = a.sessionId === state.selfId ? 1 : 0;
-      const bSelf = b.sessionId === state.selfId ? 1 : 0;
-      return aSelf - bSelf;
-    });
-    for (const p of players) {
-      if (p.isNpc && hideNpcs) continue;
-      const px = (p.x + 0.5) * scale;
-      const py = (p.y + 0.5) * scale;
-      const isSelf = p.sessionId === state.selfId;
-      const color = PRESENCE_META[p.presence].color;
-      const r = isSelf ? 3.2 : 2.6;
-
-      c.globalAlpha = p.isNpc ? 0.5 : 1;
-      c.beginPath();
-      c.arc(px, py, r, 0, Math.PI * 2);
-      c.fillStyle = color;
-      c.fill();
-      if (isSelf) {
-        c.globalAlpha = 1;
-        c.lineWidth = 1.4;
-        c.strokeStyle = "#ffffff";
-        c.stroke();
-      }
-      c.globalAlpha = 1;
-
-      hits.push({ sessionId: p.sessionId, px, py });
+    if (!visible || !current || !ctx || !base) {
+      canvas.width = background.width = 0;
+      return;
     }
+    const { width, height, pixelsWide, pixelsHigh } = next;
+    for (const c of [base, ctx]) {
+      c.canvas.width = pixelsWide;
+      c.canvas.height = pixelsHigh;
+      c.setTransform(pixelsWide / width, 0, 0, pixelsHigh / height, 0, 0);
+    }
+    canvas.style.width = width + "px";
+    canvas.style.height = height + "px";
+    drawMap(base, current, next);
   }
 
   function render(): void {
-    if (collapsed || !ctx) return;
-    drawMap(ctx);
-    drawDots(ctx, store.get());
-  }
-
-  // Click → pan to the nearest dot within a small radius.
-  canvas.addEventListener("click", (e) => {
-    const rect = canvas.getBoundingClientRect();
-    const x = e.clientX - rect.left;
-    const y = e.clientY - rect.top;
-    let best: DotHit | null = null;
-    let bestD = 8 * 8; // 8px hit radius (squared)
-    for (const h of hits) {
-      const dx = h.px - x;
-      const dy = h.py - y;
-      const d = dx * dx + dy * dy;
-      if (d <= bestD) {
-        bestD = d;
-        best = h;
+    const state = store.get();
+    if (current !== state.floor || !frame) {
+      current = state.floor;
+      layout();
+    }
+    if (!current || !frame || canvas.hidden || !ctx) return;
+    ctx.drawImage(background, 0, 0, frame.width, frame.height);
+    hits = markers(current, frame, state.players.values(), state.selfId, cb.isNpcHidden());
+    for (const dot of hits) {
+      ctx.globalAlpha = dot.npc ? 0.5 : 1;
+      ctx.beginPath();
+      ctx.arc(dot.x, dot.y, dot.self ? 3.2 : 2.6, 0, Math.PI * 2);
+      ctx.fillStyle = PRESENCE_META[dot.presence].color;
+      ctx.fill();
+      if (dot.self) {
+        ctx.lineWidth = 1.4;
+        ctx.strokeStyle = "#ffffff";
+        ctx.stroke();
       }
     }
-    if (best) cb.onLocate(best.sessionId);
-  });
+    ctx.globalAlpha = 1;
+  }
 
+  function resize() {
+    frame = undefined;
+    render();
+  }
+  toggle.onclick = () => {
+    collapsed = !collapsed;
+    writeCollapsed(collapsed);
+    resize();
+  };
+  canvas.onclick = e => {
+    if (canvas.hidden || !frame || current !== store.get().floor) return;
+    const id = nearestMarker(hits, frame, canvas.getBoundingClientRect(), e.clientX, e.clientY);
+    if (id) cb.onLocate(id);
+  };
+
+  const observer = new ResizeObserver(resize);
+  if (topBar) observer.observe(topBar);
+  window.addEventListener("resize", resize);
   render();
-
   return {
     render,
-    setFloor(floor: OfficeMap | null): void {
-      const next = floor ?? MAP;
-      if (next === currentMap) return;
-      currentMap = next;
-      scale = CANVAS_W / currentMap.width;
-      canvasH = Math.round(currentMap.height * scale);
-      sizeCanvas();
-      render();
-    },
-    destroy(): void {
+    destroy() {
+      observer.disconnect();
+      window.removeEventListener("resize", resize);
+      parent.style.removeProperty("--team-top");
+      parent.style.removeProperty("--team-bottom");
+      canvas.onclick = toggle.onclick = null;
       wrap.remove();
     },
   };

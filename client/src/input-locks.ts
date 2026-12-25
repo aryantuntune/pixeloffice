@@ -1,4 +1,4 @@
-type Reason = "studio" | "whiteboard" | "chat" | "game";
+type Reason = "studio" | "whiteboard" | "chat" | "game" | "profile";
 interface GameInput { setInputLocked(locked: boolean): void }
 
 /** Independent overlays can close in any order. Only Studio outlives a session. */
