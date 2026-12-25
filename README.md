@@ -285,7 +285,7 @@ substitute for media authorization.
 | `GOOGLE_MEETING_ROOM_EMAILS` | _(unset)_ | Optional room resource mapping for Google room booking, e.g. `Meeting Room A=room-a@example.com,Meeting Room B=room-b@example.com`. |
 | `GOOGLE_TOKEN_ENC_KEY` | `JWT_SECRET` fallback | Optional stable secret used to encrypt Redis-stored Google refresh tokens. |
 | `GOOGLE_CAL_TITLES` | `true` | When `false`, hides meeting titles (busy/free privacy mode). |
-| `GOOGLE_CAL_POLL_MS` | `45000` | Per-user poll interval for incremental calendar sync. |
+| `GOOGLE_CAL_POLL_MS` | `45000` | Scheduled calendar refresh interval. Busy ticks are skipped, not queued. |
 | `GOOGLE_AUTH_BASE` / `GOOGLE_TOKEN_BASE` / `GOOGLE_API_BASE` | Google APIs | Endpoint overrides to point at a local stub for offline tests. |
 
 Reuses the Google OAuth client. Users click **Connect Google Calendar** in the HUD to
@@ -298,6 +298,10 @@ connection to acknowledge QUIT, then terminally disconnects (the driver can
 take up to two further seconds to destroy a lingering socket). A missing
 acknowledgment is reported without endpoint or grant details; closing the
 connection does not establish that every concurrent grant write was persisted.
+Background Calendar polling has at most one outstanding scheduled round. A
+stalled selected-store read can delay freshness; later ticks are skipped until
+the round settles. Stopping polling prevents a retired census from starting
+new scheduled user refreshes, but already-started user work may finish.
 Read access drives presence and Meet links;
 owned-event write access lets a signed-in user create Meet-backed events from
 PixelOffice. Register the extra redirect URI
