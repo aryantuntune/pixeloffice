@@ -256,9 +256,9 @@ export function mountWorkspace(parent: HTMLElement, options: MapStudioOptions): 
   function picking() { return !!(link || aiming); }
 
   // An async import and every plan dialog share the same ownership check.
-  function editorBusy() {
-    return destroyed || !modal.open || pending || preview || picking() ||
-      draftPanel || review?.open || placementPanel?.open || floorPanel?.open;
+  function editorBusy(): boolean {
+    return destroyed || !modal.open || !!preview || picking() ||
+      !!(draftPanel || review?.open || placementPanel?.open || floorPanel?.open);
   }
 
   function updatePicking() {
@@ -387,7 +387,7 @@ export function mountWorkspace(parent: HTMLElement, options: MapStudioOptions): 
   part("trip-cancel").onclick = () => aiming ? stopAiming() : cancelLink();
 
   function manageFloors() {
-    if (editorBusy()) return;
+    if (pending || editorBusy()) return;
     cancelGesture();
     setMode("select");
     const current = doc?.plan;
@@ -554,6 +554,7 @@ export function mountWorkspace(parent: HTMLElement, options: MapStudioOptions): 
     if (!file || editorBusy()) return;
     const current = doc?.plan;
     const epoch = ++generation;
+    // A local import may supersede the initial active-plan fetch.
     pending?.abort();
     pending = undefined;
     try {
@@ -582,7 +583,7 @@ export function mountWorkspace(parent: HTMLElement, options: MapStudioOptions): 
   tool("export").onclick = () => { if (!preview) exportCopy(); };
 
   function manageDrafts() {
-    if (editorBusy()) return;
+    if (pending || editorBusy()) return;
     generation++;
     cancelGesture();
     setMode("select");
