@@ -1,6 +1,6 @@
 import {
-  MAIN_OFFICE_FLOOR_ID, areaAt, floorById, type Area, type Building, type Department,
-  type Floor, type FurnitureKind, type GameType, type TilePos,
+  FloorNavigation, MAIN_OFFICE_FLOOR_ID, areaAt, floorById, type Area, type Building, type Department,
+  type Floor, type Furniture, type FurnitureKind, type GameType, type TilePos,
 } from "@pixeloffice/shared";
 import type { ArrivalService } from "./arrival.service";
 import type { OccupiedPoint } from "./layout-repository";
@@ -54,6 +54,43 @@ const stations: Record<GameType, FurnitureKind> = {
   "tic-tac-toe": "chess-table",
 };
 
+/** The one-tile interaction border includes corners. Visit only the
+ * perimeter, even for large authored items. */
+function border(item: Furniture, visit: (x: number, y: number) => boolean): boolean {
+  const right = item.x + item.w, bottom = item.y + item.h;
+  for (let x = item.x - 1; x <= right; x++) {
+    if (visit(x, item.y - 1) || visit(x, bottom)) return true;
+  }
+  for (let y = item.y; y < bottom; y++) {
+    if (visit(item.x - 1, y) || visit(right, y)) return true;
+  }
+  return false;
+}
+
+/** Index competing prompts once per relevant floor. A walkable pocket behind
+ * a wall, a portal hint, or a different board taking priority is not access. */
+function approaches(floor: Floor) {
+  const nav = new FloorNavigation(floor);
+  const blocked = new Map<number, Department | "portal">();
+  const key = (x: number, y: number) => y * floor.width + x;
+  const mark = (x: number, y: number, prompt: Department | "portal") => {
+    if (nav.canStand(x, y) && !blocked.has(key(x, y))) blocked.set(key(x, y), prompt);
+  };
+  for (const { x, y } of floor.portals) {
+    mark(x - 1, y, "portal");
+    mark(x + 1, y, "portal");
+    mark(x, y - 1, "portal");
+    mark(x, y + 1, "portal");
+  }
+  for (const item of floor.furniture) {
+    if (item.kind !== "whiteboard") continue;
+    const board = areaAt(floor, item.x, item.y)?.department;
+    if (board) border(item, (x, y) => { mark(x, y, board); return false; });
+  }
+  return (item: Furniture, board: Department | undefined) => border(item,
+    (x, y) => nav.canStand(x, y) && blocked.get(key(x, y)) === board);
+}
+
 /** Shared game IDs and department boards have no unique station ID yet. Keep
  * every existing station for an active key, independent of furniture order. */
 function protectStations(before: Building, after: Building, games: Set<GameType>, boards: Set<Department>) {
@@ -61,15 +98,23 @@ function protectStations(before: Building, after: Building, games: Set<GameType>
   const kinds = new Set(Array.from(games, game => stations[game]));
   for (const floor of before.floors) {
     const next = floorById(after, floor.id);
+    let previous: ReturnType<typeof approaches> | undefined;
+    let candidate: ReturnType<typeof approaches> | undefined;
     const remaining = new Set(next?.furniture.map(item => {
       const dept = item.kind === "whiteboard" ? areaAt(next, item.x, item.y)?.department : "";
       return [item.kind, item.x, item.y, item.w, item.h, dept].join("/");
     }));
     for (const item of floor.furniture) {
-      const board = item.kind === "whiteboard" && areaAt(floor, item.x, item.y)?.department;
+      const board = item.kind === "whiteboard" ? areaAt(floor, item.x, item.y)?.department : undefined;
       if (!(board && boards.has(board)) && !kinds.has(item.kind)) continue;
-      if (!remaining.has([item.kind, item.x, item.y, item.w, item.h, board || ""].join("/"))) {
-        throw new LiveLayoutConflict(board ? "BOARD" : "GAME", floor.id);
+      const key = [item.kind, item.x, item.y, item.w, item.h, board || ""].join("/");
+      if (!next || !remaining.has(key)) throw new LiveLayoutConflict(board ? "BOARD" : "GAME", floor.id);
+      // Preserve access where it exists. A legacy decorative duplicate that
+      // never had an approach must not veto unrelated office edits.
+      candidate ??= approaches(next);
+      if (!candidate(item, board)) {
+        previous ??= approaches(floor);
+        if (previous(item, board)) throw new LiveLayoutConflict(board ? "BOARD" : "GAME", floor.id);
       }
     }
   }

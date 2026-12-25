@@ -43,6 +43,8 @@ import {
   type MovePayload,
   type Floor,
   type BuildingSummary,
+  type BuildingUpdatedPayload,
+  type PublishedLayout,
   type FloorChangedPayload,
   type PlayerJoinedPayload,
   type PlayerLeftPayload,
@@ -110,7 +112,10 @@ import type { AuthenticatedUser } from "../auth/auth-provider";
 import { diagnostic } from "../logging/logger";
 import { container } from "../container";
 import { TokenBucket } from "../http/rate-limit";
-import { SlotAllocator } from "./slot-allocator";
+import { MeetingSeats } from "./meeting-seats";
+import type { LiveDependencies } from "../maps/live-dependencies";
+import type { LayoutInstall } from "../maps/live-layout.service";
+import { npcKey } from "../npcs/room-population";
 import type { NpcService } from "../npcs/npc.service";
 import { indexFloors } from "../maps/office-floors";
 import type { NpcEffect } from "../npcs/npc.service";
@@ -155,15 +160,11 @@ export class OfficeRoom extends Room {
   private get groundFloorId() { return this.layout.groundFloorId; }
   private get mainOfficeFloorId() { return this.layout.mainOfficeFloorId; }
   /** Per-floor ambient NPC engines (each seeded from that floor's geometry). */
-  private readonly npcByFloor = new Map<string, NpcService>();
-  /** Reverse index: NPC sessionId -> floorId (NPCs never change floors). */
-  private readonly npcFloor = new Map<string, string>();
-  /**
-   * Floor an event belongs to (eventId -> floorId). Social events are per-floor:
-   * an event/meeting belongs to the floor it was created on. Admin REST creates
-   * events without a floor, so those default to the ground floor (the legacy
-   * single-floor behavior the smoke test asserts). Unmapped ids => ground.
-   */
+  private npcByFloor = new Map<string, NpcService>();
+  private detachLayout?: () => void;
+  /** Only notify sockets that already received a baseline roster. */
+  private readonly welcomed = new Set<string>();
+  /** Event IDs resolve to one floor for the lifetime of this layout. */
   private readonly eventFloor = new Map<string, string>();
   /** Live snapshots keyed by sessionId. The room is the source of truth. */
   private readonly players = new Map<string, PlayerSnapshot>();
@@ -178,7 +179,7 @@ export class OfficeRoom extends Room {
   /** Original arrival floor and tile, used only on an explicit meeting leave. */
   private readonly homeSeat = new Map<string, Arrival>();
   /** A stable preference. Actual occupancy is rechecked on every explicit join. */
-  private readonly meetingSlots = new SlotAllocator();
+  private readonly meetingSlots = new MeetingSeats();
 
   /**
    * Sessions still inside onJoin. While present, the presence "change" listener
@@ -236,7 +237,13 @@ export class OfficeRoom extends Room {
   onCreate(): void {
     this.autoDispose = false;
 
-    // Expose this live room to admin REST (broadcasts) via the registry seam.
+    // Construction and onCreate can straddle a publication. Admit nobody
+    // until we have read the latest snapshot AND joined the handoff.
+    this.stageLayout(container.layouts.active).apply();
+    this.detachLayout = container.layouts.register({
+      dependencies: () => this.layoutDependencies(),
+      stage: next => this.stageLayout(next),
+    });
     container.registry.room = this;
 
     // Initialize active lounge games.
@@ -291,23 +298,6 @@ export class OfficeRoom extends Room {
     this.wireServiceListeners();
     this.registerMessageHandlers();
 
-    // Spawn ambient NPCs at spare desks on each floor. They
-    // are inserted into the authoritative player map BEFORE any client joins, so
-    // WELCOME naturally includes the joiner's-floor NPCs (carrying isNpc=true).
-    // They are server-driven ambience: never join meetings, never touch HR,
-    // never respond to humans, and never change floors.
-    const now0 = Date.now();
-    for (const floor of this.building.floors) {
-      const engine = container.createNpcs(floor, floor.id === this.mainOfficeFloorId);
-      this.npcByFloor.set(floor.id, engine);
-      for (const snap of engine.spawnAll(now0)) {
-        const id = floor.id === this.mainOfficeFloorId ? snap.sessionId : `${floor.id}:${snap.sessionId}`;
-        const placed: PlayerSnapshot = { ...snap, sessionId: id, floorId: floor.id };
-        this.players.set(id, placed);
-        this.npcFloor.set(id, floor.id);
-      }
-    }
-
     // The room is the ONLY clock reader. Services get `now` from here.
     this.clock.setInterval(() => {
       const now = Date.now();
@@ -315,6 +305,7 @@ export class OfficeRoom extends Room {
       container.events.tick(now);
       // Sweep expired pairing codes (privacy: nothing stale lingers in memory).
       container.floorSync.prune();
+      if (container.layouts.paused) return;
       // Advance ambient NPCs PER FLOOR and translate their effects to wire
       // messages (floor-scoped). The NPC service is framework-free; the room is
       // the only Colyseus seam. Events are floor-scoped, so each floor's NPCs
@@ -326,20 +317,82 @@ export class OfficeRoom extends Room {
     }, TICK_MS);
   }
 
+  /** Read every dependency at the last synchronous preflight, after any
+   * pending storage locks. The admin registry only points to one room. */
+  private layoutDependencies(): LiveDependencies {
+    const people: LiveDependencies["people"][number][] = [];
+    for (const [id, p] of this.players) {
+      if (p.isNpc) continue;
+      people.push({
+        position: { floorId: p.floorId ?? this.groundFloorId, x: p.x, y: p.y },
+        home: this.homeSeat.get(id),
+      });
+    }
+    return {
+      people,
+      meetings: this.meetingSlots.destinations(),
+      games: Array.from(this.games.values()).filter(g => g.player1 || g.player2).map(g => g.type),
+      boards: DEPARTMENTS.filter(board => this.wbSubs.get(board)?.size),
+    };
+  }
+
+  private stageLayout(next: PublishedLayout): LayoutInstall {
+    const layout = indexFloors(next.building);
+    const population = container.population.stage(
+      layout, this.layout, this.npcByFloor, this.players, this.homeSeat.values(), Date.now(),
+    );
+    return {
+      apply: () => {
+        this.layout = layout;
+        this.npcByFloor = population.engines;
+        for (const [id, p] of this.players) if (p.isNpc) this.players.delete(id);
+        for (const [id, p] of population.npcs) this.players.set(id, p);
+        // Preflight protects the destinations of all still-live events.
+        // Rebuild the cache from current membership, never a staged copy.
+        this.eventFloor.clear();
+      },
+      notify: () => this.notifyLayout(),
+    };
+  }
+
+  private notifyLayout() {
+    const building = this.buildingSummary();
+    const now = Date.now();
+    let failed = false;
+    for (const id of this.welcomed) {
+      const client = this.clientFor(id);
+      const self = this.players.get(id);
+      if (!client || !self) continue;
+      try {
+        const payload: BuildingUpdatedPayload = {
+          activeBuildingId: building.id, building, floor: this.floorSnapshot(self, now),
+        };
+        client.send(S2C.BUILDING_UPDATED, payload);
+      } catch {
+        // One closed socket cannot suppress the rest of this room.
+        failed = true;
+      }
+    }
+    if (failed) throw new Error("Layout delivery incomplete");
+  }
+
+  private floorSnapshot(self: PlayerSnapshot, now: number): FloorChangedPayload {
+    const selfFloorId = self.floorId ?? this.groundFloorId;
+    return {
+      selfFloorId, x: self.x, y: self.y, dir: self.dir,
+      players: this.othersOnFloor(self.sessionId, selfFloorId),
+      events: this.activeEventsOnFloor(selfFloorId, now),
+    };
+  }
+
   /**
    * Translate framework-free NPC effects into authoritative-snapshot updates +
    * wire broadcasts. NPCs are not real clients, so there is no `except` target —
    * every connected human should see them move/change presence/chat.
    */
   private applyNpcEffects(effects: NpcEffect[], floorId: string): void {
-    // The main office floor uses the shared engine whose sessionIds are stored
-    // as-is; other floors prefix the engine sessionId with "<floorId>:". Resolve
-    // the authoritative key the same way it was inserted in onCreate.
-    const keyFor = (engineSessionId: string): string =>
-      floorId === this.mainOfficeFloorId ? engineSessionId : `${floorId}:${engineSessionId}`;
-
     for (const effect of effects) {
-      const sessionId = keyFor(effect.sessionId);
+      const sessionId = npcKey(floorId, this.mainOfficeFloorId, effect.sessionId);
       const snap = this.players.get(sessionId);
       if (!snap || !snap.isNpc) continue; // only ever mutate NPC snapshots here
       switch (effect.kind) {
@@ -477,6 +530,7 @@ export class OfficeRoom extends Room {
     if (this.disposed || this.sessionClients.has(id) || client.state === ClientState.LEAVING) {
       throw cancelled();
     }
+    if (container.layouts.paused) throw this.updatingOffice();
     this.sessionClients.set(id, client);
     try {
       // A socket can close during either await before the transport calls
@@ -500,6 +554,9 @@ export class OfficeRoom extends Room {
         throw this.unavailableJoin();
       }
       if (!this.owns(client)) throw cancelled();
+      // Recheck after the last await. A crossing or arrival must not enter
+      // the gap between the occupancy read and durable installation.
+      if (container.layouts.paused) throw this.updatingOffice();
       try {
         if (this.registerPlayer(client, identity)) return;
       } catch {
@@ -510,6 +567,10 @@ export class OfficeRoom extends Room {
       this.onLeave(client);
       throw error;
     }
+  }
+
+  private updatingOffice(): ServerError {
+    return new ServerError(ErrorCode.APPLICATION_ERROR, "The office layout is updating. Please try again.");
   }
 
   private unavailableJoin(): ServerError {
@@ -585,6 +646,8 @@ export class OfficeRoom extends Room {
         building: this.buildingSummary(),
       };
       client.send(S2C.WELCOME, welcome);
+      if (!this.owns(client)) return;
+      this.welcomed.add(client.sessionId);
 
       // Push the state of all active games to the newly joined player.
       for (const game of this.games.values()) {
@@ -608,6 +671,7 @@ export class OfficeRoom extends Room {
     const sessionId = client.sessionId;
     if (this.sessionClients.get(sessionId) !== client) return;
     this.sessionClients.delete(sessionId);
+    this.welcomed.delete(sessionId);
     this.revokeFloorSync(sessionId);
     const leaving = this.players.get(sessionId);
     if (!leaving || leaving.isNpc) return;
@@ -655,6 +719,8 @@ export class OfficeRoom extends Room {
   onDispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    this.detachLayout?.();
+    this.detachLayout = undefined;
     // Remove EXACTLY the listeners this instance added to the shared singleton
     // emitters. Without this a disposed/overflow room's closures stay attached,
     // cross-broadcast to the wrong room, pin this.players, and accumulate past
@@ -771,6 +837,7 @@ export class OfficeRoom extends Room {
     const moving = !!payload?.moving;
 
     const valid =
+      !container.layouts.paused &&
       Number.isInteger(x) &&
       Number.isInteger(y) &&
       isValidDir(dir) &&
@@ -852,15 +919,7 @@ export class OfficeRoom extends Room {
 
     this.refreshRoom(client.sessionId);
     // Tell the mover about their new surroundings (full re-sync of the floor).
-    const payload: FloorChangedPayload = {
-      selfFloorId: toFloorId,
-      x: toX,
-      y: toY,
-      dir,
-      players: this.othersOnFloor(client.sessionId, toFloorId),
-      events: this.activeEventsOnFloor(toFloorId, now),
-    };
-    client.send(S2C.FLOOR_CHANGED, payload);
+    client.send(S2C.FLOOR_CHANGED, this.floorSnapshot(snap, now));
   }
 
   private handleSetStatus(client: Client, payload: SetStatusPayload): void {
@@ -1033,6 +1092,7 @@ export class OfficeRoom extends Room {
 
   private handleJoinEvent(client: Client, payload: JoinEventPayload): void {
     if (!this.allow(this.actionBuckets, client)) return;
+    if (this.layoutBusy(client)) return;
     const eventId = payload?.eventId;
     if (typeof eventId !== "string") return;
 
@@ -1070,6 +1130,7 @@ export class OfficeRoom extends Room {
 
   private handleJoinMeeting(client: Client, payload: JoinMeetingPayload): void {
     if (!this.allow(this.actionBuckets, client)) return;
+    if (this.layoutBusy(client)) return;
     const meetingId = payload?.meetingId;
     if (typeof meetingId !== "string") return;
 
@@ -1094,8 +1155,7 @@ export class OfficeRoom extends Room {
       return;
     }
 
-    this.meetingSlots.releaseEverywhere(client.sessionId, meeting.id);
-    this.meetingSlots.assign(meeting.id, client.sessionId);
+    this.meetingSlots.assign(meeting.id, client.sessionId, seat.floorId, meeting.roomName);
     container.presence.markMeetingJoined(client.sessionId, meeting.id);
     this.moveTo(client, snap, seat);
     container.presence.tick(now);
@@ -1105,6 +1165,7 @@ export class OfficeRoom extends Room {
 
   private handleLeaveMeeting(client: Client, requestedId?: string): void {
     if (!this.allow(this.actionBuckets, client)) return;
+    if (this.layoutBusy(client)) return;
     const snap = this.players.get(client.sessionId);
     const meetingId = this.meetingSlots.spaceFor(client.sessionId);
     if (!snap || !meetingId || (requestedId !== undefined && requestedId !== meetingId)) return;
@@ -1127,12 +1188,21 @@ export class OfficeRoom extends Room {
     return { players: this.players, groundFloorId: this.groundFloorId, mover };
   }
 
+  /** Removing a dependency is safe during the commit. Acquiring a new one
+   * or returning to a seat needs a fresh, explicit action after it ends. */
+  private layoutBusy(client: Client): boolean {
+    if (!container.layouts.paused) return false;
+    this.unavailable(client, "The office layout is updating. Please try again.");
+    return true;
+  }
+
   private unavailable(client: Client, message: string): void {
     const notice: ToastPayload = { kind: "info", message };
     client.send(S2C.TOAST, notice);
   }
 
   private landOnDetectedFloor(client: Client, snap: PlayerSnapshot, floor: Floor): boolean {
+    if (this.layoutBusy(client)) return false;
     const seat = container.arrivals.land(floor, floor.spawn, this.occupancy(client.sessionId));
     if (!seat) {
       this.unavailable(client, "The detected floor is full or unavailable. You stayed where you were.");
@@ -1207,6 +1277,7 @@ export class OfficeRoom extends Room {
 
   private buildingSummary(): BuildingSummary {
     return {
+      revision: container.layouts.active.revision,
       id: this.building.id,
       name: this.building.name,
       floors: this.building.floors.map((f) => ({ id: f.id, name: f.name, index: f.index })),
@@ -1436,6 +1507,7 @@ export class OfficeRoom extends Room {
 
   private handleCallJoin(client: Client, payload: CallJoinC2S): void {
     if (!this.allow(this.actionBuckets, client)) return;
+    if (this.layoutBusy(client)) return;
     const callId = payload?.callId;
     if (typeof callId !== "string") return;
 
@@ -1452,6 +1524,7 @@ export class OfficeRoom extends Room {
 
   private handleCallStartRoom(client: Client, payload: CallStartRoomC2S): void {
     if (!this.allow(this.actionBuckets, client)) return;
+    if (this.layoutBusy(client)) return;
     const roomName = payload?.roomName;
     const kind = payload?.kind;
     if (typeof roomName !== "string" || (kind !== "audio" && kind !== "video")) return;
@@ -1521,6 +1594,7 @@ export class OfficeRoom extends Room {
 
   private handleWhiteboardOpen(client: Client, payload: WhiteboardOpenC2S): void {
     if (!this.allow(this.actionBuckets, client)) return;
+    if (this.layoutBusy(client)) return;
     const board = payload?.board;
     if (!WB_DEPARTMENTS.has(board)) return;
     const snap = this.players.get(client.sessionId);
@@ -1585,6 +1659,7 @@ export class OfficeRoom extends Room {
 
   private handleJoinGame(client: Client, payload: { gameId: string; mode?: "ai" | "group" }): void {
     if (!this.allow(this.actionBuckets, client)) return;
+    if (this.layoutBusy(client)) return;
     const gameId = payload?.gameId;
     if (typeof gameId !== "string") return;
     const game = this.games.get(gameId);

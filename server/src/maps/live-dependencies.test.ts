@@ -86,6 +86,44 @@ describe("live geometry dependencies", () => {
     expect(check(b => b.floors[2].furniture.reverse(), { games: [game] })).toEqual([]);
   });
 
+  it.each([
+    ["pool-table", { games: ["pool"] }, "GAME"],
+    ["whiteboard", { boards: ["Engineering"] }, "BOARD"],
+  ] as const)("protects the last approach to an unchanged %s", (kind, live, reason) => {
+    const close = (b: Building, keepCorner = false) => {
+      const floor = b.floors[2];
+      const item = floor.furniture.find(f => f.kind === kind && (kind !== "whiteboard" || f.x === 13))!;
+      for (let x = item.x - 1; x <= item.x + item.w; x++) {
+        for (let y = item.y - 1; y <= item.y + item.h; y++) {
+          if (!keepCorner || x !== item.x - 1 || y !== item.y - 1) floor.solid[y][x] = true;
+        }
+      }
+    };
+    blocked(() => check(close, live), reason);
+    expect(check(b => close(b, true), live)).toEqual([]);
+    expect(check(close, {})).toEqual([]);
+    blocked(() => check(b => {
+      close(b, true);
+      const f = b.floors[2];
+      const t = f.furniture.find(v => v.kind === kind && (kind !== "whiteboard" || v.x === 13))!;
+      f.portals.push({ ...f.portals[0], x: t.x - 2, y: t.y - 1 });
+    }, live), reason);
+  });
+
+  it("does not call the last approach usable when a board takes over its prompt", () => {
+    blocked(() => check(b => {
+      const f = b.floors[2];
+      const item = f.furniture.find(v => v.kind === "pool-table")!;
+      const x = item.x - 1, y = item.y - 1;
+      for (let i = x; i <= item.x + item.w; i++) {
+        for (let j = y; j <= item.y + item.h; j++) f.solid[j][i] = i !== x || j !== y;
+      }
+      f.furniture.push({ x: x - 1, y, w: 1, h: 1, kind: "whiteboard", solid: true });
+      f.solid[y][x - 1] = true;
+      f.areas.unshift({ name: "Team", type: "DEPARTMENT", department: "HR", x: x - 1, y, w: 1, h: 2 });
+    }, { games: ["pool"] }), "GAME");
+  });
+
   it("matches department boards by area as well as footprint", () => {
     const reassign = (b: Building) => {
       b.floors[2].areas.find(a => a.department === "Engineering")!.department = "HR";
