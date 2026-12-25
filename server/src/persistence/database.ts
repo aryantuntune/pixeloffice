@@ -16,12 +16,14 @@
 
 import { diagnostic } from "../logging/logger";
 import { readFile } from "node:fs/promises";
+import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
-import { Pool, type PoolClient, type QueryResult, type QueryResultRow } from "pg";
-import { enterprisePostgresConfig } from "./enterprise-database-config";
+import type { Pool, PoolClient, QueryResult, QueryResultRow } from "pg";
+import { EnterpriseDatabaseConfigurationError, enterprisePostgresConfig } from "./enterprise-database-config";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
+const requirePg = createRequire(import.meta.url);
 
 /** Absolute path to the bootstrap schema (server/db/init.sql). */
 export const INIT_SQL_PATH = resolve(__dirname, "../../db/init.sql");
@@ -99,12 +101,27 @@ export class Database {
   constructor(config: DatabaseConfig, env: NodeJS.ProcessEnv = process.env) {
     this.enterprise = env.OFFICE_DEPLOYMENT_PROFILE === "enterprise";
     if (this.enterprise) {
-      // The strict mode must not acquire a TLS override through the legacy
-      // constructor or the driver URL parser.
+      // Validate before loading pg itself: its package evaluates the forced
+      // native flag at import time, and can throw if pg-native is missing.
+      // Also reject ambient process flags even when a caller supplies an
+      // explicit environment object.
       if (config.ssl !== undefined) throw new Error("Enterprise PostgreSQL requires the documented TLS policy.");
-      this.pool = new Pool(enterprisePostgresConfig({ ...env, DATABASE_URL: config.connectionString }));
+      const strict = enterprisePostgresConfig({
+        ...env, DATABASE_URL: config.connectionString,
+        NODE_PG_FORCE_NATIVE: process.env.NODE_PG_FORCE_NATIVE || env.NODE_PG_FORCE_NATIVE,
+        NODE_TLS_REJECT_UNAUTHORIZED: process.env.NODE_TLS_REJECT_UNAUTHORIZED === "0" ? "0" : env.NODE_TLS_REJECT_UNAUTHORIZED,
+      });
+      try {
+        const pg: typeof import("pg") = requirePg("pg");
+        // The locked package exports its JavaScript client at this path.
+        // Guard against a previously cached native driver, never silently
+        // assume a helper's TLS object is the effective transport policy.
+        if (pg.Client !== requirePg("pg/lib/client")) throw Error();
+        this.pool = new pg.Pool(strict);
+      } catch { throw new EnterpriseDatabaseConfigurationError("environment"); }
     } else {
-      this.pool = new Pool({
+      const pg: typeof import("pg") = requirePg("pg");
+      this.pool = new pg.Pool({
         connectionString: config.connectionString,
         ...sslOption(config.connectionString, config.ssl, env),
       });

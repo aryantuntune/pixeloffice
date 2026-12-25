@@ -11,6 +11,10 @@ const required = new Map([
   ["src/maps/layout-processes.test.ts", ["connection loss in postgres"]],
   ["src/persistence/maintain-users.live.test.ts", ["isolated user schema maintenance", "restores uniqueness"]],
   ["src/auth/authority/office-authority.postgres.test.ts", ["disposable local PostgreSQL office authority contract"]],
+  ["src/auth/authority/office-authority-schema.postgres.test.ts", [
+    "accepts the exact reviewed migration and preserves fresh and allocated sequence state",
+    "orders actual bigint revisions numerically across digit boundaries and refuses a colliding sequence rewind",
+  ]],
   ["src/auth/authority/office-authority-contention.postgres.test.ts", ["real concurrent owner changes", "rolled-back authority write"]],
   ["src/deployment/admission-gate.test.ts", ["blocks actual HTTP, matchmaking and raw websocket upgrades", "lingering open permit"]],
   ["src/deployment/startup-durable.postgres.test.ts", ["held migration startup", "held identity startup", "held layout startup"]],
@@ -24,7 +28,8 @@ export function verifyPostgresReport(report) {
   for (const [path, markers] of required) {
     const file = report.testResults.find(entry => String(entry.name).replaceAll("\\", "/").endsWith("/" + path));
     const cases = file?.assertionResults;
-    if (!Array.isArray(cases) || !cases.length || cases.some(result => result.status !== "passed") ||
+    const minimum = path.endsWith("/office-authority-schema.postgres.test.ts") ? 20 : 1;
+    if (!Array.isArray(cases) || cases.length < minimum || cases.some(result => result.status !== "passed") ||
         markers.some(marker => !cases.some(result => String(result.fullName).includes(marker)))) {
       throw Error("Missing executed PostgreSQL coverage: " + path);
     }

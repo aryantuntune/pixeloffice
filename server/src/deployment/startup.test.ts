@@ -20,6 +20,12 @@ describe("actual server admission preflight", () => {
       JWT_SECRET: createHash("sha256").update("pixeloffice public database preflight fixture").digest("hex"),
       DATABASE_URL: "postgresql://fixture:private-test-password@db.example.invalid/office?sslmode=no-verify",
     }, "Enterprise PostgreSQL requires verified TLS"],
+    [{
+      OFFICE_DEPLOYMENT_PROFILE: "enterprise", AUTH_REQUIRED: "true", TRUST_PROXY: "true",
+      JWT_SECRET: createHash("sha256").update("pixeloffice public native driver fixture").digest("hex"),
+      DATABASE_URL: "postgresql://fixture:private-test-password@db.example.invalid/office",
+      NODE_PG_FORCE_NATIVE: "0",
+    }, "forced native driver"],
   ])("refuses invalid profiles before binding a listener", (env, diagnostic) => {
     const root = mkdtempSync(join(tmpdir(), "pixeloffice-preflight-"));
     const cwd = join(root, "cwd");
@@ -37,6 +43,7 @@ describe("actual server admission preflight", () => {
       expect(child.stderr).toContain(diagnostic);
       expect(child.stderr).not.toContain("fixture-private-profile");
       expect(child.stderr).not.toContain("private-test-password");
+      expect(child.stderr).not.toContain("Cannot find module 'pg-native'");
       expect(child.stdout).not.toContain("listening on all interfaces");
     } finally {
       rmSync(root, { recursive: true, force: true });

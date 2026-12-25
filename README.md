@@ -493,8 +493,11 @@ authority contention fixture uses `TEST_AUTHORITY_DATABASE_URL` only on
 `127.0.0.1` or `::1` in a separate `pixeloffice_authority_test_<suffix>`
 database with CREATE and TEMPORARY permissions. It exercises real independent
 transactions and leaves its verified private schemas for disposal of that
-database. The basic authority fixture uses the rollback-only
-`TEST_DATABASE_URL` and also requires a literal loopback endpoint. The actual
+database. The basic authority fixture and the 20-case unwired authority schema
+attestation suite use the rollback-only `TEST_DATABASE_URL` with a literal
+loopback endpoint. Their exact reviewed schema code is not an activated
+runtime authority; the mandatory CI gate requires the real PostgreSQL
+attestation cases before integration. The actual
 enterprise entry/admission socket tests require a separate
 `TEST_ENTERPRISE_DATABASE_URL` on literal loopback in a
 `pixeloffice_enterprise_test_<suffix>` database, with a non-superuser
