@@ -48,7 +48,8 @@ function layerDetails(layer: LayerChange) {
   if (layer.removed.length) changes.push("−" + layer.removed.length);
   if (layer.added.length) changes.push("+" + layer.added.length);
   const orderChanges = layer.orderChanges ?? [];
-  if (layer.reordered) changes.push(orderChanges.length + " reordered");
+  if (orderChanges.length) changes.push(orderChanges.length + " reordered");
+  if (layer.orderAmbiguity) changes.push(layer.orderAmbiguity === "changed" ? "Order changed (ambiguous)" : "Order uncertain");
   const label = layer.label === "Collision" ? "Blocked tile ranges" : layer.label;
   summary.append(element("strong", label), element("span", changes.join("  ")));
   const entries = group("items");
@@ -89,8 +90,11 @@ function layerDetails(layer: LayerChange) {
     range.textContent = (start + 1) + "–" + end + " of " + total;
   }
   detail.append(summary);
-  if (layer.reordered) detail.append(element("p",
+  if (orderChanges.length) detail.append(element("p",
     "These retained items changed relative order. Positions refer to the whole layer; affected items are marked on both plans."));
+  if (layer.orderAmbiguity) detail.append(element("p", layer.orderAmbiguity === "changed"
+    ? "Some retained values changed relative order, but identical additions or removals make exact positions ambiguous."
+    : "Identical additions and removals make further order changes uncertain. Their exact positions cannot be inferred."));
   if (total > pageSize) detail.append(nav);
   detail.append(entries);
   detail.ontoggle = () => {

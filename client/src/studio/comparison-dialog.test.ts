@@ -65,6 +65,35 @@ describe("retained item order comparison details", () => {
     } finally { HTMLElement.prototype.scrollIntoView = scrollIntoView; }
   });
 
+  it("describes duplicate ambiguity without concrete reorder labels or positions", async () => {
+    const live = office(), next = office();
+    const a = live.floors[0].furniture[0], b = live.floors[0].furniture[1];
+    live.floors[0].furniture = [a, a, b, a];
+    next.floors[0].furniture = [b, a, b, a];
+    const parent = document.createElement("div");
+    document.body.append(parent);
+    const scrollIntoView = HTMLElement.prototype.scrollIntoView;
+    HTMLElement.prototype.scrollIntoView = vi.fn();
+    try {
+      renderComparison(parent, compareLayouts(live, next), "ground", () => null, vi.fn());
+      const detail = parent.querySelector("details")!;
+      const summary = detail.querySelector("summary")!;
+      expect(summary.textContent).toContain("Order uncertain");
+      expect(detail.textContent).toContain("exact positions cannot be inferred");
+      summary.click();
+      await vi.waitFor(() => expect(detail.querySelectorAll(".ms-review-item")).toHaveLength(2));
+      expect(detail.textContent).not.toContain("Live position");
+      expect(detail.textContent).not.toContain("Reordered");
+      // One-sided surplus whose replacement order cannot match monotonically:
+      // some relative order change is proven, but the exact duplicate isn't.
+      live.floors[0].furniture = [a, a, b];
+      next.floors[0].furniture = [b, a];
+      renderComparison(parent, compareLayouts(live, next), "ground", () => null, vi.fn());
+      expect(parent.querySelector("summary")?.textContent).toContain("Order changed (ambiguous)");
+      expect(parent.textContent).toContain("exact positions ambiguous");
+    } finally { HTMLElement.prototype.scrollIntoView = scrollIntoView; }
+  });
+
   it("uses one page budget for removals, additions and order changes", async () => {
     const live = office(), next = office();
     next.floors[0].furniture.reverse();

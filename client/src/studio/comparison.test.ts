@@ -172,6 +172,50 @@ describe("read-only office comparison", () => {
     expect(changedTiles(change, "draft").count).toBe(1);
   });
 
+  it("does not confuse removing or inserting an identical occurrence with reversing retained order", () => {
+    const furniture = (values: number[]) => values.map(x => ({
+      kind: "chair" as const, x, y: 1, w: 1, h: 1, solid: false,
+    }));
+    for (const [a,b] of [
+      [[0,1,0],[1,0]], [[1,0],[0,1,0]],
+      [[0,1,0,2],[3,1,0]], [[3,1,0],[0,1,0,2]],
+      [[0,1,0],[1,0,1]],
+    ]) {
+      const live = office(), next = office();
+      live.floors[0].furniture = furniture(a);
+      next.floors[0].furniture = furniture(b);
+      const diff = layer(compareLayouts(live,next).floors[0], "Furnishings");
+      expect(diff.reordered, a + " → " + b).toBe(false);
+      expect(diff.orderChanges ?? []).toHaveLength(0);
+      expect(diff.orderAmbiguity).toBeUndefined();
+    }
+  });
+
+  it("expresses non-unique occurrence matching without inventing exact reordered positions", () => {
+    const furniture = (values: number[]) => values.map(x => ({
+      kind: "chair" as const, x, y: 1, w: 1, h: 1, solid: false,
+    }));
+    function diff(a: number[], b: number[]) {
+      const live = office(), next = office();
+      live.floors[0].furniture = furniture(a);
+      next.floors[0].furniture = furniture(b);
+      return layer(compareLayouts(live,next).floors[0], "Furnishings");
+    }
+    // This one-sided deletion cannot preserve all the retained values in
+    // order, but the two identical chairs have no stable object identity.
+    expect(diff([0,0,1],[1,0])).toMatchObject({ reordered: true, orderAmbiguity: "changed" });
+    expect(diff([0,0,1],[1,0]).orderChanges ?? []).toHaveLength(0);
+    // Mixed repeated additions/removals permit more than one matching.
+    expect(diff([0,0,1,0],[1,0,1,0])).toMatchObject({ reordered: false, orderAmbiguity: "possible" });
+    expect(diff([0,0,1],[1,1,0])).toMatchObject({ reordered: false, orderAmbiguity: "possible" });
+    // An unrelated distinct inversion is still proven even if duplicate
+    // occurrence matches are ambiguous.
+    const mixed = diff([0,0,1,2,3],[1,1,0,3,2]);
+    expect(mixed.reordered).toBe(true);
+    expect(mixed.orderChanges?.map(p => [p.livePosition,p.draftPosition])).toEqual([[5,4],[4,5]]);
+    expect(mixed.orderAmbiguity).toBe("possible");
+  });
+
   it("matches a quadratic reference for all short duplicate/insertion/deletion/reversal combinations", () => {
     const sequences: number[][] = [[]];
     for (let length = 1; length <= 3; length++) {
@@ -194,13 +238,33 @@ describe("read-only office comparison", () => {
         matched.push({ live: i, draft: j });
         used.add(i);
       }
-      const expected = matched.filter(p => matched.some(q =>
-        (p.live - q.live) * (p.draft - q.draft) < 0)).map(p => [p.live + 1, p.draft + 1]);
+      const count = (list: number[], v: number) => list.filter(x => x === v).length;
+      const certain = matched.filter(p => count(a,a[p.live]) === count(b,b[p.draft]));
+      const expected = certain.filter(p => certain.some(q =>
+        (p.live - q.live) * (p.draft - q.draft) < 0)).map(p => [p.live + 1,p.draft + 1]);
+      // True longest common subsequence over short fixtures only, not an
+      // implementation of the production witness algorithm. If its length
+      // reaches the multiset intersection, add/remove alone explains both.
+      const common = Array(b.length + 1).fill(0) as number[];
+      for (const v of a) {
+        let diagonal = 0;
+        for (const [j, x] of b.entries()) {
+          const old = common[j + 1];
+          common[j + 1] = v === x ? diagonal + 1 : Math.max(common[j], old);
+          diagonal = old;
+        }
+      }
+      const monotone = common[b.length] === matched.length;
       const change = compareLayouts(live, next).floors[0];
       const ordered = change && layer(change, "Furnishings");
       expect(ordered?.orderChanges?.map(p => [p.livePosition, p.draftPosition]) ?? []).toEqual(expected);
       if (ordered) {
-        expect(ordered.reordered).toBe(expected.length > 0);
+        if (monotone) {
+          expect(ordered.reordered).toBe(false);
+          expect(ordered.orderAmbiguity).not.toBe("changed");
+        } else {
+          expect(ordered.reordered || ordered.orderAmbiguity === "possible").toBe(true);
+        }
         expect(ordered.removed).toHaveLength(a.length - matched.length);
         expect(ordered.added).toHaveLength(b.length - matched.length);
       } else expect(a).toEqual(b);
