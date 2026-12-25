@@ -102,6 +102,10 @@ Everything below is **built and working today** in the zero-config dev experienc
 - **Coffee breaks & social events.** An admin starts a **Coffee Break**, **Tea Break**,
   **Team Gathering**, or **Town Hall**. Everyone gets a toast and a "Happening now"
   entry with a **Join** button; joining walks you to the venue and sets `BREAK`.
+- **Department whiteboards.** Approach a whiteboard and press **E**. Wait for the
+  drawing to load. Everyone viewing that department's board on the same server
+  can edit it. **Clear board** affects everyone. A restart erases these drawings.
+  See [whiteboard limits and recovery](docs/whiteboards.md) before using them.
 - **Ambient NPCs.** Up to 16 server-driven NPCs wander, sit at vacant desks, take
   coffee breaks, and occasionally chat — ambience, never deception (they never join
   meetings or touch HR).
