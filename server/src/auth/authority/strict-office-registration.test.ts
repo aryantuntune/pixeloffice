@@ -111,6 +111,16 @@ describe("strict original registration (unwired)", () => {
     expect(f.mutations.filter(m => m === "remove")).toHaveLength(1);
     await expect(f.layouts.initialize(seed())).rejects.toThrow();
   });
+  it("normalizes only an expected legal negative-zero seed to the exact durable JSON representation", async () => {
+    const f = fixture(), startup = seed(), zero = startup.floors.find(floor => floor.index === 0)!;
+    zero.index = -0;
+    expect(Object.is(zero.index, -0)).toBe(true);
+    const registration = await initializeStrictRegistration(f.connection, f.local, startup);
+    expect(Object.is(registration.snapshot.building.floors.find(floor => floor.id === zero.id)?.index, 0)).toBe(true);
+    expect(registration.snapshot.building).toEqual(f.world.active?.document);
+    expect(Object.is(zero.index, -0)).toBe(true);
+    await registration.releaseNeverExposed();
+  });
   it.each(["busy", "existing", "incompatible"])("known %s refusal mutates nothing and consumes the reservation", async kind => {
     const f = fixture();
     if (kind === "busy") f.busy(); if (kind === "existing") f.world.tokens.push("orphan"); if (kind === "incompatible") f.setCatalog({compatible:false});

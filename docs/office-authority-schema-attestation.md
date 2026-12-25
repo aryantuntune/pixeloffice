@@ -219,7 +219,9 @@ admission; no seed replacement or automatic cleanup. The same transaction
 uses the shared strict existing active/empty/seed policy, validates actual
 SELECT/INSERT commands and counts, and for a new seed requires exact
 canonical active and draft readback, including the real relational draft
-ID, name and canonical bigint revision, not values derived only from JSON. Only then inserts the private exact
+ID, name and canonical bigint revision, not values derived only from JSON.
+Normalize only the expected parsed seed to JSON storage representation (such
+as a legal negative zero); the actual stored comparison remains exact. Only then inserts the private exact
 own UUID, requires exactly one INSERT and one sole-membership result,
 and re-attests the original registry and bound database identity under
 the held locks. The process UUID only enters the trusted internal SQL

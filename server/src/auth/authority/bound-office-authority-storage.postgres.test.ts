@@ -842,7 +842,10 @@ describe.skipIf(!url)("dedicated real PostgreSQL 16 bound office authority stora
         let registration: StrictOfficeRegistration | undefined, seen: Awaited<ReturnType<typeof watchNextCheckout>> | undefined;
         try {
           seen = await watchNextCheckout();
-          registration = await strict(binding, layout);
+          const startup = structuredClone(buildDefaultBuilding());
+          const zero = startup.floors.find(floor => floor.index === 0)!;
+          zero.index = -0; expect(Object.is(zero.index, -0)).toBe(true);
+          registration = await strict(binding, layout, startup);
           const statements = seen.statements.slice(); seen.restore();
           expect(registration.state).toBe("owned"); expect(layout.accepting).toBe(false);
           expect(statements[0]).toBe("BEGIN ISOLATION LEVEL READ COMMITTED");
@@ -853,7 +856,9 @@ describe.skipIf(!url)("dedicated real PostgreSQL 16 bound office authority stora
           expect(draftReceipt).toBeGreaterThan(-1);
           expect(draftReceipt).toBeLessThan(statements.findIndex(statement => statement.includes("INSERT INTO") && statement.includes(".office_layout_processes")));
           expect(statements.at(-1)).toBe("COMMIT");
-          const canonical = parseBuilding(buildDefaultBuilding(), { rejectUnknownFields: true });
+          const canonical = parseBuilding(JSON.parse(JSON.stringify(startup)), { rejectUnknownFields: true });
+          expect(Object.is(registration.snapshot.building.floors.find(floor => floor.id === zero.id)?.index, 0)).toBe(true);
+          expect(Object.is(zero.index, -0)).toBe(true);
           expect(registration.snapshot).toEqual({ id: canonical.id, name: canonical.name, building: canonical, revision: 1, draftRevision: 1 });
           expect((await database.query("SELECT document FROM office_layout_drafts")).rows).toEqual([{ document: canonical }]);
           expect((await database.query("SELECT document FROM office_layout_publications")).rows).toEqual([{ document: canonical }]);

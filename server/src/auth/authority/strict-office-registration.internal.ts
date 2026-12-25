@@ -123,7 +123,11 @@ export async function initializeStrictRegistration(connection: StrictRegistratio
   seed: BuildingJSON): Promise<StrictOfficeRegistration> {
   try {
     // Finish every fallible parse/clone/handle construction BEFORE COMMIT.
-    const canonicalSeed = parseBuilding(seed, { rejectUnknownFields: true });
+    const parsedSeed = parseBuilding(seed, { rejectUnknownFields: true });
+    // Normalize only the expected, already bounded/validated seed to its
+    // JSON storage representation (e.g. a legal -0 becomes +0). Compare
+    // the raw database readback exactly; never normalize away stored drift.
+    const canonicalSeed = parseBuilding(JSON.parse(JSON.stringify(parsedSeed)), { rejectUnknownFields: true });
     if (!/^[a-z_][a-z0-9_]{0,62}$/.test(connection.schema) || connection.schema.startsWith("pg_") ||
         connection.schema === "public" || connection.schema === "information_schema") throw unavailable();
     const table = '"' + connection.schema + '".office_layout_processes';
