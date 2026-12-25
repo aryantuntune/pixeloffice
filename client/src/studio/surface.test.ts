@@ -7,7 +7,7 @@ afterEach(() => { vi.unstubAllGlobals(); });
 
 it("rebuilds the selected floor when game artwork returns without resetting the viewport", () => {
   const drawImage = vi.fn();
-  const base = { getContext: () => ({ drawImage }) };
+  const base = Object.assign(new EventTarget(), { getContext: () => ({ drawImage }) });
   vi.stubGlobal("document", { createElement: () => base });
   vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
   vi.stubGlobal("requestAnimationFrame", () => 1);
@@ -47,7 +47,7 @@ function walkSurface() {
     setTransform: vi.fn(), clearRect: vi.fn(), translate, drawImage: vi.fn(),
     fillRect: vi.fn(), strokeRect: vi.fn(),
   };
-  vi.stubGlobal("document", { createElement: () => ({ getContext: () => ctx }) });
+  vi.stubGlobal("document", { createElement: () => Object.assign(new EventTarget(), { getContext: () => ctx }) });
   vi.stubGlobal("window", { devicePixelRatio: 2 });
   vi.stubGlobal("ResizeObserver", class {
     constructor(callback: () => void) { resize = callback; }

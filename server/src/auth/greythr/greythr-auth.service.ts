@@ -115,11 +115,11 @@ export class GreytHrAuthService {
 
   /** End this user's greytHR session and drop the mapping. Best-effort. */
   async logout(userId: string): Promise<void> {
-    const sessionId = this.sessions.get(userId);
-    this.sessions.delete(userId);
-    if (!sessionId) return;
+    const binding = this.sessions.get(userId);
+    if (!binding) return;
+    this.sessions.deleteIfCurrent(userId, binding);
     try {
-      await this.opts.client.logout(sessionId);
+      await this.opts.client.logout(binding.sessionId);
     } catch {
       /* best-effort: the greytHR session will expire on its own */
     }
