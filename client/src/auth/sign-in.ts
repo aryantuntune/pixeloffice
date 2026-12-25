@@ -14,7 +14,7 @@ export type SignInScreen =
 
 export interface SignInEvents {
   show(screen: SignInScreen): void;
-  join(profile: JoinSubmission): void;
+  join(profile: JoinSubmission, verifiedHrSession?: true): void;
   authorize(provider: ProviderChoice): void;
   avatar(): AvatarId;
   resetGuest(): void;
@@ -107,7 +107,9 @@ export class SignIn {
         this.recover("rejected", token);
         return;
       }
-      this.join({ ...profile, avatarId: this.events.avatar(), token });
+      const { verifiedHrSession, ...identity } = profile;
+      // The cleanup hint travels separately from guest/profile/wire data.
+      this.join({ ...identity, avatarId: this.events.avatar(), token }, verifiedHrSession);
     }, () => this.problem("We couldn’t verify your session. Your sign-in is still saved.", token));
   }
 
@@ -127,10 +129,11 @@ export class SignIn {
     }, () => this.problem(unavailable));
   }
 
-  private join(profile: JoinSubmission): void {
+  private join(profile: JoinSubmission, verifiedHrSession?: true): void {
     this.retryToken = undefined;
     this.render({ kind: "joining" });
-    this.events.join(profile);
+    if (verifiedHrSession) this.events.join(profile, true);
+    else this.events.join(profile);
   }
 
   private owns(view: SignInScreen): boolean {

@@ -171,7 +171,17 @@ export function createAuthRouter(deps: AuthRouterDeps): Router {
       return;
     }
     const department = pickDepartment(req.query.department, config.defaultDepartment);
-    const { state, nonce } = loginState(config.stateSecret, id, department);
+    const destination = req.query.destination;
+    const attempt = req.query.studioAttempt;
+    if ((destination !== undefined && destination !== "app" && destination !== "studio") ||
+        (destination === "studio"
+          ? typeof attempt !== "string" || !/^[a-f0-9]{64}$/.test(attempt)
+          : attempt !== undefined)) {
+      res.status(400).json({ error: "Invalid sign-in destination" });
+      return;
+    }
+    const { state, nonce } = loginState(config.stateSecret, id, department,
+      destination === "studio" ? attempt as string : undefined);
     res.set("Cache-Control", "no-store");
     res.redirect(provider.authorizationUrl(state, nonce));
   });
@@ -190,21 +200,36 @@ export function createAuthRouter(deps: AuthRouterDeps): Router {
       return;
     }
 
-    const error = typeof req.query.error === "string" ? req.query.error : null;
-    if (error) {
-      res.redirect(`${config.clientAppUrl}/#error=${encodeURIComponent(error)}`);
-      return;
-    }
-
     const code = typeof req.query.code === "string" ? req.query.code : "";
     const stateRaw = typeof req.query.state === "string" ? req.query.state : "";
-    if (!code) {
-      res.status(400).json({ error: "Missing authorization code" });
-      return;
-    }
     const state = verifyState(stateRaw, config.stateSecret);
     if (!state || state.provider !== id || provider.id !== id || state.userId !== undefined) {
       res.status(400).json({ error: "Invalid or expired state" });
+      return;
+    }
+    let returnTo = config.clientAppUrl + "/";
+    if (state.destination === "studio") {
+      try {
+        const studio = new URL("/studio", config.clientAppUrl);
+        if (!["https:", "http:"].includes(studio.protocol) || studio.username || studio.password)
+          throw new Error("Invalid client origin");
+        returnTo = studio.href;
+      } catch {
+        res.status(400).json({ error: "Studio sign-in destination unavailable" });
+        return;
+      }
+    }
+    const finish = (key: "error" | "token", value: string) => {
+      const fragment = new URLSearchParams({ [key]: value });
+      if (state.studioAttempt) fragment.set("studioAttempt", state.studioAttempt);
+      res.redirect(returnTo + "#" + fragment);
+    };
+    if (typeof req.query.error === "string") {
+      finish("error", "oauth_cancelled");
+      return;
+    }
+    if (!code) {
+      res.status(400).json({ error: "Missing authorization code" });
       return;
     }
 
@@ -213,14 +238,14 @@ export function createAuthRouter(deps: AuthRouterDeps): Router {
       revision = await users.beginSignIn();
       identity = await provider.exchangeCode(code, state.nonce);
     } catch {
-      res.redirect(`${config.clientAppUrl}/#error=oauth_exchange_failed`);
+      finish("error", "oauth_exchange_failed");
       return;
     }
 
     // Apply the deployment's admission filter before evaluating any grants.
     // Microsoft profile addresses are hints and never establish a role.
     if (!emailDomainAllowed(identity.email, config.allowedEmailDomains)) {
-      res.redirect(`${config.clientAppUrl}/#error=domain_not_allowed`);
+      finish("error", "domain_not_allowed");
       return;
     }
 
@@ -237,11 +262,11 @@ export function createAuthRouter(deps: AuthRouterDeps): Router {
         revision, email: identity.invitationVerified === true ? invitationEmail(identity.email) : null,
       });
       if (!saved) {
-        res.redirect(`${config.clientAppUrl}/#error=sign_in_superseded`);
+        finish("error", "sign_in_superseded");
         return;
       }
     } catch {
-      res.redirect(`${config.clientAppUrl}/#error=sign_in_unavailable`);
+      finish("error", "sign_in_unavailable");
       return;
     }
 
@@ -257,7 +282,7 @@ export function createAuthRouter(deps: AuthRouterDeps): Router {
 
     // Redirect to the client app with the token in the fragment (never logged
     // by servers/proxies). The client strips it and stores it in sessionStorage.
-    res.redirect(`${config.clientAppUrl}/#token=${encodeURIComponent(token)}`);
+    finish("token", token);
   });
 
   return router;

@@ -1,10 +1,11 @@
 // Sign-in presentation. Only the current server-approved controls enter the DOM.
 import { AVATAR_IDS, DEPARTMENTS, type AvatarId, type Department } from "@pixeloffice/shared";
 import { HrSignIn } from "../hr/credentials";
-import { serverHttpBase } from "../net/connection";
+import { serverHttpBase } from "../net/http-base";
 import { SignIn, type ExitReason, type JoinSubmission, type SignInScreen } from "../auth/sign-in";
 import { signInSource } from "../auth/sign-in-source";
-import { loginReturn, tabSession } from "../auth/tab-session";
+import { loginReturn, tabSession, type TabSession } from "../auth/tab-session";
+import { studioLoginReturn, studioSignInUrl } from "../auth/studio-return";
 import { loadPreferences, persistLoginProfile } from "../auth/guest-preferences";
 
 export type { JoinSubmission };
@@ -26,7 +27,9 @@ export interface LoginHandle {
 
 export interface LoginOptions {
   parent: HTMLElement;
-  onSubmit(opts: JoinSubmission): void;
+  destination?: "studio";
+  session?: TabSession;
+  onSubmit(opts: JoinSubmission, verifiedHrSession?: true): void;
 }
 
 export function createLogin(opts: LoginOptions): LoginHandle {
@@ -34,7 +37,8 @@ export function createLogin(opts: LoginOptions): LoginHandle {
   let selectedAvatar = saved.avatarId;
   const base = serverHttpBase();
   const hr = new HrSignIn(base);
-  const session = tabSession();
+  const session = opts.session ?? tabSession();
+  const standalone = opts.destination === "studio";
   let current: SignInScreen | undefined;
   let joiningOffice = false;
   const root = opts.parent;
@@ -45,7 +49,7 @@ export function createLogin(opts: LoginOptions): LoginHandle {
 
   const title = document.createElement("h1");
   title.className = "login-title";
-  title.textContent = "PixelOffice";
+  title.textContent = standalone ? "Map Studio" : "PixelOffice";
 
   const subtitle = document.createElement("p");
   subtitle.className = "login-subtitle";
@@ -54,6 +58,11 @@ export function createLogin(opts: LoginOptions): LoginHandle {
   const content = document.createElement("div");
   card.append(title, subtitle, content);
   root.appendChild(card);
+  const alternate = document.createElement("a");
+  alternate.className = "login-destination";
+  alternate.href = standalone ? "/app" : "/studio";
+  alternate.textContent = standalone ? "Enter office instead" : "Open Map Studio";
+  card.append(alternate);
 
   // Name field
   const nameLabel = document.createElement("label");
@@ -215,7 +224,7 @@ export function createLogin(opts: LoginOptions): LoginHandle {
     content.replaceChildren();
     card.scrollTop = 0;
     if (view.kind === "checking" || view.kind === "joining") {
-      subtitle.textContent = view.kind === "checking" ? "Checking sign-in options…" : "Connecting…";
+      subtitle.textContent = view.kind === "checking" ? "Checking sign-in options…" : standalone ? "Verifying management access…" : "Connecting…";
       return;
     }
     const actions = document.createElement("div");
@@ -238,15 +247,20 @@ export function createLogin(opts: LoginOptions): LoginHandle {
     }
     const { methods, note } = view;
     if (methods.type === "hr") {
+      if (standalone) {
+        subtitle.textContent = "Standalone Map Studio is not yet available for greytHR sign-in. You can still enter the office.";
+        alternate.focus({ preventScroll: true });
+        return;
+      }
       subtitle.textContent = note ?? "Sign in with your greytHR account";
-      greytHrArea.insertBefore(avatarBlock, gtSubmit);
+      if (!standalone) greytHrArea.insertBefore(avatarBlock, gtSubmit);
       content.append(greytHrArea);
       gtIdInput.focus({ preventScroll: true });
       return;
     }
 
     const { providers, guest, company } = methods;
-    subtitle.textContent = note ?? (providers.length ? "Sign in with your work account" : "Step into the office");
+    subtitle.textContent = note ?? (providers.length ? "Sign in with your work account" : standalone ? "Design your office without taking a seat." : "Step into the office");
     if (company) {
       if (company === "unavailable") {
         subtitle.textContent = note ?? "Company sign-in is unavailable. You can still use another sign-in method.";
@@ -265,13 +279,19 @@ export function createLogin(opts: LoginOptions): LoginHandle {
       if (guest) {
         const divider = document.createElement("p");
         divider.className = "login-divider";
-        divider.textContent = "or continue as a guest";
+        divider.textContent = standalone ? "or use development mode" : "or continue as a guest";
         content.append(divider);
       }
     }
     if (guest) {
-      form.insertBefore(avatarBlock, submit);
-      content.append(form);
+      if (standalone) {
+        actions.append(button("Open Map Studio in development mode", () =>
+          flow.guest(view, { name: "Studio", department: DEPARTMENTS[0], avatarId: AVATAR_IDS[0] })));
+        content.append(actions);
+      } else {
+        form.insertBefore(avatarBlock, submit);
+        content.append(form);
+      }
     }
     (actions.querySelector("button") ?? nameInput).focus({ preventScroll: true });
   }
@@ -284,11 +304,15 @@ export function createLogin(opts: LoginOptions): LoginHandle {
       selectedAvatar = AVATAR_IDS[0];
       syncSwatches();
     },
-    authorize: provider => location.assign(base + "/api/auth/" + provider.id + "/login"),
-    join(profile) {
+    authorize: provider => {
+      const url = base + "/api/auth/" + provider.id + "/login";
+      location.assign(standalone ? studioSignInUrl(url, sessionStorage) : url);
+    },
+    join(profile, verifiedHrSession) {
       joiningOffice = true;
-      persistLoginProfile(profile, !!profile.token);
-      opts.onSubmit(profile);
+      if (!standalone) persistLoginProfile(profile, !!profile.token);
+      if (standalone && verifiedHrSession) opts.onSubmit(profile, true);
+      else opts.onSubmit(profile);
     },
   });
 
@@ -303,9 +327,8 @@ export function createLogin(opts: LoginOptions): LoginHandle {
     if (event.persisted) flow.restore();
   });
 
-  flow.open(loginReturn(location.hash, () => {
-    history.replaceState(null, "", location.pathname + location.search);
-  }));
+  const strip = () => history.replaceState(null, "", location.pathname + location.search);
+  flow.open(standalone ? studioLoginReturn(location.hash, strip, session) : loginReturn(location.hash, strip));
   return {
     hide() {
       resetHr();

@@ -1,0 +1,147 @@
+import { createLogin, type JoinSubmission } from "../ui/login";
+import { createMapStudio, type StudioLauncher } from "../ui/map-studio";
+import { tabSession } from "../auth/tab-session";
+import { serverHttpBase } from "../net/http-base";
+import { ManagementAccess, verifyManagement, type AccessState } from "./access";
+
+const messages = {
+  checking: "Checking management access…",
+  unavailable: "Management access could not be verified. You can export your local work and retry.",
+  denied: "Map Studio needs management access. Contact your office administrator or use a different account.",
+  expired: "Your session expired. Please sign in again.",
+  unsupported: "Standalone Map Studio is not yet available for greytHR sign-in. You can still enter the office.",
+  changed: "The account in this tab changed. Sign in to continue.",
+  allowed: "Design your office without taking a seat. Saved drafts do not change the live office.",
+};
+
+/** This route intentionally has no game, roster, media, matchmaking or presence
+ * controller. A manager uses the same protected editor as the live office. */
+export function bootStudio(): void {
+  document.body.classList.add("studio-route");
+  document.title = "Map Studio | Pixel Office";
+  const parent = document.getElementById("public-root")!;
+  const loginRoot = document.getElementById("login-root")!;
+  const base = serverHttpBase();
+  const session = tabSession();
+  parent.hidden = true;
+
+  const card = document.createElement("section");
+  card.className = "login-card studio-entry-card";
+  const title = document.createElement("h1");
+  title.className = "login-title";
+  title.textContent = "Map Studio";
+  const status = document.createElement("p");
+  status.className = "login-subtitle";
+  status.setAttribute("role", "status");
+  const actions = document.createElement("div");
+  actions.className = "login-form";
+  card.append(title, status, actions);
+  parent.append(card);
+
+  let editor: StudioLauncher | undefined;
+  let gate: ManagementAccess | undefined;
+  let token: string | null = null;
+  let reopen = true;
+
+  const button = (label: string, action: () => void, secondary = false) => {
+    const el = document.createElement("button");
+    el.type = "button";
+    el.className = "login-submit" + (secondary ? " login-secondary" : "");
+    el.textContent = label;
+    el.onclick = action;
+    return el;
+  };
+
+  function clear() {
+    gate?.dispose();
+    gate = undefined;
+    editor?.destroy();
+    editor = undefined;
+    parent.hidden = true;
+  }
+  function leave(confirmDirty: boolean): boolean {
+    if (confirmDirty && editor?.dirty && !confirm("Leave Map Studio and discard unsaved edits?")) return false;
+    clear();
+    return true;
+  }
+  function openEditor() {
+    try { gate?.check(); } catch { return; }
+    editor?.open();
+  }
+
+  function show(state: AccessState) {
+    status.textContent = messages[state.kind];
+    actions.replaceChildren();
+    parent.hidden = false;
+    if (state.kind === "allowed") {
+      if (!editor) {
+        editor = createMapStudio(parent, {
+          mountTrigger: false, storage: { base, token, guard: gate },
+          onOpenChange: () => {},
+        });
+      }
+      actions.append(button("Open map editor", openEditor));
+      if (reopen) {
+        reopen = false;
+        openEditor();
+      }
+    } else if (state.kind === "changed") {
+      // Never leave the previous account's cached draft/export available.
+      editor?.destroy();
+      editor = undefined;
+      actions.append(button("Return to sign-in", () => location.replace("/studio")));
+      return;
+    } else if (state.kind !== "checking") {
+      editor?.close();
+      if (editor?.dirty) actions.append(button("Export local copy", () => {
+        if (gate?.sameAccount()) editor?.exportCopy();
+      }));
+      if (state.kind === "unavailable") actions.append(button("Retry verification", () => {
+        reopen = true;
+        void gate?.refresh();
+      }));
+    }
+    // Closing an editor has no other effect. Joining needs an explicit action.
+    actions.append(button("Enter office", () => {
+      if (leave(true)) location.assign("/app");
+    }, true));
+    actions.append(button(token ? "Sign out / return to sign-in" : "Return to sign-in", () => {
+      const ownedToken = token;
+      const linkedHr = gate?.linkedHrForLogout() ?? false;
+      if (!leave(true)) return;
+      // Explicit sign-out of a verified HR owner retires only that owner's
+      // local grant. This never enables Studio or logs out another device.
+      login.recover("logout", ownedToken ?? undefined, linkedHr);
+      token = null;
+    }, true));
+  }
+
+  function start(profile: JoinSubmission, verifiedHrSession?: true) {
+    clear();
+    login.hide();
+    token = profile.token ?? null;
+    reopen = true;
+    const ownedToken = token;
+    gate = new ManagementAccess(ownedToken, session,
+      signal => verifyManagement(base, ownedToken, signal), show, verifiedHrSession);
+    void gate.refresh();
+  }
+
+  const login = createLogin({ parent: loginRoot, destination: "studio", session, onSubmit: start });
+  window.addEventListener("pagehide", () => {
+    if (editor?.isOpen) reopen = true;
+    editor?.close();
+    gate?.suspend();
+  });
+  window.addEventListener("pageshow", e => {
+    if (e.persisted) void gate?.refresh();
+  });
+  window.addEventListener("storage", () => { gate?.sameAccount(); });
+  window.addEventListener("focus", () => { void gate?.refresh(); });
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible") void gate?.refresh();
+  });
+  setInterval(() => {
+    if (document.visibilityState === "visible") void gate?.refresh();
+  }, 60000);
+}

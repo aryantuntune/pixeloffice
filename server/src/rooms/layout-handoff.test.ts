@@ -1,3 +1,8 @@
+import express from "express";
+import { randomUUID } from "node:crypto";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
+import { createPublishingMapsRouter } from "../http/maps.routes";
 import { ClientState, type Client } from "colyseus";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -121,6 +126,77 @@ function meeting(): MeetingInfo {
 }
 
 describe("publication with real office rooms", () => {
+  it("lets HTTP-only first-office management remain empty and respects a later same-manager seat", async () => {
+    const room = create();
+    const jwt = container.authConfig.jwt;
+    const manager = jwt.sign({ sub: "google:fixture-manager", role: "admin", name: "Fixture Manager", email: "manager@example.invalid" });
+    const member = jwt.sign({ sub: "google:fixture-member", role: "member", name: "Fixture Member", email: "member@example.invalid" });
+    const app = express();
+    // Exercise publication only inside this disposable fixture: production
+    // composition continues to mount the draft-only router.
+    app.use("/api/maps", createPublishingMapsRouter(layouts, { jwt, authRequired: true }));
+    const http = createServer(app);
+    await new Promise<void>(resolve => http.listen(0, "127.0.0.1", resolve));
+    const base = "http://127.0.0.1:" + (http.address() as AddressInfo).port + "/api/maps";
+    const request = async (path: string, credential = manager, method = "GET", data?: unknown) => {
+      const response = await fetch(base + path, {
+        method, headers: { Authorization: "Bearer " + credential, "Content-Type": "application/json" },
+        body: data === undefined ? undefined : JSON.stringify(data),
+      });
+      return { status: response.status, data: await response.json() };
+    };
+    const people = () => room.listPlayers().filter(person => !person.isNpc);
+    try {
+      const active = await request("/studio/active");
+      expect(active.status).toBe(200);
+      expect((await request("/studio/active", member)).status).toBe(403);
+      expect(people()).toEqual([]);
+      const building = {
+        id: "new-company", name: "New headquarters", schemaVersion: 1, entryFloorId: "ground", arrivalPolicy: "desk-first",
+        floors: [{
+          id: "ground", name: "Atrium", index: 0, width: 9, height: 7, spawn: { x: 4, y: 3 },
+          solid: Array.from({ length: 7 }, () => Array<boolean>(9).fill(false)),
+          walls: [], portals: [], desks: [], areas: [], furniture: [], anchors: {},
+        }],
+      };
+      const saved = await request("/draft", manager, "PUT", {
+        building, expectedDraftRevision: 0, storeId: active.data.storeId,
+      });
+      expect(saved.status).toBe(201);
+      expect(people()).toEqual([]);
+      expect(layouts.active.revision).toBe(active.data.revision);
+      const review = await request("");
+      expect(review.data.publicationEnabled).toBe(true);
+      const intent = { id: building.id, storeId: active.data.storeId, expectedActiveRevision: active.data.revision,
+        expectedDraftRevision: saved.data.draftRevision, operationId: randomUUID() };
+      // The exact manager account now enters in a separate tab. It must retain
+      // the same safeguards as everyone else between review and confirmation.
+      const occupied = socket(room, "separate-office-tab");
+      await room.onJoin(occupied.client, { ...profile, token: manager });
+      room.clock.tick();
+      expect(people().map(person => person.userId)).toEqual(["google:fixture-manager"]);
+      const position = structuredClone(people()[0]);
+      occupied.send.mockClear();
+      expect(await request("/publish", manager, "POST", intent)).toMatchObject({
+        status: 409, data: { code: "LAYOUT_IN_USE", reason: "POSITION" },
+      });
+      expect(people()[0]).toEqual(position);
+      expect(occupied.send).not.toHaveBeenCalledWith(S2C.BUILDING_UPDATED, expect.anything());
+      room.onLeave(occupied.client);
+      expect(people()).toEqual([]);
+      expect(layouts.active.revision).toBe(active.data.revision); // never auto-publishes
+      expect(await request("/publish", manager, "POST", { ...intent, operationId: randomUUID() }))
+        .toMatchObject({ status: 200, data: { applied: true } });
+      expect(people()).toEqual([]);
+      const fresh = socket(room, "explicit-enter-office");
+      await room.onJoin(fresh.client, { ...profile, token: manager });
+      room.clock.tick();
+      expect(people()).toMatchObject([{ userId: "google:fixture-manager", floorId: "ground", x: 4, y: 3 }]);
+    } finally {
+      await new Promise<void>(resolve => http.close(() => resolve()));
+    }
+  });
+
   it("blocks new and in-flight joins throughout drain and requires every room to detach", async () => {
     const room = create(), other = create();
     await join(room, "here");
