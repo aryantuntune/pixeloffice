@@ -48,6 +48,7 @@ async function main() {
     { name: "authority", key: "TEST_AUTHORITY_DATABASE_URL" },
     { name: "enterprise", key: "TEST_ENTERPRISE_DATABASE_URL" },
     { name: "startup", key: "TEST_ENTERPRISE_STARTUP_DATABASE_URL" },
+    { name: "runtime", key: "TEST_ENTERPRISE_RUNTIME_DATABASE_URL" },
   ].map(item => ({
     ...item, database: `pixeloffice_${item.name}_test_${nonce}`,
     role: `po_${item.name}_${nonce}`, pass: password(),
@@ -88,7 +89,7 @@ async function main() {
       // Only the enterprise entry process actually runs its production
       // bootstrap. Give that fixture role its own empty default $user schema,
       // never write an application's public/schema or another fixture's data.
-      if (d.name === "enterprise" || d.name === "startup") {
+      if (d.name === "enterprise" || d.name === "startup" || d.name === "runtime") {
         await client.query(`CREATE SCHEMA ${ident(d.role)} AUTHORIZATION ${ident(d.role)}`);
       }
     });

@@ -18,6 +18,7 @@ const DIAGNOSTICS = {
   "layout.recovery_failed": "warn",
   "postgres.client_failed": "error",
   "postgres.health_failed": "error",
+  "postgres.readiness_unverified": "warn",
   "postgres.migration_fallback": "warn",
   "redis.client_failed": "error",
   "redis.health_failed": "error",

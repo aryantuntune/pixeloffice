@@ -27,7 +27,7 @@ import cors from "cors";
 import { Server } from "colyseus";
 import { WebSocketTransport } from "@colyseus/ws-transport";
 import { DEFAULT_SERVER_PORT, ROOM_NAME } from "@pixeloffice/shared";
-import { transportLogger } from "./logging/logger";
+import { diagnostic, transportLogger } from "./logging/logger";
 import { OfficeRoom } from "./rooms/office.room";
 import { createAdminRouter } from "./http/admin.routes";
 import { createMapsRouter } from "./http/maps.routes";
@@ -43,13 +43,15 @@ import { installShutdown } from "./lifecycle/shutdown";
 import { emailForName } from "./integrations/hr/mock-greythr.adapter";
 import { container, initContainer } from "./container";
 import { createDeploymentReadiness, trustProxyEnabled } from "./deployment/readiness";
+import { DatabaseReadinessMonitor } from "./deployment/database-readiness";
 import { createAdmissionGate, installAdmissionServerGate } from "./deployment/admission-gate";
 import { EnterpriseDatabaseConfigurationError, EnterpriseStorageError } from "./persistence/enterprise-database-config";
 
 const PORT = readPort();
 
 async function main(): Promise<void> {
-  const deployment = createDeploymentReadiness(process.env, container);
+  let databaseMonitor: DatabaseReadinessMonitor | undefined;
+  const deployment = createDeploymentReadiness(process.env, container, () => databaseMonitor?.fresh === true);
   if (deployment.preflightErrors.length) {
     for (const message of deployment.preflightErrors) console.error("[PixelOffice] " + message);
     process.exitCode = 1;
@@ -59,6 +61,13 @@ async function main(): Promise<void> {
   // vars this is a no-op (in-memory) in demo/legacy. Enterprise requires the
   // durable database and refuses startup on connection/schema/layout failure.
   await initContainer();
+  if (process.env.OFFICE_DEPLOYMENT_PROFILE === "enterprise") {
+    const database = container.database;
+    if (!database) throw new EnterpriseStorageError("connection");
+    databaseMonitor = new DatabaseReadinessMonitor(() => database.health(false), {
+      unavailable: () => diagnostic("postgres.readiness_unverified"),
+    });
+  }
   const admission = createAdmissionGate(process.env, () => deployment.status().ready);
   container.admissionAllowed = admission;
   if (!deployment.status().admissionReady) {
@@ -267,6 +276,10 @@ async function main(): Promise<void> {
   }
   gameServer.define(ROOM_NAME, OfficeRoom);
 
+  // Do not extend the already bounded startup with another awaited query.
+  // The listener is initially live but unready (and a configured marker gate
+  // remains closed) until an actual fresh durable connectivity observation.
+  databaseMonitor?.start();
   // Keep the binding visible without disclosing host addresses.
   httpServer.listen(PORT, () => {
     console.log(`[PixelOffice] listening on all interfaces, port ${PORT} (ws room "${ROOM_NAME}", REST under /api)`);
@@ -281,7 +294,10 @@ async function main(): Promise<void> {
   gameServer.onShutdown(() => { drained = true; });
   installShutdown({
     layouts: {
-      beginDrain: () => container.layouts.beginDrain(),
+      beginDrain: () => {
+        databaseMonitor?.stop();
+        return container.layouts.beginDrain();
+      },
       transportDrained: () => drained,
       releaseAfterDrain: () => container.layouts.releaseAfterDrain(),
     },

@@ -49,6 +49,7 @@ const required = new Map([
   ]],
   ["src/deployment/admission-gate.test.ts", ["blocks actual HTTP, matchmaking and raw websocket upgrades", "lingering open permit"]],
   ["src/deployment/startup-durable.postgres.test.ts", ["held migration startup", "held identity startup", "held layout startup"]],
+  ["src/deployment/runtime-readiness.postgres.test.ts", ["drops and stalls already-open PostgreSQL streams, closes ready admission and recovers only on a fresh real probe"]],
 ]);
 export function verifyPostgresReport(report) {
   if (report?.success !== true || !Array.isArray(report.testResults) || report.numTotalTests < 1 ||
@@ -62,7 +63,7 @@ export function verifyPostgresReport(report) {
     const minimum = path.endsWith("/office-authority-schema.postgres.test.ts") ? 20 :
       path.endsWith("/owned-calendar-grants.postgres.test.ts") ? 7 :
       path.endsWith("/owned-calendar-grant-schema.postgres.test.ts") ? 20 : 1;
-    const exact = path.endsWith("/owned-calendar-grant-schema.postgres.test.ts") || path.endsWith("/owned-calendar-grants.postgres.test.ts");
+    const exact = path.endsWith("/owned-calendar-grant-schema.postgres.test.ts") || path.endsWith("/owned-calendar-grants.postgres.test.ts") || path.endsWith("/runtime-readiness.postgres.test.ts");
     if (!Array.isArray(cases) || cases.length < minimum || cases.some(result => result.status !== "passed") ||
         (exact && (cases.length !== markers.length || new Set(cases.map(result=>String(result.fullName))).size!==cases.length)) ||
         markers.some(marker => exact ? cases.filter(result=>String(result.fullName).includes(marker)).length!==1 :

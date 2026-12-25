@@ -79,9 +79,17 @@ local demo mode remains ready.
 * `GET /api/health` is open, uncached process liveness. A running but unready
   server still answers 200 with `{"ok":true,"ready":false}`.
 * `GET /api/ready` is open, uncached readiness. It combines the existing layout
-  storage gate and the effective admission gate. It answers 503 until both are
-  satisfied, or 200 with `{"ready":true}` when they are. The public response
-  reveals neither credentials nor provider details.
+  storage gate, effective admission gate and (in enterprise) a fresh successful
+  round trip through the configured PostgreSQL pool. It answers 503 until all
+  applicable checks pass, or 200 with `{"ready":true}` when they do. The public
+  response reveals neither credentials nor provider details. After successful
+  bounded initialization, the new connectivity observation starts unverified;
+  a non-overlapping probe runs five seconds after the previous settles, and a
+  successful result expires at ten seconds from dispatch (not completion).
+  Failure, a stale/stalled probe or drain withdraws readiness, without another
+  SQL query per HTTP readiness check. A configured open admission marker still
+  requires readiness; the probe never opens a marker or disconnects existing
+  sessions. Markerless deployments must enforce the external readiness route.
 * An invalid enterprise security preflight exits nonzero before the HTTP/WS
   listener starts. Enterprise connection, migration, user-schema or layout
   initialization failure also refuses startup rather than serving temporary
@@ -101,6 +109,7 @@ Check the public HTTPS endpoint and the private local probe. Verify two
 assigned administrators can sign in afresh, a normal assigned member cannot
 administer, an unassigned account is refused, and a guest cannot join. Check
 that your reverse proxy does not expose the Node port. Readiness does not
-prove external provider availability, live connectivity, TLS termination,
-correct IdP assignments, or end-to-end account enrollment. Those remain
+prove continuous PostgreSQL availability, ongoing schema/write privileges,
+external provider availability, TLS termination, correct IdP assignments, or
+end-to-end account enrollment. Those remain
 operator acceptance checks and must use a disposable test office first.

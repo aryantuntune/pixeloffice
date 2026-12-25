@@ -168,17 +168,21 @@ export class Database {
 
   /**
    * Verify connectivity. Resolves true on a successful round-trip, false on any
-   * failure (never throws) so callers can degrade to in-memory cleanly.
+   * failure so callers can fail closed or select the documented legacy fallback.
+   * Runtime monitoring owns its bounded outage diagnostic instead of one log
+   * per repeated health query.
    */
-  async health(): Promise<boolean> {
+  async health(reportFailure = true): Promise<boolean> {
     try {
-      // Bound an enterprise startup probe even if the TLS-connected backend
+      // Bound an enterprise probe even if the TLS-connected backend
       // stalls without replying. pg-pool discards a client on query error.
       const probe = { text: "SELECT 1", query_timeout: 5000 };
       await this.pool.query(this.enterprise ? probe : "SELECT 1");
       return true;
     } catch {
-      diagnostic("postgres.health_failed");
+      // The periodic readiness monitor reports its own bounded outage state;
+      // startup and other ordinary callers retain this fixed diagnostic.
+      if (reportFailure) diagnostic("postgres.health_failed");
       return false;
     }
   }
