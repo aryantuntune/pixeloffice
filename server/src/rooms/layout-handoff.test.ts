@@ -226,6 +226,42 @@ describe("publication with real office rooms", () => {
     expect((await join(rooms[2], "after")).welcome.building.revision).toBe(2);
   });
 
+  it("rejects delayed steps and stops from a previous publication or floor even when in range", async () => {
+    const room = create();
+    const { client, send, snap, welcome } = await join(room, "walker");
+    const lift = plan.floors[2].portals[0];
+    const from = { x: lift.x - 1, y: lift.y, dir: "up" as const, floorId: snap.floorId };
+    Object.assign(snap, from);
+    const step = { x: lift.x, y: lift.y, dir: "right", moving: true, floorId: from.floorId } as const;
+    plan.name = "After the step was sent";
+    await layouts.publish(await draft());
+    const layoutRevision = layouts.active.revision;
+    const old = welcome.building.revision;
+    expect(old).toBeLessThan(layoutRevision);
+    send.mockClear();
+    const activity = vi.spyOn(container.presence, "activity");
+    room["handleMove"](client, { ...step, layoutRevision: old });
+    room["handleMove"](client, { ...step, layoutRevision: old, x: from.x, moving: false });
+    room["handleMove"](client, { ...step, layoutRevision, floorId: lift.toFloorId });
+    expect(activity).not.toHaveBeenCalled();
+    expect(snap).toMatchObject(from);
+    expect(send.mock.calls).toEqual(Array(3).fill([
+      S2C.PLAYER_TELEPORTED, { sessionId: "walker", x: from.x, y: from.y,
+        supersededBy: { revision: layoutRevision, floorId: from.floorId } },
+    ]));
+    room["handleMove"](client, { ...step, layoutRevision });
+    expect(snap.floorId).toBe(lift.toFloorId);
+    expect(send).toHaveBeenCalledWith(S2C.FLOOR_CHANGED, expect.objectContaining({ selfFloorId: lift.toFloorId }));
+    const landing = { ...snap };
+    // Same revision and numeric coordinates, but the sender was still looking at the old floor.
+    room["handleMove"](client, { ...step, layoutRevision, x: landing.x, y: landing.y, dir: "left", moving: false });
+    expect(snap).toEqual(landing);
+    expect(send).toHaveBeenLastCalledWith(S2C.PLAYER_TELEPORTED, {
+      sessionId: "walker", x: landing.x, y: landing.y,
+      supersededBy: { revision: layoutRevision, floorId: landing.floorId },
+    });
+  });
+
   it("keeps the actual reserved cabin after a walk and a same-ID calendar edit", async () => {
     const room = create();
     const current = meeting();

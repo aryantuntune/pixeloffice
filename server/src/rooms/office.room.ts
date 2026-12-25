@@ -17,13 +17,13 @@
 
 import { ClientState, ErrorCode, Room, ServerError, type Client } from "colyseus";
 import type { Arrival, Occupancy } from "../maps/arrival.service";
+import { matchesView, validStep } from "../maps/movement";
 import {
   C2S,
   EMOTES,
   S2C,
   AVATAR_IDS,
   DEPARTMENTS,
-  isWalkable,
   portalAt,
   PresenceState,
   type AvatarId,
@@ -856,26 +856,18 @@ export class OfficeRoom extends Room {
     const map = this.floors.get(floorId);
     if (!map) return;
 
-    const x = payload?.x;
-    const y = payload?.y;
-    const dir = payload?.dir;
-    const moving = !!payload?.moving;
-
-    const valid =
-      !container.layouts.paused &&
-      Number.isInteger(x) &&
-      Number.isInteger(y) &&
-      isValidDir(dir) &&
-      isWalkable(map, x, y) &&
-      manhattan(snap.x, snap.y, x, y) <= 1;
-
-    if (!valid) {
+    if (container.layouts.paused || !validStep(map, this.layout.revision, snap, payload)) {
       // Reject: snap the offending client back to our authoritative position.
       const tp: PlayerTeleportedPayload = { sessionId: client.sessionId, x: snap.x, y: snap.y };
+      if (payload && !matchesView(floorId, this.layout.revision, payload)) {
+        tp.supersededBy = { revision: this.layout.revision, floorId };
+      }
       client.send(S2C.PLAYER_TELEPORTED, tp);
       return;
     }
 
+    const { x, y, dir } = payload;
+    const moving = !!payload.moving;
     container.presence.activity(client.sessionId, Date.now());
 
     // The browser predicts a step. Keep the last confirmed tile until there
@@ -2185,14 +2177,6 @@ export class OfficeRoom extends Room {
     }
     return false;
   }
-}
-
-function manhattan(ax: number, ay: number, bx: number, by: number): number {
-  return Math.abs(ax - bx) + Math.abs(ay - by);
-}
-
-function isValidDir(dir: unknown): dir is Direction {
-  return dir === "up" || dir === "down" || dir === "left" || dir === "right";
 }
 
 /**

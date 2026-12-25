@@ -78,6 +78,9 @@ export interface JoinOptions {
 
 /** Sent on every committed tile step and when the avatar stops. */
 export interface MovePayload {
+  /** Where the client actually committed this step. Both absent on older clients. */
+  layoutRevision?: number;
+  floorId?: string;
   x: number; // tile coords
   y: number;
   dir: Direction;
@@ -324,6 +327,9 @@ export interface PlayerMovedPayload {
 
 /** Server moved a player instantly (e.g. user clicked Join on an event/meeting). */
 export interface PlayerTeleportedPayload {
+  /** A rejected step came from an obsolete view. When this baseline has
+   * already arrived, it owns the correction and later user input wins. */
+  supersededBy?: { revision: number; floorId: string };
   sessionId: string;
   x: number;
   y: number;
