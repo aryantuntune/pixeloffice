@@ -2,12 +2,13 @@ import { areaAt, type BuildingJSON, type Floor, type Furniture, type TilePos } f
 import { replaceFloor } from "./document";
 import { entryFor, furnitureSize, type FurnitureOptions } from "./furniture-catalog";
 import { FurnitureFit } from "./furniture-fit";
+import { isCoveringKind } from "./floor-covering";
 import { itemKey, itemsFor, type Item } from "./items";
 import type { Placement, PlacementEdit, PlacementPreview } from "./placement";
 
-function artwork(options: FurnitureOptions, { x, y }: TilePos): Furniture[] {
+function artwork(options: FurnitureOptions, { x, y }: TilePos, preserveImportedSolid = false): Furniture[] {
   const { kind, w, h, solid, count } = options;
-  const { dx, dy } = furnitureSize(options);
+  const { dx, dy } = furnitureSize(options, preserveImportedSolid);
   return Array.from({ length: count }, (_, i) => ({ kind, w, h, solid, x: x + i * dx, y: y + i * dy }));
 }
 
@@ -64,7 +65,8 @@ export function adjustFurniture(plan: BuildingJSON, item: Item, options: Furnitu
   if (prior.w === options.w && prior.h === options.h && prior.solid === options.solid) {
     return { plan, selection, message: "Item unchanged." };
   }
-  const pieces = artwork(options, prior);
+  const preserveImportedSolid = isCoveringKind(prior.kind) && prior.solid === true;
+  const pieces = artwork(options, prior, preserveImportedSolid);
   const { problem, next } = new FurnitureFit(plan, floor, items, options, source).propose(pieces);
   if (!next) throw new Error(problem!);
   return { plan: replaceFloor(plan, floor, next), selection, message: "Furniture updated." };
