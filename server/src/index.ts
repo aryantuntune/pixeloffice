@@ -32,6 +32,7 @@ import { OfficeRoom } from "./rooms/office.room";
 import { createAdminRouter } from "./http/admin.routes";
 import { createMapsRouter } from "./http/maps.routes";
 import { createLocationRouter } from "./http/location.routes";
+import { createCompanyRouter } from "./http/company.routes";
 import { createAuthRouter } from "./http/auth.routes";
 import { createHrRouter, type SessionUser } from "./http/hr.routes";
 import { createLiveKitRouter } from "./http/livekit.routes";
@@ -109,6 +110,9 @@ async function main(): Promise<void> {
   // Rate-limit before parsing. Layouts guard their larger JSON parser
   // separately so unrelated endpoints keep Express's normal body limit.
   app.use("/api/maps", createMapsRouter(container.layouts, container.authConfig));
+  if (container.companySignIn) {
+    app.use("/api/auth/company", createCompanyRouter(container.companySignIn));
+  }
   app.use(express.json());
 
   // Admin REST (events / meetings / broadcast / users / health). The router
@@ -130,6 +134,7 @@ async function main(): Promise<void> {
     createAuthRouter({
       config: container.authConfig,
       users: container.users,
+      companySignIn: container.companySignIn,
       // greytHR login routes — present only when greytHR login is enabled.
       ...(container.greytHrAuth && container.greytHrLoginConfig
         ? {
