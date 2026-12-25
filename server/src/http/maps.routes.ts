@@ -3,7 +3,7 @@ import { Router, json, type Request, type RequestHandler, type Response } from "
 import { BuildingParseError, isLayoutId, isLayoutStoreId, LAYOUT_LIMITS, type LayoutOverview, type StudioActive } from "@pixeloffice/shared";
 import type { AuthConfig } from "../auth/auth-config";
 import { createAdminGuard, requireAuth } from "../auth/middleware";
-import { LayoutConflict, LayoutRequestError } from "../maps/layout-repository";
+import { LayoutCompatibilityError, LayoutConflict, LayoutRequestError } from "../maps/layout-repository";
 import { LayoutStorageError } from "../maps/layout-store";
 import type { LiveLayouts } from "../maps/live-layout.service";
 import { canPublish, publishFromStudio, type PublishingOffice } from "./publication";
@@ -27,6 +27,10 @@ function handle(action: (req: Request, res: Response) => Promise<void>): Request
         res.status(409).json({
           code: error.code, currentRevision: error.currentRevision,
           error: "The saved revision changed. Keep your work and reload or save a copy.",
+        });
+      } else if (error instanceof LayoutCompatibilityError) {
+        res.status(409).json({
+          code: error.code, error: "The stored layout needs a compatible server. Keep your work and contact the office administrator.",
         });
       } else if (error instanceof LayoutRequestError) {
         if (error.code === "UPGRADE_REQUIRED") upgrade(res);
@@ -145,10 +149,17 @@ function routes(layouts: DraftAccess, auth: MapAuth, publisher?: PublishingOffic
   // draft, never overwrite an existing one or change the live layout.
   router.get("/:id", handle((req, res) => readDraft(req.params.id, res)));
   router.post("/", document, handle(async (req, res) => {
-    if (!matches(req.body?.storeId, res)) return;
+    let rawDocument: unknown = req.body;
+    // Only the already supported, validated transport field may be removed
+    // from this raw legacy document. Do not unwrap or project other keys.
+    if (req.body && typeof req.body === "object" && !Array.isArray(req.body) && Object.hasOwn(req.body, "storeId")) {
+      if (!matches(req.body.storeId, res)) return;
+      const { storeId: _observed, ...raw } = req.body;
+      rawDocument = raw;
+    }
     let saved;
     try {
-      saved = await drafts.save(req.body, 0);
+      saved = await drafts.save(rawDocument, 0);
     } catch (error) {
       if (error instanceof LayoutConflict) return upgrade(res);
       throw error;

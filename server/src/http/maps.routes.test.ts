@@ -102,6 +102,49 @@ describe("active geometry and draft administration", () => {
     expect((await request("/", "")).data).toMatchObject({ storageMode: "memory", activeId: active.id, activeRevision: 1 });
   });
 
+  it("rejects unsupported fields in both draft writes and raw legacy creates, not their transport store ID", async () => {
+    const { active, drafts, request }=await serve();
+    const { storeId }=(await request("/studio/active")).data;
+    const future=structuredClone(active.building);
+    Object.assign(future.floors[0].furniture[0],{ facing:"east", future:{private:"synthetic-private-value"} });
+    const put=await request("/draft",admin,"PUT",{storeId,building:future,expectedDraftRevision:1});
+    expect(put).toMatchObject({status:400,data:{code:"INVALID_LAYOUT",details:[{code:"UNSUPPORTED_FIELD"}]}});
+    expect(JSON.stringify(put.data)).not.toContain("synthetic-private-value");
+    expect(await request("",admin,"POST",{...active.building,id:"legacy-extra",storeId:randomUUID(),extra:future}))
+      .toMatchObject({status:409,data:{code:"STORE_CHANGED"}});
+    expect(await request("",admin,"POST",{...active.building,id:"legacy-extra",storeId,extra:future}))
+      .toMatchObject({status:400,data:{code:"INVALID_LAYOUT",details:[{code:"UNSUPPORTED_FIELD"}]}});
+    expect((await request("",admin,"POST",[])).status).toBe(400);
+    expect(await request("",admin,"POST",{...active.building,id:"legacy-known",storeId}))
+      .toMatchObject({status:201,data:{id:"legacy-known",draftRevision:1}});
+    expect((await request("/draft?id=legacy-known")).data.building).not.toHaveProperty("storeId");
+    expect(await drafts.draft("legacy-extra")).toBeNull();
+    expect(await drafts.draft(active.id)).toMatchObject({draftRevision:1,building:active.building});
+    expect((await request("/active",member)).data).toEqual({revision:1,building:active.building});
+  });
+
+  it("does not project a stored incompatible draft or allow a current revision to replace it", async () => {
+    const store=new MemoryLayoutStore(), repo=new VersionedLayouts(store);
+    const {active}=await openLayouts({},null);
+    await repo.initialize(active.building);
+    const future=structuredClone(active.building);
+    Object.assign(future.floors[0].furniture[0],{facing:"north"});
+    await store.transaction(tx=>tx.putDraft({building:future,draftRevision:2}));
+    const before=JSON.stringify(await store.draft(active.id));
+    const {request}=await serve(true,false,{repository:repo,active});
+    const {storeId}=(await request("/studio/active")).data;
+    expect(await request("/draft?id="+encodeURIComponent(active.id))).toMatchObject({status:409,data:{code:"UPGRADE_REQUIRED"}});
+    const body={building:active.building,storeId,expectedDraftRevision:2};
+    expect(await request("/draft",admin,"PUT",{...body,expectedDraftRevision:1}))
+      .toMatchObject({status:409,data:{code:"DRAFT_CONFLICT",currentRevision:2}});
+    expect(await request("/draft",admin,"PUT",body)).toMatchObject({status:409,data:{code:"UPGRADE_REQUIRED"}});
+    expect(await request("/restore",admin,"POST",{id:active.id,storeId,revision:1,expectedDraftRevision:2}))
+      .toMatchObject({status:409,data:{code:"UPGRADE_REQUIRED"}});
+    expect(JSON.stringify(await store.draft(active.id))).toBe(before);
+    expect((await request("/active",member)).data).toEqual({revision:1,building:active.building});
+    expect(await repo.history(active.id)).toHaveLength(1);
+  });
+
   it("allows one editor to win a race and restores an earlier publication into a draft only", async () => {
     const { active, request } = await serve();
     const save = (name: string) => request("/draft", admin, "PUT", {
@@ -274,7 +317,8 @@ async function publishing(authRequired = true, degraded = false) {
       spawn: { x: 1, y: 1 },
     }],
   };
-  const drafts = new VersionedLayouts(new MemoryLayoutStore(), degraded);
+  const store = new MemoryLayoutStore();
+  const drafts = new VersionedLayouts(store, degraded);
   const first = await drafts.initialize(plan);
   const events = new EventService();
   const live = new LiveLayoutService(
@@ -304,7 +348,7 @@ async function publishing(authRequired = true, degraded = false) {
     return position;
   }
   const a = register("a", 0, 0), b = register("b", 3, 3);
-  return { live, office, request, plan, drafts, intent, post, save, log, a, b };
+  return { live, office, request, plan, drafts, store, intent, post, save, log, a, b };
 }
 
 describe("explicit publication of a saved revision", () => {
@@ -337,6 +381,25 @@ describe("explicit publication of a saved revision", () => {
     expect(office.publish).not.toHaveBeenCalled();
     await save();
     expect((await post(intent, token("superadmin"))).status).toBe(200);
+  });
+
+  it("refuses an incompatible stored publication candidate with a definite upgrade response before preflight", async () => {
+    const { plan, intent, post, store, live, log } = await publishing();
+    const future = { ...plan, name: "Future layout" };
+    Object.assign(future, { unknown: { value: "synthetic-private-value" } });
+    await store.transaction(tx => tx.putDraft({ building: future, draftRevision: 2 }));
+    const before = JSON.stringify(await store.draft(plan.id));
+    const result = await post();
+    expect(result.status).toBe(409);
+    expect(result.data).toEqual({
+      code: "UPGRADE_REQUIRED",
+      error: "The stored layout needs a compatible server. Keep your work and contact the office administrator.",
+    });
+    expect(JSON.stringify(await store.draft(plan.id))).toBe(before);
+    expect(await store.transaction(tx => tx.receipt(intent.operationId))).toBeNull();
+    expect(live.active.revision).toBe(1);
+    expect(live.paused).toBe(false);
+    expect(log).toEqual([]);
   });
 
   it("adopts both rooms before notifying either, replays an old receipt and never moves a person", async () => {

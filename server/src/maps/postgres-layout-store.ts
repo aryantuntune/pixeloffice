@@ -127,11 +127,13 @@ class Transaction extends Reader implements LayoutTransaction {
     return rows.length ? number(rows[0].revision) : 0;
   }
 
-  async draftRevision(id: string) {
-    const { rows } = await this.query(
-      "SELECT draft_revision FROM office_layout_drafts WHERE id = $1 FOR UPDATE", [id],
+  async draftForUpdate(id: string): Promise<LayoutDraft | null> {
+    const { rows: [row] } = await this.query(
+      "SELECT draft_revision, document FROM office_layout_drafts WHERE id = $1 FOR UPDATE", [id],
     );
-    return rows.length ? number(rows[0].draft_revision) : 0;
+    // The repository compares the revision first, then validates the
+    // exact locked document, including its identity, before replacing it.
+    return row ? { draftRevision: number(row.draft_revision), building: row.document } : null;
   }
 
   async receipt(operationId: string): Promise<PublicationReceipt | null> {

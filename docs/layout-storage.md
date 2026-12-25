@@ -36,7 +36,9 @@ For draft saves and restores, older API clients may omit `storeId`. They still c
 
 The document limit is 4 MiB of compact UTF-8 JSON. The upload endpoint allows another 1 KiB for the request envelope. Use compact JSON. The larger parser runs only after authorization. Invalid documents return 400 with validation details, oversized bodies return 413 and missing plans or versions return 404. On a 409 draft conflict, keep a local copy, inspect `currentRevision`, and reload or save under a fresh ID. For a 503 storage failure, keep the local document and re-read the draft before trying another write. An interrupted response may have followed a successful commit.
 
-A legacy `POST /` with a raw building can only create a draft with an unused ID. Existing IDs and all legacy `POST /:id/activate` requests return 409 with `UPGRADE_REQUIRED`. Older Studio builds used the same sequence for preview and activation, so the server cannot infer a publication decision. Export any open edits before upgrading. Use the explicit draft endpoint for IDs that overlap route names.
+Draft documents must round-trip through the server's supported format. A submitted unsupported field returns 400 with `INVALID_LAYOUT` and a bounded `UNSUPPORTED_FIELD` validation detail. A stored draft or historical publication requiring a newer or otherwise incompatible format returns 409 with `UPGRADE_REQUIRED`; even a matching revision or explicit restore does not authorize overwriting such a document. No new revision is created. Keep local exports and use a server compatible with the authoritative stored format. Shape-safe incomplete geometry can still be saved and repaired; publication requires a playable layout.
+
+A legacy `POST /` with a raw building can only create a draft with an unused ID. An optional validated `storeId` is transport metadata, not part of that building. Other unsupported document fields are rejected, just as on the versioned endpoint. Existing IDs and all legacy `POST /:id/activate` requests return 409 with `UPGRADE_REQUIRED`. Older Studio builds used the same sequence for preview and activation, so the server cannot infer a publication decision. Export any open edits before upgrading. Use the explicit draft endpoint for IDs that overlap route names.
 
 This stage exposes draft administration only. The server reports `publicationEnabled: false`. Rooms participate in the internal handoff described below. The server enforces one registered publisher for the internal handoff. [Map Studio](office-layout.md#save-and-recover-drafts) saves only on an explicit action. It supports independent JSON export even when draft storage is unavailable.
 
@@ -44,7 +46,9 @@ This stage exposes draft administration only. The server reports `publicationEna
 | --- | --- |
 | `memory` | No database was requested. Restarting discards every edit. |
 | `postgres` | Layouts share the users database pool. Run both migrations when automatic migration is off. |
-| `degraded` | A database was requested but the connection, layout schema or active document was unavailable. The temporary office accepts drafts only. Export edits, repair storage and restart. Reconcile changes explicitly against the recovered draft. There is no automatic upload. |
+| `degraded` | A database was requested but its connection or layout access was unavailable, without establishing a readable active document. The temporary office accepts drafts only. Export edits, repair storage and restart. Reconcile changes explicitly against the recovered draft. There is no automatic upload. |
+
+If startup reads an incompatible or unreadable active publication, or finds existing layout records with no active pointer, it stops instead of substituting a temporary office or seeding over the stored record. Check the stored layout and restore a compatible server release. This is distinct from a connection or migration failure; no process is registered on behalf of an unreadable publication.
 
 ## Explicit publication contract for integration tests
 
@@ -119,7 +123,7 @@ Roll out the client, HTTP maps API and WebSocket room as a matched release. If t
 
 1. Load the current draft revision and active office revision.
 2. Submit both with a fresh operation ID. A replay returns the original receipt before checking today's counters. A stale draft or active revision otherwise rejects the request.
-3. A new publish validates the exact stored document. The caller must synchronously guard all rooms, check any live room dependencies, and return every current and reserved position from the prepare callback. The repository checks each point for a surviving floor, walkability, accessibility and portal conflicts. Only an empty office may return an empty list. Hold the guard through commit and live adoption. No asynchronous guard acquisition is allowed. This repository never contacts a room or changes an avatar.
+3. A new publish validates the exact stored draft and verifies the current active document without discarding any unsupported fields. The caller must synchronously guard all rooms, check any live room dependencies, and return every current and reserved position from the prepare callback. The repository checks each point for a surviving floor, walkability, accessibility and portal conflicts. Only an empty office may return an empty list. Hold the guard through commit and live adoption. No asynchronous guard acquisition is allowed. This repository never contacts a room or changes an avatar.
 4. Commit the document, active pointer, receipt and history rotation in one transaction. Only an applied result warrants a live handoff. Discard candidate geometry after a failed preflight.
 5. If the outcome is uncertain, keep layout-dependent actions gated. Reconcile against the receipt and active pointer through a **new serialized transaction on the same authoritative store**. A degraded fallback cannot publish or reconcile. Only a result from the authoritative store can release this guard, including the original memory store for a zero-config office. A plain active read can still see the previous revision while the interrupted transaction finishes. If the operation committed, adopt it once. If it rolled back, retain the last known-good office and allow an explicit retry. If storage remains unreachable, do not assume either outcome.
 
@@ -144,7 +148,7 @@ Use `GET /api/ready` for traffic routing and `GET /api/health` for process liven
 | Database requested but startup fell back to a temporary office | 200 | 503 |
 | Layout handoff pending, confirmed registration loss or drain in progress | 200 while HTTP is listening | 503 |
 
-Readiness describes whether the office can admit clients to its committed snapshot. It does not promise database reachability for a future save. After a configured startup failure you can still use the isolated temporary office directly and export drafts. Never route durable office traffic there.
+Readiness describes whether the office can admit clients to its committed snapshot. It does not promise database reachability for a future save. If a configured connectivity failure starts an isolated temporary office, you can use it directly and export drafts. Never route durable office traffic there. A known incompatible or unreadable active publication prevents startup instead.
 
 ### Removing a stale registration
 

@@ -24,6 +24,13 @@ function plan(name = "Office", id = "hq"): BuildingJSON {
   };
 }
 
+function future(name = "Future", id = "hq"): BuildingJSON {
+  const b=plan(name,id);
+  b.floors[0].furniture = [{ x: 2, y: 2, w: 1, h: 1, kind: "rug", solid: false }];
+  Object.assign(b.floors[0].furniture[0], { facing: "east", extension: { label: "synthetic-private-value" } });
+  return b;
+}
+
 function publish(expectedDraftRevision = 1, expectedActiveRevision = 1, id = "hq"): PublishLayout {
   return { id, expectedDraftRevision, expectedActiveRevision, operationId: "intent__" + expectedActiveRevision };
 }
@@ -113,6 +120,28 @@ function contract(make: () => Promise<LayoutFixture>) {
     expect(await again.draft("new")).toBeNull();
   });
 
+  test("round-trips valid own prototype-like anchor groups through draft and publication", async (repo, fixture) => {
+    await repo.initialize(plan());
+    const original = plan("Own anchor groups"), floor = original.floors[0];
+    floor.areas = [
+      { name: "__proto__", type: "MEETING_ROOM", x: 0, y: 0, w: 1, h: 1 },
+      { name: "constructor", type: "MEETING_ROOM", x: 3, y: 3, w: 1, h: 1 },
+    ];
+    floor.anchors = Object.fromEntries([
+      ["__proto__", [{ x: 0, y: 0 }]], ["constructor", [{ x: 3, y: 3 }]],
+    ]);
+    expect(await repo.save(original, 1)).toEqual({ building: original, draftRevision: 2 });
+    const stored = (await repo.draft("hq"))!;
+    expect(stored.building).toEqual(original);
+    for (const key of ["__proto__", "constructor"]) {
+      expect(Object.hasOwn(stored.building.floors[0].anchors, key)).toBe(true);
+    }
+    const prepare = vi.fn(() => []);
+    expect((await repo.publish(publish(2), prepare)).applied).toBe(true);
+    expect(prepare).toHaveBeenCalledOnce();
+    expect((await fixture.store.active())?.building).toEqual(original);
+  });
+
   test("preserves the furnished starter and opaque legacy identities", async (repo, fixture) => {
     const building = buildDefaultBuilding();
     building.id = "  North / Café · 東京  ";
@@ -121,6 +150,152 @@ function contract(make: () => Promise<LayoutFixture>) {
     expect((await after.initialize(plan())).building).toEqual(building);
     expect((await after.draft(building.id))?.building).toEqual(building);
     expect(await after.draft(building.id.trim())).toBeNull();
+  });
+
+  test("rejects unsupported submitted layout fields before replacing any draft", async (repo, fixture) => {
+    const initial = await repo.initialize(plan());
+    const before = JSON.stringify(await fixture.store.draft("hq"));
+    for (const incoming of [future(), future("New","new")]) {
+      await expect(repo.save(incoming,incoming.id==="hq"?1:0)).rejects.toMatchObject({
+        errors: [expect.objectContaining({ code: "UNSUPPORTED_FIELD" })],
+      });
+    }
+    expect(JSON.stringify(await fixture.store.draft("hq"))).toBe(before);
+    expect(await fixture.store.draft("new")).toBeNull();
+    expect(await fixture.store.active()).toEqual(initial);
+    expect(await repo.history("hq")).toHaveLength(1);
+  });
+
+  test("refuses to read or replace incompatible stored drafts and preserves CAS precedence", async (repo, fixture) => {
+    const initial = await repo.initialize(plan());
+    const incompatible = future();
+    // Independent, disposable store injection models a document from a newer
+    // or external writer. Do not exercise a real customer database.
+    await fixture.store.transaction(tx => tx.putDraft({ building: incompatible, draftRevision: 2 }));
+    const before = JSON.stringify(await fixture.store.draft("hq"));
+    const prepare = vi.fn(() => []);
+    await expect(repo.draft("hq")).rejects.toMatchObject({ code: "UPGRADE_REQUIRED" });
+    for (const stale of [() => repo.save(plan(),1), () => repo.restore("hq",1,1), () => repo.publish(publish(1),prepare)]) {
+      await expect(stale()).rejects.toMatchObject({ code:"DRAFT_CONFLICT", currentRevision:2 });
+    }
+    for (const edit of [() => repo.save(plan("Rename"),2), () => repo.restore("hq",1,2), () => repo.publish(publish(2),prepare)]) {
+      await expect(edit()).rejects.toMatchObject({ code:"UPGRADE_REQUIRED" });
+      expect(JSON.stringify(await fixture.store.draft("hq"))).toBe(before);
+    }
+    expect(prepare).not.toHaveBeenCalled();
+    expect(await fixture.store.active()).toEqual(initial);
+    expect(await repo.history("hq")).toHaveLength(1);
+    expect((await repo.reconcile(publish(2))).receipt).toBeNull();
+  });
+
+  test("does not replace or expose an explicitly unsupported stored schema version", async (repo, fixture) => {
+    const initial = await repo.initialize(plan());
+    const unsupported = { ...plan("Newer schema"), schemaVersion: 2 } as unknown as BuildingJSON;
+    await fixture.store.transaction(tx => tx.putDraft({ building: unsupported, draftRevision: 2 }));
+    const before = JSON.stringify(await fixture.store.draft("hq"));
+    await expect(repo.draft("hq")).rejects.toMatchObject({ code: "UPGRADE_REQUIRED" });
+    await expect(repo.save(plan("Older editor"), 2)).rejects.toMatchObject({ code: "UPGRADE_REQUIRED" });
+    await expect(repo.restore("hq", 1, 2)).rejects.toMatchObject({ code: "UPGRADE_REQUIRED" });
+    expect(JSON.stringify(await fixture.store.draft("hq"))).toBe(before);
+    expect(await fixture.store.active()).toEqual(initial);
+  });
+
+  test("refuses incompatible historical restore without projecting or overwriting its document", async (repo, fixture) => {
+    const seeded = await repo.initialize(plan());
+    const incompatible = future();
+    const version2 = { id: "hq", name: incompatible.name, revision: 2, draftRevision: 1, building: incompatible};
+    const version3 = {...seeded, revision: 3};
+    await fixture.store.transaction(async tx => {
+      await tx.append(version2,{...publish(1,1), revision: 2, operationId: "future-history2"});
+      await tx.append(version3,{...publish(1,2), revision: 3, operationId: "future-history3"});
+    });
+    const before = JSON.stringify(await fixture.store.draft("hq"));
+    const original = JSON.stringify(await fixture.store.publication("hq",2));
+    // The historical list stays metadata-only, but restore must use the exact document.
+    expect((await repo.history("hq")).map(p => p.revision)).toEqual([3,2,1]);
+    await expect(repo.restore("hq",2,2)).rejects.toMatchObject({ code: "DRAFT_CONFLICT", currentRevision: 1});
+    await expect(repo.restore("hq",2,1)).rejects.toMatchObject({ code: "UPGRADE_REQUIRED"});
+    expect(JSON.stringify(await fixture.store.draft("hq"))).toBe(before);
+    expect(JSON.stringify(await fixture.store.publication("hq",2))).toBe(original);
+    expect(await fixture.store.active()).toEqual(version3);
+    expect(await repo.history("hq")).toHaveLength(3);
+  });
+
+  test("refuses incompatible active startup without registering a process", async (repo, fixture) => {
+    const incompatible = future();
+    await fixture.store.transaction(async tx => {
+      await tx.putDraft({ building: incompatible, draftRevision: 1});
+      await tx.append({ id: "hq", name: incompatible.name, revision: 1, draftRevision: 1, building: incompatible});
+    });
+    const before = JSON.stringify(await fixture.store.active());
+    await expect(repo.initialize(plan())).rejects.toMatchObject({ code: "UPGRADE_REQUIRED"});
+    expect(repo.accepting).toBe(false);
+    expect(await fixture.store.transaction(tx => tx.registeredProcesses())).toEqual([]);
+    expect(JSON.stringify(await fixture.store.active())).toBe(before);
+  });
+
+  test("refuses a null active document as unreadable rather than serving a replacement seed", async (repo, fixture) => {
+    await fixture.store.transaction(async tx => {
+      await tx.putDraft({ building: plan(), draftRevision: 1 });
+      await tx.append({ id: "hq", name: "Office", revision: 1, draftRevision: 1,
+        building: null as unknown as BuildingJSON });
+    });
+    const before = JSON.stringify(await fixture.store.active());
+    await expect(repo.initialize(plan())).rejects.toBeInstanceOf(LayoutStorageError);
+    expect(repo.accepting).toBe(false);
+    expect(await fixture.store.transaction(tx => tx.registeredProcesses())).toEqual([]);
+    expect(JSON.stringify(await fixture.store.active())).toBe(before);
+  });
+
+  test("checks current stored active before new publication and reconciliation while keeping receipt replay metadata-only", async (repo, fixture) => {
+    await repo.initialize(plan());
+    const original = publish();
+    const first = await repo.publish(original,() => []);
+    const incompatible = future();
+    const later = {...publish(1,2), operationId: "newer-writer3", revision: 3};
+    await fixture.store.transaction(tx => tx.append({
+      id:"hq", name: incompatible.name, draftRevision: 1, revision: 3, building: incompatible,
+    },later));
+    const before = JSON.stringify(await fixture.store.active());
+    const prepare = vi.fn(() => []);
+    expect(await repo.publish(original,prepare)).toEqual({ receipt: first.receipt, applied: false});
+    await expect(repo.reconcile(original)).rejects.toMatchObject({ code: "UPGRADE_REQUIRED"});
+    await expect(repo.publish({...original, expectedDraftRevision: 2},prepare)).rejects.toMatchObject({ code: "OPERATION_CONFLICT"});
+    await expect(repo.publish(publish(1,2),prepare)).rejects.toMatchObject({ code: "ACTIVE_CONFLICT", currentRevision: 3});
+    const next = publish(1,3);
+    await expect(repo.publish(next,prepare)).rejects.toMatchObject({ code: "UPGRADE_REQUIRED"});
+    expect(await fixture.store.transaction(tx => tx.receipt(next.operationId))).toBeNull();
+    expect(await fixture.store.transaction(tx => tx.receipt(original.operationId))).toEqual(first.receipt);
+    expect(prepare).not.toHaveBeenCalled();
+    expect(JSON.stringify(await fixture.store.active())).toBe(before);
+    expect(await repo.history("hq")).toHaveLength(3);
+  });
+
+  test("refuses a corrupt published envelope without admitting or adding a process registration", async (repo, fixture) => {
+    await fixture.store.transaction(async tx => {
+      await tx.putDraft({ building: plan(), draftRevision:1 });
+      await tx.append({ id:"hq", name:"Metadata mismatch", revision:1, draftRevision:1, building:plan() });
+    });
+    const before = JSON.stringify(await fixture.store.active());
+    await expect(repo.initialize(plan())).rejects.toBeInstanceOf(LayoutStorageError);
+    expect(repo.accepting).toBe(false);
+    expect(await fixture.store.transaction(tx => tx.registeredProcesses())).toEqual([]);
+    expect(JSON.stringify(await fixture.store.active())).toBe(before);
+  });
+
+  test("checks canonical legacy defaults against metadata rather than discarding legacy document data", async (repo, fixture) => {
+    const canonical = plan("hq");
+    // The published envelope carries the canonical name but a legacy document
+    // can omit it. Keep the existing draft valid and independent.
+    const legacy = {...canonical} as Partial<BuildingJSON>;
+    delete legacy.name;
+    await fixture.store.transaction(async tx => {
+      await tx.putDraft({ building: canonical, draftRevision: 1});
+      await tx.append({ id: "hq", name: "hq", revision: 1, draftRevision: 1, building: legacy as BuildingJSON});
+    });
+    expect((await repo.initialize(plan())).building).toEqual(canonical);
+    expect(await repo.restore("hq",1,1)).toEqual({ building: canonical, draftRevision: 2});
+    expect((await fixture.store.active())?.building).toEqual(legacy);
   });
 
   test("allows unfinished geometry in a draft while rejecting unplayable publication", async (repo, fixture) => {
@@ -135,6 +310,10 @@ function contract(make: () => Promise<LayoutFixture>) {
     expect(await repo.draft("hq")).toEqual({ building: invalid, draftRevision: 2 });
     expect((await fixture.store.active())?.building).toEqual(plan());
     expect(await repo.history("hq")).toHaveLength(1);
+    // The stricter read of the prior draft must not prevent ordinary repair
+    // of known but incomplete geometry.
+    expect(await repo.save(plan("Repaired"), 2)).toEqual({ building: plan("Repaired"), draftRevision: 3 });
+    expect((await fixture.store.active())?.building).toEqual(plan());
   });
 
   test("serializes two editors and rejects stale creates, overwrites, restores and publishes", async (repo) => {

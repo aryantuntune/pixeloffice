@@ -2,7 +2,7 @@ import { buildDefaultBuilding, type PublishedLayout } from "@pixeloffice/shared"
 import { diagnostic } from "../logging/logger";
 import type { Database } from "../persistence/database";
 import { EnterpriseStorageError } from "../persistence/enterprise-database-config";
-import { VersionedLayouts, type LayoutRepository } from "./layout-repository";
+import { LayoutCompatibilityError, UnreadablePublishedLayout, VersionedLayouts, type LayoutRepository } from "./layout-repository";
 import { MemoryLayoutStore } from "./memory-layout-store";
 import { PostgresLayoutStore } from "./postgres-layout-store";
 
@@ -25,7 +25,11 @@ export async function openLayouts(
       if (env.AUTO_MIGRATE !== "false") await store.migrate();
       const repository = new VersionedLayouts(store);
       return { repository, active: await repository.initialize(seed) };
-    } catch {
+    } catch (error) {
+      // An explicitly incompatible or unreadable active document is not a
+      // connectivity failure. Refuse startup instead of projecting it or
+      // serving a seed as though this server understood the stored office.
+      if (error instanceof LayoutCompatibilityError || error instanceof UnreadablePublishedLayout) throw error;
       // Preserve the existing store. The office can run in isolation.
     }
   }
