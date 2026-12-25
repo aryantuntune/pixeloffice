@@ -126,6 +126,7 @@ export function createAuthRouter(deps: AuthRouterDeps): Router {
 
   // GET /api/auth/config --------------------------------------------------
   router.get("/config", (_req: Request, res: Response) => {
+    res.set("Cache-Control", "no-store");
     res.json({
       providers: [...config.providers.values()].map((p) => ({
         id: p.id,
@@ -155,6 +156,7 @@ export function createAuthRouter(deps: AuthRouterDeps): Router {
       sub: session.sub,
       email: session.email,
       name: session.name,
+      department: pickDepartment(session.department, config.defaultDepartment),
       role: session.role,
       accountIdEligible: session.accountIdEligible,
     });
@@ -252,6 +254,7 @@ export function createAuthRouter(deps: AuthRouterDeps): Router {
       sub: userId,
       email: identity.email,
       name: identity.name,
+      department,
       role,
       accountIdEligible,
     });

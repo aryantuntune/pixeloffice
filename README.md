@@ -205,11 +205,28 @@ office keeps working. Copy `.env.example` to `.env` and uncomment only what you 
 | `MS_CLIENT_ID` / `MS_CLIENT_SECRET` | _(unset)_ | Enable Microsoft OAuth (both + redirect base required). |
 | `MS_TENANT` | `common` | Azure AD tenant id, or `common` / `organizations` / `consumers`. |
 
-OAuth replaces the dev card with "Sign in with Google/Microsoft". Set
-`OAUTH_REDIRECT_BASE` and register the redirect URIs
-`${OAUTH_REDIRECT_BASE}/api/auth/google/callback` and
-`${OAUTH_REDIRECT_BASE}/api/auth/microsoft/callback`. With no providers configured the
-auth routes 404 and the dev card is shown.
+Register `${OAUTH_REDIRECT_BASE}/api/auth/google/callback` and/or
+`${OAUTH_REDIRECT_BASE}/api/auth/microsoft/callback` with the providers you enable.
+Set `AUTH_REQUIRED=true` for an authenticated office. Without greytHR login, the
+sign-in screen offers the configured Google or Microsoft choices. With optional
+access, it also offers a separate guest form. An office using greytHR login shows
+the employee sign-in form. Calendar consent is a separate action inside the office.
+
+**If sign-in is unavailable**, check `/api/auth/config` and the server settings.
+Required access needs at least one usable sign-in method. For Google or Microsoft
+check the client ID, client secret, redirect base and registered callback. For
+greytHR check the login setting and ESS proxy. If the server is unreachable or
+returns an incomplete policy, the page offers **Try again** and keeps guest entry
+hidden. Guest access requires an explicit optional policy.
+
+A saved session is checked before entry. **Try again** rechecks it after a network
+or service failure. **Use another account** clears that session locally and requests
+the current sign-in options. A rejected session returns to sign-in. **Log out**
+closes the office connection immediately after any unsaved Studio edits are
+confirmed. A signed-in profile keeps only the avatar preference on this device.
+The browser cannot confirm that a remote greytHR session ended. Remote cleanup is
+best effort and the external session may still be valid. No attendance action is
+triggered by sign-in, retry or logout.
 
 ### Assign office administrators
 
