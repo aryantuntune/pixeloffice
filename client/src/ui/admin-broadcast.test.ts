@@ -30,7 +30,7 @@ describe("announcement acknowledgement", () => {
     modal.close = () => modal.removeAttribute("open");
     try {
       parent.querySelector<HTMLButtonElement>(".admin-trigger")!.click();
-      [...modal.querySelectorAll<HTMLButtonElement>(".admin-tab")].find(btn => btn.textContent === "Broadcast")!.click();
+      Array.from(modal.querySelectorAll<HTMLButtonElement>(".admin-tab")).find(btn => btn.textContent === "Broadcast")!.click();
       const form = modal.querySelector<HTMLFormElement>("form")!;
       form.querySelector("textarea")!.value = "Synthetic message";
       const submit = () => form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
