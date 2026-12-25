@@ -432,7 +432,7 @@ See [floor sync setup and migration](docs/SSID-FLOOR-SYNC.md) and
 | Variable | Default | Purpose |
 |---|---|---|
 | `SERVE_CLIENT` | `false` | Serve `client/dist` from Express on the API port (single-container deploy; the Docker image sets `true`). |
-| `API_RATE_LIMIT` / `API_RATE_WINDOW_MS` | `60` / `60000` | Token-bucket rate limit on `/api` per client IP (health and readiness probes are never throttled). |
+| `API_RATE_LIMIT` / `API_RATE_WINDOW_MS` | `60` / `60000` | Base per-source and verified-subject token budget on `/api`; see the [office rate budget](docs/office-rate-budget.md). Health and readiness probes are never throttled. |
 | `TRUST_PROXY` | `false` | Set `true` behind a reverse proxy to trust `X-Forwarded-For` client IPs. |
 | `CORS_ORIGINS` | `https://pixeloffice.app,https://www.pixeloffice.app,http://localhost:5173,http://localhost:4173` | Comma-separated allowed browser origins for `/api`. Never wildcard in production. |
 
