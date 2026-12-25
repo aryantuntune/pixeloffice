@@ -220,8 +220,12 @@ describe("createRateLimiter middleware", () => {
     vi.useFakeTimers();
     try {
       const input = makeReq({ ip: "192.0.2.61" });
-      const first = createRateLimiter({ capacity: 1, windowMs: 1000, sweepIntervalMs: 500 });
-      const other = createRateLimiter({ capacity: 1, windowMs: 1000, sweepIntervalMs: 500 });
+      // Production uses a monotonic clock. Inject the wall clock that this
+      // deterministic timer fixture advances, rather than depending on fake
+      // performance.now implementation details.
+      const now = () => Date.now();
+      const first = createRateLimiter({ capacity: 1, windowMs: 1000, sweepIntervalMs: 500, now });
+      const other = createRateLimiter({ capacity: 1, windowMs: 1000, sweepIntervalMs: 500, now });
       first(input, makeRes(), vi.fn());
       other(input, makeRes(), vi.fn());
       const key = [...first.buckets.keys()][0];

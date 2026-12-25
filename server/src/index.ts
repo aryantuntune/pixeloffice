@@ -37,7 +37,7 @@ import { createAuthRouter } from "./http/auth.routes";
 import { createHrRouter, type SessionUser } from "./http/hr.routes";
 import { createLiveKitRouter } from "./http/livekit.routes";
 import { requestErrorHandler } from "./http/request-error";
-import { createRateLimiter } from "./http/rate-limit";
+import { createOfficeRateLimiter } from "./http/rate-limit";
 import { mountStaticClient, shouldServeClient } from "./http/static-client";
 import { installShutdown } from "./lifecycle/shutdown";
 import { emailForName } from "./integrations/hr/mock-greythr.adapter";
@@ -107,10 +107,12 @@ async function main(): Promise<void> {
   const trustProxy = trustProxyEnabled(process.env);
   if (trustProxy) app.set("trust proxy", true);
 
-  // Rate limit the REST API (60 req/min/IP; GET /api/health auto-skipped).
+  // Bound ordinary source traffic, verified members and sign-in handoffs
+  // independently; keep health and readiness probes exempt.
   app.use(
     "/api",
-    createRateLimiter({
+    createOfficeRateLimiter({
+      verifySubject: token => container.authConfig.jwt.tryVerify(token)?.sub ?? null,
       capacity: Number(process.env.API_RATE_LIMIT ?? 60),
       windowMs: Number(process.env.API_RATE_WINDOW_MS ?? 60_000),
       trustProxy,

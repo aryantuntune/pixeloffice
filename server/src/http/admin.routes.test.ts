@@ -1,10 +1,11 @@
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import express from "express";
+import express, { type RequestHandler } from "express";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import type { MeetingInfo } from "@pixeloffice/shared";
 import type { GoogleCreateMeetingInput } from "../integrations/calendar/google-calendar.adapter";
 import { createAdminRouter } from "./admin.routes";
+import { createOfficeRateLimiter } from "./rate-limit";
 import { container, initContainer } from "../container";
 import { createDeploymentReadiness, type DeploymentReadiness } from "../deployment/readiness";
 
@@ -18,8 +19,9 @@ function externalMeeting(created: MeetingInfo) {
   return delivered;
 }
 
-async function boot(deployment?: DeploymentReadiness): Promise<{ server: Server; base: string }> {
+async function boot(deployment?: DeploymentReadiness, limiter?: RequestHandler): Promise<{ server: Server; base: string }> {
   const app = express();
+  if (limiter) app.use("/api", limiter);
   app.use(express.json());
   app.use("/api", createAdminRouter(deployment));
   const server = createServer(app);
@@ -56,6 +58,48 @@ describe("admin/user meeting routes", () => {
     expect(readiness.status).toBe(ready ? 200 : 503);
     expect(readiness.headers.get("cache-control")).toBe("no-store");
     expect(await readiness.json()).toEqual({ ready });
+  });
+
+  it.each([true, false])("exempts all literal Express health/readiness aliases when ready is %s", async ready => {
+    vi.spyOn(container.layouts, "ready", "get").mockReturnValue(ready);
+    const verifySubject = vi.fn(() => null);
+    const gate = createOfficeRateLimiter({ capacity: 1, now: () => 0, verifySubject });
+    let base: string;
+    ({ server, base } = await boot(undefined, gate));
+    const variants = [
+      ["/api/health", 200], ["/API/HEALTH/", 200], ["/api/Health?probe=1", 200],
+      ["/api/ready", ready ? 200 : 503], ["/api/ready/", ready ? 200 : 503],
+      ["/api/READY", ready ? 200 : 503], ["/API/ReAdY/?probe=1", ready ? 200 : 503],
+    ] as const;
+    const probes = async () => {
+      for (const [path, expected] of variants) {
+        for (const method of ["GET", "HEAD"]) {
+          const response = await fetch(base + path, {
+            method, headers: { Authorization: "Bearer synthetic.token.signature" },
+          });
+          expect(response.status, method + " " + path).toBe(expected);
+          expect(response.headers.get("cache-control")).toBe("no-store");
+          if (method === "HEAD") expect(await response.text()).toBe("");
+        }
+      }
+    };
+    try {
+      await probes();
+      expect(verifySubject).not.toHaveBeenCalled();
+      expect(Object.values(gate.bucketCounts()).flat().every(n => n === 0)).toBe(true);
+      // The same client's strict anonymous budget is then fully exhausted.
+      expect((await fetch(base + "/api/nonexistent")).status).toBe(404);
+      for (const path of ["/api/api/ready", "/api/%72eady", "/api/health//", "/api/ready//"]) {
+        expect((await fetch(base + path)).status, path).toBe(429);
+      }
+      expect((await fetch(base + "/api/ready", { method: "POST" })).status).toBe(429);
+      await probes();
+      expect(verifySubject).not.toHaveBeenCalled();
+      expect(gate.bucketCounts().anonymous).toEqual([1]);
+      expect(gate.bucketCounts().verification).toEqual([0]);
+    } finally {
+      server.closeAllConnections();
+    }
   });
 
   it("keeps the real readiness endpoint closed for authenticated offices with no usable entry path", async () => {
