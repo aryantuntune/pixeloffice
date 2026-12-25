@@ -91,14 +91,15 @@ export function mountMinimap(parent: HTMLElement, store: Store, cb: MinimapCallb
 
   function layout(): void {
     const viewport = window.visualViewport;
-    const viewportWidth = viewport?.width || window.innerWidth;
-    const viewportHeight = viewport?.height || window.innerHeight;
+    const viewportWidth = viewport && Number.isFinite(viewport.width) ? Math.max(0,viewport.width) : window.innerWidth;
+    const viewportHeight = viewport && Number.isFinite(viewport.height) ? Math.max(0,viewport.height) : window.innerHeight;
     const rootWidth = Math.min(viewportWidth, parent.clientWidth || viewportWidth);
     const rootHeight = Math.min(viewportHeight, parent.clientHeight || viewportHeight);
     const compact = minimapCollapsed(undefined, viewportWidth, viewportHeight);
     collapsed = minimapCollapsed(preference, viewportWidth, viewportHeight);
     const top = Math.max(viewportWidth <= 820 ? 108 : 64, (topBar?.offsetHeight ?? 0) + 20);
-    const visible = !collapsed && !!current && !!ctx && !!base;
+    const usable = rootWidth > 0 && rootHeight > 0;
+    const visible = usable && !collapsed && !!current && !!ctx && !!base;
     const next = minimapFrame(current ?? { width: 1, height: 1 }, {
       width: rootWidth, height: rootHeight, dpr: window.devicePixelRatio, top,
     }, !visible);
@@ -112,7 +113,7 @@ export function mountMinimap(parent: HTMLElement, store: Store, cb: MinimapCallb
     toggle.setAttribute("aria-expanded", String(visible));
     toggle.setAttribute("aria-label", collapsed ? "Expand minimap" : compact ? "Collapse minimap (walking paused while expanded)" : "Collapse minimap");
     title.textContent = visible && compact ? "Map · walking paused" : "Map";
-    toggle.disabled = !current;
+    toggle.disabled = !current || !usable;
     caret.textContent = !current ? "…" : collapsed ? "▸" : "▾";
     hits = [];
     if (!visible || !current || !ctx || !base) {

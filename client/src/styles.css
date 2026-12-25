@@ -5447,3 +5447,11 @@ body.reduced-motion *::after {
 }
 #hud-root.compact-office .hud-floor-menu { animation: none; }
 #hud-root.compact-office.hud-hidden .settings-trigger:not(.hud-toggle-btn) { visibility: hidden; }
+/* The compact controller measures settled CSS rectangles, not transition
+   frames. Showing/hiding HUD must not move controls over a measured canvas
+   after layout; desktop can retain its decorative glides and fades. */
+#hud-root.compact-office :is(.hud-topbar,.hud-sidebar,.hud-sidebar-toggle,.hud-chat,
+  #hud-bl-stack,.minimap,.admin-trigger,.ms-trigger,.settings-wrap > .settings-trigger,.hud-interact-prompt) {
+  transition: none !important;
+}
+#hud-root.compact-office .settings-pop { animation: none; }

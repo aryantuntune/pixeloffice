@@ -9,6 +9,7 @@ const controls = [
   ".hud-topbar", ".settings-wrap", ".hud-sidebar-toggle", ".hud-sidebar",
   ".hud-chat", "#hud-bl-stack", ".minimap", ".admin-trigger", ".ms-trigger", ".hud-interact-prompt",
 ].join(",");
+const compactPopovers = ".hud-floor-menu,.hud-status-menu,.settings-pop";
 const viewportProperties = ["--office-visible-left", "--office-visible-top", "--office-visible-width", "--office-visible-height", "--compact-team-top"];
 const playProperties = ["--office-play-left", "--office-play-top", "--office-play-width", "--office-play-height"];
 
@@ -16,8 +17,10 @@ export function visualRect(): PlayRect {
   const v = window.visualViewport;
   const left = Number.isFinite(v?.offsetLeft) ? v!.offsetLeft : 0;
   const top = Number.isFinite(v?.offsetTop) ? v!.offsetTop : 0;
-  const width = v?.width && Number.isFinite(v.width) ? v.width : window.innerWidth;
-  const height = v?.height && Number.isFinite(v.height) ? v.height : window.innerHeight;
+  // A real zero visual dimension is not permission to use the obscured
+  // layout viewport (e.g. during a mobile keyboard/navigation transition).
+  const width = v && Number.isFinite(v.width) ? Math.max(0,v.width) : window.innerWidth;
+  const height = v && Number.isFinite(v.height) ? Math.max(0,v.height) : window.innerHeight;
   return { left, top, right: left + width, bottom: top + height };
 }
 
@@ -41,7 +44,18 @@ export function fitCompactMenu(hud: HTMLElement, anchor: HTMLElement, menu: HTML
   const region = intersectRect(view,renderedRect(hud) ?? view) ?? view;
   const bounds = renderedRect(anchor);
   const fit = bounds && compactMenu(region,bounds,preferredWidth);
-  if (!fit) return false;
+  if (!fit) {
+    // Remain compact while the visual viewport is temporarily unusable.
+    // The next observed size restores the normal popup; don't fall back to
+    // the hidden layout viewport or retain a large stale menu.
+    menu.style.width = menu.style.maxHeight = "1px";
+    menu.style.minWidth = "0";
+    menu.style.left = "0";
+    menu.style.right = "auto";
+    menu.style.top = "100%";
+    menu.style.bottom = "auto";
+    return true;
+  }
   menu.style.width = fit.width + "px";
   menu.style.minWidth = "0";
   menu.style.left = fit.left + "px";
@@ -74,9 +88,10 @@ export function mountCompactViewport(hud: HTMLElement, game: HTMLElement, option
     if (destroyed) return;
     const compact = compactOffice(rectWidth(view),rectHeight(view));
     const hidden = hud.classList.contains("hud-hidden");
-    const map = compact && !hidden && renderedRect(hud.querySelector<HTMLElement>(".minimap:not(.collapsed)"));
-    const team = compact && !hidden && renderedRect(hud.querySelector<HTMLElement>(".hud-sidebar:not(.collapsed)"));
-    const desired = compact && (tight || !!map || !!team);
+    const overlay = compact && !hidden && Array.from(hud.querySelectorAll<HTMLElement>(
+      ".minimap:not(.collapsed),.hud-sidebar:not(.collapsed)," + compactPopovers,
+    )).some(el => !!renderedRect(el));
+    const desired = compact && (rectWidth(view) <= 0 || rectHeight(view) <= 0 || tight || overlay);
     if (desired !== locked) {
       locked = desired;
       options.onInputLock(locked);
@@ -148,7 +163,7 @@ export function mountCompactViewport(hud: HTMLElement, game: HTMLElement, option
     schedule();
   });
   function observeControls() {
-    const current = new Set(Array.from(hud.querySelectorAll<HTMLElement>(controls)));
+    const current = new Set(Array.from(hud.querySelectorAll<HTMLElement>(controls + "," + compactPopovers)));
     for (const el of watched) if (!current.has(el)) {
       resize.unobserve(el);
       watched.delete(el);

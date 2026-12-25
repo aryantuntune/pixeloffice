@@ -1,8 +1,12 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { existsSync, readFileSync } from "node:fs";
 import { OfficeInputLocks } from "../input-locks";
 import { intersectRect, type PlayRect } from "../office-viewport";
 import { mountCompactViewport, fitCompactMenu } from "./compact-viewport";
+import { mountSettings } from "./settings";
+
+const sheet = readFileSync(existsSync("src/styles.css") ? "src/styles.css" : "client/src/styles.css","utf8");
 
 const rect = (left:number,top:number,right:number,bottom:number): PlayRect => ({left,top,right,bottom});
 function domRect(r:PlayRect): DOMRect {
@@ -140,6 +144,91 @@ describe("compact viewport session ownership",()=>{
     await new Promise(r=>setTimeout(r,35));
     expect(locks.locked).toBe(false);
     expect(hud.querySelector(".compact-play-warning")).toBeNull();
+  });
+
+  it("suspends compact walking behind an explicitly open navigation/settings popup and a zero visual viewport",async()=>{
+    child("hud-topbar",()=>rect(12,12,284,82));
+    const floor=child("hud-floor-menu",()=>rect(20,92,320,240),true);
+    const status=child("hud-status-menu",()=>rect(20,92,280,240),true);
+    const settings=child("settings-pop",()=>rect(20,92,320,440),true);
+    const lock=vi.fn();
+    sessions.push(mountCompactViewport(hud,game,{resizeGame:vi.fn(),onInputLock:lock}));
+    const first=currentPlay();
+    expect(lock).not.toHaveBeenCalled();
+    floor.hidden=false;
+    await vi.waitFor(()=>expect(lock).toHaveBeenLastCalledWith(true));
+    status.hidden=false;
+    floor.hidden=true;
+    await new Promise(r=>setTimeout(r,30));
+    expect(lock).toHaveBeenCalledTimes(1);
+    settings.hidden=false;
+    status.hidden=true;
+    await new Promise(r=>setTimeout(r,30));
+    expect(lock).toHaveBeenCalledTimes(1);
+    settings.hidden=true;
+    await vi.waitFor(()=>expect(lock).toHaveBeenLastCalledWith(false));
+    // Deliberate popovers don't force a camera reframe during their open state.
+    expect(currentPlay()).toEqual(first);
+    dimensionsLike(0,0);
+    await vi.waitFor(()=>expect(lock).toHaveBeenLastCalledWith(true));
+    await vi.waitFor(()=>expect(currentPlay().right-currentPlay().left).toBe(1));
+    expect(currentPlay().bottom-currentPlay().top).toBe(1);
+    expect(hud.querySelector<HTMLElement>(".compact-play-warning")!.hidden).toBe(false);
+    dimensionsLike(390,844);
+    await vi.waitFor(()=>expect(lock).toHaveBeenLastCalledWith(false));
+    expect(currentPlay()).toEqual(first);
+  });
+
+  it("disables the exact compact HUD glide transition on measured controls, but not desktop",()=>{
+    // JSDOM has no layout/animation clock; apply this exact CSS rule to actual
+    // DOM nodes and check the cascade against a pre-existing decorative glide.
+    const rule=sheet.match(/#hud-root\.compact-office :is\(\.hud-topbar,\.hud-sidebar,\.hud-sidebar-toggle,\.hud-chat,\s*#hud-bl-stack,\.minimap,\.admin-trigger,\.ms-trigger,\.settings-wrap > \.settings-trigger,\.hud-interact-prompt\)\s*\{[^}]+\}/)?.[0];
+    expect(rule).toBeTruthy();
+    const styles=document.createElement("style");
+    styles.textContent=".measured { transition: transform 0.35s ease, opacity 0.25s ease; }\n"+rule;
+    document.head.append(styles);
+    const classes=["hud-topbar","hud-sidebar","hud-sidebar-toggle","hud-chat","minimap","admin-trigger","ms-trigger","hud-interact-prompt"];
+    const nodes:HTMLElement[]=classes.map(c=>child(c+" measured",()=>rect(0,0,20,20)));
+    const stack=child("measured",()=>rect(0,0,20,20));stack.id="hud-bl-stack";nodes.push(stack);
+    const settings=child("settings-wrap",()=>rect(0,0,20,20));
+    const gear=document.createElement("button");gear.className="settings-trigger measured";settings.append(gear);nodes.push(gear);
+    try{
+      for(const el of nodes)expect(getComputedStyle(el).transition).toContain("0.35s");
+      hud.classList.add("compact-office");
+      for(const el of nodes)expect(getComputedStyle(el).transition).toBe("none");
+      hud.classList.remove("compact-office");
+      for(const el of nodes)expect(getComputedStyle(el).transition).toContain("0.35s");
+    }finally{styles.remove()}
+  });
+
+  it("keeps the actual Settings popup within an offset compact visual viewport and restores desktop placement",()=>{
+    hud.classList.add("compact-office");
+    dimensionsLike(264,260,30,44);
+    const settings=mountSettings(hud,{onZoom:vi.fn(),onReducedMotion:vi.fn(),onHideNpcs:vi.fn(),
+      onShowTour:vi.fn(),onLocationSync:vi.fn(),onLocationRequest:vi.fn()});
+    const wrap=hud.querySelector<HTMLElement>(".settings-wrap")!;
+    const gear=wrap.querySelector<HTMLButtonElement>('button[aria-label="Settings"]')!;
+    const pop=wrap.querySelector<HTMLElement>(".settings-pop")!;
+    installBox(wrap,()=>rect(dimensions.offsetLeft+dimensions.width-92,dimensions.offsetTop+16,
+      dimensions.offsetLeft+dimensions.width-18,dimensions.offsetTop+50));
+    try{
+      gear.click();
+      expect(pop.hidden).toBe(false);
+      const x=wrap.getBoundingClientRect().left+parseFloat(pop.style.left);
+      expect(x).toBeGreaterThanOrEqual(dimensions.offsetLeft+20);
+      expect(x+parseFloat(pop.style.width)).toBeLessThanOrEqual(dimensions.offsetLeft+dimensions.width-18);
+      expect(wrap.getBoundingClientRect().bottom+6+parseFloat(pop.style.maxHeight)).toBeLessThanOrEqual(dimensions.offsetTop+dimensions.height-24);
+      dimensionsLike(172,190,80,110);
+      const moved=wrap.getBoundingClientRect().left+parseFloat(pop.style.left);
+      expect(moved).toBeGreaterThanOrEqual(dimensions.offsetLeft+20);
+      expect(moved+parseFloat(pop.style.width)).toBeLessThanOrEqual(dimensions.offsetLeft+dimensions.width-18);
+      hud.classList.remove("compact-office");
+      dimensionsLike(1440,900);
+      expect(pop.style.width).toBe("");
+      expect(pop.style.left).toBe("");
+      expect(pop.style.maxHeight).toBe("");
+    }finally{settings.destroy()}
+    expect(callbacks[0].disconnect).toHaveBeenCalledOnce();
   });
 
   it("keeps compact popup bounds in the visible safe-area and removes only compact styles on desktop",()=>{

@@ -12,6 +12,7 @@
 import { CAMERA_ZOOM, ZOOM_MAX as ZOOM_MAX_CONST, ZOOM_MIN as ZOOM_MIN_CONST } from "../game/constants";
 import type { FloorSyncView } from "../floor-sync";
 import { createFloorSyncControls, type FloorSyncActions } from "./floor-sync";
+import { fitCompactMenu } from "./compact-viewport";
 
 // v2: reset stale stored zooms so the 1.5x default takes effect for everyone.
 const ZOOM_KEY = "pixeloffice.settings.zoom.v2";
@@ -219,11 +220,19 @@ export function mountSettings(parent: HTMLElement, cb: SettingsCallbacks): Setti
   wrap.append(toggleBtn, trigger, pop);
   parent.appendChild(wrap);
 
+  function fit() {
+    if (pop.hidden) return;
+    if (!fitCompactMenu(parent,wrap,pop,308)) {
+      pop.style.removeProperty("left");
+      pop.style.removeProperty("max-height");
+    }
+  }
   trigger.addEventListener("click", (e) => {
     e.stopPropagation();
     if (pop.hidden) {
       pop.hidden = false;
       trigger.setAttribute("aria-expanded", "true");
+      fit();
     } else close();
   });
   const onDocClick = (e: MouseEvent): void => {
@@ -237,6 +246,13 @@ export function mountSettings(parent: HTMLElement, cb: SettingsCallbacks): Setti
   };
   document.addEventListener("click", onDocClick);
   document.addEventListener("keydown", onKey);
+  const visual = window.visualViewport;
+  window.addEventListener("resize",fit);
+  visual?.addEventListener("resize",fit);
+  visual?.addEventListener("scroll",fit);
+  const fitObserver = new ResizeObserver(fit);
+  fitObserver.observe(parent);
+  fitObserver.observe(wrap);
 
   return {
     applyToGame(): void {
@@ -251,6 +267,10 @@ export function mountSettings(parent: HTMLElement, cb: SettingsCallbacks): Setti
     destroy(): void {
       document.removeEventListener("click", onDocClick);
       document.removeEventListener("keydown", onKey);
+      window.removeEventListener("resize",fit);
+      visual?.removeEventListener("resize",fit);
+      visual?.removeEventListener("scroll",fit);
+      fitObserver.disconnect();
       wrap.remove();
     },
   };
