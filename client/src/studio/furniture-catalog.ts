@@ -1,3 +1,4 @@
+import { isCoveringKind } from "./floor-covering";
 import {
   FURNITURE_KINDS, LAYOUT_LIMITS, TILE, type Department, type Furniture, type FurnitureKind,
 } from "@pixeloffice/shared";
@@ -90,13 +91,16 @@ export function furnitureDefaults(kind: FurnitureKind, source?: Furniture): Furn
   return { kind: entry.kind, w, h, solid, axis: "across", gap: 0, count: 1 };
 }
 
-export function furnitureSize({ kind, w, h, solid, axis, count, gap }: FurnitureOptions) {
+export function furnitureSize({ kind, w, h, solid, axis, count, gap }: FurnitureOptions, preserveImportedSolid = false) {
   const entry = entryFor(kind);
   if ((entry.w !== w || entry.h !== h) && !canPaintVariant(kind, w, h)) {
     throw new Error(entry.resizable ? `Use whole dimensions from 1 to ${MAX_SIZE} tiles.` :
       "This piece has a fixed footprint.");
   }
-  if (typeof solid !== "boolean" || (kind !== "beanbag" && solid !== entry.solid)) {
+  // Only an explicit edit of an existing malformed covering may preserve
+  // its solid flag. New catalog rows still require canonical collision.
+  const repair = preserveImportedSolid && isCoveringKind(kind) && solid === true;
+  if (typeof solid !== "boolean" || (kind !== "beanbag" && solid !== entry.solid && !repair)) {
     throw new Error("Check how this item affects movement.");
   }
   if (!Number.isInteger(count) || count < 1 || count > LAYOUT_LIMITS.side ||
@@ -107,10 +111,10 @@ export function furnitureSize({ kind, w, h, solid, axis, count, gap }: Furniture
   return { dx, dy, width: w + (count - 1) * dx, height: h + (count - 1) * dy };
 }
 
-export function turnFurniture(options: FurnitureOptions): FurnitureOptions {
+export function turnFurniture(options: FurnitureOptions, preserveImportedSolid = false): FurnitureOptions {
   const { kind, w, h } = options;
   if (!entryFor(kind).turns) throw new Error("This item has no turned artwork.");
   const next = { ...options, w: h, h: w };
-  furnitureSize(next);
+  furnitureSize(next, preserveImportedSolid);
   return next;
 }
