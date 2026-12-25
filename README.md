@@ -361,6 +361,13 @@ bind if PostgreSQL connection, user schema, or layout startup fails. `GET /api/h
 An intentional zero-config launch remains ready. When authenticated entry is
 required, readiness also requires an available locally configured sign-in method;
 it does not make a live request to your identity provider.
+Certified enterprise startup also refuses any nonempty legacy LiveKit URL,
+API key or API secret, including incomplete settings, until private provider
+admission and revocation are implemented and verified (#93). Leave all three
+unset (or empty) for direct call mode. This guard leaves demo/unprofiled
+configuration behavior unchanged and does not itself certify call consent or
+provider privacy. The standalone release preflight enforces the same rule
+before replacing a running office.
 
 Multiple provider identities may share one mailbox. Profiles and permissions
 stay separate. A fresh sign-in with a trusted address enables external

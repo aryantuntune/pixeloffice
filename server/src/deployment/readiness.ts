@@ -17,7 +17,8 @@ export interface DeploymentServices {
 }
 
 type Diagnostic = "unknown-profile" | "enterprise-auth-required" |
-  "enterprise-signing-secret" | "enterprise-proxy-required" | "enterprise-legacy-entry";
+  "enterprise-signing-secret" | "enterprise-proxy-required" | "enterprise-legacy-entry" |
+  "enterprise-managed-media";
 
 const diagnostics: Record<Diagnostic, string> = {
   "unknown-profile": "OFFICE_DEPLOYMENT_PROFILE must be demo or enterprise (omit for legacy compatibility).",
@@ -25,6 +26,7 @@ const diagnostics: Record<Diagnostic, string> = {
   "enterprise-signing-secret": "Enterprise mode requires a fresh JWT_SECRET generated with openssl rand -hex 32.",
   "enterprise-proxy-required": "Enterprise mode requires TRUST_PROXY=true behind a trusted TLS-terminating reverse proxy.",
   "enterprise-legacy-entry": "Enterprise mode currently supports only assignment/subject-bound company sign-in. Disable legacy sign-in paths.",
+  "enterprise-managed-media": "Enterprise mode does not support configured managed media. Unset LIVEKIT_URL, LIVEKIT_API_KEY and LIVEKIT_API_SECRET until verified call admission and revocation are available.",
 };
 
 export function trustProxyEnabled(env: NodeJS.ProcessEnv): boolean {
@@ -72,6 +74,13 @@ export function createDeploymentReadiness(
     }
     if (!trustProxyEnabled(env)) errors.push("enterprise-proxy-required");
     if (legacyExposed()) errors.push("enterprise-legacy-entry");
+    // Match the legacy media router's raw configured predicate: even a
+    // partial, malformed or whitespace setting is not certified direct mode.
+    // #93 must implement and verify provider-side private call admission and
+    // retirement before any managed media path can qualify for enterprise.
+    if (env.LIVEKIT_URL || env.LIVEKIT_API_KEY || env.LIVEKIT_API_SECRET) {
+      errors.push("enterprise-managed-media");
+    }
   }
   const databaseErrors: string[] = [];
   if (enterprise) {

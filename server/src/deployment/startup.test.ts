@@ -50,6 +50,51 @@ describe("actual server admission preflight", () => {
     }
   }, 20_000);
 
+  it.each(["partial", "complete"] as const)("refuses actual enterprise startup with %s managed media before any connection", async mode => {
+    const root = mkdtempSync(join(tmpdir(), "pixeloffice-media-preflight-"));
+    const cwd = join(root, "cwd"); mkdirSync(cwd);
+    let peers = 0;
+    const stub = createServer(socket => { peers++; socket.destroy(); });
+    await new Promise<void>(resolve => stub.listen(0, "127.0.0.1", resolve));
+    const port = (stub.address() as AddressInfo).port;
+    const db = `postgresql://fixture:fixture-db-password@127.0.0.1:${port}/office?sslmode=disable`;
+    const media = mode === "partial" ? { LIVEKIT_API_KEY: " " } : {
+      LIVEKIT_URL: `wss://127.0.0.1:${port}`, LIVEKIT_API_KEY: "fixture-media-key", LIVEKIT_API_SECRET: "fixture-media-secret",
+    };
+    const key = createHash("sha256").update("pixeloffice public managed media preflight test").digest("hex");
+    try {
+      const child = spawn(process.execPath, ["--require", loader, entry], {
+        cwd, stdio: ["ignore", "pipe", "pipe"],
+        env: {
+          OFFICE_DEPLOYMENT_PROFILE: "enterprise", AUTH_REQUIRED: "true", TRUST_PROXY: "true",
+          JWT_SECRET: key, DATABASE_URL: db, PORT: String(port), NPC_COUNT: "0",
+          OIDC_ENABLED: "true", OIDC_ISSUER: `https://127.0.0.1:${port}/realm`, OIDC_CLIENT_ID: "fixture",
+          OIDC_CLIENT_SECRET: "fixture-oidc-secret", OIDC_REQUIRED_ASSIGNMENT: "staff",
+          OAUTH_REDIRECT_BASE: "https://office.example.invalid",
+          ...media, SystemRoot: process.env.SystemRoot,
+        },
+      });
+      let stdout = "", stderr = "";
+      child.stdout?.on("data", chunk => { stdout += chunk.toString(); });
+      child.stderr?.on("data", chunk => { stderr += chunk.toString(); });
+      const exit = await new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((resolve, reject) => {
+        const time = setTimeout(() => { child.kill("SIGKILL"); reject(Error("Media preflight did not exit")); }, 15000);
+        child.once("error", error => { clearTimeout(time); reject(error); });
+        child.once("close", (code, signal) => { clearTimeout(time); resolve({ code, signal }); });
+      });
+      expect(exit).toEqual({ code: 1, signal: null });
+      expect(peers).toBe(0); // DB, issuer and media addresses are this local stub.
+      expect(stderr).toContain("Enterprise mode does not support configured managed media");
+      expect(stdout).not.toContain("listening on all interfaces");
+      for (const value of [key, db, "fixture-db-password", "fixture-oidc-secret", "fixture-media-key", "fixture-media-secret", `wss://127.0.0.1:${port}`]) {
+        expect(stdout + stderr).not.toContain(value);
+      }
+    } finally {
+      await new Promise<void>(resolve => stub.close(() => resolve()));
+      rmSync(root, { recursive: true, force: true });
+    }
+  }, 20000);
+
   it("the actual enterprise entry exits without a listener if verified database TLS is unavailable", async () => {
     const root = mkdtempSync(join(tmpdir(), "pixeloffice-db-failed-"));
     const cwd = join(root, "cwd"); mkdirSync(cwd);
