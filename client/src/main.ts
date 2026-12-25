@@ -479,7 +479,7 @@ async function boot(
       onConnected: () => {
         if (returnedFromCalendarConnect && !calendarToastShown) {
           calendarToastShown = true;
-          toasts.show("Google Calendar connected — your meetings now drive your presence", "meeting");
+          toasts.show("Google Calendar connected", "meeting");
         }
       },
     }),
