@@ -92,7 +92,7 @@ export class SignIn {
         return;
       }
       this.join({ ...profile, avatarId: this.events.avatar(), token });
-    }, () => this.problem("We couldn’t check your saved sign-in. Try again or use another account.", token));
+    }, () => this.problem("We couldn’t verify your session. Your sign-in is still saved.", token));
   }
 
   discover(note?: string): void {

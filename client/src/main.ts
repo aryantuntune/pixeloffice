@@ -273,7 +273,8 @@ async function start(opts: JoinSubmission): Promise<void> {
   let bootAttempt = 0;
   conn.on<WelcomePayload>(S2C.WELCOME, (welcome) => {
     const attempt = ++bootAttempt;
-    void boot(conn, welcome, attendanceReview, () => finish("logout", welcome.self.userId.startsWith("greythr:")), opts.token).catch(() => {
+    const logout = () => finish("logout", welcome.self.userId.startsWith("greythr:"));
+    void boot(conn, welcome, attendanceReview, logout, opts.token).catch(() => {
       if (attempt !== bootAttempt || conn !== activeConn || conn.connectionState !== "online" ||
         conn.sessionId !== welcome.self.sessionId) return;
       finish("interrupted");
@@ -312,7 +313,10 @@ async function start(opts: JoinSubmission): Promise<void> {
   }
 }
 
-async function boot(conn: Connection, welcome: WelcomePayload, attendanceReview: { required: boolean }, logout: () => void, token?: string): Promise<void> {
+async function boot(
+  conn: Connection, welcome: WelcomePayload, attendanceReview: { required: boolean },
+  logout: () => void, token?: string,
+): Promise<void> {
   if (conn !== activeConn) return;
   // On a reconnect welcome the sessionId changed: tear down the old game/HUD
   // and rebuild from the authoritative welcome (rare path — clarity over micro-
@@ -840,8 +844,6 @@ function teardown(): void {
   studio.disconnect(() => confirm("The office disconnected. Download your local map before returning to login?"));
   teardownSession();
 }
-
-
 }
 
 // Run on public pages too, before a redirect or session restore can skip the form.
