@@ -51,6 +51,8 @@ import {
   type WhiteboardUpdateS2C,
   type WhiteboardClearS2C,
   type WhiteboardRejectedS2C,
+  type WhiteboardReadyS2C,
+  type WhiteboardAckS2C,
   type Department,
 } from "@pixeloffice/shared";
 import { FloorSyncController, networkCheck } from "./floor-sync";
@@ -58,6 +60,7 @@ import { Connection, serverHttpBase } from "./net/connection";
 import { createOfficeGame, type OfficeGameHandle } from "./game";
 import { Store } from "./ui/state";
 import { onFloor } from "./floor-display";
+import { localStep, receivePublication, receiveTeleport } from "./live-floor";
 import { FloorView, fetchBuilding } from "./floor-view";
 import {
   createLogin,
@@ -103,7 +106,7 @@ const loginRoot = document.getElementById("login-root")!;
 // `bottom` offsets made them overlap each other when both were visible (their
 // heights vary). Instead we mount both into ONE flex column anchored just above
 // the chat region, so they stack cleanly regardless of height and never collide.
-// Persists across reconnects (a HUD-root sibling, like toasts/banner/admin).
+// Persists across reconnects (a HUD-root sibling, like toasts/banner).
 const bottomLeftStack = document.createElement("div");
 bottomLeftStack.id = "hud-bl-stack";
 hudRoot.appendChild(bottomLeftStack);
@@ -142,13 +145,18 @@ let attendance: AttendanceWidgetHandle | null = null;
 let calendarConnect: CalendarConnectHandle | null = null;
 let store: Store | null = null;
 let storeUnsubscribe: (() => void) | null = null;
-let adminMounted = false;
+let admin: ReturnType<typeof createAdmin> | null = null;
+
+function disposeAdmin() {
+  admin?.destroy();
+  admin = null;
+}
 let selfId = ""; // current sessionId; refreshed on every WELCOME
 let activeConn: Connection | null = null; // current Connection; closed on relogin
 
 // New social/navigation widgets. The emote bar + profile card are rebuilt per
 // session (they bind to the live HUD/connection); the settings popover and
-// onboarding tour mount ONCE and persist across reconnects (like admin), reading
+// onboarding tour mount ONCE and persist across reconnects, reading
 // the live game handle lazily. The minimap is rebuilt per session (it binds to
 // the current store) but its collapsed state persists in localStorage.
 let emoteBar: EmoteBarHandle | null = null;
@@ -215,9 +223,9 @@ function emoteKeysBlocked(): boolean {
   if (ae && (ae.tagName === "INPUT" || ae.tagName === "TEXTAREA" || ae.isContentEditable)) {
     return true;
   }
-  // Any open overlay: admin modal, settings popover, profile card, onboarding.
+  // Also check overlays that do not use input locks.
   return !!document.querySelector(
-    ".admin-backdrop:not([hidden]), .settings-pop:not([hidden]), .profile-card:not([hidden]), .onboard-overlay:not([hidden])",
+    ".settings-pop:not([hidden]), .profile-card:not([hidden]), .onboard-overlay:not([hidden])",
   );
 }
 
@@ -270,6 +278,7 @@ async function start(opts: JoinSubmission): Promise<void> {
   conn.onLeave(() => {
     if (conn !== activeConn) return;
     studio.suspend();
+    disposeAdmin();
     profileEditor.endSession();
     whiteboard?.destroy();
     whiteboard = null;
@@ -316,8 +325,11 @@ async function boot(conn: Connection, welcome: WelcomePayload, token?: string): 
     floor: initial ?? undefined,
     waitForFloor: !initial,
     onLocalMove: (x, y, dir, moving) => {
-      if (store !== localStore || activeConn !== conn || !localStore.get().floor) return;
-      conn.send(C2S.MOVE, { x, y, dir, moving });
+      if (store !== localStore || activeConn !== conn || conn.connectionState !== "online" ||
+          conn.sessionId !== selfId) return;
+      const step = localStep(localStore, { x, y, dir, moving });
+      if (!step) return;
+      conn.send(C2S.MOVE, step);
       // Mirror locally so the roster's "current area" tracks self movement.
       localStore.movePlayer(selfId, x, y, dir, moving);
       // Locate is camera-only: as soon as the user walks, stop "following" and
@@ -374,6 +386,7 @@ async function boot(conn: Connection, welcome: WelcomePayload, token?: string): 
         if (activeConn !== conn || store !== localStore) return;
         if (studio.current?.dirty && !confirm("Signing out discards your local map edits. Sign out anyway?")) return;
         studio.clear();
+        disposeAdmin();
         floorSync.reset();
         void (async () => {
           // End the real greytHR session server-side (best-effort), then drop
@@ -441,12 +454,16 @@ async function boot(conn: Connection, welcome: WelcomePayload, token?: string): 
     profileCard?.render();
   });
 
-  // Admin console + attendance widget mount once (persist across reconnects;
-  // they read the live connection lazily via getSessionId / fetch).
-  if (!adminMounted) {
-    createAdmin(hudRoot);
-    adminMounted = true;
-  }
+  admin = createAdmin(hudRoot, {
+    manage: welcome.canManageOffice === true,
+    store: localStore,
+    token: token ?? null,
+    base: serverHttpBase(),
+    isCurrent: () => activeConn === conn && store === localStore &&
+      conn.connectionState === "online" && conn.sessionId === welcome.self.sessionId,
+    onOpenChange: open => inputLocks.set("admin", open),
+    onInterrupted: () => toasts.show("Submission unconfirmed. Check the office and your calendar before retrying."),
+  });
   const liveSessionId = (): string => {
     try {
       return conn.sessionId;
@@ -462,7 +479,7 @@ async function boot(conn: Connection, welcome: WelcomePayload, token?: string): 
 
   // "Connect Google Calendar" widget self-hides if Google is not configured
   // (status 404) — integrations are optional; the office is unaffected. Mount
-  // once and refresh on later reconnects (mirrors attendance/admin/settings) so
+  // once and refresh on later reconnects (mirrors attendance/settings) so
   // a WELCOME re-seed never stacks duplicate widgets.
   if (!calendarConnect) {
     calendarConnect = mountCalendarConnect(bottomLeftStack, {
@@ -515,13 +532,15 @@ async function boot(conn: Connection, welcome: WelcomePayload, token?: string): 
     conn.send(type, payload);
   };
   const boardView = whiteboard = mountWhiteboard(hudRoot, {
-    open: board => sendBoard(C2S.WHITEBOARD_OPEN, { board }),
-    close: board => sendBoard(C2S.WHITEBOARD_CLOSE, { board }),
-    update: (board, elements) => sendBoard(C2S.WHITEBOARD_UPDATE, { board, elements }),
-    clear: board => sendBoard(C2S.WHITEBOARD_CLEAR, { board }),
+    open: request => sendBoard(C2S.WHITEBOARD_OPEN, request),
+    confirm: request => sendBoard(C2S.WHITEBOARD_CONFIRM, request),
+    close: request => sendBoard(C2S.WHITEBOARD_CLOSE, request),
+    update: request => sendBoard(C2S.WHITEBOARD_UPDATE, request),
+    clear: request => sendBoard(C2S.WHITEBOARD_CLEAR, request),
     onOpenChange: open => inputLocks.set("whiteboard", open),
-    onMissedUpdate: () => toasts.show("A whiteboard change wasn’t accepted. Reopen the board to check it.", "broadcast"),
   });
+  conn.on<WhiteboardReadyS2C>(S2C.WHITEBOARD_READY, p => { if (ownsBoard()) boardView.handleReady(p); });
+  conn.on<WhiteboardAckS2C>(S2C.WHITEBOARD_ACK, p => { if (ownsBoard()) boardView.handleAck(p); });
   conn.on<WhiteboardStateChunkS2C>(S2C.WHITEBOARD_STATE_CHUNK, p => { if (ownsBoard()) boardView.handleStateChunk(p); });
   conn.on<WhiteboardUpdateS2C>(S2C.WHITEBOARD_UPDATE, p => { if (ownsBoard()) boardView.handleUpdate(p); });
   conn.on<WhiteboardClearS2C>(S2C.WHITEBOARD_CLEAR, p => { if (ownsBoard()) boardView.handleClear(p); });
@@ -545,14 +564,14 @@ async function boot(conn: Connection, welcome: WelcomePayload, token?: string): 
     store: localStore,
     game: localGame,
     isActive: () => activeConn === conn && game === localGame && store === localStore,
-    load: (signal) => fetchBuilding(serverHttpBase(), readStoredToken(), signal),
+    load: (signal) => fetchBuilding(serverHttpBase(), token ?? null, signal),
     onUnavailable: (failed) => { retryMap.hidden = !failed; },
   });
   // A legacy single-floor server provides neither field nor a geometry route.
   if (!localStore.get().floor) void floorView.show("welcome");
 
   // Settings popover + onboarding tour mount ONCE and persist across reconnects
-  // (like admin). They read the LIVE game handle lazily through the `game` ref,
+  // and read the LIVE game handle lazily through the `game` ref,
   // so a reconnect that rebuilds the game keeps them working.
   if (!settings) {
     settings = mountSettings(hudRoot, {
@@ -655,9 +674,9 @@ function registerBridge(conn: Connection): void {
     if (store.get().floor) game?.movePlayer(sessionId, x, y, dir, moving);
   });
 
-  conn.on<PlayerTeleportedPayload>(S2C.PLAYER_TELEPORTED, ({ sessionId, x, y }) => {
-    if (activeConn !== conn || !store) return;
-    store.teleportPlayer(sessionId, x, y);
+  conn.on<PlayerTeleportedPayload>(S2C.PLAYER_TELEPORTED, (payload) => {
+    if (activeConn !== conn || !store || !receiveTeleport(store, payload)) return;
+    const { sessionId, x, y } = payload;
     if (store.get().floor) game?.teleportPlayer(sessionId, x, y); // may target self (after a Join click)
   });
 
@@ -775,13 +794,13 @@ function registerBridge(conn: Connection): void {
 
   conn.on<BuildingUpdatedPayload>(S2C.BUILDING_UPDATED, (payload) => {
     if (activeConn !== conn || !store) return;
-    store.invalidateFloor(payload.building);
-    void floorView?.show("publication");
+    if (receivePublication(store, payload)) void floorView?.show("publication");
   });
 }
 
 /** Tear down the per-session game/HUD/store (used on reconnect + on offline). */
 function teardownSession(): void {
+  disposeAdmin();
   inputLocks.detach();
   profileEditor.endSession();
   floorView?.dispose();

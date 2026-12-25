@@ -20,6 +20,7 @@ beforeEach(async () => {
   for (const c of [a, b]) {
     room.clients.push(c);
     await room.onJoin(c, { name: c.sessionId, department: "Design", avatarId: "ruby" });
+    Object.assign(room["players"].get(c.sessionId)!, { x: c === a ? 43 : 44, y: 20 });
   }
   room.clock.tick();
   expect([...room["pools"].occupied()]).toEqual([]);
@@ -82,8 +83,12 @@ describe("pool transitions in the room", () => {
     expect(manual).not.toHaveBeenCalled();
     expect(updates).toHaveBeenCalledOnce();
     expect(updates).toHaveBeenCalledWith(S2C.GAME_UPDATE, { game });
+    // This tile reaches the second table, so the existing seat is the only veto.
+    Object.assign(room["players"].get(a.sessionId)!, { x: 38, y: 20 });
+    expect(room["layout"].interactions.get(room["players"].get(a.sessionId)!.floorId!)!
+      .gameAt("lounge:ping-pong", { x: 38, y: 20 })).toBeDefined();
     room["handleJoinGame"](a, { gameId: "lounge:ping-pong" });
-    expect(room["games"].get("lounge:ping-pong")?.player1).toBeNull();
+    expect(room["tables"].seat(a.sessionId)).toBeUndefined();
   });
 
   it("honors a friend who joined first and drops delayed solo choices, shots and rematches", () => {
@@ -115,6 +120,7 @@ describe("pool transitions in the room", () => {
     const spectator = client("watcher");
     room.clients.push(spectator);
     await room.onJoin(spectator, { name: "Watcher", department: "Design", avatarId: "ruby" });
+    Object.assign(room["players"].get(spectator.sessionId)!, { x: 45, y: 20 });
     room.clock.tick();
     const initial = structuredClone(game);
     const send = vi.mocked(spectator.send);
@@ -158,9 +164,12 @@ describe("pool transitions in the room", () => {
 
   it("cannot create a pool record from an unknown id or a player already playing another game", () => {
     room["handleJoinGame"](a, { gameId: "other:pool" });
+    const player = room["players"].get(a.sessionId)!;
+    Object.assign(player, { x: 38, y: 20 });
     room["handleJoinGame"](a, { gameId: "lounge:ping-pong" });
+    Object.assign(player, { x: 43, y: 20 });
     room["handleJoinGame"](a, { gameId, mode: "ai" });
-    expect(room["games"].get("lounge:ping-pong")?.player1?.sessionId).toBe(a.sessionId);
+    expect(room["tables"].seat(a.sessionId)).toBe("lounge:ping-pong");
     expect([...room["pools"].occupied()]).toEqual([]);
   });
 

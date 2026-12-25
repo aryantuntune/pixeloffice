@@ -205,7 +205,7 @@ body:not(.office-route) #login-root {
 #hud-root textarea,
 #hud-root a,
 #hud-root .hud-panel,
-#hud-root .admin-backdrop,
+#hud-root .admin-modal,
 #hud-root .toast {
   pointer-events: auto;
 }
@@ -2338,25 +2338,9 @@ body:not(.office-route) #login-root {
   z-index: 16;
 }
 
-/* The hidden attribute's UA display:none loses to our display:flex — restore it. */
-.admin-backdrop[hidden] {
-  display: none;
-}
-
-.admin-backdrop {
-  position: fixed;
-  inset: 0;
+.admin-modal::backdrop {
   background: rgba(5, 7, 10, 0.62);
   backdrop-filter: blur(3px);
-  -webkit-backdrop-filter: blur(3px);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  /* Sit ABOVE the first-join onboarding overlay (z-index:65) so its dimmer +
-     callout never cover or intercept clicks on the admin form fields — a
-     first-time admin hasn't dismissed the tour yet. */
-  z-index: 70;
-  animation: fade-in 0.18s ease both;
 }
 
 @keyframes fade-in {
@@ -2365,15 +2349,31 @@ body:not(.office-route) #login-root {
 }
 
 .admin-modal {
+  margin: auto;
+  padding: 0;
+  font: inherit;
+  color: var(--text);
+  overflow-wrap: anywhere;
   width: 520px;
   max-width: 94vw;
-  max-height: 88vh;
-  overflow: auto;
+  max-height: 90vh;
+  max-height: calc(100dvh - 24px);
+  overflow: hidden;
   background: linear-gradient(180deg, rgba(24, 30, 39, 0.98), rgba(18, 23, 30, 0.98));
   border: 1px solid var(--border);
   border-radius: 14px;
   box-shadow: var(--shadow-lg);
   animation: card-rise 0.22s var(--ease) both;
+}
+
+.admin-modal[open] {
+  display: flex;
+  flex-direction: column;
+}
+
+.admin-modal :focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 
 .admin-header {
@@ -2390,9 +2390,10 @@ body:not(.office-route) #login-root {
   letter-spacing: 0.5px;
 }
 
-.admin-note {
-  font-size: 11px;
-  color: var(--muted);
+.admin-organizer {
+  font-size: 13px;
+  color: var(--text);
+  margin: 4px 0;
 }
 
 .admin-close {
@@ -2414,6 +2415,7 @@ body:not(.office-route) #login-root {
 
 .admin-tabs {
   display: flex;
+  flex-wrap: wrap;
   gap: 4px;
   padding: 12px 14px 0;
 }
@@ -2444,15 +2446,24 @@ body:not(.office-route) #login-root {
 
 .admin-panel {
   padding: 18px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  min-width: 0;
 }
 
-.admin-form {
+.admin-form,
+.admin-form fieldset {
+  padding: 0;
+  margin: 0;
+  min-width: 0;
+  border: 0;
   display: flex;
   flex-direction: column;
   gap: 14px;
 }
 
 .admin-field {
+  min-width: 0;
   display: flex;
   flex-direction: column;
   gap: 6px;
@@ -2463,6 +2474,8 @@ body:not(.office-route) #login-root {
 .admin-field input,
 .admin-field select,
 .admin-field textarea {
+  min-width: 0;
+  max-width: 100%;
   background: var(--panel-2);
   border: 1px solid var(--border);
   border-radius: 8px;
@@ -2494,7 +2507,12 @@ body:not(.office-route) #login-root {
   color-scheme: dark;
 }
 
-@media (max-width: 370px) {
+@media (max-width: 440px) {
+  .admin-tabs { padding: 6px 8px 0; gap: 2px; }
+  .admin-tab { padding: 9px 6px; font-size: 12px; }
+  .admin-panel { padding: 14px; }
+  .admin-header { padding: 10px 14px; }
+  .admin-close { width: 36px; height: 36px; }
   .admin-datetime-picker {
     grid-template-columns: minmax(0, 1fr);
   }
@@ -2523,6 +2541,10 @@ body:not(.office-route) #login-root {
 }
 
 .admin-check {
+  min-height: 36px;
+  padding: 4px;
+  border-radius: 6px;
+  cursor: pointer;
   display: flex;
   align-items: center;
   gap: 8px;
@@ -2535,12 +2557,19 @@ body:not(.office-route) #login-root {
   flex-direction: column;
   gap: 6px;
 }
-/* `.admin-participants`'s display:flex would override the `hidden` attribute,
-   leaving the invitee picker (and its no-op Refresh button) visible even when
-   "Invite all" is checked. Mirror the `.login-form[hidden]` rule so hidden wins. */
-.admin-participants[hidden] {
-  display: none;
+
+.admin-check:hover, .admin-check:focus-within {
+  background: var(--panel-2);
 }
+
+.admin-check input {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  accent-color: var(--accent-2);
+}
+
+.admin-check.unavailable { color: #ffaf9e; }
 
 .admin-participants-list {
   display: flex;
@@ -2566,7 +2595,12 @@ body:not(.office-route) #login-root {
   box-shadow: 0 4px 12px rgba(46, 111, 216, 0.25);
   transition: transform 0.12s var(--ease), filter 0.15s ease;
 }
-.admin-submit:hover {
+.admin-modal button:disabled {
+  opacity: .6;
+  cursor: default;
+}
+
+.admin-submit:hover:enabled {
   filter: brightness(1.08);
   transform: translateY(-1px);
 }
@@ -2600,6 +2634,7 @@ body:not(.office-route) #login-root {
 
 .admin-status {
   font-size: 12px;
+  line-height: 1.5;
   color: var(--muted);
   min-height: 14px;
 }
@@ -2613,7 +2648,18 @@ body:not(.office-route) #login-root {
 }
 
 .admin-users-bar {
-  margin-bottom: 12px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  color: var(--muted);
+  font-size: 12px;
+  margin: 6px 0;
+}
+
+.admin-users-table {
+  max-width: 100%;
+  overflow: auto;
 }
 
 .admin-users-table table {
@@ -2632,6 +2678,34 @@ body:not(.office-route) #login-root {
 .admin-users-table tbody tr {
   transition: background 0.1s ease;
 }
+.admin-column { display: none; }
+
+@media (max-width: 510px) {
+  .admin-users-table thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  .admin-users-table tbody tr {
+    display: block;
+    padding: 8px 0;
+    border-bottom: 1px solid var(--border-soft);
+  }
+  .admin-users-table td {
+    display: grid;
+    grid-template-columns: 38% minmax(0, 1fr);
+    padding: 4px 0;
+    border: 0;
+  }
+  .admin-column {
+    display: block;
+    color: var(--muted);
+    font-size: 12px;
+  }
+}
+
 .admin-users-table tbody tr:hover {
   background: var(--panel-2);
 }
@@ -5023,7 +5097,7 @@ body.reduced-motion *::after {
 .wb-notice p { color: var(--muted); margin: 6px 0 14px; }
 .wb-notice button { margin: 4px; }
 .wb-surface { position: relative; flex: 1; min-height: 0; }
-.wb-surface[inert] { display: none; }
+.wb-surface[inert] { position: absolute; inset: 0; visibility: hidden; pointer-events: none; }
 .wb-surface > div { width: 100%; height: 100%; }
 @media (max-width: 460px) {
   .wb-header { flex-wrap: wrap; justify-content: space-between; }
