@@ -456,19 +456,60 @@ describe.skipIf(!url)("dedicated real PostgreSQL 16 bound office authority stora
     }
     // Real strict original pool, exact driver methods. Holding or observing
     // a response does not substitute another source, connection, or status.
+    function watchCheckout(raw: AuthorityBoundClient, hold?: (sql: string) => Promise<void>) {
+      // The real pg client has both Promise and callback query overloads.
+      // pg.Pool.query uses (text, values, callback) even when its public
+      // caller awaits a Promise. Preserve ALL actual arguments and the
+      // original callback return path; only our direct Promise receipt can
+      // be held. Otherwise a returned/reused client would strand Pool.query
+      // and its checkout even after the real SQL had completed.
+      const original = raw.query.bind(raw) as unknown as (...args: unknown[]) => unknown;
+      const statements: string[] = [];
+      const wrapped = ((...args: unknown[]) => {
+        const sql = args[0];
+        if (typeof sql === "string") statements.push(sql);
+        const value = original(...args);
+        if (typeof args.at(-1) === "function" || typeof sql !== "string") return value;
+        return Promise.resolve(value).then(async result => {
+          await hold?.(sql);
+          return result;
+        });
+      }) as AuthorityBoundClient["query"];
+      const spy = vi.spyOn(raw, "query").mockImplementation(wrapped);
+      let restored = false;
+      return { statements, restore: () => {
+        if (!restored) { restored = true; spy.mockRestore(); }
+      } };
+    }
+
     async function watchNextCheckout(hold?: (sql: string) => Promise<void>) {
       const raw = await actualCheckout()();
-      const original = raw.query.bind(raw);
-      const statements: string[] = [];
-      const wrapped: AuthorityBoundClient["query"] = async <R extends QueryResultRow>(sql: string, parameters?: unknown[]) => {
-        statements.push(sql);
-        const value = await original<R>(sql, parameters);
-        await hold?.(sql);
-        return value;
-      };
-      const spy = vi.spyOn(raw, "query").mockImplementation(wrapped);
-      raw.release(false);
-      return { statements, restore: () => spy.mockRestore() };
+      const seen = watchCheckout(raw, hold);
+      try { raw.release(false); }
+      catch (error) { seen.restore(); throw error; }
+      return seen;
+    }
+
+    async function checkActualCallbackForwarding() {
+      // Make the overload regression explicit on a real directly-owned
+      // checkout. If the callback were dropped, this bounded test can
+      // discard that exact client itself (unlike a stranded Pool.query).
+      const raw = await actualCheckout()();
+      const seen = watchCheckout(raw);
+      let discard = false, timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        const result = await new Promise<{ rows: unknown[] }>((resolve, reject) => {
+          timer = setTimeout(() => reject(Error("Disposable actual callback query did not settle")), 2000);
+          const callbackQuery = raw.query as unknown as (sql: string, params: unknown[],
+            callback: (error: Error | null, result: { rows: unknown[] }) => void) => unknown;
+          callbackQuery.call(raw, "SELECT 1::integer AS confirmed", [], (error, result) => {
+            if (error) reject(error); else resolve(result);
+          });
+        });
+        expect(result.rows).toEqual([{ confirmed: 1 }]);
+        expect(seen.statements).toEqual(["SELECT 1::integer AS confirmed"]);
+      } catch (error) { discard = true; throw error; }
+      finally { clearTimeout(timer); seen.restore(); raw.release(discard); }
     }
 
     it("observes one actual current own registration on the same strict Database without changing it", async () => {
@@ -664,18 +705,14 @@ describe.skipIf(!url)("dedicated real PostgreSQL 16 bound office authority stora
         const raw = await actualCheckout()();
         try { await raw.query(kind === "wrong current role" ? `SET ROLE ${ident(alternateRole)}` : statement); }
         catch (error) { raw.release(true); throw error; }
-        const statements: string[] = [], original = raw.query.bind(raw);
-        const wrapped: AuthorityBoundClient["query"] = async <R extends QueryResultRow>(sql: string, parameters?: unknown[]) => {
-          statements.push(sql); return original<R>(sql, parameters);
-        };
-        const spy = vi.spyOn(raw, "query").mockImplementation(wrapped);
-        raw.release(false);
+        const seen = watchCheckout(raw);
         try {
+          raw.release(false);
           expect(await witness.observe()).toBe("unavailable");
-          expect(statements.filter(sql => sql.includes("server_version_num"))).toHaveLength(1);
-          expect(statements.some(sql => sql.includes("office_layout_processes"))).toBe(false);
+          expect(seen.statements.filter(sql => sql.includes("server_version_num"))).toHaveLength(1);
+          expect(seen.statements.some(sql => sql.includes("office_layout_processes"))).toBe(false);
           expect(await witness.observe()).toBe("lost");
-        } finally { spy.mockRestore(); }
+        } finally { seen.restore(); }
       } finally { witness.close(); binding.close(); await drain(own); }
       expect(await countRegistrations()).toBe(0);
     }, 20000);
@@ -700,42 +737,73 @@ describe.skipIf(!url)("dedicated real PostgreSQL 16 bound office authority stora
     }, 20000);
 
     it("local drain during a held actual COMMIT receipt refuses sole and still releases the exact own registration", async () => {
-      const own = await layouts(), binding = await prepareBoundOfficeAuthorityStorage(database, expected);
-      const witness = prepareObservedOwnRegistration(binding, own);
+      const own = await layouts();
       const reached = deferred<void>(), response = deferred<void>();
-      const seen = await watchNextCheckout(async sql => {
-        if (sql === "COMMIT") { reached.resolve(); await response.promise; }
-      });
+      let binding: Awaited<ReturnType<typeof prepareBoundOfficeAuthorityStorage>> | undefined;
+      let witness: ReturnType<typeof prepareObservedOwnRegistration> | undefined;
+      let seen: Awaited<ReturnType<typeof watchNextCheckout>> | undefined;
+      let pending: ReturnType<ReturnType<typeof prepareObservedOwnRegistration>["observe"]> | undefined;
       try {
-        const pending = witness.observe();
+        binding = await prepareBoundOfficeAuthorityStorage(database, expected);
+        witness = prepareObservedOwnRegistration(binding, own);
+        await checkActualCallbackForwarding();
+        seen = await watchNextCheckout(async sql => {
+          if (sql === "COMMIT") { reached.resolve(); await response.promise; }
+        });
+        pending = witness.observe();
         await Promise.race([reached.promise, pending.then(() => { throw Error("Actual registry COMMIT was not held"); })]);
         expect(await witness.observe()).toBe("busy");
         expect(seen.statements.filter(registryRead)).toHaveLength(1);
+        expect(seen.statements.filter(sql => sql === "COMMIT")).toHaveLength(1);
         own.stopWrites();
         expect(witness.locallyOwned()).toBe(false);
         response.resolve(); expect(await pending).toBe("lost");
+        // The real acknowledged COMMIT releases the checkout; stop watching
+        // before any independent Pool.query or drain can borrow it again.
+        seen.restore();
         expect(await countRegistrations()).toBe(1);
         expect(await witness.observe()).toBe("lost");
-      } finally { response.resolve(); seen.restore(); witness.close(); binding.close(); await drain(own); }
+      } finally {
+        response.resolve();
+        try {
+          witness?.close(); binding?.close();
+          await pending?.catch(() => {});
+        } finally {
+          try { seen?.restore(); } finally { await drain(own); }
+        }
+      }
       expect(await countRegistrations()).toBe(0);
     }, 20000);
 
     it("does not report sole from a real committed read whose receipt crosses its bounded deadline", async () => {
       const own = await layouts(); let mono = 1000;
-      const binding = await prepareBoundOfficeAuthorityStorage(database, { ...expected, monotonicNow: () => mono });
-      const witness = prepareObservedOwnRegistration(binding, own);
       const reached = deferred<void>(), response = deferred<void>();
-      const seen = await watchNextCheckout(async sql => {
-        if (sql === "COMMIT") { reached.resolve(); await response.promise; }
-      });
+      let binding: Awaited<ReturnType<typeof prepareBoundOfficeAuthorityStorage>> | undefined;
+      let witness: ReturnType<typeof prepareObservedOwnRegistration> | undefined;
+      let seen: Awaited<ReturnType<typeof watchNextCheckout>> | undefined;
+      let pending: ReturnType<ReturnType<typeof prepareObservedOwnRegistration>["observe"]> | undefined;
       try {
-        const pending = witness.observe();
+        binding = await prepareBoundOfficeAuthorityStorage(database, { ...expected, monotonicNow: () => mono });
+        witness = prepareObservedOwnRegistration(binding, own);
+        seen = await watchNextCheckout(async sql => {
+          if (sql === "COMMIT") { reached.resolve(); await response.promise; }
+        });
+        pending = witness.observe();
         await Promise.race([reached.promise, pending.then(() => { throw Error("Actual registry COMMIT was not held"); })]);
         mono += 8000; response.resolve(); expect(await pending).toBe("unavailable");
         expect(await witness.observe()).toBe("lost"); expect(own.accepting).toBe(true);
         expect(seen.statements.filter(sql => sql === "COMMIT")).toHaveLength(1);
+        seen.restore();
         expect(await countRegistrations()).toBe(1);
-      } finally { response.resolve(); seen.restore(); witness.close(); binding.close(); await drain(own); }
+      } finally {
+        response.resolve();
+        try {
+          witness?.close(); binding?.close();
+          await pending?.catch(() => {});
+        } finally {
+          try { seen?.restore(); } finally { await drain(own); }
+        }
+      }
       expect(await countRegistrations()).toBe(0);
     }, 20000);
   });
