@@ -76,6 +76,16 @@ function weight(a: unknown, b: unknown): number {
   return size;
 }
 
+// A reordered floor retains all of its layers even when its array position
+// changes. Compare matching IDs to avoid charging for every unrelated tile.
+function layoutWeight(plan: BuildingJSON, other: BuildingJSON): number {
+  const { floors, ...metadata } = plan;
+  const byId = new Map(other.floors.map(f => [f.id, f]));
+  let cost = weight(metadata, other) + 64 + 8 * floors.length;
+  for (const floor of floors) cost += weight(floor, byId.get(floor.id));
+  return cost;
+}
+
 export function withCollision(floor: Floor): Floor {
   const solid = deriveCollision(floor).map((row, y) => {
     const old = floor.solid[y];
@@ -144,7 +154,7 @@ interface Change {
 
 export class StudioDocument {
   private current: BuildingJSON;
-  private saved: BuildingJSON;
+  private saved?: BuildingJSON;
   private changes: Change[] = [];
   private cursor = 0;
   private cost = 0;
@@ -153,6 +163,13 @@ export class StudioDocument {
     this.saved = this.current = readPlan(raw);
     seal(this.current);
     checkSize(this.current);
+  }
+
+  /** A new local office has no saved revision, even before its first edit. */
+  static unsaved(plan: BuildingJSON): StudioDocument {
+    const doc = new StudioDocument(plan);
+    doc.saved = undefined;
+    return doc;
   }
 
   get plan(): BuildingJSON { return this.current; }
@@ -198,7 +215,7 @@ export class StudioDocument {
     parseBuildingDraft({ ...next, floors: changed.length ? changed : next.floors.slice(0, 1) });
     seal(next);
     checkSize(next);
-    const cost = weight(next, prior) + weight(prior, next);
+    const cost = layoutWeight(next, prior) + layoutWeight(prior, next);
     if (cost > this.budget) throw new Error("This edit is too large to undo. Try smaller changes.");
     for (const removed of this.changes.splice(this.cursor)) this.cost -= removed.cost;
     this.changes.push({ before: prior, after: next, cost });

@@ -15,6 +15,7 @@ export function button(text: string, run: () => void) {
 }
 
 interface Actions {
+  destinationName(id: string): string;
   pick(item: Item): void;
   apply(point: TilePos | null): void;
   place(): void;
@@ -47,7 +48,7 @@ export function inspect(
   if (layer === "area") panel.append(element("p", "Moves the boundary and named spots. Furniture and walls stay in place."));
   if (layer === "portal") {
     const p = floor.portals[index];
-    panel.append(element("p", "To " + p.toFloorId + " at " + p.toX + ", " + p.toY));
+    panel.append(element("p", "To " + actions.destinationName(p.toFloorId) + " at " + p.toX + ", " + p.toY));
   }
 
   const form = element("form");
