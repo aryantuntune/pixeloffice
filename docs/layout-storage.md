@@ -21,11 +21,18 @@ All routes below start with `/api/maps`. Use JSON request bodies. Send exact, un
 | Method and path | Result |
 | --- | --- |
 | `GET /active` | Published `building` and `revision` together. No draft contents. |
-| `GET /` | Plan summaries, `activeId`, `activeRevision`, `storageMode` and `publicationEnabled`. |
-| `GET /draft?id=…` | Editable `building` and `draftRevision`. |
-| `PUT /draft` | Send `building` with `expectedDraftRevision`. A new ID requires 0 and returns 201. An update returns 200. Both return the saved document and its new draft revision. |
-| `GET /history?id=…` | A `history` array of retained publication metadata, newest first. An unpublished draft returns an empty array. A missing plan returns 404. |
-| `POST /restore` | Send `id`, publication `revision` and `expectedDraftRevision`. The response is the new draft. People in the office stay on the current publication. |
+| `GET /studio/active` | Manager-only snapshot. Read `id`, `building`, published `revision`, source `draftRevision`, `storeId` and `storageMode` together. |
+| `GET /` | Plan summaries, `activeId`, `activeRevision`, `activeDraftRevision`, `storeId`, `storageMode` and `publicationEnabled`. |
+| `GET /draft?id=…&storeId=…` | Editable `building`, `draftRevision` and `storeId`. |
+| `PUT /draft` | Send `building`, `storeId` and `expectedDraftRevision`. A new ID requires 0 and returns 201. An update returns 200. Both return the saved document and its new draft revision. |
+| `GET /history?id=…&storeId=…` | The plan ID, store ID and a `history` array of retained publication metadata, newest first. An unpublished draft returns an empty array. A missing plan returns 404. |
+| `POST /restore` | Send `id`, `storeId`, publication `revision` and `expectedDraftRevision`. The response is the new draft. People in the office stay on the current publication. |
+
+Bind the editor to the store, plan ID and exact draft revision from the document it opened. A published version may be older than the latest draft. Never copy a newer counter from the list into an open editor. Check the store, ID, revision and returned plan on each save. Save and restore replies include the store ID.
+
+`storeId` is an opaque value for the lifetime of one draft router. It grants no permissions. The editor sends it with every write. A malformed value returns 400. A different instance returns 409 with `STORE_CHANGED` before reading or writing the repository. Even a PostgreSQL-backed process gets a fresh ID after a restart. Keep requests for an editing session on one server. If storage changes, export your work, explicitly reopen the saved plan or save a copy with a new plan ID and expected revision 0. Do not retry with a replacement store ID.
+
+Older API clients may omit `storeId`. They still compare counters, which can repeat after a memory restart. Upgrade those clients before relying on restart protection.
 
 The document limit is 4 MiB of compact UTF-8 JSON. The upload endpoint allows another 1 KiB for the request envelope. Use compact JSON. The larger parser runs only after authorization. Invalid documents return 400 with validation details, oversized bodies return 413 and missing plans or versions return 404. On a 409 draft conflict, keep a local copy, inspect `currentRevision`, and reload or save under a fresh ID. For a 503 storage failure, keep the local document and re-read the draft before trying another write. An interrupted response may have followed a successful commit.
 

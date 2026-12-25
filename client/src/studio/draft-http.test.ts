@@ -2,9 +2,10 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { HttpDraftStore } from "./draft-http";
 import { blankOffice } from "./floor-edits";
 
+const storeId = "482df86e-b246-40ab-a7cf-b44598b8f6e6";
 const id = " ?/ active&test=1 · 六 ";
 const plan = blankOffice(id, "Loft", { name: "Loft", width: 8, height: 9 });
-const save = { building: plan, expectedDraftRevision: 2 };
+const save = { storeId, building: plan, expectedDraftRevision: 2 };
 const signal = new AbortController().signal;
 const store = new HttpDraftStore("https://office.test", "session-only");
 const endpoint = "https://office.test/api/maps";
@@ -16,23 +17,23 @@ afterEach(() => {
 
 describe("draft HTTP adapter", () => {
   it("uses a query for opaque IDs, a bound login and versioned writes only", async () => {
-    const draft = { building: plan, draftRevision: 3 };
+    const draft = { storeId, building: plan, draftRevision: 3 };
     const publication = { id, name: "Loft", revision: 4, draftRevision: 2 };
     const fetch = vi.fn()
       .mockResolvedValueOnce(Response.json(draft))
-      .mockResolvedValueOnce(Response.json({ history: [publication] }))
+      .mockResolvedValueOnce(Response.json({ storeId, id, history: [publication] }))
       .mockResolvedValueOnce(Response.json(draft))
       .mockResolvedValueOnce(Response.json(draft));
     vi.stubGlobal("fetch", fetch);
-    expect(await store.draft(id, signal)).toEqual(draft);
-    expect(await store.history(id, signal)).toEqual([publication]);
+    expect(await store.draft(id, storeId, signal)).toEqual(draft);
+    expect(await store.history(id, storeId, signal)).toEqual([publication]);
     expect(await store.save(save, signal)).toEqual(draft);
-    const restore = { id, revision: 4, expectedDraftRevision: 2 };
+    const restore = { id, storeId, revision: 4, expectedDraftRevision: 2 };
     await store.restore(restore, signal);
     const calls = fetch.mock.calls;
     expect(calls.map(([url, init]) => [url, init.method])).toEqual([
-      [endpoint + "/draft?id=" + encodeURIComponent(id), "GET"],
-      [endpoint + "/history?id=" + encodeURIComponent(id), "GET"],
+      [endpoint + "/draft?id=" + encodeURIComponent(id) + "&storeId=" + storeId, "GET"],
+      [endpoint + "/history?id=" + encodeURIComponent(id) + "&storeId=" + storeId, "GET"],
       [endpoint + "/draft", "PUT"], [endpoint + "/restore", "POST"],
     ]);
     for (const [, init] of calls) {
@@ -46,7 +47,7 @@ describe("draft HTTP adapter", () => {
   it("keeps dev open and rejects mismatched catalogue and history metadata", async () => {
     const overview = {
       maps: [{ id, name: "Loft", draftRevision: 3, active: true, publishedRevision: 4 }],
-      activeId: id, activeRevision: 4, storageMode: "degraded", publicationEnabled: false,
+      storeId, activeId: id, activeRevision: 4, activeDraftRevision: 2, storageMode: "degraded", publicationEnabled: false,
     };
     const fetch = vi.fn().mockResolvedValueOnce(Response.json(overview))
       .mockResolvedValueOnce(Response.json({ ...overview, activeRevision: "3" }))
@@ -55,7 +56,7 @@ describe("draft HTTP adapter", () => {
     expect(await new HttpDraftStore("", null).overview(signal)).toEqual(overview);
     expect(fetch.mock.calls[0][1].headers).not.toHaveProperty("Authorization");
     await expect(store.overview(signal)).rejects.toThrow("Cannot read");
-    await expect(store.history(id, signal)).rejects.toThrow("Cannot read");
+    await expect(store.history(id, storeId, signal)).rejects.toThrow("Cannot read");
   });
 
   it.each([
@@ -80,10 +81,10 @@ describe("draft HTTP adapter", () => {
     await vi.runAllTimersAsync();
     await timedOut;
     const cancel = new AbortController();
-    const stop = expect(store.draft(id, cancel.signal)).rejects.toThrow("aborted");
+    const stop = expect(store.draft(id, storeId, cancel.signal)).rejects.toThrow("aborted");
     cancel.abort();
     await stop;
-    await expect(store.draft(id, cancel.signal)).rejects.toThrow();
+    await expect(store.draft(id, storeId, cancel.signal)).rejects.toThrow();
     expect(fetch).toHaveBeenCalledTimes(3);
     expect(vi.getTimerCount()).toBe(0);
   });

@@ -201,7 +201,8 @@ export function mountWorkspace(parent: HTMLElement, options: MapStudioOptions): 
     modal.classList.remove("ms-loading");
     part("name").textContent = plan.name;
     const source = drafts.source;
-    part("state").textContent = doc.dirty ? "Unsaved edits" : source?.draftRevision ? "Draft " + source.draftRevision :
+    part("state").textContent = doc.dirty ? "Unsaved edits" : source?.origin === "live" ? "Live v" + source.activeRevision :
+      source?.base ? "Draft " + source.base.draftRevision :
       source?.origin === "file" ? "Imported copy" : "Local copy";
     part("state").classList.toggle("ms-alert", doc.dirty);
     tool("undo").disabled = !doc.canUndo;
@@ -413,10 +414,9 @@ export function mountWorkspace(parent: HTMLElement, options: MapStudioOptions): 
     part("retry").hidden = true;
     part("new").hidden = true;
     try {
-      const raw = await options.load(controller.signal);
+      const raw = await storage.active(controller.signal);
       if (!destroyed && generation === request) {
-        doc = new StudioDocument(raw);
-        drafts.local(doc, "live");
+        doc = drafts.live(raw);
         sync();
       }
     } catch (error) {

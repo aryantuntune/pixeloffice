@@ -1,6 +1,6 @@
-import type { LayoutOverview, LayoutPublication } from "@pixeloffice/shared";
+import type { LayoutPublication } from "@pixeloffice/shared";
 import { freshId, type StudioDocument } from "./document";
-import type { DraftSession, DraftStore } from "./drafts";
+import type { DraftSession, DraftStore, StudioOverview } from "./drafts";
 import { DraftRequestError } from "./draft-http";
 import { button, element } from "./inspector";
 
@@ -54,6 +54,7 @@ export function openDrafts(parent: HTMLElement, store: DraftStore, session: Draf
   let reading: AbortController | undefined;
   let writing = false;
   let uncertain = false;
+  let temporary = false;
 
   function dismiss() {
     if (!dialog.open) return;
@@ -83,7 +84,7 @@ export function openDrafts(parent: HTMLElement, store: DraftStore, session: Draf
       const opened = session.source!;
       writing = uncertain = false;
       dismiss();
-      actions.accept(opened.doc, message);
+      actions.accept(opened.doc, message + (temporary ? " Temporary storage. Export before restart." : ""));
     } catch (e) {
       if (!dialog.open) return;
       if (e instanceof DraftRequestError && e.recovery === "conflict") {
@@ -103,7 +104,7 @@ export function openDrafts(parent: HTMLElement, store: DraftStore, session: Draf
     }
   }
 
-  function editCopy() {
+  function editCopy(storeId: string) {
     if (!doc) return;
     reading?.abort();
     note.textContent = "";
@@ -123,7 +124,7 @@ export function openDrafts(parent: HTMLElement, store: DraftStore, session: Draf
     form.onsubmit = e => {
       e.preventDefault();
       if (submit.disabled) return;
-      void run(() => session.save({ id: copyId, name: name.value }), true);
+      void run(() => session.save(storeId, { id: copyId, name: name.value }), true);
     };
     content.replaceChildren(form);
     problem.textContent = "";
@@ -131,34 +132,36 @@ export function openDrafts(parent: HTMLElement, store: DraftStore, session: Draf
     name.focus();
   }
 
-  function current(overview: LayoutOverview) {
+  function current(overview: StudioOverview) {
     if (!doc || !source) return;
     const own = overview.maps.find(plan => plan.id === doc.plan.id);
-    const local = source.draftRevision;
-    const exists = !!own && own.draftRevision !== local;
-    const save = button("Save draft", () => void run(() => session.save(), true));
+    const local = source.base?.draftRevision;
+    const changed = !!source.base && (source.base.storeId !== overview.storeId || source.base.id !== doc.plan.id);
+    const exists = changed || (own?.draftRevision !== local);
+    const save = button("Save draft", () => void run(() => session.save(overview.storeId), true));
     save.dataset.replace = "";
     save.className = "ms-primary";
     save.disabled = exists || !!doc.collision || (!!local && !doc.dirty);
-    const copy = button("Save a copy", editCopy);
+    const copy = button("Save a copy", () => editCopy(overview.storeId));
     copy.disabled = !!doc.collision;
     if (exists) copy.className = "ms-primary";
-    const status = local ? "Draft " + local : source.origin === "live" ? "Live copy" :
+    const status = source.origin === "live" ? "Live copy" :
       source.origin === "file" ? "Imported file" : "New plan";
-    content.append(element("h3", doc.plan.name), element("p", status + (doc.dirty ? " · Unsaved edits" : "")));
+    content.append(element("h3", doc.plan.name), element("p", (local ? "Editing draft " + local : status) + (doc.dirty ? " · Unsaved edits" : "")));
     if (exists) {
-      content.append(element("p", local ? "The server now has draft " + own.draftRevision +
+      content.append(element("p", changed || !own ? "Draft storage changed. Save a copy or open a fresh draft." :
+        local ? "The server now has draft " + own.draftRevision +
         ". Save a copy or open that draft below." : "This plan ID already exists. Open the saved draft below or save a copy."));
     }
     if (doc.collision) content.append(element("p", "Review the collision grid in Layout checks before saving."));
     content.append(group(save, copy), versionsPanel);
   }
 
-  function plans(overview: LayoutOverview) {
+  function plans(overview: StudioOverview) {
     const select = element("select");
     for (const plan of overview.maps) {
-      const option = new Option(plan.name + " · Draft " + plan.draftRevision +
-        (overview.activeId === plan.id ? " · Live plan" : ""), plan.id);
+      const live = overview.activeId === plan.id && overview.activeDraftRevision === plan.draftRevision;
+      const option = new Option(plan.name + " · Draft " + plan.draftRevision + (live ? " · Live" : ""), plan.id);
       option.selected = plan.id === doc?.plan.id;
       select.add(option);
     }
@@ -169,22 +172,22 @@ export function openDrafts(parent: HTMLElement, store: DraftStore, session: Draf
     identify();
     const open = button("Open draft", () => {
       if (doc?.dirty && !confirm("Replace your unsaved edits with this saved draft?")) return;
-      void run(() => session.open(select.value));
+      void run(() => session.open(select.value, overview.storeId));
     });
     open.disabled = !select.options.length;
     content.append(group(field("Saved plans", select), open), identity);
   }
 
-  function history(versions: LayoutPublication[]) {
-    if (!versions.length || !source?.draftRevision) return;
+  function history(versions: LayoutPublication[], storeId: string) {
+    if (!versions.length || !source?.base?.draftRevision) return;
     const select = element("select");
     versions.forEach((v, i) => select.add(new Option("Version " + v.revision + " · " + v.name, String(i))));
     const restore = button("Restore as draft", () => {
       const version = versions[select.selectedIndex];
-      if (!version || !confirm("Replace saved draft " + source.draftRevision +
+      if (!version || !confirm("Replace saved draft " + source.base?.draftRevision +
         (doc?.dirty ? " and discard your unsaved edits" : "") + " with published version " + version.revision +
         "? This creates a new draft. The live office stays the same.")) return;
-      void run(() => session.restore(version), true);
+      void run(() => session.restore(version, storeId), true);
     });
     restore.dataset.replace = "";
     versionsPanel.append(group(field("Published versions for this plan", select), restore));
@@ -204,16 +207,18 @@ export function openDrafts(parent: HTMLElement, store: DraftStore, session: Draf
       const overview = await store.overview(signal);
       if (signal.aborted) return;
       const storage = element("p", storageNotes[overview.storageMode]);
-      storage.className = overview.storageMode === "postgres" ? "" : "ms-temporary";
-      summary.append(storage, element("p", "Live plan ID · " + overview.activeId +
-        " · Version " + overview.activeRevision));
+      temporary = overview.storageMode !== "postgres";
+      storage.className = temporary ? "ms-temporary" : "";
+      summary.append(storage, element("p", "Live version " + overview.activeRevision + " · " + overview.activeId +
+        (overview.activeDraftRevision ? " · From draft " + overview.activeDraftRevision : "")));
       current(overview);
       plans(overview);
-      if (doc && source?.draftRevision && overview.maps.some(p =>
-        p.id === doc.plan.id && p.draftRevision === source.draftRevision && p.publishedRevision)) {
+      const base = source?.base;
+      if (doc && base?.storeId === overview.storeId && base.id === doc.plan.id && overview.maps.some(p =>
+        p.id === doc.plan.id && p.draftRevision === base.draftRevision && p.publishedRevision)) {
         note.textContent = "Loading published versions…";
-        const versions = await store.history(doc.plan.id, signal);
-        if (!signal.aborted) history(versions);
+        const versions = await store.history(doc.plan.id, overview.storeId, signal);
+        if (!signal.aborted) history(versions, overview.storeId);
       }
     } catch (e) {
       if (!signal.aborted) error(e);

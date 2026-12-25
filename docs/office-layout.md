@@ -69,6 +69,9 @@ Choose **Drafts** (the folder icon) or press **Ctrl+S** or **Cmd+S**. Opening
 this dialog does not write anything. The live version and the draft number
 are separate. An office can stay on version 1 while you work on draft 5.
 
+- The first working copy uses the **live** plan and its source draft
+  number. If another draft is newer, Studio offers a copy or an explicit
+  reload. It never overwrites that newer work with the live plan.
 - **Open draft** loads the latest saved document for the selected plan ID.
   Check the ID when multiple plans have the same name. Opening a plan
   starts a new undo history. Studio asks before replacing unsaved edits.
@@ -85,6 +88,8 @@ are separate. An office can stay on version 1 while you work on draft 5.
   separate copy. **Refresh list** only refreshes the available plans.
   **Open draft** deliberately reloads the selected plan. An interrupted
   save may already have reached the server. Check before saving again.
+  A server change also blocks replacing an earlier draft, even if its
+  revision number happens to match. Save a separate copy to keep both.
 
 The dialog warns when the server uses temporary storage. Export a copy
 before restarting it. Temporary plans cannot migrate to a recovered

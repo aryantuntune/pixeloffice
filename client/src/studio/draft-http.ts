@@ -1,8 +1,8 @@
 import {
-  isLayoutId, type LayoutDraft, type LayoutOverview, type LayoutPublication,
+  isLayoutId, isLayoutStoreId, type StudioActive, type StudioDraft, type LayoutPublication,
   type RestoreLayout, type SaveLayoutDraft,
 } from "@pixeloffice/shared";
-import { revision, type DraftStore } from "./drafts";
+import { revision, type DraftStore, type StudioOverview } from "./drafts";
 
 export class DraftRequestError extends Error {
   constructor(message: string, readonly recovery?: "conflict" | "uncertain") { super(message); }
@@ -13,6 +13,8 @@ function failure(status: number, reply: { code?: string; currentRevision?: numbe
     return new DraftRequestError("Draft access is unavailable. Export a copy before signing in again.");
   }
   if (status === 409) {
+    if (reply?.code === "STORE_CHANGED") return new DraftRequestError(
+      "Draft storage changed. Save a copy or open a fresh draft.", "conflict");
     if (reply?.code === "UPGRADE_REQUIRED") return new DraftRequestError("Export your changes and update Map Studio.");
     const current = revision(reply?.currentRevision) ? " Draft " + reply.currentRevision + " is on the server." : "";
     return new DraftRequestError("A different version is saved." + current + " Open it or save your work as a copy.", "conflict");
@@ -57,9 +59,13 @@ export class HttpDraftStore implements DraftStore {
     }
   }
 
-  async overview(signal: AbortSignal): Promise<LayoutOverview> {
-    const data: LayoutOverview = await this.request("", signal);
-    if (!Array.isArray(data.maps) || !isLayoutId(data.activeId) || !revision(data.activeRevision) ||
+  active(signal: AbortSignal): Promise<StudioActive> {
+    return this.request("/studio/active", signal);
+  }
+
+  async overview(signal: AbortSignal): Promise<StudioOverview> {
+    const data: StudioOverview = await this.request("", signal);
+    if (!isLayoutStoreId(data.storeId) || !revision(data.activeDraftRevision) || !Array.isArray(data.maps) || !isLayoutId(data.activeId) || !revision(data.activeRevision) ||
       !["memory", "postgres", "degraded"].includes(data.storageMode) || !data.maps.every(plan =>
         isLayoutId(plan?.id) && isLayoutId(plan.name) && revision(plan.draftRevision))) {
       throw failure(0, null, false);
@@ -67,24 +73,25 @@ export class HttpDraftStore implements DraftStore {
     return data;
   }
 
-  draft(id: string, signal: AbortSignal): Promise<LayoutDraft> {
-    return this.request("/draft?id=" + encodeURIComponent(id), signal);
+  draft(id: string, storeId: string, signal: AbortSignal): Promise<StudioDraft> {
+    return this.request("/draft?id=" + encodeURIComponent(id) + "&storeId=" + storeId, signal);
   }
 
-  async history(id: string, signal: AbortSignal): Promise<LayoutPublication[]> {
-    const { history } = await this.request("/history?id=" + encodeURIComponent(id), signal);
-    if (!Array.isArray(history) || !history.every(p =>
+  async history(id: string, storeId: string, signal: AbortSignal): Promise<LayoutPublication[]> {
+    const data = await this.request("/history?id=" + encodeURIComponent(id) + "&storeId=" + storeId, signal);
+    const { history } = data;
+    if (data.storeId !== storeId || data.id !== id || !Array.isArray(history) || !history.every(p =>
       p?.id === id && revision(p.revision) && revision(p.draftRevision) && isLayoutId(p.name))) {
       throw failure(0, null, false);
     }
     return history;
   }
 
-  save(data: SaveLayoutDraft, signal: AbortSignal): Promise<LayoutDraft> {
+  save(data: SaveLayoutDraft & { storeId: string }, signal: AbortSignal): Promise<StudioDraft> {
     return this.request("/draft", signal, "PUT", data);
   }
 
-  restore(data: RestoreLayout, signal: AbortSignal): Promise<LayoutDraft> {
+  restore(data: RestoreLayout & { storeId: string }, signal: AbortSignal): Promise<StudioDraft> {
     return this.request("/restore", signal, "POST", data);
   }
 }
