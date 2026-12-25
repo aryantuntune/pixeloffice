@@ -73,8 +73,8 @@ describe("active building and scene handoff", () => {
   it("keeps Locate on its target through a resize and cancels its return timer on a switch", () => {
     const { scene, camera } = fixture();
     const remove = vi.fn();
-    scene["locating"] = { x: 512, y: 364, resume: { remove } as never };
     scene["refreshCameraBounds"]();
+    scene["locating"] = { x: 512, y: 364, resume: { remove } as never };
     camera.width = 390;
     camera.displayWidth = 260;
     scene["refreshCameraBounds"]();
@@ -86,6 +86,49 @@ describe("active building and scene handoff", () => {
     expect(remove).toHaveBeenCalledOnce();
     expect(scene["locating"]).toBeUndefined();
     expect(camera.panEffect.reset).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    [true, 16, 16], [true, 1008, 592], [false, 16, 592], [false, 1008, 16],
+  ] as const)("holds Locate at (%s reduced motion, %i, %i) when zoom makes both axes scrollable", (reduced, x, y) => {
+    const { camera, scene } = fixture(reduced);
+    scene["map"] = { ...scene["map"], width: 32, height: 19 };
+    camera.displayWidth = 1440 / 1.25;
+    camera.displayHeight = 900 / 1.25;
+    scene["refreshCameraBounds"]();
+    const resume = { remove: vi.fn() };
+    scene["locating"] = { x, y, resume: resume as never };
+    const steps = reduced ? 1 : 30;
+    for (let i = 1; i <= steps; i++) {
+      const zoom = 1.25 + 0.75 * i / steps;
+      camera.displayWidth = camera.width / zoom;
+      camera.displayHeight = camera.height / zoom;
+      scene["refreshCameraBounds"]();
+      expect(camera.centerOn).toHaveBeenLastCalledWith(x, y);
+    }
+    scene["refreshCameraBounds"]();
+    expect(camera.centerOn).toHaveBeenCalledTimes(steps);
+    expect(camera.panEffect.reset).not.toHaveBeenCalled();
+    expect(scene["locating"]?.resume).toBe(resume);
+    expect(resume.remove).not.toHaveBeenCalled();
+  });
+
+  it.each([true, false])("allows the pan to finish and uses the final zoom once (simultaneous finish %s)", together => {
+    const { camera, scene } = fixture();
+    scene["refreshCameraBounds"]();
+    scene["locating"] = { x: 16, y: 16, resume: { remove: vi.fn() } as never };
+    camera.panEffect.isRunning = true;
+    camera.displayWidth = 800;
+    scene["refreshCameraBounds"]();
+    scene["refreshCameraBounds"]();
+    expect(camera.centerOn).not.toHaveBeenCalled();
+    expect(camera.panEffect.reset).not.toHaveBeenCalled();
+    camera.panEffect.isRunning = false;
+    if (together) camera.displayWidth = 720;
+    scene["refreshCameraBounds"]();
+    scene["refreshCameraBounds"]();
+    expect(camera.centerOn).toHaveBeenCalledOnce();
+    expect(camera.centerOn).toHaveBeenCalledWith(16, 16);
   });
 
   it("finishes an in-flight zoom and locate when motion is reduced without cancelling the floor fade", () => {

@@ -20,7 +20,10 @@ describe("floor framing in world pixels", () => {
   });
 
   it("defers unusable sizes and avoids repeated bounds changes while stationary", () => {
-    const view = { width: 390, height: 844, displayWidth: 390, displayHeight: 844, setBounds: vi.fn() };
+    const view = {
+      width: 390, height: 844, displayWidth: 390, displayHeight: 844, setBounds: vi.fn(),
+      centerOn: vi.fn(), panEffect: { isRunning: false, reset: vi.fn() },
+    };
     const framing = new FloorFraming();
     for (const height of [0, -1, NaN, Infinity]) {
       framing.update({ ...view, displayHeight: height }, 448, 320);

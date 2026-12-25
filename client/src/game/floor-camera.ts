@@ -3,6 +3,8 @@ interface CameraView {
   readonly height: number;
   readonly displayWidth: number;
   readonly displayHeight: number;
+  readonly panEffect: { readonly isRunning: boolean; reset(): void };
+  centerOn(x: number, y: number): unknown;
   setBounds(x: number, y: number, width: number, height: number, center: boolean): unknown;
 }
 
@@ -25,20 +27,37 @@ export class FloorFraming {
     visibleWidth: number; visibleHeight: number;
   };
 
-  reset() { this.last = undefined; }
+  private pendingPan = false;
+
+  reset() {
+    this.last = undefined;
+    this.pendingPan = false;
+  }
 
   /** True only on an actual viewport resize, once the new bounds are in place. */
-  update(camera: CameraView, width: number, height: number): boolean {
+  update(camera: CameraView, width: number, height: number, locate?: { x: number; y: number }): boolean {
     const { width: viewportWidth, height: viewportHeight, displayWidth: visibleWidth, displayHeight: visibleHeight } = camera;
     const last = this.last;
-    if (last?.camera === camera && last.width === width && last.height === height &&
-        last.viewportWidth === viewportWidth && last.viewportHeight === viewportHeight &&
-        last.visibleWidth === visibleWidth && last.visibleHeight === visibleHeight) return false;
-    const bounds = floorCameraBounds(width, height, visibleWidth, visibleHeight);
-    if (!bounds) return false;
-    camera.setBounds(bounds.x, bounds.y, bounds.width, bounds.height, false);
-    this.last = { camera, width, height, viewportWidth, viewportHeight, visibleWidth, visibleHeight };
-    return last?.camera === camera &&
+    const unchanged = last?.camera === camera && last.width === width && last.height === height &&
+      last.viewportWidth === viewportWidth && last.viewportHeight === viewportHeight &&
+      last.visibleWidth === visibleWidth && last.visibleHeight === visibleHeight;
+    const resized = last?.camera === camera &&
       (last.viewportWidth !== viewportWidth || last.viewportHeight !== viewportHeight);
+    if (unchanged) {
+      if (!this.pendingPan || camera.panEffect.isRunning) return false;
+    } else {
+      const bounds = floorCameraBounds(width, height, visibleWidth, visibleHeight);
+      if (!bounds) return false;
+      camera.setBounds(bounds.x, bounds.y, bounds.width, bounds.height, false);
+      this.last = { camera, width, height, viewportWidth, viewportHeight, visibleWidth, visibleHeight };
+    }
+
+    // Phaser pans before zooming. Let an active pan finish unless a resize
+    // invalidates its origin, then clamp the requested point to the new view.
+    // The old center can be far from that point on a previously short axis.
+    if (resized && locate) camera.panEffect.reset();
+    this.pendingPan = !!locate && camera.panEffect.isRunning;
+    if (locate && !this.pendingPan) camera.centerOn(locate.x, locate.y);
+    return resized;
   }
 }

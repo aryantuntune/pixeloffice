@@ -180,13 +180,10 @@ export class OfficeScene extends Phaser.Scene {
 
   private refreshCameraBounds(): void {
     const camera = this.cameras.main;
-    const resized = this.framing.update(camera, this.map.width * TILE, this.map.height * TILE);
-    if (!resized) return;
-    // The old scroll origin is no longer valid. Finish a Locate pan at
-    // its requested point but keep its original return deadline.
-    if (this.locating) camera.panEffect.reset();
-    const target = this.locating ?? this.avatars.get(this.selfId)?.sprite;
-    if (target) camera.centerOn(target.x, target.y);
+    const resized = this.framing.update(camera, this.map.width * TILE, this.map.height * TILE, this.locating);
+    if (!resized || this.locating) return;
+    const self = this.avatars.get(this.selfId)?.sprite;
+    if (self) camera.centerOn(self.x, self.y);
   }
 
   create(): void {
