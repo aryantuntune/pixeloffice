@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 import type { StoredUser, UserRepository } from "../../repositories/user.repository";
 import type { AuthConfig } from "../auth-config";
+import type { OfficeAuthority, OfficeAuthorityLease, OfficeHandoffFence, PrivateOfficeStamp } from "../authority/office-authority.service";
 import { avatarForSubject } from "../avatar";
 import { isCompanyId } from "./identity";
 import type { CompanyMember, CompanyOffer, CompanyProvider } from "./provider";
@@ -12,7 +13,7 @@ const opaque = () => randomBytes(32).toString("base64url");
 export const validHandle = (s: unknown): s is string => typeof s === "string" && /^[a-zA-Z0-9_-]{43}$/.test(s);
 
 type Phase =
-  | { step: "starting" | "checking" | "saving" }
+  | { step: "starting" | "checking" | "saving" | "delivering" }
   | { step: "pending"; offer: CompanyOffer }
   | { step: "ready"; member: CompanyMember; ticket: string; revision: bigint };
 
@@ -21,6 +22,8 @@ interface Attempt {
   browser: string;
   proof: string;
   expires: number;
+  authorityHandoff?: OfficeHandoffFence;
+  deliveryLease?: OfficeAuthorityLease;
   phase: Phase;
   timer: ReturnType<typeof setTimeout>;
 }
@@ -30,12 +33,16 @@ interface Dependencies {
   provider?: CompanyProvider;
   auth: AuthConfig;
   users: UserRepository;
+  /** Unwired enterprise seam: no change to default/legacy login policy. */
+  authority?: Pick<OfficeAuthority, "ready" | "captureVerifiedCompanyHandoff" | "companyHandoffCurrent" |
+    "discardCompanyHandoff" | "prepareVerifiedCompanyAdmission" | "acquire">;
 }
 
 export type CompanyResult = { ticket: string } | { error: "denied" | "unavailable" };
 type Session = { token: string; name: string; department: StoredUser["department"] };
 // Only a consumed handoff owns its cookie, even when it cannot produce a session.
-type Finish = { consumed: false } | { consumed: true; session: Session | null };
+type Finish = { consumed: false } | { consumed: true; session: Session | null } |
+  { consumed: true; session: null; deliver(serialize?: (session: Session) => void): boolean };
 type Cancellation = "canceled" | "finalizing" | "unavailable";
 export type CompanyStatus = { enabled: true; label: CompanyLabel } | { enabled: false };
 
@@ -54,14 +61,20 @@ export class CompanySignIn {
   get origin(): string | undefined { return this.deps.registration?.origin; }
 
   status(): CompanyStatus {
-    const { auth, registration, provider, users } = this.deps;
-    return registration && provider && auth.authRequired && users.supportsIndependentIdentities
+    const { auth, registration, provider, users, authority } = this.deps;
+    return registration && provider && auth.authRequired && users.supportsIndependentIdentities &&
+      (!authority || authority.ready)
       ? { enabled: true, label: registration.label } : { enabled: false };
   }
 
   private release(slot: Attempt): void {
     clearTimeout(slot.timer);
+    const lease = slot.deliveryLease, handoff = slot.authorityHandoff;
+    slot.deliveryLease = undefined;
+    slot.authorityHandoff = undefined;
     if (this.attempts.get(slot.state) === slot) this.attempts.delete(slot.state);
+    try { lease?.release(); }
+    finally { if (handoff) this.deps.authority?.discardCompanyHandoff(handoff); }
   }
 
   private current(slot: Attempt): boolean {
@@ -116,8 +129,14 @@ export class CompanySignIn {
       const member = await offer.redeem(response.code, response.issuer);
       if (!this.current(slot) || !member || !isCompanyId(member.id)) return { error: "unavailable" };
       const ticket = opaque();
-      slot.phase = { step: "ready", ticket, member, revision };
       slot.expires = Math.min(slot.expires, this.now() + handoffLifetime);
+      const authority = this.deps.authority;
+      if (authority) {
+        const handoff = authority.captureVerifiedCompanyHandoff(member.id, slot.expires - this.now());
+        if (!handoff) return { error: "unavailable" };
+        slot.authorityHandoff = handoff;
+      }
+      slot.phase = { step: "ready", ticket, member, revision };
       clearTimeout(slot.timer);
       slot.timer = setTimeout(() => this.release(slot), slot.expires - this.now()).unref();
       return { ticket };
@@ -137,28 +156,78 @@ export class CompanySignIn {
     // A verified finish hands persistence to the repository. Losing the slot
     // after this point suppresses a session; it cannot roll back this write.
     slot.phase = { step: "saving" };
+    let awaitingDelivery = false;
     try {
-      const { auth, users } = this.deps;
+      const { auth, users, authority } = this.deps;
+      const handoff = slot.authorityHandoff;
+      const currentHandoff = () => authority
+        ? !!handoff && authority.companyHandoffCurrent(handoff, member.id)
+        : !handoff;
+      let stamp: PrivateOfficeStamp | undefined;
+      if (!currentHandoff()) return { consumed: true, session: null };
+      if (authority) {
+        if (!handoff) return { consumed: true, session: null };
+        const admission = await authority.prepareVerifiedCompanyAdmission(member.id, handoff);
+        if (admission.kind !== "admitted" || admission.stamp.subject !== member.id ||
+            admission.stamp.role !== auth.roles.company(member.id) || !this.current(slot) || !currentHandoff()) {
+          return { consumed: true, session: null };
+        }
+        stamp = admission.stamp;
+      }
       const saved = await users.saveIdentity({
         id: member.id, name: member.name, department: auth.defaultDepartment, avatarId: avatarForSubject(member.id),
       }, { revision, email: member.email });
-      if (!saved || saved.id !== member.id || !this.current(slot)) return { consumed: true, session: null };
+      if (!saved || saved.id !== member.id || !this.current(slot) || !currentHandoff()) return { consumed: true, session: null };
       const token = auth.jwt.sign({
         sub: member.id, email: member.email ?? "", name: saved.name, department: saved.department,
-        role: auth.roles.company(member.id), accountIdEligible: true,
+        role: stamp?.role ?? auth.roles.company(member.id), accountIdEligible: true,
+        ...(stamp && { officeRevision: stamp.officeRevision, officeLoginId: stamp.officeLoginId }),
       });
-      return { consumed: true, session: { token, name: saved.name, department: saved.department } };
+      const session = { token, name: saved.name, department: saved.department };
+      if (authority && stamp) {
+        // This token has not left the server. Re-read the exact original
+        // revision/owner after profile persistence; never prepare a new stamp
+        // for a disabled/re-enabled subject from this older handoff.
+        const claims = auth.jwt.verify(token);
+        const admission = await authority.acquire(claims);
+        if (admission.kind !== "authorized") return { consumed: true, session: null };
+        const lease = admission.lease, prepared = stamp;
+        const eligible = () => lease.subject === prepared.subject && lease.officeRevision === prepared.officeRevision &&
+          lease.officeLoginId === prepared.officeLoginId && lease.role === prepared.role &&
+          lease.role === auth.roles.company(member.id) && this.current(slot) && currentHandoff() && lease.current();
+        // Register ownership before any callback/clock/policy check that can
+        // fail or throw, so the existing attempt cleanup always owns release.
+        slot.deliveryLease = lease;
+        if (!eligible()) return { consumed: true, session: null };
+        // Keep both the exact lease and the original one-use handoff alive
+        // until the HTTP route's actual synchronous serialization boundary.
+        // The result object does not expose a token; abandoned delivery is
+        // retired by the same bounded attempt timer/cancel/cleanup path.
+        slot.phase = { step: "delivering" };
+        awaitingDelivery = true;
+        let used = false;
+        return { consumed: true, session: null, deliver: serialize => {
+          if (used) return false;
+          used = true; // even a reentrant or failed serializer gets only one chance
+          try {
+            if (!serialize || slot.phase.step !== "delivering" || slot.deliveryLease !== lease || !eligible()) return false;
+            serialize(session); // trusted route callback: NO await before res.json
+            return true;
+          } finally { this.release(slot); }
+        } };
+      }
+      return { consumed: true, session };
     } catch {
       return { consumed: true, session: null };
     } finally {
-      this.release(slot);
+      if (!awaitingDelivery) this.release(slot);
     }
   }
 
   cancel(state: string, browser: string, proof: string): Cancellation {
     const slot = this.owned(state, browser);
     if (!slot || slot.proof !== proof) return "unavailable";
-    const outcome = slot.phase.step === "saving" ? "finalizing" : "canceled";
+    const outcome = slot.phase.step === "saving" || slot.phase.step === "delivering" ? "finalizing" : "canceled";
     this.release(slot);
     return outcome;
   }

@@ -94,6 +94,36 @@ withdraw an already accepted remote operation nor revoke already-issued
 external capabilities. Lease/current checks, timer scheduling, authenticated
 routes and readiness inspection are still required in the live wiring.
 
+## Optional stamped company handoff seam (still unwired)
+
+The JWT service accepts paired private authority revision/login claims on a
+canonical OIDC subject only. These are signed, not secrets: the token holder
+can decode its payload, but the claims never appear in separate public
+profile/roster DTOs or logs. Existing unstamped non-enterprise tokens still
+round-trip unchanged.
+
+An explicitly injected authority captures a short-lived private epoch at the
+verified provider callback but does not enroll a subject, write a profile,
+or sign a token before the initiating tab proves its one-use handoff.
+The receipt is refused after any local owner change or authority-health gap,
+even an unrelated change: repeat the verified sign-in. External database
+writers and multiple app processes are not supported by this local fence.
+After the tab proof, prepare admission before saving the profile and re-read
+exactly that prepared revision after the awaited save. The original handoff
+epoch must still be current after each await and at final delivery. The provisional signed token remains internal until
+that exact lease, handoff deadline, current role and admission policy are
+confirmed. Keep the provisional lease and one-use handoff through the
+actual HTTP serializer's synchronous delivery closure; it rechecks both
+immediately before JSON serialization, exposes no token in the pending result,
+and releases/discards exactly once on success, refusal, cancellation or timer
+expiry. No microtask boundary occurs between this last guard and res.json. A disabled or
+re-enabled subject cannot acquire a new revision from an old handoff.
+
+No caller in the application container injects this seam yet. The HTTP and
+room authorization gates, readiness, schema inspection and capability policy
+remain prerequisites; this is not permission to activate a partially enforced
+enterprise deployment.
+
 ## Remaining implementation and acceptance
 
 Wire durable reads into fresh certified OIDC admission before minting a signed

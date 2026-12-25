@@ -89,7 +89,17 @@ export function createCompanyRouter(service: CompanySignIn): Router {
     if (!validHandle(state) || !validHandle(proof) || !validHandle(ticket)) return unavailable(res);
     const result = await service.finish(state, browser(req, state), proof, ticket);
     if (!result.consumed) return unavailable(res);
+    if (res.destroyed || res.writableEnded) {
+      if ("deliver" in result) result.deliver();
+      return;
+    }
     res.clearCookie(prefix + state, attributes);
+    if ("deliver" in result) {
+      // Synchronous final authority guard. No promise/microtask boundary may
+      // occur between this check and the actual token serialization.
+      if (!result.deliver(session => { res.json(session); })) return unavailable(res);
+      return;
+    }
     if (!result.session) return unavailable(res);
     res.json(result.session);
   });
