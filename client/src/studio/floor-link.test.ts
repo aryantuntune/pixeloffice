@@ -109,6 +109,47 @@ describe("floor connections", () => {
     expect(() => placement(new StudioDocument(plan)).place({ x: 3, y: 0 })).toThrow("cut off");
   });
 
+  it.each(["stairs", "elevator"] as const)("stops %s from isolating a department with no anchor on either leg", kind => {
+    const small = { name: "Annex", width: 3, height: 1 };
+    const plan = addFloor(blankOffice("test", "Office", small), "garden", small);
+    for (const f of plan.floors) {
+      f.spawn = { x: 0, y: 0 };
+      f.areas.push({ name: "Design", type: "DEPARTMENT", department: "Design", x: 2, y: 0, w: 1, h: 1 });
+    }
+    const doc = new StudioDocument(plan);
+    const link = placement(doc, kind);
+    expect(() => link.place({ x: 1, y: 0 })).toThrow("Design");
+    expect(link.index).toBe(0);
+    expect(() => link.place({ x: 2, y: 0 })).toThrow("Design");
+    expect(doc.canUndo).toBe(false);
+    // A larger area can afford to lose one accessible tile.
+    plan.floors[0].areas[0].x = 1;
+    plan.floors[0].areas[0].w = 2;
+    const next = new StudioDocument(plan);
+    const retry = placement(next, kind);
+    retry.place({ x: 2, y: 0 });
+    retry.place({ x: 0, y: 0 });
+    expect(() => retry.place({ x: 1, y: 0 })).toThrow("Design");
+    expect(retry.index).toBe(2);
+    expect(next.canUndo).toBe(false);
+  });
+
+  it("allows a detour and leaves unrelated existing draft warnings to full validation", () => {
+    const plan = pair();
+    const a = plan.floors[0];
+    a.areas.push(
+      { name: "Design", type: "DEPARTMENT", x: 6, y: 3, w: 1, h: 1 },
+      { name: "Unfinished", type: "DEPARTMENT", x: 7, y: 4, w: 1, h: 1 },
+    );
+    a.walls.push({ x: 7, y: 4 });
+    plan.floors[0] = withCollision(a);
+    const doc = new StudioDocument(plan);
+    const trip = placement(doc);
+    for (const p of [start, exit, back]) trip.place(p);
+    doc.apply(trip.place(home)!);
+    expect(doc.validate().map(e => [e.code, e.tile])).toEqual([["AREA_UNREACHABLE", { x: 7, y: 4 }]]);
+  });
+
   it("rechecks a lost detour even when a resize clips no objects", () => {
     const plan = pair();
     const [a, b] = plan.floors;

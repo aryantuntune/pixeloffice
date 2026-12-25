@@ -1,4 +1,4 @@
-import { FloorNavigation, type BuildingJSON, type Floor, type Portal, type PortalKind, type TilePos } from "@pixeloffice/shared";
+import { FloorNavigation, type Area, type BuildingJSON, type Floor, type Portal, type PortalKind, type TilePos } from "@pixeloffice/shared";
 import { replaceFloor } from "./document";
 import { linksTo } from "./floor-edits";
 import { hits, itemsFor } from "./items";
@@ -11,6 +11,15 @@ function addEntrance(plan: BuildingJSON, from: Floor, portal: Portal): BuildingJ
     next.furniture = [...from.furniture, { x: portal.x, y: portal.y, w: 1, h: 1, solid: false, kind: "elevator" }];
   }
   return replaceFloor(plan, from, next);
+}
+
+function accessible(nav: FloorNavigation, area: Area): boolean {
+  for (let y = area.y; y < area.y + area.h; y++) {
+    for (let x = area.x; x < area.x + area.w; x++) {
+      if (nav.canStand(x, y)) return true;
+    }
+  }
+  return false;
 }
 
 function checkApproach(plan: BuildingJSON, from: Floor, portal: Portal, prior: FloorNavigation) {
@@ -27,6 +36,10 @@ function checkApproach(plan: BuildingJSON, from: Floor, portal: Portal, prior: F
       from.portals.some(p => prior.canApproach(p.x, p.y) && !nav.canApproach(p.x, p.y))) {
     throw new Error("This entrance would cut off an existing seat, spot or link.");
   }
+  // Departments can be empty. Require one surviving place to stand in
+  // each previously accessible area, including those without named spots.
+  const cutOff = from.areas.find(area => !accessible(nav, area) && accessible(prior, area));
+  if (cutOff) throw new Error("This entrance would cut off " + cutOff.name + ".");
   return nav;
 }
 
