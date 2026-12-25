@@ -25,6 +25,8 @@ describe("offline registration inspection", () => {
       const fixture = variant === "memory" ? await memoryFixture() : await postgresFixture(live!, client => ({
         on: (_, fn) => client.on("error", fn),
         off: (_, fn) => client.off("error", fn),
+        getTransactionStatus: () => client.getTransactionStatus?.(),
+        get readyForQuery() { return client.readyForQuery; },
         query: client.query.bind(client),
         release: () => { discarded++; client.release(true); },
       }));
