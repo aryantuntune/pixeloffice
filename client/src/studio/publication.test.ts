@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { buildDefaultBuilding, type StudioPublication, type StudioPublish } from "@pixeloffice/shared";
 import { DraftSession, type DraftStore, type StudioOverview } from "./drafts";
+import { HttpDraftStore } from "./draft-http";
 import { blankOffice } from "./floor-edits";
 import { PublicationRejected, StudioPublisher, type PublicationStore } from "./publication";
 
@@ -211,6 +212,40 @@ describe("explicit publication from Studio", () => {
     const nextSession = new StudioPublisher(store, new DraftSession(store));
     expect(nextSession.unconfirmed).toBe(false);
     expect(store.publish).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    [401, {}], [403, {}],
+    [409, { code: "STORE_CHANGED", error: "Storage changed." }],
+    [503, { code: "PUBLICATION_DISABLED" }], [502, {}],
+  ] as const)("keeps an earlier unknown outcome after a refused HTTP retry (%i)", async (status, body) => {
+    const { publisher, store, review, makeId } = await setup();
+    const http = new HttpDraftStore("https://office.test", null);
+    store.publish.mockImplementation((data, signal) => http.publish(data, signal));
+    const network = vi.fn<typeof fetch>()
+      .mockRejectedValueOnce(new Error("first response lost"))
+      .mockResolvedValueOnce(Response.json(body, { status }))
+      .mockResolvedValueOnce(Response.json({ ...response, applied: false }));
+    vi.stubGlobal("fetch", network);
+    try {
+      await expect(publisher.confirm(await review(), signal)).rejects.toThrow("unconfirmed");
+      const retry = await review();
+      expect(retry.retry).toBe(true);
+      await expect(publisher.confirm(retry, signal)).rejects.toThrow("unconfirmed");
+      expect(publisher.unconfirmed).toBe(true);
+      const reconcile = await review();
+      expect(reconcile.retry).toBe(true);
+      expect(network).toHaveBeenCalledTimes(2);
+      await expect(publisher.confirm(reconcile, signal)).resolves.toContain("already succeeded");
+      expect(publisher.unconfirmed).toBe(false);
+      expect(makeId).toHaveBeenCalledOnce();
+      expect(network).toHaveBeenCalledTimes(3);
+      for (const [, options] of network.mock.calls) {
+        expect(JSON.parse(String(options?.body))).toEqual(intent);
+      }
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it("does not offer a blind retry on authoritative conflicts", async () => {

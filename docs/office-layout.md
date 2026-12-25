@@ -123,6 +123,11 @@ request. It can still publish the reviewed draft if the first attempt
 failed. A receipt can confirm an earlier version even after someone else
 has published a newer one.
 
+If a retry is refused, the original result stays unconfirmed. For
+example, the server may have accepted the first request before your
+session expired. Check the live version and history before continuing.
+Studio never retries automatically.
+
 **Stop retrying** forgets the pending request in this editor. It cannot
 cancel an operation already sent. Closing the editor during a submission
 does not roll it back. Reloading the page or changing accounts clears

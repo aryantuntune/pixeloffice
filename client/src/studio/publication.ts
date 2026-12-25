@@ -211,7 +211,9 @@ export class StudioPublisher {
       return "Draft " + review.draft + " published as version " + reply.receipt.revision + "." +
         (reply.applied ? "" : " This request had already succeeded. Check the latest live version.");
     } catch (error) {
-      if (!signal.aborted && error instanceof PublicationRejected) {
+      // A retry can be refused before receipt lookup (e.g. an expired
+      // session). It tells us nothing about the first request's outcome.
+      if (!review.retry && !signal.aborted && error instanceof PublicationRejected) {
         this.pending = undefined;
         throw error;
       }
