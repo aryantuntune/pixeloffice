@@ -8,6 +8,7 @@
 // ---------------------------------------------------------------------------
 
 import {
+  type ActiveGame,
   type MeetingInfo,
   PRESENCE_META,
   PresenceState,
@@ -945,9 +946,8 @@ export function createHud(parent: HTMLElement, store: Store, cb: HudCallbacks): 
 
   let gameOverlay: GameOverlayHandle | null = null;
 
-  function renderGameOverlay(state: UiState): void {
-    const activeId = state.activeGameId;
-    if (!activeId) {
+  function renderGameOverlay(game: ActiveGame | null): void {
+    if (!game) {
       if (gameOverlay) {
         gameOverlay.destroy();
         gameOverlay = null;
@@ -955,9 +955,6 @@ export function createHud(parent: HTMLElement, store: Store, cb: HudCallbacks): 
       }
       return;
     }
-
-    const game = state.activeGames.get(activeId);
-    if (!game) return;
 
     if (!gameOverlay) {
       cb.onGameOpenChange?.(true);
@@ -982,8 +979,6 @@ export function createHud(parent: HTMLElement, store: Store, cb: HudCallbacks): 
     renderEvents(state);
 
     renderInteractPrompt(state);
-
-    renderGameOverlay(state);
   }
 
   function renderInteractPrompt(state: UiState): void {
@@ -1012,6 +1007,7 @@ export function createHud(parent: HTMLElement, store: Store, cb: HudCallbacks): 
 
   // Re-render once per second so event "time left" countdowns tick down.
   const timerId = window.setInterval(render, 1000);
+  const unsubscribeGame = store.subscribeGame(renderGameOverlay);
 
   render();
   return {
@@ -1031,6 +1027,7 @@ export function createHud(parent: HTMLElement, store: Store, cb: HudCallbacks): 
     },
     destroy(): void {
       window.clearInterval(timerId);
+      unsubscribeGame();
       document.removeEventListener("click", onDocClick);
       document.removeEventListener("click", onFloorDocClick);
       window.removeEventListener("resize", fitFloorMenu);

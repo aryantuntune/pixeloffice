@@ -393,7 +393,7 @@ export interface LeaveGamePayload {
 
 export interface GameInputPayload {
   gameId: string;
-  /** The pool turn shown when the player took this action. */
+  /** Echo the displayed turn or match so delayed controls can be discarded. */
   turnId?: number;
   input: any;
 }

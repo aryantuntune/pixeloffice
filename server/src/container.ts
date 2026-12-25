@@ -69,6 +69,7 @@ import {
   type SsidFloorResolver,
 } from "./location/ssid-floor";
 import { SessionFloorSync, type FloorSyncService } from "./location/floor-sync.service";
+import { OfficeTableGames, type TableGames } from "./games/paired-tables";
 import type { OfficeRoom } from "./rooms/office.room";
 
 // --- Synchronous, framework-free services (shared by REST + room) ----------
@@ -114,6 +115,7 @@ const googleCalendar: GoogleCalendarAdapter | null = googleCalConfigured
 const calendar: CalendarAdapter = googleCalendar
   ? new CompositeCalendarAdapter(googleCalendar, mockCalendar)
   : mockCalendar;
+const tableGames: TableGames = new OfficeTableGames();
 const events = new EventService();
 const presence = new PresenceService(calendar, events);
 // Per-department collaborative whiteboards (in-memory; cleared on restart).
@@ -233,6 +235,7 @@ export const container = {
   /** True when the real Google Calendar integration is active. */
   googleCalConfigured,
   events,
+  tableGames,
   presence,
   /** Per-department collaborative whiteboards (in-memory stroke store). */
   whiteboard,
