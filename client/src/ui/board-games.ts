@@ -2,6 +2,7 @@ import type { ActiveGame, ConnectFourState, TicTacToeState } from "@pixeloffice/
 import type { Store } from "./state";
 import type { HudCallbacks } from "./hud";
 
+export const BOARD_RETRY_MS = 4_000;
 type BoardType = "tic-tac-toe" | "connect-four";
 type Picture = { cells: string[]; turn: string };
 export interface BoardView {
@@ -61,6 +62,7 @@ export function mountBoardView(
   leaveButton.title = "Leave Game";
   leaveButton.setAttribute("aria-label", "Leave game");
   leaveButton.onclick = leave;
+  leaveButton.onkeydown = preventRepeatedActivation;
 
   const scores = node("div", "game-scoreboard", dialog);
   function badge(first: boolean) {
@@ -145,6 +147,7 @@ export function mountBoardView(
   returnButton.type = "button";
   returnButton.textContent = "Return to Office";
   returnButton.onclick = leave;
+  returnButton.onkeydown = preventRepeatedActivation;
   // Existing styles specify display on these containers. Set display as well
   // as hidden so CSS cannot accidentally leave inactive controls visible.
   const visible = (element: HTMLElement, show: boolean, display = "") => {
@@ -158,7 +161,11 @@ export function mountBoardView(
   let revisionKey = "";
   let snapshotKey = "";
   let pending: string | undefined;
-  let leaving = false;
+  let moveTimer: number | undefined;
+  let retryMove = false;
+  let legacyUnconfirmed = false;
+  let leaving: false | "pending" | "retry" = false;
+  let leaveTimer: number | undefined;
   let destroyed = false;
   let preferred = -1;
 
@@ -171,19 +178,50 @@ export function mountBoardView(
         !owner(game) || current.turn !== store.get().selfId || pending === revisionKey) return false;
     return current.cells[index] === "";
   }
+  function cancelMove() {
+    if (moveTimer !== undefined) window.clearTimeout(moveTimer);
+    moveTimer = undefined;
+    pending = undefined;
+    retryMove = legacyUnconfirmed = false;
+  }
+  function cancelLeave() {
+    if (leaveTimer !== undefined) window.clearTimeout(leaveTimer);
+    leaveTimer = undefined;
+    leaving = false;
+  }
+  function preventRepeatedActivation(event: KeyboardEvent) {
+    if (event.repeat && (event.key === "Enter" || event.key === " ")) event.preventDefault();
+  }
   function move(index: number): void {
     if (!canMove(index) || !game) return;
     const owned = revisionKey;
     pending = owned;
+    retryMove = false;
     refresh();
     // Focus repair can synchronously dispatch a listener that supersedes
     // this turn or even destroys the view. Never send from a retired action.
     if (destroyed || leaving || !game || !current || revisionKey !== owned || pending !== owned ||
         game.status !== "playing" || !owner(game) || current.turn !== store.get().selfId ||
         current.cells[index] !== "") return;
+    moveTimer = window.setTimeout(() => {
+      moveTimer = undefined;
+      if (destroyed || !game || !owner(game) || revisionKey !== owned || pending !== owned) return;
+      if (game.turnId === undefined) {
+        // A legacy request has no wire generation, so an ambiguous move
+        // cannot safely be repeated. Leaving remains available.
+        legacyUnconfirmed = true;
+      } else {
+        pending = undefined;
+        retryMove = true;
+      }
+      // A retry needs a new deliberate action, not a held Enter key.
+      preferred = -1;
+      refresh();
+    }, BOARD_RETRY_MS);
     callbacks.onGameInput(game.id, ttt ? { cellIndex: index } : { colIndex: index }, game.turnId);
   }
   function arrow(event: KeyboardEvent, index: number) {
+    preventRepeatedActivation(event);
     if (!["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End"].includes(event.key)) return;
     event.preventDefault();
     const enabled = controls.map((button, i) => button.disabled ? -1 : i).filter(i => i >= 0);
@@ -231,7 +269,8 @@ export function mountBoardView(
     visible(board, !!current && (playing || ended));
     visible(over, ended);
     let message: string;
-    if (leaving) message = "Leaving game…";
+    if (leaving === "pending") message = "Leaving game…";
+    else if (leaving === "retry") message = "Leave not confirmed. Use Leave game to try again.";
     else if (ended) {
       const result = outcome(next);
       text(resultTitle, result.title);
@@ -242,7 +281,9 @@ export function mountBoardView(
       message = result.detail + " " + score;
     } else if (!playing) message = (seated ? "" : "Spectating. ") + "Waiting for an opponent to join…";
     else if (!current) message = "Board unavailable. Leave and rejoin.";
+    else if (legacyUnconfirmed) message = "Move not confirmed. Leave and rejoin before playing again.";
     else if (pending === revisionKey) message = "Move sent. Waiting for turn update…";
+    else if (retryMove) message = "No turn update received. Choose a move to try again.";
     else if (isMyTurn) message = "Your turn!";
     else {
       const turn = [next.player1, next.player2].find(player => player?.sessionId === current!.turn);
@@ -250,8 +291,8 @@ export function mountBoardView(
     }
     text(status, message);
     status.classList.toggle("active", !!isMyTurn && !leaving && pending !== revisionKey);
-    attr(leaveButton, "aria-disabled", String(leaving));
-    attr(returnButton, "aria-disabled", String(leaving));
+    attr(leaveButton, "aria-disabled", String(leaving === "pending"));
+    attr(returnButton, "aria-disabled", String(leaving === "pending"));
     controls.forEach((button, i) => {
       const mark = current?.cells[i] ?? "";
       const disabled = !canMove(i);
@@ -313,7 +354,8 @@ export function mountBoardView(
       // Legacy servers may omit a token; the actual board/turn/seat snapshot
       // then serves as a local double-submit fence.
       const key = next.turnId === undefined ? snapshot : String(next.turnId);
-      if (key !== revisionKey) pending = undefined;
+      if (key !== revisionKey) cancelMove();
+      if (!owner(next)) cancelLeave();
       revisionKey = key;
       snapshotKey = snapshot;
       game = { ...next, player1: next.player1 && { ...next.player1 }, player2: next.player2 && { ...next.player2 } };
@@ -321,17 +363,28 @@ export function mountBoardView(
       refresh();
     },
     beginLeave() {
-      if (destroyed || leaving) return false;
-      leaving = true;
+      if (destroyed || leaving === "pending") return false;
+      cancelMove();
+      leaving = "pending";
       refresh();
+      if (!destroyed && leaving === "pending") leaveTimer = window.setTimeout(() => {
+        leaveTimer = undefined;
+        if (destroyed || leaving !== "pending") return;
+        // Explicit retry only. The server still checks current table ownership.
+        leaving = "retry";
+        refresh();
+      }, BOARD_RETRY_MS);
       return true;
     },
     destroy() {
       destroyed = true;
+      cancelMove();
+      cancelLeave();
       game = undefined;
       current = null;
       controls.forEach(button => { button.onclick = null; button.onkeydown = null; });
       leaveButton.onclick = returnButton.onclick = null;
+      leaveButton.onkeydown = returnButton.onkeydown = null;
     },
   };
 }

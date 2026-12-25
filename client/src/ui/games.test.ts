@@ -3,6 +3,7 @@ import { computeAccessibleName } from "dom-accessibility-api";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ActiveGame, ConnectFourState, TicTacToeState } from "@pixeloffice/shared";
 import { mountGameOverlay, type GameOverlayHandle } from "./games";
+import { BOARD_RETRY_MS } from "./board-games";
 import type { HudCallbacks } from "./hud";
 import { Store } from "./state";
 
@@ -38,6 +39,7 @@ beforeEach(() => {
 afterEach(() => {
   for (const overlay of overlays.splice(0)) overlay.destroy();
   document.body.replaceChildren();
+  vi.useRealTimers();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
@@ -231,6 +233,73 @@ describe("persistent accessible multiplayer board overlay", () => {
     expect(computeAccessibleName(f.header())).toBe("Leave game");
     f.header().click();
     expect(f.leave).toHaveBeenCalledWith("c4");
+    expect(f.leave).toHaveBeenCalledTimes(1);
+  });
+
+  it("allows deliberate same-generation retry after a silent move drop but never automatically resends", () => {
+    vi.useFakeTimers();
+    const f = fixture();
+    f.overlay.render(tic(10, "alice"));
+    const controls = f.cells();
+    controls[0].focus();
+    controls[0].click();
+    expect(f.input).toHaveBeenCalledTimes(1);
+    vi.advanceTimersByTime(BOARD_RETRY_MS - 1);
+    expect(controls.every(cell => cell.disabled)).toBe(true);
+    controls[1].dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    expect(f.input).toHaveBeenCalledTimes(1);
+    vi.advanceTimersByTime(1);
+    expect(f.input).toHaveBeenCalledTimes(1);
+    expect(f.status().textContent).toContain("Choose a move to try again");
+    expect(document.activeElement).toBe(f.status());
+    expect(controls[0].disabled).toBe(false);
+    const held = new KeyboardEvent("keydown", { key: "Enter", repeat: true, cancelable: true });
+    controls[0].dispatchEvent(held);
+    expect(held.defaultPrevented).toBe(true);
+    controls[0].click();
+    expect(f.input).toHaveBeenCalledTimes(2);
+    expect(f.input).toHaveBeenLastCalledWith("ttt", { cellIndex: 0 }, 10);
+    f.overlay.render(tic(11, "bob", { 0: "X" }));
+    vi.advanceTimersByTime(BOARD_RETRY_MS * 2);
+    expect(f.status().textContent).toContain("Bob");
+    expect(f.input).toHaveBeenCalledTimes(2);
+  });
+
+  it("permits Escape to leave while a move is pending and permits manual retry of a dropped leave", () => {
+    vi.useFakeTimers();
+    const f = fixture();
+    f.overlay.render(tic(10, "alice"));
+    f.cells()[0].focus();
+    f.cells()[0].click();
+    const escape = () => f.dialog.dispatchEvent(new Event("cancel", { cancelable: true }));
+    escape();
+    escape();
+    f.header().click();
+    expect(f.input).toHaveBeenCalledTimes(1);
+    expect(f.leave).toHaveBeenCalledTimes(1);
+    vi.advanceTimersByTime(BOARD_RETRY_MS);
+    expect(f.leave).toHaveBeenCalledTimes(1);
+    expect(f.status().textContent).toContain("Leave not confirmed");
+    expect(f.header().getAttribute("aria-disabled")).toBe("false");
+    escape();
+    expect(f.leave).toHaveBeenCalledTimes(2);
+    f.overlay.destroy();
+    vi.advanceTimersByTime(BOARD_RETRY_MS * 2);
+    expect(f.leave).toHaveBeenCalledTimes(2);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("does not repeat ambiguous legacy moves without a wire generation", () => {
+    vi.useFakeTimers();
+    const f = fixture();
+    f.overlay.render(tic(undefined, "alice"));
+    f.cells()[0].click();
+    vi.advanceTimersByTime(BOARD_RETRY_MS);
+    expect(f.status().textContent).toContain("Leave and rejoin");
+    expect(f.cells().every(cell => cell.disabled)).toBe(true);
+    f.cells()[1].dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    expect(f.input).toHaveBeenCalledTimes(1);
+    f.header().click();
     expect(f.leave).toHaveBeenCalledTimes(1);
   });
 
