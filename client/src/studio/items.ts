@@ -1,9 +1,10 @@
 import {
-  canLayerObstacles, isDeskBody,
+  canLayerObstacles, FloorNavigation, isDeskBody,
   type BuildingJSON, type Floor, type FurnitureKind, type TilePos,
 } from "@pixeloffice/shared";
 import { furnitureOrder } from "../game/furniture-plan";
 import { replaceFloor, withCollision } from "./document";
+import { FloorAccess, PlacementGrid } from "./placement";
 
 export type Layer = "desk" | "furniture" | "wall" | "collision" | "spawn" | "portal" | "area" | "anchor";
 export interface Box extends TilePos { w: number; h: number }
@@ -145,6 +146,30 @@ export function blockedBy(item: Item, items: Item[], original?: Item): string | 
   return null;
 }
 
+// Dragging an individual wall out of the inspector must protect the same
+// approach paths and invisible landings as a new segment.
+function wallMove(plan: BuildingJSON, item: Item, items: Item[]) {
+  const { floor, index } = item;
+  const grid = new PlacementGrid(plan, floor, items, item, true);
+  const access = new FloorAccess(plan, floor);
+  return (p: TilePos) => {
+    const problem = grid.conflict({ x: p.x, y: p.y, w: 1, h: 1 });
+    if (problem) return { problem };
+    const walls = floor.walls.slice();
+    walls[index] = { x: p.x, y: p.y };
+    const next = withCollision({ ...floor, walls });
+    return { problem: access.conflict(new FloorNavigation(next), "This wall"), next };
+  };
+}
+
+export function moveCheck(plan: BuildingJSON, item: Item, items: Item[]) {
+  if (item.layer === "wall") {
+    const check = wallMove(plan, item, items);
+    return (ghost: Item) => same(item, ghost) ? null : check(ghost).problem;
+  }
+  return (ghost: Item) => blockedBy(ghost, items, item);
+}
+
 /** A move changes only the selected records. Deleting a logical area also
  * removes its own named spots, leaving the physical furnishings in place. */
 export function editItem(plan: BuildingJSON, item: Item, target: TilePos | null): BuildingJSON {
@@ -155,6 +180,12 @@ export function editItem(plan: BuildingJSON, item: Item, target: TilePos | null)
   if (target) {
     const all = itemsFor(floor);
     const original = all.find(i => itemKey(i) === itemKey(item));
+    if (layer === "wall") {
+      if (!original) throw new Error("Select this item again.");
+      const result = wallMove(plan, original, all)(target);
+      if (result.problem || !result.next) throw new Error(result.problem ?? "Choose a clear wall tile.");
+      return replaceFloor(plan, floor, result.next);
+    }
     const problem = blockedBy(shifted(item, target), all, original);
     if (problem) throw new Error(problem);
   }

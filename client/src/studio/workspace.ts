@@ -5,10 +5,12 @@ import {
 import type { MapStudioHandle, MapStudioOptions } from "../ui/map-studio";
 import { shell } from "./chrome";
 import { openFloors } from "./floor-dialog";
+import { WallSketch } from "./walls";
+import { wallControls, wallSummary } from "./wall-controls";
 import { LinkPlacement } from "./floor-link";
 import { readPlanFile, StudioDocument, UnsupportedPlanField } from "./document";
 import { button, element, inspect } from "./inspector";
-import { blockedBy, editItem, hits, itemKey, itemsFor, shifted, type Item } from "./items";
+import { editItem, hits, itemKey, itemsFor, moveCheck, shifted, type Item } from "./items";
 import { bindPointer } from "./pointer";
 import { PreviewWalk } from "./preview";
 import { PlanSurface, type Guide } from "./surface";
@@ -48,11 +50,15 @@ export function mountWorkspace(parent: HTMLElement, options: MapStudioOptions): 
   let cursor: TilePos | undefined;
   let selected: Item | undefined;
   let ghost: Item | undefined;
+  let drag: { item: Item; check: ReturnType<typeof moveCheck> } | undefined;
   let blocked: string | null = null;
   let mode: "select" | "pan" | "place" = "select";
   let preview: PreviewWalk | undefined;
   let floorPanel: HTMLDialogElement | undefined;
   let link: LinkPlacement | undefined;
+  let wall: WallSketch | undefined;
+  let wallBar: ReturnType<typeof wallControls> | undefined;
+  let wallPan = false;
   let problems: BuildingValidationError[] = [];
   let pending: AbortController | undefined;
   let imported = false;
@@ -76,11 +82,12 @@ export function mountWorkspace(parent: HTMLElement, options: MapStudioOptions): 
   }
 
   function draw() {
-    const p = preview?.point ?? ghost ?? cursor;
+    const p = preview?.point ?? wall?.cursor ?? ghost ?? cursor;
     if (p) position.textContent = "X " + p.x + "   Y " + p.y;
     else position.textContent = "";
     surface.refresh({
-      selected: preview ? undefined : selected, cursor: preview ? undefined : cursor,
+      selected: preview || wall ? undefined : selected, cursor: preview ? undefined : wall?.cursor ?? cursor,
+      wall: wall?.view,
       ghost, blocked: !!blocked, marker: preview?.point, guides: visible, placed: link?.points,
     });
   }
@@ -94,6 +101,7 @@ export function mountWorkspace(parent: HTMLElement, options: MapStudioOptions): 
   function setMode(next: typeof mode) {
     mode = next;
     ghost = undefined;
+    drag = undefined;
     blocked = null;
     canvas.dataset.mode = preview ? "preview" : mode;
     for (const name of ["select", "pan"]) tool(name).setAttribute("aria-pressed", String(name === mode));
@@ -103,7 +111,7 @@ export function mountWorkspace(parent: HTMLElement, options: MapStudioOptions): 
   }
 
   function showInspector() {
-    if (!doc || preview || link) return;
+    if (!doc || preview || picking()) return;
     inventory.value = selected ? itemKey(selected) : "";
     part("drawer-title").textContent = selected?.label ?? "Inspector";
     const layers = cursor ? items.filter(i => hits(i, cursor!)) : [];
@@ -198,7 +206,7 @@ export function mountWorkspace(parent: HTMLElement, options: MapStudioOptions): 
     part("state").classList.toggle("ms-alert", doc.dirty);
     tool("undo").disabled = !doc.canUndo;
     tool("redo").disabled = !doc.canRedo;
-    tool("floors").disabled = tool("export").disabled = tool("preview").disabled = picker.disabled = false;
+    tool("walls").disabled = tool("floors").disabled = tool("export").disabled = tool("preview").disabled = picker.disabled = false;
     picker.replaceChildren(...[...plan.floors].sort((a, b) => a.index - b.index).map(f => new Option(f.name, f.id)));
     bindFloor((id && floorById(plan, id)) || entryFloor(plan) || plan.floors[0]);
     if (key) {
@@ -211,7 +219,7 @@ export function mountWorkspace(parent: HTMLElement, options: MapStudioOptions): 
   }
 
   function change(item: Item, point: TilePos | null) {
-    if (!doc || preview) return;
+    if (!doc || preview || picking()) return;
     if (!point && item.layer === "area" && !confirm("Remove this room boundary and its named spots?")) return;
     try {
       doc.apply(editItem(doc.plan, item, point));
@@ -223,15 +231,88 @@ export function mountWorkspace(parent: HTMLElement, options: MapStudioOptions): 
       warn(error);
     }
   }
+
+  function picking() { return !!(link || wall); }
+
+  function updatePicking() {
+    const active = picking();
+    checks.disabled = active || !problems.length;
+    for (const id of ["import", "export", "preview", "walls"]) tool(id).disabled = active;
+    guides.open = false;
+    drawer(false);
+  }
+
+  function paintWall(focus = false) {
+    if (!wall || !wallBar) return;
+    const view = wall.view;
+    message(wallBar.update(), !!(view?.problem || view?.newlyTrapped));
+    draw();
+    if (focus) {
+      surface.reveal(wall.cursor);
+      canvas.focus();
+    }
+  }
+
+  function finishWall() {
+    cancelGesture();
+    wallBar?.destroy();
+    wall = wallBar = undefined;
+    wallPan = false;
+    modal.classList.remove("ms-walling");
+    updatePicking();
+    setMode("select");
+    canvas.focus();
+  }
+
+  function cancelWall() {
+    finishWall();
+    message("Wall canceled. The draft is unchanged.");
+  }
+
+  function applyWall() {
+    if (!wall || !doc) return;
+    try {
+      doc.apply(wall.commit(doc.plan));
+      const summary = wallSummary(wall);
+      const count = wall.view!.trapped.length;
+      if (count) {
+        visible.add("trapped");
+        find<HTMLInputElement>('input[value="trapped"]').checked = true;
+      }
+      const point = wall.cursor;
+      finishWall();
+      sync(floor.id);
+      surface.reveal(point);
+      message(summary + (count ? ". Unreachable tiles in amber · " + count : ". Undo restores the plan."), !!count);
+    } catch (error) { warn(error); }
+  }
+
+  tool("walls").onclick = () => {
+    if (!doc || preview || picking() || floorPanel?.open) return;
+    if (doc.collision) return message("Review the imported collision grid before editing.", true);
+    cancelGesture();
+    setMode("select");
+    wall = new WallSketch(doc.plan, floor, cursor ?? floor.spawn);
+    modal.classList.add("ms-walling");
+    updatePicking();
+    wallBar = wallControls(modal, part("wallbar"), wall, {
+      render: paintWall, apply: applyWall, cancel: cancelWall,
+      pan(active) {
+        cancelGesture();
+        wallPan = active;
+        canvas.dataset.mode = active ? "pan" : "place";
+      },
+    });
+    canvas.dataset.mode = "place";
+    paintWall(true);
+  };
+
   function linkMode(next?: LinkPlacement) {
     cancelGesture();
     link = next;
     modal.classList.toggle("ms-connecting", !!link);
     part("trip").hidden = !link;
-    checks.disabled = !!link || !problems.length;
-    for (const id of ["import", "export", "preview"]) tool(id).disabled = !!link;
-    guides.open = false;
-    drawer(false);
+    updatePicking();
   }
 
   function showStep(at?: TilePos) {
@@ -278,7 +359,7 @@ export function mountWorkspace(parent: HTMLElement, options: MapStudioOptions): 
   part("trip-cancel").onclick = cancelLink;
 
   function manageFloors() {
-    if (destroyed || preview || link || floorPanel?.open || pending) return;
+    if (destroyed || preview || picking() || floorPanel?.open || pending) return;
     cancelGesture();
     setMode("select");
     const current = doc?.plan;
@@ -333,14 +414,26 @@ export function mountWorkspace(parent: HTMLElement, options: MapStudioOptions): 
   }
 
   function pickAt(point: TilePos) {
+    if (wall) { wall.choose(point); return paintWall(); }
     if (link) return choosePoint(point);
     if (preview) return walk(point.x - preview.point.x, point.y - preview.point.y);
     if (!floor || point.x < 0 || point.y < 0 || point.x >= floor.width || point.y >= floor.height) return select();
     select(items.find(i => hits(i, point)), point);
   }
 
+  function previewMove(item: Item, point: TilePos) {
+    if (!doc || (drag?.item === item && ghost?.x === point.x && ghost.y === point.y)) return;
+    if (drag?.item !== item) drag = { item, check: moveCheck(doc.plan, item, items) };
+    ghost = shifted(item, point);
+    blocked = drag.check(ghost);
+  }
+
   const cancelGesture = bindPointer(surface, {
-    mode: () => preview || link ? "preview" : mode,
+    mode: () => wall ? (wallPan ? "pan" : "draw") : preview || link ? "preview" : mode,
+    draw(origin, end, done) {
+      wall?.draw(origin, end, done);
+      paintWall();
+    },
     hit(point) {
       if (mode === "place") return selected;
       const top = items.find(i => hits(i, point));
@@ -348,23 +441,30 @@ export function mountWorkspace(parent: HTMLElement, options: MapStudioOptions): 
       return top?.layer !== "area" ? top : undefined;
     },
     hover(point, item) {
+      if (wall) {
+        if (!wallPan && wall.hover(point)) paintWall();
+        return;
+      }
       if (link && point.x >= 0 && point.y >= 0 && point.x < floor.width && point.y < floor.height) {
         cursor = point;
         draw();
       }
       if (!item) return;
-      ghost = shifted(item, point);
-      blocked = blockedBy(ghost, items, item);
+      previewMove(item, point);
       message(blocked ?? "Release or tap to place " + item.label + ".", !!blocked);
       draw();
     },
     select: pickAt,
     drop: change,
-    cancel: () => setMode("select"),
+    cancel() {
+      if (!wall) return setMode("select");
+      wall.cancelDrag();
+      paintWall();
+    },
   });
 
   function togglePreview() {
-    if (!doc || link) return;
+    if (!doc || picking()) return;
     if (!preview && problems.length) {
       message("Fix layout issues before walking the draft.", true);
       checks.click();
@@ -375,7 +475,7 @@ export function mountWorkspace(parent: HTMLElement, options: MapStudioOptions): 
     const active = !!preview;
     modal.classList.toggle("ms-preview", active);
     find(".ms-pad").hidden = !active;
-    for (const name of ["import", "export", "floors"]) tool(name).disabled = active;
+    for (const name of ["import", "export", "floors", "walls"]) tool(name).disabled = active;
     const label = active ? "Exit preview" : "Preview";
     const toggle = tool("preview");
     toggle.setAttribute("aria-label", label);
@@ -390,7 +490,7 @@ export function mountWorkspace(parent: HTMLElement, options: MapStudioOptions): 
   }
 
   function history(redo: boolean) {
-    if (!doc || preview || link || !(redo ? doc.canRedo : doc.canUndo)) return;
+    if (!doc || preview || picking() || !(redo ? doc.canRedo : doc.canUndo)) return;
     if (redo) doc.redo(); else doc.undo();
     sync(floor.id);
     message(redo ? "Edit restored." : "Edit undone.");
@@ -427,7 +527,7 @@ export function mountWorkspace(parent: HTMLElement, options: MapStudioOptions): 
   upload.onchange = async () => {
     const file = upload.files?.[0];
     upload.value = "";
-    if (!file || preview || link || floorPanel?.open) return;
+    if (!file || preview || picking() || floorPanel?.open) return;
     const current = doc?.plan;
     const epoch = ++generation;
     pending?.abort();
@@ -435,7 +535,7 @@ export function mountWorkspace(parent: HTMLElement, options: MapStudioOptions): 
     try {
       if (file.size > LAYOUT_LIMITS.bytes) throw new Error("Choose a file up to 4 MiB.");
       const text = await file.text();
-      if (destroyed || !modal.open || preview || link || floorPanel?.open || doc?.plan !== current || epoch !== generation) return;
+      if (destroyed || !modal.open || preview || picking() || floorPanel?.open || doc?.plan !== current || epoch !== generation) return;
       const next = new StudioDocument(readPlanFile(text));
       if (doc?.dirty && !confirm("Replace your unsaved edits with this file?")) return;
       doc = next;
@@ -457,10 +557,12 @@ export function mountWorkspace(parent: HTMLElement, options: MapStudioOptions): 
   tool("export").onclick = () => { if (!preview) exportCopy(); };
 
   picker.onchange = () => {
+    if (picking()) return;
     const next = doc && floorById(doc.plan, picker.value);
     if (next) goTo(next);
   };
   inventory.onchange = () => {
+    if (picking()) return;
     const item = items.find(i => itemKey(i) === inventory.value);
     select(item, item);
     if (item) surface.reveal(item);
@@ -506,7 +608,8 @@ export function mountWorkspace(parent: HTMLElement, options: MapStudioOptions): 
     }
     if (e.key === "Escape") {
       e.preventDefault();
-      if (link) cancelLink();
+      if (wall) cancelWall();
+      else if (link) cancelLink();
       else if (guides.open) { guides.open = false; find("summary").focus(); }
       else if (cancelGesture() || mode === "place") setMode("select");
       else if (preview) togglePreview();
@@ -526,15 +629,17 @@ export function mountWorkspace(parent: HTMLElement, options: MapStudioOptions): 
       e.preventDefault();
       const [dx, dy] = directions[e.key];
       if (preview) return walk(dx, dy);
-      const p = ghost ?? (mode === "place" ? selected : cursor) ?? floor.spawn;
+      const p = wall?.cursor ?? ghost ?? (mode === "place" ? selected : cursor) ?? floor.spawn;
       const next = { x: Math.max(0, Math.min(floor.width - 1, p.x + dx)),
         y: Math.max(0, Math.min(floor.height - 1, p.y + dy)) };
-      if (link) {
+      if (wall) {
+        wall.hover(next, true);
+        paintWall();
+      } else if (link) {
         cursor = next;
         draw();
       } else if (mode === "place" && selected) {
-        ghost = shifted(selected, next);
-        blocked = blockedBy(ghost, items, selected);
+        previewMove(selected, next);
         message(blocked ?? "Enter to place. Escape cancels.", !!blocked);
         draw();
       } else {
@@ -544,10 +649,10 @@ export function mountWorkspace(parent: HTMLElement, options: MapStudioOptions): 
       return;
     }
     if (preview) return;
-    if (link) {
+    if (picking()) {
       if (e.target === canvas && e.key === "Enter" && !e.repeat) {
         e.preventDefault();
-        choosePoint(cursor ?? floor.spawn);
+        pickAt(wall?.cursor ?? cursor ?? floor.spawn);
       }
       return;
     }
@@ -582,6 +687,7 @@ export function mountWorkspace(parent: HTMLElement, options: MapStudioOptions): 
     close() {
       if (!modal.open) return;
       floorPanel?.close();
+      if (wall) finishWall();
       if (link) cancelLink();
       cancelGesture();
       if (preview) togglePreview();
@@ -610,6 +716,6 @@ export function mountWorkspace(parent: HTMLElement, options: MapStudioOptions): 
   modal.oncancel = e => { e.preventDefault(); handle.close(); };
   modal.classList.add("ms-loading");
   tool("undo").disabled = tool("redo").disabled = tool("export").disabled = tool("preview").disabled = true;
-  checks.disabled = picker.disabled = tool("floors").disabled = true;
+  checks.disabled = picker.disabled = tool("walls").disabled = tool("floors").disabled = true;
   return handle;
 }
