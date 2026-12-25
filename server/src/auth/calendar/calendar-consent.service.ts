@@ -4,12 +4,12 @@
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { authorityClock } from "../authority/authority-clock";
 import { officeSessionStamp, officeLoginId } from "../authority/office-authority-claims";
-import type { OfficeAuthority, OfficeAuthorityLease, VerifiedOfficeSession } from "../authority/office-authority.service";
+import type { OfficeAuthority, OfficeAuthorityLease, OfficeOperationFence, VerifiedOfficeSession } from "../authority/office-authority.service";
 import type { CalendarGrantSecret } from "./owned-calendar-grant-codec";
 import type { CalendarGrantMutation, CalendarGrantOwner, CalendarGrantStatus, OwnedCalendarGrants } from "./owned-calendar-grants";
 
 const opaque = () => randomBytes(32).toString("base64url");
-const CONSENT_MS=180_000, RECEIPT_MS=30_000, DELIVERY_MS=2000, EXCHANGE_MS=5000;
+const CONSENT_MS=180_000, RECEIPT_MS=30_000, DELIVERY_MS=2000, EXCHANGE_MS=5000, OPERATION_MS=30_000;
 const sameSecret = (a: string, b: unknown): boolean =>
   officeLoginId(b) && timingSafeEqual(Buffer.from(a),Buffer.from(b));
 
@@ -199,6 +199,10 @@ export class CalendarConsentService {
     }catch{return null;}
     finally{if(!handedOff)lease?.release();}
   }
+  private operation(handle:OwnerHandle,ms=OPERATION_MS):OfficeOperationFence|null{
+    try{return handle.current()?handle.lease.captureOperation(ms):null;}
+    catch{return null;}
+  }
   private retain(subject:string):SubjectWork{
     let work=this.subjects.get(subject);
     if(!work){work={subject,refs:0,starts:0,committedOrder:0,epoch:0,mutations:0};this.subjects.set(subject,work);}
@@ -282,7 +286,7 @@ export class CalendarConsentService {
       if(!active)return false;
       release();
       let permitted=false;
-      try{permitted=!!serialize&&this.before(deadline)&&current()&&this.before(deadline);}catch{/* fail closed */}
+      try{permitted=!!serialize&&this.before(deadline)&&current()&&this.before(deadline)&&current();}catch{/* fail closed */}
       if(!serialize||!permitted){abandoned();return false;}
       try{serialize(value);}catch{abandoned();return false;}
       done();return true;
@@ -295,18 +299,21 @@ export class CalendarConsentService {
   private async startOwned(ctx:CalendarRequestContext,expectedVersion:string|null):Promise<CalendarConsentResult<CalendarConsentStart>>{
     const identity=this.context(ctx);
     if(!identity||(expectedVersion!==null&&!officeLoginId(expectedVersion)))return {kind:"denied"};
-    let slot:Attempt|undefined,beginDispatched=false;
+    let slot:Attempt|undefined,beginDispatched=false,handedOff=false;
     const handle=await this.acquire(identity,()=>{if(slot)this.retire(slot);});
     if(!handle)return {kind:"unavailable"};
+    const operation=this.operation(handle);
+    if(!operation){handle.release();return {kind:"unavailable"};}
     const work=this.retain(identity.subject);
     if(work.checking||work.mutations||["exchanging","saving","delivering"].includes(work.active?.phase??"")){
-      handle.release();this.release(work);return {kind:"conflict"};
+      operation.release();handle.release();this.release(work);return {kind:"conflict"};
     }
-    if(this.slots.size>=this.maxAttempts||work.starts>=2||!handle.current()||this.order===Number.MAX_SAFE_INTEGER){
-      handle.release();this.release(work);return {kind:"unavailable"};
+    if(this.slots.size>=this.maxAttempts||work.starts>=2||!handle.current()||!operation.current()||this.order===Number.MAX_SAFE_INTEGER){
+      operation.release();handle.release();this.release(work);return {kind:"unavailable"};
     }
     work.starts++;
     try{
+      if(!operation.current())return {kind:"unavailable"};
       const state=opaque(),candidate=this.deps.provider.offer(state),authorizationUrl=candidate.authorizationUrl;
       if(typeof authorizationUrl!=="string"||authorizationUrl.length>8192)return {kind:"unavailable"};
       const url=new URL(authorizationUrl),states=url.searchParams.getAll("state");
@@ -321,14 +328,15 @@ export class CalendarConsentService {
         timer:undefined as unknown as ReturnType<typeof setTimeout>};
       this.slots.set(state,slot);slot.timer=this.timer(slot);
       const s=slot;
-      if(!this.current(s))return {kind:"unavailable"};
+      const current=()=>this.current(s)&&operation.current()&&this.slots.get(s.state)===s&&s.phase==="starting";
+      if(!current())return {kind:"unavailable"};
       beginDispatched=true;
       const beforeChange=()=>{
-        if(s.startEpoch!==undefined||!this.current(s))return false;
+        if(s.startEpoch!==undefined||!current())return false;
         s.startEpoch=this.bump(work);
-        return this.current(s);
+        return current();
       };
-      const result=await this.deps.grants.begin(this.owner(handle,()=>this.current(s)),expectedVersion,{id:s.intent,expiresAt:s.untilWall},beforeChange);
+      const result=await this.deps.grants.begin(this.owner(handle,current),expectedVersion,{id:s.intent,expiresAt:s.untilWall},beforeChange);
       if(result.kind!=="ok"){
         if(result.kind==="conflict"&&s.startEpoch!==undefined)throw Error("Calendar consent unavailable");
         beginDispatched=false;return {kind:result.kind==="conflict"?"conflict":"denied"};
@@ -338,10 +346,10 @@ export class CalendarConsentService {
       work.committedOrder=s.order;
       const old=work.active;
       if(old&&old!==s&&old.order<s.order)this.retire(old,false);
-      if(!this.current(s))return {kind:"unavailable"};
-      work.active=s;s.phase="pending";
+      if(!current())return {kind:"unavailable"};
+      work.active=s;s.phase="pending";handedOff=true;
       return this.delivery({state:s.state,tabProof:s.proof,browserProof:s.browser,authorizationUrl:offer.authorizationUrl},
-        ()=>this.active(s)&&s.phase==="pending",()=>{},()=>this.retire(s));
+        ()=>this.active(s)&&operation.current()&&work.active===s&&s.phase==="pending",()=>operation.release(),()=>{operation.release();this.retire(s);});
     }catch{
       if(beginDispatched&&slot){
         this.quarantine(identity.subject);
@@ -351,6 +359,7 @@ export class CalendarConsentService {
       return {kind:"unavailable"};
     }finally{
       work.starts--;
+      if(!handedOff)operation.release();
       if(!slot){handle.release();this.release(work);}
       else if(slot.phase==="starting")this.retire(slot,beginDispatched);
     }
@@ -368,6 +377,15 @@ export class CalendarConsentService {
     // check and provider dispatch. A conflict does not consume/evict an
     // otherwise valid callback; future route can ask the tab to retry.
     if(work.starts||work.mutations||work.checking)return {kind:"conflict"};
+    // A callback is a new bounded operation on the original exact lease,
+    // not a 30-second deadline for the entire user consent interaction.
+    const operation=this.operation(slot.owner,EXCHANGE_MS+DELIVERY_MS);
+    if(!operation)return {kind:"unavailable"}; // no code dispatched/consumed
+    // Exact phase/gate recheck after the trusted authority clock/role seam;
+    // a reentrant cancellation/callback must not consume the same code twice.
+    if(this.slots.get(state)!==slot||slot.phase!=="pending"||work.active!==slot){operation.release();return {kind:"denied"};}
+    if(work.starts||work.mutations||work.checking){operation.release();return {kind:"conflict"};}
+    let handedOff=false;
     slot.phase="exchanging";work.checking=slot; // consume before awaits
     let code:string|undefined;
     try{
@@ -377,7 +395,7 @@ export class CalendarConsentService {
       }
     }catch{/* invalid receipt */}
     if(!code){
-      if(work.checking===slot)work.checking=undefined;this.retire(slot);return {kind:"denied"};
+      if(work.checking===slot)work.checking=undefined;operation.release();this.retire(slot);return {kind:"denied"};
     }
     const deadline=this.deadline(EXCHANGE_MS);
     const timeout=new AbortController(),signal=AbortSignal.any([timeout.signal,slot.abort.signal]);
@@ -386,7 +404,8 @@ export class CalendarConsentService {
       if(!this.before(deadline)){timeout.abort();return false;}
       return !signal.aborted;
     };
-    const current=()=>within()&&this.active(slot)&&slot.phase==="exchanging"&&within();
+    const current=()=>within()&&this.active(slot)&&slot.phase==="exchanging"&&within()&&operation.current()&&
+      work.active===slot&&slot.phase==="exchanging"&&!signal.aborted;
     const prove=async()=>{
       try{return await this.deps.grants.intentCurrent(this.owner(slot.owner,current),slot.intent);}
       catch{this.quarantine(work.subject);return false;}
@@ -405,9 +424,12 @@ export class CalendarConsentService {
       const ticket=opaque();
       if(!current())return {kind:"unavailable"};
       slot.secret=secret;slot.ticket=ticket;slot.phase="receipt";this.touchReceiptDeadline(slot);
-      return this.delivery({state,ticket:slot.ticket},()=>this.active(slot)&&slot.phase==="receipt",()=>{},()=>this.retire(slot));
+      const receiptCurrent=()=>this.active(slot)&&operation.current()&&work.active===slot&&slot.phase==="receipt";
+      if(!receiptCurrent()){this.retire(slot);return {kind:"unavailable"};}
+      handedOff=true;
+      return this.delivery({state,ticket:slot.ticket},receiptCurrent,()=>operation.release(),()=>{operation.release();this.retire(slot);});
     }catch{return {kind:"unavailable"};}
-    finally{if(work.checking===slot)work.checking=undefined;clearTimeout(timer);timeout.abort();if(slot.phase==="exchanging")this.retire(slot);}
+    finally{if(!handedOff)operation.release();if(work.checking===slot)work.checking=undefined;clearTimeout(timer);timeout.abort();if(slot.phase==="exchanging")this.retire(slot);}
   }
 
   finish(ctx:CalendarRequestContext,state:string,browserProof:unknown,tabProof:unknown,ticket:unknown):Promise<CalendarConsentResult<CalendarGrantStatus>>{
@@ -423,11 +445,13 @@ export class CalendarConsentService {
     const secret=slot.secret;slot.secret=undefined; // consume receipt and private secret before await
     const handle=await this.acquire(identity,()=>this.retire(slot));
     if(!handle||!secret||!this.active(slot)){handle?.release();this.retire(slot);return {kind:"unavailable"};}
+    const operation=this.operation(handle);
+    if(!operation){handle.release();this.retire(slot);return {kind:"unavailable"};}
     const work=slot.work;
     let handedOff=false,cleanup=true;
     try{
       let epoch=work.epoch,matched=false;
-      const current=()=>this.active(slot)&&handle.current()&&slot.phase==="saving"&&work.epoch===epoch;
+      const current=()=>this.active(slot)&&handle.current()&&operation.current()&&work.active===slot&&slot.phase==="saving"&&work.epoch===epoch;
       const beforeChange=()=>{
         if(matched||!current())return false;
         matched=true;epoch=this.bump(work);
@@ -452,11 +476,11 @@ export class CalendarConsentService {
       // refresh started while the mutation was in flight.
       if(!this.quarantine(identity.subject)||!current())return {kind:"unavailable"};
       slot.phase="delivering";handedOff=true;
-      const done=()=>{handle.release();this.retire(slot,false);};
-      return this.delivery(status,()=>this.active(slot)&&handle.current()&&slot.phase==="delivering"&&work.epoch===epoch,done,done);
+      const done=()=>{operation.release();handle.release();this.retire(slot,false);};
+      return this.delivery(status,()=>this.active(slot)&&handle.current()&&operation.current()&&work.active===slot&&slot.phase==="delivering"&&work.epoch===epoch,done,done);
     }catch{
       this.quarantine(identity.subject);return {kind:"unavailable"};
-    }finally{if(!handedOff){handle.release();this.retire(slot,cleanup);}}
+    }finally{if(!handedOff){operation.release();handle.release();this.retire(slot,cleanup);}}
   }
 
   private async statusMutation(ctx:CalendarRequestContext,expectedVersion?:string|null):Promise<CalendarConsentResult<CalendarGrantStatus>>{
@@ -464,13 +488,15 @@ export class CalendarConsentService {
     if(!identity||(disconnect&&expectedVersion!==null&&!officeLoginId(expectedVersion)))return {kind:"denied"};
     const handle=await this.acquire(identity);
     if(!handle)return {kind:"unavailable"};
+    const operation=this.operation(handle);
+    if(!operation){handle.release();return {kind:"unavailable"};}
     const work=this.retain(identity.subject);
     let handedOff=false,mutating=false,epoch=work.epoch,matched=false;
-    const done=()=>{handle.release();this.release(work);};
+    const done=()=>{operation.release();handle.release();this.release(work);};
     try{
       if(disconnect&&(work.checking||work.mutations||work.active?.phase==="saving"))return {kind:"conflict"};
       if(disconnect){work.mutations++;mutating=true;}
-      const current=()=>handle.current()&&work.epoch===epoch;
+      const current=()=>handle.current()&&operation.current()&&work.epoch===epoch;
       const beforeChange=()=>{
         if(matched||!current())return false;
         matched=true;epoch=this.bump(work);

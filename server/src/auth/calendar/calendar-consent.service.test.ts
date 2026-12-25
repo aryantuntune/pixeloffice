@@ -10,7 +10,7 @@ import {
 import type { CalendarGrantMutation, CalendarGrantOwner, OwnedCalendarGrants, OwnedCalendarGrant } from "./owned-calendar-grants";
 
 const issuer="https://company.example.test",origin="https://office.example.test",NOW=1_700_000_000_000;
-const sub=companyId(issuer,"member"),otherSub=companyId(issuer,"other");
+const sub=companyId(issuer,"member"),otherSub=companyId(issuer,"other"),ownerSub=companyId(issuer,"owner");
 const id=()=>randomBytes(32).toString("base64url");
 const token="synthetic-private-refresh-never-for-browser";
 function deferred<T>(){
@@ -30,26 +30,37 @@ const allAuthorities:OfficeAuthority[]=[];
 afterEach(()=>{for(const service of allServices.splice(0))service.close();for(const authority of allAuthorities.splice(0))authority.close();vi.useRealTimers();});
 
 function fixture(limits:{maxAttempts?:number;maxRequests?:number;maxRevocations?:number}={}){
-  let wall=NOW,mono=1000;
-  const records=new Map<string,OfficeAccess>([[sub,{subject:sub,revision:"1",enabled:true}],[otherSub,{subject:otherSub,revision:"2",enabled:true}]]);
+  let wall=NOW,mono=1000,authorityRevision=3;
+  const records=new Map<string,OfficeAccess>([[sub,{subject:sub,revision:"1",enabled:true}],[otherSub,{subject:otherSub,revision:"2",enabled:true}],[ownerSub,{subject:ownerSub,revision:"3",enabled:true}]]);
   const repo:OfficeAuthorityRepository={
     read:async subject=>records.get(subject)??null,
     readMany:async subjects=>new Map(subjects.filter(s=>records.has(s)).map(s=>[s,records.get(s)!])),
     recordVerifiedAdmission:async()=>{throw Error("No implicit enrollment");},
-    change:async()=>{throw Error("No authority mutation by consent");},
+    change:async request=>{
+      const actor=records.get(request.actor.subject),old=records.get(request.target)??null;
+      if(request.actor.subject!==ownerSub||!actor?.enabled||actor.revision!==request.actor.revision||request.target===ownerSub)return {kind:"forbidden"};
+      if(!old||old.revision!==request.expectedRevision)return {kind:"conflict",current:old};
+      if(old.enabled===request.enabled)return {kind:"unchanged",access:old};
+      const changed={subject:request.target,revision:String(++authorityRevision),enabled:request.enabled};
+      records.set(request.target,changed);await hooks.afterAuthorityChange();
+      return {kind:"changed",access:changed};
+    },
   };
-  const authority=new OfficeAuthority({repository:repo,issuer,roles:{company:()=>"member"},now:()=>wall,monotonicNow:()=>mono,leaseMs:30_000});
+  const authority=new OfficeAuthority({repository:repo,issuer,roles:{company:subject=>subject===ownerSub?"superadmin":"member"},now:()=>wall,monotonicNow:()=>mono,leaseMs:30_000});
   allAuthorities.push(authority);
   const rows=new Map<string,Row>();
   const hooks={
     beforeBeginMatch:async()=>{},
     afterBegin:async()=>{},
     beforeProve:async()=>{},
+    afterProof:async()=>{},
+    afterAuthorityChange:async()=>{},
     beforeInstall:async()=>{},
     afterInstall:async()=>{},
     afterDisconnectFence:async()=>{},
     afterDisconnect:async()=>{},
     beforeStatus:async()=>{},
+    afterStatus:async()=>{},
     cancel:async()=>{},
     redeem:async(_code:string,_signal:AbortSignal)=>({refreshToken:token,scope:"calendar.readonly"}),
   };
@@ -59,7 +70,7 @@ function fixture(limits:{maxAttempts?:number;maxRequests?:number;maxRevocations?
   const current=(o:CalendarGrantOwner)=>o.current()&&records.get(o.subject)?.enabled===true&&records.get(o.subject)?.revision===o.officeRevision;
   const denied=():CalendarGrantMutation=>({kind:"denied"});
   const grants:OwnedCalendarGrants={
-    status:async o=>{await hooks.beforeStatus();return current(o)?{kind:"ok",status:status(rowFor(o))}:denied();},
+    status:async o=>{await hooks.beforeStatus();const result:CalendarGrantMutation=current(o)?{kind:"ok",status:status(rowFor(o))}:denied();await hooks.afterStatus();return result;},
     begin:async(o,expected,i,beforeChange)=>{
       stats.begin++;await hooks.beforeBeginMatch();
       if(!current(o))return denied();
@@ -72,7 +83,8 @@ function fixture(limits:{maxAttempts?:number;maxRequests?:number;maxRevocations?
     },
     intentCurrent:async(o,intentId)=>{
       stats.prove++;await hooks.beforeProve();
-      const r=rowFor(o);return current(o)&&r?.intent?.id===intentId&&r.intent.login===o.officeLoginId&&r.intent.expiresAt>wall;
+      const r=rowFor(o),proved=current(o)&&r?.intent?.id===intentId&&r.intent.login===o.officeLoginId&&r.intent.expiresAt>wall;
+      await hooks.afterProof();return proved;
     },
     install:async(o,intentId,secret,beforeChange)=>{
       stats.install++;await hooks.beforeInstall();
@@ -112,9 +124,9 @@ function fixture(limits:{maxAttempts?:number;maxRequests?:number;maxRevocations?
     redeem:(code:string,signal:AbortSignal)=>{stats.provider++;return hooks.redeem(code,signal);}})};
   const make=()=>{const service=new CalendarConsentService({origin,authority,grants,provider,quarantine,now:()=>wall,monotonicNow:()=>mono,...limits});allServices.push(service);return service;};
   const service=make();
-  const verified=(subject=sub,revision=subject===sub?"1":"2"):VerifiedOfficeSession=>({sub:subject,officeRevision:revision,officeLoginId:id(),role:"member",exp:NOW/1000+600});
+  const verified=(subject=sub,revision=subject===sub?"1":"2"):VerifiedOfficeSession=>({sub:subject,officeRevision:revision,officeLoginId:id(),role:subject===ownerSub?"superadmin":"member",exp:NOW/1000+600});
   const context=(v:VerifiedOfficeSession):CalendarRequestContext=>({origin,verified:v});
-  const a=context(verified()),b=context(verified()),other=context(verified(otherSub));
+  const a=context(verified()),b=context(verified()),other=context(verified(otherSub)),boss=verified(ownerSub,"3");
   const start=async(ctx=a,version?:string|null,s=service)=>{
     const expected=version===undefined?delivered(await s.status(ctx)).version:version;
     return delivered(await s.start(ctx,expected));
@@ -122,7 +134,7 @@ function fixture(limits:{maxAttempts?:number;maxRequests?:number;maxRevocations?
   const callback=async(attempt:CalendarConsentStart,s=service)=>delivered(await s.callback(attempt.state,attempt.browserProof,{code:"synthetic-code"}));
   const finish=async(attempt:CalendarConsentStart,receipt:CalendarConsentReceipt,ctx=a,s=service)=>
     delivered(await s.finish(ctx,attempt.state,attempt.browserProof,attempt.tabProof,receipt.ticket));
-  return {service,make,authority,provider,grants,records,rows,stats,hooks,quarantine,a,b,other,verified,context,start,callback,finish,
+  return {service,make,authority,provider,grants,records,rows,stats,hooks,quarantine,a,b,other,boss,verified,context,start,callback,finish,
     advance:(ms:number,stall=false)=>{mono+=ms;if(!stall)wall+=ms;}};
 }
 
@@ -530,5 +542,106 @@ describe("enterprise Calendar consent lifecycle, actual authority leases + synth
     expect(signal.aborted).toBe(true);expect(await pending).toEqual({kind:"unavailable"});
     reply.resolve({refreshToken:token,scope:"calendar.readonly"});
     await Promise.resolve();expect(f.stats.install).toBe(0);
+  });
+});
+
+
+describe("actual consent operations fenced by local authority mutation",()=>{
+  it("dispatches no provider request and serializes no old status when a pre-change durable proof reply crosses a committed disable before acknowledgement",async()=>{
+    const f=fixture(),attempt=await f.start(),oldStatus=await f.service.status(f.a);
+    if(oldStatus.kind!=="ready")throw Error();
+    const proofSeen=deferred<void>(),proofReply=deferred<void>(),committed=deferred<void>(),changeReply=deferred<void>();
+    f.hooks.afterProof=async()=>{proofSeen.resolve();await proofReply.promise;};
+    f.hooks.afterAuthorityChange=async()=>{committed.resolve();await changeReply.promise;};
+    const callback=f.service.callback(attempt.state,attempt.browserProof,{code:"synthetic-code"});await proofSeen.promise;
+    const mutation=f.authority.change(f.boss,sub,"1",false);await committed.promise;
+    expect(f.records.get(sub)?.enabled).toBe(false);
+    const serialize=vi.fn(),deliveredOld=oldStatus.deliver(serialize);
+    proofReply.resolve();const result=await callback;
+    changeReply.resolve();expect((await mutation).kind).toBe("changed");
+    expect(deliveredOld).toBe(false);expect(serialize).not.toHaveBeenCalled();
+    expect(f.stats.provider).toBe(0);expect(f.stats.install).toBe(0);expect(result).toEqual({kind:"unavailable"});
+    expect(await f.service.status(f.a)).toEqual({kind:"unavailable"});
+  });
+
+  it("withdraws a held status snapshot even across a completed unrelated owner change; a fresh explicit read still works",async()=>{
+    const f=fixture(),seen=deferred<void>(),reply=deferred<void>();
+    f.hooks.afterStatus=async()=>{seen.resolve();await reply.promise;};
+    const pending=f.service.status(f.a);await seen.promise;
+    expect((await f.authority.change(f.boss,otherSub,"2",false)).kind).toBe("changed");
+    reply.resolve();expect(await pending).toEqual({kind:"unavailable"});
+    expect(delivered(await f.service.status(f.a))).toEqual({connected:false,version:null});
+  });
+
+  it("does not expose a begun consent URL after the exact operation crossed an unrelated authority change",async()=>{
+    const f=fixture(),seen=deferred<void>(),reply=deferred<void>();
+    f.hooks.afterBegin=async()=>{seen.resolve();await reply.promise;};
+    const pending=f.service.start(f.a,null);await seen.promise;
+    expect((await f.authority.change(f.boss,otherSub,"2",false)).kind).toBe("changed");
+    reply.resolve();expect(await pending).toEqual({kind:"unavailable"});
+    expect(f.rows.get(sub)?.intent).toBeUndefined();expect(f.stats.provider).toBe(0);
+    const newAttempt=await f.start();expect(newAttempt.state).toHaveLength(43);
+  });
+
+  it("rejects a callback receipt at actual one-use delivery after a local owner change began, even if grant result was already returned",async()=>{
+    const f=fixture(),attempt=await f.start();
+    const result=await f.service.callback(attempt.state,attempt.browserProof,{code:"synthetic-code"});
+    if(result.kind!=="ready")throw Error();
+    const committed=deferred<void>(),reply=deferred<void>();
+    f.hooks.afterAuthorityChange=async()=>{committed.resolve();await reply.promise;};
+    const mutation=f.authority.change(f.boss,otherSub,"2",false);await committed.promise;
+    const serialize=vi.fn(),received=result.deliver(serialize);
+    reply.resolve();expect((await mutation).kind).toBe("changed");
+    expect(received).toBe(false);expect(serialize).not.toHaveBeenCalled();
+    expect(f.stats.provider).toBe(1);expect(f.stats.install).toBe(0);
+    expect(await f.service.callback(attempt.state,attempt.browserProof,{code:"synthetic-code"})).toEqual({kind:"denied"});
+  });
+
+  it("does not acknowledge or replay an accepted install whose response crosses an unrelated authority change",async()=>{
+    const f=fixture(),attempt=await f.start(),receipt=await f.callback(attempt),committed=deferred<void>(),reply=deferred<void>();
+    f.hooks.afterInstall=async()=>{committed.resolve();await reply.promise;};
+    const finish=f.service.finish(f.a,attempt.state,attempt.browserProof,attempt.tabProof,receipt.ticket);await committed.promise;
+    expect(f.rows.get(sub)?.grant).toBeDefined();
+    expect((await f.authority.change(f.boss,otherSub,"2",false)).kind).toBe("changed");
+    reply.resolve();expect(await finish).toEqual({kind:"unavailable"});
+    expect(await f.service.finish(f.a,attempt.state,attempt.browserProof,attempt.tabProof,receipt.ticket)).toEqual({kind:"denied"});
+    expect(f.stats.install).toBe(1);expect(delivered(await f.service.status(f.b)).connected).toBe(true);
+  });
+
+  it("does not acknowledge or replay a committed disconnect whose durable result crosses an unrelated authority change",async()=>{
+    const f=fixture(),attempt=await f.start(),connected=await f.finish(attempt,await f.callback(attempt));
+    const committed=deferred<void>(),reply=deferred<void>();
+    f.hooks.afterDisconnect=async()=>{committed.resolve();await reply.promise;};
+    const pending=f.service.disconnect(f.b,connected.version);await committed.promise;
+    expect(f.rows.get(sub)?.grant).toBeUndefined();
+    expect((await f.authority.change(f.boss,otherSub,"2",false)).kind).toBe("changed");
+    reply.resolve();expect(await pending).toEqual({kind:"unavailable"});
+    expect(f.stats.disconnect).toBe(1);expect(delivered(await f.service.status(f.a)).connected).toBe(false);
+  });
+
+  it("expires the individual held operation even while the exact authority lease is continuously refreshed",async()=>{
+    const f=fixture(),seen=deferred<void>(),reply=deferred<void>();
+    f.hooks.afterStatus=async()=>{seen.resolve();await reply.promise;};
+    const pending=f.service.status(f.a);await seen.promise;
+    for(let i=0;i<6;i++){f.advance(5000,true);expect(await f.authority.refresh()).toBe(true);}
+    reply.resolve();expect(await pending).toEqual({kind:"unavailable"});
+    expect(delivered(await f.service.status(f.a))).toEqual({connected:false,version:null});
+  });
+
+  it("preserves the deliberate long consent window, with fresh callback and finish operations after unrelated changes",async()=>{
+    const f=fixture(),attempt=await f.start();
+    for(let i=0;i<24;i++){f.advance(5000,true);expect(await f.authority.refresh()).toBe(true);}
+    const committed=deferred<void>(),reply=deferred<void>();
+    f.hooks.afterAuthorityChange=async()=>{committed.resolve();await reply.promise;};
+    const changing=f.authority.change(f.boss,otherSub,"2",false);await committed.promise;
+    const blocked=await f.service.callback(attempt.state,attempt.browserProof,{code:"synthetic-code"});
+    reply.resolve();expect((await changing).kind).toBe("changed");
+    expect(blocked).toEqual({kind:"unavailable"});expect(f.stats.provider).toBe(0);
+    // No provider call was dispatched; the user can explicitly retry the
+    // still-valid pending attempt after unrelated change acknowledgement.
+    const receipt=await f.callback(attempt);
+    expect((await f.authority.change(f.boss,otherSub,f.records.get(otherSub)!.revision,true)).kind).toBe("changed");
+    expect((await f.finish(attempt,receipt)).connected).toBe(true);
+    expect(f.stats.provider).toBe(1);expect(f.stats.install).toBe(1);
   });
 });

@@ -54,6 +54,22 @@ logout and does not revoke a subject grant.
   may leave storage. A newer mutation or logout can suppress a stale success
   receipt; caller must re-read status if delivery was uncertain.
 
+Each start, callback, finish, status and disconnect captures its own short
+exact-lease operation fence before the sensitive durable/provider work and
+retains it through synchronous response delivery. A local owner change
+invalidates earlier operation proofs at dispatch, including before a held
+COMMIT reply is acknowledged; a completed unrelated or no-op change never
+revives an old result. The pending browser consent still lasts up to 180
+seconds on the original exact live lease, and a delivered receipt has its
+separate 30-second lifetime. Neither is permanently tied to a completed
+start or callback operation fence. A subsequent **explicit** callback or
+finish captures a new fence with the exact owner/durable proof; no callback
+exchange or mutation is automatically retried. If a callback cannot capture
+an operation during a pending authority change, it does not dispatch or
+consume the provider code. An old in-flight proof or result is not reused.
+An already dispatched external operation cannot be recalled, and no
+cross-process or provider-side revocation guarantee is implied.
+
 The latest *successful authorized durable CAS* orders starts. Concurrent
 starts from one old status version conflict rather than silently overwrite;
 a delayed older successful or uncertain response cannot evict a later proven
