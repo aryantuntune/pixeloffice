@@ -1,6 +1,6 @@
 import { PRESENCE_META, type AreaType } from "@pixeloffice/shared";
 import type { DisplayFloor } from "../floor-display";
-import { markers, minimapFrame, nearestMarker, type Marker, type MinimapFrame } from "../minimap-view";
+import { markers, minimapCollapsed, minimapFrame, minimapPreference, nearestMarker, type Marker, type MinimapFrame } from "../minimap-view";
 import type { Store } from "./state";
 
 const COLLAPSE_KEY = "pixeloffice.minimap.collapsed";
@@ -29,11 +29,11 @@ export interface MinimapHandle {
   destroy(): void;
 }
 
-function readCollapsed(): boolean {
+function readCollapsed(): boolean | undefined {
   try {
-    return localStorage.getItem(COLLAPSE_KEY) === "1";
+    return minimapPreference(localStorage.getItem(COLLAPSE_KEY));
   } catch {
-    return false;
+    return undefined;
   }
 }
 function writeCollapsed(v: boolean): void {
@@ -66,7 +66,8 @@ export function mountMinimap(parent: HTMLElement, store: Store, cb: MinimapCallb
   wrap.append(toggle, canvas);
   parent.appendChild(wrap);
 
-  let collapsed = readCollapsed();
+  let preference = readCollapsed();
+  let collapsed = true;
   let current: DisplayFloor | null = null;
   let frame: MinimapFrame | undefined;
   let hits: Marker[] = [];
@@ -89,10 +90,17 @@ export function mountMinimap(parent: HTMLElement, store: Store, cb: MinimapCallb
   }
 
   function layout(): void {
-    const top = Math.max(window.innerWidth <= 820 ? 108 : 64, (topBar?.offsetHeight ?? 0) + 20);
+    const viewport = window.visualViewport;
+    const viewportWidth = viewport?.width || window.innerWidth;
+    const viewportHeight = viewport?.height || window.innerHeight;
+    const rootWidth = Math.min(viewportWidth, parent.clientWidth || viewportWidth);
+    const rootHeight = Math.min(viewportHeight, parent.clientHeight || viewportHeight);
+    const compact = minimapCollapsed(undefined, viewportWidth, viewportHeight);
+    collapsed = minimapCollapsed(preference, viewportWidth, viewportHeight);
+    const top = Math.max(viewportWidth <= 820 ? 108 : 64, (topBar?.offsetHeight ?? 0) + 20);
     const visible = !collapsed && !!current && !!ctx && !!base;
     const next = minimapFrame(current ?? { width: 1, height: 1 }, {
-      width: window.innerWidth, height: window.innerHeight, dpr: window.devicePixelRatio, top,
+      width: rootWidth, height: rootHeight, dpr: window.devicePixelRatio, top,
     }, !visible);
     frame = next;
     parent.style.setProperty("--team-top", top + "px");
@@ -102,7 +110,8 @@ export function mountMinimap(parent: HTMLElement, store: Store, cb: MinimapCallb
     wrap.style.width = next.width + 2 + "px";
     canvas.hidden = !visible;
     toggle.setAttribute("aria-expanded", String(visible));
-    toggle.setAttribute("aria-label", collapsed ? "Expand minimap" : "Collapse minimap");
+    toggle.setAttribute("aria-label", collapsed ? "Expand minimap" : compact ? "Collapse minimap (walking paused while expanded)" : "Collapse minimap");
+    title.textContent = visible && compact ? "Map · walking paused" : "Map";
     toggle.disabled = !current;
     caret.textContent = !current ? "…" : collapsed ? "▸" : "▾";
     hits = [];
@@ -150,8 +159,8 @@ export function mountMinimap(parent: HTMLElement, store: Store, cb: MinimapCallb
     render();
   }
   toggle.onclick = () => {
-    collapsed = !collapsed;
-    writeCollapsed(collapsed);
+    preference = !collapsed;
+    writeCollapsed(preference);
     resize();
   };
   canvas.onclick = e => {
@@ -162,13 +171,17 @@ export function mountMinimap(parent: HTMLElement, store: Store, cb: MinimapCallb
 
   const observer = new ResizeObserver(resize);
   if (topBar) observer.observe(topBar);
+  observer.observe(parent);
+  const viewport = window.visualViewport;
   window.addEventListener("resize", resize);
+  viewport?.addEventListener("resize", resize);
   render();
   return {
     render,
     destroy() {
       observer.disconnect();
       window.removeEventListener("resize", resize);
+      viewport?.removeEventListener("resize", resize);
       parent.style.removeProperty("--team-top");
       parent.style.removeProperty("--team-bottom");
       canvas.onclick = toggle.onclick = null;
