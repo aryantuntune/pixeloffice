@@ -10,6 +10,7 @@
 
 import type { NextFunction, Request, RequestHandler, Response } from "express";
 import type { JwtService, Role, VerifiedSession } from "./jwt.service";
+import { hasRole } from "./rbac";
 
 /** Pull a Bearer token from the Authorization header. */
 export function bearerToken(req: Request): string | null {
@@ -23,9 +24,6 @@ export function bearerToken(req: Request): string | null {
 export function sessionOf(res: Response): VerifiedSession | null {
   return (res.locals.session as VerifiedSession | undefined) ?? null;
 }
-
-/** Role hierarchy: a higher rank satisfies any lower required role. */
-const ROLE_RANK: Record<Role, number> = { member: 0, admin: 1, superadmin: 2 };
 
 /** Require a valid JWT. 401 with a clear message on missing/invalid token. */
 export function requireAuth(jwt: JwtService): RequestHandler {
@@ -55,7 +53,7 @@ export function requireRole(jwt: JwtService, role: Role): RequestHandler {
   return (req: Request, res: Response, next: NextFunction): void => {
     auth(req, res, () => {
       const session = sessionOf(res);
-      if (!session || ROLE_RANK[session.role] < ROLE_RANK[role]) {
+      if (!session || !hasRole(session.role, role)) {
         res.status(403).json({
           error:
             "You don't have permission for this. It needs admin access — " +

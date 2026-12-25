@@ -23,6 +23,8 @@ export interface AuthenticatedUser {
   avatarId: AvatarId;
   /** Set only by the developer stand-in, never taken from join options. */
   anonymousDev?: true;
+  /** Private capability derived from verified claims or the open dev policy. */
+  canManageOffice?: boolean;
   /** Verified account email when the IdP provides one. Server-side only. */
   email?: string;
 }

@@ -260,6 +260,30 @@ describe("presence belongs to a live connection", () => {
     expect(room["sessionClients"].size).toBe(0);
   });
 
+  it("confines management access to the recipient's own welcome", async () => {
+    const room = createRoom();
+    const member = connect(room, "ordinary");
+    await member.joined;
+    room.clock.tick();
+    vi.mocked(container.auth.authenticate).mockResolvedValueOnce({
+      ...identity, userId: "second", canManageOffice: true,
+    });
+    const admin = connect(room, "manager");
+    await admin.joined;
+    room.clock.tick();
+
+    const welcome = (peer: typeof admin) => peer.send.mock.calls.find(([t]) => t === S2C.WELCOME)![1];
+    expect(welcome(member).canManageOffice).toBe(false);
+    expect(welcome(admin).canManageOffice).toBe(true);
+    for (const peer of [member, admin]) {
+      expect(welcome(peer).self).not.toHaveProperty("canManageOffice");
+      expect(JSON.stringify(welcome(peer).players)).not.toContain("canManageOffice");
+    }
+    const joined = member.send.mock.calls.find(([t]) => t === S2C.PLAYER_JOINED)![1];
+    expect(joined.player).not.toHaveProperty("canManageOffice");
+    expect(JSON.stringify(room.listPlayers())).not.toContain("canManageOffice");
+  });
+
   it("builds the welcome from the current roster, meeting and events on the delivery tick", async () => {
     const room = createRoom();
     const departing = connect(room, "departing");

@@ -49,6 +49,16 @@ create a draft with an unused ID. Legacy activation requests are refused.
 
 ## Working in Map Studio
 
+In a sign-in-required office, admins and superadmins have **Map Studio**.
+The no-configuration development office gives everyone access. The server
+checks every draft request separately. Opening a newer client against an
+older server without the management flag leaves Studio hidden.
+
+Studio closes during a dropped connection. Reopening it after reconnect
+restores your local edits if the same login still has access. A new login,
+loss of access or sign-out clears the local copy. Export before switching
+accounts.
+
 Open **Map Studio** from the office. It loads a local copy of the active
 building the first time. Switch floors with the menu at the top. Closing
 and reopening the editor retains the document during the same session.

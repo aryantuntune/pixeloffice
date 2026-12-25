@@ -175,7 +175,7 @@ export class OfficeRoom extends Room {
   /** Live snapshots keyed by sessionId. The room is the source of truth. */
   private readonly players = new Map<string, PlayerSnapshot>();
   /** Server-only owner and authentication mode for each live socket. */
-  private readonly sessionUser = new Map<string, { userId: string; anonymousDev: boolean }>();
+  private readonly sessionUser = new Map<string, { userId: string; anonymousDev: boolean; canManageOffice?: boolean }>();
   // Covers pending joins too. A late completion for a previous socket with the
   // same session ID must never register, send to, or untrack its replacement.
   private readonly sessionClients = new Map<string, Client>();
@@ -598,6 +598,7 @@ export class OfficeRoom extends Room {
     this.homeSeat.set(client.sessionId, seat);
     this.sessionUser.set(client.sessionId, {
       userId: identity.userId, anonymousDev: identity.anonymousDev === true,
+      canManageOffice: identity.canManageOffice === true,
     });
 
     // Per-session rate-limit buckets (drop floods rather than fan them out).
@@ -671,6 +672,7 @@ export class OfficeRoom extends Room {
     const welcome: WelcomePayload = {
       self: { ...self },
       confirmsMeetingSeats: true,
+      canManageOffice: this.sessionUser.get(id)?.canManageOffice === true,
       players: this.othersOnFloor(id, floorId),
       events: this.activeEventsOnFloor(floorId, at),
       meeting: container.presence.welcomeMeeting(id, at),
@@ -1053,7 +1055,7 @@ export class OfficeRoom extends Room {
     if (current) return current.request(request ?? "network");
 
     const consent = container.floorSync.open({
-      ...owner,
+      userId: owner.userId, anonymousDev: owner.anonymousDev,
       live: () => this.floorConsents.get(id) === consent && this.players.get(id) === snap &&
         this.sessionUser.get(id) === owner && this.clientFor(id) === client,
       hasFloor: floor => this.floors.has(floor),

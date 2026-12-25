@@ -234,6 +234,8 @@ export interface BuildingSummary {
 }
 
 export interface WelcomePayload {
+  /** Sent only to this connection. Admin REST routes still authorize every request. */
+  canManageOffice?: boolean;
   /** This server confirms explicit meeting seats after checking availability. */
   confirmsMeetingSeats?: boolean;
   self: PlayerSnapshot;

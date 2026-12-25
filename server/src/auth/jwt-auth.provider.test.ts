@@ -42,6 +42,19 @@ describe("JwtAuthProvider", () => {
     expect(user.department).toBe("Engineering");
   });
 
+  it.each([
+    [true, "member", false],
+    [true, "admin", true],
+    [true, "superadmin", true],
+    [false, "member", true],
+  ] as const)("matches the admin guard when required=%s and role=%s", async (required, role, expected) => {
+    const { jwt, provider } = make(required);
+    const token = jwt.sign({ sub: "s", email: "e@x.com", name: "N", role });
+    const user = await provider.authenticate({ token, role: "superadmin", canManageOffice: !expected });
+    expect(user.canManageOffice).toBe(expected);
+    expect(user).not.toHaveProperty("role");
+  });
+
   it("rejects an invalid token", async () => {
     const { provider } = make(false);
     await expect(provider.authenticate({ token: "garbage" })).rejects.toThrow();
@@ -56,6 +69,7 @@ describe("JwtAuthProvider", () => {
     });
     expect(user.name).toBe("Dev");
     expect(user.anonymousDev).toBe(true);
+    expect(user.canManageOffice).toBe(true);
     expect(user.department).toBe("HR");
     expect(user.userId).toMatch(/^dev:/);
   });
