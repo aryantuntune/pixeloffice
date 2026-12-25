@@ -20,7 +20,11 @@ user with no confirmed calendar, manual status, social event or away signal
 is shown to peers as the neutral "Status unavailable" (SYSTEM source), never
 as Available based on a partial page. The self UI can indicate calendar
 unavailability, while peer status carries no provider or token-health field.
-Old local/unconnected adapters retain their behavior.
+A configured Google adapter treats unknown connection membership at startup
+or after a failed/expired store census as unknown, not disconnected. Only a
+successful bounded census certifies absent identities as unconnected, and
+stopping the adapter retires that evidence. Known unconnected users on a
+healthy census and local-only adapters retain their behavior.
 
 The new neutral presence value is supported by the matching server and client
 release. Older cached clients that predate this enum must reload the matched

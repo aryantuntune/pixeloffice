@@ -839,10 +839,82 @@ describe("GoogleCalendarAdapter — complete bounded pagination", () => {
     expect(calendar.readCurrentMeeting(USER, NOW)).toEqual({ meeting: null, freshness: "unknown" });
   });
 
-  it("expires a complete snapshot without mislabeling stale absence, and leaves unconnected users unchanged", async () => {
+  it("does not invent availability before the initial grant census succeeds or after its failure", async () => {
+    const store = connectedStore();
+    const normal = store.connectedUserIds.bind(store);
+    let release!: (ids: string[]) => void;
+    const held = new Promise<string[]>(resolve => { release = resolve; });
+    store.connectedUserIds = () => held;
+    const calendar = adapter(async url => url.includes("/token") ? minted() : page([live]), store);
+    const presence = new PresenceService(calendar, new EventService());
+    presence.track("busy", USER, NOW);
+    presence.track("other", "unconnected", NOW);
+
+    vi.useFakeTimers();
+    try {
+      const first = calendar.refreshAll();
+      presence.tick(NOW);
+      expect(presence.getPresence("busy")).toEqual({ state: "UNKNOWN", source: "SYSTEM" });
+      expect(presence.getPresence("other")).toEqual({ state: "UNKNOWN", source: "SYSTEM" });
+      expect(calendar.readUpcomingMeetings(USER, NOW)).toEqual({ meetings: [], freshness: "unknown" });
+      presence.setManual("busy", "FOCUS");
+      presence.tick(NOW);
+      expect(presence.getPresence("busy")).toEqual({ state: "FOCUS", source: "MANUAL" });
+      presence.setManual("busy", "AVAILABLE");
+      await vi.advanceTimersByTimeAsync(5000);
+      await first;
+      release([USER]); // late completion of the abandoned census cannot certify absence
+      await Promise.resolve();
+      presence.tick(NOW);
+      expect(presence.getPresence("busy")).toEqual({ state: "UNKNOWN", source: "SYSTEM" });
+      expect(presence.getPresence("other")).toEqual({ state: "UNKNOWN", source: "SYSTEM" });
+
+      store.connectedUserIds = async () => { throw Error("store unavailable"); };
+      await calendar.refreshAll();
+      expect(calendar.readCurrentMeeting(USER, NOW)).toEqual({ meeting: null, freshness: "unknown" });
+      expect(calendar.readCurrentMeeting("unconnected", NOW)).toEqual({ meeting: null, freshness: "unknown" });
+
+      store.connectedUserIds = normal;
+      await calendar.refreshAll();
+      presence.tick(NOW);
+      expect(presence.getPresence("busy")).toEqual({ state: "IN_MEETING", source: "CALENDAR" });
+      expect(presence.getPresence("other")).toEqual({ state: "AVAILABLE", source: "SYSTEM" });
+      expect(calendar.readCurrentMeeting("unconnected", NOW)).toEqual({ meeting: null, freshness: "unconnected" });
+
+      store.connectedUserIds = async () => { throw Error("store unavailable"); };
+      await calendar.refreshAll();
+      presence.tick(NOW);
+      expect(presence.getPresence("busy")).toEqual({ state: "UNKNOWN", source: "SYSTEM" });
+      expect(presence.getPresence("other")).toEqual({ state: "UNKNOWN", source: "SYSTEM" });
+      await store.delete(USER);
+      store.connectedUserIds = normal;
+      await calendar.refreshAll();
+      presence.tick(NOW);
+      expect(presence.getPresence("busy")).toEqual({ state: "AVAILABLE", source: "SYSTEM" });
+      expect(calendar.readCurrentMeeting(USER, NOW)).toEqual({ meeting: null, freshness: "unconnected" });
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("expires absence evidence and invalidates it on stop, without relying on wall-clock progress", async () => {
+    let monotonic = 100;
+    const clock = vi.spyOn(performance, "now").mockImplementation(() => monotonic);
+    try {
+      const calendar = adapter(async url => url.includes("/token") ? minted() : page([]), connectedStore());
+      await calendar.refreshAll();
+      expect(calendar.calendarFreshness("unconnected", NOW)).toBe("unconnected");
+      monotonic += 90_000;
+      expect(calendar.calendarFreshness("unconnected", NOW)).toBe("unknown");
+      await calendar.refreshAll();
+      expect(calendar.calendarFreshness("unconnected", NOW)).toBe("unconnected");
+      calendar.stop();
+      expect(calendar.calendarFreshness("unconnected", NOW)).toBe("unknown");
+    } finally { clock.mockRestore(); }
+  });
+
+  it("expires a complete snapshot without mislabeling stale absence, and leaves census-confirmed unconnected users unchanged", async () => {
     const calendar = adapter(async url => url.includes("/token") ? minted() : page([live]), connectedStore(),
       { pollIntervalMs: 45_000 });
-    await calendar.refreshUser(USER);
+    await calendar.refreshAll();
     expect(calendar.readCurrentMeeting(USER, NOW).freshness).toBe("fresh");
     expect(calendar.readCurrentMeeting(USER, NOW + 90_000)).toEqual({ meeting: null, freshness: "unknown" });
     expect(calendar.readCurrentMeeting("unconnected", NOW)).toEqual({ meeting: null, freshness: "unconnected" });

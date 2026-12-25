@@ -215,6 +215,8 @@ export class GoogleCalendarAdapter implements CalendarAdapter {
   private readonly unknown = new Set<string>();
   private readonly sweeps = new Map<string, Sweep>();
   private poll: Poll | undefined;
+  /** Absence is evidence only after a successful, still-fresh store census. */
+  private censusUntilMono = 0;
   /** Per-user minted access tokens. */
   private readonly accessTokens = new Map<string, AccessToken>();
   private timer: ReturnType<typeof setInterval> | null = null;
@@ -243,7 +245,7 @@ export class GoogleCalendarAdapter implements CalendarAdapter {
   calendarFreshness(userId: string, nowMs: number): CalendarFreshness {
     if (this.unknown.has(userId)) return "unknown";
     const grant = this.connected.get(userId);
-    if (!grant) return "unconnected";
+    if (!grant) return performance.now() < this.censusUntilMono ? "unconnected" : "unknown";
     const snapshot = this.cache.get(userId);
     return snapshot && snapshot.grant === grant && nowMs >= snapshot.windowStart &&
       nowMs < snapshot.windowEnd && nowMs < snapshot.freshUntilWall &&
@@ -371,6 +373,7 @@ export class GoogleCalendarAdapter implements CalendarAdapter {
     }
     this.poll?.control.cancel();
     this.poll = undefined;
+    this.censusUntilMono = 0;
     for (const [userId, sweep] of this.sweeps) {
       sweep.control.cancel();
       this.unknown.add(userId);
@@ -423,6 +426,7 @@ export class GoogleCalendarAdapter implements CalendarAdapter {
       if (!Array.isArray(userIds) || userIds.some(id => typeof id !== "string" || !id)) throw Error();
     } catch {
       if (this.poll === poll) {
+        this.censusUntilMono = 0;
         for (const userId of this.connected.keys()) this.unknown.add(userId);
         this.warn("[google-calendar] connected user lookup unavailable");
       }
@@ -435,6 +439,9 @@ export class GoogleCalendarAdapter implements CalendarAdapter {
     for (const userId of live) if (!this.connected.has(userId)) this.unknown.add(userId);
     const known = new Set([...this.connected.keys(), ...this.unknown, ...this.accessTokens.keys(), ...this.sweeps.keys()]);
     for (const cached of known) if (!live.has(cached)) this.forget(cached, true);
+    // Do not treat an unseen identity as disconnected while the catalogue
+    // was never read, is unavailable, or its absence evidence has expired.
+    this.censusUntilMono = poll.control.start + this.freshnessMs();
     for (const userId of live) {
       if (this.poll !== poll) return;
       await this.refreshUser(userId);
@@ -446,6 +453,7 @@ export class GoogleCalendarAdapter implements CalendarAdapter {
     if (existing) return existing.promise;
     const sweep: Sweep = { control: new CalendarDeadline(SWEEP_TIMEOUT_MS), promise: Promise.resolve() };
     this.sweeps.set(userId, sweep);
+    if (!this.connected.has(userId)) this.unknown.add(userId);
     sweep.promise = this.runSweep(userId, sweep).finally(() => {
       sweep.control.close();
       if (this.sweeps.get(userId) === sweep) this.sweeps.delete(userId);
