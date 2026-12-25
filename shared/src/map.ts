@@ -5,7 +5,7 @@
 // All coordinates are TILE coordinates. solid[y][x] indexing.
 // ---------------------------------------------------------------------------
 
-import type { Department } from "./types";
+import type { Department, GameType } from "./types";
 
 export const TILE = 32; // pixels per tile (client rendering)
 export const MAP_W = 48; // tiles
@@ -75,6 +75,15 @@ export interface Furniture {
   h: number;
   solid: boolean;
 }
+
+/** The original four wire aliases belong only to these exact placements
+ * on the starter office floor. Custom stations use their own tuple key. */
+export const STARTER_TABLES = [
+  { kind: "ping-pong-table", type: "ping-pong", x: 38, y: 21, w: 3, h: 2 },
+  { kind: "pool-table", type: "pool", x: 43, y: 21, w: 3, h: 2 },
+  { kind: "arcade-cabinet", type: "connect-four", x: 35, y: 15, w: 1, h: 1 },
+  { kind: "chess-table", type: "tic-tac-toe", x: 45, y: 15, w: 1, h: 1 },
+] as const satisfies readonly (Omit<Furniture, "solid"> & { type: GameType })[];
 
 export interface TilePos {
   x: number;
@@ -248,12 +257,9 @@ export function buildOfficeMap(): OfficeMap {
   furniture.push({ kind: "beanbag", x: 36, y: 17, w: 1, h: 1, solid: false });
   furniture.push({ kind: "beanbag", x: 41, y: 15, w: 1, h: 1, solid: false });
   furniture.push({ kind: "beanbag", x: 41, y: 19, w: 1, h: 1, solid: false });
-  furniture.push({ kind: "ping-pong-table", x: 38, y: 21, w: 3, h: 2, solid: true });
-  // 8-ball pool table game-station (interactive — opens the pool overlay on [E]).
-  // Solid (you walk up to it), with walkable approach tiles all around it.
-  furniture.push({ kind: "pool-table", x: 43, y: 21, w: 3, h: 2, solid: true });
-  furniture.push({ kind: "arcade-cabinet", x: 35, y: 15, w: 1, h: 1, solid: true });
-  furniture.push({ kind: "chess-table", x: 45, y: 15, w: 1, h: 1, solid: true });
+  for (const { kind, x, y, w, h } of STARTER_TABLES) {
+    furniture.push({ kind, x, y, w, h, solid: true });
+  }
 
   // HR Area: visitor chairs
   furniture.push({ kind: "chair-hr", x: 19, y: 23, w: 1, h: 1, solid: false });

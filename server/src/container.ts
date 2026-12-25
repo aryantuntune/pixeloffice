@@ -36,6 +36,7 @@ import {
   type GoogleTokenStore,
 } from "./auth/google-token.store";
 import { EventService } from "./events/event.service";
+import { WhiteboardHub } from "./whiteboard/whiteboard-hub";
 import { WhiteboardService } from "./whiteboard/whiteboard.service";
 import { CallService } from "./calls/call.service";
 import { PresenceService } from "./presence/presence.service";
@@ -56,6 +57,7 @@ import type { RedisStore } from "./persistence/redis";
 import { NpcService, mulberry32, npcConfigFromEnv } from "./npcs/npc.service";
 import { ReachableArrivals, type ArrivalService } from "./maps/arrival.service";
 import { diagnostic } from "./logging/logger";
+import { OfficeMeetingScheduler, type MeetingScheduler } from "./meetings/scheduler";
 import { OfficeMeetingRooms, type MeetingRooms } from "./maps/meeting-rooms";
 import { openLayouts } from "./maps/open-layouts";
 import { OfficePopulation, type RoomPopulation } from "./npcs/room-population";
@@ -69,7 +71,9 @@ import {
   type SsidFloorResolver,
 } from "./location/ssid-floor";
 import { SessionFloorSync, type FloorSyncService } from "./location/floor-sync.service";
-import { FairPoolOpponent, poolDifficulty, type PoolOpponent } from "./games/pool/pool-opponent";
+import { OfficePoolGames, type PoolGames } from "./games/pool/pool-matches";
+import { FairPoolOpponent, poolDifficulty } from "./games/pool/pool-opponent";
+import { OfficeTableGames, type TableGames } from "./games/paired-tables";
 import type { OfficeRoom } from "./rooms/office.room";
 
 // --- Synchronous, framework-free services (shared by REST + room) ----------
@@ -115,10 +119,12 @@ const googleCalendar: GoogleCalendarAdapter | null = googleCalConfigured
 const calendar: CalendarAdapter = googleCalendar
   ? new CompositeCalendarAdapter(googleCalendar, mockCalendar)
   : mockCalendar;
+const tableGames: TableGames = new OfficeTableGames();
 const events = new EventService();
 const presence = new PresenceService(calendar, events);
 // Per-department collaborative whiteboards (in-memory; cleared on restart).
 const whiteboard = new WhiteboardService();
+const boards = new WhiteboardHub(whiteboard);
 
 // Call sessions (voice/video). The cap depends on transport: LiveKit routes N
 // streams server-side, a P2P mesh does not scale past ~4.
@@ -126,12 +132,11 @@ const livekitEnabled = Boolean(
   process.env.LIVEKIT_URL && process.env.LIVEKIT_API_KEY && process.env.LIVEKIT_API_SECRET,
 );
 const calls = new CallService({ maxParticipants: livekitEnabled ? 12 : 4 });
-
-// Share the simulation budget across rooms, including overflow rooms.
-const poolOpponent: PoolOpponent = new FairPoolOpponent(run => {
+const poolOpponent = new FairPoolOpponent(run => {
   const task = setImmediate(run);
   return { clear: () => clearImmediate(task) };
 }, poolDifficulty(process.env.POOL_AI_DIFFICULTY));
+const poolGames: PoolGames = new OfficePoolGames(poolOpponent);
 
 // Boot resolves the optional database before a room or route reads geometry.
 const arrivals: ArrivalService = new ReachableArrivals();
@@ -226,9 +231,18 @@ export interface RoomRegistry {
   room: OfficeRoom | null;
 }
 const registry: RoomRegistry = { room: null };
+const scheduler: MeetingScheduler = new OfficeMeetingScheduler({
+  rooms: meetingRooms,
+  users: usersProxy,
+  online: () => registry.room?.listPlayers() ?? [],
+  office: mockCalendar,
+  calendar: () => container.googleCalendar,
+  resourceEmails: () => process.env.GOOGLE_MEETING_ROOM_EMAILS,
+  reportFallback: () => diagnostic("calendar.create_fallback"),
+});
 
 export const container = {
-  /** Concrete mock adapter — admin REST needs `createMeeting`. */
+  scheduler,
   meetingRooms,
   mockCalendar,
   /** Interface view of the calendar (what services depend on). */
@@ -240,14 +254,16 @@ export const container = {
   /** True when the real Google Calendar integration is active. */
   googleCalConfigured,
   events,
+  tableGames,
   presence,
   /** Per-department collaborative whiteboards (in-memory stroke store). */
   whiteboard,
+  boards,
   /** Call sessions (voice/video conferences and meeting-room calls). */
   calls,
+  poolGames,
   /** Ambient office NPCs (framework-free; the room wires effects to the wire). */
   population,
-  poolOpponent,
   get layouts(): LiveLayouts { return layouts; },
   arrivals,
   floorLocation,

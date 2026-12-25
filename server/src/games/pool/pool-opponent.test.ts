@@ -1,33 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
 import { POOL_AI_SESSION_ID as bot, type PoolShotInput } from "@pixeloffice/shared";
 import { pickShot, searchShots } from "./pool-ai";
-import { FairPoolOpponent, poolDifficulty, type Defer } from "./pool-opponent";
+import { FairPoolOpponent, poolDifficulty } from "./pool-opponent";
 import { applyShot, evaluateShot } from "./pool-physics";
 import { freshPoolState } from "./pool-setup";
 import { makePrng } from "./prng";
-
-function manual() {
-  const queued = new Set<() => void>();
-  const defer: Defer = run => {
-    queued.add(run);
-    return { clear: () => queued.delete(run) };
-  };
-  function pop() {
-    const next = queued.values().next().value;
-    if (!next) throw new Error("No pending callback");
-    queued.delete(next);
-    return next;
-  }
-  function flush() {
-    let ticks = 0;
-    while (queued.size) {
-      if (++ticks > 500) throw new Error("A job kept an idle clock alive");
-      pop()();
-    }
-    return ticks;
-  }
-  return { queued, defer, pop, flush };
-}
+import { manual } from "./manual-queue.fixture";
 
 function setup() {
   const io = manual(), delay = manual();

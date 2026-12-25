@@ -3,10 +3,12 @@ const paths = {
   close: "M6 6l12 12M18 6 6 18",
   undo: "M9 5 3 11l6 6M3 11h11a6 6 0 0 1 6 6v2",
   redo: "m15 5 6 6-6 6m6-6H10a6 6 0 0 0-6 6v2",
+  add: "M3 5h18v10H3zM5 15v5m14-5v5M12 7v6m-3-3h6",
   select: "M4 3l16 8-7 2 4 7-3 1-4-7-5 5z",
   pan: "M5 12V7a1.5 1.5 0 0 1 3 0v4-7a1.5 1.5 0 0 1 3 0v7-8a1.5 1.5 0 0 1 3 0v8-6a1.5 1.5 0 0 1 3 0v7l2-2a1.8 1.8 0 0 1 3 2l-5 8q-1 2-5 2-6 0-7-6z",
   floors: "M3 21h18M5 21V5h14v16M9 5V2h6v3M9 9h2m2 0h2M9 13h2m2 0h2M10 21v-4h4v4",
   layers: "m3 8 9-5 9 5-9 5zM3 12l9 5 9-5M3 16l9 5 9-5",
+  drafts: "M3 6V4h7l3 3h8v3M3 6v14h16l3-10H6L3 20",
   import: "M4 14v6h16v-6M12 3v13M6 9l6-6 6 6",
   export: "M4 14v6h16v-6M12 3v13M6 10l6 6 6-6",
   preview: "M2 12Q12-3 22 12 12 27 2 12ZM15 12a3 3 0 1 1-6 0 3 3 0 1 1 6 0Z",
@@ -41,6 +43,7 @@ export const shell = `
     <div class="ms-document"><strong data-id="name">Office layout</strong><span data-id="state">Local copy</span></div>
     <div class="ms-actions">
       <input hidden type="file" data-id="file" accept=".json,application/json">
+      ${tool("drafts", "Drafts", true)}
       ${tool("import", "Import JSON", true)}
       ${tool("export", "Export JSON", true)}
       ${tool("preview", "Preview", true)}
@@ -50,6 +53,7 @@ export const shell = `
   <div class="ms-tools">
     <select data-id="floor" aria-label="Current floor"></select>
     <button data-tool="floors" title="Manage floors" aria-label="Manage floors">${icon("floors")}<span>Floors</span></button>
+    ${tool("add", "Add desks", true)}
     <div data-id="trip" hidden>
       <strong data-id="trip-step" role="status"></strong>
       <button data-id="trip-back">Back</button>
@@ -69,6 +73,7 @@ export const shell = `
         <label><input type="checkbox" value="collision">Blocked tiles</label>
         <label><input type="checkbox" value="seats">Seats and spots</label>
         <label><input type="checkbox" value="access">Reachable tiles</label>
+        <button data-id="compare" aria-haspopup="dialog" disabled>Compare with live</button>
       </div>
     </details>
   </div>
