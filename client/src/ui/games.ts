@@ -88,9 +88,12 @@ export function mountGameOverlay(
   let boardView: BoardView | null = null;
   const boardTurns = new Map<string, number>();
   function closeAndLeave() {
-    if (!destroyed && activeGameId && (!boardView || boardView.beginLeave())) {
-      callbacks.onLeaveGame(activeGameId);
-    }
+    if (destroyed || !activeGameId) return;
+    const id = activeGameId, view = boardView;
+    if (view && !view.beginLeave()) return;
+    // A focus listener may have changed the active table while disabling its
+    // controls. Leave only the table on which the action was invoked.
+    if (!destroyed && activeGameId === id && boardView === view) callbacks.onLeaveGame(id);
   }
 
 

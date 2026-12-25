@@ -173,10 +173,15 @@ export function mountBoardView(
   }
   function move(index: number): void {
     if (!canMove(index) || !game) return;
-    const next = game;
-    pending = revisionKey;
+    const owned = revisionKey;
+    pending = owned;
     refresh();
-    callbacks.onGameInput(next.id, ttt ? { cellIndex: index } : { colIndex: index }, next.turnId);
+    // Focus repair can synchronously dispatch a listener that supersedes
+    // this turn or even destroys the view. Never send from a retired action.
+    if (destroyed || leaving || !game || !current || revisionKey !== owned || pending !== owned ||
+        game.status !== "playing" || !owner(game) || current.turn !== store.get().selfId ||
+        current.cells[index] !== "") return;
+    callbacks.onGameInput(game.id, ttt ? { cellIndex: index } : { colIndex: index }, game.turnId);
   }
   function arrow(event: KeyboardEvent, index: number) {
     if (!["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End"].includes(event.key)) return;
@@ -311,7 +316,7 @@ export function mountBoardView(
       if (key !== revisionKey) pending = undefined;
       revisionKey = key;
       snapshotKey = snapshot;
-      game = { ...next };
+      game = { ...next, player1: next.player1 && { ...next.player1 }, player2: next.player2 && { ...next.player2 } };
       current = data;
       refresh();
     },

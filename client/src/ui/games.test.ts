@@ -209,6 +209,31 @@ describe("persistent accessible multiplayer board overlay", () => {
     expect(f.input).not.toHaveBeenCalled();
   });
 
+  it("does not send a move or retarget leave after synchronous focus repair supersedes the table/turn", () => {
+    const f = fixture();
+    f.overlay.render(tic(10, "alice"));
+    const controls = f.cells();
+    controls[0].focus();
+    f.status().addEventListener("focus", () => {
+      f.overlay.render(tic(11, "bob", { 1: "X" }));
+    }, { once: true });
+    controls[0].click();
+    expect(f.input).not.toHaveBeenCalled();
+    expect(f.status().textContent).toContain("Bob");
+    f.overlay.render(tic(12, "alice", { 1: "X", 2: "O" }));
+    controls[0].focus();
+    f.status().addEventListener("focus", () => {
+      f.overlay.render(connect(13, "alice"));
+    }, { once: true });
+    f.dialog.dispatchEvent(new Event("cancel", { cancelable: true }));
+    expect(f.leave).not.toHaveBeenCalled();
+    expect(f.cells()).toHaveLength(7);
+    expect(computeAccessibleName(f.header())).toBe("Leave game");
+    f.header().click();
+    expect(f.leave).toHaveBeenCalledWith("c4");
+    expect(f.leave).toHaveBeenCalledTimes(1);
+  });
+
   it("permits the second seated player only on their new turn and sends the same wire shape", () => {
     const f = fixture("bob");
     f.overlay.render(tic(10, "alice"));
