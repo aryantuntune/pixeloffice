@@ -32,7 +32,7 @@ Bind the editor to the store, plan ID and exact draft revision from the document
 
 `storeId` is an opaque value for the lifetime of one draft router. It grants no permissions. The editor sends it with every write. A malformed value returns 400. A different instance returns 409 with `STORE_CHANGED` before reading or writing the repository. Even a PostgreSQL-backed process gets a fresh ID after a restart. Keep requests for an editing session on one server. If storage changes, export your work, explicitly reopen the saved plan or save a copy with a new plan ID and expected revision 0. Do not retry with a replacement store ID.
 
-Older API clients may omit `storeId`. They still compare counters, which can repeat after a memory restart. Upgrade those clients before relying on restart protection.
+For draft saves and restores, older API clients may omit `storeId`. They still compare counters, which can repeat after a memory restart. Upgrade those clients before relying on restart protection.
 
 The document limit is 4 MiB of compact UTF-8 JSON. The upload endpoint allows another 1 KiB for the request envelope. Use compact JSON. The larger parser runs only after authorization. Invalid documents return 400 with validation details, oversized bodies return 413 and missing plans or versions return 404. On a 409 draft conflict, keep a local copy, inspect `currentRevision`, and reload or save under a fresh ID. For a 503 storage failure, keep the local document and re-read the draft before trying another write. An interrupted response may have followed a successful commit.
 
@@ -45,6 +45,38 @@ This stage exposes draft administration only. The server reports `publicationEna
 | `memory` | No database was requested. Restarting discards every edit. |
 | `postgres` | Layouts share the users database pool. Run both migrations when automatic migration is off. |
 | `degraded` | A database was requested but the connection, layout schema or active document was unavailable. The temporary office accepts drafts only. Export edits, repair storage and restart. Reconcile changes explicitly against the recovered draft. There is no automatic upload. |
+
+## Explicit publication contract for integration tests
+
+Normal startup still selects `createMapsRouter`. It reports `publicationEnabled: false` and has no publish handler. The test router `createPublishingMapsRouter` takes the live coordinator with its process admission guard. Enabling this path in the running office is a later rollout step after single-writer registration, room dependencies, confirmed whiteboards and revision-aware clients are in place. There is no runtime switch.
+
+In that router, a manager can explicitly approve one saved draft against one live version. `POST /api/maps/publish` accepts only a compact JSON object up to 4 KiB with these five fields.
+
+| Field | Source |
+| --- | --- |
+| `id` | The exact plan ID, including any punctuation. |
+| `storeId` | The draft's original Studio store ID. Required on every publication. |
+| `expectedDraftRevision` | The saved revision the editor opened or saved. |
+| `expectedActiveRevision` | The live revision the editor reviewed. |
+| `operationId` | A fresh random UUID v4 for this decision. Preserve it through retries. |
+
+The server reads and validates the saved plan. No uploaded geometry, automatic save or legacy activation is accepted. The management guard runs before JSON parsing. Availability in the plan list can change before submission. Only the serialized transaction can determine whether another process is registered.
+
+On HTTP 200, check the returned `storeId` and match the receipt to all four other request fields. `receipt.revision` identifies the resulting office version. `applied: false` means the original operation already committed. Even a successful receipt can describe a version that has since been replaced. Refresh the live snapshot separately.
+
+| Response | Safe next action |
+| --- | --- |
+| 400 or 413 | Check the fields and size. Preserve the local draft. |
+| 401 or 403 | Sign in with management access before proceeding. |
+| 409 `STORE_CHANGED` | Reopen the saved draft and review the office again. Never transplant a request to a new store. |
+| 409 `DRAFT_CONFLICT` or `ACTIVE_CONFLICT` | Review the new draft or live version. Keep the original edit until the user decides how to proceed. |
+| 409 `OPERATION_CONFLICT` | The operation ID belongs to a different decision. Its revision is historical. Stop and verify the current office. |
+| 409 `ALREADY_ACTIVE` | The validated layout matches the current office. No publication, notification or new history entry was needed. |
+| 409 `LAYOUT_IN_USE` | Keep the affected floor or space usable. A reason and floor ID explain the blocked change without identifying anyone. |
+| 409 `MULTIPLE_PROCESSES` | Ask the operator to check the registered servers. Do not remove a registration to bypass the guard. |
+| 422 `INVALID_LAYOUT` | Resolve the draft's layout checks and save it again. |
+| 503 `PUBLICATION_DISABLED` | Keep a copy and check the server's admission and storage state. |
+| Busy, lost reply or uncertain commit | Keep the exact request. After the retry delay, resubmit only that request on explicit confirmation. It can still publish if the previous transaction rolled back. Do not infer success or rollback from a disconnect. |
 
 ## What a revision represents
 

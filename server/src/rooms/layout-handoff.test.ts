@@ -494,6 +494,7 @@ describe("publication with real office rooms", () => {
     const close = vi.fn(() => { throw new Error("socket already gone"); });
     bad.client.leave = close;
     bad.send.mockImplementation(() => { throw new Error("socket closed"); });
+    plan.name = "Opening day";
     const action = await draft();
     const delay = store.delay();
     const result = layouts.publish(action);
@@ -524,6 +525,7 @@ describe("publication with real office rooms", () => {
     room["handleJoinGame"](p.client, { gameId, mode: "ai" });
     const game = room["games"].get(gameId)!;
     game.status = "gameover";
+    plan.name = "Tournament";
     const action = await draft();
     const delay = store.delay();
     const result = layouts.publish(action);
@@ -581,6 +583,7 @@ describe("publication with real office rooms", () => {
     container.calls.startRoomCall(id, key, "audio", [id, "broken", "witness"]);
     expect(room["layoutDependencies"]()).toMatchObject({ games: ["pool"], boards: ["Engineering"] });
     expect(container.calls.roomCall(key)).toBeDefined();
+    plan.name = "New campus";
     const action = await draft();
     const delay = store.delay();
     const result = layouts.publish(action);

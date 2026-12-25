@@ -11,7 +11,7 @@ export class LayoutConflict extends Error {
 
 export class LayoutRequestError extends Error {
   constructor(readonly code: "INVALID_REQUEST" | "NOT_FOUND" | "PUBLICATION_DISABLED" |
-    "UPGRADE_REQUIRED" | "OCCUPIED", readonly floorId?: string) { super(code); }
+    "UPGRADE_REQUIRED" | "OCCUPIED" | "MULTIPLE_PROCESSES", readonly floorId?: string) { super(code); }
 }
 
 export interface PublishResult {
