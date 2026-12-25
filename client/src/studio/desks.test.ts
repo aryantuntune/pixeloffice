@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  buildDefaultBuilding, deriveCollision, validateLayout, type Floor,
+  buildDefaultBuilding, FloorNavigation, deriveCollision, validateLayout, type Floor,
 } from "@pixeloffice/shared";
 import { StudioDocument, withCollision } from "./document";
 import { blankOffice } from "./floor-edits";
@@ -157,6 +157,31 @@ describe("desk rows", () => {
     const copy = new DeskRow(adjusted, changed, { ...deskDefaults(changed.desks[0]), count: 2 }).place({ x: 2, y: 8 });
     expect(copy.plan.floors[0].desks[0]).toBe(changed.desks[0]);
     expect(copy.plan.floors[0].desks[2]).toMatchObject({ department: "HR", seatX: 6, seatY: 7 });
+  });
+
+  it("does not move an imported solid chair into the only path to a meeting room", () => {
+    const doc = new StudioDocument(fixture(f => {
+      f.spawn = { x: 0, y: 1 };
+      const { desk, furniture } = workstation("Design", "belowLeft", 2, 2);
+      f.desks = [desk];
+      f.furniture = [furniture[0], { ...furniture[1], solid: true }];
+      f.walls = [{ x: 2, y: 0 }, { x: 1, y: 3 }, { x: 3, y: 3 }, { x: 2, y: 4 }];
+      f.areas.push({ name: "Meeting", type: "MEETING_ROOM", x: 5, y: 0, w: 2, h: 5 });
+      f.anchors.Meeting = [{ x: 5, y: 1 }];
+    }, blank(7, 5)));
+    const before = doc.export();
+    const floor = doc.plan.floors[0];
+    const desk = itemsFor(floor).find(item => item.layer === "desk")!;
+    expect(doc.collision).toBeNull();
+    expect(new FloorNavigation(floor).canStand(5, 1)).toBe(true);
+    expect(() => doc.apply(adjustDesk(doc.plan, desk, "Design", "aboveLeft"))).toThrow(/reachable seat/);
+    expect(doc.export()).toEqual(before);
+    expect(doc.canUndo).toBe(false);
+    // A different team supplies standard artwork and a walkable chair.
+    doc.apply(adjustDesk(doc.plan, desk, "HR", "aboveLeft"));
+    expect(new FloorNavigation(doc.plan.floors[0]).canStand(5, 1)).toBe(true);
+    doc.undo();
+    expect(doc.export()).toEqual(before);
   });
 
   it("keeps the current chair when a seat adjustment or move fails", () => {

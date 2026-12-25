@@ -180,12 +180,18 @@ export function adjustDesk(plan: BuildingJSON, item: Item, department: Departmen
   const { desk, furniture: [base, spot] } = workstation(department, seat, prior.x, prior.y);
   const conflict = new PlacementGrid(plan, floor, all, original).conflict(spot);
   if (conflict) throw new Error(conflict);
-  if (!new FloorNavigation(floor).canStand(spot.x, spot.y)) throw new Error("Choose a reachable seat.");
   const desks = floor.desks.slice(), furniture = floor.furniture.slice();
   desks[index] = desk;
   if (prior.department !== department) furniture[body] = base;
   if (chair !== undefined) {
     furniture[chair] = prior.department === department ? { ...furniture[chair], x: spot.x, y: spot.y } : spot;
   }
-  return replaceFloor(plan, floor, withCollision({ ...floor, desks, furniture }));
+  // Imported artwork can still be solid while a draft is being repaired.
+  // Validate the actual candidate, including the chair's new position.
+  const next = withCollision({ ...floor, desks, furniture });
+  const nav = new FloorNavigation(next);
+  if (!nav.canStand(spot.x, spot.y)) throw new Error("Choose a reachable seat.");
+  const blocked = new FloorAccess(plan, floor, index).conflict(nav, "This edit");
+  if (blocked) throw new Error(blocked);
+  return replaceFloor(plan, floor, next);
 }
