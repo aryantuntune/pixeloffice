@@ -42,6 +42,11 @@ describe("selecting layout storage at startup", () => {
     },
   );
 
+  it.each([null, disconnected()])("does not serve a temporary layout in enterprise mode", async database => {
+    await expect(openLayouts({ ...configured, OFFICE_DEPLOYMENT_PROFILE: "enterprise" }, database))
+      .rejects.toThrow("Enterprise layout storage is not ready");
+  });
+
   it.each([undefined, "false"])("reopens an existing office with AUTO_MIGRATE=%s", async mode => {
     const building = { ...buildDefaultBuilding(), id: "hq", name: "Existing" };
     const published = { id: building.id, name: building.name, building, draftRevision: 23, revision: 42 };

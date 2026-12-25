@@ -1,11 +1,11 @@
 import { Database } from "../persistence/database";
+import { EnterpriseDatabaseConfigurationError } from "../persistence/enterprise-database-config";
 import { maintenanceRequest, maintainUserSchema } from "../persistence/maintain-users";
 
 async function main() {
   const request = maintenanceRequest(process.argv.slice(2));
-  const connectionString = process.env.DATABASE_URL?.trim();
-  if (!connectionString) throw new Error();
-  const db = new Database({ connectionString, autoMigrate: false });
+  const db = Database.fromEnv({ ...process.env, AUTO_MIGRATE: "false" });
+  if (!db) throw new Error();
   try {
     const client = await db.connect();
     client.on("error", () => {});
@@ -24,7 +24,8 @@ async function main() {
   }
 }
 
-main().catch(() => {
-  console.error("Check DATABASE_URL and arguments. Expected check|apply|restore-unique DATABASE SCHEMA");
+main().catch(error => {
+  console.error(error instanceof EnterpriseDatabaseConfigurationError
+    ? error.message : "Check DATABASE_URL and arguments. Expected check|apply|restore-unique DATABASE SCHEMA");
   process.exitCode = 1;
 });
