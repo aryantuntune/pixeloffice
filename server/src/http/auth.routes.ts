@@ -16,8 +16,9 @@
 // ---------------------------------------------------------------------------
 
 import { Router, type Request, type Response } from "express";
-import type { AvatarId, Department } from "@pixeloffice/shared";
-import { AVATAR_IDS, DEPARTMENTS } from "@pixeloffice/shared";
+import { DEPARTMENTS, type Department } from "@pixeloffice/shared";
+import { avatarForSubject } from "../auth/avatar";
+import type { CompanySignIn } from "../auth/company/sign-in.service";
 import type { AuthConfig } from "../auth/auth-config";
 import { invitationEmail, type UserRepository } from "../repositories/user.repository";
 import { createState, loginState, verifyState } from "../auth/oauth-state";
@@ -73,6 +74,7 @@ export interface AuthRouterDeps {
   googleCalendar?: GoogleCalendarConnectDeps;
   /** Present only when greytHR login is enabled (else /greythr/login 404s). */
   greytHrLogin?: GreytHrLoginDeps;
+  companySignIn?: CompanySignIn;
 }
 
 function isProviderId(v: string): v is OAuthProviderId {
@@ -91,15 +93,6 @@ function pickDepartment(raw: unknown, fallback: Department): Department {
   return typeof raw === "string" && (DEPARTMENTS as readonly string[]).includes(raw)
     ? (raw as Department)
     : fallback;
-}
-
-/** Deterministic avatar pick from a stable subject (no UI choice in OAuth flow). */
-function avatarForSubject(subject: string): AvatarId {
-  let hash = 0;
-  for (let i = 0; i < subject.length; i++) {
-    hash = (hash * 31 + subject.charCodeAt(i)) >>> 0;
-  }
-  return AVATAR_IDS[hash % AVATAR_IDS.length];
 }
 
 const CAL_SCOPES = [
@@ -126,8 +119,10 @@ export function createAuthRouter(deps: AuthRouterDeps): Router {
 
   // GET /api/auth/config --------------------------------------------------
   router.get("/config", (_req: Request, res: Response) => {
+    res.set("Cache-Control", "no-store");
     res.json({
-      providers: [...config.providers.values()].map((p) => ({
+      ...(deps.companySignIn && !deps.greytHrLogin && { company: deps.companySignIn.status() }),
+      providers: deps.greytHrLogin ? [] : [...config.providers.values()].map((p) => ({
         id: p.id,
         label: p.label,
       })),
@@ -155,6 +150,7 @@ export function createAuthRouter(deps: AuthRouterDeps): Router {
       sub: session.sub,
       email: session.email,
       name: session.name,
+      department: pickDepartment(session.department, config.defaultDepartment),
       role: session.role,
       accountIdEligible: session.accountIdEligible,
     });
@@ -167,7 +163,7 @@ export function createAuthRouter(deps: AuthRouterDeps): Router {
       res.status(404).json({ error: "Unknown provider" });
       return;
     }
-    const provider = config.providers.get(id);
+    const provider = deps.greytHrLogin ? undefined : config.providers.get(id);
     if (!provider) {
       res.status(404).json({ error: "Provider not enabled" });
       return;
@@ -186,7 +182,7 @@ export function createAuthRouter(deps: AuthRouterDeps): Router {
       res.status(404).json({ error: "Unknown provider" });
       return;
     }
-    const provider = config.providers.get(id);
+    const provider = deps.greytHrLogin ? undefined : config.providers.get(id);
     if (!provider) {
       res.status(404).json({ error: "Provider not enabled" });
       return;
@@ -252,6 +248,7 @@ export function createAuthRouter(deps: AuthRouterDeps): Router {
       sub: userId,
       email: identity.email,
       name: identity.name,
+      department,
       role,
       accountIdEligible,
     });

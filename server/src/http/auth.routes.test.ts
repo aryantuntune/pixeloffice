@@ -112,3 +112,35 @@ describe("auth callback — state CSRF gate", () => {
     expect(res.status).toBe(400);
   });
 });
+
+describe("sign-in discovery and restore", () => {
+  let server: Server;
+  afterEach(() => server?.close());
+
+  it("returns an explicit policy, no cached credentials, and the signed department on restore", async () => {
+    const providers = new Map<OAuthProviderId, OAuthProvider>([
+      ["google", stubProvider("google", { subject: "g1", email: "member@example.invalid", name: "Example" })],
+    ]);
+    const config = makeConfig({ providers, authRequired: true, defaultDepartment: "Product" });
+    let base: string;
+    ({ server, base } = await boot(config));
+    const policy = await fetch(base + "/api/auth/config");
+    expect(policy.headers.get("cache-control")).toBe("no-store");
+    expect(await policy.json()).toMatchObject({ authRequired: true, providers: [{ id: "google" }], greythr: { enabled: false } });
+    const rejected = await fetch(base + "/api/auth/me");
+    expect(rejected.status).toBe(401);
+    expect(rejected.headers.get("cache-control")).toBe("no-store");
+    const start = await fetch(base + "/api/auth/google/login?department=Design", { redirect: "manual" });
+    const state = new URL(start.headers.get("location")!).searchParams.get("state")!;
+    const complete = await fetch(base + "/api/auth/google/callback?" + new URLSearchParams({ state, code: "fixture" }),
+      { redirect: "manual" });
+    const token = new URLSearchParams(new URL(complete.headers.get("location")!).hash.slice(1)).get("token");
+    const headers = { Authorization: "Bearer " + token };
+    const me = await fetch(base + "/api/auth/me", { headers });
+    expect(me.headers.get("cache-control")).toBe("no-store");
+    expect(await me.json()).toMatchObject({ sub: "google:g1", department: "Design" });
+    const old = config.jwt.sign({ sub: "google:g1", email: "member@example.invalid", name: "Example", role: "member" });
+    const prior = await fetch(base + "/api/auth/me", { headers: { Authorization: "Bearer " + old } });
+    expect(await prior.json()).toMatchObject({ department: "Product" });
+  });
+});
