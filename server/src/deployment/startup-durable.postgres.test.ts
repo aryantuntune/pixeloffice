@@ -285,10 +285,11 @@ describe.skipIf(!url)("actual durable enterprise startup without a Calendar cons
 // Actual local artifact removed while a real startup waits on the dedicated
 // PostgreSQL migration lock. Unlike the early preflight cases this process has
 // initialized durable storage by the time its final static mount fails.
-function staticEnterpriseEnv(port: number, issuerPort: number, serve: string): NodeJS.ProcessEnv {
+function staticEnterpriseEnv(port: number, issuerPort: number, serve: string, marker: string): NodeJS.ProcessEnv {
   return {
     OFFICE_DEPLOYMENT_PROFILE: "enterprise", DATABASE_URL: url!, AUTO_MIGRATE: "true",
     AUTH_REQUIRED: "true", TRUST_PROXY: "true", JWT_SECRET: secret, SERVE_CLIENT: serve,
+    OFFICE_ADMISSION_GATE_FILE: marker,
     PORT: String(port), OIDC_ENABLED: "true", OIDC_ISSUER: `https://127.0.0.1:${issuerPort}/realm`,
     OIDC_CLIENT_ID: "fixture-static-company", OIDC_CLIENT_SECRET: "fixture-static-entry-only",
     OIDC_REQUIRED_ASSIGNMENT: "staff", OAUTH_REDIRECT_BASE: "https://office.example.invalid",
@@ -335,11 +336,13 @@ describe.skipIf(!url)("actual durable enterprise requested static entry", () => 
       };
       const beforeDeletes = await deletes();
       writeFileSync(fixture.index, "<!doctype html><p>Owned startup fixture entry</p>");
+      const marker = join(fixture.root, "admission");
+      writeFileSync(marker, "open\n");
       await inspector.query("SELECT pg_catalog.pg_advisory_lock($1)", [MIGRATION_LOCK_KEY]);
       lockHeld = true;
       await new Promise<void>((resolve, reject) => guard.listen(0, "127.0.0.1", resolve).once("error", reject));
       const port = (guard.address() as AddressInfo).port;
-      running = fixture.start("app", staticEnterpriseEnv(port, port, "true"));
+      running = fixture.start("app", staticEnterpriseEnv(port, port, "true", marker));
       // A real ungranted advisory lock proves the actual child passed the
       // initial filesystem preflight and reached database initialization.
       const until = Date.now() + 25_000;
@@ -413,6 +416,8 @@ describe.skipIf(!url)("actual durable enterprise requested static entry", () => 
       expect(await registrations()).toBe(0);
       await new Promise<void>((resolve, reject) => issuer.listen(0, "127.0.0.1", resolve).once("error", reject));
       const issuerPort = (issuer.address() as AddressInfo).port;
+      const marker = join(fixture.root, "admission");
+      writeFileSync(marker, "open\n");
       for (const serve of ["true", "false"]) {
         if (serve === "true") {
           writeFileSync(fixture.index, html);
@@ -422,7 +427,7 @@ describe.skipIf(!url)("actual durable enterprise requested static entry", () => 
         await new Promise<void>((resolve, reject) => guard.listen(0, "127.0.0.1", resolve).once("error", reject));
         const port = (guard.address() as AddressInfo).port;
         await closeStaticGuard(guard);
-        running = fixture.start("app", staticEnterpriseEnv(port, issuerPort, serve));
+        running = fixture.start("app", staticEnterpriseEnv(port, issuerPort, serve, marker));
         const base = `http://127.0.0.1:${port}`;
         const deadline = Date.now() + 30_000;
         for (;;) {

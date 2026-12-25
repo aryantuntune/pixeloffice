@@ -51,7 +51,7 @@ export const ENTERPRISE_STATIC_CLIENT_ERROR =
  * block opening a FIFO, read a nonregular entry, or read an unbounded file. */
 function readableEntry(indexHtml: string): boolean {
   try {
-    const fd = openSync(indexHtml, constants.O_RDONLY | constants.O_NONBLOCK);
+    const fd = openSync(indexHtml, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0));
     try {
       return fstatSync(fd).isFile() && readSync(fd, Buffer.alloc(1), 0, 1, 0) === 1;
     } finally {
@@ -80,31 +80,39 @@ export function enterpriseStaticClientError(
  * IMPORTANT: register this last — the SPA fallback matches all remaining GETs.
  */
 export function mountStaticClient(app: Express, options: StaticClientOptions = {}): boolean {
-  const log = options.logger ?? console;
-  const distDir = options.distDir ?? defaultDistDir();
-  const indexHtml = path.join(distDir, "index.html");
+  try {
+    const log = options.logger ?? console;
+    const distDir = options.distDir ?? defaultDistDir();
+    const indexHtml = path.join(distDir, "index.html");
 
-  if (options.requireReadableEntry) {
-    // Recheck after asynchronous storage initialization. A previous preflight
-    // receipt is not proof that the same entry remains available at startup.
-    if (!readableEntry(indexHtml)) return false;
-  } else if (!existsSync(indexHtml)) {
-    log.warn("[static-client] build missing. Run npm run build -w client before serving.");
-    return false;
+    if (options.requireReadableEntry) {
+      // Recheck after asynchronous storage initialization. A previous preflight
+      // receipt is not proof that the same entry remains available at startup.
+      if (!readableEntry(indexHtml)) return false;
+    } else if (!existsSync(indexHtml)) {
+      log.warn("[static-client] build missing. Run npm run build -w client before serving.");
+      return false;
+    }
+
+    // Serve hashed assets with normal static caching; index.html is handled by
+    // the fallback (no cache there so new deploys are picked up).
+    app.use(express.static(distDir, { index: false }));
+
+    // SPA fallback: any GET that isn't an /api route serves index.html so client
+    // routing works on refresh. Non-GET and /api requests are left untouched.
+    app.use((req: Request, res: Response, next: NextFunction) => {
+      if (req.method !== "GET") return next();
+      if (req.path.startsWith("/api")) return next();
+      res.sendFile(indexHtml);
+    });
+
+    log.log("[static-client] serving client build");
+    return true;
+  } catch (error) {
+    // A strict requested mount may also fail while constructing/registering
+    // middleware. Treat even partial registration as failure; the integrator
+    // will never bind this app and will drain the actual durable registration.
+    if (options.requireReadableEntry) return false;
+    throw error;
   }
-
-  // Serve hashed assets with normal static caching; index.html is handled by
-  // the fallback (no cache there so new deploys are picked up).
-  app.use(express.static(distDir, { index: false }));
-
-  // SPA fallback: any GET that isn't an /api route serves index.html so client
-  // routing works on refresh. Non-GET and /api requests are left untouched.
-  app.use((req: Request, res: Response, next: NextFunction) => {
-    if (req.method !== "GET") return next();
-    if (req.path.startsWith("/api")) return next();
-    res.sendFile(indexHtml);
-  });
-
-  log.log("[static-client] serving client build");
-  return true;
 }

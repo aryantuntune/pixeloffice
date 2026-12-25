@@ -4,6 +4,7 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
 import { createServer, type AddressInfo } from "node:net";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { ENTERPRISE_STATIC_CLIENT_ERROR } from "../http/static-client";
 import { relocatedStaticFixture, type RelocatedStaticChild } from "./static-client.fixture";
@@ -37,11 +38,14 @@ async function testPreflight(kind: EntryKind, serve: string, expected: boolean) 
   let running: RelocatedStaticChild | undefined;
   try {
     createEntry(fixture.index, kind);
+    const marker = join(fixture.root, "admission");
+    writeFileSync(marker, "open\n");
     await new Promise<void>((resolve, reject) => sentinel.listen(0, "127.0.0.1", resolve).once("error", reject));
     const port = (sentinel.address() as AddressInfo).port;
     const db = `postgresql://fixture:fixture-static-private@127.0.0.1:${port}/office?sslmode=disable`;
     const env = {
-      OFFICE_DEPLOYMENT_PROFILE: "enterprise", SERVE_CLIENT: serve, AUTH_REQUIRED: "true", TRUST_PROXY: "true",
+      OFFICE_DEPLOYMENT_PROFILE: "enterprise", OFFICE_ADMISSION_GATE_FILE: marker,
+      SERVE_CLIENT: serve, AUTH_REQUIRED: "true", TRUST_PROXY: "true",
       JWT_SECRET: secret, DATABASE_URL: db, PORT: String(port),
       OIDC_ENABLED: "true", OIDC_ISSUER: `https://127.0.0.1:${port}/realm`,
       OIDC_CLIENT_ID: "fixture-static-company", OIDC_CLIENT_SECRET: "fixture-static-signin",
