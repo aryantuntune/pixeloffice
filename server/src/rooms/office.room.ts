@@ -478,7 +478,6 @@ export class OfficeRoom extends Room {
           name: identity.name,
           department: identity.department,
           avatarId: identity.avatarId,
-          ...(identity.email ? { email: identity.email } : {}),
         });
       } catch {
         throw this.unavailableJoin();

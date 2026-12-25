@@ -96,10 +96,11 @@ export class GoogleOAuthProvider implements OAuthProvider {
       sub?: string;
       email?: string;
       email_verified?: boolean | string;
+      hd?: string;
       name?: string;
       given_name?: string;
     };
-    if (!info.sub || !info.email) {
+    if (typeof info.sub !== "string" || !info.sub || typeof info.email !== "string" || !info.email) {
       throw new Error("Google userinfo missing sub/email");
     }
     // The email drives RBAC (admin) downstream, so it MUST be verified. Google's
@@ -108,8 +109,13 @@ export class GoogleOAuthProvider implements OAuthProvider {
     if (info.email_verified !== true && info.email_verified !== "true") {
       throw new Error("Google userinfo email not verified");
     }
+    // A third-party mailbox can change hands after Google first verified
+    // it. Require Gmail or current hosted-domain evidence for invitations.
+    const authoritative = info.email.toLowerCase().endsWith("@gmail.com") ||
+      (typeof info.hd === "string" && info.hd.trim().length > 0);
     return {
       subject: info.sub,
+      ...(authoritative ? { invitationVerified: true as const } : {}),
       email: info.email,
       name: info.name || info.given_name || info.email,
     };

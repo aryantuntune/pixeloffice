@@ -69,6 +69,21 @@ function makeService(
 }
 
 describe("GreytHrAuthService.loginWithCredentials", () => {
+  it("does not let an ESS hint or reconnect attest a mailbox or overwrite another profile", async () => {
+    const client = new FakeEssClient(account());
+    const { service, users } = makeService(client);
+    const input = { loginId: "KCC00896", password: "fixture" };
+    const { profile } = await service.loginWithCredentials(input);
+    const stored = (await users.findById(profile.userId))!;
+    expect(stored).not.toHaveProperty("email");
+    const edited = { ...stored, name: "Chosen" };
+    await users.save(edited);
+    await service.reconnect(profile.userId, input);
+    await expect(service.reconnect("greythr:OTHER", input)).rejects.toMatchObject({ status: 403 });
+    expect(await users.all()).toEqual([edited]);
+    expect(client.logoutCalls).toEqual([]);
+  });
+
   it("mints a JWT with a stable subject and the mapped department", async () => {
     const client = new FakeEssClient(account());
     const { service, jwt } = makeService(client);

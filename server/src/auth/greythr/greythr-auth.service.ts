@@ -92,14 +92,26 @@ export class GreytHrAuthService {
 
   /** Sign in with greytHR credentials (employee no + password). */
   async loginWithCredentials(input: GreytHrLoginInput): Promise<GreytHrLoginOutput> {
+    const revision = await this.opts.users.beginSignIn();
     const { sessionId, account } = await this.guard(() => this.opts.client.login(input));
-    return this.finalizeAndTrack(account, sessionId);
+    return this.finalizeAndTrack(account, sessionId, revision);
   }
 
   /** Sign in with an EXISTING greytHR sessionId (password-free hand-off). */
   async loginWithSession(sessionId: string): Promise<GreytHrLoginOutput> {
+    const revision = await this.opts.users.beginSignIn();
     const account = await this.guard(() => this.opts.client.getAccount(sessionId));
-    return this.finalizeAndTrack(account, sessionId);
+    return this.finalizeAndTrack(account, sessionId, revision);
+  }
+
+  /** A refresh is not an identity write. Check the active subject before binding. */
+  async reconnect(userId: string, input: GreytHrLoginInput): Promise<void> {
+    const { sessionId, account } = await this.guard(() => this.opts.client.login(input));
+    const { employeeNo } = this.accountIdentity(account);
+    if (userId !== `greythr:${employeeNo}`) {
+      throw new GreytHrAuthError("Those credentials belong to a different greytHR account.", 403);
+    }
+    this.sessions.set(userId, sessionId);
   }
 
   /** End this user's greytHR session and drop the mapping. Best-effort. */
@@ -130,14 +142,14 @@ export class GreytHrAuthService {
   private async finalizeAndTrack(
     account: GreytHrAccount,
     sessionId: string,
+    revision: bigint | null,
   ): Promise<GreytHrLoginOutput> {
-    const out = await this.finalize(account);
+    const out = await this.finalize(account, revision);
     this.sessions.set(out.profile.userId, sessionId);
     return out;
   }
 
-  /** Map a greytHR account onto a PixelOffice identity, persist it, mint a JWT. */
-  private async finalize(account: GreytHrAccount): Promise<GreytHrLoginOutput> {
+  private accountIdentity(account: GreytHrAccount) {
     const employeeNo = account.employeeNo ?? (account.loginId ?? null);
     if (!employeeNo) {
       throw new GreytHrAuthError("greytHR account is missing an employee id", 502);
@@ -153,6 +165,11 @@ export class GreytHrAuthService {
       throw new GreytHrAuthError("This email domain is not allowed to sign in", 403);
     }
 
+    return { employeeNo, name, email };
+  }
+
+  private async finalize(account: GreytHrAccount, revision: bigint | null): Promise<GreytHrLoginOutput> {
+    const { employeeNo, name, email } = this.accountIdentity(account);
     const mapped = mapGreytHrDepartment(account.department);
     const department: Department = mapped ?? this.opts.defaultDepartment;
 
@@ -165,7 +182,10 @@ export class GreytHrAuthService {
       department,
       avatarId: defaultAvatarId,
     };
-    await this.opts.users.save(user);
+    // The ESS profile carries a contact hint, without mailbox verification.
+    if (!await this.opts.users.saveIdentity(user, { revision, email: null })) {
+      throw new GreytHrAuthError("Sign-in superseded. Please try again.", 409);
+    }
 
     // Super admins (super-admins.ts) > greytHR managers > members.
     const role: Role = resolveRole(email, {
