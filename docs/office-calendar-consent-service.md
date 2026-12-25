@@ -69,7 +69,9 @@ even if the cleanup cannot access the database.
 - Consent lifetime: 180 seconds maximum, also bounded by the signed session
   expiry; receipt: at most 30 seconds; serialization handoff: 2 seconds.
   Guarded wall and independently monotonic deadlines deny rollback/stall
-  revival. Provider exchange has a 5-second abort/observation deadline;
+  revival. At serialization, and before/after each provider exchange await
+  and dispatch, check both captured deadlines synchronously, independently of
+  timer cleanup scheduling. Provider exchange has a 5-second abort/observation deadline;
   separate bounded storage transactions may finish after cancellation, but
   cannot authorize later provider dispatch or grant installation.
 - At most 256 pending attempts (config ceiling 512), two concurrent starts per
@@ -83,9 +85,13 @@ even if the cleanup cannot access the database.
   A restarted service cannot resume old pending consent. This is not a
   durable per-login JWT logout guarantee across process restart; any runtime
   enterprise policy must account for that separately.
-- Before grant-change dispatch, after confirmed durable grant change, and on uncertain grant/authority results,
+- At the synchronous matched-authority-and-CAS fence inside the storage transaction (only actual changes), after confirmed durable grant change, and on uncertain grant/authority results,
   the injected synchronous private adapter quarantine hook must retire stale
-  bearers/events. The future adapter still needs exact accepted-grant version
+  bearers/events. A stale CAS or known no-op does not mutate the shared epoch
+  or discard an otherwise healthy cached grant. Durable-change paths advance
+  the shared epoch at the matched mutation fence before the SQL write; the
+  storage rechecks current ownership again. Local irreversible proof retirement
+  may separately fence pending deliveries while exact cleanup runs. The future adapter still needs exact accepted-grant version
   checks before/after provider operations and cache publication. It must
   never treat the legacy grant store or a missing lease as a certified empty
   calendar. No provider-side revocation, account ownership guarantee beyond
@@ -108,7 +114,9 @@ timeout, secret-bearing URL and malformed status rejection. The merged
 PostgreSQL grant contract remains mandatory; its real tests now assert the
 private `intentCurrent` read with old/new/wrong owner and offboarded attempts,
 plus an eighth individually named real PostgreSQL case verifies exact
-unexpired intent and unchanged durable row across proof calls.
+unexpired intent and unchanged durable row across proof calls, and a ninth
+verifies the matched-only mutation hook, no-op/stale CAS and owner retirement
+before the SQL write.
 No actual HTTP/browser/provider exchange is asserted by this unwired slice;
 separate route integration tests must establish the exact host/origin/cookie,
 popup/tab proof and synchronous delivery contract.

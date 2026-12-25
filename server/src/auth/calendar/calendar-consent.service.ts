@@ -88,7 +88,8 @@ interface Attempt {
   readonly offer:CalendarConsentOffer;
   untilWall:number;
   untilMono:number;
-  startEpoch:number;
+  /** Set only when the durable locked CAS has matched a real begin. */
+  startEpoch?:number;
   phase:"starting"|"pending"|"exchanging"|"receipt"|"saving"|"delivering"|"retired";
   ticket?:string;
   secret?:RefreshSecret;
@@ -247,7 +248,7 @@ export class CalendarConsentService {
     if(cleanup)this.cleanup(slot);
   }
   private retireThrough(work:SubjectWork,epoch:number,cleanup=true):void{
-    for(const slot of this.slots.values())if(slot.work===work&&slot.startEpoch<=epoch)this.retire(slot,cleanup);
+    for(const slot of this.slots.values())if(slot.work===work&&slot.startEpoch!==undefined&&slot.startEpoch<=epoch)this.retire(slot,cleanup);
   }
   private timer(slot:Attempt):ReturnType<typeof setTimeout>{
     const time=this.clock();
@@ -259,10 +260,19 @@ export class CalendarConsentService {
     slot.untilMono=Math.min(slot.untilMono,time.mono+RECEIPT_MS);
     clearTimeout(slot.timer);slot.timer=this.timer(slot);
   }
+  private deadline(ms:number):{wall:number;mono:number}|null{
+    const time=this.clock(),wall=time.wall+ms,mono=time.mono+ms;
+    return Number.isSafeInteger(wall)&&Number.isSafeInteger(mono)?{wall,mono}:null;
+  }
+  private before(deadline:{wall:number;mono:number}|null):boolean{
+    const time=this.clock();
+    return !!deadline&&time.wall<deadline.wall&&time.mono<deadline.mono;
+  }
   /** Expose only a one-use synchronous serialization operation; no saved
    * snapshot can be delivered after local retirement or a newer intent. */
   private delivery<T>(value:T,current:()=>boolean,done:()=>void,abandoned:()=>void):CalendarConsentResult<T>{
-    if(this.deliveries>=this.maxRequests){abandoned();return {kind:"unavailable"};}
+    const deadline=this.deadline(DELIVERY_MS);
+    if(this.deliveries>=this.maxRequests||!this.before(deadline)){abandoned();return {kind:"unavailable"};}
     this.deliveries++;
     let active=true;
     const release=()=>{active=false;this.deliveries--;clearTimeout(timer);};
@@ -272,7 +282,7 @@ export class CalendarConsentService {
       if(!active)return false;
       release();
       let permitted=false;
-      try{permitted=!!serialize&&current();}catch{/* fail closed */}
+      try{permitted=!!serialize&&this.before(deadline)&&current()&&this.before(deadline);}catch{/* fail closed */}
       if(!serialize||!permitted){abandoned();return false;}
       try{serialize(value);}catch{abandoned();return false;}
       done();return true;
@@ -307,15 +317,20 @@ export class CalendarConsentService {
       const time=this.clock(),untilWall=Math.min(identity.expiresAt,time.wall+CONSENT_MS),
         untilMono=Math.min(identity.expiresMono,time.mono+CONSENT_MS);
       slot={state,browser:opaque(),proof:opaque(),intent:opaque(),order:++this.order,work,owner:handle,
-        abort:new AbortController(),offer,untilWall,untilMono,startEpoch:this.bump(work),phase:"starting",
+        abort:new AbortController(),offer,untilWall,untilMono,phase:"starting",
         timer:undefined as unknown as ReturnType<typeof setTimeout>};
       this.slots.set(state,slot);slot.timer=this.timer(slot);
       const s=slot;
       if(!this.current(s))return {kind:"unavailable"};
       beginDispatched=true;
-      const result=await this.deps.grants.begin(this.owner(handle,()=>this.current(s)),expectedVersion,{id:s.intent,expiresAt:s.untilWall});
+      const beforeChange=()=>{
+        if(s.startEpoch!==undefined||!this.current(s))return false;
+        s.startEpoch=this.bump(work);
+        return this.current(s);
+      };
+      const result=await this.deps.grants.begin(this.owner(handle,()=>this.current(s)),expectedVersion,{id:s.intent,expiresAt:s.untilWall},beforeChange);
       if(result.kind!=="ok"){beginDispatched=false;return {kind:result.kind==="conflict"?"conflict":"denied"};}
-      if(!publicStatus(result.status)?.version)throw Error("Calendar consent unavailable");
+      if(s.startEpoch===undefined||!publicStatus(result.status)?.version)throw Error("Calendar consent unavailable");
       if(s.order<work.committedOrder)return {kind:"unavailable"};
       work.committedOrder=s.order;
       const old=work.active;
@@ -328,7 +343,7 @@ export class CalendarConsentService {
       if(beginDispatched&&slot){
         this.quarantine(identity.subject);
         // Uncertain older begin cannot evict a later confirmed local intent.
-        this.retireThrough(work,slot.startEpoch);
+        if(slot.startEpoch!==undefined)this.retireThrough(work,slot.startEpoch);
       }
       return {kind:"unavailable"};
     }finally{
@@ -351,12 +366,24 @@ export class CalendarConsentService {
     // otherwise valid callback; future route can ask the tab to retry.
     if(work.starts||work.mutations||work.checking)return {kind:"conflict"};
     slot.phase="exchanging";work.checking=slot; // consume before awaits
-    if(typeof response==="string"||typeof response.code!=="string"||!(/^[!-~]{1,4096}$/).test(response.code)){
+    let code:string|undefined;
+    try{
+      if(response&&typeof response==="object"){
+        const candidate=response.code;
+        if(typeof candidate==="string"&&(/^[!-~]{1,4096}$/).test(candidate))code=candidate;
+      }
+    }catch{/* invalid receipt */}
+    if(!code){
       if(work.checking===slot)work.checking=undefined;this.retire(slot);return {kind:"denied"};
     }
+    const deadline=this.deadline(EXCHANGE_MS);
     const timeout=new AbortController(),signal=AbortSignal.any([timeout.signal,slot.abort.signal]);
     const timer=setTimeout(()=>timeout.abort(),EXCHANGE_MS).unref();
-    const current=()=>this.active(slot)&&slot.phase==="exchanging"&&!signal.aborted;
+    const within=()=>{
+      if(!this.before(deadline)){timeout.abort();return false;}
+      return !signal.aborted;
+    };
+    const current=()=>within()&&this.active(slot)&&slot.phase==="exchanging"&&within();
     const prove=async()=>{
       try{return await this.deps.grants.intentCurrent(this.owner(slot.owner,current),slot.intent);}
       catch{this.quarantine(work.subject);return false;}
@@ -366,11 +393,15 @@ export class CalendarConsentService {
       // Invoke the provider before releasing the synchronous dispatch gate.
       // External requests cannot be recalled; a subsequent disconnect
       // aborts this attempt and no late result can install.
-      const exchanged=waitFor(signal,()=>slot.offer.redeem(response.code,signal));
+      const exchanged=waitFor(signal,()=>{if(!current())throw Error("Calendar consent unavailable");return slot.offer.redeem(code,signal);});
       if(work.checking===slot)work.checking=undefined;
-      const secret=safeSecret(await exchanged);
+      const exchangedSecret=await exchanged;
+      if(!current())return {kind:"unavailable"};
+      const secret=safeSecret(exchangedSecret);
       if(!secret||!current()||!await prove()||!current())return {kind:"unavailable"};
-      slot.secret=secret;slot.ticket=opaque();slot.phase="receipt";this.touchReceiptDeadline(slot);
+      const ticket=opaque();
+      if(!current())return {kind:"unavailable"};
+      slot.secret=secret;slot.ticket=ticket;slot.phase="receipt";this.touchReceiptDeadline(slot);
       return this.delivery({state,ticket:slot.ticket},()=>this.active(slot)&&slot.phase==="receipt",()=>{},()=>this.retire(slot));
     }catch{return {kind:"unavailable"};}
     finally{if(work.checking===slot)work.checking=undefined;clearTimeout(timer);timeout.abort();if(slot.phase==="exchanging")this.retire(slot);}
@@ -392,13 +423,18 @@ export class CalendarConsentService {
     const work=slot.work;
     let handedOff=false;
     try{
-      const epoch=this.bump(work);
-      if(!this.quarantine(identity.subject)||!this.active(slot)||!handle.current())return {kind:"unavailable"};
+      let epoch=work.epoch,matched=false;
       const current=()=>this.active(slot)&&handle.current()&&slot.phase==="saving"&&work.epoch===epoch;
-      const result=await this.deps.grants.install(this.owner(handle,current),slot.intent,secret);
+      const beforeChange=()=>{
+        if(matched||!current())return false;
+        matched=true;epoch=this.bump(work);
+        return this.quarantine(identity.subject)&&current();
+      };
+      if(!current())return {kind:"unavailable"};
+      const result=await this.deps.grants.install(this.owner(handle,current),slot.intent,secret,beforeChange);
       if(result.kind!=="ok")return {kind:result.kind==="conflict"?"conflict":"denied"};
       const status=publicStatus(result.status);
-      if(!status?.connected)throw Error("Calendar consent unavailable");
+      if(!matched||!status?.connected)throw Error("Calendar consent unavailable");
       // Quarantine again at confirmed durable grant change in case an old
       // refresh started while the mutation was in flight.
       if(!this.quarantine(identity.subject)||!current())return {kind:"unavailable"};
@@ -419,19 +455,23 @@ export class CalendarConsentService {
     let handedOff=false,mutating=false;
     const done=()=>{handle.release();this.release(work);};
     try{
-      if(disconnect&&(work.checking||work.active?.phase==="saving"))return {kind:"conflict"};
+      if(disconnect&&(work.checking||work.mutations||work.active?.phase==="saving"))return {kind:"conflict"};
       if(disconnect){work.mutations++;mutating=true;}
-      const epoch=disconnect?this.bump(work):work.epoch;
-      if(disconnect&&!this.quarantine(identity.subject))return {kind:"unavailable"};
+      let epoch=work.epoch,matched=false;
       const current=()=>handle.current()&&work.epoch===epoch;
+      const beforeChange=()=>{
+        if(matched||!current())return false;
+        matched=true;epoch=this.bump(work);
+        return this.quarantine(identity.subject)&&current();
+      };
       if(!current())return {kind:"unavailable"};
       const result:CalendarGrantMutation=disconnect
-        ?await this.deps.grants.disconnect(this.owner(handle,current),expectedVersion!)
+        ?await this.deps.grants.disconnect(this.owner(handle,current),expectedVersion!,beforeChange)
         :await this.deps.grants.status(this.owner(handle,current));
       if(result.kind!=="ok")return {kind:result.kind==="conflict"?"conflict":"denied"};
       const status=publicStatus(result.status);
-      if(!status||(disconnect&&status.connected))throw Error("Calendar consent unavailable");
-      if(disconnect){
+      if(!status||(disconnect&&(status.connected||(matched?(status.version===null||status.version===expectedVersion):(status.version!==expectedVersion)))))throw Error("Calendar consent unavailable");
+      if(disconnect&&matched){
         if(!this.quarantine(identity.subject))return {kind:"unavailable"};
         this.retireThrough(work,epoch,false);
       }

@@ -36,12 +36,15 @@ export interface RetiringCalendarIntent {
   readonly id: string;
 }
 
+/** Trusted synchronous no-data fence executed only after a real mutation
+ * matches the locked current authority and CAS/intent. False means do not write. */
+export type CalendarGrantChangeFence = () => boolean;
 export interface OwnedCalendarGrants {
   status(owner: CalendarGrantOwner): Promise<CalendarGrantMutation>;
-  begin(owner: CalendarGrantOwner, expectedVersion: string | null, intent: CalendarConsentIntent): Promise<CalendarGrantMutation>;
+  begin(owner: CalendarGrantOwner, expectedVersion: string | null, intent: CalendarConsentIntent, beforeChange?: CalendarGrantChangeFence): Promise<CalendarGrantMutation>;
   intentCurrent(owner: CalendarGrantOwner, intentId: string): Promise<boolean>;
-  install(owner: CalendarGrantOwner, intentId: string, secret: Pick<CalendarGrantSecret, "refreshToken" | "scope">): Promise<CalendarGrantMutation>;
-  disconnect(owner: CalendarGrantOwner, expectedVersion: string | null): Promise<CalendarGrantMutation>;
+  install(owner: CalendarGrantOwner, intentId: string, secret: Pick<CalendarGrantSecret, "refreshToken" | "scope">, beforeChange?: CalendarGrantChangeFence): Promise<CalendarGrantMutation>;
+  disconnect(owner: CalendarGrantOwner, expectedVersion: string | null, beforeChange?: CalendarGrantChangeFence): Promise<CalendarGrantMutation>;
   /** Trusted server retirement of *only* the exact pending owner/intent. */
   cancelIntent(intent: RetiringCalendarIntent): Promise<boolean>;
   /** Private adapter-only access, never serialize a bearer grant to clients. */
@@ -231,7 +234,7 @@ export class PostgresOwnedCalendarGrants implements OwnedCalendarGrants {
   status(owner: CalendarGrantOwner): Promise<CalendarGrantMutation> {
     return this.owned(owner, async (_db, _old, row) => ({ kind: "ok", status: this.statusOf(row) }));
   }
-  begin(owner: CalendarGrantOwner, expectedVersion: string | null, intent: CalendarConsentIntent): Promise<CalendarGrantMutation> {
+  begin(owner: CalendarGrantOwner, expectedVersion: string | null, intent: CalendarConsentIntent, beforeChange?: CalendarGrantChangeFence): Promise<CalendarGrantMutation> {
     this.assertVersion(expectedVersion);
     const { id, expiresAt } = intent;
     if (!officeLoginId(id) || !Number.isSafeInteger(expiresAt) || expiresAt > owner.expiresAt ||
@@ -241,6 +244,8 @@ export class PostgresOwnedCalendarGrants implements OwnedCalendarGrants {
       if (status.version !== expectedVersion || row?.intentId === id) return { kind: "conflict", status };
       const next = { ...(row ?? this.empty(subject, revision)), stateVersion: opaque(), intentId: id,
         intentOwner: login, intentExpiresAt: expiresAt };
+      guard();
+      if (beforeChange && !beforeChange()) throw new CalendarOwnerRetired();
       guard();
       return { kind: "ok", status: this.statusOf(await this.write(db, old, next)) };
     }, () => this.clock() < expiresAt);
@@ -257,7 +262,7 @@ export class PostgresOwnedCalendarGrants implements OwnedCalendarGrants {
     },()=>this.clock()<deadline);
     return result.kind==="ok";
   }
-  install(owner: CalendarGrantOwner, intentId: string, secret: Pick<CalendarGrantSecret, "refreshToken" | "scope">): Promise<CalendarGrantMutation> {
+  install(owner: CalendarGrantOwner, intentId: string, secret: Pick<CalendarGrantSecret, "refreshToken" | "scope">, beforeChange?: CalendarGrantChangeFence): Promise<CalendarGrantMutation> {
     if (!officeLoginId(intentId)) return Promise.resolve({ kind: "denied" });
     const { refreshToken, scope } = secret;
     let intentDeadline = Infinity;
@@ -272,10 +277,12 @@ export class PostgresOwnedCalendarGrants implements OwnedCalendarGrants {
       const next = { ...row, stateVersion: opaque(), intentId: null, intentOwner: null, intentExpiresAt: null,
         grantVersion: version, ciphertext };
       guard();
+      if (beforeChange && !beforeChange()) throw new CalendarOwnerRetired();
+      guard();
       return { kind: "ok", status: this.statusOf(await this.write(db, old, next)) };
     }, () => this.clock() < intentDeadline);
   }
-  disconnect(owner: CalendarGrantOwner, expectedVersion: string | null): Promise<CalendarGrantMutation> {
+  disconnect(owner: CalendarGrantOwner, expectedVersion: string | null, beforeChange?: CalendarGrantChangeFence): Promise<CalendarGrantMutation> {
     this.assertVersion(expectedVersion);
     return this.owned(owner, async (db, old, row, guard) => {
       const status = this.statusOf(row);
@@ -284,6 +291,9 @@ export class PostgresOwnedCalendarGrants implements OwnedCalendarGrants {
       guard();
       const next = { ...row, stateVersion: opaque(), intentId: null, intentOwner: null, intentExpiresAt: null,
         grantVersion: null, ciphertext: null };
+      guard();
+      if (beforeChange && !beforeChange()) throw new CalendarOwnerRetired();
+      guard();
       return { kind: "ok", status: this.statusOf(await this.write(db, old, next)) };
     });
   }

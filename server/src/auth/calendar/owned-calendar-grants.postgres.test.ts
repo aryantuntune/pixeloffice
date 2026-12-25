@@ -163,6 +163,32 @@ describe.skipIf(!configured)("disposable PostgreSQL owned Calendar grant contrac
     expect(await snapshot()).toEqual(expired);
   }),20000);
 
+  it("invokes the real mutation fence only for matched changes and refuses a retired owner before any write", () => fixture(async (store, authority, pool, schema) => {
+    const access=await authority.recordVerifiedAdmission(member), a=owner(access), b=owner(access);
+    const first=intent(), second=intent();
+    let matched=0;
+    const fence=()=>{matched++;return true;};
+    const empty=await store.disconnect(a,null,fence);
+    expect(ok(empty)).toEqual({connected:false,version:null});expect(matched).toBe(0);
+    const started=ok(await store.begin(a,null,first,fence));expect(matched).toBe(1);
+    expect((await store.begin(b,null,second,fence)).kind).toBe("conflict");expect(matched).toBe(1);
+    expect((await store.install(b,first.id,token1,fence)).kind).toBe("conflict");expect(matched).toBe(1);
+    const snapshot=async()=>(await pool.query('SELECT * FROM "'+schema+'".office_calendar_grants WHERE subject=$1',[member])).rows;
+    const pending=await snapshot();
+    expect(await store.install(a,first.id,token1,()=>false)).toEqual({kind:"denied"});
+    expect(await snapshot()).toEqual(pending);
+    const connected=ok(await store.install(a,first.id,token1,fence));expect(matched).toBe(2);
+    expect((await store.disconnect(b,started.version,fence)).kind).toBe("conflict");expect(matched).toBe(2);
+    let active=true;
+    const c=owner(access,()=>active);
+    const beforeDisconnect=await snapshot();
+    expect(await store.disconnect(c,connected.version,()=>{active=false;return true;})).toEqual({kind:"denied"});
+    expect(await snapshot()).toEqual(beforeDisconnect);
+    const removed=ok(await store.disconnect(b,connected.version,fence));expect(matched).toBe(3);
+    expect(removed.connected).toBe(false);
+    expect(ok(await store.disconnect(a,removed.version,fence))).toEqual(removed);expect(matched).toBe(3);
+  }),20000);
+
   it("atomically binds accepted grants to stable subject and latest owner-specific intent, denies stale disconnect", () => fixture(async (store, authority, pool, schema) => {
     const access = await authority.recordVerifiedAdmission(member);
     const a = owner(access), b = owner(access), other = owner(await authority.recordVerifiedAdmission(member2));

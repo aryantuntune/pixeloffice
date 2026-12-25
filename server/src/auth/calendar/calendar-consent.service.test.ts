@@ -57,11 +57,12 @@ function fixture(limits:{maxAttempts?:number;maxRequests?:number;maxRevocations?
   const denied=():CalendarGrantMutation=>({kind:"denied"});
   const grants:OwnedCalendarGrants={
     status:async o=>{await hooks.beforeStatus();return current(o)?{kind:"ok",status:status(rowFor(o))}:denied();},
-    begin:async(o,expected,i)=>{
+    begin:async(o,expected,i,beforeChange)=>{
       stats.begin++;
       if(!current(o))return denied();
       const old=rowFor(o);
       if(status(old).version!==expected)return {kind:"conflict",status:status(old)};
+      if(beforeChange&&!beforeChange()||!current(o))return denied();
       const row={...(old??{revision:o.officeRevision}),version:id(),intent:{id:i.id,login:o.officeLoginId,expiresAt:i.expiresAt}};
       rows.set(o.subject,row);const snapshot=status(row);
       await hooks.afterBegin();return {kind:"ok",status:snapshot};
@@ -70,22 +71,24 @@ function fixture(limits:{maxAttempts?:number;maxRequests?:number;maxRevocations?
       stats.prove++;await hooks.beforeProve();
       const r=rowFor(o);return current(o)&&r?.intent?.id===intentId&&r.intent.login===o.officeLoginId&&r.intent.expiresAt>wall;
     },
-    install:async(o,intentId,secret)=>{
+    install:async(o,intentId,secret,beforeChange)=>{
       stats.install++;await hooks.beforeInstall();
       if(!current(o))return denied();
       const old=rowFor(o);
       if(old?.intent?.id!==intentId||old.intent.login!==o.officeLoginId)return {kind:"conflict",status:status(old)};
       if(old.intent.expiresAt<=wall)return denied();
+      if(beforeChange&&!beforeChange()||!current(o))return denied();
       const grant={...secret,connectedAtMs:wall,subject:o.subject,revision:o.officeRevision,version:id()};
       const row={revision:o.officeRevision,version:id(),grant};
       rows.set(o.subject,row);
       await hooks.afterInstall();return {kind:"ok",status:status(row)};
     },
-    disconnect:async(o,expected)=>{
+    disconnect:async(o,expected,beforeChange)=>{
       stats.disconnect++;if(!current(o))return denied();
       const old=rowFor(o);
       if(status(old).version!==expected)return {kind:"conflict",status:status(old)};
       if(!old||(!old.intent&&!old.grant))return {kind:"ok",status:status(old)};
+      if(beforeChange&&!beforeChange()||!current(o))return denied();
       const row={revision:o.officeRevision,version:id()};rows.set(o.subject,row);
       return {kind:"ok",status:status(row)};
     },
@@ -273,7 +276,7 @@ describe("enterprise Calendar consent lifecycle, actual authority leases + synth
 
   it("quarantines private grant caches before dispatch and again at confirmed durable install/disconnect",async()=>{
     const f=fixture(),attempt=await f.start(),receipt=await f.callback(attempt);
-    f.hooks.beforeInstall=async()=>{expect(f.quarantine).toHaveBeenCalledTimes(1);};
+    f.hooks.beforeInstall=async()=>{expect(f.quarantine).toHaveBeenCalledTimes(0);};
     f.hooks.afterInstall=async()=>{expect(f.quarantine).toHaveBeenCalledTimes(1);};
     expect((await f.finish(attempt,receipt)).connected).toBe(true);
     expect(f.quarantine).toHaveBeenCalledTimes(2);
@@ -344,6 +347,106 @@ describe("enterprise Calendar consent lifecycle, actual authority leases + synth
     for(let i=0;i<6;i++){f.advance(5000,true);await f.authority.refresh();}
     expect(await f.service.finish(f.a,attempt.state,attempt.browserProof,attempt.tabProof,receipt.ticket)).toEqual({kind:"denied"});
     expect(f.stats.install).toBe(0);
+  });
+
+  it("checks delivery deadlines with only monotonic clock progress, before withheld cleanup timers run",async()=>{
+    const f=fixture(),serialize=vi.fn();
+    const status=await f.service.status(f.a);
+    if(status.kind!=="ready")throw Error();
+    f.advance(2000,true);
+    expect(status.deliver(serialize)).toBe(false);
+    const pending=await f.service.start(f.a,null);
+    if(pending.kind!=="ready")throw Error();
+    f.advance(2000,true);
+    expect(pending.deliver(serialize)).toBe(false);
+    const retry=await f.start(f.b);
+    const receipt=await f.service.callback(retry.state,retry.browserProof,{code:"synthetic-code"});
+    if(receipt.kind!=="ready")throw Error();
+    f.advance(2000,true);
+    expect(receipt.deliver(serialize)).toBe(false);
+    expect(serialize).not.toHaveBeenCalled();
+    expect(f.stats.install).toBe(0);
+  });
+
+  it("snapshots the validated provider code before the durable intent await",async()=>{
+    const f=fixture(),attempt=await f.start(),entered=deferred<void>(),hold=deferred<void>();
+    let proves=0;
+    f.hooks.beforeProve=async()=>{if(++proves===1){entered.resolve();await hold.promise;}};
+    f.hooks.redeem=async code=>{expect(code).toBe("original-code");return {refreshToken:token,scope:"calendar.readonly"};};
+    const response={code:"original-code"};
+    const pending=f.service.callback(attempt.state,attempt.browserProof,response);
+    await entered.promise;response.code="replacement-code";hold.resolve();
+    expect(delivered(await pending).ticket).toHaveLength(43);
+  });
+
+  it("does not dispatch a provider exchange after a held durable intent check crosses its monotonic deadline",async()=>{
+    const f=fixture(),attempt=await f.start(),entered=deferred<void>(),hold=deferred<void>();
+    f.hooks.beforeProve=async()=>{entered.resolve();await hold.promise;};
+    const result=f.service.callback(attempt.state,attempt.browserProof,{code:"synthetic-code"});
+    await entered.promise;
+    f.advance(5000,true); // no fake-timer advancement / no elapsed real five seconds
+    hold.resolve();
+    expect(await result).toEqual({kind:"unavailable"});
+    expect(f.stats.provider).toBe(0);expect(f.stats.install).toBe(0);
+  });
+
+  it("rejects an exchange result at the monotonic deadline even before delayed abort timer fires",async()=>{
+    const f=fixture(),attempt=await f.start(),entered=deferred<AbortSignal>(),reply=deferred<{refreshToken:string;scope:string}>();
+    f.hooks.redeem=async(_code,signal)=>{entered.resolve(signal);return reply.promise;};
+    const result=f.service.callback(attempt.state,attempt.browserProof,{code:"synthetic-code"});
+    const signal=await entered.promise;
+    f.advance(5000,true);
+    expect(signal.aborted).toBe(false); // real cleanup timer has not fired
+    reply.resolve({refreshToken:token,scope:"calendar.readonly"});
+    expect(await result).toEqual({kind:"unavailable"});
+    expect(signal.aborted).toBe(true);expect(f.stats.install).toBe(0);
+  });
+
+  it("does not release a receipt after the post-provider durable intent check crosses the exchange deadline",async()=>{
+    const f=fixture(),attempt=await f.start(),entered=deferred<void>(),hold=deferred<void>();
+    let calls=0;
+    f.hooks.beforeProve=async()=>{if(++calls===2){entered.resolve();await hold.promise;}};
+    const result=f.service.callback(attempt.state,attempt.browserProof,{code:"synthetic-code"});
+    await entered.promise;
+    f.advance(5000,true);hold.resolve();
+    expect(await result).toEqual({kind:"unavailable"});
+    expect(f.stats.provider).toBe(1);expect(f.stats.install).toBe(0);
+  });
+
+  it("stale CAS and a known no-op disconnect leave a healthy accepted grant cache and earlier status receipt intact",async()=>{
+    const f=fixture(),attempt=await f.start();
+    const connected=await f.finish(attempt,await f.callback(attempt));
+    const prior=await f.service.status(f.a);
+    const quarantineBefore=f.quarantine.mock.calls.length;
+    expect(await f.service.start(f.b,id())).toEqual({kind:"conflict"});
+    expect(await f.service.disconnect(f.b,id())).toEqual({kind:"conflict"});
+    expect(f.quarantine).toHaveBeenCalledTimes(quarantineBefore);
+    expect(delivered(prior)).toEqual(connected);
+    const beforeNoOp=await f.service.status(f.other);
+    expect(delivered(await f.service.disconnect(f.other,null))).toEqual({connected:false,version:null});
+    expect(delivered(beforeNoOp)).toEqual({connected:false,version:null});
+    expect(f.quarantine).toHaveBeenCalledTimes(quarantineBefore);
+    // A real same-subject change still invalidates a stale status receipt
+    // and quarantines before SQL and after confirmed change.
+    const previous=await f.service.status(f.b);
+    expect(delivered(await f.service.disconnect(f.b,connected.version)).connected).toBe(false);
+    if(previous.kind!=="ready")throw Error();
+    expect(previous.deliver(()=>{})).toBe(false);
+    expect(f.quarantine).toHaveBeenCalledTimes(quarantineBefore+2);
+  });
+
+  it("matched begin changes status epoch, while a stale install intent cannot quarantine an accepted newer grant",async()=>{
+    const f=fixture(),existing=await f.start(f.b),connected=await f.finish(existing,await f.callback(existing),f.b);
+    const before=await f.service.status(f.a);
+    const next=await f.start(f.a,connected.version);
+    if(before.kind!=="ready")throw Error();
+    expect(before.deliver(()=>{})).toBe(false);
+    const receipt=await f.callback(next);
+    const row=f.rows.get(sub)!;row.intent={...row.intent!,id:id()};row.version=id();
+    const calls=f.quarantine.mock.calls.length;
+    expect(await f.service.finish(f.a,next.state,next.browserProof,next.tabProof,receipt.ticket)).toEqual({kind:"conflict"});
+    expect(f.quarantine).toHaveBeenCalledTimes(calls);
+    expect(f.rows.get(sub)?.grant?.refreshToken).toBe(token);
   });
 
   it("bounds a hung provider exchange and ignores late results without installing a grant",async()=>{
