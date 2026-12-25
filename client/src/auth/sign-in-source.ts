@@ -1,3 +1,4 @@
+import { openCompany, type CompanyLogin } from "./company";
 import { DEPARTMENTS, type Department } from "@pixeloffice/shared";
 
 export interface ProviderChoice {
@@ -7,7 +8,7 @@ export interface ProviderChoice {
 
 export type SignInMethods =
   | { type: "hr"; subdomain?: string }
-  | { type: "office"; guest: boolean; providers: ProviderChoice[] };
+  | { type: "office"; guest: boolean; providers: ProviderChoice[]; company?: "company" | "email" | "unavailable" };
 
 export interface SessionProfile {
   name: string;
@@ -15,6 +16,7 @@ export interface SessionProfile {
 }
 
 export interface SignInSource {
+  company?(signal: AbortSignal): Promise<CompanyLogin>;
   methods(signal: AbortSignal): Promise<SignInMethods>;
   account(token: string, signal: AbortSignal): Promise<SessionProfile | "expired">;
   logoutHr(token: string, signal: AbortSignal): Promise<void>;
@@ -42,6 +44,13 @@ export function parseMethods(input: unknown): SignInMethods {
         providers.some(p => p.id === entry.id)) invalid();
     providers.push({ id: entry.id, label: entry.id === "google" ? "Google" : "Microsoft" });
   }
+  const { company } = input;
+  if (company !== undefined) {
+    if (!input.authRequired || enabled || !object(company) || typeof company.enabled !== "boolean") invalid();
+    if (company.enabled && company.label !== "company" && company.label !== "email") invalid();
+    return { type: "office", guest: false, providers,
+      company: !company.enabled ? "unavailable" : company.label === "email" ? "email" : "company" };
+  }
   return enabled ? { type: "hr", subdomain } : { type: "office", guest: !input.authRequired, providers };
 }
 
@@ -59,6 +68,7 @@ export function signInSource(base: string, request: typeof fetch = fetch): SignI
   const url = base + "/api/auth/";
   const options: RequestInit = { cache: "no-store", redirect: "error" };
   return {
+    company: signal => openCompany(base, signal, request),
     async methods(signal) {
       const res = await request(url + "config", { ...options, signal });
       if (res.status !== 200) invalid();

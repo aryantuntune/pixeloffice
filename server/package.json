@@ -24,6 +24,7 @@
     "jose": "6.2.10",
     "jsonwebtoken": "^9.0.2",
     "livekit-server-sdk": "^2.18.0",
+    "openid-client": "6.9.1",
     "pg": "^8.13.0"
   },
   "devDependencies": {

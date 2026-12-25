@@ -32,6 +32,7 @@ function setup(initial: string | null = null) {
     show: vi.fn((s: SignInScreen) => { screen = s; }),
   };
   const source = {
+    company: vi.fn<NonNullable<SignInSource["company"]>>(),
     account: vi.fn<SignInSource["account"]>().mockResolvedValue(profile),
     methods: vi.fn<SignInSource["methods"]>().mockResolvedValue(required),
     logoutHr: vi.fn<SignInSource["logoutHr"]>().mockResolvedValue(undefined),
@@ -45,6 +46,33 @@ afterEach(() => vi.useRealTimers());
 const flush = () => vi.advanceTimersByTimeAsync(0);
 
 describe("sign-in attempts", () => {
+  it.each(["success", "cancel", "suspend", "changed", "denied"])(
+    "binds a company popup to the explicit login attempt on %s", async result => {
+      const f = setup();
+      f.source.methods.mockResolvedValue({ type: "office", guest: false, providers: [], company: "email" });
+      const returned = deferred<{ token: string } & SessionProfile | "denied">();
+      f.source.company.mockReturnValueOnce(returned.promise);
+      f.flow.open();
+      await flush();
+      expect(f.source.company).not.toHaveBeenCalled();
+      const original = f.view();
+      const pending = f.flow.company(original);
+      await f.flow.company(original);
+      expect(f.view().kind).toBe("company");
+      expect(f.source.company).toHaveBeenCalledOnce();
+      if (result === "cancel") f.flow.cancelCompany(f.view());
+      if (result === "suspend") { f.flow.suspend(); f.flow.restore(); }
+      if (result === "changed") f.change("other");
+      returned.resolve(result === "denied" ? "denied" : { ...profile, token: "office" });
+      await pending;
+      await flush();
+      expect(f.session.read()).toBe(result === "success" ? "office" : result === "changed" ? "other" : null);
+      expect(f.events.join.mock.calls).toEqual(result === "success" ? [[{ ...guest, token: "office" }]] : []);
+      if (result === "cancel" || result === "suspend") expect(f.source.company.mock.calls[0][0].aborted).toBe(true);
+      if (result === "denied") expect(f.view()).toMatchObject({ kind: "methods", note: expect.stringContaining("declined") });
+    },
+  );
+
   it("joins once from a verified session without querying methods", async () => {
     const f = setup("prior");
     f.flow.open({ token: "new" });

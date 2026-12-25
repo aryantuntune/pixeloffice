@@ -9,6 +9,7 @@
 
 import { describe, expect, it } from "vitest";
 import type { StoredUser, UserRepository } from "./user.repository";
+import { companyId } from "../auth/company/identity";
 import { InMemoryUserRepository } from "./user.repository";
 
 const userA: StoredUser = {
@@ -87,14 +88,17 @@ export function runUserRepositoryContract(
     });
 
     contract("keeps identical subjects in separate namespaces with the same delivery address", async repo => {
-      const identities = ["google:Case", "microsoft:Case", "google:case", "issuer1:Case", "issuer2:Case"];
+      const identities = [
+        "google:Case", "microsoft:Case", "google:case", companyId("https://one.test", "Case"),
+        companyId("https://two.test", "Case"), companyId("https://one.test/".padEnd(255, "a"), "b".repeat(255)),
+      ];
       const users = identities.map((id, i) => ({ ...(i % 2 ? userB : userA), id }));
       for (const user of users.slice().reverse()) {
         const email = user === users[1] ? "Mail@example.invalid" : "mail@example.invalid";
         expect(await repo.saveIdentity(user, { revision: await repo.beginSignIn(), email }))
           .toEqual({ ...user, email });
       }
-      expect(await repo.all()).toHaveLength(5);
+      expect(await repo.all()).toHaveLength(identities.length);
       for (const user of users.slice(0, 2)) {
         expect(await repo.saveIdentity(user, { revision: await repo.beginSignIn(), email: null })).toEqual(user);
       }
