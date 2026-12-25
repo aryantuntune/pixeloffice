@@ -3304,6 +3304,7 @@ body.studio-route #hud-root {
      card. The stack owns anchoring/spacing — no self-positioning (the old fixed
      `bottom` offset overlapped the attendance card when both were shown). */
   width: 264px;
+  max-width: calc(100vw - 24px);
   background: linear-gradient(180deg, rgba(26, 33, 43, 0.94), rgba(20, 26, 34, 0.94));
   border: 1px solid var(--border);
   border-radius: var(--radius);
@@ -3328,9 +3329,12 @@ body.studio-route #hud-root {
   flex: 1 1 auto;
   color: var(--muted);
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  /* The status itself explains why the available action is safe. Keep the
+     complete connected/unavailable text readable instead of hiding it behind
+     an ellipsis next to the action button. */
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 1.35;
 }
 .calendar-connect-label.is-connected {
   color: var(--accent);
