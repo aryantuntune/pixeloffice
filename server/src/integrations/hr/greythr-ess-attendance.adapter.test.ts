@@ -319,6 +319,36 @@ describe("GreytHrEssAttendanceAdapter — check-in / check-out", () => {
     });
   });
 
+  describe.each(["status", "checkIn", "checkOut"] as const)("a delayed %s response", operation => {
+    it.each(["expired", "success"] as const)("cannot change a replacement binding or confirm a stale action: %s", async outcome => {
+      const sessions = storeWith("member", "synthetic-id");
+      let parsing!: () => void, release!: () => void;
+      const reading = new Promise<void>(resolve => { parsing = resolve; });
+      const gate = new Promise<void>(resolve => { release = resolve; });
+      const response = jsonResponse(outcome === "expired"
+        ? { success: false, data: null, error: { code: "SESSION_EXPIRED" } }
+        : { success: true, data: operation === "status" ? { signedIn: true } :
+          { ok: true, status: operation === "checkIn" ? "CHECKED_IN" : "CHECKED_OUT", recordedAtMs: 100 } },
+        outcome === "expired" ? 401 : 200);
+      const json = response.json.bind(response);
+      vi.spyOn(response, "json").mockImplementationOnce(async () => { parsing(); await gate; return json(); });
+      const transport = vi.fn(async () => response);
+      const adapter = new GreytHrEssAttendanceAdapter({ baseUrl: BASE, sessions, fetchFn: transport });
+      const pending = operation === "status" ? adapter.getStatus("member") : adapter[operation]("member", 100);
+      await reading;
+      // Provider IDs may repeat across reconnects. These must still be different bindings.
+      sessions.set("member", "synthetic-id");
+      const current = sessions.get("member");
+      release();
+      const result = await pending;
+      if (operation === "status") expect(result).toBeNull();
+      else expect(result).toMatchObject({ ok: false, reason: "Review current attendance before continuing." });
+      expect(sessions.get("member")).toBe(current);
+      expect(adapter.isConnected("member")).toBe(true);
+      expect(transport).toHaveBeenCalledOnce();
+    });
+  });
+
   it("getStatus drops the session and returns null on a 401", async () => {
     const sessions = storeWith("u1", "stale");
     const fetchFn = vi.fn(async () =>
