@@ -9,7 +9,7 @@ import { testPostgresConfig } from "../../persistence/postgres-test-config";
 import { companyId } from "../company/identity";
 import {
   PostgresAuthorityTransactions, PostgresOfficeAuthorityRepository,
-  type AuthorityClient, type AuthorityChangeResult, type OfficeAccess,
+  type AuthorityActor, type AuthorityClient, type AuthorityChangeResult, type OfficeAccess,
 } from "./office-authority.repository";
 
 const url = process.env.TEST_AUTHORITY_DATABASE_URL;
@@ -20,6 +20,10 @@ const b = companyId(issuer, "fixture-owner-b");
 const member = companyId(issuer, "fixture-member");
 const lock = "SELECT pg_catalog.pg_advisory_xact_lock";
 const lockKey = 0x504f_4155;
+const actor = (access: OfficeAccess): AuthorityActor => ({
+  subject: access.subject, revision: access.revision,
+  expiresAt: Date.now() + 60_000, expiresMono: Math.floor(performance.now()) + 60_000,
+});
 
 interface Hooks {
   /** Called immediately after issuing the real lock statement. */
@@ -47,6 +51,7 @@ async function fixture(exercise: (repo: PostgresOfficeAuthorityRepository, open:
     connectionTimeoutMillis: 8000, query_timeout: 15000, statement_timeout: 12000, lock_timeout: 8000,
   });
   pool.on("error", () => {});
+  pool.on("connect", client => client.on("error", () => {}));
   let namespace: string | undefined;
   const relations = new Map<string, string>();
   const hooks: Hooks = {};
@@ -103,7 +108,7 @@ async function fixture(exercise: (repo: PostgresOfficeAuthorityRepository, open:
     } finally { release(creator, true); }
     // Prewarm independent connections before exercising actual simultaneous
     // lock statements; CI connection startup cannot consume the lock deadline.
-    const warm = await Promise.all([open(), open(), open()]);
+    const warm = [await open(), await open(), await open()];
     for (const connection of warm) release(connection);
     // Exercise the actual production transaction wrapper with independent
     // real pg clients, checking the private namespace before every checkout.
@@ -150,8 +155,8 @@ describe.skipIf(!url)("disposable committed PostgreSQL authority transactions", 
     const bothAttempted = new Promise<void>(resolve => { arrive = resolve; });
     hooks.started = statement => { if (statement.startsWith(lock) && ++attempts === 2) arrive(); };
     const changes = Promise.allSettled([
-      repo.change({ actor: { subject: a, revision: first.revision }, target: b, expectedRevision: second.revision, enabled: false }),
-      repo.change({ actor: { subject: b, revision: second.revision }, target: a, expectedRevision: first.revision, enabled: false }),
+      repo.change({ actor: actor(first), target: b, expectedRevision: second.revision, enabled: false }),
+      repo.change({ actor: actor(second), target: a, expectedRevision: first.revision, enabled: false }),
     ]);
     let timer: ReturnType<typeof setTimeout> | undefined;
     let barrierFailure: unknown;
@@ -197,7 +202,7 @@ describe.skipIf(!url)("disposable committed PostgreSQL authority transactions", 
   it("a rolled-back authority write does not leak an enabled/disabled change or consume its expected revision", async () => fixture(async (repo, _open, hooks) => {
     const owner = await repo.recordVerifiedAdmission(a);
     const before = await repo.recordVerifiedAdmission(member);
-    const input = { actor: { subject: a, revision: owner.revision }, target: member, expectedRevision: before.revision, enabled: false };
+    const input = { actor: actor(owner), target: member, expectedRevision: before.revision, enabled: false };
     hooks.finished = statement => {
       if (statement.trimStart().startsWith("UPDATE office_subject_authority")) throw Error("synthetic post-write fault");
     };
