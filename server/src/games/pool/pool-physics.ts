@@ -43,7 +43,14 @@ const MAX_SETTLE_STEPS = 1800; // 30s of sim at 60Hz
 /** Max speed a full-power shot imparts (tu/sec). */
 export const POOL_MAX_SHOT_SPEED = 420;
 
-const TWO_R = POOL_BALL_R * 2;
+// Cache the fixed dimensions once. In the server's CommonJS build, going
+// through the shared barrel on each sub-step repeatedly invokes getters.
+const RADIUS = POOL_BALL_R;
+const RIGHT = POOL_TABLE_W - RADIUS;
+const BOTTOM = POOL_TABLE_H - RADIUS;
+const POCKETS = POOL_POCKETS;
+const POCKET_RADIUS_SQ = POOL_POCKET_R * POOL_POCKET_R;
+const TWO_R = RADIUS * 2;
 const TWO_R_SQ = TWO_R * TWO_R;
 
 /** One animation frame: compact positions of every ball at a sim step. */
@@ -86,28 +93,33 @@ function frameOf(balls: PoolBall[]): PoolFrame {
  * @param dt       fixed outer timestep (defaults to POOL_DT).
  */
 export function simulateToRest(input: PoolBall[], dt: number = POOL_DT): SimResult {
-  const balls = cloneBalls(input);
-  const byId = new Map<number, PoolBall>(balls.map((b) => [b.id, b]));
-  const cue = byId.get(0);
+  return settle(cloneBalls(input), dt, true);
+}
+
+/** Operates on the caller's private copy. A discarded AI candidate has
+ * exactly the same collisions and scoring events but needs no replay. */
+function settle(balls: PoolBall[], dt: number, replay: boolean): SimResult {
+  const cue = balls.find(b => b.id === 0);
 
   const pocketed: number[] = [];
   let cueScratched = false;
   let firstContactId: number | null = null;
   let anyCushionHit = false;
-  const trajectory: PoolFrame[] = [frameOf(balls)];
+  const trajectory: PoolFrame[] = replay ? [frameOf(balls)] : [];
 
   // Sub-stepping: cap displacement per sub-step to a fraction of the radius so a
   // fast ball cannot tunnel through another ball or a rail.
-  const maxStepDist = POOL_BALL_R * 0.5;
+  const maxStepDist = RADIUS * 0.5;
+  const decay = Math.pow(FRICTION_PER_SEC, dt);
 
   for (let step = 0; step < MAX_SETTLE_STEPS; step++) {
     // Determine the fastest ball this outer step to size sub-steps.
-    let maxSpeed = 0;
+    let maxSpeedSq = 0;
     for (const b of balls) {
       if (b.pocketed) continue;
-      const s = Math.sqrt(speedSq(b));
-      if (s > maxSpeed) maxSpeed = s;
+      maxSpeedSq = Math.max(maxSpeedSq, speedSq(b));
     }
+    const maxSpeed = Math.sqrt(maxSpeedSq);
     if (maxSpeed < REST_SPEED) break; // everything at rest
 
     const travel = maxSpeed * dt;
@@ -126,10 +138,10 @@ export function simulateToRest(input: PoolBall[], dt: number = POOL_DT): SimResu
       //    corner pocket is sunk rather than bounced).
       for (const b of balls) {
         if (b.pocketed) continue;
-        for (const p of POOL_POCKETS) {
+        for (const p of POCKETS) {
           const dx = b.x - p.x;
           const dy = b.y - p.y;
-          if (dx * dx + dy * dy <= POOL_POCKET_R * POOL_POCKET_R) {
+          if (dx * dx + dy * dy <= POCKET_RADIUS_SQ) {
             b.pocketed = true;
             b.vx = 0;
             b.vy = 0;
@@ -143,21 +155,21 @@ export function simulateToRest(input: PoolBall[], dt: number = POOL_DT): SimResu
       // 3. Cushion bounces (reflect + clamp inside the rails).
       for (const b of balls) {
         if (b.pocketed) continue;
-        if (b.x < POOL_BALL_R) {
-          b.x = POOL_BALL_R;
+        if (b.x < RADIUS) {
+          b.x = RADIUS;
           b.vx = Math.abs(b.vx) * CUSHION_RESTITUTION;
           anyCushionHit = true;
-        } else if (b.x > POOL_TABLE_W - POOL_BALL_R) {
-          b.x = POOL_TABLE_W - POOL_BALL_R;
+        } else if (b.x > RIGHT) {
+          b.x = RIGHT;
           b.vx = -Math.abs(b.vx) * CUSHION_RESTITUTION;
           anyCushionHit = true;
         }
-        if (b.y < POOL_BALL_R) {
-          b.y = POOL_BALL_R;
+        if (b.y < RADIUS) {
+          b.y = RADIUS;
           b.vy = Math.abs(b.vy) * CUSHION_RESTITUTION;
           anyCushionHit = true;
-        } else if (b.y > POOL_TABLE_H - POOL_BALL_R) {
-          b.y = POOL_TABLE_H - POOL_BALL_R;
+        } else if (b.y > BOTTOM) {
+          b.y = BOTTOM;
           b.vy = -Math.abs(b.vy) * CUSHION_RESTITUTION;
           anyCushionHit = true;
         }
@@ -212,7 +224,6 @@ export function simulateToRest(input: PoolBall[], dt: number = POOL_DT): SimResu
     }
 
     // 5. Apply rolling friction over the full outer dt (exponential decay).
-    const decay = Math.pow(FRICTION_PER_SEC, dt);
     for (const b of balls) {
       if (b.pocketed) continue;
       b.vx *= decay;
@@ -224,7 +235,7 @@ export function simulateToRest(input: PoolBall[], dt: number = POOL_DT): SimResu
     }
 
     // 6. Record an animation frame (downsample to keep the payload small).
-    if (step % 2 === 0) trajectory.push(frameOf(balls));
+    if (replay && step % 2 === 0) trajectory.push(frameOf(balls));
   }
 
   // Final rest frame.
@@ -234,7 +245,7 @@ export function simulateToRest(input: PoolBall[], dt: number = POOL_DT): SimResu
       b.vy = 0;
     }
   }
-  trajectory.push(frameOf(balls));
+  if (replay) trajectory.push(frameOf(balls));
 
   return { balls, pocketed, cueScratched, firstContactId, anyCushionHit, trajectory };
 }
@@ -250,6 +261,15 @@ export function applyShot(
   power: number,
   dt: number = POOL_DT,
 ): SimResult {
+  return shoot(input, angleRad, power, dt, true);
+}
+
+/** The trajectory stays empty for scoring. A played shot always uses applyShot. */
+export function evaluateShot(input: PoolBall[], angleRad: number, power: number): SimResult {
+  return shoot(input, angleRad, power, POOL_DT, false);
+}
+
+function shoot(input: PoolBall[], angleRad: number, power: number, dt: number, replay: boolean): SimResult {
   const balls = cloneBalls(input);
   const cue = balls.find((b) => b.id === 0);
   const p = Math.max(0, Math.min(1, power));
@@ -258,7 +278,7 @@ export function applyShot(
     cue.vx = Math.cos(angleRad) * speed;
     cue.vy = Math.sin(angleRad) * speed;
   }
-  return simulateToRest(balls, dt);
+  return settle(balls, dt, replay);
 }
 
 /** True when no non-pocketed ball is moving above the rest threshold. */

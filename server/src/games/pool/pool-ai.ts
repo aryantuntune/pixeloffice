@@ -21,7 +21,7 @@ import {
   type PoolShotInput,
   type PoolState,
 } from "@pixeloffice/shared";
-import { applyShot } from "./pool-physics";
+import { evaluateShot } from "./pool-physics";
 import { kindForId } from "./pool-setup";
 import type { Prng } from "./prng";
 
@@ -117,7 +117,7 @@ function aimCandidates(cue: PoolBall, targets: PoolBall[]): AimCandidate[] {
 function scoreOutcome(
   prev: PoolState,
   aiId: string,
-  sim: ReturnType<typeof applyShot>,
+  sim: ReturnType<typeof evaluateShot>,
 ): number {
   let score = 0;
   const group = prev.assignedGroups[aiId];
@@ -188,6 +188,20 @@ export function pickShot(
   difficulty: PoolDifficulty,
   rng: Prng,
 ): PoolShotInput {
+  const search = searchShots(state, aiId, difficulty, rng);
+  let step = search.next();
+  while (!step.done) step = search.next();
+  return step.value;
+}
+
+/** The room scheduler resumes the same deterministic search one simulation
+ * at a time. Yielding never changes the evaluation order or consumes noise. */
+export function* searchShots(
+  state: PoolState,
+  aiId: string,
+  difficulty: PoolDifficulty,
+  rng: Prng,
+): Generator<void, PoolShotInput> {
   const cue = state.balls.find((b) => b.id === 0 && !b.pocketed);
   const targets = legalTargets(state, aiId);
 
@@ -212,8 +226,9 @@ export function pickShot(
 
   for (const cand of candidates) {
     for (const power of POWER_OPTIONS) {
-      const sim = applyShot(state.balls, cand.angleRad, power);
+      const sim = evaluateShot(state.balls, cand.angleRad, power);
       const score = scoreOutcome(state, aiId, sim);
+      yield;
       if (score > bestScore || (score === bestScore && cand.cost < bestCost)) {
         bestScore = score;
         bestCost = cand.cost;
@@ -238,8 +253,9 @@ export function pickShot(
     }
     const baseAngle = Math.atan2(nearest.y - cue.y, nearest.x - cue.x);
     for (const power of POWER_OPTIONS) {
-      const sim = applyShot(state.balls, baseAngle, power);
+      const sim = evaluateShot(state.balls, baseAngle, power);
       const score = scoreOutcome(state, aiId, sim);
+      yield;
       if (score > bestScore) {
         bestScore = score;
         bestAngle = baseAngle;

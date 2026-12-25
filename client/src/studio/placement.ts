@@ -84,9 +84,20 @@ export class PlacementGrid {
   }
 }
 
+/** A drag includes both end tiles, in either direction. */
+export function rectangle(a: TilePos, b: TilePos): Box {
+  return {
+    x: Math.min(a.x, b.x), y: Math.min(a.y, b.y),
+    w: Math.abs(b.x - a.x) + 1, h: Math.abs(b.y - a.y) + 1,
+  };
+}
+
 export interface PlacementPreview {
   boxes: Box[];
   artwork: Furniture[];
+  walls?: TilePos[];
+  spots?: TilePos[];
+  door?: TilePos;
   problem: string | null;
 }
 
@@ -103,5 +114,6 @@ export interface Placement {
   readonly label: string;
   readonly start: TilePos;
   preview(point: TilePos): PlacementPreview;
+  resize?(box: Box): PlacementPreview;
   place(point: TilePos): PlacementEdit;
 }

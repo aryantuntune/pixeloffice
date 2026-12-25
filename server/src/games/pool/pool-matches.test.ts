@@ -1,7 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 import { POOL_AI_SESSION_ID, type GamePlayer, type PoolShotInput, type PoolState } from "@pixeloffice/shared";
 import { OfficePoolGames, type PoolStation, type PoolUpdate } from "./pool-matches";
-import type { PoolOpponent } from "./pool-opponent";
+import { FairPoolOpponent, type PoolOpponent } from "./pool-opponent";
+import { manual } from "./manual-queue.fixture";
 
 const west: PoolStation = { type: "pool", id: "west" };
 const east: PoolStation = { type: "pool", id: "east" };
@@ -87,6 +88,31 @@ describe("independent pool matches", () => {
     matches.leave("b", west.id);
     expect([...matches.occupied()]).toEqual([second]);
     expect(updates.at(-1)).toMatchObject({ game: { id: west.id, status: "idle" }, unlock: ["b"] });
+  });
+
+  it("shares one fair queue across two racks and retires only the canceled search", () => {
+    const io = manual(), delay = manual();
+    const office = new OfficePoolGames(new FairPoolOpponent(io.defer, "medium"));
+    const updates: PoolUpdate[] = [];
+    const tables = office.create(delay.defer, value => updates.push(value));
+    for (const [station, id] of [[west, "a"], [east, "b"]] as const) {
+      tables.join(station, player(id), { mode: "ai" }, now);
+      tables.input(id, { gameId: station.id, input: shot }, now);
+    }
+    expect(delay.queued.size).toBe(2);
+    expect(io.queued.size).toBe(1);
+    io.pop()();
+    io.pop()();
+    expect(delay.flush()).toBe(2);
+    tables.leave("a", west.id);
+    updates.length = 0;
+    expect(io.flush()).toBeGreaterThan(1);
+    expect(updates.map(u => u.game.id)).toEqual([east.id]);
+    expect((updates[0].game.state as PoolState).trajectory!.length).toBeGreaterThan(0);
+    expect([...tables.occupied()][0].state).not.toHaveProperty("trajectory");
+    tables.dispose();
+    expect(io.queued.size).toBe(0);
+    expect(delay.queued.size).toBe(0);
   });
 
   it("delivers bot decisions out of order without allowing one table to take another's turn", () => {
