@@ -29,9 +29,17 @@ export interface VerifiedOfficeSession {
   readonly officeRevision?: string;
   readonly officeLoginId?: string;
 }
+/** Process-local checkpoint for one bounded asynchronous operation. Multiple
+ * immediate pre/post-await checks are expected; release when the operation
+ * ends. It is neither a reusable credential nor the accepted socket lease. */
+export interface OfficeOperationFence {
+  current(): boolean;
+  release(): void;
+}
 export interface OfficeAuthorityLease extends PrivateOfficeStamp {
   readonly expiresAt: number;
   current(): boolean;
+  captureOperation(ttlMs: number): OfficeOperationFence | null;
   release(): void;
 }
 type Refusal = { kind: "denied" | "unavailable" };
@@ -75,6 +83,8 @@ export class OfficeAuthority {
   // forgotten key cannot keep this state or an enrollment alive.
   private readonly handoffs = new WeakMap<OfficeHandoffFence, HandoffState>();
   private epoch = 0;
+  // Shared local boundary generation for independently scoped company
+  // handoffs and sensitive operations on already acquired leases.
   private handoffEpoch = 0;
   private readCount = 0;
   private changing = false;
@@ -127,8 +137,8 @@ export class OfficeAuthority {
     }
   }
 
-  /** A health gap invalidates old provider receipts even if the next durable
-   * read succeeds. It need not invalidate a fresh in-flight DB read. */
+  /** A health gap invalidates old capability/hand-off checkpoints even if the
+   * next durable read succeeds. It need not invalidate a fresh in-flight DB read. */
   private healthyAt(mono: number): boolean {
     if (this.healthyUntil !== 0 && mono >= this.healthyUntil) {
       this.healthyUntil = 0;
@@ -168,6 +178,37 @@ export class OfficeAuthority {
     // irrevocably retired; a later read or callback cannot resurrect it.
     this.retire(lease, true);
     return false;
+  }
+
+  /** The exact acquired lease authorizes ordinary admission until retirement;
+   * a new irreversible operation also needs an unchanged local authority
+   * boundary. Refuse while a change result is pending, even if its durable
+   * commit has not yet been acknowledged to this process. Do not hold a DB
+   * lock across external I/O or claim already dispatched requests are revoked. */
+  private captureOperation(lease: Tracked, ttlMs: number): OfficeOperationFence | null {
+    if (!Number.isSafeInteger(ttlMs) || ttlMs <= 0 || ttlMs > 30_000 || this.closed || this.changing || !lease.active) return null;
+    const generation = this.handoffEpoch;
+    const time = this.clock();
+    const deadlineWall = Math.min(time.wall + ttlMs, lease.session.expiresAt);
+    const deadlineMono = Math.min(time.mono + ttlMs, lease.expiresMono);
+    if (!Number.isSafeInteger(generation) || !Number.isSafeInteger(time.wall + ttlMs) ||
+        !Number.isSafeInteger(time.mono + ttlMs)) return null;
+    let active = true;
+    const sameBoundary = () => active && lease.active && !this.closed && !this.changing && generation === this.handoffEpoch;
+    const current = () => {
+      if (!sameBoundary() || !this.current(lease)) { active = false; return false; }
+      const { wall, mono } = this.clock();
+      // Clock, role and retirement callbacks are injected seams. Recheck the
+      // generation and exact lease *after* those callbacks; never return a
+      // snapshot made current by a reentrant change, close or lease release.
+      if (!this.healthyAt(mono) || !sameBoundary() || wall >= deadlineWall || mono >= deadlineMono ||
+          mono >= lease.until || wall >= lease.session.expiresAt) { active = false; return false; }
+      return true;
+    };
+    if (!current()) return null;
+    // The fence is owned and bounded by the caller. Authority retains no
+    // additional per-operation registry, credential, or timer.
+    return Object.freeze({ current, release: () => { active = false; } });
   }
 
   private retire(lease: Tracked, notify: boolean): void {
@@ -270,6 +311,7 @@ export class OfficeAuthority {
         subject: session.subject, role: session.role, expiresAt: session.expiresAt,
         officeRevision: session.officeRevision, officeLoginId: session.officeLoginId,
         current: () => this.current(tracked),
+        captureOperation: (ttlMs: number) => this.captureOperation(tracked, ttlMs),
         release: () => this.retire(tracked, false),
       }) };
     } catch {
