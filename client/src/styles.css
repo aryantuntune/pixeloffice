@@ -290,6 +290,10 @@ body:not(.office-route) #login-root {
 }
 
 .hud-area {
+  max-width: min(240px, 24vw);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
   background: rgba(16, 21, 29, 0.78);
   border: 1px solid rgba(255, 255, 255, 0.08);
   border-radius: var(--radius-sm);
@@ -504,6 +508,7 @@ body:not(.office-route) #login-root {
 }
 
 .hud-floor-btn {
+  max-width: min(244px, 68vw);
   display: inline-flex;
   align-items: center;
   gap: 8px;
@@ -536,10 +541,13 @@ body:not(.office-route) #login-root {
 
 /* Square floor badge ("G" / "1" / "2") — reads like a lift button. */
 .hud-floor-badge {
+  overflow: hidden;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 20px;
+  min-width: 20px;
+  max-width: 56px;
+  padding-inline: 3px;
   height: 20px;
   flex: 0 0 auto;
   border-radius: 6px;
@@ -552,6 +560,8 @@ body:not(.office-route) #login-root {
 }
 
 .hud-floor-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
   font-size: 12px;
   color: var(--muted);
   white-space: nowrap;
@@ -559,6 +569,9 @@ body:not(.office-route) #login-root {
 
 .hud-floor-menu {
   position: absolute;
+  width: min(304px, 100vw - 24px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
   top: 118%;
   left: 0;
   min-width: 200px;
@@ -599,6 +612,8 @@ body:not(.office-route) #login-root {
 }
 
 .hud-floor-item-name {
+  min-width: 0;
+  overflow-wrap: anywhere;
   flex: 1 1 auto;
   font-weight: 600;
 }
@@ -664,7 +679,7 @@ body:not(.office-route) #login-root {
 
 .hud-sidebar {
   position: absolute;
-  top: 64px;
+  top: var(--team-top, 64px);
   right: 12px;
   width: 264px;
   /* Below the top bar (see .hud-topbar z-index) so top-bar dropdowns overlay it. */
@@ -672,11 +687,9 @@ body:not(.office-route) #login-root {
   display: flex;
   flex-direction: column;
   gap: 12px;
-  /* Stop the sidebar well above the bottom-right minimap (which docks at
-     right:12 bottom:104, ~140px tall → its top sits ~244px from the bottom).
-     Reserve 264px so the roster / meetings / "Happening now" panels never
-     collide with the minimap below them. */
-  max-height: calc(100vh - 64px - 264px);
+  max-height: calc(100% - var(--team-top, 64px) - var(--team-bottom, 264px));
+  overflow-y: auto;
+  scrollbar-width: thin;
 }
 
 /* Narrow-viewport drawer toggle. Hidden on desktop; the @media block below
@@ -725,9 +738,13 @@ body:not(.office-route) #login-root {
 }
 
 .hud-roster {
+  min-height: 124px;
   flex: 1 1 auto;
 }
 
+.hud-events {
+  min-height: 84px;
+}
 .hud-meetings {
   flex: 0 0 auto;
 }
@@ -833,6 +850,26 @@ body:not(.office-route) #login-root {
   opacity: 0.85;
 }
 
+.roster-locate {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  flex: 1;
+  min-width: 0;
+  font: inherit;
+  text-align: left;
+  color: inherit;
+  background: transparent;
+  border: 0;
+  padding: 0;
+  cursor: pointer;
+}
+.roster-locate:disabled, .roster-row:has(.roster-locate:disabled) { cursor: default; }
+.roster-locate:focus-visible, .minimap-toggle:focus-visible {
+  outline: 2px solid var(--accent-2);
+  outline-offset: -2px;
+}
+.roster-name, .roster-info { display: block; }
 .roster-info {
   min-width: 0;
   flex: 1 1 auto;
@@ -3771,8 +3808,7 @@ body:not(.office-route) #login-root {
     display: none;
   }
   .hud-sidebar {
-    top: 108px;
-    max-height: calc(100vh - 134px);
+    top: var(--team-top, 108px);
   }
 }
 
@@ -3786,9 +3822,7 @@ body:not(.office-route) #login-root {
     display: flex;
   }
   .hud-sidebar {
-    top: 108px;
     width: min(280px, 86vw);
-    max-height: calc(100vh - 134px - 12px);
     /* Sit above the toggle/canvas while open; the FAB lives just left of it. */
     z-index: 25;
     transition: transform 0.25s var(--ease), opacity 0.2s ease;
@@ -3800,6 +3834,7 @@ body:not(.office-route) #login-root {
   /* Collapsed: slide off the right edge and disable interaction so taps fall
      through to the game/chat beneath. */
   .hud-sidebar.collapsed {
+    visibility: hidden;
     transform: translateX(calc(100% + 24px));
     opacity: 0;
     pointer-events: none;
@@ -3953,7 +3988,9 @@ body.reduced-motion *::after {
   left: 50%;
   top: 50%;
   transform: translate(-50%, -50%);
-  width: 248px;
+  width: min(248px, 100vw - 24px);
+  max-height: calc(100% - 24px);
+  overflow-y: auto;
   background: var(--panel);
   border: 1px solid var(--border);
   border-radius: var(--radius);
@@ -4025,7 +4062,9 @@ body.reduced-motion *::after {
 .profile-presence-label {
   color: var(--muted);
 }
+.profile-card [hidden], .hud-area[hidden] { display: none; }
 .profile-area {
+  overflow-wrap: anywhere;
   color: var(--muted);
 }
 .profile-area-icon {
@@ -4081,6 +4120,10 @@ body.reduced-motion *::after {
   opacity: 0;
   transition: opacity 0.12s ease, color 0.12s ease, background 0.12s ease;
 }
+@media (hover: none) {
+  .roster-row .roster-info-btn { opacity: 1; }
+}
+.roster-row:focus-within .roster-info-btn,
 .roster-row:hover .roster-info-btn {
   opacity: 1;
 }
@@ -4130,14 +4173,8 @@ body.reduced-motion *::after {
 
 .minimap {
   position: absolute;
-  /* Dock bottom-RIGHT, stacked above the bottom-right control buttons:
-     "⚙ Admin" (bottom:12) and "🗺 Map Studio" (bottom:58) each ~38px tall, so
-     the minimap clears them at bottom:104. The sidebar above ends well above
-     this (top:64 with a capped max-height), so the minimap is clear of both the
-     sidebar and the buttons below — no overlap on either side. */
   right: 12px;
   bottom: 104px;
-  width: 176px;
   z-index: 15;
   background: linear-gradient(180deg, rgba(26, 33, 43, 0.96), rgba(20, 26, 34, 0.96));
   border: 1px solid var(--border);
@@ -4147,10 +4184,13 @@ body.reduced-motion *::after {
   backdrop-filter: blur(8px);
   -webkit-backdrop-filter: blur(8px);
 }
-.minimap.collapsed {
-  width: 176px;
+.minimap.beside { right: 288px; }
+@media (max-width: 620px) {
+  #hud-root:has(.hud-sidebar:not(.collapsed)) .minimap { visibility: hidden; }
 }
 .minimap-head {
+  height: 32px;
+  width: 100%;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -4169,10 +4209,10 @@ body.reduced-motion *::after {
 .minimap-toggle {
   background: transparent;
   border: none;
+  border-bottom: 1px solid var(--border-soft);
   color: var(--muted);
   font-size: 11px;
   cursor: pointer;
-  padding: 0 4px;
   line-height: 1;
 }
 .minimap-toggle:hover {
@@ -4887,7 +4927,9 @@ body.reduced-motion *::after {
 }
 
 /* Meeting room quick call panel in HUD sidebar */
+.hud-room-call[hidden] { display: none; }
 .hud-room-call {
+  flex: 0 0 auto;
   display: flex;
   flex-direction: column;
   gap: var(--sp-2);
@@ -5092,6 +5134,7 @@ body.reduced-motion *::after {
 #hud-root.hud-hidden > .hud-layer > .hud-sidebar-toggle,
 #hud-root.hud-hidden .hud-sidebar,
 #hud-root.hud-hidden .hud-sidebar-toggle {
+  visibility: hidden;
   animation: none !important;
   transform: translateX(360px) !important;
   opacity: 0 !important;
@@ -5113,6 +5156,7 @@ body.reduced-motion *::after {
 }
 #hud-root.hud-hidden > .minimap,
 #hud-root.hud-hidden .minimap {
+  visibility: hidden;
   transform: scale(0.7) translateY(40px) !important;
   opacity: 0 !important;
   pointer-events: none !important;

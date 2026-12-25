@@ -51,12 +51,12 @@ import {
   type WhiteboardUpdateS2C,
   type WhiteboardClearS2C,
   type Department,
-  type PlayerSnapshot,
 } from "@pixeloffice/shared";
 import { FloorSyncController, networkCheck } from "./floor-sync";
 import { Connection, serverHttpBase } from "./net/connection";
 import { createOfficeGame, type OfficeGameHandle } from "./game";
 import { Store } from "./ui/state";
+import { onFloor } from "./floor-display";
 import { FloorView, fetchBuilding, fetchLayout } from "./floor-view";
 import {
   createLogin,
@@ -180,23 +180,26 @@ hudRoot.appendChild(retryMap);
 
 const inputLocks = new OfficeInputLocks();
 
-// "Following → name" chip (locate): shown after a roster/minimap locate; cleared
-// on the user's next local movement (so it never lingers stale).
+// A camera pan lasts until it times out, is cancelled or loses its target.
 const followChip = document.createElement("div");
 followChip.className = "follow-chip";
 followChip.hidden = true;
 hudRoot.appendChild(followChip);
-let following = false;
+let following: string | null = null;
 
-function showFollowChip(name: string): void {
-  followChip.textContent = `Following → ${name}`;
-  followChip.hidden = false;
-  following = true;
-}
 function clearFollowChip(): void {
   if (!following) return;
-  following = false;
+  following = null;
   followChip.hidden = true;
+  followChip.textContent = "";
+}
+function renderFollowChip(): void {
+  if (!following || !store) return;
+  const p = store.get().players.get(following);
+  if (!p || !onFloor(store.get().floor, p) || (p.isNpc && readHideNpcs())) return clearFollowChip();
+  const label = "Viewing → " + (p.sessionId === selfId ? "you" : p.name);
+  if (followChip.textContent !== label) followChip.textContent = label;
+  followChip.hidden = false;
 }
 
 /** True when a modal/popover/typed field would swallow a 1-4 keypress. */
@@ -287,26 +290,18 @@ async function boot(conn: Connection, welcome: WelcomePayload, token?: string): 
   const localStore = new Store(selfId);
   store = localStore;
 
-  // Seed the store from WELCOME (self first, then others, events, meeting).
-  localStore.upsertPlayer(welcome.self);
-  for (const p of welcome.players) localStore.upsertPlayer(p);
-  for (const ev of welcome.events) localStore.upsertEvent(ev);
-  if (welcome.meeting) localStore.setMeeting(welcome.meeting);
-
-  // Multi-floor: record the active building (floor picker source) + the player's
-  // authoritative current floor so the HUD floor indicator renders. Display-only
-  // — the indicator never moves the avatar (floors change by walking into an
-  // elevator). Both are optional/back-compat: a pre-multifloor WELCOME omits
-  // `building` and the indicator self-hides.
-  localStore.setBuilding(welcome.building ?? null);
-  localStore.setSelfFloor(welcome.self.floorId ?? null);
+  localStore.welcome(welcome);
+  const initial = localStore.get().floor;
+  gameRoot.style.visibility = initial ? "" : "hidden";
 
   // Boot the Phaser game (it owns/controls the local avatar).
   const localGame: OfficeGameHandle = await createOfficeGame({
     parent: gameRoot,
     self: welcome.self,
+    floor: initial ?? undefined,
+    waitForFloor: !initial,
     onLocalMove: (x, y, dir, moving) => {
-      if (store !== localStore || activeConn !== conn) return;
+      if (store !== localStore || activeConn !== conn || !localStore.get().floor) return;
       conn.send(C2S.MOVE, { x, y, dir, moving });
       // Mirror locally so the roster's "current area" tracks self movement.
       localStore.movePlayer(selfId, x, y, dir, moving);
@@ -317,7 +312,6 @@ async function boot(conn: Connection, welcome: WelcomePayload, token?: string): 
         onboarding?.notifyMoved();
       }
     },
-    onAreaChange: (areaName) => localStore.setSelfArea(areaName),
     onInteractPrompt: (prompt, gameId) => localStore.setInteractPrompt(prompt, gameId),
     onGameInteract: (gameId) => {
       conn.send(C2S.JOIN_GAME, { gameId });
@@ -331,6 +325,7 @@ async function boot(conn: Connection, welcome: WelcomePayload, token?: string): 
     // is reachable from the HUD status menu's "Edit profile" item (wired below)
     // so it is not solely behind the easy-to-miss double-click gesture.
     onProfileOpen: () => openSelfProfileEditor(),
+    onLocateEnd: () => { if (store === localStore) clearFollowChip(); },
   });
   if (store !== localStore || activeConn !== conn || conn.connectionState !== "online" || conn.sessionId !== selfId) {
     localGame.destroy();
@@ -350,13 +345,15 @@ async function boot(conn: Connection, welcome: WelcomePayload, token?: string): 
       parent: hudRoot,
       current: { name: self.name, department: self.department, avatarId: self.avatarId },
       onSave: (draft) => {
+        if (activeConn !== conn || store !== localStore || game !== localGame ||
+            conn.connectionState !== "online" || conn.sessionId !== self.sessionId) return;
+        if (!localStore.updateProfile(self.sessionId, draft)) return;
         conn.send(C2S.UPDATE_PROFILE, draft);
         // Keep reconnects + the next session in sync with the edit.
         conn.updateJoinProfile(draft);
         persistLoginProfile(draft);
         // Optimistic local apply; the server also broadcasts PLAYER_UPDATED.
-        localGame.updatePlayer(selfId, draft);
-        localStore.upsertPlayer({ ...self, ...draft });
+        if (localStore.get().floor) localGame.updatePlayer(self.sessionId, draft);
       },
       onLogout: () => {
         if (activeConn !== conn || store !== localStore) return;
@@ -384,7 +381,9 @@ async function boot(conn: Connection, welcome: WelcomePayload, token?: string): 
   }
 
   // Messages can arrive while Phaser boots. Use the live roster.
-  for (const p of localStore.otherPlayers()) localGame.addPlayer(p);
+  for (const p of localStore.otherPlayers()) {
+    if (onFloor(localStore.get().floor, p)) localGame.addPlayer(p);
+  }
 
   // Build the HUD now that we can wire its actions to the connection + game.
   hud = createHud(hudRoot, localStore, {
@@ -414,14 +413,18 @@ async function boot(conn: Connection, welcome: WelcomePayload, token?: string): 
     // Camera-only "Find the elevator": pan to the nearest portal on the current
     // floor. Never moves the avatar (human agency — the player walks in to ride).
     onLocateElevator: () => {
-      game?.panToNearestPortal();
+      if (localStore.get().floor?.portals?.length) localGame.panToNearestPortal();
     },
   });
 
   const localHud = hud;
-  storeUnsubscribe = localStore.subscribe(() => {
+  storeUnsubscribe = localStore.subscribe(state => {
+    renderFollowChip();
+    const visibility = state.floor ? "" : "hidden";
+    if (gameRoot.style.visibility !== visibility) gameRoot.style.visibility = visibility;
     localHud.render();
     minimap?.render();
+    profileCard?.render();
   });
 
   // Admin console + attendance widget mount once (persist across reconnects;
@@ -500,11 +503,11 @@ async function boot(conn: Connection, welcome: WelcomePayload, token?: string): 
   });
 
   // Profile card (per session — its Wave button emotes from the live connection).
-  profileCard = mountProfileCard(hudRoot, {
+  profileCard = mountProfileCard(hudRoot, localStore, {
     onWave: () => conn.send(C2S.EMOTE, { emote: "WAVE" }),
     onCall: (sid, kind) => conn.send(C2S.CALL_INVITE, { to: sid, kind }),
     isInCall: () => callPanel?.isInCall() ?? false,
-    selfId: () => selfId,
+    isNpcHidden: () => readHideNpcs(),
   });
 
   // Minimap (per session — binds to this store). Dots redraw on every store
@@ -513,17 +516,15 @@ async function boot(conn: Connection, welcome: WelcomePayload, token?: string): 
     onLocate: (sessionId) => locate(sessionId),
     isNpcHidden: () => readHideNpcs(),
   });
-  const localMinimap = minimap;
   floorView = new FloorView({
     store: localStore,
     game: localGame,
     isActive: () => activeConn === conn && game === localGame && store === localStore,
     load: (signal) => fetchBuilding(serverHttpBase(), readStoredToken(), signal),
-    onSwap: (floor) => localMinimap.setFloor(floor),
     onUnavailable: (failed) => { retryMap.hidden = !failed; },
   });
   // A legacy single-floor server provides neither field nor a geometry route.
-  if (welcome.building || welcome.self.floorId) void floorView.show("welcome");
+  if (!localStore.get().floor) void floorView.show("welcome");
 
   // Settings popover + onboarding tour mount ONCE and persist across reconnects
   // (like admin). They read the LIVE game handle lazily through the `game` ref,
@@ -537,6 +538,7 @@ async function boot(conn: Connection, welcome: WelcomePayload, token?: string): 
         // Roster + minimap read readHideNpcs() live; re-render to reflect it.
         hud?.render();
         minimap?.render();
+        profileCard?.render();
       },
       onLocationSync: enabled => floorSync.enable(enabled),
       onLocationRequest: kind => floorSync.request(kind),
@@ -581,16 +583,18 @@ async function boot(conn: Connection, welcome: WelcomePayload, token?: string): 
  *  (which clears on the user's next local movement). Never moves any avatar. */
 function locate(sessionId: string): void {
   if (!game || !store) return;
+  const p = store.get().players.get(sessionId);
+  if (!p || !onFloor(store.get().floor, p) || (p.isNpc && readHideNpcs())) return;
   game.panToPlayer(sessionId);
   hud?.flashRow(sessionId);
-  const p = store.get().players.get(sessionId);
-  if (p) showFollowChip(p.sessionId === selfId ? "you" : p.name);
+  following = sessionId;
+  renderFollowChip();
 }
 
 /** Open the profile card for a player from the live store snapshot. */
 function openProfile(sessionId: string): void {
   if (!store || !profileCard) return;
-  profileCard.open(store.get().players.get(sessionId));
+  profileCard.open(sessionId);
 }
 
 // ----------------------------------------------------------------------
@@ -603,40 +607,39 @@ function registerBridge(conn: Connection): void {
   conn.on<PlayerJoinedPayload>(S2C.PLAYER_JOINED, ({ player }) => {
     if (activeConn !== conn || !store) return;
     store.upsertPlayer(player);
-    game?.addPlayer(player);
+    if (onFloor(store.get().floor, player)) game?.addPlayer(player);
     toasts.show(`${player.name} joined the office.`, "info");
   });
 
   conn.on<PlayerLeftPayload>(S2C.PLAYER_LEFT, ({ sessionId }) => {
     if (activeConn !== conn || !store) return;
     store.removePlayer(sessionId);
-    game?.removePlayer(sessionId);
+    if (store.get().floor) game?.removePlayer(sessionId);
   });
 
   conn.on<PlayerUpdatedPayload>(S2C.PLAYER_UPDATED, ({ sessionId, name, department, avatarId }) => {
     if (activeConn !== conn || !store) return;
-    const p = store.get().players.get(sessionId);
-    if (p) store.upsertPlayer({ ...p, name, department, avatarId });
-    game?.updatePlayer(sessionId, { name, department, avatarId });
+    const identity = { name, department, avatarId };
+    if (store.updateProfile(sessionId, identity) && store.get().floor) game?.updatePlayer(sessionId, identity);
   });
 
   conn.on<PlayerMovedPayload>(S2C.PLAYER_MOVED, ({ sessionId, x, y, dir, moving }) => {
     if (activeConn !== conn || !store) return;
     if (sessionId === selfId) return; // local avatar is authoritative client-side
     store.movePlayer(sessionId, x, y, dir, moving);
-    game?.movePlayer(sessionId, x, y, dir, moving);
+    if (store.get().floor) game?.movePlayer(sessionId, x, y, dir, moving);
   });
 
   conn.on<PlayerTeleportedPayload>(S2C.PLAYER_TELEPORTED, ({ sessionId, x, y }) => {
     if (activeConn !== conn || !store) return;
     store.teleportPlayer(sessionId, x, y);
-    game?.teleportPlayer(sessionId, x, y); // may target self (after a Join click)
+    if (store.get().floor) game?.teleportPlayer(sessionId, x, y); // may target self (after a Join click)
   });
 
   conn.on<PresencePayload>(S2C.PRESENCE, ({ sessionId, state, source }) => {
     if (activeConn !== conn || !store) return;
     store.setPresence(sessionId, state, source);
-    game?.setPresence(sessionId, state);
+    if (store.get().floor) game?.setPresence(sessionId, state);
   });
 
   conn.on<ChatBroadcastPayload>(S2C.CHAT, ({ sessionId, name, text }) => {
@@ -750,53 +753,15 @@ function registerBridge(conn: Connection): void {
     whiteboard?.handleClear(payload);
   });
 
-  // Floor change: sent ONLY to the player whose own avatar stepped onto a portal
-  // (human agency — the server never moves anyone automatically). Rebuild the
-  // floor view from the payload: swap the rendered world to the new floor, reset
-  // the roster to the destination floor's occupants, and update the floor
-  // indicator. The other floors' occupants learned of the crossing via
-  // PLAYER_LEFT (old floor) / PLAYER_JOINED (new floor).
   conn.on<FloorChangedPayload>(S2C.FLOOR_CHANGED, (payload) => {
     if (activeConn !== conn || !store) return;
-    const localStore = store;
-
-    // The destination self snapshot: start from the known self, override floor +
-    // position with the server's authoritative values for the new floor.
-    const prevSelf = localStore.self();
-    const self: PlayerSnapshot = {
-      ...(prevSelf ?? localStore.get().players.get(selfId)!),
-      sessionId: selfId,
-      floorId: payload.selfFloorId,
-      x: payload.x,
-      y: payload.y,
-      dir: payload.dir,
-    };
-
-    // Reset the store roster to exactly the new floor's occupants (self + others).
-    // The roster is floor-scoped server-side, so we drop everyone we knew (all on
-    // the OLD floor) and re-seed from the FLOOR_CHANGED set.
-    for (const id of [...localStore.get().players.keys()]) {
-      if (id !== selfId) localStore.removePlayer(id);
-    }
-    localStore.upsertPlayer(self);
-    for (const p of payload.players) localStore.upsertPlayer(p);
-
-    // Reset events to the destination floor's active events (events are per-floor).
-    for (const id of [...localStore.get().events.keys()]) localStore.removeEvent(id);
-    for (const ev of payload.events) localStore.upsertEvent(ev);
-
-    // Track the new floor for the HUD indicator (display-only).
-    localStore.setSelfFloor(payload.selfFloorId);
-
-    // Locate/follow chip would now point at a player on the old floor — clear it.
-    clearFollowChip();
-
+    store.changeFloor(payload);
     void floorView?.show("floor");
   });
 
   conn.on<BuildingUpdatedPayload>(S2C.BUILDING_UPDATED, (payload) => {
     if (activeConn !== conn || !store) return;
-    if (payload.building) store.setBuilding(payload.building);
+    store.invalidateFloor(payload.building);
     void floorView?.show("publication");
   });
 }

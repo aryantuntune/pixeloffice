@@ -15,7 +15,11 @@ import type {
   ActiveGame,
   BuildingSummary,
   RoomCallS2C,
+  WelcomePayload,
+  FloorChangedPayload,
+  Floor,
 } from "@pixeloffice/shared";
+import { areaNameFor, legacyMap, type DisplayFloor } from "../floor-display";
 
 export interface UiState {
   selfId: string;
@@ -27,8 +31,9 @@ export interface UiState {
   myMeeting: MeetingInfo | null;
   /** Whether the local user has clicked Join on myMeeting (label flips). */
   joinedMeeting: boolean;
-  /** Current area name of the local player, as reported by the game. */
-  selfArea: string;
+  /** Only the map accepted by the current scene. Null during a handoff or outage. */
+  floor: DisplayFloor | null;
+  selfArea: string | null;
   activeGames: Map<string, ActiveGame>;
   activeGameId: string | null;
   interactPrompt: string | null;
@@ -41,12 +46,6 @@ export interface UiState {
    * self player's current floor.
    */
   building: BuildingSummary | null;
-  /**
-   * The self player's current floor id (mirrors `self().floorId`, but tracked
-   * explicitly so FLOOR_CHANGED can update it even before the player snapshot is
-   * re-seeded). Absent floor data is treated as the ground floor by consumers.
-   */
-  selfFloorId: string | null;
   /** The meeting room the local user is currently standing in, plus open call info. */
   roomCall: RoomCallS2C | null;
 }
@@ -64,13 +63,13 @@ export class Store {
       events: new Map(),
       myMeeting: null,
       joinedMeeting: false,
-      selfArea: "Hallway",
+      floor: null,
+      selfArea: null,
       activeGames: new Map(),
       activeGameId: null,
       interactPrompt: null,
       interactGameId: null,
       building: null,
-      selfFloorId: null,
       roomCall: null,
     };
   }
@@ -85,6 +84,7 @@ export class Store {
   }
 
   private emit(): void {
+    this.state.selfArea = areaNameFor(this.state.floor, this.self());
     for (const fn of this.listeners) fn(this.state);
   }
 
@@ -140,9 +140,12 @@ export class Store {
     this.emit();
   }
 
-  setSelfArea(area: string): void {
-    this.state.selfArea = area || "Hallway";
-    this.emit();
+  /** Patch only identity. A modal may outlive a move, a status change or an entire session. */
+  updateProfile(sessionId: string, { name, department, avatarId }: Pick<PlayerSnapshot, "name" | "department" | "avatarId">): boolean {
+    const current = this.state.players.get(sessionId);
+    if (!current) return false;
+    this.upsertPlayer({ ...current, name, department, avatarId });
+    return true;
   }
 
   upsertEvent(event: SocialEvent): void {
@@ -177,6 +180,7 @@ export class Store {
   }
 
   setInteractPrompt(prompt: string | null, gameId?: string): void {
+    if (!this.state.floor || (prompt === this.state.interactPrompt && (gameId ?? null) === this.state.interactGameId)) return;
     this.state.interactPrompt = prompt;
     this.state.interactGameId = gameId || null;
     this.emit();
@@ -197,21 +201,49 @@ export class Store {
     this.emit();
   }
 
-  /**
-   * Record the active building summary (floor list) from WELCOME. Display-only;
-   * the floor indicator renders the building's floors from this. Idempotent.
-   */
-  setBuilding(building: BuildingSummary | null): void {
-    this.state.building = building;
+  private replaceFloor(self: PlayerSnapshot, players: PlayerSnapshot[], events: SocialEvent[]): void {
+    // Use fresh collections so readers cannot observe an old roster being emptied.
+    const roster = new Map([[self.sessionId, { ...self }]]);
+    for (const p of players) if (p.sessionId !== self.sessionId) roster.set(p.sessionId, { ...p });
+    this.state.players = roster;
+    this.state.events = new Map(events.map(e => [e.id, e]));
+    this.state.roomCall = null;
+    this.clearGeometry();
+  }
+
+  welcome(payload: WelcomePayload): void {
+    this.replaceFloor(payload.self, payload.players, payload.events);
+    this.state.myMeeting = payload.meeting;
+    this.state.joinedMeeting = false;
+    this.state.building = payload.building ?? null;
+    this.state.floor = legacyMap(payload);
     this.emit();
   }
 
-  /**
-   * Record the self player's current floor id (from WELCOME's self.floorId or a
-   * FLOOR_CHANGED message). Display-only — never moves an avatar (human agency).
-   */
-  setSelfFloor(floorId: string | null): void {
-    this.state.selfFloorId = floorId;
+  changeFloor(payload: FloorChangedPayload): void {
+    const self = this.self();
+    if (!self) return;
+    const { selfFloorId: floorId, x, y, dir, players, events } = payload;
+    this.replaceFloor({ ...self, floorId, x, y, dir }, players, events);
+    this.emit();
+  }
+
+  private clearGeometry(): void {
+    this.state.floor = null;
+    this.state.interactPrompt = null;
+    this.state.interactGameId = null;
+  }
+
+  invalidateFloor(building?: BuildingSummary): void {
+    if (!this.state.floor && !building) return;
+    this.clearGeometry();
+    if (building) this.state.building = building;
+    this.emit();
+  }
+
+  acceptFloor(floor: Floor): void {
+    if (this.self()?.floorId !== floor.id) return;
+    this.state.floor = floor;
     this.emit();
   }
 
@@ -229,12 +261,8 @@ export class Store {
     return this.state.players.get(this.state.selfId);
   }
 
-  /**
-   * The self player's effective floor id. Prefers the explicitly-tracked floor
-   * (FLOOR_CHANGED), then the self snapshot's floorId, defaulting to "ground"
-   * for pre-multifloor servers (contract: absent floorId means ground).
-   */
+  /** For display in the floor picker only. Never use this fallback to request geometry. */
   selfFloorId(): string {
-    return this.state.selfFloorId ?? this.self()?.floorId ?? "ground";
+    return this.self()?.floorId ?? "ground";
   }
 }

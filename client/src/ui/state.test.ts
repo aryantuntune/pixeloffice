@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { PresenceState, type PlayerSnapshot } from "@pixeloffice/shared";
+import { buildDefaultBuilding, PresenceState, type PlayerSnapshot } from "@pixeloffice/shared";
 import { Store } from "./state";
 
 const self: PlayerSnapshot = {
@@ -57,5 +57,75 @@ describe("live map refresh", () => {
     store.removePlayer("two");
     expect(store.otherPlayers()).toEqual([]);
     expect(store.self()).toEqual(self);
+  });
+});
+
+describe("accepted floor snapshots", () => {
+  const building = buildDefaultBuilding();
+  const [, atrium, garden] = building.floors;
+  const current = { ...self, x: 2, y: 4, floorId: garden.id };
+  const welcome = {
+    self: current, building, meeting: null, players: [{ ...current, sessionId: "leaving" }],
+    events: [{ id: "old", type: "COFFEE_BREAK" as const, areaName: "Coffee", title: "Coffee", startTime: 1, endTime: 2, participantIds: [] }],
+  };
+
+  it("publishes roster, events, fresh self and invalidation in a single notification", () => {
+    const store = new Store(self.sessionId);
+    store.welcome(welcome);
+    store.acceptFloor(garden);
+    store.setInteractPrompt("Play", "pool");
+    store.setRoomCall({ roomName: "Meeting Room A", floorId: garden.id, occupants: [], callId: null, joined: false });
+    expect(store.get().selfArea).toBe("Meeting Room A");
+    const old = store.get().players;
+    const emissions: unknown[] = [];
+    store.subscribe(s => emissions.push({
+      players: [...s.players.keys()], events: [...s.events.keys()], id: store.selfFloorId(),
+      geometry: s.floor?.id, area: s.selfArea, prompt: s.interactPrompt, game: s.interactGameId, call: s.roomCall,
+    }));
+    store.changeFloor({
+      selfFloorId: atrium.id, dir: "down", x: 2, y: 4,
+      players: [{ ...current, sessionId: "arrived", floorId: atrium.id }, current],
+      events: [{ ...welcome.events[0], id: "new" }],
+    });
+    expect(emissions).toEqual([{
+      players: ["one", "arrived"], events: ["new"], id: atrium.id,
+      geometry: undefined, area: null, prompt: null, game: null, call: null,
+    }]);
+    expect(old.has("leaving")).toBe(true);
+    store.acceptFloor(garden);
+    store.setInteractPrompt("old prompt");
+    expect(emissions).toHaveLength(1);
+    store.acceptFloor(atrium);
+    expect(emissions[1]).toMatchObject({ id: atrium.id, geometry: atrium.id, area: "Cabin NW" });
+    store.invalidateFloor({ ...building, name: "Revised" });
+    expect(store.get()).toMatchObject({ floor: null, selfArea: null, building: { name: "Revised" } });
+  });
+
+  it("patches profile fields onto the current player and drops edits for an old session", () => {
+    const store = new Store(self.sessionId);
+    store.welcome(welcome);
+    const captured = store.self()!;
+    store.changeFloor({ selfFloorId: atrium.id, dir: "up", x: 1, y: 3, players: [], events: [] });
+    store.acceptFloor(atrium);
+    store.movePlayer(self.sessionId, 2, 4, "left", false);
+    store.setPresence(self.sessionId, PresenceState.FOCUS, "MANUAL");
+    expect(store.updateProfile(self.sessionId, { ...captured, name: "Taylor" })).toBe(true);
+    expect(store.self()).toMatchObject({ name: "Taylor", x: 2, y: 4, floorId: atrium.id, dir: "left", presence: "FOCUS" });
+    expect(store.get().selfArea).toBe("Cabin NW");
+    store.teleportPlayer(self.sessionId, -1, 0);
+    expect(store.get().selfArea).toBeNull();
+    expect(store.updateProfile("stale", captured)).toBe(false);
+    expect(store.get().players.has("stale")).toBe(false);
+  });
+
+  it("uses a legacy welcome without leaking a default map into modern sessions", () => {
+    const store = new Store(self.sessionId);
+    store.welcome({ self, players: [], events: [], meeting: null });
+    expect(store.get().selfArea).toBe("Meeting Room A");
+    store.invalidateFloor();
+    expect(store.get().selfArea).toBeNull();
+    store.welcome(welcome);
+    expect(store.get().floor).toBeNull();
+    expect(store.get().selfArea).toBeNull();
   });
 });
