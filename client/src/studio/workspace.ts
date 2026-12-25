@@ -12,6 +12,7 @@ import { LinkPlacement } from "./floor-link";
 import { readPlanFile, StudioDocument, UnsupportedPlanField } from "./document";
 import { button, element, inspect } from "./inspector";
 import { blockedBy, editItem, hits, itemKey, itemsFor, shifted, type Item } from "./items";
+import { ObjectPicker } from "./object-picker";
 import { bindPointer } from "./pointer";
 import { PreviewWalk } from "./preview";
 import { PlanSurface, type Guide } from "./surface";
@@ -35,6 +36,7 @@ export function mountWorkspace(parent: HTMLElement, options: MapStudioOptions): 
   const tool = (id: string) => find<HTMLButtonElement>('[data-tool="' + id + '"]');
   const picker = part<HTMLSelectElement>("floor");
   const inventory = part<HTMLSelectElement>("items");
+  const objects = new ObjectPicker(inventory);
   const checks = part<HTMLButtonElement>("checks");
   const upload = part<HTMLInputElement>("file");
   const guides = part<HTMLDetailsElement>("guides");
@@ -110,7 +112,7 @@ export function mountWorkspace(parent: HTMLElement, options: MapStudioOptions): 
 
   function showInspector() {
     if (!doc || preview || link) return;
-    inventory.value = selected ? itemKey(selected) : "";
+    objects.show(selected);
     part("drawer-title").textContent = selected?.label ?? "Inspector";
     const layers = cursor ? items.filter(i => hits(i, cursor!)) : [];
     inspect(part("inspector"), floor, layers, selected, {
@@ -147,10 +149,7 @@ export function mountWorkspace(parent: HTMLElement, options: MapStudioOptions): 
       return;
     }
     items = itemsFor(floor);
-    const entries = document.createDocumentFragment();
-    entries.append(new Option("Find an object…", ""));
-    for (const i of items) entries.append(new Option(i.label + " · " + i.x + ", " + i.y, itemKey(i)));
-    inventory.replaceChildren(entries);
+    objects.bind(items);
     select();
   }
 
@@ -211,7 +210,7 @@ export function mountWorkspace(parent: HTMLElement, options: MapStudioOptions): 
     picker.replaceChildren(...[...plan.floors].sort((a, b) => a.index - b.index).map(f => new Option(f.name, f.id)));
     bindFloor((id && floorById(plan, id)) || entryFloor(plan) || plan.floors[0]);
     if (key) {
-      const item = items.find(i => itemKey(i) === key);
+      const item = objects.get(key);
       if (item) select(item, item);
     }
     validate();
@@ -496,7 +495,7 @@ export function mountWorkspace(parent: HTMLElement, options: MapStudioOptions): 
     if (next) goTo(next);
   };
   inventory.onchange = () => {
-    const item = items.find(i => itemKey(i) === inventory.value);
+    const item = objects.get(inventory.value);
     select(item, item);
     if (item) surface.reveal(item);
   };
