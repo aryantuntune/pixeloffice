@@ -42,14 +42,24 @@ import { mountStaticClient, shouldServeClient } from "./http/static-client";
 import { installShutdown } from "./lifecycle/shutdown";
 import { emailForName } from "./integrations/hr/mock-greythr.adapter";
 import { container, initContainer } from "./container";
+import { createDeploymentReadiness, trustProxyEnabled } from "./deployment/readiness";
 
 const PORT = readPort();
 
 async function main(): Promise<void> {
+  const deployment = createDeploymentReadiness(process.env, container);
+  if (deployment.preflightErrors.length) {
+    for (const message of deployment.preflightErrors) console.error("[PixelOffice] " + message);
+    process.exitCode = 1;
+    return;
+  }
   // Resolve env-driven persistence (Postgres/Redis) before serving. With no env
   // vars this is a no-op (in-memory); a configured-but-down store degrades to
   // in-memory here and never crashes boot.
   await initContainer();
+  if (!deployment.status().admissionReady) {
+    console.warn("[PixelOffice] No configured sign-in method is available. Check the office admission settings and identity storage.");
+  }
 
   const app = express();
 
@@ -94,7 +104,7 @@ async function main(): Promise<void> {
   // Behind a vetted reverse proxy (the single-container prod deploy), trust the
   // forwarded chain so the rate limiter keys off the real client IP rather than
   // collapsing every user into the proxy's single bucket. Off by default.
-  const trustProxy = ["true", "1", "yes"].includes((process.env.TRUST_PROXY ?? "").toLowerCase());
+  const trustProxy = trustProxyEnabled(process.env);
   if (trustProxy) app.set("trust proxy", true);
 
   // Rate limit the REST API (60 req/min/IP; GET /api/health auto-skipped).
@@ -117,7 +127,7 @@ async function main(): Promise<void> {
 
   // Admin REST (events / meetings / broadcast / users / health). The router
   // guards protected writes itself when AUTH_REQUIRED=true (open in dev).
-  app.use("/api", createAdminRouter());
+  app.use("/api", createAdminRouter(deployment));
 
   app.use("/api/location", createLocationRouter({
     trustProxy,

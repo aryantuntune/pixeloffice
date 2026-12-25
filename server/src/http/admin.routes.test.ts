@@ -6,6 +6,7 @@ import type { MeetingInfo } from "@pixeloffice/shared";
 import type { GoogleCreateMeetingInput } from "../integrations/calendar/google-calendar.adapter";
 import { createAdminRouter } from "./admin.routes";
 import { container, initContainer } from "../container";
+import { createDeploymentReadiness, type DeploymentReadiness } from "../deployment/readiness";
 
 beforeAll(() => initContainer({}));
 
@@ -17,10 +18,10 @@ function externalMeeting(created: MeetingInfo) {
   return delivered;
 }
 
-async function boot(): Promise<{ server: Server; base: string }> {
+async function boot(deployment?: DeploymentReadiness): Promise<{ server: Server; base: string }> {
   const app = express();
   app.use(express.json());
-  app.use("/api", createAdminRouter());
+  app.use("/api", createAdminRouter(deployment));
   const server = createServer(app);
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const { port } = server.address() as AddressInfo;
@@ -55,6 +56,30 @@ describe("admin/user meeting routes", () => {
     expect(readiness.status).toBe(ready ? 200 : 503);
     expect(readiness.headers.get("cache-control")).toBe("no-store");
     expect(await readiness.json()).toEqual({ ready });
+  });
+
+  it("keeps the real readiness endpoint closed for authenticated offices with no usable entry path", async () => {
+    const providerStatus = vi.fn(() => ({ enabled: false }));
+    const deployment = createDeploymentReadiness({}, {
+      authConfig: { authRequired: true, jwt: { ephemeral: false }, providers: new Map() },
+      greytHrAuth: null,
+      greytHrLoginConfig: null,
+      companySignIn: { status: providerStatus },
+      layouts: { ready: true },
+    });
+    let base: string;
+    ({ server, base } = await boot(deployment));
+    const liveness = await fetch(base + "/api/health");
+    expect(liveness.status).toBe(200);
+    expect(await liveness.json()).toEqual({ ok: true, ready: false });
+    const readiness = await fetch(base + "/api/ready");
+    expect(readiness.status).toBe(503);
+    expect(readiness.headers.get("cache-control")).toBe("no-store");
+    expect(await readiness.json()).toEqual({ ready: false });
+    providerStatus.mockReturnValue({ enabled: true });
+    const recovered = await fetch(base + "/api/ready");
+    expect(recovered.status).toBe(200);
+    expect(await recovered.json()).toEqual({ ready: true });
   });
 
   it("returns retry guidance without creating events during a layout decision", async () => {
