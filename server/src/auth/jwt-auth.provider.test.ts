@@ -30,6 +30,7 @@ describe("JwtAuthProvider", () => {
     });
     expect(user.userId).toBe("google:abc");
     expect(user.anonymousDev).toBeUndefined();
+    expect(user.sessionExpiresAt).toBe(jwt.verify(token).exp * 1000);
     expect(user.name).toBe("Ada");
     expect(user.department).toBe("Design");
     expect(user.avatarId).toBe("ruby");
@@ -69,6 +70,7 @@ describe("JwtAuthProvider", () => {
     });
     expect(user.name).toBe("Dev");
     expect(user.anonymousDev).toBe(true);
+    expect(user.sessionExpiresAt).toBeUndefined();
     expect(user.canManageOffice).toBe(true);
     expect(user.department).toBe("HR");
     expect(user.userId).toMatch(/^dev:/);

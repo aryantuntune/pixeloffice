@@ -258,7 +258,7 @@ async function start(opts: JoinSubmission): Promise<void> {
 
   conn.onState(state => {
     if (conn !== activeConn) return;
-    if (state === "offline") return finish(conn.authRejected ? "rejected" : "interrupted");
+    if (state === "offline") return finish(conn.sessionExpired ? "expired" : conn.authRejected ? "rejected" : "interrupted");
     banner.setState(state);
     if (state === "reconnecting") {
       callPanel?.destroy();
@@ -296,7 +296,7 @@ async function start(opts: JoinSubmission): Promise<void> {
     floorSync.disconnected();
     floorView?.dispose();
     retryMap.hidden = true;
-    toasts.show("Connection lost — reconnecting…", "broadcast");
+    if (!conn.sessionExpired) toasts.show("Connection lost — reconnecting…", "broadcast");
   });
 
   // Register the S2C bridge ONCE per Connection, here (not in boot). Connection

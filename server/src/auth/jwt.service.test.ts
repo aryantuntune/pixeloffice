@@ -54,6 +54,17 @@ describe("JwtService", () => {
     expect(s.tryVerify(expired)).toBeNull();
   });
 
+  it("requires a finite signed session deadline, without a post-expiry grace period", () => {
+    const secret = "deadline-fixture";
+    const service = new JwtService({ secret, warn: () => {} });
+    const body = { email: claims.email, name: claims.name, role: claims.role };
+    const options = { subject: claims.sub, issuer: "pixeloffice" };
+    expect(service.tryVerify(jwt.sign(body, secret, options))).toBeNull();
+    expect(service.tryVerify(jwt.sign(body, secret, { ...options, expiresIn: 0 }))).toBeNull();
+    expect(service.tryVerify(jwt.sign(body, secret, { ...options, expiresIn: -1 }))).toBeNull();
+    expect(service.tryVerify(jwt.sign(body, secret, { ...options, expiresIn: 300 }))).not.toBeNull();
+  });
+
   it("rejects a token forged with alg:none", () => {
     const s = svc();
     const header = Buffer.from(JSON.stringify({ alg: "none", typ: "JWT" })).toString(

@@ -4,7 +4,7 @@ import type { ProviderChoice, SignInMethods, SignInSource } from "./sign-in-sour
 import type { LoginReturn, TabSession } from "./tab-session";
 
 export type JoinSubmission = JoinOptions & { token?: string };
-export type ExitReason = "logout" | "rejected" | "interrupted";
+export type ExitReason = "logout" | "rejected" | "expired" | "interrupted";
 export type SignInScreen =
   | { kind: "checking" }
   | { kind: "joining" }
@@ -236,6 +236,7 @@ export class SignIn {
     if (token || reason === "logout") this.events.resetGuest();
     const result = token ? this.session.replace(token, null) : "saved";
     const note = result === "changed" ? changed : result === "volatile" ? storageWarning :
+      reason === "expired" ? "Your office session expired. Please sign in again." :
       reason === "rejected" ? rejected : reason === "interrupted" ? "Couldn’t connect. Please try again." : undefined;
     this.discover(note);
     if (linkedHr && token && reason === "logout" && result !== "changed") {

@@ -75,6 +75,7 @@ export class JwtAuthProvider implements AuthProvider {
       return {
         userId: claims.sub, name, department, avatarId, email: claims.email,
         accountIdEligible: claims.accountIdEligible,
+        sessionExpiresAt: claims.exp * 1000,
         canManageOffice: !this.opts.authRequired || hasRole(claims.role, "admin"),
       };
     }

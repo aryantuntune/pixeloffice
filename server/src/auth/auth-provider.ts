@@ -26,6 +26,8 @@ export interface AuthenticatedUser {
   /** Private capability derived from verified claims or the open dev policy. */
   canManageOffice?: boolean;
   accountIdEligible?: boolean;
+  /** Verified office JWT expiration, in milliseconds, server-side only. */
+  sessionExpiresAt?: number;
   /** Verified account email when the IdP provides one. Server-side only. */
   email?: string;
 }

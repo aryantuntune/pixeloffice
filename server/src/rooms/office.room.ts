@@ -19,7 +19,7 @@ import { ClientState, ErrorCode, Room, ServerError, type Client } from "colyseus
 import type { Arrival, Occupancy } from "../maps/arrival.service";
 import { matchesView, validStep } from "../maps/movement";
 import {
-  C2S,
+  C2S, OFFICE_SESSION_EXPIRED_CLOSE_CODE,
   EMOTES,
   S2C,
   AVATAR_IDS,
@@ -155,7 +155,9 @@ export class OfficeRoom extends Room {
   /** Live snapshots keyed by sessionId. The room is the source of truth. */
   private readonly players = new Map<string, PlayerSnapshot>();
   /** Server-only owner and authentication mode for each live socket. */
-  private readonly sessionUser = new Map<string, { userId: string; anonymousDev: boolean; canManageOffice?: boolean; accountIdEligible?: boolean }>();
+  private readonly sessionUser = new Map<string, { userId: string; anonymousDev: boolean; canManageOffice?: boolean; accountIdEligible?: boolean; expiresAt?: number }>();
+  private expiryTimer?: ReturnType<typeof setTimeout>;
+  private sweepingExpiry = false;
   // Covers pending joins too. A late completion for a previous socket with the
   // same session ID must never register, send to, or untrack its replacement.
   private readonly sessionClients = new Map<string, Client>();
@@ -231,6 +233,7 @@ export class OfficeRoom extends Room {
     // The room is the ONLY clock reader. Services get `now` from here.
     this.clock.setInterval(() => {
       const now = Date.now();
+      this.expireSessions(now);
       container.presence.tick(now);
       container.events.tick(now);
       // Sweep expired pairing codes (privacy: nothing stale lingers in memory).
@@ -298,10 +301,17 @@ export class OfficeRoom extends Room {
         const payload: BuildingUpdatedPayload = {
           activeBuildingId: building.id, building, floor: this.floorSnapshot(self, now),
         };
-        client.send(S2C.BUILDING_UPDATED, payload);
+        if (!this.deliver(client, S2C.BUILDING_UPDATED, payload)) {
+          // Expiry during the (potentially large) floor snapshot is normal
+          // departure, not a failed layout publication.
+          if (this.expired(id)) this.retireExpired(client);
+          else if (this.clientFor(id) === client) failed = true;
+        }
       } catch {
-        // One closed socket cannot suppress the rest of this room.
-        failed = true;
+        // A real still-current failure is reported; an expired/departed
+        // recipient cannot invalidate the newly published layout.
+        if (this.expired(id)) this.retireExpired(client);
+        else if (this.clientFor(id) === client) failed = true;
       }
     }
     if (failed) throw new Error("Layout delivery incomplete");
@@ -450,9 +460,62 @@ export class OfficeRoom extends Room {
   // Lifecycle
   // -------------------------------------------------------------------------
 
+  private expired(sessionId: string, now = Date.now()): boolean {
+    const expiry = this.sessionUser.get(sessionId)?.expiresAt;
+    return expiry !== undefined && expiry <= now;
+  }
+
   private owns(client: Client): boolean {
     return !this.disposed && client.state !== ClientState.LEAVING &&
-      this.sessionClients.get(client.sessionId) === client;
+      this.sessionClients.get(client.sessionId) === client && !this.expired(client.sessionId);
+  }
+
+  private expiryError(): ServerError {
+    return new ServerError(ErrorCode.AUTH_FAILED, "Your office session expired. Please sign in again.");
+  }
+
+  private checkDeadline(identity: AuthenticatedUser): void {
+    const expires = identity.sessionExpiresAt;
+    if (expires !== undefined && (!Number.isSafeInteger(expires) || expires <= Date.now())) throw this.expiryError();
+  }
+
+  /** One deadline timer per room. The periodic tick is a wall-clock backup,
+   * including after system clock jumps or a paused layout publication. */
+  private scheduleExpiry(): void {
+    if (this.sweepingExpiry) return;
+    if (this.expiryTimer) clearTimeout(this.expiryTimer);
+    this.expiryTimer = undefined;
+    if (this.disposed) return;
+    let earliest = Infinity;
+    for (const user of this.sessionUser.values()) {
+      if (user.expiresAt !== undefined) earliest = Math.min(earliest, user.expiresAt);
+    }
+    if (!Number.isFinite(earliest)) return;
+    // Node timers cannot represent a delay beyond the signed 32-bit range.
+    this.expiryTimer = setTimeout(() => this.expireSessions(Date.now()),
+      Math.min(2_147_483_647, Math.max(0, earliest - Date.now()))).unref();
+  }
+
+  private retireExpired(client: Client, now = Date.now()): void {
+    // A delayed old message must never close a replacement socket.
+    if (this.sessionClients.get(client.sessionId) !== client || !this.expired(client.sessionId, now)) return;
+    // Retire local membership before transport callback or any peer notification.
+    try { this.onLeave(client); }
+    catch { diagnostic("realtime.unavailable"); }
+    finally {
+      try { client.leave(OFFICE_SESSION_EXPIRED_CLOSE_CODE); } catch { /* already disconnected */ }
+    }
+  }
+
+  private expireSessions(now: number): void {
+    if (this.disposed) return;
+    this.sweepingExpiry = true;
+    try {
+      for (const client of this.sessionClients.values()) this.retireExpired(client, now);
+    } finally {
+      this.sweepingExpiry = false;
+      this.scheduleExpiry();
+    }
   }
 
   async onJoin(client: Client, options: unknown): Promise<void> {
@@ -474,6 +537,7 @@ export class OfficeRoom extends Room {
         throw new ServerError(ErrorCode.AUTH_FAILED, "Unable to sign in. Check your profile and try again.");
       }
       if (!this.owns(client)) throw cancelled();
+      this.checkDeadline(identity);
       try {
         await container.users.save({
           id: identity.userId,
@@ -485,13 +549,15 @@ export class OfficeRoom extends Room {
         throw this.unavailableJoin();
       }
       if (!this.owns(client)) throw cancelled();
+      this.checkDeadline(identity);
       // Recheck after the last await. A crossing or arrival must not enter
       // the gap between the occupancy read and durable installation.
       if (!container.layouts.admitting) throw this.unavailableJoin();
       if (container.layouts.paused) throw this.updatingOffice();
       try {
         if (this.registerPlayer(client, identity)) return;
-      } catch {
+      } catch (error) {
+        if (error instanceof ServerError && error.code === ErrorCode.AUTH_FAILED) throw error;
         throw this.unavailableJoin();
       }
       throw new ServerError(ErrorCode.APPLICATION_ERROR, "The entrance floor is full or unavailable. Please try again.");
@@ -514,12 +580,15 @@ export class OfficeRoom extends Room {
     // Resolve after the awaited adapters, against the currently active plan.
     const seat = container.arrivals.enter(this.building, identity.department, this.occupancy());
     if (!seat) return false;
+    this.checkDeadline(identity);
     this.homeSeat.set(client.sessionId, seat);
     this.sessionUser.set(client.sessionId, {
       userId: identity.userId, anonymousDev: identity.anonymousDev === true,
       canManageOffice: identity.canManageOffice === true,
       accountIdEligible: identity.accountIdEligible,
+      expiresAt: identity.sessionExpiresAt,
     });
+    this.scheduleExpiry();
 
     // Per-session rate-limit buckets (drop floods rather than fan them out).
     const now = Date.now();
@@ -563,6 +632,8 @@ export class OfficeRoom extends Room {
       snapshot.source = resolved.source;
     }
 
+    // Do not announce a member whose deadline passed during registration.
+    this.checkDeadline(identity);
     // Colyseus completes the matchmake/join response before the client wrapper
     // has a concrete Room instance to bind retained onMessage handlers to. Send
     // the first room messages on the next tick so the browser cannot miss the
@@ -582,7 +653,10 @@ export class OfficeRoom extends Room {
 
   private sendWelcome(client: Client): void {
     const id = client.sessionId;
-    if (this.clientFor(id) !== client || this.welcomed.has(id)) return;
+    if (this.clientFor(id) !== client || this.welcomed.has(id)) {
+      this.retireExpired(client);
+      return;
+    }
     const { active, paused, admitting } = container.layouts;
     if (!admitting) {
       this.onLeave(client);
@@ -608,6 +682,11 @@ export class OfficeRoom extends Room {
       building: this.buildingSummary(),
     };
     if (!this.deliver(client, S2C.WELCOME, welcome)) {
+      if (this.expired(id)) {
+        this.retireExpired(client);
+        return;
+      }
+      if (this.clientFor(id) !== client) return;
       this.onLeave(client);
       try { client.leave(4011); } catch { /* already disconnected */ }
       return;
@@ -633,6 +712,7 @@ export class OfficeRoom extends Room {
     this.playerRoom.delete(sessionId);
     this.players.delete(sessionId);
     this.sessionUser.delete(sessionId);
+    this.scheduleExpiry();
     this.homeSeat.delete(sessionId);
     this.meetingSlots.releaseEverywhere(sessionId);
     this.moveBuckets.delete(sessionId);
@@ -668,6 +748,8 @@ export class OfficeRoom extends Room {
   onDispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    if (this.expiryTimer) clearTimeout(this.expiryTimer);
+    this.expiryTimer = undefined;
     this.syncCourtClock();
     this.tables.clear();
     container.boards.disposeRoom(this);
@@ -699,67 +781,77 @@ export class OfficeRoom extends Room {
   // Message handlers (protocol)
   // -------------------------------------------------------------------------
 
+  private authorizedMessage<T>(type: string, handler: (client: Client, payload: T) => void): void {
+    this.onMessage(type, (client, payload: T) => {
+      if (!this.owns(client)) {
+        this.retireExpired(client);
+        return;
+      }
+      handler(client, payload);
+    });
+  }
+
   private registerMessageHandlers(): void {
-    this.onMessage(C2S.MOVE, (client, payload: MovePayload) => this.handleMove(client, payload));
-    this.onMessage(C2S.SET_STATUS, (client, payload: SetStatusPayload) =>
+    this.authorizedMessage(C2S.MOVE, (client, payload: MovePayload) => this.handleMove(client, payload));
+    this.authorizedMessage(C2S.SET_STATUS, (client, payload: SetStatusPayload) =>
       this.handleSetStatus(client, payload),
     );
-    this.onMessage(C2S.CHAT, (client, payload: ChatPayload) => this.handleChat(client, payload));
-    this.onMessage(C2S.EMOTE, (client, payload: EmotePayload) => this.handleEmote(client, payload));
-    this.onMessage(C2S.JOIN_EVENT, (client, payload: JoinEventPayload) =>
+    this.authorizedMessage(C2S.CHAT, (client, payload: ChatPayload) => this.handleChat(client, payload));
+    this.authorizedMessage(C2S.EMOTE, (client, payload: EmotePayload) => this.handleEmote(client, payload));
+    this.authorizedMessage(C2S.JOIN_EVENT, (client, payload: JoinEventPayload) =>
       this.handleJoinEvent(client, payload),
     );
-    this.onMessage(C2S.LEAVE_EVENT, (client, payload: JoinEventPayload) =>
+    this.authorizedMessage(C2S.LEAVE_EVENT, (client, payload: JoinEventPayload) =>
       this.handleLeaveEvent(client, payload),
     );
-    this.onMessage(C2S.JOIN_MEETING, (client, payload: JoinMeetingPayload) =>
+    this.authorizedMessage(C2S.JOIN_MEETING, (client, payload: JoinMeetingPayload) =>
       this.handleJoinMeeting(client, payload),
     );
-    this.onMessage(C2S.LEAVE_MEETING, (client, payload?: Partial<JoinMeetingPayload>) =>
+    this.authorizedMessage(C2S.LEAVE_MEETING, (client, payload?: Partial<JoinMeetingPayload>) =>
       this.handleLeaveMeeting(client, payload?.meetingId),
     );
-    this.onMessage(C2S.UPDATE_PROFILE, (client, payload: UpdateProfilePayload) =>
+    this.authorizedMessage(C2S.UPDATE_PROFILE, (client, payload: UpdateProfilePayload) =>
       this.handleUpdateProfile(client, payload),
     );
-    this.onMessage(C2S.SET_LOCATION_SYNC, (client, payload: SetLocationSyncPayload) =>
+    this.authorizedMessage(C2S.SET_LOCATION_SYNC, (client, payload: SetLocationSyncPayload) =>
       this.handleSetLocationSync(client, payload),
     );
-    this.onMessage(C2S.CALL_INVITE, (client, payload: CallInviteC2S) =>
+    this.authorizedMessage(C2S.CALL_INVITE, (client, payload: CallInviteC2S) =>
       this.handleCallInvite(client, payload),
     );
-    this.onMessage(C2S.CALL_ANSWER, (client, payload: CallAnswerC2S) =>
+    this.authorizedMessage(C2S.CALL_ANSWER, (client, payload: CallAnswerC2S) =>
       this.handleCallAnswer(client, payload),
     );
-    this.onMessage(C2S.CALL_JOIN, (client, payload: CallJoinC2S) =>
+    this.authorizedMessage(C2S.CALL_JOIN, (client, payload: CallJoinC2S) =>
       this.handleCallJoin(client, payload),
     );
-    this.onMessage(C2S.CALL_START_ROOM, (client, payload: CallStartRoomC2S) =>
+    this.authorizedMessage(C2S.CALL_START_ROOM, (client, payload: CallStartRoomC2S) =>
       this.handleCallStartRoom(client, payload),
     );
-    this.onMessage(C2S.CALL_LEAVE, (client, payload: CallLeaveC2S) =>
+    this.authorizedMessage(C2S.CALL_LEAVE, (client, payload: CallLeaveC2S) =>
       this.handleCallLeave(client, payload),
     );
-    this.onMessage(C2S.RTC_SIGNAL, (client, payload: RtcSignalC2S) =>
+    this.authorizedMessage(C2S.RTC_SIGNAL, (client, payload: RtcSignalC2S) =>
       this.handleRtcSignal(client, payload),
     );
-    this.onMessage(C2S.WHITEBOARD_OPEN, (client, payload: WhiteboardOpenC2S) =>
+    this.authorizedMessage(C2S.WHITEBOARD_OPEN, (client, payload: WhiteboardOpenC2S) =>
       this.handleWhiteboardOpen(client, payload),
     );
-    this.onMessage(C2S.WHITEBOARD_CONFIRM, (client, payload: WhiteboardConfirmC2S) =>
+    this.authorizedMessage(C2S.WHITEBOARD_CONFIRM, (client, payload: WhiteboardConfirmC2S) =>
       this.handleWhiteboardConfirm(client, payload),
     );
-    this.onMessage(C2S.WHITEBOARD_CLOSE, (client, payload: WhiteboardCloseC2S) =>
+    this.authorizedMessage(C2S.WHITEBOARD_CLOSE, (client, payload: WhiteboardCloseC2S) =>
       this.handleWhiteboardClose(client, payload),
     );
-    this.onMessage(C2S.WHITEBOARD_UPDATE, (client, payload: WhiteboardUpdateC2S) =>
+    this.authorizedMessage(C2S.WHITEBOARD_UPDATE, (client, payload: WhiteboardUpdateC2S) =>
       this.handleWhiteboardUpdate(client, payload),
     );
-    this.onMessage(C2S.WHITEBOARD_CLEAR, (client, payload: WhiteboardClearC2S) =>
+    this.authorizedMessage(C2S.WHITEBOARD_CLEAR, (client, payload: WhiteboardClearC2S) =>
       this.handleWhiteboardClear(client, payload),
     );
-    this.onMessage(C2S.JOIN_GAME, (client, payload: any) => this.handleJoinGame(client, payload));
-    this.onMessage(C2S.LEAVE_GAME, (client, payload: any) => this.handleLeaveGame(client, payload));
-    this.onMessage(C2S.GAME_INPUT, (client, payload: any) => this.handleGameInput(client, payload));
+    this.authorizedMessage(C2S.JOIN_GAME, (client, payload: any) => this.handleJoinGame(client, payload));
+    this.authorizedMessage(C2S.LEAVE_GAME, (client, payload: any) => this.handleLeaveGame(client, payload));
+    this.authorizedMessage(C2S.GAME_INPUT, (client, payload: any) => this.handleGameInput(client, payload));
 
     // Tolerate unknown / forward-compatible message types. Without a "*" handler
     // Colyseus disconnects the client (code 4002) on any unrecognised type, so a
@@ -793,7 +885,7 @@ export class OfficeRoom extends Room {
       if (payload && !matchesView(floorId, this.layout.revision, payload)) {
         tp.supersededBy = { revision: this.layout.revision, floorId };
       }
-      client.send(S2C.PLAYER_TELEPORTED, tp);
+      this.deliver(client, S2C.PLAYER_TELEPORTED, tp);
       return;
     }
 
@@ -811,7 +903,7 @@ export class OfficeRoom extends Room {
       );
       if (!land) {
         const correction: PlayerTeleportedPayload = { sessionId: client.sessionId, x: snap.x, y: snap.y };
-        client.send(S2C.PLAYER_TELEPORTED, correction);
+        this.deliver(client, S2C.PLAYER_TELEPORTED, correction);
         this.unavailable(client, "That landing is full or unavailable. Please try again.");
         return;
       }
@@ -867,7 +959,7 @@ export class OfficeRoom extends Room {
 
     this.refreshRoom(client.sessionId);
     // Tell the mover about their new surroundings (full re-sync of the floor).
-    client.send(S2C.FLOOR_CHANGED, this.floorSnapshot(snap, now));
+    this.deliver(client, S2C.FLOOR_CHANGED, this.floorSnapshot(snap, now));
   }
 
   private handleSetStatus(client: Client, payload: SetStatusPayload): void {
@@ -969,7 +1061,7 @@ export class OfficeRoom extends Room {
     if (request !== undefined && request !== "network" && request !== "pair") return;
     const reject = (status: "denied" | "busy") => {
       const notice: FloorSyncCodePayload = { code: "", status, consentId };
-      client.send(S2C.FLOOR_SYNC_CODE, notice);
+      this.deliver(client, S2C.FLOOR_SYNC_CODE, notice);
     };
     // A queued retry or refresh can never enable sync after withdrawal.
     if ((request && !current) || (current && current.id !== consentId)) return reject("denied");
@@ -994,7 +1086,7 @@ export class OfficeRoom extends Room {
         this.broadcastToFloor(snap.floorId ?? this.groundFloorId, S2C.LOCATION, location);
         if (blocked) return "blocked";
       },
-      notify: payload => client.send(S2C.FLOOR_SYNC_CODE, payload),
+      notify: payload => { this.deliver(client, S2C.FLOOR_SYNC_CODE, payload); },
     }, consentId);
     this.floorConsents.set(id, consent);
     consent.request("network");
@@ -1108,7 +1200,7 @@ export class OfficeRoom extends Room {
     this.moveTo(client, snap, seat);
     container.presence.tick(now);
     const confirmed: MeetingSeatPayload = { meetingId, joined: true };
-    client.send(S2C.MEETING_SEAT, confirmed);
+    this.deliver(client, S2C.MEETING_SEAT, confirmed);
   }
 
   private handleLeaveMeeting(client: Client, requestedId?: string): void {
@@ -1122,7 +1214,7 @@ export class OfficeRoom extends Room {
     container.presence.activity(client.sessionId, Date.now());
     this.meetingSlots.release(meetingId, client.sessionId);
     const confirmed: MeetingSeatPayload = { meetingId, joined: false };
-    client.send(S2C.MEETING_SEAT, confirmed);
+    this.deliver(client, S2C.MEETING_SEAT, confirmed);
     const home = this.homeSeat.get(client.sessionId);
     const seat = home && container.arrivals.returnHome(this.building, home, this.occupancy(client.sessionId));
     if (!seat) {
@@ -1176,14 +1268,14 @@ export class OfficeRoom extends Room {
 
   /** Snapshot copy of every connected player (admin REST read model). */
   listPlayers(): PlayerSnapshot[] {
-    return Array.from(this.players.values()).map((p) => ({ ...p }));
+    return Array.from(this.players.values()).filter(p => !this.expired(p.sessionId)).map((p) => ({ ...p }));
   }
 
   /** Other players (excluding `sessionId`) currently on `floorId`. */
   private othersOnFloor(sessionId: string, floorId: string): PlayerSnapshot[] {
     const out: PlayerSnapshot[] = [];
     for (const [id, p] of this.players) {
-      if (id === sessionId) continue;
+      if (id === sessionId || this.expired(id)) continue;
       if ((p.floorId ?? this.groundFloorId) !== floorId) continue;
       out.push({ ...p });
     }
@@ -1232,10 +1324,19 @@ export class OfficeRoom extends Room {
     };
   }
 
+  /** App-wide messages (admin notices and shutdown) use the same final
+   * ownership/deadline gate as floor and private messages. Never use the
+   * transport's inherited broadcast for authenticated office data. */
+  broadcastToLive(type: string, message: unknown): void {
+    for (const client of this.sessionClients.values()) {
+      if (this.clientFor(client.sessionId) === client) this.deliver(client, type, message);
+    }
+  }
+
   // A transport failure is local to its recipient. Never log payloads or
   // socket details and never allow a broken peer to interrupt room cleanup.
   private deliver(client: Client | undefined, type: string, message: unknown): boolean {
-    if (!client) return false;
+    if (!client || !this.owns(client)) return false;
     try {
       client.send(type, message);
       return true;
