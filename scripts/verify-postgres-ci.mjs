@@ -25,6 +25,13 @@ const required = new Map([
     "serializes actual concurrent grant intent CAS through the durable authority subject lock",
     "fails closed when encrypted storage is corrupted, never accepting plaintext as a legacy migration",
   ]],
+  ["src/auth/calendar/owned-calendar-grant-schema.postgres.test.ts", [
+    "accepts the exact grant schema and unmodified authority schema without reading or changing private synthetic rows",
+    "rejects malformed grant catalog: unexpected cross-table FK",
+    "rejects malformed grant catalog: broadened partial predicate",
+    "rejects malformed grant catalog: extra dropped column",
+    "rejects noncanonical search path and temporary shadows without reading the temporary relation",
+  ]],
   ["src/deployment/admission-gate.test.ts", ["blocks actual HTTP, matchmaking and raw websocket upgrades", "lingering open permit"]],
   ["src/deployment/startup-durable.postgres.test.ts", ["held migration startup", "held identity startup", "held layout startup"]],
 ]);
@@ -38,7 +45,8 @@ export function verifyPostgresReport(report) {
     const file = report.testResults.find(entry => String(entry.name).replaceAll("\\", "/").endsWith("/" + path));
     const cases = file?.assertionResults;
     const minimum = path.endsWith("/office-authority-schema.postgres.test.ts") ? 20 :
-      path.endsWith("/owned-calendar-grants.postgres.test.ts") ? 7 : 1;
+      path.endsWith("/owned-calendar-grants.postgres.test.ts") ? 7 :
+      path.endsWith("/owned-calendar-grant-schema.postgres.test.ts") ? 19 : 1;
     if (!Array.isArray(cases) || cases.length < minimum || cases.some(result => result.status !== "passed") ||
         markers.some(marker => !cases.some(result => String(result.fullName).includes(marker)))) {
       throw Error("Missing executed PostgreSQL coverage: " + path);
