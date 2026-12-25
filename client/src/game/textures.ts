@@ -220,15 +220,7 @@ function drawChecker(ctx: CanvasRenderingContext2D, style: FloorStyle, seed: num
   if (variant === 2) px(ctx, 4 + (seed % 16), 20, 8, 1, style.accent);
 }
 
-function drawFloorVariant(
-  scene: Phaser.Scene,
-  baseKey: string,
-  style: FloorStyle,
-  seed: number,
-  variant: number,
-): void {
-  const key = TEX.floorVariant(baseKey, variant);
-  const { tex, ctx } = makeCanvas(scene, key, TILE, TILE);
+function paintFloorVariant(ctx: CanvasRenderingContext2D, style: FloorStyle, seed: number, variant: number) {
   switch (style.kind) {
     case "carpet":
       drawCarpet(ctx, style, seed, variant);
@@ -246,13 +238,6 @@ function drawFloorVariant(
   // Faint inner border to imply a seam between tiles.
   ctx.strokeStyle = "rgba(0,0,0,0.06)";
   ctx.strokeRect(0.5, 0.5, TILE - 1, TILE - 1);
-  tex.refresh();
-}
-
-function drawFloor(scene: Phaser.Scene, baseKey: string, style: FloorStyle, seed: number): void {
-  for (let v = 0; v < FLOOR_VARIANTS; v++) {
-    drawFloorVariant(scene, baseKey, style, seed, v);
-  }
 }
 
 // ---------------------------------------------------------------------------
@@ -280,16 +265,13 @@ function drawWallBase(ctx: CanvasRenderingContext2D): number {
   return topH;
 }
 
-function drawWall(scene: Phaser.Scene): void {
-  const { tex, ctx } = makeCanvas(scene, TEX.wall, TILE, TILE);
+function paintWall(ctx: CanvasRenderingContext2D): void {
   drawWallBase(ctx);
   ctx.strokeStyle = WALL_OUTLINE;
   ctx.strokeRect(0.5, 0.5, TILE - 1, TILE - 1);
-  tex.refresh();
 }
 
-function drawWindowWall(scene: Phaser.Scene): void {
-  const { tex, ctx } = makeCanvas(scene, TEX.wallWindow, TILE, TILE);
+function paintWindowWall(ctx: CanvasRenderingContext2D): void {
   drawWallBase(ctx);
   // Carve a window into the front face: sky gradient behind a frame.
   const fx = 4, fy = 4, fw = TILE - 8, fh = TILE - 11;
@@ -310,7 +292,39 @@ function drawWindowWall(scene: Phaser.Scene): void {
   ctx.globalAlpha = 1;
   ctx.strokeStyle = WALL_OUTLINE;
   ctx.strokeRect(0.5, 0.5, TILE - 1, TILE - 1);
-  tex.refresh();
+}
+
+/** Canvas2D recipes shared by the live game and the standalone map editor.
+ * Only keys, closures and styles are allocated here, never canvas backings. */
+function materialPainters() {
+  const painters = new Map<string, (ctx: CanvasRenderingContext2D) => void>();
+  function floor(key: string, style: FloorStyle, seed: number) {
+    for (let v = 0; v < FLOOR_VARIANTS; v++) {
+      painters.set(TEX.floorVariant(key, v), ctx => paintFloorVariant(ctx, style, seed, v));
+    }
+  }
+  floor(TEX.hallwayFloor, HALLWAY_FLOOR, 1);
+  floor(TEX.receptionFloor, RECEPTION_FLOOR, 2);
+  floor(TEX.meetingFloor, MEETING_FLOOR, 3);
+  floor(TEX.coffeeFloor, COFFEE_FLOOR, 4);
+  floor(TEX.loungeFloor, LOUNGE_FLOOR, 5);
+  let seed = 6;
+  for (const dept of Object.keys(DEPARTMENT_FLOOR) as Department[]) {
+    floor(TEX.departmentFloor(dept), DEPARTMENT_FLOOR[dept], seed++);
+  }
+  painters.set(TEX.wall, paintWall);
+  painters.set(TEX.wallWindow, paintWindowWall);
+  return painters;
+}
+
+export const mapMaterials: ReadonlyMap<string, (ctx: CanvasRenderingContext2D) => void> = materialPainters();
+
+export function installMapMaterials(scene: Phaser.Scene) {
+  for (const [key, paint] of mapMaterials) {
+    const { tex, ctx } = makeCanvas(scene, key, TILE, TILE);
+    paint(ctx);
+    tex.refresh();
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -694,20 +708,7 @@ function registerAnimations(scene: Phaser.Scene, id: AvatarId): void {
 // ---------------------------------------------------------------------------
 
 export function buildAllTextures(scene: Phaser.Scene): void {
-  // Floors (3 deterministic variants each).
-  drawFloor(scene, TEX.hallwayFloor, HALLWAY_FLOOR, 1);
-  drawFloor(scene, TEX.receptionFloor, RECEPTION_FLOOR, 2);
-  drawFloor(scene, TEX.meetingFloor, MEETING_FLOOR, 3);
-  drawFloor(scene, TEX.coffeeFloor, COFFEE_FLOOR, 4);
-  drawFloor(scene, TEX.loungeFloor, LOUNGE_FLOOR, 5);
-  let deptSeed = 6;
-  for (const dept of Object.keys(DEPARTMENT_FLOOR) as Department[]) {
-    drawFloor(scene, TEX.departmentFloor(dept), DEPARTMENT_FLOOR[dept], deptSeed++);
-  }
-
-  // Walls.
-  drawWall(scene);
-  drawWindowWall(scene);
+  installMapMaterials(scene);
 
   // Furniture (+ flicker alt frames where applicable).
   installFurniture(scene, (Object.keys(FURNITURE_SPECS) as FurnitureKind[]).map(nativeFrame));
