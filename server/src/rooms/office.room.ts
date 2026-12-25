@@ -75,10 +75,8 @@ import {
   type WhiteboardCloseC2S,
   type WhiteboardUpdateC2S,
   type WhiteboardClearC2S,
-  type WhiteboardStateChunkS2C,
-  type WhiteboardUpdateS2C,
-  type WhiteboardClearS2C,
-  type WhiteboardElement,
+  type WhiteboardRejectedS2C,
+  BOARD_LIMITS,
   areaAt,
   type SocialEvent,
   type ToastPayload,
@@ -142,9 +140,8 @@ const RTC_SIGNAL_WINDOW_MS = 1000;
 // plenty while still bounding abuse.
 const WB_RATE = 30;
 const WB_WINDOW_MS = 1000;
-const WB_MAX_ELEMENTS_PER_MSG = 2000; // cap a single update batch
-const WB_MAX_ELEMENT_BYTES = 131072; // 128KB — fits long freedraw strokes (points + pressures)
-const WB_DEPARTMENTS = new Set<string>(DEPARTMENTS);
+const WB_DEPARTMENTS: ReadonlySet<string> = new Set(DEPARTMENTS);
+function knownBoard(board: string): board is Department { return WB_DEPARTMENTS.has(board); }
 
 function indexPublication({ building, revision }: PublishedLayout) {
   return { ...indexFloors(building), revision };
@@ -199,8 +196,8 @@ export class OfficeRoom extends Room {
   private readonly rtcBuckets = new Map<string, TokenBucket>();
   /** Per-session whiteboard-stroke bucket (created on join). */
   private readonly wbBuckets = new Map<string, TokenBucket>();
-  /** board (department) -> sessionIds currently viewing it (broadcast targets). */
-  private readonly wbSubs = new Map<string, Set<string>>();
+  private readonly wbOpens = new Map<string, TokenBucket>();
+  private readonly wbNotices = new Map<string, TokenBucket>();
   /** sessionId -> `${floorId}\0${areaName}` of the MEETING_ROOM they stand in, or null. */
   private readonly playerRoom = new Map<string, string | null>();
 
@@ -298,7 +295,7 @@ export class OfficeRoom extends Room {
       people,
       meetings: this.meetingSlots.destinations(),
       games: [...this.games.values(), ...this.tables.occupied()].filter(g => g.player1 || g.player2).map(g => g.type),
-      boards: DEPARTMENTS.filter(board => this.wbSubs.get(board)?.size),
+      boards: container.boards.dependencies(this),
     };
   }
 
@@ -562,6 +559,8 @@ export class OfficeRoom extends Room {
     this.actionBuckets.set(client.sessionId, new TokenBucket(ACTION_RATE, ACTION_WINDOW_MS, now));
     this.rtcBuckets.set(client.sessionId, new TokenBucket(RTC_SIGNAL_RATE, RTC_SIGNAL_WINDOW_MS, now));
     this.wbBuckets.set(client.sessionId, new TokenBucket(WB_RATE, WB_WINDOW_MS, now));
+    this.wbOpens.set(client.sessionId, new TokenBucket(3, 5_000, now));
+    this.wbNotices.set(client.sessionId, new TokenBucket(6, 1_000, now));
 
     const snapshot: PlayerSnapshot = {
       sessionId: client.sessionId,
@@ -670,9 +669,9 @@ export class OfficeRoom extends Room {
     this.actionBuckets.delete(sessionId);
     this.rtcBuckets.delete(sessionId);
     this.wbBuckets.delete(sessionId);
-    // Drop this session from every whiteboard it was viewing (no broadcast
-    // needed — viewers are not shown a live presence list of the board).
-    for (const subs of this.wbSubs.values()) subs.delete(sessionId);
+    this.wbOpens.delete(sessionId);
+    this.wbNotices.delete(sessionId);
+    container.boards.close(client);
     this.joining.delete(sessionId);
 
     container.presence.untrack(sessionId);
@@ -702,6 +701,7 @@ export class OfficeRoom extends Room {
     this.disposed = true;
     this.syncCourtClock();
     this.tables.clear();
+    container.boards.disposeRoom(this);
     this.detachLayout?.();
     this.detachLayout = undefined;
     for (const id of this.poolAiTimers.keys()) this.cancelPoolTurn(id);
@@ -1567,86 +1567,60 @@ export class OfficeRoom extends Room {
   // the full board. PRIVACY: only the drawing is kept — never who drew what.
   // -------------------------------------------------------------------------
 
-  /** Subscriber set for a board (created on first open). */
-  private wbSubscribers(board: string): Set<string> {
-    let set = this.wbSubs.get(board);
-    if (!set) {
-      set = new Set();
-      this.wbSubs.set(board, set);
-    }
-    return set;
-  }
-
-  /** Send to every HUMAN client currently viewing `board` except `exceptId`. */
-  private broadcastToBoard(board: string, exceptId: string | null, type: string, message: unknown): void {
-    const subs = this.wbSubs.get(board);
-    if (!subs) return;
-    for (const c of this.clients) {
-      if (this.clientFor(c.sessionId) !== c) continue;
-      if (c.sessionId === exceptId) continue;
-      if (subs.has(c.sessionId)) c.send(type, message);
-    }
+  private rejectBoard(client: Client, board: Department, action: WhiteboardRejectedS2C["action"],
+    reason: WhiteboardRejectedS2C["reason"]): void {
+    if (!this.allow(this.wbNotices, client)) return;
+    const out: WhiteboardRejectedS2C = { board, action, reason };
+    this.deliver(client, S2C.WHITEBOARD_REJECTED, out);
   }
 
   private handleWhiteboardOpen(client: Client, payload: WhiteboardOpenC2S): void {
-    if (!this.allow(this.actionBuckets, client)) return;
-    if (this.layoutBusy(client)) return;
     const board = payload?.board;
-    if (!WB_DEPARTMENTS.has(board)) return;
-    const snap = this.players.get(client.sessionId);
-    if (!snap || snap.isNpc) return;
-    this.wbSubscribers(board).add(client.sessionId);
-
-    const elements = container.whiteboard.elements(board);
-    const CHUNK_SIZE = 400; // Elements per chunk, safe for WebSocket limit
-    const totalChunks = Math.ceil(elements.length / CHUNK_SIZE) || 1;
-
-    for (let i = 0; i < totalChunks; i++) {
-      const chunk: WhiteboardStateChunkS2C = {
-        board,
-        chunkIndex: i,
-        totalChunks,
-        elements: elements.slice(i * CHUNK_SIZE, (i + 1) * CHUNK_SIZE),
-      };
-      client.send(S2C.WHITEBOARD_STATE_CHUNK, chunk);
+    if (!knownBoard(board) || this.clientFor(client.sessionId) !== client) return;
+    container.boards.close(client);
+    if (!this.allow(this.actionBuckets, client) || !this.allow(this.wbOpens, client)) {
+      return this.rejectBoard(client, board, "open", "rate");
     }
+    if (this.layoutBusy(client)) return this.rejectBoard(client, board, "open", "busy");
+
+    // A new snapshot must not queue behind another large drawing. ws.send
+    // silently skips closed transports, so check readiness before each chunk.
+    const socket = client.ref as { readyState?: number; bufferedAmount?: number } | undefined;
+    if ((socket?.bufferedAmount ?? 0) > BOARD_LIMITS.frameBytes) {
+      return this.rejectBoard(client, board, "open", "delivery");
+    }
+    const failure = container.boards.open({
+      room: this, key: client,
+      deliver: (type, message) => {
+        if (this.clientFor(client.sessionId) !== client) return false;
+        if (socket?.readyState !== undefined && socket.readyState !== 1) return false;
+        const limit = type === S2C.WHITEBOARD_REJECTED ? BOARD_LIMITS.boardBytes + BOARD_LIMITS.frameBytes
+          : BOARD_LIMITS.boardBytes;
+        return (socket?.bufferedAmount ?? 0) <= limit && this.deliver(client, type, message);
+      },
+    }, board);
+    if (failure) this.rejectBoard(client, board, "open", failure);
   }
 
   private handleWhiteboardClose(client: Client, payload: WhiteboardCloseC2S): void {
-    if (this.clientFor(client.sessionId) !== client) return;
-    const board = payload?.board;
-    if (typeof board !== "string") return;
-    this.wbSubs.get(board)?.delete(client.sessionId);
+    if (this.clientFor(client.sessionId) !== client || !knownBoard(payload?.board)) return;
+    container.boards.close(client, payload.board);
   }
 
   private handleWhiteboardUpdate(client: Client, payload: WhiteboardUpdateC2S): void {
-    if (!this.allow(this.wbBuckets, client)) return;
     const board = payload?.board;
-    if (!WB_DEPARTMENTS.has(board)) return;
-    const snap = this.players.get(client.sessionId);
-    if (!snap || snap.isNpc) return;
-    // Must be a viewer of the board to edit it (open it first).
-    if (!this.wbSubs.get(board)?.has(client.sessionId)) return;
-    const elements = sanitizeElements(payload?.elements);
-    if (elements.length === 0) return;
-    // Merge by version; only rebroadcast what actually changed (drops echoes).
-    const applied = container.whiteboard.applyElements(board, elements);
-    if (applied.length === 0) return;
-    const out: WhiteboardUpdateS2C = { board, elements: applied };
-    this.broadcastToBoard(board, client.sessionId, S2C.WHITEBOARD_UPDATE, out);
+    if (!knownBoard(board)) return;
+    if (!this.allow(this.wbBuckets, client)) return this.rejectBoard(client, board, "update", "rate");
+    const failure = container.boards.update(client, board, payload.elements);
+    if (failure) this.rejectBoard(client, board, "update", failure);
   }
 
   private handleWhiteboardClear(client: Client, payload: WhiteboardClearC2S): void {
-    if (!this.allow(this.actionBuckets, client)) return;
     const board = payload?.board;
-    if (!WB_DEPARTMENTS.has(board)) return;
-    const snap = this.players.get(client.sessionId);
-    if (!snap || snap.isNpc) return;
-    if (!this.wbSubs.get(board)?.has(client.sessionId)) return;
-    container.whiteboard.clear(board);
-    const out: WhiteboardClearS2C = { board };
-    // Include the sender so every viewer (incl. the clearer's other tabs) resets.
-    this.broadcastToBoard(board, null, S2C.WHITEBOARD_CLEAR, out);
+    if (!knownBoard(board)) return;
+    if (!this.allow(this.actionBuckets, client)) return this.rejectBoard(client, board, "clear", "rate");
+    const failure = container.boards.clear(client, board);
+    if (failure) this.rejectBoard(client, board, "clear", failure);
   }
 
   // -------------------------------------------------------------------------
@@ -1908,33 +1882,6 @@ function manhattan(ax: number, ay: number, bx: number, by: number): number {
 
 function isValidDir(dir: unknown): dir is Direction {
   return dir === "up" || dir === "down" || dir === "left" || dir === "right";
-}
-
-/**
- * Validate an inbound batch of Excalidraw elements before merging/broadcasting.
- * We treat each element as opaque JSON but REQUIRE the reconcile keys (string
- * id, finite numeric version) and bound the batch + per-element size so a
- * malicious client cannot inject huge payloads. Malformed elements are dropped
- * individually; the surviving ones are returned.
- */
-function sanitizeElements(raw: unknown): WhiteboardElement[] {
-  if (!Array.isArray(raw)) return [];
-  const out: WhiteboardElement[] = [];
-  for (const item of raw.slice(0, WB_MAX_ELEMENTS_PER_MSG)) {
-    if (!item || typeof item !== "object") continue;
-    const el = item as Partial<WhiteboardElement>;
-    if (typeof el.id !== "string" || el.id.length === 0 || el.id.length > 64) continue;
-    if (typeof el.version !== "number" || !Number.isFinite(el.version)) continue;
-    let size = 0;
-    try {
-      size = JSON.stringify(item).length;
-    } catch {
-      continue; // not serializable (circular / BigInt) — reject
-    }
-    if (size > WB_MAX_ELEMENT_BYTES) continue;
-    out.push(item as WhiteboardElement);
-  }
-  return out;
 }
 
 const EMOTE_SET: ReadonlySet<string> = new Set(EMOTES);
