@@ -333,9 +333,10 @@ confirming a new check-out. The office never resubmits a previous action.
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `DATABASE_URL` | _(unset)_ | Postgres users and versioned office layouts. A configured outage enables temporary drafts and disables publication. |
+| `DATABASE_URL` | _(unset)_ | Postgres users and versioned office layouts; required for enterprise. Legacy/demo configured outages isolate temporary drafts and disable publication; enterprise refuses temporary startup. |
 | `AUTO_MIGRATE` | `true` (when DB set) | Bootstrap fresh users and initialize office layouts. Existing user tables require explicit maintenance. |
-| `DATABASE_SSL` | `require` | Postgres TLS mode: `require`, `no-verify`, or `disable`. |
+| `DATABASE_SSL` | Enterprise: verified TLS; legacy/demo: unset | Enterprise accepts `require` or `verify-full` (both verify certificate/host), or explicit `disable` only on literal loopback. Legacy URL/driver options remain compatible; use TLS for remote storage. |
+| `DATABASE_SSL_CA_FILE` | _(unset)_ | Optional enterprise trusted PEM CA bundle for the intended database. Omit for the Node trust store. |
 | `REDIS_URL` | _(unset)_ | Persists Google Calendar grants. If Redis is unreachable at startup, the server warns and uses memory. |
 
 ```bash
@@ -354,8 +355,9 @@ connection cannot release it. After an unclean shutdown, verify the old process
 has stopped before removing its exact registration.
 
 Use `GET /api/ready` to decide whether to route office traffic. A configured
-database fallback serves a separate temporary office with a 503 readiness
-response. `GET /api/health` reports liveness and includes a `ready` flag.
+database fallback in legacy/demo serves a separate temporary office with a 503 readiness
+response. Enterprise requires a validated durable configuration and refuses to
+bind if PostgreSQL connection, user schema, or layout startup fails. `GET /api/health` reports liveness and includes a `ready` flag.
 An intentional zero-config launch remains ready. When authenticated entry is
 required, readiness also requires an available locally configured sign-in method;
 it does not make a live request to your identity provider.
@@ -458,7 +460,11 @@ event via REST → join event → teleport + `BREAK` → schedule meeting → `M
 ### Optional PostgreSQL repository tests
 
 The normal test run uses an in-memory repository and a recording database
-boundary. It needs no database. To exercise the real PostgreSQL repository,
+boundary. It needs no database. The separate `postgres-contract` CI job
+provisions an isolated PostgreSQL service and least-privileged roles (including
+a CREATE-denied role), runs each real repository/maintenance/layout/authority
+suite, and fails if an expected live test was skipped. It uses no application
+credentials or existing database; the hosted runner disposes of its service. To exercise the real PostgreSQL repository,
 create a disposable database with a dedicated test role allowed to connect and
 create schemas and temporary tables. Keep that role separate from the service
 account and deny it write access to unrelated data.
@@ -480,6 +486,28 @@ executes production migrations. A change to `server/db/init.sql` stops the
 fixture until its exact content is reviewed. Only update the test pin after
 checking that every statement is transactional and scoped to that schema.
 A test of committed state across connections needs its own disposable database.
+For the layout and identity suites, use the dedicated URLs documented in
+[layout storage](docs/layout-storage.md#disposable-integration-tests) and
+[user schema](docs/user-schema.md#disposable-integration-tests). The committed
+authority contention fixture uses `TEST_AUTHORITY_DATABASE_URL` only on
+`127.0.0.1` or `::1` in a separate `pixeloffice_authority_test_<suffix>`
+database with CREATE and TEMPORARY permissions. It exercises real independent
+transactions and leaves its verified private schemas for disposal of that
+database. The basic authority fixture uses the rollback-only
+`TEST_DATABASE_URL` and also requires a literal loopback endpoint. The actual
+enterprise entry/admission socket tests require a separate
+`TEST_ENTERPRISE_DATABASE_URL` on literal loopback in a
+`pixeloffice_enterprise_test_<suffix>` database, with a non-superuser
+`po_enterprise_<suffix>` role and an empty schema of the same role name as its
+default current schema. The entry bootstraps its real user/layout migrations
+inside that fixture. The actual startup lock-failure cases use another independent
+`TEST_ENTERPRISE_STARTUP_DATABASE_URL` with a literal-loopback
+`pixeloffice_startup_test_<suffix>` database, non-superuser
+`po_startup_<suffix>` role and its own default role-named schema; they hold
+only the fixture migration/identity/layout locks while real entry processes
+must fail closed. The dedicated CI job provisions and runs these cases;
+the no-database run skips them, while pure gate tests still run.
+Never set any test variable to a production storage service.
 
 ### Docker
 

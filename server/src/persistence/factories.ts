@@ -4,8 +4,8 @@
 // These functions encapsulate ALL the selection + graceful-degradation logic so
 // the container change stays tiny:
 //   - DATABASE_URL set & reachable  -> PostgresUserRepository (migrated)
-//   - DATABASE_URL set but DOWN     -> warn + InMemoryUserRepository (fallback)
-//   - DATABASE_URL unset            -> InMemoryUserRepository (zero-config path)
+//   - DATABASE_URL set but DOWN     -> legacy/demo isolated fallback; enterprise refusal
+//   - DATABASE_URL unset            -> InMemoryUserRepository only outside enterprise
 //   - REDIS_URL set & reachable     -> Redis for Calendar grants
 //   - REDIS_URL unset or down       -> in-memory grants
 // The container retains the connections for shutdown.
@@ -13,6 +13,7 @@
 
 import { diagnostic } from "../logging/logger";
 import { Database } from "./database";
+import { EnterpriseStorageError } from "./enterprise-database-config";
 import { inspectUserSchema } from "./user-schema";
 import { RedisStore } from "./redis";
 import {
@@ -30,18 +31,25 @@ export interface UserRepositoryResult {
 
 /**
  * Pick the user repository. Tries Postgres when DATABASE_URL is set (health
- * check + migrate); on any failure logs a clear warning and returns in-memory.
+ * check + migrate); legacy/demo can use isolated fallback after failure.
+ * Enterprise requires the durable, fully ready user schema.
  */
 export async function createUserRepository(
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<UserRepositoryResult> {
+  const enterprise = env.OFFICE_DEPLOYMENT_PROFILE === "enterprise";
   const database = Database.fromEnv(env);
   if (!database) {
+    if (enterprise) throw new EnterpriseStorageError("connection");
     return { repository: new InMemoryUserRepository(), database: null, backend: "memory" };
   }
 
   const ok = await database.health();
   if (!ok) {
+    if (enterprise) {
+      await safeEnd(database);
+      throw new EnterpriseStorageError("connection");
+    }
     console.warn(
       "[PixelOffice] DATABASE_URL is set but Postgres is unreachable — " +
         "falling back to in-memory user storage (the office keeps working).",
@@ -53,17 +61,22 @@ export async function createUserRepository(
   try {
     await database.migrate();
   } catch {
-    diagnostic("postgres.migration_fallback");
     await safeEnd(database);
+    if (enterprise) throw new EnterpriseStorageError("migration");
+    diagnostic("postgres.migration_fallback");
     return { repository: new InMemoryUserRepository(false), database: null, backend: "memory" };
   }
 
-  console.log("[PixelOffice] using PostgreSQL user storage.");
   const schema = await inspectUserSchema(database).catch(() => null);
   const ready = schema?.state === "ready";
   if (!ready) {
+    if (enterprise) {
+      await safeEnd(database);
+      throw new EnterpriseStorageError("identity-schema");
+    }
     console.warn("[PixelOffice] Invitation address storage unavailable. Check the user schema before enabling company SSO.");
   }
+  console.log("[PixelOffice] using PostgreSQL user storage.");
   return { repository: new PostgresUserRepository(database, ready), database, backend: "postgres" };
 }
 

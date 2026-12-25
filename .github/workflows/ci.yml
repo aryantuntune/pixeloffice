@@ -43,3 +43,59 @@ jobs:
 
       - name: Smoke test (wire protocol)
         run: npm run smoke
+
+  postgres-contract:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: pixeloffice_ci_admin
+          POSTGRES_PASSWORD: pixeloffice-fixture-${{ github.run_id }}-${{ github.run_attempt }}
+          POSTGRES_DB: postgres
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd "pg_isready -U pixeloffice_ci_admin -d postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Install locked dependencies
+        run: npm ci
+
+      - name: Provision isolated least-privileged fixture databases
+        env:
+          PIXELOFFICE_DISPOSABLE_PG_CI: "1"
+          CI_POSTGRES_PORT: ${{ job.services.postgres.ports[5432] }}
+          CI_POSTGRES_ADMIN_PASSWORD: pixeloffice-fixture-${{ github.run_id }}-${{ github.run_attempt }}
+        run: node scripts/prepare-postgres-ci.mjs
+
+      - name: Verify the coverage gate rejects skipped and missing live cases
+        run: node --test scripts/verify-postgres-ci.test.mjs
+
+      - name: Run all real PostgreSQL contracts and require zero skips
+        shell: bash
+        run: |
+          npm run test -w server -- \
+            src/repositories/postgres-user.live.test.ts \
+            src/repositories/user-repository.contract.test.ts \
+            src/maps/layout-repository.contract.test.ts \
+            src/maps/layout-processes.test.ts \
+            src/persistence/maintain-users.live.test.ts \
+            src/auth/authority/office-authority.postgres.test.ts \
+            src/auth/authority/office-authority-contention.postgres.test.ts \
+            src/deployment/admission-gate.test.ts \
+            src/deployment/startup-durable.postgres.test.ts \
+            --reporter=default --reporter=json --outputFile="$RUNNER_TEMP/pixeloffice-pg.json"
+          node scripts/verify-postgres-ci.mjs "$RUNNER_TEMP/pixeloffice-pg.json"

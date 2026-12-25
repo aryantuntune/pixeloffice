@@ -44,6 +44,7 @@ import { emailForName } from "./integrations/hr/mock-greythr.adapter";
 import { container, initContainer } from "./container";
 import { createDeploymentReadiness, trustProxyEnabled } from "./deployment/readiness";
 import { createAdmissionGate, installAdmissionServerGate } from "./deployment/admission-gate";
+import { EnterpriseDatabaseConfigurationError, EnterpriseStorageError } from "./persistence/enterprise-database-config";
 
 const PORT = readPort();
 
@@ -55,8 +56,8 @@ async function main(): Promise<void> {
     return;
   }
   // Resolve env-driven persistence (Postgres/Redis) before serving. With no env
-  // vars this is a no-op (in-memory); a configured-but-down store degrades to
-  // in-memory here and never crashes boot.
+  // vars this is a no-op (in-memory) in demo/legacy. Enterprise requires the
+  // durable database and refuses startup on connection/schema/layout failure.
   await initContainer();
   const admission = createAdmissionGate(process.env, () => deployment.status().ready);
   container.admissionAllowed = admission;
@@ -291,7 +292,12 @@ async function main(): Promise<void> {
   });
 }
 
-void main();
+void main().catch(error => {
+  const message = error instanceof EnterpriseDatabaseConfigurationError || error instanceof EnterpriseStorageError
+    ? error.message : "Server startup failed; check the local deployment configuration.";
+  console.error("[PixelOffice] " + message);
+  process.exitCode = 1;
+});
 
 function readPort(): number {
   const raw = process.env.PORT;

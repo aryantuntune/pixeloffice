@@ -79,8 +79,12 @@ when storage/admission readiness is lost. Existing connected clients are
 drained by the normal shutdown path.
 
 The preflight does not make provider/database calls. It checks enterprise
-admission configuration and PostgreSQL URI format; actual storage readiness is
-evaluated after the candidate starts. Do not claim that it verifies schema
+admission configuration and the same strict PostgreSQL/TLS configuration
+used by the real client; actual storage readiness is evaluated after the
+candidate starts. A private CA must be available at its configured path inside
+the exact tested image for both preflight and application startup. The standalone
+launcher currently mounts only its protected admission-marker directory; it
+does not copy a host CA file into the candidate. Do not claim that it verifies schema
 compatibility, credentials, external provider availability, HTTPS, network
 policy or data recovery. The precursor should already be healthy: if it is
 not, the script refuses a normal rollout rather than destroying troubleshooting

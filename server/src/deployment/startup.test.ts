@@ -1,4 +1,6 @@
-import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { spawn, spawnSync } from "node:child_process";
+import { createServer, type AddressInfo, type Socket } from "node:net";
 import { mkdtempSync, mkdirSync, rmSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
@@ -13,6 +15,11 @@ describe("actual server admission preflight", () => {
   it.each([
     [{ OFFICE_DEPLOYMENT_PROFILE: "enterprise" }, "Enterprise mode requires authenticated entry"],
     [{ OFFICE_DEPLOYMENT_PROFILE: "fixture-private-profile" }, "OFFICE_DEPLOYMENT_PROFILE must be demo or enterprise"],
+    [{
+      OFFICE_DEPLOYMENT_PROFILE: "enterprise", AUTH_REQUIRED: "true", TRUST_PROXY: "true",
+      JWT_SECRET: createHash("sha256").update("pixeloffice public database preflight fixture").digest("hex"),
+      DATABASE_URL: "postgresql://fixture:private-test-password@db.example.invalid/office?sslmode=no-verify",
+    }, "Enterprise PostgreSQL requires verified TLS"],
   ])("refuses invalid profiles before binding a listener", (env, diagnostic) => {
     const root = mkdtempSync(join(tmpdir(), "pixeloffice-preflight-"));
     const cwd = join(root, "cwd");
@@ -29,9 +36,120 @@ describe("actual server admission preflight", () => {
       expect(child.status).toBe(1);
       expect(child.stderr).toContain(diagnostic);
       expect(child.stderr).not.toContain("fixture-private-profile");
+      expect(child.stderr).not.toContain("private-test-password");
       expect(child.stdout).not.toContain("listening on all interfaces");
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
   }, 20_000);
+
+  it("the actual enterprise entry exits without a listener if verified database TLS is unavailable", async () => {
+    const root = mkdtempSync(join(tmpdir(), "pixeloffice-db-failed-"));
+    const cwd = join(root, "cwd"); mkdirSync(cwd);
+    const connections = new Set<Socket>();
+    let tlsRequests = 0;
+    const stub = createServer(socket => {
+      connections.add(socket);
+      socket.on("error", () => {});
+      socket.once("data", packet => {
+        if (packet.length === 8 && packet.readInt32BE(4) === 80877103) tlsRequests++;
+        socket.end("N"); // Only a synthetic local PostgreSQL SSLRequest rejection.
+      });
+    });
+    await new Promise<void>(resolve => stub.listen(0, "127.0.0.1", resolve));
+    const port = (stub.address() as AddressInfo).port;
+    try {
+      const child = spawn(process.execPath, ["--require", loader, entry], {
+        cwd, stdio: ["ignore", "pipe", "pipe"],
+        env: {
+          OFFICE_DEPLOYMENT_PROFILE: "enterprise", AUTH_REQUIRED: "true", TRUST_PROXY: "true",
+          JWT_SECRET: createHash("sha256").update("pixeloffice public database outage fixture").digest("hex"),
+          DATABASE_URL: `postgresql://fixture:private-test-password@127.0.0.1:${port}/office?sslmode=verify-full`,
+          PORT: String(port), NPC_COUNT: "0", SystemRoot: process.env.SystemRoot,
+        },
+      });
+      let stdout = "", stderr = "";
+      child.stdout?.on("data", chunk => { stdout += chunk.toString(); });
+      child.stderr?.on("data", chunk => { stderr += chunk.toString(); });
+      const exit = await new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((resolve, reject) => {
+        const time = setTimeout(() => { child.kill("SIGKILL"); reject(Error("Enterprise startup did not exit")); }, 15000);
+        child.once("error", err => { clearTimeout(time); reject(err); });
+        child.once("close", (code, signal) => { clearTimeout(time); resolve({ code, signal }); });
+      });
+      expect(exit).toEqual({ code: 1, signal: null });
+      expect(tlsRequests).toBe(1);
+      expect(stderr).toContain("Enterprise PostgreSQL is unavailable");
+      expect(stderr).not.toContain("private-test-password");
+      expect(stdout).not.toContain("listening on all interfaces");
+    } finally {
+      connections.forEach(socket => socket.destroy());
+      await new Promise<void>(resolve => stub.close(() => resolve()));
+      rmSync(root, { recursive: true, force: true });
+    }
+  }, 20_000);
+
+  it.each(["close", "stall"] as const)("refuses enterprise startup if a checked-out migration connection %ss after health succeeds", async phase => {
+    const root = mkdtempSync(join(tmpdir(), "pixeloffice-db-migration-"));
+    const cwd = join(root, "cwd"); mkdirSync(cwd);
+    const connections = new Set<Socket>();
+    let health = 0, migration = 0;
+    const message = (type: string, body: Buffer) => {
+      const h = Buffer.alloc(5); h.write(type); h.writeInt32BE(body.length + 4, 1);
+      return Buffer.concat([h, body]);
+    };
+    const ready = message("Z", Buffer.from("I"));
+    const stub = createServer(socket => {
+      connections.add(socket);
+      socket.on("error", () => {});
+      let state = "startup";
+      socket.on("data", packet => {
+        if (state === "startup") {
+          if (packet.length < 8 || packet.readInt32BE(4) !== 196608) { socket.destroy(); return; }
+          state = "health";
+          socket.write(Buffer.concat([message("R", Buffer.alloc(4)), ready]));
+        } else if (state === "health") {
+          if (packet[0] !== 0x51 || !packet.toString().includes("SELECT 1")) { socket.destroy(); return; }
+          health++; state = "migration";
+          socket.write(Buffer.concat([message("C", Buffer.from("SELECT 1\0")), ready]));
+        } else if (state === "migration") {
+          migration++; state = "held";
+          if (phase === "close") socket.destroy();
+          // For stall, never reply to the extended migration query. Actual
+          // enterprise client response timeout must abandon the exact connection.
+        }
+      });
+    });
+    await new Promise<void>(resolve => stub.listen(0, "127.0.0.1", resolve));
+    const port = (stub.address() as AddressInfo).port;
+    try {
+      const child = spawn(process.execPath, ["--require", loader, entry], {
+        cwd, stdio: ["ignore", "pipe", "pipe"],
+        env: {
+          OFFICE_DEPLOYMENT_PROFILE: "enterprise", AUTH_REQUIRED: "true", TRUST_PROXY: "true",
+          JWT_SECRET: createHash("sha256").update("pixeloffice public migration failure fixture").digest("hex"),
+          DATABASE_URL: `postgresql://fixture:private-test-password@127.0.0.1:${port}/office?sslmode=disable`,
+          PORT: String(port), NPC_COUNT: "0", SystemRoot: process.env.SystemRoot,
+        },
+      });
+      let stdout = "", stderr = "";
+      child.stdout?.on("data", chunk => { stdout += chunk.toString(); });
+      child.stderr?.on("data", chunk => { stderr += chunk.toString(); });
+      const exit = await new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((resolve, reject) => {
+        const time = setTimeout(() => { child.kill("SIGKILL"); reject(Error("Held enterprise migration did not exit")); }, 30000);
+        child.once("error", err => { clearTimeout(time); reject(err); });
+        child.once("close", (code, signal) => { clearTimeout(time); resolve({ code, signal }); });
+      });
+      expect(exit).toEqual({ code: 1, signal: null });
+      expect(health).toBe(1);
+      expect(migration).toBe(1);
+      expect(stderr).toContain("Enterprise user schema bootstrap failed");
+      expect(stderr).not.toContain("private-test-password");
+      expect(stderr).not.toContain("Unhandled 'error' event");
+      expect(stdout).not.toContain("listening on all interfaces");
+    } finally {
+      connections.forEach(socket => socket.destroy());
+      await new Promise<void>(resolve => stub.close(() => resolve()));
+      rmSync(root, { recursive: true, force: true });
+    }
+  }, 35000);
 });
