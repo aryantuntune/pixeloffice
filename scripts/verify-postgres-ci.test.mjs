@@ -49,7 +49,10 @@ const expectations = {
     "rejects noncanonical search path and temporary shadows without reading the temporary relation",
   ],
   "src/deployment/admission-gate.test.ts": ["blocks actual HTTP, matchmaking and raw websocket upgrades", "lingering open permit"],
-  "src/deployment/startup-durable.postgres.test.ts": ["held migration startup", "held identity startup", "held layout startup"],
+  "src/deployment/startup-durable.postgres.test.ts": ["held migration startup", "held identity startup", "held layout startup",
+    "refuses an occupied port, retires its own registration and successfully retries with sole authority",
+    "preserves an unrelated confirmed process token on occupied-port startup failure",
+    "retires its own registration after a synchronous invalid listener port exception"],
 };
 const fixture = () => ({
   success: true, numTotalTests: 12, numPendingTests: 0, numTodoTests: 0, numFailedTests: 0,
@@ -78,6 +81,9 @@ test("accepts only a report which includes all named real PostgreSQL cases", () 
   const grantCases=replacedGrantSchema.testResults.find(file=>file.name.endsWith("owned-calendar-grant-schema.postgres.test.ts")).assertionResults;
   grantCases[1]={...grantCases[0]};
   assert.throws(()=>verifyPostgresReport(replacedGrantSchema),/Missing executed/);
+  const missingBind = fixture();
+  missingBind.testResults.find(file => file.name.endsWith("startup-durable.postgres.test.ts")).assertionResults.pop();
+  assert.throws(() => verifyPostgresReport(missingBind), /Missing executed/);
   const omitted = fixture(); omitted.testResults.pop();
   assert.throws(() => verifyPostgresReport(omitted), /Missing executed/);
 });

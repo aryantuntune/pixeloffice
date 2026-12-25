@@ -104,6 +104,11 @@ local demo mode remains ready.
   the actual schema and process registrations before recovery. These are
   individual operation bounds, not a promise of a fixed complete boot time. A missing entry method in an otherwise locked office with
   valid durable storage can start for troubleshooting, but readiness stays 503.
+* A listener bind failure (for example, an occupied port) exits nonzero. The
+  server attempts bounded shutdown and retires only its own confirmed layout
+  registration after the bind outcome and HTTP/realtime drain are confirmed.
+  If the outcome or cleanup is uncertain, it retains the record for operator
+  verification; never remove another registration merely because a listen failed.
 * The container health check already calls `/api/ready`. Configure a traffic
   router or launch procedure to enforce readiness; do not use liveness as a
   traffic gate.
