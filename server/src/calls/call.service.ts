@@ -267,26 +267,38 @@ export class CallService {
       if (merged.size > this.maxParticipants) return this.cancelInvite(call, session, "full");
       if ([...merged].some(id => !this.eligible(id))) return this.cancelInvite(call, session, "unavailable");
 
-      // Merge call into currentCall
+      // Merge actual participants only: an offer to the retiring call's
+      // audience is not an invitation to the surviving call. Cancel each old
+      // ring using the original ID; a fresh invitation must be explicit.
       call.invites.delete(session);
+      const effect = emptyEffect();
+      for (const invitee of call.invites.keys()) {
+        effect.ended.push({ to: invitee, callId: call.id, reason: "cancelled" });
+      }
       for (const p of call.participants.keys()) {
+        // A moved real participant receives the new membership via state, not
+        // a same-ID cancellation of their resolved survivor invitation.
         currentCall.invites.delete(p);
         currentCall.participants.set(p, randomUUID());
       }
-      for (const [inv, from] of call.invites) {
-        if (!currentCall.participants.has(inv) && currentCall.participants.size + currentCall.invites.size < this.maxParticipants) {
-          currentCall.invites.set(inv, from);
+      // Preserve only independent, live survivor offers that still fit. A
+      // recipient offered both IDs has ambiguous visible ring ownership (the
+      // legacy UI displays one); cancel both rather than silently re-ring.
+      let free = this.maxParticipants - currentCall.participants.size;
+      for (const [invitee, sponsor] of currentCall.invites) {
+        if (call.invites.has(invitee) || !this.eligible(invitee) ||
+            !currentCall.participants.has(sponsor) || !this.eligible(sponsor) || free <= 0) {
+          currentCall.invites.delete(invitee);
+          effect.ended.push({ to: invitee, callId: currentCall.id, reason: "cancelled" });
+        } else {
+          free--;
         }
       }
 
       this.calls.delete(call.id);
-      const rooms = call.roomKey ? [call.roomKey] : [];
-
-      return {
-        ...emptyEffect(),
-        updated: [currentCall.id],
-        rooms,
-      };
+      effect.updated.push(currentCall.id);
+      if (call.roomKey) effect.rooms.push(call.roomKey);
+      return effect;
     }
 
     // Accept is valid only while idle; only an explicit Switch can retire

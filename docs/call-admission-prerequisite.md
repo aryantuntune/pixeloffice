@@ -22,7 +22,11 @@ from an existing call. Its rejected offer is cancelled and can be issued afresh
 by an eligible inviter. Busy Accept and an invalid Merge do not convert into
 Switch; a duplicate Join does not replace the admission. A legitimate existing
 legacy direct-call merge is still supported, subject to exact runtime,
-eligibility and hard capacity checks.
+eligibility and hard capacity checks. Merging actual participants retires every
+remaining source offer under its original call ID. Independent survivor
+invitations remain only if eligible and capacity allows; if both calls offered
+the same invitee, both rings are explicitly cancelled because the displayed
+ring may be either. No old offer is transferred or automatically re-issued.
 
 ## Remaining rollout gates
 

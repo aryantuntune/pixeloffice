@@ -134,3 +134,98 @@ it("isolates the same physical room in two actual WebSocket runtimes, and refuse
   }
   expect(container.calls.roomDestinations()).toEqual([]);
 }, 25_000);
+
+it.each(["source-first", "survivor-first"] as const)(
+  "retires actual pending merge offers by exact old ID, preserving only valid survivor offers (%s)", async order => {
+  const http = createServer();
+  const game = new Server({
+    logger: transportLogger, transport: new WebSocketTransport({ server: http }),
+    gracefullyShutdown: false, greet: false,
+  });
+  game.define(ROOM_NAME, OfficeRoom);
+  const peers: Peer[] = [];
+  try {
+    await game.listen(0, "127.0.0.1");
+    const host = "ws://127.0.0.1:" + (http.address() as AddressInfo).port;
+    async function connect(name: string, join?: string) {
+      const client = new Client(host), options = { name, department: "Engineering", avatarId: "ruby" };
+      const room = join ? await client.joinById(join, options) : await client.create(ROOM_NAME, options);
+      const peer: Peer = { room, messages: [] };
+      peers.push(peer);
+      room.onMessage("*", (kind, payload) => {
+        if (kind === S2C.WELCOME) peer.welcome = payload;
+        if (typeof kind === "string" && [S2C.CALL_STATE, S2C.CALL_RING, S2C.CALL_ENDED, S2C.CALL_DECISION].some(k => k === kind)) {
+          peer.messages.push({ kind, payload });
+        }
+      });
+      await vi.waitFor(() => expect(peer.welcome?.self.sessionId).toBe(room.sessionId));
+      return peer;
+    }
+    const a = await connect("Survivor sponsor"), actor = await connect("Merge actor", a.room.roomId),
+      c = await connect("Retiring sponsor", a.room.roomId), retiredOnly = await connect("Old offer", a.room.roomId),
+      dual = await connect("Dual offer", a.room.roomId), retained = await connect("Survivor offer", a.room.roomId);
+    const state = (peer: Peer) => peer.messages.filter(m => m.kind === S2C.CALL_STATE).at(-1)?.payload as CallStateS2C | undefined;
+    const invite = async (from: Peer, to: Peer, kind: "audio" | "video") => {
+      const priorRings = to.messages.filter(m => m.kind === S2C.CALL_RING).length;
+      from.room.send(C2S.CALL_INVITE, { to: to.room.sessionId, kind });
+      await vi.waitFor(() => expect(to.messages.filter(m => m.kind === S2C.CALL_RING)).toHaveLength(priorRings + 1));
+      return to.messages.filter(m => m.kind === S2C.CALL_RING).at(-1)!.payload.callId as string;
+    };
+    const survivor = await invite(a, actor, "audio");
+    actor.room.send(C2S.CALL_ANSWER, { callId: survivor, answer: "accept" });
+    await vi.waitFor(() => expect(state(actor)?.participants).toHaveLength(2));
+    const prior = state(actor)!.participants.find(p => p.sessionId === actor.room.sessionId)!.membership!;
+    const retired = await invite(c, actor, "video");
+    expect(retired).not.toBe(survivor);
+    if (order === "source-first") {
+      expect(await invite(c, dual, "video")).toBe(retired);
+      expect(await invite(a, dual, "audio")).toBe(survivor);
+    } else {
+      expect(await invite(a, dual, "audio")).toBe(survivor);
+      expect(await invite(c, dual, "video")).toBe(retired);
+    }
+    expect(await invite(c, retiredOnly, "video")).toBe(retired);
+    expect(await invite(a, retained, "audio")).toBe(survivor);
+    // Wait for the previous roster update too, so no in-flight old UI state can
+    // be mistaken for a roster delivered after merger.
+    await vi.waitFor(() => {
+      expect(state(retiredOnly)?.pending).toHaveLength(3);
+      expect(state(retained)?.pending).toHaveLength(2);
+      for (const peer of [actor,dual]) {
+        expect(peer.messages.some(m => m.kind === S2C.CALL_STATE && m.payload.callId === survivor && m.payload.pending.length === 2)).toBe(true);
+        expect(peer.messages.some(m => m.kind === S2C.CALL_STATE && m.payload.callId === retired && m.payload.pending.length === 3)).toBe(true);
+      }
+    });
+    for (const peer of [actor,c,retiredOnly,dual,retained]) peer.messages.length = 0;
+    actor.room.send(C2S.CALL_ANSWER, {
+      callId: retired, answer: "merge", pageGeneration: 1, operationId: 1,
+      expected: { callId: survivor, kind: "audio", membership: prior },
+    });
+    const cancelled = (peer: Peer) => peer.messages.filter(m => m.kind === S2C.CALL_ENDED)
+      .map(m => ({ callId: m.payload.callId, reason: m.payload.reason }));
+    await vi.waitFor(() => {
+      expect(state(actor)?.participants.map(p => p.sessionId)).toEqual([a,actor,c].map(p => p.room.sessionId));
+      expect(state(c)?.callId).toBe(survivor);
+      expect(state(retained)?.pending.map(p => p.sessionId)).toEqual([retained.room.sessionId]);
+      expect(cancelled(retiredOnly)).toEqual([{ callId: retired, reason: "cancelled" }]);
+      expect(cancelled(dual)).toEqual([{ callId: retired, reason: "cancelled" }, { callId: survivor, reason: "cancelled" }]);
+      expect(actor.messages.some(m => m.kind === S2C.CALL_DECISION && m.payload.outcome === "unchanged")).toBe(true);
+    });
+    expect(state(actor)?.participants.find(p => p.sessionId === actor.room.sessionId)?.membership).toBe(prior);
+    for (const peer of [retiredOnly,dual]) {
+      expect(peer.messages.some(m => m.kind === S2C.CALL_RING || m.kind === S2C.CALL_STATE)).toBe(false);
+    }
+    // Neither old-ID nor survivor-ID stale answers can join the expanded
+    // audience without a separate invitation. The valid original offer can.
+    retiredOnly.room.send(C2S.CALL_ANSWER, { callId: retired, answer: "accept" });
+    dual.room.send(C2S.CALL_ANSWER, { callId: survivor, answer: "accept" });
+    retained.room.send(C2S.CALL_ANSWER, { callId: survivor, answer: "accept" });
+    await vi.waitFor(() => expect(state(actor)?.participants.map(p => p.sessionId)).toEqual([a,actor,c,retained].map(p => p.room.sessionId)));
+    expect(state(actor)?.pending).toEqual([]);
+    expect(state(retiredOnly)).toBeUndefined(); expect(state(dual)).toBeUndefined();
+  } finally {
+    await Promise.all(peers.map(p => p.room.leave().catch(() => {})));
+    await game.gracefullyShutdown(false);
+  }
+  expect(container.calls.roomDestinations()).toEqual([]);
+}, 25_000);
