@@ -13,6 +13,7 @@ import {
 import { serverHttpBase } from "../net/connection";
 import { readStoredToken } from "./login";
 import { readHideNpcs } from "./settings";
+import { localDate, MEETING_STEP_MINUTES, MeetingStartField } from "../meeting-time";
 
 /** Attach the OAuth bearer token when one exists so admin writes work under
  *  AUTH_REQUIRED. On the dev path no token exists and the header is omitted. */
@@ -155,32 +156,6 @@ export function createAdmin(parent: HTMLElement): void {
     return el;
   }
 
-  function toDateInputValue(date: Date): string {
-    const offsetMs = date.getTimezoneOffset() * 60_000;
-    return new Date(date.getTime() - offsetMs).toISOString().slice(0, 10);
-  }
-
-  function toTimeInputValue(date: Date): string {
-    const offsetMs = date.getTimezoneOffset() * 60_000;
-    return new Date(date.getTime() - offsetMs).toISOString().slice(11, 16);
-  }
-
-  function defaultMeetingStart(): Date {
-    const d = new Date();
-    d.setMinutes(d.getMinutes() + 5);
-    d.setSeconds(0, 0);
-    return d;
-  }
-
-  function dateTimeFromInputs(dateValue: string, timeValue: string): Date | null {
-    if (!dateValue || !timeValue) return null;
-    const [year, month, day] = dateValue.split("-").map(Number);
-    const [hour, minute] = timeValue.split(":").map(Number);
-    if (![year, month, day, hour, minute].every(Number.isFinite)) return null;
-    const d = new Date(year, month - 1, day, hour, minute, 0, 0);
-    return Number.isFinite(d.getTime()) ? d : null;
-  }
-
   async function post(path: string, body: unknown, status: HTMLElement, okMsg: string): Promise<void> {
     status.className = "admin-status";
     status.textContent = "Sending…";
@@ -278,25 +253,79 @@ export function createAdmin(parent: HTMLElement): void {
     titleInput.placeholder = "Meeting title";
     titleInput.maxLength = 60;
 
-    const defaultStart = defaultMeetingStart();
+    const now = Date.now();
+    const startField = new MeetingStartField(now);
     const dateInput = document.createElement("input");
     dateInput.type = "date";
-    dateInput.value = toDateInputValue(defaultStart);
-    dateInput.min = toDateInputValue(new Date());
+    dateInput.value = startField.suggested.date;
+    dateInput.min = localDate(new Date(now));
+    dateInput.setAttribute("aria-label", "Meeting date");
 
     const timeInput = document.createElement("input");
     timeInput.type = "time";
-    timeInput.step = "300";
-    timeInput.value = toTimeInputValue(defaultStart);
+    timeInput.step = String(MEETING_STEP_MINUTES * 60);
+    timeInput.value = startField.suggested.time;
+    timeInput.setAttribute("aria-label", "Meeting time");
 
     const dateTimeWrap = document.createElement("div");
-    dateTimeWrap.className = "admin-datetime-picker";
+    dateTimeWrap.className = "admin-field";
+    dateTimeWrap.setAttribute("role", "group");
+    dateTimeWrap.setAttribute("aria-label", "Date and time");
+    const label = document.createElement("span");
+    label.textContent = "Date and time";
+    const controls = document.createElement("div");
+    controls.className = "admin-datetime-picker";
     const quickWrap = document.createElement("div");
     quickWrap.className = "admin-date-quick";
-    const todayBtn = quickDateButton("Today", 0);
-    const tomorrowBtn = quickDateButton("Tomorrow", 1);
-    quickWrap.append(todayBtn, tomorrowBtn);
-    dateTimeWrap.append(dateInput, timeInput, quickWrap);
+    quickWrap.append(quickDateButton("Today", 0), quickDateButton("Tomorrow", 1));
+    controls.append(dateInput, timeInput, quickWrap);
+    const feedback = statusLine();
+    feedback.id = "meeting-start-feedback";
+    feedback.setAttribute("role", "status");
+    dateTimeWrap.append(label, controls, feedback);
+
+    function checkStart(edited = false): Date | null {
+      const current = Date.now();
+      dateInput.min = localDate(new Date(current));
+      const { date, time, result, changedZone } = startField.check(dateInput.value, timeInput.value, current, edited);
+      if (dateInput.value !== date) dateInput.value = date;
+      if (timeInput.value !== time) timeInput.value = time;
+      dateInput.setCustomValidity("");
+      timeInput.setCustomValidity("");
+      dateInput.removeAttribute("aria-invalid");
+      timeInput.removeAttribute("aria-invalid");
+      if (!result.ok) {
+        const input = result.field === "date" ? dateInput : timeInput;
+        input.setCustomValidity(result.error);
+        input.setAttribute("aria-invalid", "true");
+        feedback.className = "admin-status error";
+        feedback.textContent = result.error;
+        return null;
+      }
+      if (changedZone) {
+        feedback.className = "admin-status error";
+        feedback.textContent = `Your time zone changed. Check ${time} (${result.offset}) and press Schedule meeting again to confirm.`;
+        return null;
+      }
+      feedback.className = "admin-status";
+      feedback.textContent = `Local time (${result.offset})`;
+      return result.start;
+    }
+
+    function onEdit(): void {
+      // Retyping the same label is a real choice during a repeated hour.
+      checkStart(true);
+    }
+
+    for (const input of [dateInput, timeInput]) {
+      input.required = true;
+      input.setAttribute("aria-describedby", feedback.id);
+      input.addEventListener("input", onEdit);
+      input.addEventListener("change", onEdit);
+      // Native validation can stop the form before submit fires.
+      input.addEventListener("invalid", () => checkStart());
+    }
+    checkStart();
 
     function quickDateButton(label: string, addDays: number): HTMLButtonElement {
       const btn = document.createElement("button");
@@ -306,7 +335,8 @@ export function createAdmin(parent: HTMLElement): void {
       btn.addEventListener("click", () => {
         const d = new Date();
         d.setDate(d.getDate() + addDays);
-        dateInput.value = toDateInputValue(d);
+        dateInput.value = localDate(d);
+        onEdit();
       });
       return btn;
     }
@@ -426,7 +456,7 @@ export function createAdmin(parent: HTMLElement): void {
 
     form.append(
       field("Title", titleInput),
-      field("Date and time", dateTimeWrap),
+      dateTimeWrap,
       field("Duration (minutes)", durationInput),
       field("Meeting room", roomSel),
       allLabel,
@@ -446,10 +476,9 @@ export function createAdmin(parent: HTMLElement): void {
         status.textContent = "Pick at least one person, or check “Invite all participants”.";
         return;
       }
-      const selectedStart = dateTimeFromInputs(dateInput.value, timeInput.value);
+      const selectedStart = checkStart();
       if (!selectedStart) {
-        status.className = "admin-status error";
-        status.textContent = "Pick a valid meeting date and time.";
+        form.reportValidity();
         return;
       }
       const body = {
