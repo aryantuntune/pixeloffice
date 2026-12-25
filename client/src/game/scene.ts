@@ -27,6 +27,7 @@ import {
   type PlayerSnapshot,
   type Portal,
 } from "@pixeloffice/shared";
+import { FloorFraming } from "./floor-camera";
 import {
   BUBBLE_MAX_CHARS,
   BUBBLE_MS,
@@ -145,7 +146,8 @@ export class OfficeScene extends Phaser.Scene {
   private steamEmitters: Phaser.GameObjects.Particles.ParticleEmitter[] = [];
   private reducedMotion = false;
   private npcVisible = true;
-  private panResumeTimer?: Phaser.Time.TimerEvent;
+  private readonly framing = new FloorFraming();
+  private locating?: { x: number; y: number; resume: Phaser.Time.TimerEvent };
   private keyE!: Phaser.Input.Keyboard.Key;
   private currentPromptGameId?: string;
   /** Department whose white table the player is standing next to (for [E]). */
@@ -177,9 +179,24 @@ export class OfficeScene extends Phaser.Scene {
     buildAllTextures(this);
   }
 
+  private refreshCameraBounds(): void {
+    const camera = this.cameras.main;
+    const resized = this.framing.update(camera, this.map.width * TILE, this.map.height * TILE, this.locating);
+    if (!resized || this.locating) return;
+    const self = this.avatars.get(this.selfId)?.sprite;
+    if (self) camera.centerOn(self.x, self.y);
+  }
+
   create(): void {
     this.cameras.main.setZoom(CAMERA_ZOOM);
     this.cameras.main.setBackgroundColor("#0e1116");
+    this.refreshCameraBounds();
+    this.events.on(Phaser.Scenes.Events.PRE_RENDER, this.refreshCameraBounds, this);
+    this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => {
+      this.events.off(Phaser.Scenes.Events.PRE_RENDER, this.refreshCameraBounds, this);
+      this.framing.reset();
+      this.locating = undefined;
+    });
 
     this.drawWorld();
     // Phaser tears down the display list on shutdown and owns every remaining
@@ -190,7 +207,6 @@ export class OfficeScene extends Phaser.Scene {
     this.spawnAvatar(this.selfStart, true);
     const self = this.avatars.get(this.selfId)!;
     this.cameras.main.startFollow(self.sprite, true, 0.15, 0.15);
-    this.cameras.main.setBounds(0, 0, this.map.width * TILE, this.map.height * TILE);
 
     // Input.
     const kb = this.input.keyboard!;
@@ -225,7 +241,7 @@ export class OfficeScene extends Phaser.Scene {
 
     // Any local movement input cancels a pan-to-player and snaps the camera
     // back to following the local avatar (human agency: the user is in control).
-    if (this.panResumeTimer) this.resumeFollowSelf();
+    if (this.locating) this.resumeFollowSelf();
 
     // Face that way even if blocked (Emerald turn-in-place feel).
     self.snap.dir = dir;
@@ -738,6 +754,7 @@ export class OfficeScene extends Phaser.Scene {
 
   /** Tear down the old floor + every avatar, then rebuild for the new floor. */
   private rebuildForFloor(floor: Floor, self: PlayerSnapshot, others: PlayerSnapshot[]): void {
+    this.cancelLocate();
     // 1. Remove every avatar (local + remote) — they belong to the old floor.
     for (const sessionId of [...this.avatars.keys()]) this.apiRemovePlayer(sessionId);
 
@@ -756,7 +773,7 @@ export class OfficeScene extends Phaser.Scene {
 
     // 4. Rebuild the world + camera bounds for the new floor.
     this.drawWorld();
-    this.cameras.main.setBounds(0, 0, this.map.width * TILE, this.map.height * TILE);
+    this.refreshCameraBounds();
 
     // 5. Re-create the local avatar at the server-authoritative destination tile
     //    and snap the camera straight to it (no auto-walk — it just appears).
@@ -892,11 +909,7 @@ export class OfficeScene extends Phaser.Scene {
   apiPanToPlayer(sessionId: string): void {
     const a = this.avatars.get(sessionId);
     if (!a) return;
-    this.panResumeTimer?.remove();
-    this.panResumeTimer = undefined;
-    this.cameras.main.stopFollow();
-    this.cameras.main.pan(a.sprite.x, a.sprite.y, this.reducedMotion ? 0 : PAN_MS, "Sine.easeInOut");
-    this.panResumeTimer = this.time.delayedCall(PAN_RESUME_MS, () => this.resumeFollowSelf());
+    this.locate(a.sprite.x, a.sprite.y);
   }
 
   /**
@@ -919,39 +932,43 @@ export class OfficeScene extends Phaser.Scene {
         nearest = p;
       }
     }
-    this.panResumeTimer?.remove();
-    this.panResumeTimer = undefined;
-    this.cameras.main.stopFollow();
-    this.cameras.main.pan(
-      nearest.x * TILE + TILE / 2,
-      nearest.y * TILE + TILE / 2,
-      this.reducedMotion ? 0 : PAN_MS,
-      "Sine.easeInOut",
-    );
-    this.panResumeTimer = this.time.delayedCall(PAN_RESUME_MS, () => this.resumeFollowSelf());
+    this.locate(nearest.x * TILE + TILE / 2, nearest.y * TILE + TILE / 2);
     return true;
   }
 
+  private locate(x: number, y: number): void {
+    this.cancelLocate();
+    const camera = this.cameras.main;
+    camera.stopFollow();
+    if (this.reducedMotion) camera.centerOn(x, y);
+    else camera.pan(x, y, PAN_MS, "Sine.easeInOut");
+    this.locating = { x, y, resume: this.time.delayedCall(PAN_RESUME_MS, () => this.resumeFollowSelf()) };
+  }
+
+  private cancelLocate(): void {
+    this.locating?.resume.remove();
+    this.locating = undefined;
+    this.cameras.main.panEffect.reset();
+  }
+
   private resumeFollowSelf(): void {
-    this.panResumeTimer?.remove();
-    this.panResumeTimer = undefined;
+    this.cancelLocate();
     const self = this.avatars.get(this.selfId);
     if (!self) return;
     this.cameras.main.startFollow(self.sprite, true, 0.15, 0.15);
   }
 
   apiSetZoom(zoom: number): void {
+    if (!Number.isFinite(zoom)) return;
+    const camera = this.cameras.main;
     const next = Phaser.Math.Clamp(zoom, ZOOM_MIN, ZOOM_MAX);
     if (this.reducedMotion) {
-      this.cameras.main.setZoom(next);
-      return;
+      camera.setZoom(next);
+      this.refreshCameraBounds();
+    } else {
+      // Phaser owns a single zoom effect. The latest request supersedes it.
+      camera.zoomTo(next, ZOOM_TWEEN_MS, "Sine.easeInOut", true);
     }
-    this.tweens.add({
-      targets: this.cameras.main,
-      zoom: next,
-      duration: ZOOM_TWEEN_MS,
-      ease: "Sine.easeInOut",
-    });
   }
 
   apiSetNpcVisibility(visible: boolean): void {
@@ -962,6 +979,20 @@ export class OfficeScene extends Phaser.Scene {
   }
 
   apiSetReducedMotion(on: boolean): void {
+    if (on) {
+      const camera = this.cameras.main;
+      if (camera.zoomEffect.isRunning) {
+        const target = camera.zoomEffect.destination;
+        camera.zoomEffect.reset();
+        camera.setZoom(target);
+        this.refreshCameraBounds();
+      }
+      if (camera.panEffect.isRunning) {
+        const { x, y } = camera.panEffect.destination;
+        camera.panEffect.reset();
+        camera.centerOn(x, y);
+      }
+    }
     this.reducedMotion = on;
     if (this.flickerTimer) this.flickerTimer.paused = on;
     if (on) this.setFlicker(false);

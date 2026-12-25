@@ -36,6 +36,10 @@ function fixture(reducedMotion = false) {
   store.setSelfFloor("floor-2");
   const camera = Object.assign(new EventEmitter(), {
     fadeIn: vi.fn(), fadeOut: vi.fn(), fadeEffect: { reset: vi.fn() },
+    panEffect: { isRunning: false, reset: vi.fn(), destination: { x: 48, y: 96 } },
+    zoomEffect: { isRunning: false, reset: vi.fn(), destination: 1.75 },
+    setZoom: vi.fn(), centerOn: vi.fn(), setBounds: vi.fn(),
+    width: 1440, height: 900, displayWidth: 960, displayHeight: 600,
   });
   const scene = new OfficeScene();
   Object.assign(scene, { cameras: { main: camera } });
@@ -66,6 +70,78 @@ function fixture(reducedMotion = false) {
 }
 
 describe("active building and scene handoff", () => {
+  it("keeps Locate on its target through a resize and cancels its return timer on a switch", () => {
+    const { scene, camera } = fixture();
+    const remove = vi.fn();
+    scene["refreshCameraBounds"]();
+    scene["locating"] = { x: 512, y: 364, resume: { remove } as never };
+    camera.width = 390;
+    camera.displayWidth = 260;
+    scene["refreshCameraBounds"]();
+    scene["refreshCameraBounds"]();
+    expect(camera.centerOn).toHaveBeenCalledOnce();
+    expect(camera.centerOn).toHaveBeenCalledWith(512, 364);
+    expect(remove).not.toHaveBeenCalled();
+    scene["cancelLocate"]();
+    expect(remove).toHaveBeenCalledOnce();
+    expect(scene["locating"]).toBeUndefined();
+    expect(camera.panEffect.reset).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    [true, 16, 16], [true, 1008, 592], [false, 16, 592], [false, 1008, 16],
+  ] as const)("holds Locate at (%s reduced motion, %i, %i) when zoom makes both axes scrollable", (reduced, x, y) => {
+    const { camera, scene } = fixture(reduced);
+    scene["map"] = { ...scene["map"], width: 32, height: 19 };
+    camera.displayWidth = 1440 / 1.25;
+    camera.displayHeight = 900 / 1.25;
+    scene["refreshCameraBounds"]();
+    const resume = { remove: vi.fn() };
+    scene["locating"] = { x, y, resume: resume as never };
+    const steps = reduced ? 1 : 30;
+    for (let i = 1; i <= steps; i++) {
+      const zoom = 1.25 + 0.75 * i / steps;
+      camera.displayWidth = camera.width / zoom;
+      camera.displayHeight = camera.height / zoom;
+      scene["refreshCameraBounds"]();
+      expect(camera.centerOn).toHaveBeenLastCalledWith(x, y);
+    }
+    scene["refreshCameraBounds"]();
+    expect(camera.centerOn).toHaveBeenCalledTimes(steps);
+    expect(camera.panEffect.reset).not.toHaveBeenCalled();
+    expect(scene["locating"]?.resume).toBe(resume);
+    expect(resume.remove).not.toHaveBeenCalled();
+  });
+
+  it.each([true, false])("allows the pan to finish and uses the final zoom once (simultaneous finish %s)", together => {
+    const { camera, scene } = fixture();
+    scene["refreshCameraBounds"]();
+    scene["locating"] = { x: 16, y: 16, resume: { remove: vi.fn() } as never };
+    camera.panEffect.isRunning = true;
+    camera.displayWidth = 800;
+    scene["refreshCameraBounds"]();
+    scene["refreshCameraBounds"]();
+    expect(camera.centerOn).not.toHaveBeenCalled();
+    expect(camera.panEffect.reset).not.toHaveBeenCalled();
+    camera.panEffect.isRunning = false;
+    if (together) camera.displayWidth = 720;
+    scene["refreshCameraBounds"]();
+    scene["refreshCameraBounds"]();
+    expect(camera.centerOn).toHaveBeenCalledOnce();
+    expect(camera.centerOn).toHaveBeenCalledWith(16, 16);
+  });
+
+  it("finishes an in-flight zoom and locate when motion is reduced without cancelling the floor fade", () => {
+    const { camera, scene } = fixture();
+    camera.panEffect.isRunning = camera.zoomEffect.isRunning = true;
+    scene.apiSetReducedMotion(true);
+    expect(camera.zoomEffect.reset).toHaveBeenCalledOnce();
+    expect(camera.panEffect.reset).toHaveBeenCalledOnce();
+    expect(camera.setZoom).toHaveBeenCalledWith(1.75);
+    expect(camera.centerOn).toHaveBeenCalledWith(48, 96);
+    expect(camera.fadeEffect.reset).not.toHaveBeenCalled();
+  });
+
   it("takes self and the current roster at fade completion after a publication", async () => {
     const { store, camera, rebuild, loads, onSwap, view } = fixture();
     store.upsertPlayer(player("left"));
