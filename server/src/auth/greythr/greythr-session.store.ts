@@ -33,6 +33,7 @@ export interface GreytHrSessionStore {
   get(owner: GreytHrOwner): GreytHrBinding | null;
   deleteIfCurrent(owner: GreytHrOwner, expected: GreytHrBinding): void;
   retire(owner: GreytHrOwner): void;
+  prune(): void;
 }
 
 function equal(a: GreytHrOwner, b: GreytHrOwner): boolean {
@@ -50,18 +51,24 @@ export class InMemoryGreytHrSessionStore implements GreytHrSessionStore {
   constructor(private readonly now = Date.now, private readonly capacity = 4096, private readonly workLimit = 64) {}
 
   private valid(owner: GreytHrOwner): boolean { return owner.expiresAt > this.now(); }
-  private sweep(): void {
-    for (const [id, slot] of this.slots) if (!this.valid(slot.owner)) this.slots.delete(id);
+  private expire(id: string, slot: Slot): void {
+    slot.retired = true;
+    slot.binding = undefined;
+    slot.attempt = undefined;
+    this.slots.delete(id);
+  }
+  prune(): void {
+    for (const [id, slot] of this.slots) if (!this.valid(slot.owner)) this.expire(id, slot);
   }
   private room(): boolean {
-    this.sweep();
+    this.prune();
     return this.slots.size + this.initial.size < this.capacity;
   }
   private permitsWork(): boolean { return this.initial.size + this.reconnects.size < this.workLimit; }
   private slot(owner: GreytHrOwner, create = false): Slot | undefined {
     if (!this.valid(owner)) {
       const slot = this.slots.get(owner.loginId);
-      if (slot && equal(slot.owner, owner)) this.slots.delete(owner.loginId);
+      if (slot && equal(slot.owner, owner)) this.expire(owner.loginId, slot);
       return;
     }
     const previous = this.slots.get(owner.loginId);

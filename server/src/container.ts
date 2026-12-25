@@ -194,6 +194,10 @@ const companySignIn = company.requested ? new CompanySignIn({
 // Shared greytHR session store: login writes, attendance reads.
 const greytHrSessionStore: GreytHrSessionStore =
   new InMemoryGreytHrSessionStore();
+// One process-level expiry sweep, independent of connected room activity.
+const greytHrSweep = greytHrLoginConfig?.subdomain
+  ? setInterval(() => greytHrSessionStore.prune(), 60_000).unref()
+  : undefined;
 
 const greytHrAuthService: GreytHrAuthService | null = greytHrLoginConfig
   ? new GreytHrAuthService({
@@ -314,6 +318,7 @@ export const container = {
   get shutdownResources(): ClosableLike[] {
     const resources: ClosableLike[] = [];
     if (googleCalendar) resources.push({ close: () => googleCalendar.stop() });
+    if (greytHrSweep) resources.push({ close: () => clearInterval(greytHrSweep) });
     if (redis) resources.push(redis);
     if (database) resources.push(database);
     return resources;

@@ -136,7 +136,7 @@ export function createHrRouter(deps: HrRouterDeps): Router {
     const email = deps.resolveEmployeeByEmail ? user.email : undefined;
     let view = await deps.attendance.describeStatus(user.userId, email, user.hrOwner);
     if (view.stillConfirmed && !view.stillConfirmed()) {
-      view = { ...deps.attendance.getState(user.userId), remote: null };
+      view = { ...deps.attendance.emptyState(user.userId), remote: null };
     }
     const status: AttendanceStatus = view.status;
     // greytHR connection signal: computed AFTER describeStatus, because that read

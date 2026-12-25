@@ -453,3 +453,78 @@ it("requires a confirmed current status after an ambiguous explicit action and n
   expect(await svc.checkIn("member", 124, undefined, undefined, a)).toMatchObject({ ok: true });
   expect(transport.mock.calls.map(([, init]) => init?.method)).toEqual(["POST", "GET", "POST"]);
 });
+
+describe("acceptance fence before the first asynchronous boundary", () => {
+  it.each(["read", "check-in", "check-out"] as const)("never dispatches an old %s on a replacement binding", async action => {
+    const { AttendanceService } = await import("./attendance.service");
+    const a = owner("member"), sessions = storeWith("member", "old");
+    const transport = vi.fn(async () => jsonResponse({ success: true, data: { signedIn: true } }));
+    const svc = new AttendanceService(new GreytHrEssAttendanceAdapter({ baseUrl: BASE, sessions, fetchFn: transport }));
+    const pending = action === "read" ? svc.describeStatus("member", undefined, a)
+      : action === "check-in" ? svc.checkIn("member", 100, undefined, undefined, a)
+      : svc.checkOut("member", 100, undefined, undefined, a);
+    const attempt = sessions.beginReconnect(a)!;
+    expect(sessions.completeReconnect(a, attempt, "new")).toBe(true);
+    sessions.finish(attempt);
+    const result = await pending;
+    if (action === "read") expect(result).toMatchObject({ remote: null });
+    else expect(result).toMatchObject({ ok: false });
+    expect(transport).not.toHaveBeenCalled();
+    expect(svc.getState("member").status).toBe("NOT_CHECKED_IN");
+    // A new explicit current status is available without replaying anything.
+    expect(await svc.describeStatus("member", undefined, a)).toMatchObject({ status: "CHECKED_IN" });
+    expect(transport).toHaveBeenCalledTimes(1);
+  });
+});
+
+it("invalidates a previously confirmed view on an uncertain write and hides sibling cached details after retirement", async () => {
+  const { AttendanceService } = await import("./attendance.service");
+  const a = owner("member"), b = { ...a, loginId: "other-device" };
+  const sessions = storeWith("member", "first");
+  const permit = sessions.reserveLogin()!;
+  expect(sessions.installLogin(b, permit, "second")).toBe(true);
+  const transport = vi.fn<typeof fetch>()
+    .mockResolvedValueOnce(jsonResponse({ success: true, data: { signedIn: true, firstInTime: "08:45 AM" } }))
+    .mockRejectedValueOnce(new Error("synthetic uncertainty"))
+    .mockResolvedValueOnce(jsonResponse({ success: true, data: { signedIn: true, firstInTime: "08:45 AM" } }));
+  const svc = new AttendanceService(new GreytHrEssAttendanceAdapter({ baseUrl: BASE, sessions, fetchFn: transport }));
+  const older = await svc.describeStatus("member", undefined, a);
+  expect(older.stillConfirmed?.()).toBe(true);
+  expect(await svc.checkOut("member", 123, undefined, undefined, b)).toMatchObject({ ok: false });
+  expect(older.stillConfirmed?.()).toBe(false);
+  expect((await svc.describeStatus("member", undefined, b)).stillConfirmed?.()).toBe(true);
+  expect(older.stillConfirmed?.()).toBe(false);
+  sessions.retire(a);
+  expect(await svc.describeStatus("member", undefined, a)).toEqual({
+    userId: "member", status: "NOT_CHECKED_IN", remote: null,
+    lastActionAtMs: null, lastCheckInMs: null, lastCheckOutMs: null,
+  });
+  expect(transport).toHaveBeenCalledTimes(3);
+});
+
+it("suppresses a provider confirmation parsed after logout, without revoking a sibling sharing the provider handle", async () => {
+  const { AttendanceService } = await import("./attendance.service");
+  const a = owner("member"), b = { ...a, loginId: "other-device" }, sessions = storeWith("member", "shared");
+  const initial = sessions.reserveLogin()!;
+  expect(sessions.installLogin(b, initial, "shared")).toBe(true);
+  let parsing!: () => void, release!: () => void;
+  const started = new Promise<void>(resolve => { parsing = resolve; });
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const response = jsonResponse({ success: true, data: { ok: true, status: "CHECKED_IN", recordedAtMs: 123 } });
+  const json = response.json.bind(response);
+  vi.spyOn(response, "json").mockImplementationOnce(async () => { parsing(); await gate; return json(); });
+  const transport = vi.fn< typeof fetch >().mockResolvedValueOnce(response)
+    .mockResolvedValueOnce(jsonResponse({ success: true, data: { signedIn: true } }));
+  const svc = new AttendanceService(new GreytHrEssAttendanceAdapter({ baseUrl: BASE, sessions, fetchFn: transport }));
+  const pending = svc.checkIn("member", 123, undefined, undefined, a);
+  await started;
+  sessions.retire(a);
+  release();
+  expect(await pending).toMatchObject({ ok: false });
+  expect(svc.getState("member").status).toBe("NOT_CHECKED_IN");
+  expect(sessions.get(b)?.sessionId).toBe("shared");
+  expect(await svc.describeStatus("member", undefined, a)).toMatchObject({ remote: null, lastActionAtMs: null });
+  // The action may have happened upstream; only a new confirmed read publishes it.
+  expect(await svc.describeStatus("member", undefined, b)).toMatchObject({ status: "CHECKED_IN" });
+  expect(transport.mock.calls.map(([, init]) => init?.method)).toEqual(["POST", "GET"]);
+});

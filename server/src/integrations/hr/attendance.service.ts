@@ -105,17 +105,14 @@ export class AttendanceService extends EventEmitter {
     super();
   }
 
-  /** Current attendance state for a user (NOT_CHECKED_IN if never acted). */
+  /** No private cached attendance when the caller has no active HR connection. */
+  emptyState(userId: string): AttendanceState {
+    return { userId, status: "NOT_CHECKED_IN", lastActionAtMs: null, lastCheckInMs: null, lastCheckOutMs: null };
+  }
+
+  /** Current aggregate attendance state for a user (NOT_CHECKED_IN if never acted). */
   getState(userId: string): AttendanceState {
-    return (
-      this.states.get(userId) ?? {
-        userId,
-        status: "NOT_CHECKED_IN",
-        lastActionAtMs: null,
-        lastCheckInMs: null,
-        lastCheckOutMs: null,
-      }
-    );
+    return this.states.get(userId) ?? this.emptyState(userId);
   }
 
   /**
@@ -124,20 +121,24 @@ export class AttendanceService extends EventEmitter {
    * Degrades to local state on any failure.
    */
   async describeStatus(userId: string, email?: string, owner?: GreytHrOwner): Promise<AttendanceView> {
-    const localOnly = (): AttendanceView => ({ ...this.getState(userId), remote: null });
-    if (!this.hr.getStatus) return localOnly();
+    // Capture at invocation, before even trivial async ID resolution. A missing
+    // or replaced owner may not see another device's aggregate cached facts.
+    const current = this.hr.captureConnection ? this.hr.captureConnection(userId, owner) : () => true;
+    const localOnly = (): AttendanceView => ({
+      ...(current?.() ? this.getState(userId) : this.emptyState(userId)), remote: null,
+    });
+    if (!this.hr.getStatus || !current) return localOnly();
+    const employeeId = await this.resolveEmployeeId(userId, email, Date.now());
+    if (typeof employeeId !== "string" || !current()) return localOnly();
+    // Only a current, about-to-dispatch reader may supersede a sibling.
     const work = this.workFor(userId);
     if (!work || work.writing) return localOnly();
     const read = {};
     work.latest = read;
     work.readers++;
     try {
-      const employeeId = await this.resolveEmployeeId(userId, email, Date.now());
-      if (typeof employeeId !== "string" || work.writing || work.latest !== read) return localOnly();
-      const current = this.hr.captureConnection ? this.hr.captureConnection(employeeId, owner) : () => true;
-      if (!current) return localOnly();
       let remote: RemoteAttendanceSnapshot | null;
-      try { remote = await this.hr.getStatus(employeeId, owner); } catch { remote = null; }
+      try { remote = await this.hr.getStatus(employeeId, owner, current); } catch { remote = null; }
       if (!remote || !current() || work.writing || work.latest !== read) return localOnly();
       const local = this.getState(userId);
       const reconciled: AttendanceState = {
@@ -147,7 +148,10 @@ export class AttendanceService extends EventEmitter {
       };
       this.states.set(userId, reconciled);
       work.needsReview = false;
-      return { ...reconciled, remote, ...(this.hr.captureConnection && { stillConfirmed: () => current() && this.states.get(userId) === reconciled && !this.work.get(userId)?.writing }) };
+      return { ...reconciled, remote, ...(this.hr.captureConnection && { stillConfirmed: () => {
+        const ongoing = this.work.get(userId);
+        return current() && this.states.get(userId) === reconciled && !ongoing?.writing && !ongoing?.needsReview;
+      } }) };
     } finally {
       work.readers--;
       this.prune(userId, work);
@@ -185,20 +189,27 @@ export class AttendanceService extends EventEmitter {
 
   private async mark(userId: string, atMs: number, intended: "CHECKED_IN" | "CHECKED_OUT",
     email?: string, options?: AttendanceMarkOptions, owner?: GreytHrOwner): Promise<AttendanceResult> {
-    const work = this.workFor(userId);
+    const current = this.hr.captureConnection ? this.hr.captureConnection(userId, owner) : () => true;
     const uncertain = (): AttendanceResult => ({ ok: false, status: intended, recordedAtMs: atMs,
       reason: "Review current attendance before continuing." });
+    if (!current) return { ...uncertain(), reason: "Sign in with greytHR to record attendance." };
+    const employeeId = await this.resolveEmployeeId(userId, email, atMs);
+    if (typeof employeeId !== "string") return employeeId;
+    if (!current()) return uncertain();
+    // Reject before taking the shared employee epoch when the caller cannot act.
+    const work = this.workFor(userId);
     if (!work || work.writing || work.needsReview) return uncertain();
     work.writing = true;
     work.latest = undefined;
     try {
-      const employeeId = await this.resolveEmployeeId(userId, email, atMs);
-      if (typeof employeeId !== "string") return employeeId;
-      const current = this.hr.captureConnection ? this.hr.captureConnection(employeeId, owner) : () => true;
-      if (!current) return { ...uncertain(), reason: "Sign in with greytHR to record attendance." };
+      // Any admitted action invalidates an earlier response even if it fails
+      // without changing the cache. Copying the snapshot advances its epoch
+      // without inventing any status or recording activity history.
+      const cache = this.states.get(userId);
+      if (cache) this.states.set(userId, { ...cache });
       const result = await this.safe(() => intended === "CHECKED_IN"
-        ? this.hr.checkIn(employeeId, atMs, options, owner)
-        : this.hr.checkOut(employeeId, atMs, options, owner), atMs, intended);
+        ? this.hr.checkIn(employeeId, atMs, options, owner, current)
+        : this.hr.checkOut(employeeId, atMs, options, owner, current), atMs, intended);
       // Once a real provider write was dispatched, any ambiguous result
       // requires a fresh live read before another explicit swipe is admitted.
       if (owner && (!result.ok || !current())) {

@@ -165,22 +165,22 @@ export class GreytHrEssAttendanceAdapter implements HrAdapter {
   }
 
   /** Record an explicit check-in for the user (with the chosen work location). */
-  async checkIn(userId: string, atMs: number, options?: AttendanceMarkOptions, owner?: GreytHrOwner): Promise<AttendanceResult> {
-    return this.swipe(userId, atMs, "sign-in", "CHECKED_IN", options, owner);
+  async checkIn(userId: string, atMs: number, options?: AttendanceMarkOptions, owner?: GreytHrOwner, expectedConnection?: () => boolean): Promise<AttendanceResult> {
+    return this.swipe(userId, atMs, "sign-in", "CHECKED_IN", options, owner, expectedConnection);
   }
 
   /** Record an explicit check-out for the user. */
-  async checkOut(userId: string, atMs: number, options?: AttendanceMarkOptions, owner?: GreytHrOwner): Promise<AttendanceResult> {
-    return this.swipe(userId, atMs, "sign-out", "CHECKED_OUT", options, owner);
+  async checkOut(userId: string, atMs: number, options?: AttendanceMarkOptions, owner?: GreytHrOwner, expectedConnection?: () => boolean): Promise<AttendanceResult> {
+    return this.swipe(userId, atMs, "sign-out", "CHECKED_OUT", options, owner, expectedConnection);
   }
 
   /**
    * Fetch the user's current attendance from greytHR (GET /api/attendance/status).
    * Read-only. Returns null on any failure; a 401 drops the dead session.
    */
-  async getStatus(userId: string, owner?: GreytHrOwner): Promise<RemoteAttendanceSnapshot | null> {
+  async getStatus(userId: string, owner?: GreytHrOwner, expectedConnection?: () => boolean): Promise<RemoteAttendanceSnapshot | null> {
     const binding = owner?.userId === userId ? this.sessions.get(owner) : null;
-    if (!owner || !binding) return null;
+    if (!owner || !binding || (expectedConnection && !expectedConnection())) return null;
 
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), this.timeoutMs);
@@ -241,9 +241,10 @@ export class GreytHrEssAttendanceAdapter implements HrAdapter {
     intended: "CHECKED_IN" | "CHECKED_OUT",
     options?: AttendanceMarkOptions,
     owner?: GreytHrOwner,
+    expectedConnection?: () => boolean,
   ): Promise<AttendanceResult> {
     const binding = owner?.userId === userId ? this.sessions.get(owner) : null;
-    if (!owner || !binding) {
+    if (!owner || !binding || (expectedConnection && !expectedConnection())) {
       return {
         ok: false,
         recordedAtMs: atMs,

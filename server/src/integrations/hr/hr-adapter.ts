@@ -97,20 +97,20 @@ export interface HrAdapter {
    * MUST only be called as a direct result of a user clicking "Check in".
    * `options` carries the user-chosen work location (and optional remarks).
    */
-  checkIn(employeeId: string, atMs: number, options?: AttendanceMarkOptions, owner?: GreytHrOwner): Promise<AttendanceResult>;
+  checkIn(employeeId: string, atMs: number, options?: AttendanceMarkOptions, owner?: GreytHrOwner, expectedConnection?: () => boolean): Promise<AttendanceResult>;
 
   /**
    * Record an EXPLICIT check-out for an employee at `atMs`.
    * MUST only be called as a direct result of a user clicking "Check out".
    */
-  checkOut(employeeId: string, atMs: number, options?: AttendanceMarkOptions, owner?: GreytHrOwner): Promise<AttendanceResult>;
+  checkOut(employeeId: string, atMs: number, options?: AttendanceMarkOptions, owner?: GreytHrOwner, expectedConnection?: () => boolean): Promise<AttendanceResult>;
 
   /**
    * Read the employee's current attendance from the live HR system, or null when
    * it cannot be determined. Read-only (no swipe). Optional: adapters without a
    * real-time status source (e.g. the mock) may omit it.
    */
-  getStatus?(employeeId: string, owner?: GreytHrOwner): Promise<RemoteAttendanceSnapshot | null>;
+  getStatus?(employeeId: string, owner?: GreytHrOwner, expectedConnection?: () => boolean): Promise<RemoteAttendanceSnapshot | null>;
 
   /**
    * Whether the adapter currently holds a usable upstream session for this user

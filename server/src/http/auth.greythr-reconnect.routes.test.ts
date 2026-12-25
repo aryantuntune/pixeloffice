@@ -207,9 +207,25 @@ describe("POST /api/auth/greythr/reconnect", () => {
     expect((await reconnect(a)).status).toBe(409);
     expect(await status(a)).toMatchObject({ greythrConnected: false, statusConfirmed: false });
     expect(await status(b)).toMatchObject({ greythrConnected: true, statusConfirmed: true });
+    let startedRead!: () => void, releaseRead!: () => void;
+    const reading = new Promise<void>(resolve => { startedRead = resolve; });
+    const readGate = new Promise<void>(resolve => { releaseRead = resolve; });
+    transport.mockImplementationOnce(async () => {
+      startedRead(); await readGate;
+      return Response.json({ success: true, data: { signedIn: true, firstInTime: "08:45 AM" } });
+    });
+    const valid = status(b);
+    await reading;
+    try {
+      const retired = await status(a);
+      expect(retired).toMatchObject({ statusConfirmed: false, greythrConnected: false });
+      expect(retired).not.toHaveProperty("lastCheckInMs");
+      expect((await post("/api/hr/check-in", a)).status).toBe(502);
+    } finally { releaseRead(); }
+    expect(await valid).toMatchObject({ statusConfirmed: true, status: "CHECKED_IN", greythrConnected: true });
     expect(logout).not.toHaveBeenCalled();
     expect(login).toHaveBeenCalledTimes(5);
-    expect(transport).toHaveBeenCalledTimes(4); // status only; no recycled provider action
+    expect(transport).toHaveBeenCalledTimes(5); // status only; no recycled provider action
   });
 
   it("401 without a bearer token", async () => {
