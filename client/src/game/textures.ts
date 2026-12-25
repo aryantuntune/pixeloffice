@@ -82,16 +82,6 @@ export function floorTextureForArea(type: AreaType, department?: Department): st
   }
 }
 
-/**
- * Pick a stable floor-variant texture key for a tile. Variation is chosen by
- * (x*7 + y*13) % FLOOR_VARIANTS so adjacent tiles differ and large floors do
- * not visibly band/repeat. Pure function — same input always same output.
- */
-export function floorVariantForTile(baseKey: string, x: number, y: number): string {
-  const v = ((x * 7 + y * 13) % FLOOR_VARIANTS + FLOOR_VARIANTS) % FLOOR_VARIANTS;
-  return TEX.floorVariant(baseKey, v);
-}
-
 // ---------------------------------------------------------------------------
 // Low-level canvas helpers.
 // ---------------------------------------------------------------------------

@@ -1,7 +1,8 @@
 import {
   FloorNavigation, TILE, type Floor, type TilePos,
 } from "@pixeloffice/shared";
-import { TEX, floorTextureForArea, floorVariantForTile } from "../game/textures";
+import { floorKeys, floorTiles } from "../game/floor-tiles";
+import { TEX } from "../game/textures";
 import { paintFurniture } from "../game/furniture-art";
 import { availablePiece, furniturePlan, type FurniturePiece } from "../game/furniture-plan";
 import type { Box, Item } from "./items";
@@ -33,14 +34,8 @@ function renderFloor(canvas: HTMLCanvasElement, floor: Floor, sprite: Sprite) {
     images.set(key, image);
     ctx.drawImage(image, x * t, y * t, w * t, h * t);
   }
-  const tiles = Array<string>(width * height).fill(TEX.hallwayFloor);
-  for (const a of floor.areas) {
-    const key = floorTextureForArea(a.type, a.department);
-    for (let y = a.y; y < a.y + a.h; y++) tiles.fill(key, y * width + a.x, y * width + a.x + a.w);
-  }
-  tiles.forEach((key, i) => {
-    const x = i % width, y = Math.floor(i / width);
-    draw(floorVariantForTile(key, x, y), x, y);
+  floorTiles(floor).forEach((row, y) => {
+    row.forEach((id, x) => draw(floorKeys[id], x, y));
   });
   if (!images.size) return; // reconnect will refresh the whole raster
   const { pieces, variants } = furniturePlan(floor.furniture);
