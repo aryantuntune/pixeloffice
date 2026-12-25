@@ -20,6 +20,12 @@ const layoutCompatibilityCases = [
   "checks canonical legacy defaults against metadata rather than discarding legacy document data",
 ].map(name => "layout repository on a disposable PostgreSQL database " + name);
 
+const layoutOwnershipCases = [
+  "rejects real T layout checkout before read or transaction SQL and discards only that socket",
+  "rejects real E layout checkout before read or transaction SQL and discards only that socket",
+  "rejects real in-flight I layout checkout before read or transaction SQL and discards only that socket",
+];
+
 const required = new Map([
   ["src/repositories/postgres-user.live.test.ts", ["no database CREATE privilege", "concurrent contracts"]],
   ["src/repositories/user-repository.contract.test.ts", ["PostgresUserRepository"]],
@@ -125,7 +131,7 @@ export function verifyPostgresReport(report) {
         markers.some(marker => exact ? cases.filter(result=>String(result.fullName).includes(marker)).length!==1 :
           !cases.some(result => String(result.fullName).includes(marker))) ||
         (path === "src/maps/layout-repository.contract.test.ts" &&
-          layoutCompatibilityCases.some(name => cases.filter(result => result.fullName === name).length !== 1))) {
+          [...layoutCompatibilityCases, ...layoutOwnershipCases].some(name => cases.filter(result => result.fullName === name).length !== 1))) {
       throw Error("Missing executed PostgreSQL coverage: " + path);
     }
     counts.push({ path, executed: cases.length });
