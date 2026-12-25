@@ -69,13 +69,14 @@ function setup() {
     drawImage: vi.fn(), clearRect: vi.fn(), save: vi.fn(), restore: vi.fn(),
     beginPath: vi.fn(), rect: vi.fn(), clip: vi.fn(),
   };
-  const base = { width: 0, height: 0, getContext: () => ctx } as unknown as HTMLCanvasElement;
+  const base = Object.assign(new EventTarget(), { width: 0, height: 0, getContext: () => ctx }) as unknown as HTMLCanvasElement;
   vi.stubGlobal("document", { createElement: () => base });
   vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
   vi.stubGlobal("requestAnimationFrame", () => 1);
   vi.stubGlobal("cancelAnimationFrame", () => {});
   const canvas = {
     clientWidth: 640, clientHeight: 480, parentElement: { querySelectorAll: () => [] },
+    getBoundingClientRect: () => ({ left: 0, top: 0 }),
   } as unknown as HTMLCanvasElement;
   let art: HTMLCanvasElement | null = { width: 32, height: 32 } as HTMLCanvasElement;
   const sprite = () => art;
@@ -104,6 +105,42 @@ describe("Studio bitmap lifetime", () => {
     expect(ctx.drawImage).not.toHaveBeenCalled();
     view.destroy();
     expect(base.width).toBe(0);
+  });
+
+  it("rebuilds the latest floor in full after a backing loss, then resumes local edits", () => {
+    const { base, ctx, first, second, view, sprite } = setup();
+    view.zoom(true);
+    view.pan(50, 20);
+    const point = { clientX: 200, clientY: 160 } as MouseEvent;
+    const viewport = view.tileAt(point);
+    // The size and texture references survive a 2D context loss; its pixels do not.
+    const loss = new Event("contextlost", { cancelable: true });
+    expect(base.dispatchEvent(loss)).toBe(true); // Do not cancel browser restoration.
+    view.setFloor(second);
+    view.refreshArtwork();
+    expect(ctx.drawImage).not.toHaveBeenCalled();
+
+    base.dispatchEvent(new Event("contextrestored"));
+    expect(ctx.clip).not.toHaveBeenCalled();
+    expect(ctx.drawImage).toHaveBeenCalledTimes(1201);
+    // Distant unchanged ground and the *new* position, not the pre-loss floor.
+    expect(ctx.drawImage).toHaveBeenCalledWith(sprite(), 10 * 32, 10 * 32, 32, 32);
+    expect(ctx.drawImage).toHaveBeenLastCalledWith(sprite(), 38 * 32, 28 * 32, 32, 32);
+    expect(view.tileAt(point)).toEqual(viewport);
+    ctx.drawImage.mockClear();
+    view.setFloor(first);
+    expect(ctx.clip).toHaveBeenCalledOnce();
+    expect(ctx.drawImage).toHaveBeenCalledTimes(3);
+    view.destroy();
+  });
+
+  it("does not rebuild a disposed surface on delayed restoration", () => {
+    const { base, ctx, view } = setup();
+    base.dispatchEvent(new Event("contextlost"));
+    view.destroy();
+    base.dispatchEvent(new Event("contextrestored"));
+    expect(base.width).toBe(0);
+    expect(ctx.drawImage).not.toHaveBeenCalled();
   });
 
   it("detects unavailable and replaced game artwork even for the same floor reference", () => {

@@ -177,6 +177,16 @@ export class PlanSurface {
   private readonly observer: ResizeObserver;
   private floor?: Floor;
   private baseReady = false;
+  private baseLost = false;
+  private readonly onBaseLost = () => {
+    this.baseLost = true;
+    this.baseReady = false;
+  };
+  private readonly onBaseRestored = () => {
+    this.baseLost = false;
+    // Dimensions and texture identities survived, but the old pixels did not.
+    this.refreshArtwork();
+  };
   // Only references to this bitmap's game-owned textures. A null entry is
   // a draft-only variant generated temporarily by paintBase.
   private readonly sources = new Map<string, HTMLCanvasElement | null>();
@@ -196,6 +206,8 @@ export class PlanSurface {
     private readonly texture: Sprite,
     private readonly reportScale: (label: string) => void,
   ) {
+    this.base.addEventListener("contextlost", this.onBaseLost);
+    this.base.addEventListener("contextrestored", this.onBaseRestored);
     this.observer = new ResizeObserver(() => {
       if (!canvas.clientWidth || !canvas.clientHeight) return;
       this.followMarker = true;
@@ -216,6 +228,7 @@ export class PlanSurface {
   private repaint(floor: Floor, tiles?: ReadonlySet<number>) {
     // An interrupted patch cannot become the starting point of another.
     this.baseReady = false;
+    if (this.baseLost) return;
     const read: Sprite = key => {
       const source = this.texture(key);
       this.sources.set(key, source);
@@ -346,6 +359,8 @@ export class PlanSurface {
   }
 
   destroy() {
+    this.base.removeEventListener("contextlost", this.onBaseLost);
+    this.base.removeEventListener("contextrestored", this.onBaseRestored);
     this.observer.disconnect();
     cancelAnimationFrame(this.frame);
     this.sources.clear();
