@@ -3,6 +3,12 @@ import {
   type BuildingJSON, type Floor,
 } from "@pixeloffice/shared";
 
+export function freshId(prefix: string): string {
+  // Also available on a development LAN without a secure context.
+  const id = crypto.getRandomValues(new Uint32Array(3));
+  return prefix + "-" + Array.from(id, n => n.toString(36)).join("-");
+}
+
 const encoder = new TextEncoder();
 const byteSize = (value: unknown) => encoder.encode(JSON.stringify(value)).byteLength;
 const sizes = new WeakMap<Floor, number>();

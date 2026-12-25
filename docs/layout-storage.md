@@ -31,7 +31,7 @@ The document limit is 4 MiB of compact UTF-8 JSON. The upload endpoint allows an
 
 A legacy `POST /` with a raw building can only create a draft with an unused ID. Existing IDs and all legacy `POST /:id/activate` requests return 409 with `UPGRADE_REQUIRED`. Older Studio builds used the same sequence for preview and activation, so the server cannot infer a publication decision. Export any open edits before upgrading. Use the explicit draft endpoint for IDs that overlap route names.
 
-This stage exposes draft administration only. The server reports `publicationEnabled: false`. Rooms participate in the internal handoff described below. The client still needs revision checks and the server needs a single-writer guard before the HTTP publish action can be enabled. The current Studio keeps edits local and supports JSON export.
+This stage exposes draft administration only. The server reports `publicationEnabled: false`. Rooms participate in the internal handoff described below. The client still needs revision checks and the server needs a single-writer guard before the HTTP publish action can be enabled. [Map Studio](office-layout.md#save-and-recover-drafts) saves only on an explicit action. It supports independent JSON export even when draft storage is unavailable.
 
 | Storage mode | Operator action |
 | --- | --- |

@@ -562,6 +562,7 @@ async function boot(conn: Connection, welcome: WelcomePayload, token?: string): 
   enableStudio(() =>
     createMapStudio(hudRoot, {
       load: signal => fetchLayout(serverHttpBase(), token ?? null, signal),
+      storage: { base: serverHttpBase(), token: token ?? null },
       texture: key => game?.texture(key) ?? null,
       onOpenChange: open => inputLocks.set("studio", open),
     }),

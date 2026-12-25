@@ -1,0 +1,90 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { HttpDraftStore } from "./draft-http";
+import { blankOffice } from "./floor-edits";
+
+const id = " ?/ active&test=1 · 六 ";
+const plan = blankOffice(id, "Loft", { name: "Loft", width: 8, height: 9 });
+const save = { building: plan, expectedDraftRevision: 2 };
+const signal = new AbortController().signal;
+const store = new HttpDraftStore("https://office.test", "session-only");
+const endpoint = "https://office.test/api/maps";
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.useRealTimers();
+});
+
+describe("draft HTTP adapter", () => {
+  it("uses a query for opaque IDs, a bound login and versioned writes only", async () => {
+    const draft = { building: plan, draftRevision: 3 };
+    const publication = { id, name: "Loft", revision: 4, draftRevision: 2 };
+    const fetch = vi.fn()
+      .mockResolvedValueOnce(Response.json(draft))
+      .mockResolvedValueOnce(Response.json({ history: [publication] }))
+      .mockResolvedValueOnce(Response.json(draft))
+      .mockResolvedValueOnce(Response.json(draft));
+    vi.stubGlobal("fetch", fetch);
+    expect(await store.draft(id, signal)).toEqual(draft);
+    expect(await store.history(id, signal)).toEqual([publication]);
+    expect(await store.save(save, signal)).toEqual(draft);
+    const restore = { id, revision: 4, expectedDraftRevision: 2 };
+    await store.restore(restore, signal);
+    const calls = fetch.mock.calls;
+    expect(calls.map(([url, init]) => [url, init.method])).toEqual([
+      [endpoint + "/draft?id=" + encodeURIComponent(id), "GET"],
+      [endpoint + "/history?id=" + encodeURIComponent(id), "GET"],
+      [endpoint + "/draft", "PUT"], [endpoint + "/restore", "POST"],
+    ]);
+    for (const [, init] of calls) {
+      expect(init.cache).toBe("no-store");
+      expect(init.headers.Authorization).toBe("Bearer session-only");
+    }
+    expect(JSON.parse(calls[2][1].body)).toEqual(save);
+    expect(JSON.parse(calls[3][1].body)).toEqual(restore);
+  });
+
+  it("keeps dev open and rejects mismatched catalogue and history metadata", async () => {
+    const overview = {
+      maps: [{ id, name: "Loft", draftRevision: 3, active: true, publishedRevision: 4 }],
+      activeId: id, activeRevision: 4, storageMode: "degraded", publicationEnabled: false,
+    };
+    const fetch = vi.fn().mockResolvedValueOnce(Response.json(overview))
+      .mockResolvedValueOnce(Response.json({ ...overview, activeRevision: "3" }))
+      .mockResolvedValueOnce(Response.json({ history: [{ id: "wrong", name: "A", draftRevision: 2, revision: 9 }] }));
+    vi.stubGlobal("fetch", fetch);
+    expect(await new HttpDraftStore("", null).overview(signal)).toEqual(overview);
+    expect(fetch.mock.calls[0][1].headers).not.toHaveProperty("Authorization");
+    await expect(store.overview(signal)).rejects.toThrow("Cannot read");
+    await expect(store.history(id, signal)).rejects.toThrow("Cannot read");
+  });
+
+  it.each([
+    [401, "access"], [403, "access"], [404, "no longer"], [409, "Draft 7"],
+    [413, "size"], [429, "Wait"], [503, "unconfirmed"],
+  ] as const)("explains %i without reissuing the write", async (status, message) => {
+    const fetch = vi.fn().mockResolvedValue(Response.json({ currentRevision: 7, error: "internal details" }, { status }));
+    vi.stubGlobal("fetch", fetch);
+    await expect(store.save(save, signal)).rejects.toThrow(message);
+    expect(fetch).toHaveBeenCalledOnce();
+  });
+
+  it("treats unreadable successful saves and timeouts as uncertain outcomes", async () => {
+    vi.useFakeTimers();
+    const fetch = vi.fn().mockResolvedValueOnce(new Response("no JSON")).mockImplementation(
+      (_, init: RequestInit) => new Promise((_resolve, reject) => {
+        init.signal?.addEventListener("abort", () => reject(new Error("aborted")));
+      }));
+    vi.stubGlobal("fetch", fetch);
+    await expect(store.save(save, signal)).rejects.toThrow("unconfirmed");
+    const timedOut = expect(store.save(save, signal)).rejects.toThrow("unconfirmed");
+    await vi.runAllTimersAsync();
+    await timedOut;
+    const cancel = new AbortController();
+    const stop = expect(store.draft(id, cancel.signal)).rejects.toThrow("aborted");
+    cancel.abort();
+    await stop;
+    await expect(store.draft(id, cancel.signal)).rejects.toThrow();
+    expect(fetch).toHaveBeenCalledTimes(3);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+});
