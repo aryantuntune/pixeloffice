@@ -44,6 +44,10 @@ export class PublicationBusy extends Error {
   constructor() { super("A layout publication is in progress"); }
 }
 
+export class LayoutAlreadyActive extends Error {
+  constructor(readonly revision: number) { super("This layout is already live"); }
+}
+
 interface Handoff {
   action: PublishLayout;
   next: PublishedLayout;
@@ -172,6 +176,11 @@ export class LiveLayoutService implements LiveLayouts {
 
   private prepare(action: PublishLayout, candidate: PublishedLayout) {
     if (this.current.revision !== action.expectedActiveRevision) throw new LayoutStorageError();
+    // The repository has already checked replay, both revisions and the
+    // candidate. An identical save needs no history entry or movement barrier.
+    if (isDeepStrictEqual(candidate.building, this.current.building)) {
+      throw new LayoutAlreadyActive(this.current.revision);
+    }
     const next = snapshot(candidate);
     const installs = new Map<LiveOffice, LayoutInstall>();
     const events = this.holdEvents();
