@@ -226,6 +226,17 @@ describe("sign-in attempts", () => {
     expect(f.source.account).not.toHaveBeenCalled();
   });
 
+  it("clears the exact expired office token, explains fresh sign-in, and never retries or revokes the provider", async () => {
+    const f = setup("expired-fixture");
+    f.flow.recover("expired", "expired-fixture", true);
+    await flush();
+    expect(f.session.read()).toBeNull();
+    expect(f.view()).toMatchObject({ kind: "methods", note: "Your office session expired. Please sign in again." });
+    expect(f.events.join).not.toHaveBeenCalled();
+    expect(f.source.account).not.toHaveBeenCalled();
+    expect(f.source.logoutHr).not.toHaveBeenCalled();
+  });
+
   it("does not sign out another account, clean up a non-HR account or re-enter after logout", async () => {
     const f = setup("next");
     f.flow.recover("logout", "prior", true);

@@ -36,7 +36,7 @@ export interface ClosableLike {
 
 /** Broadcasts a message to every connected client (the live room exposes this). */
 export interface BroadcasterLike {
-  broadcast(type: string, message: unknown): void;
+  broadcastToLive(type: string, message: unknown): void;
 }
 
 /** The transport can swallow an internal drain error. Require a positive
@@ -107,7 +107,7 @@ export async function gracefulShutdown(deps: ShutdownDeps): Promise<void> {
     if (room) {
       try {
         const toast: ToastPayload = { message: restartMessage, kind: "broadcast" };
-        room.broadcast(S2C.TOAST, toast);
+        room.broadcastToLive(S2C.TOAST, toast);
       } catch {
         log.error("[shutdown] failed to broadcast restart toast");
       }

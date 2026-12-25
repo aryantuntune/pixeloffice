@@ -153,7 +153,7 @@ export function createAdminRouter(
       return;
     }
     const toast: ToastPayload = { message, kind: "broadcast" };
-    room.broadcast(S2C.TOAST, toast);
+    room.broadcastToLive(S2C.TOAST, toast);
     res.status(202).json({ ok: true });
   });
 
