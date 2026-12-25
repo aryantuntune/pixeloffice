@@ -27,7 +27,7 @@ type TransactionCommand = "BEGIN" | "COMMIT" | "ROLLBACK";
 type Control = (command: TransactionCommand, readOnly?: boolean) => Promise<void>;
 type Query = <R extends QueryResultRow = QueryResultRow>(
   text: string, values?: unknown[],
-) => Promise<QueryResult<R>>;
+) => Promise<Pick<QueryResult<R>, "command" | "rows" | "rowCount">>;
 
 // Transactions take this same lock even for seeding and reconciliation.
 // A new connection cannot decide an interrupted COMMIT failed by reading an
@@ -262,7 +262,7 @@ async function useConnection<T>(
   let listening = false, completed = false;
   async function run<R extends QueryResultRow>(
     text: string, values?: unknown[], command?: TransactionCommand,
-  ): Promise<QueryResult<R>> {
+  ): Promise<Pick<QueryResult<R>, "command" | "rows" | "rowCount">> {
     guard();
     if (inFlight || (command === "BEGIN" && phase !== "I") ||
         (command !== undefined && command !== "BEGIN" && phase !== "T")) throw fault("query");
@@ -356,6 +356,56 @@ const strictLayoutSources = new WeakMap<PostgresLayoutStore, Database>();
 export function sameStrictLayoutDatabase(store: LayoutStore, database: Database): boolean {
   const original = strictLayoutSources.get(store as PostgresLayoutStore);
   return original !== undefined && original === database;
+}
+
+/** Fixed-query startup bridge on the already owned bounded transaction.
+ * Never opens a nested checkout. Require actual typed driver receipts. */
+export interface StrictLayoutQueries {
+  query<R extends QueryResultRow = QueryResultRow>(sql: string, values?: readonly unknown[]): Promise<{
+    command: string; rows: R[]; rowCount?: number | null;
+  }>;
+}
+export type InitialLayoutTransaction = Pick<LayoutTransaction, "active" | "empty" | "putDraft" | "append" | "draft">;
+const strictRevision = (value: unknown): value is string => typeof value === "string" && /^[1-9][0-9]*$/.test(value) && Number.isSafeInteger(Number(value));
+export function strictInitialLayoutTransaction(store: LayoutStore, database: Database, db: StrictLayoutQueries, guard: () => void): InitialLayoutTransaction {
+  if (!sameStrictLayoutDatabase(store, database)) throw new LayoutStorageError();
+  const query: Query = async <R extends QueryResultRow = QueryResultRow>(sql: string, values?: unknown[]) => {
+    const command = /^\s*(SELECT|INSERT)\b/.exec(sql)?.[1];
+    if (!command) throw new LayoutStorageError();
+    guard(); const result = await db.query<R>(sql, values); guard();
+    if (!result || result.command !== command || !Array.isArray(result.rows) ||
+        typeof result.rowCount !== "number" || !Number.isSafeInteger(result.rowCount)) throw new LayoutStorageError();
+    if (command === "INSERT") {
+      if (result.rowCount !== 1 || result.rows.length !== 0) throw new LayoutStorageError();
+    } else {
+      if (result.rowCount !== result.rows.length || result.rows.length > 1 ||
+          result.rows.some(row => !row || typeof row !== "object" || Array.isArray(row))) throw new LayoutStorageError();
+      if (sql.includes("AS empty") && (result.rows.length !== 1 || typeof result.rows[0].empty !== "boolean")) throw new LayoutStorageError();
+      // pg's bigint text must be canonical on the strict receipt path.
+      if (sql.includes("SELECT p.* FROM office_layout_active") && result.rows.length === 1) {
+        const row = result.rows[0];
+        if (typeof row.id !== "string" || typeof row.name !== "string" ||
+            !strictRevision(row.revision) || !strictRevision(row.draft_revision)) throw new LayoutStorageError();
+      }
+    }
+    return { command: result.command, rows: result.rows, rowCount: result.rowCount };
+  };
+  const tx = new Transaction(query);
+  return { active: () => tx.active(), empty: () => tx.empty(), putDraft: draft => tx.putDraft(draft),
+    append: publication => tx.append(publication),
+    async draft(id) {
+      // The ordinary draft reader intentionally exposes only JSON + revision.
+      // Strict seed verification must also attest the actual relational
+      // metadata, which may diverge from the JSON (e.g. a trigger).
+      const { rows: [row] } = await query("SELECT id, name, draft_revision, document FROM office_layout_drafts WHERE id = $1", [id]);
+      if (!row) return null;
+      const doc: unknown = row.document;
+      if (row.id !== id || typeof row.name !== "string" || !strictRevision(row.draft_revision) ||
+          !doc || typeof doc !== "object" || Array.isArray(doc) ||
+          !("id" in doc) || doc.id !== row.id || !("name" in doc) || doc.name !== row.name) throw new LayoutStorageError();
+      return { building: row.document, draftRevision: number(row.draft_revision) };
+    },
+  };
 }
 
 export class PostgresLayoutStore extends Reader implements LayoutStore {

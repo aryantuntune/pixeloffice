@@ -5,8 +5,10 @@ import { performance } from "node:perf_hooks";
 import type { QueryResultRow } from "pg";
 import { inspectUserSchema } from "../../persistence/user-schema";
 import { enterpriseAuthorityCheckout, type Database } from "../../persistence/database";
-import { claimLayoutRegistration, type VersionedLayouts } from "../../maps/layout-repository";
+import { claimLayoutRegistration, reserveStrictLayoutRegistration, type VersionedLayouts } from "../../maps/layout-repository";
+import type { BuildingJSON } from "@pixeloffice/shared";
 import { createRegistrationObservation, type ObservedOwnRegistration } from "./office-registration-observation.internal";
+import { initializeStrictRegistration, type StrictOfficeRegistration } from "./strict-office-registration.internal";
 import { isCompanyId, isIssuer } from "../company/identity";
 import type { RolePolicy } from "../rbac";
 import { guardedAuthorityClock } from "./authority-clock";
@@ -14,7 +16,10 @@ import { OfficeAuthorityUnavailable, PostgresOfficeAuthorityRepository, type Off
 import { inspectOfficeAuthoritySchemaOnConnection, type AuthoritySchemaIdentity } from "./office-authority-schema";
 
 const MAX_BUDGET_MS = 8_000, MAX_PENDING = 64;
-interface Result<R extends QueryResultRow> { rows: R[]; command: string }
+interface Result<R extends QueryResultRow> { rows: R[]; command: string; rowCount?: number | null }
+export interface BoundedAuthorityQueries {
+  query<R extends QueryResultRow = QueryResultRow>(statement: string, params?: readonly unknown[]): Promise<Result<R>>;
+}
 export interface AuthorityBoundClient {
   query<R extends QueryResultRow = QueryResultRow>(statement: string, params?: unknown[]): Promise<Result<R>>;
   on(event: "error", listener: () => void): unknown;
@@ -127,7 +132,7 @@ export class BoundedTransactions {
     for (const stop of this.pending) stop();
   }
 
-  async run<T>(readOnly: boolean, work: (db: AuthorityQueries) => Promise<T>): Promise<T> {
+  async run<T>(readOnly: boolean, work: (db: BoundedAuthorityQueries) => Promise<T>, beforeCommit?: () => void): Promise<T> {
     const deadline = this.clock() + this.budget;
     if (this.closed || this.pending.size >= this.capacity || !Number.isSafeInteger(deadline)) throw unavailable();
     let pendingTasks = 0, finished = false, failed = false, successful = false;
@@ -171,6 +176,7 @@ export class BoundedTransactions {
     const lateRelease = (late: AuthorityBoundClient) => { try { late.release(true); } catch { /* never recycle/retry */ } };
     const query = async <R extends QueryResultRow = QueryResultRow>(
       statement: string, params: readonly unknown[] = [], before: Status = "T", after: Status = "T",
+      dispatchGuard?: () => void,
     ): Promise<Result<R>> => {
       guard();
       if (!client || queryRunning) { stop(); throw unavailable(); }
@@ -179,6 +185,8 @@ export class BoundedTransactions {
       try {
         const result = await within(() => {
           guardStatus(exact, before);
+          // A cancellation before actual COMMIT dispatch cannot adopt.
+          if (dispatchGuard) { dispatchGuard(); guardStatus(exact, before); }
           return exact.query<R>(statement, [...params]);
         });
         guardStatus(exact, after);
@@ -188,8 +196,8 @@ export class BoundedTransactions {
         stop(); throw unavailable();
       } finally { queryRunning = false; }
     };
-    const command = async (statement: string, expected: string, before: Status = "T", after: Status = "T") => {
-      if ((await query(statement, [], before, after)).command !== expected) { stop(); throw unavailable(); }
+    const command = async (statement: string, expected: string, before: Status = "T", after: Status = "T", dispatchGuard?: () => void) => {
+      if ((await query(statement, [], before, after, dispatchGuard)).command !== expected) { stop(); throw unavailable(); }
       guard();
     };
     try {
@@ -216,7 +224,7 @@ export class BoundedTransactions {
       // A driver can answer COMMIT with ROLLBACK; an unknown COMMIT response
       // is also never confirmation. Any failure destroys rather than queues
       // ROLLBACK or releases a potentially unfinished transaction to the pool.
-      await command("COMMIT", "COMMIT", "T", "I");
+      await command("COMMIT", "COMMIT", "T", "I", beforeCommit);
       guardStatus(client, "I"); successful = true;
       return result;
     } catch {
@@ -275,6 +283,31 @@ export function claimObservedRegistration(
       return result;
     }),
   }, local);
+}
+
+/** Reserve the genuine binding and never-started concrete layout before
+ * parsing a seed, checkout or any asynchronous callback. Unwired. */
+export function claimStrictRegistration(binding: BoundOfficeAuthorityStorage, layouts: VersionedLayouts,
+  seed: BuildingJSON): Promise<StrictOfficeRegistration> {
+  const original = originalBindings.get(binding);
+  if (!original || original.closed || original.claimed) return Promise.reject(unavailable());
+  const local = reserveStrictLayoutRegistration(layouts, original.database, original.expected.schema);
+  if (!local) return Promise.reject(unavailable());
+  original.claimed = true;
+  return initializeStrictRegistration({
+    schema: original.expected.schema, namespace: original.identity.schema_oid,
+    current: () => !original.closed,
+    run: (readOnly, current, work) => {
+      const guard = () => { if (original.closed || !current()) throw unavailable(); };
+      return original.executor.run(readOnly, async db => {
+        guard();
+        if (!same(await identity(db, original.expected), original.identity)) throw unavailable();
+        guard(); const result = await work(db); guard();
+        if (!same(await identity(db, original.expected), original.identity)) throw unavailable();
+        guard(); return result;
+      }, guard);
+    },
+  }, local, seed);
 }
 
 /** Internal/test seam; callers of the actual binding use the strict Database

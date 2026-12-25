@@ -193,3 +193,71 @@ registry receipt during the same confirmed registration transaction,
 drains older deployments, and an independently reviewed lifecycle/
 authority-use fence. This slice adds no startup gate, route, claim,
 credential, provider or readiness policy.
+
+## Original strict layout-registration ownership (unwired)
+
+A separate, **non-admitting** strict initializer accepts the genuine bound
+storage and the concrete, never-started VersionedLayouts on its exact
+original strict database. It consumes both reservations synchronously before
+seed parsing, checkout or asynchronous callbacks. Matching configuration,
+a second Database with the same DSN, a structural store or test binding,
+an ordinary initialization (even failed), prior observation, or duplicate
+claim are not a substitute. The strict owner cannot call ordinary initialize
+or ordinary release. It has no activation or drain-assertion API and
+cannot admit rooms. The returned immutable snapshot is not a login or
+readiness result.
+
+One existing bounded read-write transaction checks the original connection
+identity, attempts the shared layout advisory transaction lock in a separate
+READ COMMITTED statement, attests the reviewed qualified registry catalog
+and SELECT/INSERT/DELETE privileges, takes the short write-conflicting
+SHARE ROW EXCLUSIVE NOWAIT relation lock, then checks that exact relation
+and primary-index identity again. A bounded empty-registry check precedes
+*all* geometry or registration mutation. Any existing token, busy lock,
+incompatible active layout, missing schema or unavailable evidence refuses
+admission; no seed replacement or automatic cleanup. The same transaction
+uses the shared strict existing active/empty/seed policy, validates actual
+SELECT/INSERT commands and counts, and for a new seed requires exact
+canonical active and draft readback, including the real relational draft
+ID, name and canonical bigint revision, not values derived only from JSON.
+Normalize only the expected parsed seed to JSON storage representation (such
+as a legal negative zero); the actual stored comparison remains exact. Only then inserts the private exact
+own UUID, requires exactly one INSERT and one sole-membership result,
+and re-attests the original registry and bound database identity under
+the held locks. The process UUID only enters the trusted internal SQL
+callback; it is not exposed by the handle or diagnostics.
+
+The original registry relation/primary-index receipt is captured inside
+that transaction, not first pinned during a later observation. All parsing,
+snapshot copying/validation and handle construction complete before the
+exact acknowledged COMMIT; the final local promotion is synchronous.
+A local stop before actual COMMIT dispatch refuses publication/ownership.
+If a positive confirmed COMMIT follows local cancellation, the caller
+receives only stopping, never-exposed ownership (not active office admission).
+A missing, late, failed or uncertain COMMIT does not authorize adoption;
+preserve a possible orphan for explicitly verified offline recovery.
+No automatic retry or deletion, and no fallback to other database/memory.
+
+The sole-observation handle is initially pinned to the original receipt.
+Even its first observation refuses a same-shape registry replacement
+copying the old token. This narrows provenance to the confirmed transaction,
+**not a distributed lock, continuous sole-ownership lease, or protection
+against arbitrary external DDL/writers after COMMIT**. Competing strict
+initializers serialize/refuse through the shared lock; older ordinary
+code can still share starts and is unsupported alongside this future
+strict runtime. Drain old deployments, prepare the reviewed schema using
+the existing operator migration/backup workflow, and do not turn on runtime
+authority based on this receipt alone.
+
+The strict handle can stop and release only its own **never-exposed**
+registration. The existing ordinary coordinator/transport API remains
+unchanged. It closes its witness, lets a bounded in-flight observation
+settle, uses the same still-open original binding and lock, rechecks pinned
+registry/database and exact qualified one-row DELETE and confirmed COMMIT.
+A replacement, absent token, missing privilege, unavailable or uncertain
+release is terminal, never a retry or unpinned delete; unrelated UUIDs
+remain untouched. Future live-transport verified drain and authority
+heartbeat/expiry/admission/operation fences must be independently reviewed
+before any activation. No runtime wiring, new scheduler, migrations,
+provider calls, credential handling or live-session activation in this
+slice.
