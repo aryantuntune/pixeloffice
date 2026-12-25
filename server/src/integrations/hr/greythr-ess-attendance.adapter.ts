@@ -2,6 +2,7 @@
 // ESS API (POST /api/attendance/sign-in|out), authenticated with the per-user
 // session captured at login. Failures are returned, never thrown.
 
+import { isAttendanceTime } from "@pixeloffice/shared";
 import type { GreytHrSessionStore } from "../../auth/greythr/greythr-session.store";
 import type {
   AttendanceLocation,
@@ -57,6 +58,16 @@ interface GreytHrEnvelope<T> {
   error: { code?: string; message?: string } | null;
 }
 
+/** The same provider status may arrive alone or inside a swipe result. */
+function coherentStatus(d: GreytHrActionData["status"]): d is GreytHrStatusData {
+  if (!d || typeof d !== "object" || typeof d.signedIn !== "boolean") return false;
+  if (d.nextAction !== undefined && d.nextAction !== (d.signedIn ? "sign-out" : "sign-in")) return false;
+  if (d.allowLocationSelection !== undefined && typeof d.allowLocationSelection !== "boolean") return false;
+  if (d.locations != null && (!Array.isArray(d.locations) || d.locations.some(l =>
+    !Number.isSafeInteger(l?.id) || (l?.description != null && typeof l.description !== "string")))) return false;
+  return d.signedIn || !d.allowLocationSelection || !!d.locations?.length;
+}
+
 /** Map greytHR's boolean signedIn + last-out time onto the office status enum. */
 function snapshotStatus(
   signedIn: boolean | undefined,
@@ -95,10 +106,10 @@ function parseHrTimeToMs(value: string | null | undefined): number | null {
     let iso = s.replace(/(\.\d{3})\d+/, "$1");
     if (!/([zZ]|[+-]\d{2}:?\d{2})$/.test(iso)) iso += "Z";
     const ms = Date.parse(iso);
-    return Number.isFinite(ms) ? ms : null;
+    return isAttendanceTime(ms) ? ms : null;
   }
   const n = Number(s);
-  return Number.isFinite(n) && n > 0 ? n : null;
+  return isAttendanceTime(n) && n > 0 ? n : null;
 }
 
 export interface GreytHrEssAttendanceAdapterConfig {
@@ -199,12 +210,7 @@ export class GreytHrEssAttendanceAdapter implements HrAdapter {
     }
 
     const d = envelope.data;
-    if (envelope.success !== true || typeof d.signedIn !== "boolean" ||
-        (d.nextAction !== undefined && d.nextAction !== (d.signedIn ? "sign-out" : "sign-in")) ||
-        (d.allowLocationSelection !== undefined && typeof d.allowLocationSelection !== "boolean") ||
-        (d.locations != null && (!Array.isArray(d.locations) || d.locations.some(l =>
-          !Number.isSafeInteger(l?.id) || (l?.description != null && typeof l.description !== "string")))) ||
-        (!d.signedIn && d.allowLocationSelection && !d.locations?.length)) return null;
+    if (envelope.success !== true || !coherentStatus(d)) return null;
     return {
       status: snapshotStatus(d.signedIn, d.lastOutTime),
       firstInMs: parseHrTimeToMs(d.firstInTime),
@@ -288,17 +294,21 @@ export class GreytHrEssAttendanceAdapter implements HrAdapter {
     // A transport success alone does not confirm an attendance action.
     // Keep the older flat result, or require a matching post-action state.
     const data = envelope.data;
-    const flat = data.ok === true && data.status === intended && Number.isFinite(data.recordedAtMs);
-    const performed = data.performed === true && data.alreadyDone !== true &&
-      typeof data.status === "object" && data.status?.signedIn === (action === "sign-in");
-    if (envelope.success !== true || data.ok === false || data.performed === false ||
-        data.alreadyDone === true || (data.action !== undefined && data.action !== action) ||
-        (!flat && !performed)) {
+    const timestamp = data.recordedAtMs;
+    const timeValid = timestamp === undefined || isAttendanceTime(timestamp);
+    const flat = data.ok === true && data.status === intended && timestamp !== undefined;
+    const performed = data.performed === true && coherentStatus(data.status) &&
+      data.status.signedIn === (action === "sign-in");
+    if (envelope.success !== true || !timeValid ||
+        (data.ok !== undefined && data.ok !== true) ||
+        (data.performed !== undefined && data.performed !== true) ||
+        (data.alreadyDone !== undefined && data.alreadyDone !== false) ||
+        (data.action !== undefined && data.action !== action) || (!flat && !performed)) {
       return { ok: false, recordedAtMs: atMs, status: intended, reason: "Review current attendance before continuing." };
     }
     return {
       ok: true,
-      recordedAtMs: typeof data.recordedAtMs === "number" ? data.recordedAtMs : atMs,
+      recordedAtMs: timestamp ?? atMs,
       status: intended,
     };
   }

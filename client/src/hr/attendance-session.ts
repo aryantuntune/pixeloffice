@@ -1,4 +1,4 @@
-import type { AttendanceSnapshot } from "@pixeloffice/shared";
+import { isAttendanceTime, type AttendanceSnapshot } from "@pixeloffice/shared";
 import { signInProblem } from "./credentials";
 import { HrRequest } from "./request";
 
@@ -20,7 +20,7 @@ function validStatus(data: unknown, userId: string): data is AttendanceSnapshot 
     ["CHECKED_IN", "NOT_CHECKED_IN", "CHECKED_OUT"].includes(s.status) &&
     (s.greythrConnected === undefined || typeof s.greythrConnected === "boolean") &&
     (s.statusConfirmed === undefined || typeof s.statusConfirmed === "boolean") &&
-    [s.lastCheckInMs, s.lastCheckOutMs].every(t => t === undefined || Number.isFinite(t)) &&
+    [s.lastCheckInMs, s.lastCheckOutMs].every(t => t === undefined || isAttendanceTime(t)) &&
     (s.workLocation === undefined || typeof s.workLocation === "string") &&
     (s.allowLocationSelection === undefined || typeof s.allowLocationSelection === "boolean") &&
     (s.status === "CHECKED_IN" || !s.allowLocationSelection || !!s.locations?.length) &&
@@ -138,12 +138,12 @@ export class AttendanceSession {
     if (!reply || !this.owns(generation)) return;
     const data = reply.body as { ok?: unknown; reason?: unknown; status?: unknown; recordedAtMs?: unknown } | null;
     const expected = kind === "check-in" ? "CHECKED_IN" : "CHECKED_OUT";
-    if (reply.status === 200 && data?.ok === true && data.status === expected && Number.isFinite(data.recordedAtMs)) {
+    if (reply.status === 200 && data?.ok === true && data.status === expected && isAttendanceTime(data.recordedAtMs)) {
       review.required = false;
       this.update("ready", {
-        ...options, status: expected, lastActionAtMs: data.recordedAtMs as number,
-        ...(kind === "check-in" ? { lastCheckInMs: data.recordedAtMs as number, lastCheckOutMs: undefined }
-          : { lastCheckOutMs: data.recordedAtMs as number }),
+        ...options, status: expected, lastActionAtMs: data.recordedAtMs,
+        ...(kind === "check-in" ? { lastCheckInMs: data.recordedAtMs, lastCheckOutMs: undefined }
+          : { lastCheckOutMs: data.recordedAtMs }),
       });
       void this.refresh();
       return "confirmed";

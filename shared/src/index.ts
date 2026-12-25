@@ -1,4 +1,5 @@
 export * from "./types";
+export * from "./attendance";
 export * from "./protocol";
 export * from "./map";
 export * from "./building";

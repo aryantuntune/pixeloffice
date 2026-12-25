@@ -85,18 +85,20 @@ describe("attendance actions require an explicit decision", () => {
     ["timeout", () => Promise.reject(new Error("network"))],
     ["denied", async () => Response.json({ ok: false, reason: "private detail" }, { status: 502 })],
     ["malformed", async () => Response.json({ ok: "yes" })],
+    ["invalid mark time", async () => Response.json({ ok: true, status: "CHECKED_IN", recordedAtMs: 9e15 })],
     ["wrong status", async () => Response.json({ ok: true, status: "CHECKED_OUT", recordedAtMs: 1 })],
   ] as const)("requires explicit confirmation of live status after %s", async (_, response) => {
     const { fetchFn, session, calls } = fixture();
     fetchFn.mockResolvedValueOnce(snapshot()).mockImplementationOnce(response)
       .mockResolvedValueOnce(snapshot("CHECKED_IN", { statusConfirmed: false }))
       .mockResolvedValueOnce(snapshot("CHECKED_IN", { statusConfirmed: undefined }))
+      .mockResolvedValueOnce(snapshot("CHECKED_IN", { lastCheckInMs: 9e15 }))
       .mockResolvedValueOnce(snapshot("CHECKED_IN", { userId: "other" }))
       .mockResolvedValueOnce(new Response("unavailable", { status: 503 }))
       .mockResolvedValueOnce(snapshot("CHECKED_IN"));
     await session.refresh();
     expect(await session.mark("check-in")).toBe("unconfirmed");
-    for (let i = 0; i < 5; i++) {
+    for (let i = 0; i < 6; i++) {
       expect(session.status).toBe("unknown");
       expect(session.canMark("check-in")).toBe(false);
       expect(session.canMark("check-out")).toBe(false);
