@@ -154,6 +154,37 @@ describe("Map Studio document", () => {
     expect(doc.canUndo).toBe(false);
   });
 
+  it.each([
+    ["ground", 8, 12, "Lobby Lounge", 2],
+    ["floor-2", 40, 17, "Lounge", 9],
+  ] as const)("picks the rug above a standing spot on %s, while keeping both editable", (id, x, y, room, index) => {
+    const doc = new StudioDocument(buildDefaultBuilding());
+    const before = doc.export();
+    const current = () => doc.plan.floors.find(f => f.id === id)!;
+    const floor = current();
+    const all = itemsFor(floor);
+    for (const spot of all.filter(item => item.layer === "anchor")) {
+      const layers = all.filter(item => hits(item, spot));
+      const rug = layers.find(item => item.label === "Rug");
+      if (rug) expect(layers.indexOf(rug)).toBeLessThan(layers.indexOf(spot));
+    }
+    const [rug, spot] = all.filter(item => hits(item, { x, y }));
+    expect(rug.label).toBe("Rug");
+    expect(spot).toMatchObject({ layer: "anchor", room, index });
+
+    doc.apply(editItem(doc.plan, rug, null));
+    expect(current().anchors).toEqual(floor.anchors);
+    expect(current().furniture).toEqual(floor.furniture.filter((_, i) => i !== rug.index));
+    doc.undo();
+    expect(doc.export()).toBe(before);
+
+    doc.apply(editItem(doc.plan, spot, null));
+    expect(current().furniture).toEqual(floor.furniture);
+    expect(current().anchors[room]).toEqual(floor.anchors[room].filter((_, i) => i !== index));
+    doc.undo();
+    expect(doc.export()).toBe(before);
+  });
+
   it.each(["door-mat", "rug"] as const)("picks a wall over a %s and preserves its exposed half", kind => {
     const source = custom();
     const floor = source.floors[0];

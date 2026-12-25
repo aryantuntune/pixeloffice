@@ -85,11 +85,13 @@ export function itemsFor(floor: Floor): Item[] {
     }
   }
   addFurniture(false);
+  floor.walls.forEach((p, i) => add("wall", i, "Wall", p, { obstacle: "wall" }));
+  addFurniture(true);
+  // A standing spot can be hidden under a rug. Keep it available in the
+  // inspector without making an ordinary click delete invisible metadata.
   for (const [room, points] of Object.entries(floor.anchors)) {
     points.forEach((p, i) => add("anchor", i, room + " · spot " + (i + 1), p, { room }));
   }
-  floor.walls.forEach((p, i) => add("wall", i, "Wall", p, { obstacle: "wall" }));
-  addFurniture(true);
   floor.collisionOnly?.forEach((p, i) => add("collision", i, "Collision only", p, { obstacle: "legacy" }));
   floor.areas.forEach((a, i) => add("area", i, a.name, a, { room: a.name }));
   return items;
