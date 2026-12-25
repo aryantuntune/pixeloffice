@@ -19,6 +19,7 @@ const required = new Map([
   ["src/auth/calendar/owned-calendar-grants.postgres.test.ts", [
     "installs both reviewed migrations while preserving the unchanged exact authority schema attestation",
     "skips orphan candidates with a bounded cursor and never reattaches an old grant after fresh admission",
+    "proves exact unexpired owner intent without mutating the real durable grant row",
     "atomically binds accepted grants to stable subject and latest owner-specific intent, denies stale disconnect",
     "atomically excludes disabled and superseded authority revisions from grants and paged index",
     "rolls back a real grant write when the initiating owner retires before commit dispatch",
@@ -60,7 +61,7 @@ export function verifyPostgresReport(report) {
     const file = report.testResults.find(entry => String(entry.name).replaceAll("\\", "/").endsWith("/" + path));
     const cases = file?.assertionResults;
     const minimum = path.endsWith("/office-authority-schema.postgres.test.ts") ? 20 :
-      path.endsWith("/owned-calendar-grants.postgres.test.ts") ? 7 :
+      path.endsWith("/owned-calendar-grants.postgres.test.ts") ? 8 :
       path.endsWith("/owned-calendar-grant-schema.postgres.test.ts") ? 20 : 1;
     const exact = path.endsWith("/owned-calendar-grant-schema.postgres.test.ts") || path.endsWith("/owned-calendar-grants.postgres.test.ts");
     if (!Array.isArray(cases) || cases.length < minimum || cases.some(result => result.status !== "passed") ||

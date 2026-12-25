@@ -399,7 +399,9 @@ export class CalendarConsentService {
       if(result.kind!=="ok")return {kind:result.kind==="conflict"?"conflict":"denied"};
       const status=publicStatus(result.status);
       if(!status?.connected)throw Error("Calendar consent unavailable");
-      if(!current())return {kind:"unavailable"};
+      // Quarantine again at confirmed durable grant change in case an old
+      // refresh started while the mutation was in flight.
+      if(!this.quarantine(identity.subject)||!current())return {kind:"unavailable"};
       slot.phase="delivering";handedOff=true;
       const done=()=>{handle.release();this.retire(slot,false);};
       return this.delivery(status,()=>this.active(slot)&&handle.current()&&slot.phase==="delivering"&&work.epoch===epoch,done,done);
@@ -429,7 +431,10 @@ export class CalendarConsentService {
       if(result.kind!=="ok")return {kind:result.kind==="conflict"?"conflict":"denied"};
       const status=publicStatus(result.status);
       if(!status||(disconnect&&status.connected))throw Error("Calendar consent unavailable");
-      if(disconnect)this.retireThrough(work,epoch,false);
+      if(disconnect){
+        if(!this.quarantine(identity.subject))return {kind:"unavailable"};
+        this.retireThrough(work,epoch,false);
+      }
       if(!current())return {kind:"unavailable"};
       handedOff=true;
       return this.delivery(status,current,done,done);

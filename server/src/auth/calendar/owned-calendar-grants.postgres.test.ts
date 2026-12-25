@@ -143,6 +143,26 @@ describe.skipIf(!configured)("disposable PostgreSQL owned Calendar grant contrac
     expect(await store.retireGrant(first,accepted!.version)).toBe(false);
   }), 20000);
 
+  it("proves exact unexpired owner intent without mutating the real durable grant row", () => fixture(async (store, authority, pool, schema) => {
+    const access=await authority.recordVerifiedAdmission(member), a=owner(access), b=owner(access);
+    const old=intent(), started=ok(await store.begin(a,null,old));
+    const snapshot=async()=>(await pool.query('SELECT * FROM "'+schema+'".office_calendar_grants WHERE subject=$1',[member])).rows;
+    const before=await snapshot();
+    expect(await store.intentCurrent(a,old.id)).toBe(true);
+    expect(await store.intentCurrent(b,old.id)).toBe(false);
+    expect(await store.intentCurrent(a,newId())).toBe(false);
+    expect(await snapshot()).toEqual(before);
+    const newer=intent();ok(await store.begin(b,started.version,newer));
+    expect(await store.intentCurrent(a,old.id)).toBe(false);
+    expect(await store.intentCurrent(b,newer.id)).toBe(true);
+    // Synthetic fixture only, representing a persisted attempt whose wall
+    // expiry has elapsed. The subsequent proof must not mutate or revive it.
+    await pool.query('UPDATE "'+schema+'".office_calendar_grants SET intent_expires_ms=$2::bigint WHERE subject=$1',[member,now()-1]);
+    const expired=await snapshot();
+    expect(await store.intentCurrent(b,newer.id)).toBe(false);
+    expect(await snapshot()).toEqual(expired);
+  }),20000);
+
   it("atomically binds accepted grants to stable subject and latest owner-specific intent, denies stale disconnect", () => fixture(async (store, authority, pool, schema) => {
     const access = await authority.recordVerifiedAdmission(member);
     const a = owner(access), b = owner(access), other = owner(await authority.recordVerifiedAdmission(member2));

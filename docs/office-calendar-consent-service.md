@@ -83,7 +83,7 @@ even if the cleanup cannot access the database.
   A restarted service cannot resume old pending consent. This is not a
   durable per-login JWT logout guarantee across process restart; any runtime
   enterprise policy must account for that separately.
-- Before grant-change dispatch and on uncertain grant/authority results,
+- Before grant-change dispatch, after confirmed durable grant change, and on uncertain grant/authority results,
   the injected synchronous private adapter quarantine hook must retire stale
   bearers/events. The future adapter still needs exact accepted-grant version
   checks before/after provider operations and cache publication. It must
@@ -105,8 +105,10 @@ start ordering, exact durable intent check before and after provider exchange,
 held pre-dispatch gate, offboard/logout while exchange or install is awaiting,
 synchronous response delivery, stale disconnect, restart, bounded capacity and
 timeout, secret-bearing URL and malformed status rejection. The merged
-PostgreSQL grant contract remains mandatory; its real test now asserts the
-private `intentCurrent` read with old/new/wrong owner and offboarded attempts.
+PostgreSQL grant contract remains mandatory; its real tests now assert the
+private `intentCurrent` read with old/new/wrong owner and offboarded attempts,
+plus an eighth individually named real PostgreSQL case verifies exact
+unexpired intent and unchanged durable row across proof calls.
 No actual HTTP/browser/provider exchange is asserted by this unwired slice;
 separate route integration tests must establish the exact host/origin/cookie,
 popup/tab proof and synchronous delivery contract.

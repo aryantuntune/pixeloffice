@@ -271,6 +271,17 @@ describe("enterprise Calendar consent lifecycle, actual authority leases + synth
     expect(status.deliver(serialize)).toBe(false);expect(serialize).not.toHaveBeenCalled();
   });
 
+  it("quarantines private grant caches before dispatch and again at confirmed durable install/disconnect",async()=>{
+    const f=fixture(),attempt=await f.start(),receipt=await f.callback(attempt);
+    f.hooks.beforeInstall=async()=>{expect(f.quarantine).toHaveBeenCalledTimes(1);};
+    f.hooks.afterInstall=async()=>{expect(f.quarantine).toHaveBeenCalledTimes(1);};
+    expect((await f.finish(attempt,receipt)).connected).toBe(true);
+    expect(f.quarantine).toHaveBeenCalledTimes(2);
+    const current=delivered(await f.service.status(f.b)).version;
+    expect(delivered(await f.service.disconnect(f.b,current)).connected).toBe(false);
+    expect(f.quarantine).toHaveBeenCalledTimes(4);
+  });
+
   it("withdraws a completed install delivery when a later valid disconnect supersedes it",async()=>{
     const f=fixture(),attempt=await f.start(),receipt=await f.callback(attempt);
     const result=await f.service.finish(f.a,attempt.state,attempt.browserProof,attempt.tabProof,receipt.ticket);
