@@ -1,6 +1,8 @@
 // The release profile is opt-in; existing unprofiled development and legacy
 // integrations remain compatible. An enterprise office must never listen with
 // guest entry, an unusable signing key, or an unverified alternate entry path.
+import { EnterpriseDatabaseConfigurationError, enterprisePostgresConfig } from "../persistence/enterprise-database-config";
+
 export interface DeploymentServices {
   authConfig: {
     authRequired: boolean;
@@ -71,7 +73,15 @@ export function createDeploymentReadiness(
     if (!trustProxyEnabled(env)) errors.push("enterprise-proxy-required");
     if (legacyExposed()) errors.push("enterprise-legacy-entry");
   }
-  const preflightErrors = Object.freeze(errors.map(error => diagnostics[error]));
+  const databaseErrors: string[] = [];
+  if (enterprise) {
+    try { enterprisePostgresConfig(env); }
+    catch (err) {
+      databaseErrors.push(err instanceof EnterpriseDatabaseConfigurationError
+        ? err.message : "Enterprise PostgreSQL configuration could not be verified.");
+    }
+  }
+  const preflightErrors = Object.freeze([...errors.map(error => diagnostics[error]), ...databaseErrors]);
 
   return {
     preflightErrors,

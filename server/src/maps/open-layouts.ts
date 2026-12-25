@@ -1,6 +1,7 @@
 import { buildDefaultBuilding, type PublishedLayout } from "@pixeloffice/shared";
 import { diagnostic } from "../logging/logger";
 import type { Database } from "../persistence/database";
+import { EnterpriseStorageError } from "../persistence/enterprise-database-config";
 import { VersionedLayouts, type LayoutRepository } from "./layout-repository";
 import { MemoryLayoutStore } from "./memory-layout-store";
 import { PostgresLayoutStore } from "./postgres-layout-store";
@@ -28,6 +29,7 @@ export async function openLayouts(
       // Preserve the existing store. The office can run in isolation.
     }
   }
+  if (env.OFFICE_DEPLOYMENT_PROFILE === "enterprise") throw new EnterpriseStorageError("layout");
   if (configured) diagnostic("layout.storage_fallback");
   const repository = new VersionedLayouts(new MemoryLayoutStore(), configured);
   return { repository, active: await repository.initialize(seed) };
