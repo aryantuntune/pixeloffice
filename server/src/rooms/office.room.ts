@@ -210,7 +210,7 @@ export class OfficeRoom extends Room {
   private onEventEnded?: (eventId: string) => void;
 
   onCreate(): void {
-    if (!container.layouts.admitting) throw this.unavailableJoin();
+    if (!container.layouts.admitting || !container.admissionAllowed()) throw this.unavailableJoin();
     this.autoDispose = false;
 
     // Construction and onCreate can straddle a publication. Admit nobody
@@ -524,7 +524,7 @@ export class OfficeRoom extends Room {
     if (this.disposed || this.sessionClients.has(id) || client.state === ClientState.LEAVING) {
       throw cancelled();
     }
-    if (!container.layouts.admitting) throw this.unavailableJoin();
+    if (!container.layouts.admitting || !container.admissionAllowed()) throw this.unavailableJoin();
     if (container.layouts.paused) throw this.updatingOffice();
     this.sessionClients.set(id, client);
     try {
@@ -538,6 +538,7 @@ export class OfficeRoom extends Room {
       }
       if (!this.owns(client)) throw cancelled();
       this.checkDeadline(identity);
+      if (!container.admissionAllowed()) throw this.unavailableJoin();
       try {
         await container.users.save({
           id: identity.userId,
@@ -552,7 +553,7 @@ export class OfficeRoom extends Room {
       this.checkDeadline(identity);
       // Recheck after the last await. A crossing or arrival must not enter
       // the gap between the occupancy read and durable installation.
-      if (!container.layouts.admitting) throw this.unavailableJoin();
+      if (!container.layouts.admitting || !container.admissionAllowed()) throw this.unavailableJoin();
       if (container.layouts.paused) throw this.updatingOffice();
       try {
         if (this.registerPlayer(client, identity)) return;
@@ -632,8 +633,10 @@ export class OfficeRoom extends Room {
       snapshot.source = resolved.source;
     }
 
-    // Do not announce a member whose deadline passed during registration.
+    // Do not announce an expired member or a new arrival if an operator
+    // closed admission while registration was in progress.
     this.checkDeadline(identity);
+    if (!container.admissionAllowed()) throw this.unavailableJoin();
     // Colyseus completes the matchmake/join response before the client wrapper
     // has a concrete Room instance to bind retained onMessage handlers to. Send
     // the first room messages on the next tick so the browser cannot miss the
@@ -658,7 +661,7 @@ export class OfficeRoom extends Room {
       return;
     }
     const { active, paused, admitting } = container.layouts;
-    if (!admitting) {
+    if (!admitting || !container.admissionAllowed()) {
       this.onLeave(client);
       try { client.leave(4011); } catch { /* Already detached. */ }
       return;

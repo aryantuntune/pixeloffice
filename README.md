@@ -483,7 +483,8 @@ A test of committed state across connections needs its own disposable database.
 
 ### Docker
 
-For a **local demo**, explicitly set `OFFICE_DEPLOYMENT_PROFILE=demo` in the local
+The mutable-tag image/Compose commands below are for a local demo, not a
+verified organization release. For a **local demo**, explicitly set `OFFICE_DEPLOYMENT_PROFILE=demo` in the local
 `.env` file. This can permit guest entry and open administration; do not expose
 that office publicly. Existing unprofiled deployments retain their prior
 authentication settings for compatibility.
@@ -501,47 +502,23 @@ docker compose up -d
 The image builds the client, serves it from Express (`SERVE_CLIENT=true`), runs as the
 unprivileged `node` user, exposes `2567`, and has a `HEALTHCHECK` on `/api/ready`.
 
-### Google Cloud VM deploy
+### Google Cloud VM deploy (standalone Docker)
 
-Production runs as one Docker container from Docker Hub:
-`djdiptayan/pixeloffice:latest`. The container serves the frontend, REST API, and
-WebSocket server from port `2567`. On the VM, bind that port to localhost only and let
-Caddy expose the public HTTPS domain.
+The standalone release tool uses the exact tested image digest and checks actual
+application readiness before reporting success. See [standalone release and
+recovery](docs/standalone-release.md) for preflight, compatibility, configuration,
+rollback and predecessor retention.
 
-Example VM files:
-
-```text
-~/pixeloffice.env
-~/start-pixeloffice.sh
-```
-
-`~/start-pixeloffice.sh`:
+Bind port 2567 to localhost only behind a trusted HTTPS proxy. Following the
+guide, stage the environment file, verify the digest and database compatibility,
+then run:
 
 ```bash
-#!/bin/bash
-
-set -e
-
-IMAGE="djdiptayan/pixeloffice:latest"
-CONTAINER_NAME="pixeloffice"
-
-echo "Pulling latest image..."
-docker pull $IMAGE
-
-echo "Stopping existing container (if any)..."
-docker stop $CONTAINER_NAME 2>/dev/null || true
-docker rm $CONTAINER_NAME 2>/dev/null || true
-
-echo "Starting new container..."
-docker run -d \
-  --name $CONTAINER_NAME \
-  --restart unless-stopped \
-  --env-file pixeloffice.env \
-  -p 127.0.0.1:2567:2567 \
-  $IMAGE
-
-echo "Container restarted successfully."
+./scripts/deploy-pixeloffice.sh deploy "$VERIFIED_DIGEST_REF" /private/office.env --confirm-compatible /private/compatibility.receipt
 ```
+
+The separate Podman Compose deployment workflow requires its own reviewed
+digest and readiness migration. These commands are not for that external stack.
 
 For an organization, start with the secure profile below, not the demo profile.
 Complete the company provider registration, admission policy and fresh secret
@@ -564,18 +541,10 @@ OIDC_ENABLED=true
 # Complete your provider's issuer, client credentials and assignment policy.
 ```
 
-The VM startup metadata runs this script after reboot, so the app should come back
-without a manual SSH session. Startup logs are written to:
+The verified candidate runs with the Docker restart policy. Operators should use the
+[recovery guide](docs/standalone-release.md) before any rollback. Useful local checks:
 
 ```bash
-sudo tail -n 100 /var/log/pixeloffice-startup.log
-```
-
-Useful VM commands:
-
-```bash
-./start-pixeloffice.sh
-docker logs -f pixeloffice
 docker ps
 curl --fail http://127.0.0.1:2567/api/ready
 ```
