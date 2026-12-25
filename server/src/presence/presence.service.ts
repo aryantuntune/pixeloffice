@@ -31,13 +31,20 @@ interface SessionRecord {
   trackedAt: number;
   lastState: PresenceState;
   lastSource: PresenceSource;
+  /** After WELCOME, a running all-hands can be offered independently of status. */
+  welcomed: boolean;
   /** Only the current offer, copied so an adapter cannot mutate it in place. */
-  offer?: Pick<MeetingInfo, "id" | "roomName" | "roomFloorId"> & { changed: boolean };
+  offer?: Pick<MeetingInfo, "id" | "roomName" | "roomFloorId">;
+  /** ID-only clicks are ambiguous after withdrawal, replacement or revision.
+   * Null disables compatibility for this connection when the set fills up. */
+  retiredOffers: Set<string> | null;
   /** Meeting ids the user EXPLICITLY clicked Join on (human agency). */
   joinedMeetingIds: Set<string>;
 }
 
 const DEFAULT_AWAY_TIMEOUT_MS = 90_000;
+const MAX_RETIRED_OFFERS = 32;
+const MAX_RETIRED_ID_LENGTH = 512;
 
 export interface PresenceChange {
   sessionId: string;
@@ -74,6 +81,8 @@ export class PresenceService extends EventEmitter {
       trackedAt: nowMs,
       lastState: PresenceState.OFFLINE,
       lastSource: "SYSTEM",
+      welcomed: false,
+      retiredOffers: new Set(),
       joinedMeetingIds: new Set<string>(),
     });
   }
@@ -138,14 +147,24 @@ export class PresenceService extends EventEmitter {
 
   private offer(rec: SessionRecord, meeting: MeetingInfo | null, notify: boolean) {
     const previous = rec.offer;
+    if (previous && meeting && previous.id === meeting.id &&
+        previous.roomName === meeting.roomName && previous.roomFloorId === meeting.roomFloorId) return;
+    if (previous && rec.retiredOffers) {
+      // Remember no old destinations or times. Never evict an ID and
+      // accidentally make a queued click for it eligible again.
+      if (rec.retiredOffers.size >= MAX_RETIRED_OFFERS || previous.id.length > MAX_RETIRED_ID_LENGTH) {
+        rec.retiredOffers = null;
+      } else {
+        rec.retiredOffers.add(previous.id);
+      }
+    }
     if (!meeting) {
       rec.offer = undefined;
       if (notify && previous) this.emit("meeting-ended", { sessionId: rec.sessionId, meetingId: previous.id });
       return;
     }
     const { id, roomName, roomFloorId } = meeting;
-    if (previous?.id === id && previous.roomName === roomName && previous.roomFloorId === roomFloorId) return;
-    rec.offer = { id, roomName, roomFloorId, changed: previous?.id === id };
+    rec.offer = { id, roomName, roomFloorId };
     if (notify) this.emit("meeting-started", { sessionId: rec.sessionId, meeting });
   }
 
@@ -154,6 +173,7 @@ export class PresenceService extends EventEmitter {
     const rec = this.records.get(sessionId);
     if (!rec) return null;
     const meeting = this.readMeeting(rec, nowMs);
+    rec.welcomed = true;
     this.offer(rec, meeting, false);
     return meeting;
   }
@@ -169,7 +189,7 @@ export class PresenceService extends EventEmitter {
     this.offer(rec, current, true);
     if (rec.offer !== seen || !current.roomName) return null;
     const legacy = request.roomName === undefined && request.roomFloorId === undefined;
-    if (legacy) return seen.changed ? null : current;
+    if (legacy) return rec.retiredOffers && !rec.retiredOffers.has(seen.id) ? current : null;
     return request.roomName === seen.roomName && request.roomFloorId === seen.roomFloorId ? current : null;
   }
 
@@ -200,9 +220,9 @@ export class PresenceService extends EventEmitter {
         awayTimeoutMs: this.awayTimeoutMs,
       });
 
-      // Keep an already advertised all-hands current even when the newcomer
-      // has not explicitly joined and it does not drive their presence.
-      this.offer(rec, applies || meeting?.id === rec.offer?.id ? meeting : null, true);
+      // An interrupted all-hands should return as an invitation even for
+      // newcomers whose presence is unaffected until they choose Join.
+      this.offer(rec, applies || rec.welcomed ? meeting : null, true);
 
       if (result.state !== rec.lastState || result.source !== rec.lastSource) {
         rec.lastState = result.state;

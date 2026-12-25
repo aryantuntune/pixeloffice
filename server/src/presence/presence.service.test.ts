@@ -140,6 +140,41 @@ describe("PresenceService — current invitation", () => {
     expect(join(first.roomName)).toBeNull();
   });
 
+  it("disables ID-only clicks after many interruptions without forgetting earlier IDs", () => {
+    const { svc, cal } = setup();
+    svc.track("first", "u1", NOW);
+    for (let i = 0; i < 80; i++) {
+      cal.current = meeting("m" + i);
+      svc.tick(NOW);
+    }
+    // Both a previously seen ID and a brand new one require an echo.
+    for (const id of ["m0", "new"]) {
+      cal.current = meeting(id);
+      svc.tick(NOW);
+      const legacy = { meetingId: id };
+      expect(svc.meetingForJoin("first", legacy, NOW)).toBeNull();
+      expect(svc.meetingForJoin("first", { ...legacy, roomName: cal.current.roomName }, NOW)).toEqual(cal.current);
+    }
+    svc.untrack("first");
+    svc.track("first", "u1", NOW);
+    svc.tick(NOW);
+    expect(svc.meetingForJoin("first", { meetingId: "new" }, NOW)).toEqual(cal.current);
+  });
+
+  it("requires an echo rather than retaining oversized calendar IDs after a gap", () => {
+    const { svc, cal } = setup();
+    svc.track("session", "user", NOW);
+    const id = "x".repeat(513);
+    cal.current = meeting(id);
+    svc.tick(NOW);
+    cal.current = null;
+    svc.tick(NOW);
+    cal.current = meeting(id);
+    svc.tick(NOW);
+    expect(svc.meetingForJoin("session", { meetingId: id }, NOW)).toBeNull();
+    expect(svc.meetingForJoin("session", { meetingId: id, roomName: cal.current.roomName }, NOW)).toEqual(cal.current);
+  });
+
   it("refreshes a running all-hands sent in WELCOME only for sessions offered it", () => {
     const { cal, svc, started, ended } = setup();
     cal.current = { ...meeting("live"), startTime: NOW - 5000, roomFloorId: "a" };
@@ -156,6 +191,11 @@ describe("PresenceService — current invitation", () => {
     cal.current = null;
     svc.tick(NOW);
     expect(ended).toEqual([{ sessionId: "s1", meetingId: "live" }]);
+    cal.current = { ...meeting("live"), startTime: NOW - 5000, roomFloorId: "c" };
+    svc.tick(NOW);
+    expect(started.slice(1)).toEqual([{ sessionId: "s1", meeting: cal.current }]);
+    expect(svc.meetingForJoin("s1", { meetingId: "live" }, NOW)).toBeNull();
+    expect(svc.getPresence("s1")?.state).toBe(PresenceState.AVAILABLE);
   });
 });
 

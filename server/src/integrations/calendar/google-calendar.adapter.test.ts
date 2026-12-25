@@ -5,6 +5,8 @@
 
 import { describe, expect, it, beforeEach } from "vitest";
 import { buildDefaultBuilding } from "@pixeloffice/shared";
+import { EventService } from "../../events/event.service";
+import { PresenceService } from "../../presence/presence.service";
 import { OfficeMeetingRooms } from "../../maps/meeting-rooms";
 import { GoogleCalendarAdapter } from "./google-calendar.adapter";
 import {
@@ -163,6 +165,45 @@ describe("GoogleCalendarAdapter — filtering", () => {
     expect(await poll({ ...marked, location })).toMatchObject(exact);
     expect(await poll({ ...live, location })).toMatchObject(exact); // legacy, unique name
     expect(await poll({ ...live, location: "Home" })).toMatchObject({ roomName: "Cabin NW", roomFloorId: "floor-1" });
+  });
+
+  it.each(["HTTP 503", "an overlapping event"])("keeps delayed joins blocked across %s and a floor change", async gap => {
+    const plan = structuredClone(buildDefaultBuilding());
+    const [, middle, top] = plan.floors;
+    const name = "Atlas";
+    for (const [floor, old] of [[middle, "Cabin NW"], [top, "Meeting Room A"]] as const) {
+      floor.areas.find(a => a.name === old)!.name = name;
+      floor.anchors[name] = floor.anchors[old];
+      delete floor.anchors[old];
+    }
+    const event = (pixelOfficeFloorId: string) => ({
+      ...live, location: "PixelOffice - " + name, extendedProperties: { shared: { pixelOfficeFloorId } },
+    });
+    const overlap = { ...event(middle.id), id: "other", start: { dateTime: iso(NOW - 500) } };
+    const polls = [
+      eventsBody([event(middle.id)]),
+      gap === "HTTP 503" ? { ok: false, status: 503, body: {} } : eventsBody([event(middle.id), overlap]),
+      eventsBody([event(top.id)]),
+    ];
+    const { fetchImpl } = makeFetch({ events: i => polls[i] });
+    const calendar = adapter(fetchImpl, tokens, { meetingRooms: new OfficeMeetingRooms(() => plan) });
+    const service = new PresenceService(calendar, new EventService());
+    service.track("session", USER, NOW);
+    const poll = async () => {
+      await calendar.refreshUser(USER);
+      service.tick(NOW);
+      return calendar.getCurrentMeeting(USER, NOW);
+    };
+    const legacy = { meetingId: live.id };
+    const stale = { ...legacy, roomName: name, roomFloorId: middle.id };
+    expect((await poll())?.roomFloorId).toBe(middle.id);
+    expect(service.meetingForJoin("session", legacy, NOW)?.roomFloorId).toBe(middle.id);
+    expect((await poll())?.id).toBe(gap === "HTTP 503" ? undefined : overlap.id);
+    expect(service.meetingForJoin("session", legacy, NOW)).toBeNull();
+    expect((await poll())?.roomFloorId).toBe(top.id);
+    expect(service.meetingForJoin("session", legacy, NOW)).toBeNull();
+    expect(service.meetingForJoin("session", stale, NOW)).toBeNull();
+    expect(service.meetingForJoin("session", { ...stale, roomFloorId: top.id }, NOW)?.roomFloorId).toBe(top.id);
   });
 
   it("drops status=cancelled", async () => {

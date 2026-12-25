@@ -103,8 +103,8 @@ export interface JoinEventPayload {
 
 export interface JoinMeetingPayload {
   meetingId: string;
-  /** Echo the rendered destination. Legacy ID-only joins are safe only while
-   * the advertised destination for this meeting has never changed. */
+  /** Echo the rendered destination. Legacy ID-only joins are limited to
+   * a first uninterrupted, unchanged offer for the current session. */
   roomName?: string;
   roomFloorId?: string;
 }

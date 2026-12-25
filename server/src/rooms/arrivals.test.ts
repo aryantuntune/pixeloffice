@@ -244,6 +244,36 @@ describe("office admission, crossings and explicit seating", () => {
     expect(snap).toMatchObject({ floorId: main.id, x: original.x, y: original.y });
   });
 
+  it.each(["gap", "overlap"])("leaves the avatar in place when a retired ID returns after a %s", async mode => {
+    const first = { ...meeting("Cabin NW"), roomFloorId: middle.id };
+    const later = { ...first, roomName: "Meeting Room A", roomFloorId: main.id };
+    let current: MeetingInfo | null = first;
+    vi.spyOn(container.calendar, "getCurrentMeeting").mockImplementation(() => current);
+    const { client, snap, send } = await join();
+    const initial = { ...snap };
+    const legacy = { meetingId: first.id };
+    const stale = { ...legacy, roomName: first.roomName, roomFloorId: first.roomFloorId };
+    current = mode === "gap" ? null : { ...first, id: "intervening", startTime: Date.now() };
+    container.presence.tick(Date.now());
+    current = later;
+    container.presence.tick(Date.now());
+    expect(send).toHaveBeenCalledWith(S2C.MEETING_STARTED, { meeting: current });
+    send.mockClear();
+    for (const request of [legacy, stale]) room["handleJoinMeeting"](client, request);
+    expect(send.mock.calls.map(([type]) => type)).toEqual([S2C.TOAST, S2C.TOAST]);
+    expect(snap).toEqual(initial);
+    expect(room["meetingSlots"].spaceFor(client.sessionId)).toBeUndefined();
+
+    room["handleJoinMeeting"](client, { ...legacy, roomName: later.roomName, roomFloorId: later.roomFloorId });
+    expect(send).toHaveBeenCalledWith(S2C.MEETING_SEAT, { meetingId: later.id, joined: true });
+    const held = { ...snap };
+    send.mockClear();
+    for (const request of [legacy, stale]) room["handleJoinMeeting"](client, request);
+    expect(snap).toEqual(held);
+    expect(room["meetingSlots"].spaceFor(client.sessionId)).toBe(later.id);
+    expect(send).not.toHaveBeenCalled();
+  });
+
   it("retires A on a direct A to B calendar transition and ignores delayed Leave(A)", async () => {
     const a = meeting("Cabin NW");
     const b = { ...meeting("Meeting Room A"), id: "next", startTime: a.endTime, endTime: a.endTime + 60_000 };
