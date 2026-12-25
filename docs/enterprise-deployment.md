@@ -32,16 +32,38 @@ not a fallback to guest entry.
    requires independently verified organization membership at those entry
    points. A verified email address or a configured HR company label alone
    does not prove employer membership.
-5. Use durable, independently backed-up identity and layout storage for a
-   real office. Run the documented schema checks before admitting staff. The
-   enterprise profile does not provision a database, verify backups, certify
-   disaster recovery, or turn this application into a multi-organization service.
+5. Supply a complete durable PostgreSQL `DATABASE_URL`, with an explicit
+   username, password, hostname and database (port defaults to 5432). Encode
+   reserved characters in the user/password/database components. The enterprise
+   client defaults to TLS 1.2+ with certificate-chain and exact hostname/IP
+   verification using Node's trust store. For a private CA, provide a readable
+   PEM certificate bundle at `DATABASE_SSL_CA_FILE`; mount only the intended
+   trusted CA certificates, not a private key or server leaf. `DATABASE_SSL=require`
+   or `verify-full` and the URL's matching `sslmode=require` or `verify-full`
+   mean full host verification here. Contradictory, duplicate, weakening,
+   or extra connection-string parameters (including sslrootcert, host, options,
+   ssl, or libpq compatibility) fail preflight instead of overriding TLS in pg.
+   Remove ambient PostgreSQL driver credential, endpoint, TLS and session
+   variables; a matching `PGSSLMODE` is permitted but not needed. Do not disable
+   global Node TLS verification or force the optional native pg driver; the
+   locked JavaScript driver is the verified TLS implementation. An explicit `DATABASE_SSL=disable` (or matching
+   URL `sslmode=disable`) is allowed only for literal 127/8 or ::1 addresses
+   without a custom CA, intended for a controlled local test/service sidecar;
+   localhost names, other private addresses and remote hosts must verify TLS.
+   In a container the CA path must actually exist inside the container and be
+   readable during both configuration preflight and application startup; an
+   environment variable alone does not mount the certificate file.
+   Keep durable, independently backed-up identity and layout storage and run
+   documented schema checks before admitting staff. The profile does not
+   provision a database, verify backups, certify disaster recovery, or turn
+   this application into a multi-organization service.
 
 ## Startup and traffic gate
 
 The enterprise profile refuses to listen when authentication is not required,
 the signing secret is absent or malformed, the trusted-proxy setting is missing,
-or an unverified legacy sign-in path is exposed. Operator logs identify the
+an unverified legacy sign-in path is exposed, or PostgreSQL configuration
+is absent, malformed or cannot enforce required TLS. Operator logs identify the
 configuration problem without printing the secret, provider details or account
 information.
 
@@ -61,8 +83,16 @@ local demo mode remains ready.
   satisfied, or 200 with `{"ready":true}` when they are. The public response
   reveals neither credentials nor provider details.
 * An invalid enterprise security preflight exits nonzero before the HTTP/WS
-  listener starts. A missing entry method in an otherwise locked office can
-  start for troubleshooting, but readiness stays 503.
+  listener starts. Enterprise connection, migration, user-schema or layout
+  initialization failure also refuses startup rather than serving temporary
+  memory data. Enterprise pool checkout/connection is bounded to five seconds,
+  the health query to five seconds, normal query-response waits to 20 seconds,
+  server statements to 15 seconds and locks to five seconds (layout/authority
+  transactions retain their stricter local limits). A timed-out or disconnected
+  migration connection is discarded, never blindly reused or retried; inspect
+  the actual schema and process registrations before recovery. These are
+  individual operation bounds, not a promise of a fixed complete boot time. A missing entry method in an otherwise locked office with
+  valid durable storage can start for troubleshooting, but readiness stays 503.
 * The container health check already calls `/api/ready`. Configure a traffic
   router or launch procedure to enforce readiness; do not use liveness as a
   traffic gate.

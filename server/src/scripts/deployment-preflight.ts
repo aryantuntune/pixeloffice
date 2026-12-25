@@ -19,13 +19,9 @@ if (process.env.OFFICE_DEPLOYMENT_PROFILE !== "enterprise") {
   errors.push("The standalone release launcher requires OFFICE_DEPLOYMENT_PROFILE=enterprise.");
 }
 if (!readiness.status().admissionReady) errors.push("No configured enterprise entry path is available.");
-try {
-  const url = new URL(process.env.DATABASE_URL ?? "");
-  if (!["postgres:", "postgresql:"].includes(url.protocol) || !url.hostname ||
-      !url.username || url.pathname.length <= 1) throw new Error();
-} catch {
-  errors.push("Supply the intended durable PostgreSQL configuration and verify compatibility before rollout.");
-}
+// createDeploymentReadiness now validates the same strict pg configuration
+// used by application startup, including CA and effective TLS policy; still
+// no database connection is opened here.
 if (errors.length > 0) {
   for (const error of errors) console.error("[PixelOffice] " + error);
   process.exitCode = 1;

@@ -335,8 +335,8 @@ let initialized = false;
 /**
  * Resolve the env-driven persistence backends. Idempotent and safe to call
  * before `httpServer.listen()`. Selection + graceful fallback live in the
- * factories; a configured-but-down datastore degrades to in-memory and never
- * crashes boot. With no env vars this is effectively a no-op (stays in-memory).
+ * factories; legacy/demo datastores can fall back in isolation. Enterprise
+ * must not use temporary user/layout storage. Zero-config demo stays in-memory.
  */
 export async function initContainer(
   env: NodeJS.ProcessEnv = process.env,
@@ -347,11 +347,17 @@ export async function initContainer(
   const userResult = await createUserRepository(env);
   users = userResult.repository;
   database = userResult.database;
-  const { repository, active } = await openLayouts(env, database);
-  layouts = new LiveLayoutService(
-    repository, active, arrivals, () => events.holdDestinations(Date.now()), calls,
-    category => diagnostic(category === "layout-notification" ? "layout.notification_failed" : "layout.recovery_failed"),
-  );
+  try {
+    const { repository, active } = await openLayouts(env, database);
+    layouts = new LiveLayoutService(
+      repository, active, arrivals, () => events.holdDestinations(Date.now()), calls,
+      category => diagnostic(category === "layout-notification" ? "layout.notification_failed" : "layout.recovery_failed"),
+    );
+  } catch (error) {
+    await database?.end().catch(() => {});
+    database = null;
+    throw error;
+  }
 
   redis = await createGrantConnection(env);
 
