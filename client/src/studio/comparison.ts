@@ -6,11 +6,21 @@ import { StudioDocument } from "./document";
 
 export interface FieldChange { label: string; live: string; draft: string }
 interface Placement { key: string; text: string; boxes: Box[] }
+interface OrderChange {
+  live: Placement;
+  draft: Placement;
+  livePosition: number;
+  draftPosition: number;
+}
 export interface LayerChange {
   label: string;
   removed: Placement[];
   added: Placement[];
   reordered: boolean;
+  orderChanges?: OrderChange[];
+  /** Unequal counts of identical records prevent exact occurrence matching.
+   * `changed`: some retained values provably reordered; `possible`: unknown. */
+  orderAmbiguity?: "changed" | "possible";
 }
 export interface FloorChange {
   id: string;
@@ -35,9 +45,34 @@ function field(changes: FieldChange[], label: string, live: string, draft: strin
   if (live !== draft) changes.push({ label, live, draft });
 }
 
-/** A repeated placement consumes just one match. There is no stable identity
- * for individual objects. A removal and an addition do not imply a move.
- * Also detect draw order and lookup priority changes among retained items. */
+interface Pair { live: number; draft: number }
+
+/** Both endpoints of every inversion, in draft order. A prefix maximum and
+ * suffix minimum identify them in linear work, even for a full reversal. */
+function inversions(pairs: Pair[], liveLength: number): Pair[] {
+  const changed = new Uint8Array(pairs.length);
+  let max = -1;
+  for (const [i, pair] of pairs.entries()) {
+    if (pair.live < max) changed[i] = 1;
+    max = Math.max(max, pair.live);
+  }
+  let min = liveLength;
+  for (let i = pairs.length - 1; i >= 0; i--) {
+    if (pairs[i].live > min) changed[i] = 1;
+    min = Math.min(min, pairs[i].live);
+  }
+  return pairs.filter((_, i) => changed[i]);
+}
+
+function subsequence(need: Placement[], source: Placement[]): boolean {
+  let index = 0;
+  for (const item of source) if (item.key === need[index]?.key) index++;
+  return index === need.length;
+}
+
+/** Match values and multiplicity; identical repeated placements have no
+ * stable object identity. Reordering is not implied by pure insertion or
+ * deletion of an occurrence. Never assign an uncertain duplicate a position. */
 function compareLayer(label: string, live: Placement[], draft: Placement[]): LayerChange | undefined {
   const byKey = new Map<string, number[]>();
   for (let i = live.length - 1; i >= 0; i--) {
@@ -46,20 +81,62 @@ function compareLayer(label: string, live: Placement[], draft: Placement[]): Lay
     if (matches) matches.push(i);
     else byKey.set(key, [i]);
   }
+  const liveCount = new Map(Array.from(byKey, ([key, list]) => [key, list.length]));
+  const draftCount = new Map<string, number>();
   const retained = new Set<number>();
   const added: Placement[] = [];
-  let last = -1, reordered = false;
-  for (const item of draft) {
+  const pairs: Pair[] = [];
+  for (const [draftIndex, item] of draft.entries()) {
+    draftCount.set(item.key, (draftCount.get(item.key) ?? 0) + 1);
     const index = byKey.get(item.key)?.pop();
     if (index === undefined) added.push(item);
     else {
-      if (index < last) reordered = true;
-      last = index;
       retained.add(index);
+      pairs.push({ live: index, draft: draftIndex });
     }
   }
-  if (!reordered && !added.length && retained.size === live.length) return;
-  return { label, added, removed: live.filter((_, i) => !retained.has(i)), reordered };
+  const removed = live.filter((_, i) => !retained.has(i));
+  const stableInversions = inversions(pairs, live.length);
+  let definite = stableInversions;
+  let orderAmbiguity: LayerChange["orderAmbiguity"];
+  if (stableInversions.length) {
+    const equalCount = (pair: Pair) => liveCount.get(live[pair.live].key) === draftCount.get(live[pair.live].key);
+    if (stableInversions.some(pair => !equalCount(pair))) {
+      // A stable first-occurrence pairing can falsely reorder [A,B,A] →
+      // [B,A]. Either of these witness subsequences covers the entire
+      // multiset intersection. If one matches monotonically, addition and
+      // removal explain the snapshots; there is no retained order change.
+      const chosenLive = live.filter((_, i) => retained.has(i));
+      const chosenDraft = pairs.map(pair => draft[pair.draft]);
+      if (subsequence(chosenLive, draft) || subsequence(chosenDraft, live)) definite = [];
+      else {
+        // Equal multiplicities force the relative order of their occurrences
+        // in any monotone matching. Inversions among these records are definite.
+        definite = inversions(pairs.filter(equalCount), live.length);
+        let extraLive = false, extraDraft = false;
+        for (const [key, count] of liveCount) {
+          const other = draftCount.get(key);
+          if (!other) continue;
+          if (count > other) extraLive = true;
+          if (count < other) extraDraft = true;
+        }
+        // If all unequal shared multiplicities are on one side, the other
+        // witness already contains every retained value. Its failure proves
+        // some reorder, but not which identical occurrence. For mixed excess
+        // we do not claim certainty without a full (potentially quadratic)
+        // alignment; expose the ambiguity separately and only mark proof.
+        orderAmbiguity = extraLive && extraDraft ? "possible" : "changed";
+      }
+    }
+  }
+  const orderChanges = definite.map(pair => ({
+    live: live[pair.live], draft: draft[pair.draft],
+    livePosition: pair.live + 1, draftPosition: pair.draft + 1,
+  }));
+  const reordered = orderChanges.length > 0 || orderAmbiguity === "changed";
+  if (!reordered && !orderAmbiguity && !added.length && !removed.length) return;
+  return { label, added, removed, reordered,
+    ...(orderChanges.length && { orderChanges }), ...(orderAmbiguity && { orderAmbiguity }) };
 }
 
 function placements(plan: BuildingJSON, floor: Floor, routes: Map<Floor, FloorNavigation>) {
