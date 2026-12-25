@@ -65,7 +65,9 @@ export class AdminPanel {
       // Transport failures and unreadable successful replies are ambiguous.
     }
     return body
-      ? { ok: false, uncertain: true, error: "No confirmation received. Check the office and your calendar before retrying." }
+      ? { ok: false, uncertain: true, error: path === "/api/broadcast"
+          ? "No broadcast confirmation received. Check with recipients before retrying."
+          : "No confirmation received. Check the office and your calendar before retrying." }
       : { ok: false, error: "Could not load this list. Try again in a moment." };
   }
 }
