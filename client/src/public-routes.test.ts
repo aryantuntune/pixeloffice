@@ -9,6 +9,8 @@ describe("public route split", () => {
     expect(routeForPath("/terms")).toBe("terms");
     expect(routeForPath("/app")).toBe("app");
     expect(routeForPath("/app/")).toBe("app");
+    expect(routeForPath("/studio")).toBe("studio");
+    expect(routeForPath("/studio/")).toBe("studio");
   });
 
   it("preserves OAuth and calendar fragments when they land on a public route", () => {
@@ -20,6 +22,9 @@ describe("public route split", () => {
       "/app#calendar=connected",
     );
     expect(appRedirectForPublicHash("/app", "#token=abc")).toBeNull();
+    for (const hash of ["#token=abc", "#error=denied", "#calendar=connected"]) {
+      expect(appRedirectForPublicHash("/studio/", hash)).toBeNull();
+    }
     expect(appRedirectForPublicHash("/", "#section=privacy")).toBeNull();
   });
 

@@ -75,6 +75,18 @@ describe("sign-in policy and identity boundary", () => {
     },
   );
 
+  it("derives the cleanup hint only from the checked restored HR subject, not arbitrary reply fields", async () => {
+    const request = vi.fn().mockResolvedValueOnce(Response.json({
+      ...profile, sub: "greythr:employee", department: "Design",
+    })).mockResolvedValueOnce(Response.json({ ...profile, verifiedHrSession: true, department: "Design" }));
+    const api = signInSource("", request);
+    const signal = new AbortController().signal;
+    expect(await api.account("verified-hr", signal)).toEqual({
+      name: "Member", department: "Design", verifiedHrSession: true,
+    });
+    expect(await api.account("non-hr", signal)).toEqual({ name: "Member", department: "Design" });
+  });
+
   it("removes auth fragments once, never rendering provider text or taking over Calendar consent", () => {
     const strip = vi.fn();
     expect(loginReturn("#calendar=connected", strip)).toBeUndefined();

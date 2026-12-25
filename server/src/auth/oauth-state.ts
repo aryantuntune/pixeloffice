@@ -28,6 +28,9 @@ export interface StatePayload {
    * client-supplied id. Absent for the sign-in flow.
    */
   userId?: string;
+  /** Signed initiating tab for the fixed standalone Studio destination. */
+  destination?: "app" | "studio";
+  studioAttempt?: string;
   /** Issued-at epoch ms. */
   iat: number;
 }
@@ -45,6 +48,8 @@ interface StateOptions {
   userId?: string;
   provider?: OAuthProviderId;
   now?: number;
+  destination?: "app" | "studio";
+  studioAttempt?: string;
 }
 
 function issueState(secret: string, opts: StateOptions) {
@@ -53,6 +58,8 @@ function issueState(secret: string, opts: StateOptions) {
     provider: opts.provider,
     department: opts.department,
     userId: opts.userId,
+    destination: opts.destination,
+    studioAttempt: opts.studioAttempt,
     iat: opts.now ?? Date.now(),
   };
   const body = b64url(Buffer.from(JSON.stringify(payload), "utf8"));
@@ -64,8 +71,8 @@ export function createState(secret: string, opts: StateOptions = {}): string {
   return issueState(secret, opts).state;
 }
 
-export function loginState(secret: string, provider: OAuthProviderId, department: string) {
-  return issueState(secret, { provider, department });
+export function loginState(secret: string, provider: OAuthProviderId, department: string, studioAttempt?: string) {
+  return issueState(secret, { provider, department, destination: studioAttempt ? "studio" : "app", studioAttempt });
 }
 
 /**
@@ -95,6 +102,12 @@ export function verifyState(
     return null;
   }
   if (!payload || typeof payload.iat !== "number" || typeof payload.nonce !== "string" || !payload.nonce) return null;
+
+  if (payload.destination !== undefined &&
+      ((payload.destination !== "app" && payload.destination !== "studio") || payload.userId !== undefined || !payload.provider)) return null;
+  if (payload.destination === "studio"
+      ? typeof payload.studioAttempt !== "string" || !/^[a-f0-9]{64}$/.test(payload.studioAttempt)
+      : payload.studioAttempt !== undefined) return null;
 
   const ttl = opts.ttlMs ?? DEFAULT_TTL_MS;
   const now = opts.now ?? Date.now();

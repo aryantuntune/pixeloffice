@@ -85,6 +85,23 @@ describe("sign-in attempts", () => {
     expect(f.view().kind).toBe("joining");
   });
 
+  it("carries verified restored HR cleanup separately from join options", async () => {
+    const f = setup("restored-hr-token");
+    f.source.account.mockResolvedValueOnce({ ...profile, verifiedHrSession: true });
+    f.flow.open();
+    await flush();
+    expect(f.events.join.mock.calls).toEqual([[{ ...guest, token: "restored-hr-token" }, true]]);
+    expect(f.events.join.mock.calls[0][0]).not.toHaveProperty("verifiedHrSession");
+    const late = setup("old");
+    let finish!: (value: SessionProfile) => void;
+    late.source.account.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+    late.flow.open();
+    late.change("new-account");
+    finish({ ...profile, verifiedHrSession: true });
+    await flush();
+    expect(late.events.join).not.toHaveBeenCalled();
+  });
+
   it("preserves the session through temporary failure and permits just one explicit retry", async () => {
     const f = setup("session");
     f.source.account.mockRejectedValueOnce(new Error("untrusted error"));
