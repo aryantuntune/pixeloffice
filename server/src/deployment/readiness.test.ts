@@ -89,6 +89,42 @@ describe("deployment preflight and readiness", () => {
     expect(status).toHaveBeenCalledTimes(3);
   });
 
+  it("accepts genuinely absent or empty managed media settings for enterprise direct mode", () => {
+    const deps = services({ companySignIn: { status: () => ({ enabled: true }) } });
+    for (const env of [{}, { LIVEKIT_URL: "", LIVEKIT_API_KEY: "", LIVEKIT_API_SECRET: "" }]) {
+      const release = createDeploymentReadiness({ ...enterprise, ...env }, deps);
+      expect(release.preflightErrors).toEqual([]);
+      expect(release.status()).toEqual({ ready: true, storageReady: true, admissionReady: true });
+    }
+  });
+
+  it.each([
+    { LIVEKIT_URL: "wss://fixture-media.invalid" },
+    { LIVEKIT_API_KEY: "fixture-media-key" },
+    { LIVEKIT_API_SECRET: "fixture-media-secret" },
+    { LIVEKIT_URL: " " }, { LIVEKIT_API_KEY: " " }, { LIVEKIT_API_SECRET: " " },
+    { LIVEKIT_URL: "not-a-url", LIVEKIT_API_KEY: "fixture-media-key" },
+    { LIVEKIT_API_KEY: "fixture-media-key", LIVEKIT_API_SECRET: "fixture-media-secret" },
+    { LIVEKIT_URL: "wss://fixture-media.invalid", LIVEKIT_API_SECRET: "fixture-media-secret" },
+    { LIVEKIT_URL: "wss://fixture-media.invalid", LIVEKIT_API_KEY: "fixture-media-key", LIVEKIT_API_SECRET: "fixture-media-secret" },
+  ])("refuses any raw nonempty unmanaged-provider configuration in enterprise (%j)", config => {
+    const deps = services({ companySignIn: { status: () => ({ enabled: true }) } });
+    const release = createDeploymentReadiness({ ...enterprise, ...config }, deps);
+    expect(release.preflightErrors).toEqual([
+      "Enterprise mode does not support configured managed media. Unset LIVEKIT_URL, LIVEKIT_API_KEY and LIVEKIT_API_SECRET until verified call admission and revocation are available.",
+    ]);
+    expect(release.status()).toEqual({ ready: false, storageReady: true, admissionReady: false });
+    for (const value of Object.values(config)) {
+      if (value?.trim()) expect(release.preflightErrors.join()).not.toContain(value);
+    }
+    // This changes enterprise certification, never the legacy/demo router.
+    for (const env of [{}, { OFFICE_DEPLOYMENT_PROFILE: "demo" }]) {
+      const legacy = createDeploymentReadiness({ ...env, ...config }, deps);
+      expect(legacy.preflightErrors).toEqual([]);
+      expect(legacy.status().ready).toBe(true);
+    }
+  });
+
   it.each(["oauth", "hr"])("never certifies mixed enterprise admission if an unverified %s path is exposed", mode => {
     const deps = services({ companySignIn: { status: () => ({ enabled: true }) } });
     if (mode === "oauth") deps.authConfig.providers = new Map([["legacy-provider", {}]]);

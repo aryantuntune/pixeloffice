@@ -23,6 +23,10 @@ describe("standalone release configuration preflight",()=>{
     [{OFFICE_DEPLOYMENT_PROFILE:"demo"},1],
     [{DATABASE_URL:""},1],
     [{OIDC_REQUIRED_ASSIGNMENT:""},1],
+    [{LIVEKIT_URL:"wss://127.0.0.1:1"},1],
+    [{LIVEKIT_API_KEY:" "},1],
+    [{LIVEKIT_API_SECRET:"fixture-media-secret"},1],
+    [{LIVEKIT_URL:"wss://127.0.0.1:1",LIVEKIT_API_KEY:"fixture-media-key",LIVEKIT_API_SECRET:"fixture-media-secret"},1],
   ] as const)("checks actual candidate entry without external calls (%j)",(override,exit)=>{
     const root=mkdtempSync(join(tmpdir(),"pixeloffice-release-config-"));
     const cwd=join(root,"cwd");mkdirSync(cwd);
@@ -36,7 +40,16 @@ describe("standalone release configuration preflight",()=>{
       expect(child.stdout+child.stderr).not.toContain("fixture-private-key");
       expect(child.stdout+child.stderr).not.toContain(fixture.JWT_SECRET);
       expect(child.stdout).not.toContain("listening on all interfaces");
-      if(exit===0) expect(child.stdout).toContain("no external connectivity or schema was verified");
+      if(exit===0) {
+        expect(child.stdout).toContain("no external connectivity or schema was verified");
+        expect(child.stdout).toContain("PIXEL_OFFICE_ADMISSION_GATE_V1");
+      } else expect(child.stdout).not.toContain("PIXEL_OFFICE_ADMISSION_GATE_V1");
+      if ("LIVEKIT_URL" in override || "LIVEKIT_API_KEY" in override || "LIVEKIT_API_SECRET" in override) {
+        expect(child.stderr).toContain("Enterprise mode does not support configured managed media");
+        for (const value of Object.values(override)) {
+          if (value.trim()) expect(child.stdout + child.stderr).not.toContain(value);
+        }
+      }
     } finally { rmSync(root,{recursive:true,force:true}); }
   },20_000);
 });
