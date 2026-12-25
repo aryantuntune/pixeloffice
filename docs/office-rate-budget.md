@@ -29,7 +29,11 @@ Application lane debits are atomic: no request denied by the subject,
 source, state limit or lane aggregate spends any other application token.
 The auth route classifier includes GET/HEAD equivalence and Express's decoded legacy provider parameter; invalid or unknown auth paths use only the strict anonymous budget. Actual
 mounted paths are relative to /api; duplicated prefixes cannot receive reserved
-enrollment budgets or health exemptions. Separate lanes reserve capacity for existing handoffs and member requests
+enrollment budgets or health exemptions. The original path is additionally checked
+for repeated separators, because nested Express mounts can consume them and
+dispatch an otherwise differently budgeted handler. Such requests use only the
+strict anonymous budget and are refused before any handler (400, or 429 when
+exhausted); query parameter values are not part of that check. Separate lanes reserve capacity for existing handoffs and member requests
 when new unverified traffic hits its own aggregate. The credential lane
 does not raise the old per-source password-attempt burst. All limits are
 process-local, **not measured deployment throughput** or distributed quotas.

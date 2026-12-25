@@ -103,9 +103,17 @@ export class TokenBucket {
   }
 }
 
+/** Express may consume an extra slash at a router mount, hiding a second
+ * separator from req.path while the nested router still dispatches. Inspect
+ * the original path only (not query values, which can legitimately contain
+ * URLs). Reject ambiguous path separators before any probe or special lane. */
+function duplicatedSeparator(req: Request): boolean {
+  return (req.originalUrl ?? req.path).split("?", 1)[0].includes("//");
+}
+
 /** Health and readiness probes must not share the normal API budget. */
 export function isHealthCheck(req: Request): boolean {
-  if (req.method !== "GET" && req.method !== "HEAD") return false;
+  if (duplicatedSeparator(req) || (req.method !== "GET" && req.method !== "HEAD")) return false;
   // Match the default Express admin router: case-insensitive literal route,
   // at most one trailing slash, GET's automatic HEAD fallback. Never decode
   // static route segments; an encoded or doubled prefix is not a probe.
@@ -387,6 +395,15 @@ export function createOfficeRateLimiter(options: OfficeRateLimitOptions) {
   };
   const skip = options.skip ?? isHealthCheck;
   const middleware = (req: Request, res: Response, next: NextFunction): void => {
+    if (duplicatedSeparator(req)) {
+      // Never let an alias dispatch via another lane after the intended
+      // enrollment, handoff, credential or ordinary member lane is exhausted.
+      const source = canonicalSource(clientIp(req, options.trustProxy));
+      return report(groups.anonymous.take([source]), res, () => {
+        res.setHeader("Cache-Control", "no-store");
+        res.status(400).json({ error: "Invalid API route.", code: "invalid_api_route" });
+      });
+    }
     if (skip(req)) return next();
     const source = canonicalSource(clientIp(req, options.trustProxy));
     const special = specialLane(req);
