@@ -3,8 +3,11 @@
 // meetLink extraction, titles-off. All fetch is mocked; no network.
 // ---------------------------------------------------------------------------
 
-import { describe, expect, it, beforeEach } from "vitest";
+import { describe, expect, it, beforeEach, vi } from "vitest";
 import { buildDefaultBuilding } from "@pixeloffice/shared";
+import { InMemoryUserRepository } from "../../repositories/user.repository";
+import { OfficeMeetingScheduler } from "../../meetings/scheduler";
+import { MockCalendarAdapter } from "./mock-calendar.adapter";
 import { EventService } from "../../events/event.service";
 import { PresenceService } from "../../presence/presence.service";
 import { OfficeMeetingRooms } from "../../maps/meeting-rooms";
@@ -417,6 +420,57 @@ describe("GoogleCalendarAdapter — titles-off mode", () => {
 });
 
 describe("GoogleCalendarAdapter — create Google Meet-backed events", () => {
+  it.each(["retire attendee", "retire organizer", "replace organizer"])(
+    "resolves the entire audience after a delayed token refresh (%s)", async change => {
+      const users = new InMemoryUserRepository();
+      const bind = async (id: string, email: string | null) => users.saveIdentity(
+        { id, name: "Synthetic", department: "Engineering", avatarId: "ruby" },
+        { revision: await users.beginSignIn(), email },
+      );
+      await bind(USER, "owner@example.invalid");
+      await bind("first", "old@example.invalid");
+      await bind("second", "other@example.invalid");
+      const snapshot = vi.spyOn(users, "invitationAddresses");
+      let release!: () => void, started!: () => void;
+      const wait = new Promise<void>(resolve => { release = resolve; });
+      const refreshing = new Promise<void>(resolve => { started = resolve; });
+      const insert = vi.fn();
+      const google = adapter(async (url, init) => {
+        if (url.includes("/token")) {
+          started();
+          await wait;
+          return resp({ ok: true, status: 200, body: { access_token: "AT", expires_in: 3600 } });
+        }
+        insert(JSON.parse(init!.body!).attendees ?? []);
+        // A retirement after the event has been sent cannot retract the request.
+        await bind("second", null);
+        return resp({ ok: true, status: 200, body: { id: "scheduled" } });
+      }, connectedStore());
+      const office = new MockCalendarAdapter();
+      const scheduler = new OfficeMeetingScheduler({
+        users, office, online: () => [], calendar: () => google,
+        rooms: { choose: () => ({ roomName: "A", roomFloorId: "library" }), list: () => [] },
+        resourceEmails: () => undefined, reportFallback: vi.fn(),
+      });
+      const pending = scheduler.schedule({
+        title: "Review", recipientMode: "selected", participantIds: ["first", "second"],
+      }, { sub: USER }, NOW);
+      await refreshing;
+      expect(snapshot).not.toHaveBeenCalled();
+      await bind("second", "new@example.invalid");
+      if (change === "retire attendee") await bind("first", null);
+      else await bind(USER, change === "retire organizer" ? null : "old@example.invalid");
+      release();
+      const result = await pending;
+      const skip = change === "retire organizer";
+      expect(snapshot.mock.calls).toEqual([[[USER, "first", "second"]]]);
+      expect(insert.mock.calls).toEqual([[skip ? [] : [{ email: "new@example.invalid" }]]]);
+      expect(result.calendar).toEqual({ status: "created", requestedAddresses: skip ? 0 : 1, omitted: skip ? 2 : 1 });
+      expect(office.getCurrentMeeting("first", NOW)?.participantIds).toEqual(["first", "second", USER]);
+      expect(office.getCurrentMeeting("unknown", NOW)).toBeNull();
+    },
+  );
+
   it("inserts a primary-calendar event with a unique Meet conference request", async () => {
     const tokens = connectedStore();
     const calls: Array<{ url: string; init: { method?: string; headers?: Record<string, string>; body?: string } }> = [];
@@ -447,7 +501,7 @@ describe("GoogleCalendarAdapter — create Google Meet-backed events", () => {
       endTime: NOW + 31 * 60_000,
       roomName: "Meeting Room B",
       roomFloorId: "floor-2",
-      attendeeEmails: ["a@example.com", "b@example.com", " A@example.com ", "room@example.com"],
+      resolveAttendeeEmails: async () => ["a@example.com", "b@example.com", " A@example.com ", "room@example.com"],
       roomEmail: " Room@Example.com ",
     });
 

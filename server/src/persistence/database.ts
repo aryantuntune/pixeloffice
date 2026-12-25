@@ -25,6 +25,9 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 /** Absolute path to the bootstrap schema (server/db/init.sql). */
 export const INIT_SQL_PATH = resolve(__dirname, "../../db/init.sql");
 
+/** Shared with the explicit user-schema maintenance command. */
+export const MIGRATION_LOCK_KEY = 0x7058_4f46;
+
 export interface DatabaseConfig {
   /** Postgres connection string, e.g. postgres://user:pass@host:5432/pixeloffice */
   connectionString: string;
@@ -141,7 +144,7 @@ export class Database {
   }
 
   /**
-   * Apply db/init.sql idempotently (the SQL uses IF NOT EXISTS). Runs at most
+   * Bootstrap a fresh schema. Existing tables require explicit maintenance. Runs at most
    * once per process and only when autoMigrate is enabled. Throws on SQL error
    * so the factory can decide whether to fall back.
    */
@@ -151,8 +154,7 @@ export class Database {
     // Serialize migrations across instances with a session advisory lock so two
     // booting replicas don't run concurrent CREATE TABLE/INDEX (which can raise
     // transient duplicate/"tuple concurrently updated" errors and wrongly demote
-    // a replica to in-memory). The lock auto-releases when the client returns.
-    const MIGRATION_LOCK_KEY = 0x7058_4f46; // "pXOF" — arbitrary fixed constant
+    // a replica to in-memory). Always release before returning the connection.
     const client = await this.pool.connect();
     try {
       await client.query("SELECT pg_advisory_lock($1)", [MIGRATION_LOCK_KEY]);

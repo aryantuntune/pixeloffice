@@ -148,9 +148,29 @@ export function blockedBy(item: Item, items: Item[], original?: Item): string | 
   return null;
 }
 
-/** Reuse the occupancy index while dragging the same loose object. Full
- * connectivity checks mirror placement and never commit the candidate. */
+// Dragging an individual wall out of the inspector must protect the same
+// approach paths and invisible landings as a new segment.
+function wallMove(plan: BuildingJSON, item: Item, items: Item[]) {
+  const { floor, index } = item;
+  const grid = new PlacementGrid(plan, floor, items, item, true);
+  const access = new FloorAccess(plan, floor);
+  return (p: TilePos) => {
+    const problem = grid.conflict({ x: p.x, y: p.y, w: 1, h: 1 });
+    if (problem) return { problem };
+    const walls = floor.walls.slice();
+    walls[index] = { x: p.x, y: p.y };
+    const next = withCollision({ ...floor, walls });
+    return { problem: access.conflict(new FloorNavigation(next), "This wall"), next };
+  };
+}
+
+/** Reuse occupancy while dragging. The connectivity checks mirror placement
+ * without committing the candidate wall or furnishing. */
 export function moveCheck(plan: BuildingJSON, item: Item, items: Item[]) {
+  if (item.layer === "wall") {
+    const check = wallMove(plan, item, items);
+    return (ghost: Item) => same(item, ghost) ? null : check(ghost).problem;
+  }
   const piece = item.layer === "furniture" ? item.floor.furniture[item.index] : undefined;
   if (!piece || !isLooseKind(piece.kind)) return (ghost: Item) => blockedBy(ghost, items, item);
   const fit = new FurnitureFit(plan, item.floor, items, piece, item);
@@ -168,6 +188,12 @@ export function editItem(plan: BuildingJSON, item: Item, target: TilePos | null)
   if (target) {
     const all = itemsFor(floor);
     const original = all.find(i => itemKey(i) === itemKey(item));
+    if (layer === "wall") {
+      if (!original) throw new Error("Select this item again.");
+      const result = wallMove(plan, original, all)(target);
+      if (result.problem || !result.next) throw new Error(result.problem ?? "Choose a clear wall tile.");
+      return replaceFloor(plan, floor, result.next);
+    }
     if (layer === "furniture" && isLooseKind(floor.furniture[index].kind)) {
       if (!original) throw new Error("Select this item again.");
       const part = { ...floor.furniture[index], x: target.x, y: target.y };

@@ -171,10 +171,10 @@
 #ms-hint.ms-alert { color: #ffc581; }
 .ms-shell [data-id="position"] { margin-left: auto; }
 /* A wrapping hint must not shift the tile under a drag or a preview step. */
-.ms-shell:is(.ms-preview, .ms-connecting) footer { height: 58px; }
-.ms-shell:is(.ms-preview, .ms-connecting) [data-id="checks"] { display: none; }
-.ms-shell:is(.ms-preview, .ms-connecting) #ms-hint { max-height: 100%; white-space: pre-line; overscroll-behavior: contain; }
-.ms-shell:is(.ms-preview, .ms-connecting) #ms-hint:focus-visible { outline-offset: 0; }
+.ms-shell:is(.ms-preview, .ms-connecting, .ms-walling) footer { height: 58px; }
+.ms-shell:is(.ms-preview, .ms-connecting, .ms-walling) [data-id="checks"] { display: none; }
+.ms-shell:is(.ms-preview, .ms-connecting, .ms-walling) #ms-hint { max-height: 100%; white-space: pre-line; overscroll-behavior: contain; }
+.ms-shell:is(.ms-preview, .ms-connecting, .ms-walling) #ms-hint:focus-visible { outline-offset: 0; }
 
 @media (max-width: 1000px), (max-height: 680px) {
   .ms-shell { width: 100vw; height: 100dvh; border: 0; border-radius: 0; }
@@ -223,7 +223,7 @@
   .ms-shell i { margin: 0 2px; }
   .ms-shell [data-id="checks"] { font-size: 12px; }
   .ms-shell footer { padding-block: 2px; line-height: 1.24; }
-  .ms-shell:is(.ms-preview, .ms-connecting) footer { height: 52px; }
+  .ms-shell:is(.ms-preview, .ms-connecting, .ms-walling) footer { height: 52px; }
   .ms-shell.ms-preview [data-tool="preview"] span { display: inline; }
   .ms-shell.ms-preview :is([data-tool="import"], [data-tool="export"]) { display: none; }
 }
@@ -303,13 +303,13 @@
   .ms-shell [data-tool="add"] span { display: none; }
 }
 @media (max-width: 540px) {
-  .ms-shell:not(.ms-preview, .ms-connecting) .ms-tools {
+  .ms-shell:not(.ms-preview, .ms-connecting, .ms-walling) .ms-tools {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) auto auto;
+    grid-template-columns: minmax(0, 1fr) auto auto auto;
   }
-  .ms-shell:not(.ms-connecting) .ms-tools select { width: 100%; max-width: none; }
-  .ms-shell .ms-edit { grid-column: span 2; }
-  .ms-shell [data-tool="add"] span { display: inline; }
+  .ms-shell:not(.ms-connecting, .ms-walling) .ms-tools select { width: 100%; max-width: none; }
+  .ms-shell .ms-edit { grid-column: 1 / -2; }
+  .ms-shell .ms-tools :is([data-tool="add"], [data-tool="walls"]) span { display: inline; }
   .ms-shell .ms-tools :is([data-tool="floors"], [data-tool="add"]) { gap: 4px; padding-inline: 6px; }
   .ms-shell .ms-tools summary span { display: inline; }
 }
@@ -368,11 +368,48 @@
   .ms-shell [data-id="trip"] { gap: 4px; font-size: 12px; }
   .ms-shell .ms-tools [data-id="trip"] button { padding-inline: 6px; }
   .ms-shell.ms-connecting .ms-tools details { display: none; }
-  .ms-shell.ms-connecting [data-id="position"] { display: block; font-size: 11px; }
+  .ms-shell:is(.ms-connecting, .ms-walling) [data-id="position"] { display: block; font-size: 11px; }
 }
 @media (max-width: 375px) {
   .ms-shell .ms-tools [data-tool="floors"] { min-width: 34px; padding-inline: 6px; }
   .ms-shell .ms-edit i { display: none; }
+}
+
+/* The wall preview owns the width of the plan until Apply or Cancel. */
+.ms-shell .ms-tools [data-tool="walls"] { flex: none; gap: 6px; }
+.ms-shell.ms-preview [data-tool="walls"],
+.ms-shell.ms-walling .ms-tools > :not([data-id="wallbar"], details),
+.ms-shell.ms-walling :is(aside, [data-id="checks"]) { display: none; }
+.ms-shell.ms-walling main { grid-template-columns: minmax(0, 1fr); }
+.ms-shell [data-id="wallbar"], .ms-shell [data-id="wallbar"] > div {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  gap: 6px;
+}
+.ms-shell [data-id="wallbar"] select { width: auto; min-width: 112px; }
+.ms-shell [data-id="wallbar"] .ms-primary:enabled { color: #0c2b22; background: var(--mint); }
+.ms-shell [data-id="wallbar"] .ms-primary:enabled:hover { background: #98eacf; }
+@media (max-width: 940px) {
+  .ms-shell [data-tool="walls"] span { display: none; }
+  .ms-shell .ms-tools [data-tool="walls"] { min-width: 34px; padding-inline: 6px; }
+  .ms-shell [data-id="wallbar"] :is(button, select) { padding-inline: 6px; }
+}
+@media (max-width: 740px) {
+  .ms-shell.ms-walling .ms-tools details { display: none; }
+  .ms-shell [data-id="wallbar"] { flex: 1; justify-content: space-between; }
+}
+@media (max-width: 620px) {
+  .ms-shell [data-id="wallbar"] { display: grid; grid-template-columns: minmax(0,1fr); gap: 4px; }
+  .ms-shell [data-id="wallbar"] > div { gap: 4px; }
+  .ms-shell [data-id="wallbar"] :is(button, select) { min-width: 0; flex: 1; padding-inline: 4px; }
+  .ms-shell [data-id="wallbar"] select:first-child { flex: 0.82; }
+  .ms-shell [data-id="wallbar"] > div:first-child button { flex: none; }
+}
+@media (max-width: 390px) {
+  .ms-shell:not(.ms-walling) .ms-tools { gap: 3px; padding-inline: 5px; }
+  .ms-shell .ms-edit i { display: none; }
+  .ms-shell .ms-edit button, .ms-shell .ms-tools [data-tool="floors"], .ms-shell summary { min-width: 34px; padding-inline: 5px; }
 }
 
 /* Keep the catalog and the placement settings side by side on wide
