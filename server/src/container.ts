@@ -20,6 +20,9 @@
 // ---------------------------------------------------------------------------
 
 import { DevAuthProvider, type AuthProvider } from "./auth/auth-provider";
+import { companyPolicy } from "./auth/company/registration";
+import { OpenIdCompanyProvider } from "./auth/company/openid-provider";
+import { CompanySignIn } from "./auth/company/sign-in.service";
 import { buildAuthConfig, type AuthConfig } from "./auth/auth-config";
 import { JwtAuthProvider } from "./auth/jwt-auth.provider";
 import {
@@ -159,12 +162,9 @@ const population: RoomPopulation = new OfficePopulation((floor, primary) =>
   new NpcService(floor, mulberry32(npcConfig.seed + (primary ? 0 : floor.index)), npcConfig.count),
 );
 
-// Auth provider (JWT in front of dev). greytHR is the single source of truth:
-// when greytHR login is enabled it is the only way in, so a valid token is
-// required to join — no anonymous/dev entry.
-const authConfig: AuthConfig = buildAuthConfig(process.env);
-if (process.env.GREYTHR_LOGIN_ENABLED === "true")
-  authConfig.authRequired = true;
+// Build one admission policy for the room, REST and all sign-in paths.
+const company = companyPolicy(process.env);
+const authConfig: AuthConfig = buildAuthConfig(process.env, company);
 const devAuth = new DevAuthProvider();
 const auth: AuthProvider = new JwtAuthProvider({
   jwt: authConfig.jwt,
@@ -185,6 +185,12 @@ const usersProxy: UserRepository = {
   findById: (id) => container.users.findById(id),
   all: () => container.users.all(),
 };
+const companySignIn = company.requested ? new CompanySignIn({
+  registration: company.registration,
+  provider: company.registration ? new OpenIdCompanyProvider(company.registration, authConfig.allowedEmailDomains) : undefined,
+  auth: authConfig, users: usersProxy,
+}) : undefined;
+
 // Shared greytHR session store: login writes, attendance reads.
 const greytHrSessionStore: GreytHrSessionStore =
   new InMemoryGreytHrSessionStore();
@@ -275,6 +281,7 @@ export const container = {
   auth,
   /** Auth config (providers map, jwt service, RBAC, AUTH_REQUIRED gate). */
   authConfig,
+  companySignIn,
   /** greytHR ESS login service, or null when GREYTHR_LOGIN_ENABLED is not set. */
   greytHrAuth: greytHrAuthService,
   /** greytHR login config (null when disabled); carries the form subdomain. */

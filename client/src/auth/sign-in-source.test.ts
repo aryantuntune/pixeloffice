@@ -17,6 +17,22 @@ describe("sign-in policy and identity boundary", () => {
       .toEqual({ type: "hr", subdomain: "example" });
   });
 
+  it("accepts only known company options for an authenticated non-HR office", () => {
+    const office = { ...config, authRequired: true, providers: [google] };
+    for (const label of ["email", "company"]) {
+      expect(parseMethods({ ...office, company: { enabled: true, label } })).toEqual({
+        type: "office", guest: false, providers: [google], company: label,
+      });
+    }
+    expect(parseMethods({ ...office, company: { enabled: false } })).toMatchObject({
+      guest: false, providers: [google], company: "unavailable",
+    });
+    const company = { enabled: true, label: "email" };
+    expect(() => parseMethods({ ...config, company })).toThrow();
+    expect(() => parseMethods({ ...office, company, greythr: { enabled: true } })).toThrow();
+    expect(() => parseMethods({ ...office, company: { enabled: true, label: "arbitrary" } })).toThrow();
+  });
+
   it.each([
     null, {}, [], { ...config, providers: null }, { ...config, authRequired: 0 }, { ...config, authRequired: "true" },
     { ...config, greythr: undefined }, { ...config, greythr: { enabled: "false" } },
