@@ -8,6 +8,7 @@ export type ExitReason = "logout" | "rejected" | "interrupted";
 export type SignInScreen =
   | { kind: "checking" }
   | { kind: "joining" }
+  | { kind: "company" }
   | { kind: "methods"; methods: SignInMethods; note?: string }
   | { kind: "problem"; message: string; canSwitch: boolean };
 
@@ -116,8 +117,10 @@ export class SignIn {
     const token = this.session.read();
     if (token) return this.problem(note ?? changed, token);
     this.check(null, signal => this.source.methods(signal), methods => {
-      if (methods.type === "office" && !methods.guest && !methods.providers.length) {
-        this.problem("Sign-in isn’t set up for this office. Contact your office administrator.");
+      if (methods.type === "office" && !methods.guest && !methods.providers.length &&
+          (!methods.company || methods.company === "unavailable")) {
+        this.problem(methods.company ? "Company sign-in is unavailable. Try again or contact your administrator." :
+          "Sign-in isn’t set up for this office. Contact your office administrator.");
       } else {
         this.render({ kind: "methods", methods, note });
       }
@@ -162,6 +165,31 @@ export class SignIn {
     } catch {
       this.problem(unavailable);
     }
+  }
+
+  async company(view: SignInScreen): Promise<void> {
+    if (view.kind !== "methods" || view.methods.type !== "office" ||
+        !view.methods.company || view.methods.company === "unavailable" || !this.owns(view)) return;
+    this.render({ kind: "company" });
+    const attempt = this.active = new AbortController();
+    const result = await this.source.company?.(attempt.signal).catch(() => "unavailable" as const) ?? "unavailable";
+    if (this.active !== attempt) return;
+    this.active = undefined;
+    if (this.session.read() !== null) return this.changed();
+    if (typeof result === "string") {
+      const notes = {
+        blocked: "Allow new windows for this office and try again.",
+        denied: "Company sign-in was declined. Choose another account or try again.",
+        unavailable: "Company sign-in couldn’t finish. Try again or contact your administrator.",
+      };
+      return this.discover(notes[result]);
+    }
+    if (this.session.replace(null, result.token) === "changed") return this.changed();
+    this.join({ ...result, avatarId: this.events.avatar() });
+  }
+
+  cancelCompany(view: SignInScreen): void {
+    if (view === this.screen && view.kind === "company") this.discover("Sign-in canceled. Close the company window if it’s still open.");
   }
 
   hr(view: SignInScreen, identity: HrIdentity): void {

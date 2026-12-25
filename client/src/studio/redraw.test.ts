@@ -1,0 +1,180 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { Floor, Furniture } from "@pixeloffice/shared";
+import { furniturePlan } from "../game/furniture-plan";
+import { blankOffice } from "./floor-edits";
+import { changedTiles, touchesTiles } from "./redraw";
+import { PlanSurface, renderFloor } from "./surface";
+
+const plant: Furniture = { kind: "plant", x: 1, y: 2, w: 1, h: 1, solid: true };
+function floor(...furniture: Furniture[]): Floor {
+  return { ...blankOffice("test", "Draft", { width: 40, height: 30, name: "First" }).floors[0], furniture };
+}
+
+describe("local Studio edits", () => {
+  it("keeps distant edits disjoint, including on undo and redo", () => {
+    const before = floor(plant), after = { ...before, furniture: [{ ...plant, x: 39, y: 29 }] };
+    const cells = new Set([81, 1199]);
+    expect(changedTiles(before, after)).toEqual(cells);
+    expect(changedTiles(after, before)).toEqual(cells);
+    expect(changedTiles(before, after)).toEqual(cells);
+  });
+
+  it("clips overlapping moves and an offset desk seat by the artwork alone", () => {
+    const desk = { ...plant, kind: "desk" as const, w: 2 };
+    const before = floor(desk);
+    before.desks = [{ x: 1, y: 2, seatX: 2, seatY: 3, department: "Design" }];
+    const after = { ...before, furniture: [{ ...desk, x: 2 }], desks: [{ ...before.desks[0], x: 2, seatX: 3 }] };
+    expect(changedTiles(before, after)).toEqual(new Set([81, 82, 83]));
+    expect(changedTiles(after, { ...after, desks: [] })).toEqual(new Set());
+    expect(changedTiles(after, { ...after, name: "New", spawn: { x: 34, y: 2 } })).toEqual(new Set());
+  });
+
+  it("includes both tiles of a relocated wall and stationary layers touching the patch", () => {
+    const before = floor(plant, { ...plant, kind: "rug", solid: false, x: 2, w: 4, h: 3 });
+    before.walls = [{ x: 3, y: 0 }];
+    const after = { ...before, walls: [{ x: 4, y: 0 }], furniture: [{ ...plant, x: 3 }, before.furniture[1]] };
+    const mask = changedTiles(before, after)!;
+    expect(mask).toEqual(new Set([3, 4, 81, 83]));
+    const { pieces } = furniturePlan(after.furniture);
+    expect(pieces.map(p => touchesTiles(p, mask, 40))).toEqual([true, true]);
+    expect(pieces.some(p => touchesTiles(p, new Set([86]), 40))).toBe(false);
+  });
+
+  it("includes backing beyond a centered fallback image", () => {
+    const { pieces: [piece] } = furniturePlan([{ ...plant, kind: "sofa", w: 26, h: 13 }]);
+    expect(piece.backing).toBeDefined();
+    expect(piece.image.x).toBeGreaterThan(piece.footprint.x);
+    expect(touchesTiles(piece, new Set([81]), 40)).toBe(true);
+    expect(touchesTiles(piece, new Set([80]), 40)).toBe(false);
+  });
+
+  it("uses full painting for uncertain global ordering, new material references or large patches", () => {
+    const before = floor(plant);
+    for (const next of [
+      { ...before, id: "other" }, { ...before, width: 41 }, { ...before, height: 41 },
+      { ...before, areas: [] }, { ...before, walls: [{ x: 7, y: 0 }] }, { ...before, furniture: [] },
+      { ...before, furniture: [{ ...plant, w: 3 }] }, structuredClone(before),
+    ]) expect(changedTiles(before, next)).toBeUndefined();
+    for (const item of [{ ...plant, kind: "counter" as const }, { ...plant, w: 24, h: 12 }]) {
+      const original = floor(item);
+      expect(changedTiles(original, { ...original, furniture: [{ ...item, x: 2 }] })).toBeUndefined();
+    }
+  });
+});
+
+afterEach(() => { vi.unstubAllGlobals(); });
+
+function setup() {
+  const ctx = {
+    drawImage: vi.fn(), clearRect: vi.fn(), save: vi.fn(), restore: vi.fn(),
+    beginPath: vi.fn(), rect: vi.fn(), clip: vi.fn(),
+  };
+  const base = Object.assign(new EventTarget(), { width: 0, height: 0, getContext: () => ctx }) as unknown as HTMLCanvasElement;
+  vi.stubGlobal("document", { createElement: () => base });
+  vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
+  vi.stubGlobal("requestAnimationFrame", () => 1);
+  vi.stubGlobal("cancelAnimationFrame", () => {});
+  const canvas = {
+    clientWidth: 640, clientHeight: 480, parentElement: { querySelectorAll: () => [] },
+    getBoundingClientRect: () => ({ left: 0, top: 0 }),
+  } as unknown as HTMLCanvasElement;
+  let art: HTMLCanvasElement | null = { width: 32, height: 32 } as HTMLCanvasElement;
+  const sprite = () => art;
+  const view = new PlanSurface(canvas, sprite, () => {});
+  const first = floor(plant), second = { ...first, furniture: [{ ...plant, x: 38, y: 28 }] };
+  view.setFloor(first);
+  expect(ctx.drawImage).toHaveBeenCalledTimes(1201);
+  ctx.drawImage.mockClear();
+  return { ctx, base, view, first, second, sprite, source: (value: HTMLCanvasElement | null) => { art = value; } };
+}
+
+describe("Studio bitmap lifetime", () => {
+  it("clears a single union once and draws only two tiles plus the object", () => {
+    const { ctx, view, second, first, base } = setup();
+    for (const current of [second, first, second]) {
+      vi.clearAllMocks();
+      view.setFloor(current);
+      expect(ctx.rect).toHaveBeenCalledTimes(2);
+      expect(ctx.clip).toHaveBeenCalledOnce();
+      expect(ctx.clearRect).toHaveBeenCalledOnce();
+      expect(ctx.restore).toHaveBeenCalledOnce();
+      expect(ctx.drawImage).toHaveBeenCalledTimes(3);
+    }
+    ctx.drawImage.mockClear();
+    view.setFloor({ ...second, name: "Only metadata" });
+    expect(ctx.drawImage).not.toHaveBeenCalled();
+    view.destroy();
+    expect(base.width).toBe(0);
+  });
+
+  it("rebuilds the latest floor in full after a backing loss, then resumes local edits", () => {
+    const { base, ctx, first, second, view, sprite } = setup();
+    view.zoom(true);
+    view.pan(50, 20);
+    const point = { clientX: 200, clientY: 160 } as MouseEvent;
+    const viewport = view.tileAt(point);
+    // The size and texture references survive a 2D context loss; its pixels do not.
+    const loss = new Event("contextlost", { cancelable: true });
+    expect(base.dispatchEvent(loss)).toBe(true); // Do not cancel browser restoration.
+    view.setFloor(second);
+    view.refreshArtwork();
+    expect(ctx.drawImage).not.toHaveBeenCalled();
+
+    base.dispatchEvent(new Event("contextrestored"));
+    expect(ctx.clip).not.toHaveBeenCalled();
+    expect(ctx.drawImage).toHaveBeenCalledTimes(1201);
+    // Distant unchanged ground and the *new* position, not the pre-loss floor.
+    expect(ctx.drawImage).toHaveBeenCalledWith(sprite(), 10 * 32, 10 * 32, 32, 32);
+    expect(ctx.drawImage).toHaveBeenLastCalledWith(sprite(), 38 * 32, 28 * 32, 32, 32);
+    expect(view.tileAt(point)).toEqual(viewport);
+    ctx.drawImage.mockClear();
+    view.setFloor(first);
+    expect(ctx.clip).toHaveBeenCalledOnce();
+    expect(ctx.drawImage).toHaveBeenCalledTimes(3);
+    view.destroy();
+  });
+
+  it("does not rebuild a disposed surface on delayed restoration", () => {
+    const { base, ctx, view } = setup();
+    base.dispatchEvent(new Event("contextlost"));
+    view.destroy();
+    base.dispatchEvent(new Event("contextrestored"));
+    expect(base.width).toBe(0);
+    expect(ctx.drawImage).not.toHaveBeenCalled();
+  });
+
+  it("detects unavailable and replaced game artwork even for the same floor reference", () => {
+    const { view, first, ctx, source } = setup();
+    source(null);
+    view.setFloor(first);
+    expect(ctx.drawImage).not.toHaveBeenCalled();
+    for (let i = 0; i < 2; i++) {
+      source({ width: 32, height: 32 } as HTMLCanvasElement);
+      view.setFloor(first);
+      expect(ctx.drawImage).toHaveBeenCalledTimes(1201);
+      ctx.drawImage.mockClear();
+    }
+    view.setFloor(first, true);
+    expect(ctx.drawImage).toHaveBeenCalledTimes(1201);
+    view.destroy();
+  });
+
+  it("retries a failed patch in full, including on the same reference after failed recovery", () => {
+    const { view, ctx, second } = setup();
+    const fail = () => { throw new Error("lost canvas"); };
+    ctx.drawImage.mockImplementationOnce(fail).mockImplementationOnce(fail);
+    expect(() => view.setFloor(second)).toThrow("lost canvas");
+    expect(ctx.restore).toHaveBeenCalledOnce();
+    ctx.drawImage.mockClear();
+    view.setFloor(second);
+    expect(ctx.drawImage).toHaveBeenCalledTimes(1201);
+    view.destroy();
+  });
+
+  it("retains the smaller comparison raster cap independently of Studio", () => {
+    const { view, first, base, sprite } = setup();
+    renderFloor(base, first, sprite, 768);
+    expect([base.width, base.height]).toEqual([760, 570]);
+    view.destroy();
+  });
+});

@@ -194,7 +194,7 @@ office keeps working. Copy `.env.example` to `.env` and uncomment only what you 
 | `JWT_SECRET` | ephemeral | App JWT signing secret. Unset → random per-process secret + boot warning. Set in production. |
 | `JWT_EXPIRES_IN` | `12h` | Token lifetime (jsonwebtoken format). |
 | `AUTH_REQUIRED` | `false` | When `true`, a valid JWT is required to join and an admin JWT for admin writes. |
-| `OFFICE_OWNER_IDS` | _(empty)_ | Exact, comma-separated Google or pinned Microsoft account IDs granted `superadmin`. |
+| `OFFICE_OWNER_IDS` | _(empty)_ | Exact, comma-separated Google, pinned Microsoft or company OIDC account IDs granted `superadmin`. |
 | `OFFICE_ADMIN_IDS` | _(empty)_ | Exact, comma-separated account IDs granted `admin`. Owner grants take precedence. |
 | `ADMIN_EMAILS` | _(empty)_ | Compatibility list of admin email addresses for verified Google sign-in and greytHR. |
 | `CLIENT_APP_URL` | dynamic | Optional override for where the browser is redirected after OAuth. Unset uses `http://localhost:5173/app` for local redirect bases, or `${OAUTH_REDIRECT_BASE}/app` for non-local bases such as `https://pixeloffice.app`. |
@@ -205,10 +205,12 @@ office keeps working. Copy `.env.example` to `.env` and uncomment only what you 
 | `MS_CLIENT_ID` / `MS_CLIENT_SECRET` | _(unset)_ | Enable Microsoft OAuth (both + redirect base required). |
 | `MS_TENANT` | `common` | Azure AD tenant id, or `common` / `organizations` / `consumers`. |
 
+**Sign in without greytHR.** Choose Google, Microsoft or an organization’s hosted sign-in page. The [company sign-in guide](docs/company-sign-in.md) covers OpenID Connect SSO, provider-hosted email and password or email code, assignments, HTTPS, role grants and rollback. Company sign-in forces authenticated entry and requires explicit opt-in for additional providers.
+
 Register `${OAUTH_REDIRECT_BASE}/api/auth/google/callback` and/or
 `${OAUTH_REDIRECT_BASE}/api/auth/microsoft/callback` with the providers you enable.
 Set `AUTH_REQUIRED=true` for an authenticated office. Without greytHR login, the
-sign-in screen offers the configured Google or Microsoft choices. With optional
+sign-in screen offers the enabled providers. With optional
 access, it also offers a separate guest form. An office using greytHR login shows
 the employee sign-in form. Calendar consent is a separate action inside the office.
 
@@ -235,11 +237,12 @@ Set `AUTH_REQUIRED=true` before admitting staff. With the development default, g
 | Sign-in | How to grant access |
 |---|---|
 | Google | Add the exact `google:<subject>` account ID. The adapter requires a verified email. `ADMIN_EMAILS` still grants admin for a verified address, including a third-party address. Prefer the [stable Google subject](https://developers.google.com/identity/openid-connect/openid-connect#an-id-tokens-payload) when an address could change hands. |
+| Company OIDC | Copy the exact `oidc:` account ID after sign-in. Its two encoded components identify the issuer and subject. Only explicit ID grants apply. |
 | Microsoft | Configure the concrete tenant GUID in `MS_TENANT` and the app registration GUID in `MS_CLIENT_ID`. Use the exact `microsoft:<subject>` ID from that registration. A pinned sign-in with a subject requires a validated Microsoft v2 ID token matching the tenant, issuer, app, nonce and [UserInfo subject](https://learn.microsoft.com/en-us/entra/identity-platform/userinfo). If verification fails, sign-in fails. Generic authorities, domain aliases and legacy object-ID fallback profiles remain member-only. `ADMIN_EMAILS` no longer grants a Microsoft role. |
 | greytHR | A manager or an account listed in `ADMIN_EMAILS` receives admin. Validate who your ESS proxy admits. Bare employee numbers and browser-entered subdomains cannot grant ownership. HR-only offices can administer the office without an owner grant. |
 
 1. Have at least two designated administrators sign in with their intended accounts. In **Edit profile → Account ID**, each can copy their own eligible ID or select it manually. If the control is absent after an upgrade, sign in again. Independently confirm the person and account against the provider. Treat the ID as an identifier, never proof of identity. Keep the mappings in private server configuration.
-2. Set `OFFICE_ADMIN_IDS` for management access. Reserve `OFFICE_OWNER_IDS` for selected operators. Owners receive `superadmin`, which includes every admin permission. IDs must have the exact lowercase provider prefix and a case-sensitive subject of 1–255 visible ASCII characters excluding commas, `*` and `?`. Separate entries with commas. Surrounding spaces and duplicates are ignored. An invalid entry disables that whole list with a warning. Other lists and HR manager access remain in effect.
+2. Set `OFFICE_ADMIN_IDS` for management access. Reserve `OFFICE_OWNER_IDS` for selected operators. Owners receive `superadmin`, which includes every admin permission. Google and Microsoft IDs must have the exact lowercase provider prefix and a case-sensitive subject of 1–255 visible ASCII characters excluding commas, `*` and `?`. Separate entries with commas. Surrounding spaces and duplicates are ignored. An invalid entry disables that whole list with a warning. Other lists and HR manager access remain in effect.
 3. Roll out with the same settings on every instance. Confirm both admins can sign in afresh and use management tools, and confirm an ordinary member cannot. Check any remaining email grants. Keep a tested route to correct server configuration in case an ID was entered incorrectly. Re-enroll after changing Microsoft apps or tenants because [Microsoft subjects are app-specific](https://learn.microsoft.com/en-us/entra/identity-platform/id-token-claims-reference).
 
 **Upgrade and rollback.** Source-defined owner grants are retired. Before upgrading, stage the new settings and test the two administrator accounts in an isolated office with the intended registration. Keep an independent verified admin during a Microsoft migration. Allow sign-ins in progress to finish or restart them after the change. Old login state lacks the new provider binding.
