@@ -2,6 +2,8 @@ import {
   canLayerObstacles, isDeskBody,
   type BuildingJSON, type Floor, type FurnitureKind, type TilePos,
 } from "@pixeloffice/shared";
+import { FurnitureFit } from "./furniture-fit";
+import { isLooseKind } from "./furniture-catalog";
 import { furnitureOrder } from "../game/furniture-plan";
 import { replaceFloor, withCollision } from "./document";
 
@@ -26,7 +28,7 @@ export const contains = (box: Box, p: TilePos) =>
 const intersects = (a: Box, b: Box) =>
   a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
 export const hits = (item: Item, p: TilePos) => contains(item, p) || !!(item.seat && same(item.seat, p));
-export const itemKey = (i: Item) => JSON.stringify([i.layer, i.index, i.room]);
+export const itemKey = (i: Pick<Item, "layer" | "index" | "room">) => JSON.stringify([i.layer, i.index, i.room]);
 
 export function furnitureName(kind: FurnitureKind): string {
   const name = kind.replaceAll("-", " ");
@@ -145,6 +147,16 @@ export function blockedBy(item: Item, items: Item[], original?: Item): string | 
   return null;
 }
 
+/** Reuse the occupancy index while dragging the same loose object. Full
+ * connectivity checks mirror placement and never commit the candidate. */
+export function moveCheck(plan: BuildingJSON, item: Item, items: Item[]) {
+  const piece = item.layer === "furniture" ? item.floor.furniture[item.index] : undefined;
+  if (!piece || !isLooseKind(piece.kind)) return (ghost: Item) => blockedBy(ghost, items, item);
+  const fit = new FurnitureFit(plan, item.floor, items, piece, item);
+  return (ghost: Item) => same(item, ghost) ? null :
+    fit.propose([{ ...piece, x: ghost.x, y: ghost.y }]).problem;
+}
+
 /** A move changes only the selected records. Deleting a logical area also
  * removes its own named spots, leaving the physical furnishings in place. */
 export function editItem(plan: BuildingJSON, item: Item, target: TilePos | null): BuildingJSON {
@@ -155,6 +167,13 @@ export function editItem(plan: BuildingJSON, item: Item, target: TilePos | null)
   if (target) {
     const all = itemsFor(floor);
     const original = all.find(i => itemKey(i) === itemKey(item));
+    if (layer === "furniture" && isLooseKind(floor.furniture[index].kind)) {
+      if (!original) throw new Error("Select this item again.");
+      const part = { ...floor.furniture[index], x: target.x, y: target.y };
+      const fit = new FurnitureFit(plan, floor, all, part, original).propose([part]);
+      if (!fit.next) throw new Error(fit.problem!);
+      return replaceFloor(plan, floor, fit.next);
+    }
     const problem = blockedBy(shifted(item, target), all, original);
     if (problem) throw new Error(problem);
   }

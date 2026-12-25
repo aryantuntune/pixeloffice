@@ -105,7 +105,7 @@
   overflow: hidden;
   background: radial-gradient(#24303d 1px, transparent 1px) center / 16px 16px #0e131b;
 }
-.ms-shell canvas {
+.ms-shell .ms-stage canvas {
   position: absolute;
   inset: 0;
   width: 100%;
@@ -236,7 +236,62 @@
 
 /* Local floor and connection settings. Keep the walkable plan visible
    around the dialog and leave enough room for an on-screen keyboard. */
-.ms-shell .ms-tools [data-tool="floors"] { flex: none; gap: 6px; }
+.ms-shell .ms-tools :is([data-tool="floors"], [data-tool="add"]) { flex: none; gap: 6px; }
+.ms-shell [data-tool="add"] { background: #24433f; color: var(--mint); border-color: #3d675d; }
+.ms-shell .ms-sample {
+  padding: 12px;
+  min-height: 98px;
+  border-radius: 8px;
+  background: radial-gradient(#374453 1px, transparent 1px) center / 16px 16px #10161e;
+  border: 1px solid var(--line);
+  gap: 16px;
+}
+.ms-shell .ms-placement[open] {
+  display: flex;
+  flex-direction: column;
+}
+.ms-shell .ms-placement form { min-height: 0; }
+.ms-placement .ms-placement-fields {
+  min-height: 0;
+  margin: -5px;
+  padding: 5px;
+  display: flex;
+  flex-direction: column;
+  gap: inherit;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scroll-padding: 6px;
+}
+.ms-placement-fields > *, .ms-placement form > button { flex: none; }
+@media (max-height: 250px) {
+  .ms-shell .ms-placement form, .ms-placement .ms-placement-fields {
+    overflow: visible;
+    min-height: auto;
+  }
+}
+@media (max-height: 640px) {
+  .ms-shell .ms-placement form { gap: 10px; margin-top: 10px; }
+  .ms-shell .ms-sample { min-height: 74px; gap: 10px; padding: 8px; }
+}
+
+.ms-sample canvas { display: block; flex: none; image-rendering: pixelated; }
+.ms-sample strong { font-size: 15px; font-weight: 600; color: var(--mint); }
+.ms-shell .ms-sample div p { margin-top: 4px; }
+.ms-shell.ms-preview [data-tool="add"] { display: none; }
+@media (max-width: 840px) {
+  .ms-shell [data-tool="add"] span { display: none; }
+}
+@media (max-width: 540px) {
+  .ms-shell:not(.ms-preview, .ms-connecting) .ms-tools {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto auto;
+  }
+  .ms-shell:not(.ms-connecting) .ms-tools select { width: 100%; max-width: none; }
+  .ms-shell .ms-edit { grid-column: span 2; }
+  .ms-shell [data-tool="add"] span { display: inline; }
+  .ms-shell .ms-tools :is([data-tool="floors"], [data-tool="add"]) { gap: 4px; padding-inline: 6px; }
+  .ms-shell .ms-tools summary span { display: inline; }
+}
 .ms-shell.ms-preview [data-tool="floors"],
 .ms-shell.ms-connecting .ms-tools > :not([data-id="trip"], details),
 .ms-shell.ms-connecting aside { display: none; }
@@ -285,7 +340,7 @@
 .ms-floors .ms-route-list { display: grid; gap: 6px; }
 .ms-floors .ms-route-list button { text-align: left; justify-content: flex-start; padding: 9px 12px; }
 @media (max-width: 840px) {
-  .ms-shell [data-tool="floors"] span { display: none; }
+  .ms-shell:not(.ms-connecting) .ms-tools [data-tool="floors"] span { display: none; }
 }
 @media (max-width: 560px) {
   .ms-shell .ms-floors { padding: 16px; }
@@ -297,4 +352,108 @@
 @media (max-width: 375px) {
   .ms-shell .ms-tools [data-tool="floors"] { min-width: 34px; padding-inline: 6px; }
   .ms-shell .ms-edit i { display: none; }
+}
+
+/* Keep the catalog and the placement settings side by side on wide
+   screens. On phones, the same two panels become successive steps. */
+.ms-shell .ms-catalog {
+  width: min(962px, calc(100vw - 32px));
+  height: min(716px, calc(100dvh - 32px));
+}
+.ms-split {
+  margin-top: 16px;
+  min-height: 0;
+  flex: 1;
+  display: grid;
+  grid-template-columns: minmax(0, 1.55fr) minmax(310px, 1fr);
+  gap: 20px;
+}
+.ms-shell .ms-split form { margin-top: 0; min-width: 0; padding-left: 20px; border-left: 1px solid var(--line); }
+.ms-split .ms-placement-fields { flex: 1; margin-inline: 0; }
+.ms-shell .ms-library {
+  padding: 0;
+  min-width: 0;
+  min-height: 0;
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  gap: 14px;
+}
+.ms-library input[type="search"] {
+  flex: 1;
+  min-width: 0;
+  cursor: text;
+  user-select: text;
+}
+.ms-library .ms-floor-row select { flex: 0 1 152px; width: 46%; }
+.ms-library p span { white-space: nowrap; }
+@media (pointer: coarse) {
+  .ms-library p span { display: none; }
+}
+.ms-shell .ms-library p { font-size: 12px; margin: 0; color: var(--secondary); }
+.ms-shelf {
+  display: grid;
+  align-content: start;
+  grid-template-columns: repeat(auto-fill, minmax(116px, 1fr));
+  overflow: auto;
+  overscroll-behavior: contain;
+  gap: 9px;
+  padding: 5px;
+  margin: -5px 0;
+  scroll-padding-block: 5px;
+}
+.ms-shelf p { grid-column: 1 / -1; }
+.ms-shelf button { min-width: 0; }
+.ms-library .ms-shelf button span, .ms-furniture > div:first-child { grid-template-columns: minmax(0, 1fr); }
+.ms-shell .ms-shelf button {
+  flex-direction: column;
+  justify-content: start;
+  padding: 6px 6px 10px;
+  gap: 5px;
+  background: #1b242e;
+  min-height: 114px;
+}
+.ms-shell .ms-shelf button[aria-pressed="true"] { background: #233f3d; border-color: var(--mint); }
+.ms-shelf button span {
+  width: 100%;
+  height: 60px;
+  display: grid;
+  place-items: center;
+  border-radius: 4px;
+  background: radial-gradient(#77929e 1px, transparent 1px) center / 12px 12px #415363;
+  background-blend-mode: soft-light;
+}
+.ms-shell .ms-shelf canvas { width: auto; height: 48px; max-width: 100%; object-fit: contain; image-rendering: pixelated; }
+.ms-shelf strong { font: 550 12px/1.35 "Segoe UI", system-ui, sans-serif; }
+.ms-shelf small { margin-top: auto; color: var(--secondary); font: 12px var(--font); }
+.ms-shell .ms-sizing { align-items: end; }
+.ms-shell .ms-sizing button { flex: none; min-width: 64px; }
+.ms-furniture > div:first-child { width: 32%; flex: none; display: grid; place-items: center; }
+.ms-furniture canvas { height: 70px; max-width: 100%; object-fit: contain; }
+.ms-shell .ms-furniture {
+  background: linear-gradient(110deg, #435365, #171f2a 65%);
+}
+@media (min-width: 841px) {
+  .ms-shell .ms-catalog .ms-browse { display: none; }
+}
+@media (max-width: 840px) {
+  .ms-shell .ms-catalog { width: min(590px, calc(100vw - 24px)); }
+  .ms-split { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); }
+  .ms-shell .ms-split form { padding: 0; border: none; }
+  .ms-shell .ms-catalog[data-step="browse"] form,
+  .ms-shell .ms-catalog[data-step="options"] .ms-library { display: none; }
+}
+@media (max-width: 435px) {
+  .ms-library .ms-floor-row select { flex-basis: 46%; padding: 0 4px; }
+  .ms-shell .ms-furniture { padding: 8px; gap: 10px; }
+  .ms-shell .ms-furniture strong { font-size: 14px; }
+  .ms-shell .ms-shelf { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .ms-shell .ms-library input[type="search"] { padding: 0 6px; }
+}
+@media (max-height: 420px) {
+  .ms-shell .ms-catalog { padding: 12px 16px; }
+  .ms-library, .ms-split { gap: 8px; }
+  .ms-split { margin-top: 8px; }
+}
+@media (max-height: 300px) {
+  .ms-split { min-height: 280px; }
 }

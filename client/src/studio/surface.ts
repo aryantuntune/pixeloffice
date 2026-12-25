@@ -1,11 +1,12 @@
 import {
-  FloorNavigation, TILE, type Floor, type TilePos,
+  FloorNavigation, TILE, type Floor, type Furniture, type TilePos,
 } from "@pixeloffice/shared";
 import { floorKeys, floorTiles } from "../game/floor-tiles";
 import { TEX } from "../game/textures";
-import { paintFurniture } from "../game/furniture-art";
-import { availablePiece, furniturePlan, type FurniturePiece } from "../game/furniture-plan";
+import { canPaintVariant, paintFurniture } from "../game/furniture-art";
+import { availablePiece, furniturePlan, nativeFrame, type FurniturePiece } from "../game/furniture-plan";
 import type { Box, Item } from "./items";
+import type { PlacementPreview } from "./placement";
 
 export type Sprite = (key: string) => HTMLCanvasElement | null;
 export type Guide = "grid" | "rooms" | "collision" | "seats" | "access";
@@ -16,7 +17,18 @@ export interface Overlay {
   blocked?: boolean;
   marker?: TilePos;
   placed?: TilePos[];
+  placement?: PlacementPreview;
   guides: Set<Guide>;
+}
+
+function makeArtwork({ kind, w, h }: Pick<Furniture, "kind" | "w" | "h">) {
+  const art = document.createElement("canvas");
+  art.width = w * TILE;
+  art.height = h * TILE;
+  const context = art.getContext("2d");
+  if (!context) throw new Error("No variant drawing context");
+  paintFurniture(context, kind, w, h);
+  return art;
 }
 
 /** One static bitmap, refreshed only for changed floor geometry. Cap at
@@ -61,13 +73,8 @@ function renderFloor(canvas: HTMLCanvasElement, floor: Floor, sprite: Sprite) {
       let art = sprite(frame.key);
       if (!art) {
         try {
-          art = document.createElement("canvas");
+          art = makeArtwork(frame);
           temporary.push(art);
-          art.width = frame.w * TILE;
-          art.height = frame.h * TILE;
-          const context = art.getContext("2d");
-          if (!context) throw new Error("No variant drawing context");
-          paintFurniture(context, frame.kind, frame.w, frame.h);
         } catch {
           unavailable.add(frame.key);
           continue;
@@ -96,6 +103,7 @@ export class PlanSurface {
   private tile = TILE;
   private fitted = true;
   private frame = 0;
+  private variant?: { key: string; image: HTMLCanvasElement };
   private overlay: Overlay = { guides: new Set() };
 
   constructor(
@@ -186,6 +194,7 @@ export class PlanSurface {
   }
 
   refresh(overlay = this.overlay) {
+    if (!overlay.placement) this.variant = undefined;
     this.overlay = overlay;
     if (!this.frame) this.frame = requestAnimationFrame(() => { this.frame = 0; this.paint(); });
   }
@@ -194,6 +203,22 @@ export class PlanSurface {
     this.observer.disconnect();
     cancelAnimationFrame(this.frame);
     this.canvas.width = this.base.width = 0;
+  }
+
+  /** At most one temporary alternate frame while moving the placement. */
+  private artwork(piece: Furniture) {
+    const { kind, w, h } = piece;
+    const native = nativeFrame(kind);
+    if ((native.w !== w || native.h !== h) && canPaintVariant(kind, w, h)) {
+      const key = kind + ":" + w + "x" + h;
+      if (this.variant?.key === key) return this.variant.image;
+      try {
+        const image = makeArtwork(piece);
+        this.variant = { key, image };
+        return image;
+      } catch { /* Fall back to the built-in texture while resources are scarce. */ }
+    }
+    return this.texture(native.key);
   }
 
   private paint() {
@@ -277,7 +302,17 @@ export class PlanSurface {
       outline(selected, "#fff286");
       if (selected.seat) outline({ ...selected.seat, w: 1, h: 1 }, "#fff286");
     }
-    if (ghost) {
+    const placement = this.overlay.placement;
+    if (placement) {
+      const color = placement.problem ? "#ff776a" : "#77ffcf";
+      c.globalAlpha = .85;
+      for (const art of placement.artwork) {
+        const image = this.artwork(art);
+        if (image) c.drawImage(image, art.x * t, art.y * t, art.w * t, art.h * t);
+      }
+      c.globalAlpha = 1;
+      for (const box of placement.boxes) outline(box, color, true);
+    } else if (ghost) {
       const color = blocked ? "#ff776a" : "#77ffcf";
       outline(ghost, color, true);
       if (ghost.seat) outline({ ...ghost.seat, w: 1, h: 1 }, color, true);

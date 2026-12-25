@@ -111,6 +111,32 @@ each floor. **Links** lists both incoming and outgoing routes. Select the
 specific entrance to move or delete. To change a landing, replace that
 direction. The editor never assumes which other route is its reverse.
 
+### Furnish a floor
+
+Choose **Furnish**. Search for a name, pick a category or use the arrow keys
+in the catalog. On narrow screens, **Change item** returns to the list.
+The sample shows the footprint and whether people can walk on the item.
+A loose chair leaves the tile walkable. It creates no desk assignment or
+meeting spot. Use the floor link tool for an elevator so it has a destination.
+
+- Set the size on supported pieces. **Rotate** swaps width and height where
+  the art supports the other direction. Choose **Quantity** to lay out a
+  row across or down with a gap measured in clear tiles between copies.
+  The displayed total includes those gaps. The editor leaves existing
+  objects in the gaps alone.
+- **Choose on plan** shows the row before placement. Pick the top left of the
+  first piece by tapping, clicking or using arrows and Enter. **Back** keeps
+  your settings. Escape cancels. **Use coordinates** accepts exact positions.
+  Undo removes the whole row. After placement, each copy is independent.
+- A rug or mat can fit under furniture. A coffee machine can stand on a
+  counter. A board can sit on a wall. To connect a whiteboard to a department,
+  put its upper left tile inside that department's area. A new game table
+  places the object only. Play depends on runtime station support.
+- Choose an independent object and use **Copy item** or **Edit item** where
+  available. Resizing keeps the upper left tile fixed. Check the preview
+  before replacing unusual imported dimensions with a supported size.
+  Select a layer to move or remove it without removing what is underneath.
+
 ### Inspect and test the plan
 
 - Select an object or choose it in the inspector. **Layers here** selects items
