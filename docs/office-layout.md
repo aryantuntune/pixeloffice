@@ -140,6 +140,25 @@ storage. Save a file before leaving the tab or changing accounts. Undo history
 is local, capped at 80 edits and an estimated 12 MiB of changes. A successful
 new edit after undo replaces the redo history.
 
+### Compare a draft with the live office
+
+Use **View → Compare with live** to review an imported file, an unfinished
+plan or unsaved edits. **Refresh** fetches the latest office and revision
+together. Closing or refreshing this view leaves your edits and Undo intact.
+It cannot save, publish or move anyone.
+
+Check the entrance and new-arrival policy first. Choose an affected floor
+to see the two plans at the same scale. Orange highlights the live side
+and mint highlights the draft. Floor IDs distinguish floors with identical
+names. **Show in plan** takes you to that floor in the draft if it still exists.
+
+Expand a row to read the changes. A changed seat, landing or room can appear
+as one removal and one addition because individual objects have no stable
+IDs. Blocked tiles are grouped into continuous ranges within a single row.
+Check the layout report and walk the preview separately. The comparison
+doesn't account for live occupants or reservations, and the office may have
+changed since the revision shown.
+
 ## How furniture fits a floor
 
 The game and Studio draw each item inside its authored rectangle. A vertical

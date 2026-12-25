@@ -57,7 +57,7 @@ import { Connection, serverHttpBase } from "./net/connection";
 import { createOfficeGame, type OfficeGameHandle } from "./game";
 import { Store } from "./ui/state";
 import { onFloor } from "./floor-display";
-import { FloorView, fetchBuilding, fetchLayout } from "./floor-view";
+import { FloorView, fetchBuilding, fetchActive } from "./floor-view";
 import {
   createLogin,
   persistLoginProfile,
@@ -561,7 +561,7 @@ async function boot(conn: Connection, welcome: WelcomePayload, token?: string): 
   }
   enableStudio(() =>
     createMapStudio(hudRoot, {
-      load: signal => fetchLayout(serverHttpBase(), token ?? null, signal),
+      load: signal => fetchActive(serverHttpBase(), token ?? null, signal),
       texture: key => game?.texture(key) ?? null,
       onOpenChange: open => inputLocks.set("studio", open),
     }),

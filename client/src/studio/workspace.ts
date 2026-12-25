@@ -5,6 +5,7 @@ import {
 import type { MapStudioHandle, MapStudioOptions } from "../ui/map-studio";
 import { shell } from "./chrome";
 import { openFloors } from "./floor-dialog";
+import { openComparison } from "./comparison-dialog";
 import { LinkPlacement } from "./floor-link";
 import { readPlanFile, StudioDocument, UnsupportedPlanField } from "./document";
 import { button, element, inspect } from "./inspector";
@@ -35,6 +36,7 @@ export function mountWorkspace(parent: HTMLElement, options: MapStudioOptions): 
   const checks = part<HTMLButtonElement>("checks");
   const upload = part<HTMLInputElement>("file");
   const guides = part<HTMLDetailsElement>("guides");
+  const compare = part<HTMLButtonElement>("compare");
   const canvas = find<HTMLCanvasElement>("canvas");
   const position = part("position");
   const hint = find("#ms-hint");
@@ -52,6 +54,7 @@ export function mountWorkspace(parent: HTMLElement, options: MapStudioOptions): 
   let mode: "select" | "pan" | "place" = "select";
   let preview: PreviewWalk | undefined;
   let floorPanel: HTMLDialogElement | undefined;
+  let review: HTMLDialogElement | undefined;
   let link: LinkPlacement | undefined;
   let problems: BuildingValidationError[] = [];
   let pending: AbortController | undefined;
@@ -198,7 +201,7 @@ export function mountWorkspace(parent: HTMLElement, options: MapStudioOptions): 
     part("state").classList.toggle("ms-alert", doc.dirty);
     tool("undo").disabled = !doc.canUndo;
     tool("redo").disabled = !doc.canRedo;
-    tool("floors").disabled = tool("export").disabled = tool("preview").disabled = picker.disabled = false;
+    compare.disabled = tool("floors").disabled = tool("export").disabled = tool("preview").disabled = picker.disabled = false;
     picker.replaceChildren(...[...plan.floors].sort((a, b) => a.index - b.index).map(f => new Option(f.name, f.id)));
     bindFloor((id && floorById(plan, id)) || entryFloor(plan) || plan.floors[0]);
     if (key) {
@@ -228,6 +231,7 @@ export function mountWorkspace(parent: HTMLElement, options: MapStudioOptions): 
     link = next;
     modal.classList.toggle("ms-connecting", !!link);
     part("trip").hidden = !link;
+    compare.disabled = !!link;
     checks.disabled = !!link || !problems.length;
     for (const id of ["import", "export", "preview"]) tool(id).disabled = !!link;
     guides.open = false;
@@ -375,6 +379,7 @@ export function mountWorkspace(parent: HTMLElement, options: MapStudioOptions): 
     const active = !!preview;
     modal.classList.toggle("ms-preview", active);
     find(".ms-pad").hidden = !active;
+    compare.disabled = active;
     for (const name of ["import", "export", "floors"]) tool(name).disabled = active;
     const label = active ? "Exit preview" : "Preview";
     const toggle = tool("preview");
@@ -406,7 +411,7 @@ export function mountWorkspace(parent: HTMLElement, options: MapStudioOptions): 
     try {
       const raw = await options.load(controller.signal);
       if (!destroyed && generation === request) {
-        doc = new StudioDocument(raw);
+        doc = new StudioDocument(raw.building);
         sync();
       }
     } catch (error) {
@@ -435,7 +440,7 @@ export function mountWorkspace(parent: HTMLElement, options: MapStudioOptions): 
     try {
       if (file.size > LAYOUT_LIMITS.bytes) throw new Error("Choose a file up to 4 MiB.");
       const text = await file.text();
-      if (destroyed || !modal.open || preview || link || floorPanel?.open || doc?.plan !== current || epoch !== generation) return;
+      if (destroyed || !modal.open || preview || link || review?.open || floorPanel?.open || doc?.plan !== current || epoch !== generation) return;
       const next = new StudioDocument(readPlanFile(text));
       if (doc?.dirty && !confirm("Replace your unsaved edits with this file?")) return;
       doc = next;
@@ -464,6 +469,23 @@ export function mountWorkspace(parent: HTMLElement, options: MapStudioOptions): 
     const item = items.find(i => itemKey(i) === inventory.value);
     select(item, item);
     if (item) surface.reveal(item);
+  };
+  compare.onclick = () => {
+    if (!doc || review?.open || floorPanel?.open || link || preview) return;
+    const source = doc.plan;
+    generation++;
+    cancelGesture();
+    guides.open = false;
+    setMode("select");
+    find("summary").focus();
+    const opened = review = openComparison(modal, source, floor.id, options, selected => {
+      if (doc?.plan !== source || !modal.open) return;
+      goTo(selected);
+      drawer(false);
+      surface.fit();
+      canvas.focus();
+    });
+    opened.addEventListener("close", () => { if (review === opened) review = undefined; }, { once: true });
   };
   guides.onchange = e => {
     const input = e.target as HTMLInputElement;
@@ -581,6 +603,7 @@ export function mountWorkspace(parent: HTMLElement, options: MapStudioOptions): 
     },
     close() {
       if (!modal.open) return;
+      review?.close();
       floorPanel?.close();
       if (link) cancelLink();
       cancelGesture();

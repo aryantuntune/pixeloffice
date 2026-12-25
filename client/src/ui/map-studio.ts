@@ -16,7 +16,7 @@ export interface StudioLauncher extends MapStudioHandle {
 
 export interface MapStudioOptions {
   mountTrigger?: boolean;
-  load(signal: AbortSignal): Promise<unknown>;
+  load(signal: AbortSignal): Promise<{ building: unknown; revision?: number }>;
   texture: Sprite;
   onOpenChange(open: boolean): void;
 }
