@@ -17,7 +17,9 @@ export interface StudioLauncher extends MapStudioHandle {
 export interface MapStudioOptions {
   mountTrigger?: boolean;
   storage: { base: string; token: string | null };
-  texture: Sprite;
+  /** In-office callers share their game's artwork. Standalone callers omit
+   * this; Studio then owns a bounded Canvas2D source until teardown. */
+  texture?: Sprite;
   onOpenChange(open: boolean): void;
 }
 
