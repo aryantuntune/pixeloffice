@@ -382,3 +382,74 @@ describe("GreytHrEssAttendanceAdapter — check-in / check-out", () => {
     expect(await a.syncDepartments()).toEqual([]);
   });
 });
+
+describe("attendance across devices", () => {
+  it("rejects an overlapping explicit swipe and cannot publish a read begun before the accepted write", async () => {
+    const { AttendanceService } = await import("./attendance.service");
+    const a = owner("member"), b = { ...a, loginId: "second-device" };
+    const sessions = storeWith("member", "first");
+    const permit = sessions.reserveLogin()!;
+    expect(sessions.installLogin(b, permit, "second")).toBe(true);
+    let startRead!: () => void, releaseRead!: () => void, startWrite!: () => void, releaseWrite!: () => void;
+    const readStarted = new Promise<void>(resolve => { startRead = resolve; });
+    const readGate = new Promise<void>(resolve => { releaseRead = resolve; });
+    const writeStarted = new Promise<void>(resolve => { startWrite = resolve; });
+    const writeGate = new Promise<void>(resolve => { releaseWrite = resolve; });
+    const transport = vi.fn<typeof fetch>()
+      .mockImplementationOnce(async () => {
+        startRead(); await readGate;
+        return jsonResponse({ success: true, data: { signedIn: false } });
+      })
+      .mockImplementationOnce(async () => {
+        startWrite(); await writeGate;
+        return jsonResponse({ success: true, data: { ok: true, status: "CHECKED_IN", recordedAtMs: 123 } });
+      });
+    const svc = new AttendanceService(new GreytHrEssAttendanceAdapter({ baseUrl: BASE, sessions, fetchFn: transport }));
+    const older = svc.describeStatus("member", undefined, a);
+    await readStarted;
+    const action = svc.checkIn("member", 123, undefined, undefined, b);
+    await writeStarted;
+    expect(await svc.checkOut("member", 124, undefined, undefined, a)).toMatchObject({ ok: false });
+    expect((await svc.describeStatus("member", undefined, a)).remote).toBeNull();
+    releaseWrite();
+    expect(await action).toMatchObject({ ok: true });
+    releaseRead();
+    expect(await older).toMatchObject({ status: "CHECKED_IN", remote: null });
+    expect(svc.getState("member")).toMatchObject({ status: "CHECKED_IN", lastCheckInMs: 123 });
+    expect(transport).toHaveBeenCalledTimes(2);
+  });
+
+  it("rejects an older successful read even if a newer read already returned", async () => {
+    const { AttendanceService } = await import("./attendance.service");
+    const a = owner("member"), sessions = storeWith("member", "first");
+    let started!: () => void, release!: () => void;
+    const reading = new Promise<void>(resolve => { started = resolve; });
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const transport = vi.fn<typeof fetch>().mockImplementationOnce(async () => {
+      started(); await gate;
+      return jsonResponse({ success: true, data: { signedIn: false } });
+    }).mockResolvedValueOnce(jsonResponse({ success: true, data: { signedIn: true } }));
+    const svc = new AttendanceService(new GreytHrEssAttendanceAdapter({ baseUrl: BASE, sessions, fetchFn: transport }));
+    const old = svc.describeStatus("member", undefined, a);
+    await reading;
+    expect(await svc.describeStatus("member", undefined, a)).toMatchObject({ status: "CHECKED_IN" });
+    release();
+    expect(await old).toMatchObject({ status: "CHECKED_IN", remote: null });
+  });
+});
+
+it("requires a confirmed current status after an ambiguous explicit action and never resubmits it", async () => {
+  const { AttendanceService } = await import("./attendance.service");
+  const a = owner("member"), sessions = storeWith("member", "session");
+  const transport = vi.fn<typeof fetch>()
+    .mockRejectedValueOnce(new Error("synthetic outage"))
+    .mockResolvedValueOnce(jsonResponse({ success: true, data: { signedIn: false } }))
+    .mockResolvedValueOnce(jsonResponse({ success: true, data: { ok: true, status: "CHECKED_IN", recordedAtMs: 124 } }));
+  const svc = new AttendanceService(new GreytHrEssAttendanceAdapter({ baseUrl: BASE, sessions, fetchFn: transport }));
+  expect(await svc.checkIn("member", 123, undefined, undefined, a)).toMatchObject({ ok: false });
+  expect(await svc.checkIn("member", 123, undefined, undefined, a)).toMatchObject({ ok: false });
+  expect(transport).toHaveBeenCalledOnce();
+  expect(await svc.describeStatus("member", undefined, a)).toMatchObject({ status: "NOT_CHECKED_IN" });
+  expect(await svc.checkIn("member", 124, undefined, undefined, a)).toMatchObject({ ok: true });
+  expect(transport.mock.calls.map(([, init]) => init?.method)).toEqual(["POST", "GET", "POST"]);
+});

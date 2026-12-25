@@ -158,6 +158,12 @@ export class GreytHrEssAttendanceAdapter implements HrAdapter {
     return !!owner && owner.userId === userId && this.sessions.get(owner) != null;
   }
 
+  captureConnection(userId: string, owner?: GreytHrOwner): (() => boolean) | null {
+    if (!owner || owner.userId !== userId) return null;
+    const binding = this.sessions.get(owner);
+    return binding ? () => this.sessions.get(owner) === binding : null;
+  }
+
   /** Record an explicit check-in for the user (with the chosen work location). */
   async checkIn(userId: string, atMs: number, options?: AttendanceMarkOptions, owner?: GreytHrOwner): Promise<AttendanceResult> {
     return this.swipe(userId, atMs, "sign-in", "CHECKED_IN", options, owner);
@@ -189,9 +195,8 @@ export class GreytHrEssAttendanceAdapter implements HrAdapter {
         signal: controller.signal,
       });
     } catch {
-      return null; // network/timeout -> degrade to local state
-    } finally {
       clearTimeout(timer);
+      return null; // network/timeout -> degrade to local state
     }
 
     let envelope: GreytHrEnvelope<GreytHrStatusData> | null = null;
@@ -199,8 +204,11 @@ export class GreytHrEssAttendanceAdapter implements HrAdapter {
       envelope = (await res.json()) as GreytHrEnvelope<GreytHrStatusData>;
     } catch {
       envelope = null;
+    } finally {
+      clearTimeout(timer);
     }
 
+    if (controller.signal.aborted) return null;
     // Reading the response body also yields. Never apply a late result to a replacement.
     if (this.sessions.get(owner) !== binding) return null;
     if (!res.ok || !envelope || !envelope.success || !envelope.data) {
@@ -268,13 +276,12 @@ export class GreytHrEssAttendanceAdapter implements HrAdapter {
         signal: controller.signal,
       });
     } catch (err) {
+      clearTimeout(timer);
       const reason =
         err instanceof Error && err.name === "AbortError"
           ? `greytHR attendance timed out after ${this.timeoutMs}ms`
           : "greytHR attendance network error";
       return { ok: false, recordedAtMs: atMs, status: intended, reason };
-    } finally {
-      clearTimeout(timer);
     }
 
     let envelope: GreytHrEnvelope<GreytHrActionData> | null = null;
@@ -282,9 +289,11 @@ export class GreytHrEssAttendanceAdapter implements HrAdapter {
       envelope = (await res.json()) as GreytHrEnvelope<GreytHrActionData>;
     } catch {
       envelope = null;
+    } finally {
+      clearTimeout(timer);
     }
 
-    if (this.sessions.get(owner) !== binding) {
+    if (controller.signal.aborted || this.sessions.get(owner) !== binding) {
       // The provider might have accepted the swipe. Do not assume success or resubmit.
       return { ok: false, recordedAtMs: atMs, status: intended, reason: "Review current attendance before continuing." };
     }

@@ -122,6 +122,8 @@ export interface HrAdapter {
    * adapters with no session concept (e.g. the mock) omit it.
    */
   isConnected?(userId: string, owner?: GreytHrOwner): boolean;
+  /** An opaque fence for a single provider connection, rechecked before publishing facts. */
+  captureConnection?(userId: string, owner?: GreytHrOwner): (() => boolean) | null;
 }
 
 /** Thrown internally by the real adapter; never escapes the attendance service. */

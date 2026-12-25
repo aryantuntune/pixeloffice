@@ -102,7 +102,9 @@ export function createHrRouter(deps: HrRouterDeps): Router {
     const user = resolveActingUser(req, res, deps, authRequired);
     if (!user) return;
     const email = deps.resolveEmployeeByEmail ? user.email : undefined;
-    const result = await deps.attendance.checkIn(user.userId, now(), email, readMarkOptions(req), user.hrOwner);
+    const stillConnected = deps.hr.captureConnection?.(user.userId, user.hrOwner);
+    let result = await deps.attendance.checkIn(user.userId, now(), email, readMarkOptions(req), user.hrOwner);
+    if (result.ok && stillConnected && !stillConnected()) result = { ...result, ok: false, reason: "Review current attendance before continuing." };
     res.status(result.ok ? 200 : 502).json({
       ok: result.ok,
       status: result.status,
@@ -116,7 +118,9 @@ export function createHrRouter(deps: HrRouterDeps): Router {
     const user = resolveActingUser(req, res, deps, authRequired);
     if (!user) return;
     const email = deps.resolveEmployeeByEmail ? user.email : undefined;
-    const result = await deps.attendance.checkOut(user.userId, now(), email, readMarkOptions(req), user.hrOwner);
+    const stillConnected = deps.hr.captureConnection?.(user.userId, user.hrOwner);
+    let result = await deps.attendance.checkOut(user.userId, now(), email, readMarkOptions(req), user.hrOwner);
+    if (result.ok && stillConnected && !stillConnected()) result = { ...result, ok: false, reason: "Review current attendance before continuing." };
     res.status(result.ok ? 200 : 502).json({
       ok: result.ok,
       status: result.status,
@@ -130,7 +134,10 @@ export function createHrRouter(deps: HrRouterDeps): Router {
     const user = resolveActingUser(req, res, deps, authRequired);
     if (!user) return;
     const email = deps.resolveEmployeeByEmail ? user.email : undefined;
-    const view = await deps.attendance.describeStatus(user.userId, email, user.hrOwner);
+    let view = await deps.attendance.describeStatus(user.userId, email, user.hrOwner);
+    if (view.stillConfirmed && !view.stillConfirmed()) {
+      view = { ...deps.attendance.getState(user.userId), remote: null };
+    }
     const status: AttendanceStatus = view.status;
     // greytHR connection signal: computed AFTER describeStatus, because that read
     // is what detects an expired session (a 401 there drops the dead session).
