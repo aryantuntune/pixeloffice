@@ -187,16 +187,17 @@ export class Store {
   }
 
   setGame(game: ActiveGame): void {
-    this.state.activeGames.set(game.id, game);
     const selfId = this.state.selfId;
     const isPlayer1 = game.player1?.sessionId === selfId;
     const isPlayer2 = game.player2?.sessionId === selfId;
     if (isPlayer1 || isPlayer2) {
+      if (this.state.activeGameId !== game.id) this.state.activeGames.clear();
+      this.state.activeGames.set(game.id, game);
       this.state.activeGameId = game.id;
     } else {
-      if (this.state.activeGameId === game.id) {
-        this.state.activeGameId = null;
-      }
+      if (this.state.activeGameId !== game.id) return;
+      this.state.activeGames.delete(game.id);
+      this.state.activeGameId = null;
     }
     this.emit();
   }

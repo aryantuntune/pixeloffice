@@ -70,6 +70,8 @@ import {
   type SsidFloorResolver,
 } from "./location/ssid-floor";
 import { SessionFloorSync, type FloorSyncService } from "./location/floor-sync.service";
+import { OfficePoolGames, type PoolGames } from "./games/pool/pool-matches";
+import { TimedPoolOpponent, poolDifficulty } from "./games/pool/pool-opponent";
 import type { OfficeRoom } from "./rooms/office.room";
 
 // --- Synchronous, framework-free services (shared by REST + room) ----------
@@ -127,6 +129,8 @@ const livekitEnabled = Boolean(
   process.env.LIVEKIT_URL && process.env.LIVEKIT_API_KEY && process.env.LIVEKIT_API_SECRET,
 );
 const calls = new CallService({ maxParticipants: livekitEnabled ? 12 : 4 });
+const poolOpponent = new TimedPoolOpponent(poolDifficulty(process.env.POOL_AI_DIFFICULTY));
+const poolGames: PoolGames = new OfficePoolGames(poolOpponent);
 
 // Boot resolves the optional database before a room or route reads geometry.
 const arrivals: ArrivalService = new ReachableArrivals();
@@ -241,6 +245,7 @@ export const container = {
   boards,
   /** Call sessions (voice/video conferences and meeting-room calls). */
   calls,
+  poolGames,
   /** Ambient office NPCs (framework-free; the room wires effects to the wire). */
   population,
   get layouts(): LiveLayouts { return layouts; },

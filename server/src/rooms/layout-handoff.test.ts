@@ -335,7 +335,7 @@ describe("publication with real office rooms", () => {
     const { client } = await join(room, "wait");
     const gameId = "lounge:pool";
     room["handleJoinGame"](client, { gameId });
-    expect(room["games"].get(gameId)?.status).toBe("waiting");
+    expect([...room["pools"].occupied()]).toMatchObject([{ id: gameId, status: "waiting" }]);
     const main = plan.floors[2];
     main.furniture = main.furniture.filter(f => f.kind !== "pool-table");
     main.solid = deriveCollision(main);
@@ -522,13 +522,14 @@ describe("publication with real office rooms", () => {
     const p = await join(room, "seated");
     const gameId = "lounge:pool";
     room["handleJoinGame"](p.client, { gameId, mode: "ai" });
-    const game = room["games"].get(gameId)!;
+    const [game] = room["pools"].occupied();
     game.status = "gameover";
     const action = await draft();
     const delay = store.delay();
     const result = layouts.publish(action);
     await delay.entered;
     try {
+      const schedule = vi.spyOn(room.clock, "setTimeout");
       const before = game.turnId;
       room["handleGameInput"](p.client, { gameId, turnId: before, input: { rematch: true } });
       expect(game.status).toBe("playing");
@@ -536,9 +537,11 @@ describe("publication with real office rooms", () => {
       room["handleGameInput"](p.client, {
         gameId, turnId: game.turnId, input: { angleRad: Math.PI / 2, power: 0.04 },
       });
-      expect(room["poolAiTimers"].has(gameId)).toBe(true);
+      expect(schedule).toHaveBeenCalledOnce();
+      const cleared = vi.spyOn(schedule.mock.results[0].value, "clear");
       room["handleLeaveGame"](p.client, { gameId });
-      expect(room["poolAiTimers"].size).toBe(0);
+      expect(cleared).toHaveBeenCalledOnce();
+      expect([...room["pools"].occupied()]).toEqual([]);
       room["handleJoinGame"](p.client, { gameId });
       expect(game.status).toBe("idle");
     } finally {
@@ -563,14 +566,14 @@ describe("publication with real office rooms", () => {
     const gameId = "lounge:pool";
     const schedule = vi.spyOn(room.clock, "setTimeout");
     room["handleJoinGame"](leaving.client, { gameId, mode: mode === "ai" ? "ai" : "group" });
-    const game = room["games"].get(gameId)!;
+    const [game] = room["pools"].occupied();
     if (mode === "ai") {
       room["handleGameInput"](leaving.client, {
         gameId, turnId: game.turnId, input: { angleRad: Math.PI / 2, power: 0.04 },
       });
     }
     const turnId = game.turnId;
-    const timer = room["poolAiTimers"].get(gameId);
+    const timer = schedule.mock.results.at(-1)?.value;
     const cleared = timer && vi.spyOn(timer, "clear");
     expect(!!timer).toBe(mode === "ai");
     room["handleWhiteboardOpen"](leaving.client, { board: "Engineering" });
@@ -592,7 +595,7 @@ describe("publication with real office rooms", () => {
       room["handleJoinGame"](witness.client, { gameId });
       room["handleJoinGame"](leaving.client, { gameId, mode: "ai", turnId });
       expect(game.turnId).toBe(turnId);
-      expect(room["poolAiTimers"].get(gameId)).toBe(timer);
+      if (cleared) expect(cleared).not.toHaveBeenCalled();
       room.onLeave(leaving.client);
       room.onLeave(leaving.client);
       expect(game.turnId).not.toBe(turnId);
@@ -600,7 +603,7 @@ describe("publication with real office rooms", () => {
         expect(cleared).toHaveBeenCalledOnce();
         schedule.mock.calls.at(-1)![0]();
       }
-      expect(room["poolAiTimers"].size).toBe(0);
+      expect([...room["pools"].occupied()]).toEqual([]);
       expect(game.status).toBe("idle");
     } finally {
       delay.finish();
@@ -610,7 +613,7 @@ describe("publication with real office rooms", () => {
     expect(delivered.filter(t => t === S2C.EVENT_UPDATED)).toHaveLength(2);
     expect(delivered.filter(t => t === S2C.PLAYER_LEFT)).toHaveLength(1);
     expect(delivered).toContain(S2C.ROOM_CALL);
-    expect(delivered.filter(t => t === S2C.GAME_UPDATE)).toHaveLength(1);
+    expect(delivered).not.toContain(S2C.GAME_UPDATE);
     expect(delivered.filter(t => t === S2C.CALL_ENDED)).toHaveLength(1);
     expect(events.map(e => e.participantIds)).toEqual([[], []]);
     expect(container.calls.roomCall(key)).toBeUndefined();

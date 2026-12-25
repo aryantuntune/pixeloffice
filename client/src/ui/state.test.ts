@@ -7,6 +7,24 @@ const self: PlayerSnapshot = {
   dir: "up", x: 3, y: 4, presence: PresenceState.AVAILABLE, source: "SYSTEM",
 };
 
+it("drops a vacated table and ignores game snapshots for unrelated seats", () => {
+  const store = new Store(self.sessionId);
+  const game = {
+    id: "lounge:pool", type: "pool" as const, status: "waiting" as const, score1: 0, score2: 0,
+    player1: self, player2: null, winnerSessionId: null, state: null,
+  };
+  let renders = 0;
+  store.subscribe(() => { renders++; });
+  store.setGame(game);
+  store.setGame({ ...game, id: "another", player1: { ...self, sessionId: "other" } });
+  expect(renders).toBe(1);
+  expect(store.get().activeGameId).toBe(game.id);
+  expect([...store.get().activeGames.keys()]).toEqual([game.id]);
+  store.setGame({ ...game, status: "idle", player1: null });
+  expect(store.get().activeGameId).toBeNull();
+  expect(store.get().activeGames.size).toBe(0);
+});
+
 describe("meeting seat confirmation", () => {
   it("preserves a confirmed seat through same-ID edits, including conversion to calendar only", () => {
     const store = new Store(self.sessionId);

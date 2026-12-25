@@ -125,8 +125,9 @@ Everything below is **built and working today** in the zero-config dev experienc
 
 - **8-Ball Pool**, **Ping-Pong**, **Tic-Tac-Toe**, **Connect Four** — walk up to a
   station in the Lounge and press **E** to play. All server-authoritative. Pool offers
-  **vs AI** ("Pool Bot") or **group** (two humans, plus spectators). Games are pure
-  fun: opt-in, explicit, never move your avatar, never affect presence or HR.
+  **vs AI** ("Pool Bot") or **group** (two people). Only players receive pool shots.
+  When both seats are taken, you get a notice. Joining a game sets Focus. Leaving
+  releases it. Games never move your avatar or change attendance.
 
 ### Identity, attendance & ops
 
