@@ -236,6 +236,43 @@ describe("persistent accessible multiplayer board overlay", () => {
     expect(f.leave).toHaveBeenCalledTimes(1);
   });
 
+  it("does not update or reopen a view destroyed by replacement focus", () => {
+    const f = fixture();
+    f.overlay.render(tic(1, "alice"));
+    f.cells()[0].focus();
+    const destroyOnFocus = (event: FocusEvent) => {
+      if ((event.target as HTMLElement).classList.contains("game-leave-btn")) f.overlay.destroy();
+    };
+    document.addEventListener("focusin", destroyOnFocus);
+    try {
+      expect(() => f.overlay.render(connect(2, "alice"))).not.toThrow();
+      expect(f.dialog.isConnected).toBe(false);
+      expect(document.activeElement).toBe(f.origin);
+      expect(f.input).not.toHaveBeenCalled();
+      expect(f.leave).not.toHaveBeenCalled();
+    } finally {
+      document.removeEventListener("focusin", destroyOnFocus);
+    }
+  });
+
+  it("does not replace a newer same-view render made by a focus listener", () => {
+    const f = fixture();
+    f.overlay.render(tic(1, "alice"));
+    f.cells()[0].focus();
+    const replaceOnFocus = (event: FocusEvent) => {
+      if ((event.target as HTMLElement).classList.contains("game-leave-btn"))
+        f.overlay.render(connect(3, "bob"));
+    };
+    document.addEventListener("focusin", replaceOnFocus);
+    try {
+      f.overlay.render(connect(2, "alice"));
+      expect(f.status().textContent).toContain("Bob");
+      expect(f.cells().every(button => button.disabled)).toBe(true);
+    } finally {
+      document.removeEventListener("focusin", replaceOnFocus);
+    }
+  });
+
   it("allows deliberate same-generation retry after a silent move drop but never automatically resends", () => {
     vi.useFakeTimers();
     const f = fixture();

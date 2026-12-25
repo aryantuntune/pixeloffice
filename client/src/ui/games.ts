@@ -82,8 +82,9 @@ export function mountGameOverlay(
 
   let shown = false;
   let destroyed = false;
+  let renderGeneration = 0;
   function show() {
-    if (shown) return;
+    if (shown || destroyed || !dialog.isConnected) return;
     shown = true;
     dialog.showModal();
   }
@@ -131,6 +132,7 @@ export function mountGameOverlay(
             (activeGameId !== game.id && game.turnId === previous))) return;
         boardTurns.set(game.id, game.turnId);
       }
+      const generation = ++renderGeneration;
       activeGameId = game.id;
 
       // --- POOL: a persistent, self-animating view ------------------------
@@ -144,7 +146,7 @@ export function mountGameOverlay(
           poolView = mountPoolView(dialog, store, callbacks, () => closeAndLeave());
         }
         poolView.update(game);
-        show();
+        if (generation === renderGeneration) show();
         return;
       }
       disposePoolView();
@@ -158,26 +160,33 @@ export function mountGameOverlay(
           pongView = mountPongView(dialog, store, callbacks, () => closeAndLeave());
         }
         pongView.update(game);
-        show();
+        if (generation === renderGeneration) show();
         return;
       }
       disposePongView();
 
       if (!isBoardGame(game.type)) return;
-      if (!boardView || boardView.id !== game.id || boardView.type !== game.type) {
+      let view = boardView;
+      if (!view || view.id !== game.id || view.type !== game.type) {
         const hadBoardFocus = document.hasFocus() && dialog.contains(document.activeElement);
         disposeBoardView();
         dialog.replaceChildren();
-        boardView = mountBoardView(dialog, store, callbacks, game.id, game.type, closeAndLeave);
+        view = boardView = mountBoardView(dialog, store, callbacks, game.id, game.type, closeAndLeave);
         if (shown && hadBoardFocus)
           dialog.querySelector<HTMLButtonElement>(".game-leave-btn")?.focus({ preventScroll: true });
       }
-      boardView.update(game);
-      show();
+      // Native focus dispatches synchronously. A nested render or teardown
+      // may have replaced this very view (even for the same legacy table).
+      const owned = () => !destroyed && generation === renderGeneration &&
+        boardView === view && activeGameId === game.id;
+      if (!owned()) return;
+      view.update(game);
+      if (owned()) show();
     },
     destroy() {
       if (destroyed) return;
       destroyed = true;
+      renderGeneration++;
       const restore = document.hasFocus() && dialog.contains(document.activeElement);
       disposeBoardView();
       disposePoolView();
