@@ -111,6 +111,25 @@ each floor. **Links** lists both incoming and outgoing routes. Select the
 specific entrance to move or delete. To change a landing, replace that
 direction. The editor never assumes which other route is its reverse.
 
+### Add desks and seats
+
+Choose **Add desks** (the desk icon). Select a team, one of the six seat
+positions and the desk count. For a row, choose **Across** or **Down** and
+the number of clear tiles between workstations. The preview shows the whole
+footprint including the chairs.
+
+Use **Choose on plan** to place the left tile of the first desk. Point,
+tap, or move with the arrow keys and press Enter. Drag to pan. **Back**
+reopens the same settings and Escape cancels. Alternatively choose
+**Use coordinates** and enter the zero-based X and Y of the first desk.
+Red outlines flag a conflict. The editor checks the path to each seat,
+standing spot, room and floor link after the entire row is in place.
+
+Select a desk or its chair. **Edit desk** changes the team or seat position.
+**Copy desks** starts a new row with that desk's settings and keeps the
+original. One undo removes the new row. The inspector counts usable seats
+on this floor without consulting live occupancy.
+
 ### Inspect and test the plan
 
 - Select an object or choose it in the inspector. **Layers here** selects items
