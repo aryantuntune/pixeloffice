@@ -8,6 +8,25 @@ const self: PlayerSnapshot = {
 };
 
 describe("meeting seat confirmation", () => {
+  it("preserves a confirmed seat through same-ID edits, including conversion to calendar only", () => {
+    const store = new Store(self.sessionId);
+    const meeting = {
+      id: "a", title: "Sync", roomName: "Atlas", roomFloorId: "east", startTime: 1, endTime: 2, participantIds: [],
+    };
+    store.setMeeting(meeting);
+    store.setMeetingSeat("a", true);
+    store.setMeeting({ ...meeting, roomFloorId: "west" });
+    expect(store.get().joinedMeeting).toBe(true);
+    expect(store.get().myMeeting?.roomFloorId).toBe("west");
+    store.setMeeting({ ...meeting, roomName: "", roomFloorId: undefined });
+    expect(store.get().joinedMeeting).toBe(true);
+    store.setMeetingSeat("a", false);
+    expect(store.get().joinedMeeting).toBe(false);
+    store.setMeetingSeat("a", true);
+    store.setMeeting({ ...meeting, id: "b" });
+    expect(store.get().joinedMeeting).toBe(false);
+  });
+
   it("applies only the current meeting's confirmation and ignores stale replies", () => {
     const store = new Store(self.sessionId);
     const meeting = {

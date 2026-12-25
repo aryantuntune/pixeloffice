@@ -60,7 +60,7 @@ change would break one, it is wrong.
 - **Always use service layers.** Business logic is framework-independent and lives in
   plain TypeScript services.
 - **Define interfaces before implementations.** (`AuthProvider`, `CalendarAdapter`,
-  `HrAdapter`, `UserRepository`, `GoogleTokenStore`, `MapRepository`, …)
+  `HrAdapter`, `UserRepository`, `GoogleTokenStore`, `LayoutRepository`, …)
 - **Use dependency injection.** Construct every service once in `server/src/container.ts`
   and inject through constructors. No DI framework — explicit and readable.
 - **Keep integrations isolated behind adapters.** Never call a third-party API from a UI
@@ -108,7 +108,7 @@ There is **no `@colyseus/schema` state sync** — everything is plain JSON messa
 | Calendar | `integrations/calendar/{calendar-adapter,mock-calendar.adapter,google-calendar.adapter,composite-calendar.adapter}.ts`, `auth/google-token.store.ts` | `CalendarAdapter` interface; mock (admin-seeded) overlaid with real Google when configured. |
 | HR / attendance | `integrations/hr/{hr-adapter,mock-greythr.adapter,greythr-ess-attendance.adapter,attendance.service}.ts`, `integrations/greythr/greythr-ess.client.ts` | `HrAdapter` interface; framework-free explicit-action attendance state machine; greytHR ESS client (single egress). |
 | Location | `location/{floor-location.adapter,ssid-floor,floor-sync.service}.ts`, `http/location.routes.ts` | Opt-in classification, one-use tickets and an optional companion bound to one live consent. |
-| Maps | `maps/map-repository.ts` | `MapRepository` (in-memory, seeded with `buildDefaultBuilding()`); active building for new joins. |
+| Maps | `maps/{open-layouts,layout-repository,live-layout.service}.ts` | `LayoutRepository` with revisioned drafts, published geometry and history. `LiveLayouts` owns the active snapshot. |
 | Games | `games/pool/*` | Server-authoritative 8-ball pool (physics, rules, AI, deterministic PRNG); ping-pong / tic-tac-toe / connect-four live in the room. |
 | Persistence | `persistence/{database,redis,factories}.ts`, `auth/google-token.store.ts`, `repositories/{user.repository,postgres-user.repository}.ts`, `db/init.sql` | Postgres for identities and Redis for Calendar grants behind interfaces, in-memory defaults; factories select + fall back. |
 | HTTP | `http/{admin,auth,hr,maps}.routes.ts`, `http/{rate-limit,static-client}.ts` | Admin/auth/hr/maps REST; token-bucket rate limit; `SERVE_CLIENT` static + SPA fallback. |

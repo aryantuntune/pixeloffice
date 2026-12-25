@@ -1,12 +1,14 @@
 import { ClientState, type Client } from "colyseus";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { S2C, type FloorSyncCodePayload, type SetLocationSyncPayload } from "@pixeloffice/shared";
-import { container } from "../container";
+import { container, initContainer } from "../container";
 import { serveLocation } from "../http/location.routes.fixture";
 import { EnvFloorLocationAdapter } from "../location/floor-location.adapter";
 import { SessionFloorSync } from "../location/floor-sync.service";
 import { DefaultSsidFloorResolver } from "../location/ssid-floor";
 import { OfficeRoom } from "./office.room";
+
+beforeAll(() => initContainer({}));
 
 let sync: SessionFloorSync;
 let api: Awaited<ReturnType<typeof serveLocation>>;

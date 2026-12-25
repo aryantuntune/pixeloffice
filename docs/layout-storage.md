@@ -1,6 +1,43 @@
 # Layout revisions and storage
 
-This is the storage contract for versioned office layouts. It is independent of the HTTP routes, the editor and occupied-room handoff. Connecting the old editor's activation endpoint directly to this repository is unsafe. A realtime writer must coordinate every room before publishing.
+Rooms and the active-map endpoint use the same validated snapshot. Drafts, including changes to the active plan, stay separate until explicit publication. Use the local Studio export to keep a copy before restarting a server that uses memory.
+
+## Rooms and arrivals
+
+Only spare desks host ambient characters. The entrance and first two desk seats per department stay available at startup. A floor without spare desks starts without ambient characters.
+
+Members can fetch `GET /api/meetings/rooms` for the current office. Send a listed `roomName` and `roomFloorId` to `POST /api/meetings`. Older name-only selections must be unique. An automatic choice uses the smallest room with enough anchor seats, or the largest for everyone or overflow. The room list reports capacity, not a reservation. Join checks the actual floor, room type and available seats again. In an office with no rooms, meetings still affect calendar presence and can carry a video link. An empty `roomName` means there is no avatar seating.
+
+The server advertises a current invitation in `WELCOME` or `MEETING_STARTED`. Editing a room or floor under the same meeting ID refreshes the invitation without moving anyone. Join echoes the advertised `meetingId`, `roomName` and optional `roomFloorId`. The server rechecks them against the latest calendar result. A delayed click cannot redirect someone to a different destination. An older client that sends only an ID can join a first uninterrupted offer. After a destination change, calendar outage or overlapping invitation, a returning ID requires the destination. A bounded session-only set holds at most 32 retired IDs without old destinations or timestamps. If it fills up or an ID is too large to retain, further joins on that connection require an updated client. Disconnect clears the set. A confirmed seat keeps its Leave action even if the invitation becomes calendar-only.
+
+With Google Calendar enabled, the invitation location names the virtual room. Its [shared event properties](https://developers.google.com/workspace/calendar/api/guides/extended-properties) include the room’s virtual floor ID so polling invitees can resolve duplicate names. No physical location or attendee position is involved. If the shared floor marker is present, it must identify the exact room in the invitation location. Removing the location, replacing it with ordinary text or supplying an invalid floor leaves the meeting calendar-only. External events without an office marker or office location can still use an automatic room. A resource address in `GOOGLE_MEETING_ROOM_EMAILS` is used only for an explicit, unique room name.
+
+## Draft API
+
+The public health endpoint remains at `GET /api/health`. In authenticated offices, send the session token in the Authorization header as a bearer token. Members can read the live layout. Admins and superadmins can also work with drafts and revision history. Zero-config local development needs no token. Responses are private and must not be cached.
+
+All routes below start with `/api/maps`. Use JSON request bodies. Send exact, unmodified plan IDs using URLSearchParams for the query string. IDs can include spaces, slashes and Unicode.
+
+| Method and path | Result |
+| --- | --- |
+| `GET /active` | Published `building` and `revision` together. No draft contents. |
+| `GET /` | Plan summaries, `activeId`, `activeRevision`, `storageMode` and `publicationEnabled`. |
+| `GET /draft?id=…` | Editable `building` and `draftRevision`. |
+| `PUT /draft` | Send `building` with `expectedDraftRevision`. A new ID requires 0 and returns 201. An update returns 200. Both return the saved document and its new draft revision. |
+| `GET /history?id=…` | A `history` array of retained publication metadata, newest first. An unpublished draft returns an empty array. A missing plan returns 404. |
+| `POST /restore` | Send `id`, publication `revision` and `expectedDraftRevision`. The response is the new draft. People in the office stay on the current publication. |
+
+The document limit is 4 MiB of compact UTF-8 JSON. The upload endpoint allows another 1 KiB for the request envelope. Use compact JSON. The larger parser runs only after authorization. Invalid documents return 400 with validation details, oversized bodies return 413 and missing plans or versions return 404. On a 409 draft conflict, keep a local copy, inspect `currentRevision`, and reload or save under a fresh ID. For a 503 storage failure, keep the local document and re-read the draft before trying another write. An interrupted response may have followed a successful commit.
+
+A legacy `POST /` with a raw building can only create a draft with an unused ID. Existing IDs and all legacy `POST /:id/activate` requests return 409 with `UPGRADE_REQUIRED`. Older Studio builds used the same sequence for preview and activation, so the server cannot infer a publication decision. Export any open edits before upgrading. Use the explicit draft endpoint for IDs that overlap route names.
+
+This stage exposes draft administration only. The server reports `publicationEnabled: false` until every live room participates in publication. The current Studio keeps edits local and supports JSON export.
+
+| Storage mode | Operator action |
+| --- | --- |
+| `memory` | No database was requested. Restarting discards every edit. |
+| `postgres` | Layouts share the users database pool. Run both migrations when automatic migration is off. |
+| `degraded` | A database was requested but the connection, layout schema or active document was unavailable. The temporary office accepts drafts only. Export edits, repair storage and restart. Reconcile changes explicitly against the recovered draft. There is no automatic upload. |
 
 ## What a revision represents
 

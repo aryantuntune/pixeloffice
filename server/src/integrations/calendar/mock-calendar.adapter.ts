@@ -16,14 +16,6 @@ import type { CalendarAdapter, CreateMeetingInput } from "./calendar-adapter";
 
 let meetingSeq = 0;
 
-/** Room assignment by invitee count (CONTRACT.md). 0/empty = everyone -> Room C. */
-export function assignMeetingRoom(participantCount: number): string {
-  if (participantCount === 0) return "Meeting Room C"; // everyone
-  if (participantCount <= 4) return "Meeting Room A";
-  if (participantCount <= 8) return "Meeting Room B";
-  return "Meeting Room C";
-}
-
 export class MockCalendarAdapter implements CalendarAdapter {
   private readonly meetings: MeetingInfo[] = [];
 
@@ -95,7 +87,8 @@ export class MockCalendarAdapter implements CalendarAdapter {
       startTime,
       endTime,
       participantIds,
-      roomName: input.roomName || assignMeetingRoom(participantIds.length),
+      roomName: input.roomName ?? "",
+      ...(input.roomFloorId !== undefined ? { roomFloorId: input.roomFloorId } : {}),
     };
     this.meetings.push(meeting);
     return meeting;

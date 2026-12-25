@@ -53,10 +53,13 @@ import { createUserRepository, createGrantConnection } from "./persistence/facto
 import type { ClosableLike } from "./lifecycle/shutdown";
 import type { Database } from "./persistence/database";
 import type { RedisStore } from "./persistence/redis";
-import { buildOfficeMap } from "@pixeloffice/shared";
+import type { Floor } from "@pixeloffice/shared";
 import { NpcService, mulberry32, npcConfigFromEnv } from "./npcs/npc.service";
 import { ReachableArrivals, type ArrivalService } from "./maps/arrival.service";
-import { InMemoryMapRepository, type MapRepository } from "./maps/map-repository";
+import { diagnostic } from "./logging/logger";
+import { OfficeMeetingRooms, type MeetingRooms } from "./maps/meeting-rooms";
+import { openLayouts } from "./maps/open-layouts";
+import { LiveLayoutService, type LiveLayouts } from "./maps/live-layout.service";
 import {
   createFloorLocationAdapter,
   type FloorLocationAdapter,
@@ -69,6 +72,7 @@ import { SessionFloorSync, type FloorSyncService } from "./location/floor-sync.s
 import type { OfficeRoom } from "./rooms/office.room";
 
 // --- Synchronous, framework-free services (shared by REST + room) ----------
+const meetingRooms: MeetingRooms = new OfficeMeetingRooms(() => layouts.active.building);
 const mockCalendar = new MockCalendarAdapter();
 
 // --- Google Calendar: real adapter only when OAuth creds are present --------
@@ -101,6 +105,7 @@ const googleCalendar: GoogleCalendarAdapter | null = googleCalConfigured
         pollIntervalMs: Number(process.env.GOOGLE_CAL_POLL_MS) || undefined,
         // GOOGLE_CAL_TITLES=false => read busy/free only, display "Busy".
         includeTitles: process.env.GOOGLE_CAL_TITLES !== "false",
+      meetingRooms,
       },
       googleTokenStore,
     )
@@ -121,12 +126,9 @@ const livekitEnabled = Boolean(
 );
 const calls = new CallService({ maxParticipants: livekitEnabled ? 12 : 4 });
 
-// --- Multi-floor building / map repository ---------------------------------
-// Source of the ACTIVE building (a stack of floors). The room reads the active
-// building here at create; Map Studio lists/saves/activates via /api/maps. The
-// default seed is the 3-floor building. In-memory in dev (DB/file-backed in prod).
+// Boot resolves the optional database before a room or route reads geometry.
 const arrivals: ArrivalService = new ReachableArrivals();
-const maps: MapRepository = new InMemoryMapRepository();
+let layouts: LiveLayouts;
 
 // A browser check uses the peer transiently. A helper can address only a
 // specific consent in a live room. Neither adapter assumes a default office.
@@ -140,11 +142,10 @@ const floorSync: FloorSyncService = new SessionFloorSync(floorLocation.enabled()
 // NPC_COUNT (default 8, 0 disables, clamped to 16). The room calls spawnAll()
 // at create and tick() on its clock interval; effects become wire broadcasts.
 const npcConfig = npcConfigFromEnv(process.env);
-const npcs = new NpcService(
-  buildOfficeMap(),
-  mulberry32(npcConfig.seed),
-  npcConfig.count,
-);
+// The main floor can be a custom plan and each room owns its simulation.
+function createNpcs(floor: Floor, primary: boolean) {
+  return new NpcService(floor, mulberry32(npcConfig.seed + (primary ? 0 : floor.index)), npcConfig.count);
+}
 
 // Auth provider (JWT in front of dev). greytHR is the single source of truth:
 // when greytHR login is enabled it is the only way in, so a valid token is
@@ -221,6 +222,7 @@ const registry: RoomRegistry = { room: null };
 
 export const container = {
   /** Concrete mock adapter — admin REST needs `createMeeting`. */
+  meetingRooms,
   mockCalendar,
   /** Interface view of the calendar (what services depend on). */
   calendar,
@@ -237,9 +239,8 @@ export const container = {
   /** Call sessions (voice/video conferences and meeting-room calls). */
   calls,
   /** Ambient office NPCs (framework-free; the room wires effects to the wire). */
-  npcs,
-  /** Active building + saved maps (the room reads the active building at create). */
-  maps,
+  createNpcs,
+  get layouts(): LiveLayouts { return layouts; },
   arrivals,
   floorLocation,
   floorSync,
@@ -304,6 +305,11 @@ export async function initContainer(
   const userResult = await createUserRepository(env);
   users = userResult.repository;
   database = userResult.database;
+  const { repository, active } = await openLayouts(env, database);
+  layouts = new LiveLayoutService(
+    repository, active, arrivals, () => events.holdDestinations(Date.now()), calls,
+    category => diagnostic(category === "layout-notification" ? "layout.notification_failed" : "layout.recovery_failed"),
+  );
 
   redis = await createGrantConnection(env);
 

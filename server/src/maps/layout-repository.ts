@@ -1,5 +1,5 @@
 import {
-  FloorNavigation, parseBuilding, parseBuildingDraft, usesLayoutMetadata, type BuildingJSON, type LayoutConflictCode, type LayoutDraft,
+  FloorNavigation, isLayoutId, parseBuilding, parseBuildingDraft, usesLayoutMetadata, type BuildingJSON, type LayoutConflictCode, type LayoutDraft,
   type LayoutPlanInfo, type LayoutPublication, type LayoutStorageMode, type PublicationReceipt,
   type PublishedLayout, type PublishLayout, type TilePos,
 } from "@pixeloffice/shared";
@@ -71,7 +71,7 @@ function request(input: PublishLayout): PublishLayout {
   const { id, expectedDraftRevision, expectedActiveRevision, operationId } = input;
   revision(expectedActiveRevision);
   revision(expectedDraftRevision);
-  if (typeof id !== "string" || !id.trim() || id.length > 120 ||
+  if (!isLayoutId(id) ||
       typeof operationId !== "string" || !/^[a-zA-Z0-9_-]{8,96}$/.test(operationId)) {
     throw new LayoutRequestError("INVALID_REQUEST");
   }
@@ -161,7 +161,9 @@ export class VersionedLayouts implements LayoutRepository {
   }
 
   async history(id: string) {
-    return this.store.history(id);
+    const history = await this.store.history(id);
+    if (!history) throw new LayoutRequestError("NOT_FOUND");
+    return history;
   }
 
   async restore(id: string, publication: number, expectedDraftRevision: number) {

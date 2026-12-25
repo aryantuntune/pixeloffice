@@ -391,8 +391,8 @@ async function boot(conn: Connection, welcome: WelcomePayload, token?: string): 
     onSetStatus: (state: SetStatusPayload["state"]) => conn.send(C2S.SET_STATUS, { state }),
     onJoinEvent: (eventId) => conn.send(C2S.JOIN_EVENT, { eventId }),
     onLeaveEvent: (eventId) => conn.send(C2S.LEAVE_EVENT, { eventId }),
-    onJoinMeeting: (meetingId) => {
-      conn.send(C2S.JOIN_MEETING, { meetingId });
+    onJoinMeeting: ({ id: meetingId, roomName, roomFloorId }) => {
+      conn.send(C2S.JOIN_MEETING, { meetingId, roomName, roomFloorId });
       if (!welcome.confirmsMeetingSeats) localStore.setMeetingSeat(meetingId, true);
     },
     onLeaveMeeting: (meetingId) => {
@@ -680,8 +680,13 @@ function registerBridge(conn: Connection): void {
 
   conn.on<MeetingStartedPayload>(S2C.MEETING_STARTED, ({ meeting }) => {
     // Agency rule: show the Join button, NEVER auto-teleport.
+    const revised = store?.get().myMeeting?.id === meeting.id;
     store?.setMeeting(meeting);
-    toasts.show(`Meeting starting: ${meeting.title}. Click Join when ready.`, "meeting");
+    const state = store?.get();
+    const floor = state?.building?.floors.find(f => f.id === meeting.roomFloorId);
+    const location = meeting.roomName ? `in ${meeting.roomName}${floor ? " on " + floor.name : ""}` : "calendar only";
+    const action = meeting.roomName && !state?.joinedMeeting ? " Click Join when ready." : "";
+    toasts.show(`${meeting.title} is ${revised ? "now" : "starting"} ${location}.${action}`, "meeting");
   });
   conn.on<MeetingSeatPayload>(S2C.MEETING_SEAT, ({ meetingId, joined }) => {
     store?.setMeetingSeat(meetingId, joined);

@@ -11,7 +11,8 @@ export interface LayoutReader {
   draft(id: string): Promise<LayoutDraft | null>;
   active(): Promise<PublishedLayout | null>;
   publication(id: string, revision: number): Promise<PublishedLayout | null>;
-  history(id: string): Promise<LayoutPublication[]>;
+  /** Missing plan → null. An unpublished draft has an empty history. */
+  history(id: string): Promise<LayoutPublication[] | null>;
 }
 
 export interface LayoutTransaction extends LayoutReader {

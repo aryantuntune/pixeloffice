@@ -4,6 +4,10 @@
 // ---------------------------------------------------------------------------
 
 import { describe, expect, it, beforeEach } from "vitest";
+import { buildDefaultBuilding } from "@pixeloffice/shared";
+import { EventService } from "../../events/event.service";
+import { PresenceService } from "../../presence/presence.service";
+import { OfficeMeetingRooms } from "../../maps/meeting-rooms";
 import { GoogleCalendarAdapter } from "./google-calendar.adapter";
 import {
   InMemoryGoogleTokenStore,
@@ -113,7 +117,93 @@ describe("GoogleCalendarAdapter — filtering", () => {
     expect(cur?.id).toBe("ev1");
     expect(cur?.title).toBe("Standup");
     expect(cur?.participantIds).toEqual([USER]);
-    expect(cur?.roomName).toBe("Meeting Room A");
+    expect(cur?.roomName).toBe(""); // No office was supplied to this adapter.
+  });
+
+  it("honors a selected virtual floor after a poll and never substitutes another for a stale destination", async () => {
+    const plan = buildDefaultBuilding();
+    const meetingRooms = new OfficeMeetingRooms(() => plan);
+    const event = { ...live, location: "PixelOffice - Cabin NW" };
+    for (const [floor, name] of [["floor-1", "Cabin NW"], ["floor-2", ""], ["absent", ""]]) {
+      const a = await refreshWith([{
+        ...event, extendedProperties: { shared: { pixelOfficeFloorId: floor } },
+      }], { meetingRooms });
+      const current = a.getCurrentMeeting(USER, NOW);
+      expect(current?.roomName).toBe(name);
+      expect(current?.roomFloorId).toBe(name ? floor : undefined);
+    }
+    const imported = await refreshWith([live], { meetingRooms });
+    expect(imported.getCurrentMeeting(USER, NOW)).toMatchObject({ roomName: "Cabin NW", roomFloorId: "floor-1" });
+  });
+
+  it("never treats an edited or malformed office marker as a generic invitation", async () => {
+    const plan = buildDefaultBuilding();
+    const meetingRooms = new OfficeMeetingRooms(() => plan);
+    const floorId = "floor-2";
+    const location = "PixelOffice - Meeting Room C";
+    const marker = (pixelOfficeFloorId: unknown) => ({ shared: { pixelOfficeFloorId } });
+    const marked = { ...live, extendedProperties: marker(floorId) };
+    let current: unknown = { ...marked, location };
+    const a = adapter(makeFetch({ events: () => eventsBody([current]) }).fetchImpl, tokens, { meetingRooms });
+    const poll = async (event: unknown) => {
+      current = event;
+      await a.refreshUser(USER);
+      return a.getCurrentMeeting(USER, NOW);
+    };
+    const exact = { roomName: "Meeting Room C", roomFloorId: floorId };
+    expect(await poll(current)).toMatchObject(exact);
+    for (const event of [
+      marked, { ...marked, location: "Home" }, { ...marked, location: "PixelOffice - " },
+      ...[null, undefined, "", 1, ["floor-2"], "absent"].map(value => ({
+        ...live, location, extendedProperties: marker(value),
+      })),
+    ]) {
+      const meeting = await poll(event);
+      expect(meeting?.roomName).toBe("");
+      expect(meeting?.roomFloorId).toBeUndefined();
+    }
+    expect(await poll({ ...marked, location })).toMatchObject(exact);
+    expect(await poll({ ...live, location })).toMatchObject(exact); // legacy, unique name
+    expect(await poll({ ...live, location: "Home" })).toMatchObject({ roomName: "Cabin NW", roomFloorId: "floor-1" });
+  });
+
+  it.each(["HTTP 503", "an overlapping event"])("keeps delayed joins blocked across %s and a floor change", async gap => {
+    const plan = structuredClone(buildDefaultBuilding());
+    const [, middle, top] = plan.floors;
+    const name = "Atlas";
+    for (const [floor, old] of [[middle, "Cabin NW"], [top, "Meeting Room A"]] as const) {
+      floor.areas.find(a => a.name === old)!.name = name;
+      floor.anchors[name] = floor.anchors[old];
+      delete floor.anchors[old];
+    }
+    const event = (pixelOfficeFloorId: string) => ({
+      ...live, location: "PixelOffice - " + name, extendedProperties: { shared: { pixelOfficeFloorId } },
+    });
+    const overlap = { ...event(middle.id), id: "other", start: { dateTime: iso(NOW - 500) } };
+    const polls = [
+      eventsBody([event(middle.id)]),
+      gap === "HTTP 503" ? { ok: false, status: 503, body: {} } : eventsBody([event(middle.id), overlap]),
+      eventsBody([event(top.id)]),
+    ];
+    const { fetchImpl } = makeFetch({ events: i => polls[i] });
+    const calendar = adapter(fetchImpl, tokens, { meetingRooms: new OfficeMeetingRooms(() => plan) });
+    const service = new PresenceService(calendar, new EventService());
+    service.track("session", USER, NOW);
+    const poll = async () => {
+      await calendar.refreshUser(USER);
+      service.tick(NOW);
+      return calendar.getCurrentMeeting(USER, NOW);
+    };
+    const legacy = { meetingId: live.id };
+    const stale = { ...legacy, roomName: name, roomFloorId: middle.id };
+    expect((await poll())?.roomFloorId).toBe(middle.id);
+    expect(service.meetingForJoin("session", legacy, NOW)?.roomFloorId).toBe(middle.id);
+    expect((await poll())?.id).toBe(gap === "HTTP 503" ? undefined : overlap.id);
+    expect(service.meetingForJoin("session", legacy, NOW)).toBeNull();
+    expect((await poll())?.roomFloorId).toBe(top.id);
+    expect(service.meetingForJoin("session", legacy, NOW)).toBeNull();
+    expect(service.meetingForJoin("session", stale, NOW)).toBeNull();
+    expect(service.meetingForJoin("session", { ...stale, roomFloorId: top.id }, NOW)?.roomFloorId).toBe(top.id);
   });
 
   it("drops status=cancelled", async () => {
@@ -356,6 +446,7 @@ describe("GoogleCalendarAdapter — create Google Meet-backed events", () => {
       startTime: NOW + 60_000,
       endTime: NOW + 31 * 60_000,
       roomName: "Meeting Room B",
+      roomFloorId: "floor-2",
       attendeeEmails: ["a@example.com", "b@example.com", " A@example.com ", "room@example.com"],
       roomEmail: " Room@Example.com ",
     });
@@ -367,6 +458,7 @@ describe("GoogleCalendarAdapter — create Google Meet-backed events", () => {
       endTime: NOW + 31 * 60_000,
       participantIds: [USER],
       roomName: "Meeting Room B",
+      roomFloorId: "floor-2",
       meetLink: "https://meet.google.com/new-link",
     });
 
@@ -379,6 +471,7 @@ describe("GoogleCalendarAdapter — create Google Meet-backed events", () => {
     expect(body).toMatchObject({
       summary: "Design Review",
       location: "PixelOffice - Meeting Room B",
+      extendedProperties: { shared: { pixelOfficeFloorId: "floor-2" } },
       start: { dateTime: iso(NOW + 60_000) },
       end: { dateTime: iso(NOW + 31 * 60_000) },
       attendees: [

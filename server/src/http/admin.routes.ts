@@ -11,7 +11,6 @@ import { Router, type NextFunction, type Request, type RequestHandler, type Resp
 import {
   S2C,
   areaAt,
-  buildOfficeMap,
   floorById,
   type Floor,
   type SocialEventType,
@@ -37,7 +36,6 @@ const EVENT_TITLES: Record<SocialEventType, string> = {
 
 export function createAdminRouter(): Router {
   const router = Router();
-  const map = buildOfficeMap();
 
   // Admin-only gate. NO-OP when AUTH_REQUIRED is unset (dev console stays open);
   // becomes requireRole('admin') (401 then 403) when AUTH_REQUIRED=true. The
@@ -66,9 +64,9 @@ export function createAdminRouter(): Router {
     // (24,19) on Floor 2 sit in different rooms; using one map for everyone
     // mislabels every off-floor player and all ground-floor NPCs. The active
     // building owns every floor's geometry (the room joined the same building).
-    const building = container.maps.getActiveBuilding();
+    const building = container.layouts.active.building;
     // The default floor id the room uses when a snapshot omits floorId.
-    const defaultFloorId = building.floors[0]?.id ?? "ground";
+    const defaultFloorId = (building.floors.find(f => f.index === 0) ?? building.floors[0]).id;
     const floorCache = new Map<string, Floor | null>();
     const resolveFloor = (id: string): Floor | null => {
       const cached = floorCache.get(id);
@@ -80,10 +78,8 @@ export function createAdminRouter(): Router {
 
     const users = room.listPlayers().map((p) => {
       const floorId = p.floorId ?? defaultFloorId;
-      // A Floor IS an OfficeMap, so areaAt works on it directly. Fall back to
-      // the legacy single map only if the floor cannot be resolved.
       const floor = resolveFloor(floorId);
-      const area = areaAt(floor ?? map, p.x, p.y);
+      const area = floor && areaAt(floor, p.x, p.y);
       return {
         sessionId: p.sessionId,
         userId: p.userId,
@@ -155,7 +151,11 @@ export function createAdminRouter(): Router {
     res.status(202).json({ ok: true });
   });
 
-  // POST /api/meetings { title, startTime?, startsInMinutes?, durationMinutes?, participantIds?, roomName? }
+  router.get("/meetings/rooms", memberGuard, (_req, res) => {
+    res.set("Cache-Control", "private, no-store").json({ rooms: container.meetingRooms.list() });
+  });
+
+  // POST /api/meetings { title, startTime?, startsInMinutes?, durationMinutes?, participantIds?, roomName?, roomFloorId? }
   // Any signed-in member may schedule a meeting when AUTH_REQUIRED=true. In dev,
   // this remains open and falls back to the in-memory mock calendar.
   router.post("/meetings", memberGuard, async (req: Request, res: Response) => {
@@ -169,18 +169,14 @@ export function createAdminRouter(): Router {
     const participantIds = Array.isArray(body.participantIds)
       ? body.participantIds.filter((id): id is string => typeof id === "string")
       : [];
-    let roomName: string | undefined;
-    if (typeof body.roomName === "string" && body.roomName.trim().length > 0) {
-      if (!isMeetingRoom(body.roomName, map)) {
-        res.status(400).json({ error: "Invalid meeting room" });
-        return;
-      }
-      roomName = body.roomName;
+    const destination = container.meetingRooms.choose(body.roomName, body.roomFloorId, participantIds.length);
+    if (!destination) {
+      res.status(400).json({ error: "Select an available meeting room and floor." });
+      return;
     }
 
     const now = Date.now();
     const session = sessionOf(res);
-    const selectedRoom = roomName || undefined;
     const startTime = parseMeetingStartTime(body.startTime, body.startsInMinutes, now);
     if (startTime === null) {
       res.status(400).json({ error: "startTime must be a valid future date/time" });
@@ -188,7 +184,10 @@ export function createAdminRouter(): Router {
     }
     const endTime = startTime + Math.round(durationMinutes * 60_000);
     const startsInMinutes = Math.max(0, (startTime - now) / 60_000);
-    const roomEmail = selectedRoom ? googleRoomEmailFor(selectedRoom) : undefined;
+    // Resource mappings are keyed by name only. Never book a resource for
+    // another floor or silently invite it on an automatic assignment.
+    const roomEmail = body.roomName && container.meetingRooms.choose(destination.roomName, undefined, 0)
+      ? googleRoomEmailFor(destination.roomName) : undefined;
 
     if (session && container.googleCalendar) {
       try {
@@ -197,7 +196,7 @@ export function createAdminRouter(): Router {
           title,
           startTime,
           endTime,
-          roomName: selectedRoom || "Meeting Room C",
+          ...destination,
           attendeeEmails: await attendeeEmails(participantIds, session.sub, session.email),
           roomEmail,
         });
@@ -205,7 +204,7 @@ export function createAdminRouter(): Router {
         // get the in-office Join prompt. The real Google meeting overlays it for
         // connected users via CompositeCalendarAdapter.
         const shadow = container.mockCalendar.createMeeting(
-          { title, startsInMinutes, durationMinutes, participantIds, roomName },
+          { title, startsInMinutes, durationMinutes, participantIds, ...destination },
           now,
         );
         shadow.meetLink = googleMeeting.meetLink;
@@ -222,7 +221,7 @@ export function createAdminRouter(): Router {
     // Seeds the mock calendar; the presence tick (~3s) detects start/end and
     // emits MEETING_STARTED/ENDED — never auto-moves avatars (agency rule).
     const meeting = container.mockCalendar.createMeeting(
-      { title, startsInMinutes, durationMinutes, participantIds, roomName },
+      { title, startsInMinutes, durationMinutes, participantIds, ...destination },
       now,
     );
     res.status(201).json({ meeting, source: "mock" });
@@ -297,8 +296,4 @@ function positiveNumber(value: unknown, fallback: number): number {
 function nonNegativeNumber(value: unknown, fallback: number): number {
   const n = typeof value === "number" ? value : Number(value);
   return Number.isFinite(n) && n >= 0 ? n : fallback;
-}
-
-function isMeetingRoom(name: string, map: ReturnType<typeof buildOfficeMap>): boolean {
-  return map.areas.some((area) => area.type === "MEETING_ROOM" && area.name === name);
 }

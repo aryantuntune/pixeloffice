@@ -177,6 +177,7 @@ function contract(make: () => Promise<LayoutFixture>) {
 
   test("arbitrates different plans against a single active revision", async (repo, fixture) => {
     await repo.initialize(plan());
+    await expect(repo.history("west")).rejects.toMatchObject({ code: "NOT_FOUND" });
     await repo.save(plan("Branch", "west"), 0);
     expect(await repo.history("west")).toEqual([]);
     const prepare = vi.fn(() => []);

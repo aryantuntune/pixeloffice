@@ -26,7 +26,9 @@ class Reader {
 
   async draft(id: string) { return this.state.drafts.get(id) ?? null; }
   async active() { return this.state.live; }
-  async history(id: string) { return (this.state.versions.get(id) ?? []).map(metadata); }
+  async history(id: string) {
+    return this.state.drafts.has(id) ? (this.state.versions.get(id) ?? []).map(metadata) : null;
+  }
   async publication(id: string, revision: number) {
     return this.state.versions.get(id)?.find(p => p.revision === revision) ?? null;
   }

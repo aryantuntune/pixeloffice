@@ -7,7 +7,7 @@
 
 import {
   SOCIAL_EVENT_TYPES,
-  buildOfficeMap,
+  type MeetingRoomOption,
   type SocialEventType,
 } from "@pixeloffice/shared";
 import { serverHttpBase } from "../net/connection";
@@ -28,9 +28,6 @@ const EVENT_TYPE_LABELS: Record<SocialEventType, string> = {
   TEAM_GATHERING: "Team Gathering",
   TOWN_HALL: "Town Hall",
 };
-const MEETING_ROOMS = buildOfficeMap()
-  .areas.filter((area) => area.type === "MEETING_ROOM")
-  .map((area) => area.name);
 
 type TabId = "events" | "meetings" | "broadcast" | "users";
 
@@ -320,13 +317,9 @@ export function createAdmin(parent: HTMLElement): void {
     durationInput.value = "30";
 
     const roomSel = document.createElement("select");
-    for (const room of MEETING_ROOMS) {
-      const o = document.createElement("option");
-      o.value = room;
-      o.textContent = room;
-      roomSel.appendChild(o);
-    }
-    roomSel.value = "Meeting Room C";
+    let rooms: MeetingRoomOption[] = [];
+    roomSel.disabled = true;
+    roomSel.add(new Option("Loading rooms…", ""));
 
     const allCheck = document.createElement("input");
     allCheck.type = "checkbox";
@@ -407,8 +400,29 @@ export function createAdmin(parent: HTMLElement): void {
     submit.type = "submit";
     submit.className = "admin-submit";
     submit.textContent = "Schedule meeting";
+    submit.disabled = true;
 
     const status = statusLine();
+    async function loadRooms(): Promise<void> {
+      try {
+        const response = await fetch(api("/api/meetings/rooms"), { headers: authHeaders() });
+        if (!response.ok) throw new Error();
+        const data: { rooms: MeetingRoomOption[] } = await response.json();
+        rooms = data.rooms;
+        roomSel.replaceChildren(new Option(rooms.length ? "Choose automatically" : "Calendar only · no office rooms", ""));
+        rooms.forEach((room, index) => {
+          const label = `${room.roomName} · ${room.floorName} (${room.floorIndex}) · ${room.seats} ${room.seats === 1 ? "seat" : "seats"}`;
+          roomSel.add(new Option(label, String(index)));
+        });
+        roomSel.disabled = rooms.length === 0;
+        submit.disabled = false;
+      } catch {
+        roomSel.replaceChildren(new Option("Rooms unavailable", ""));
+        status.className = "admin-status error";
+        status.textContent = "Could not load the current rooms. Reopen Meetings to retry.";
+      }
+    }
+    void loadRooms();
 
     form.append(
       field("Title", titleInput),
@@ -423,6 +437,8 @@ export function createAdmin(parent: HTMLElement): void {
 
     form.addEventListener("submit", (e) => {
       e.preventDefault();
+      if (submit.disabled) return;
+      const room = roomSel.value === "" ? undefined : rooms[Number(roomSel.value)];
       // Empty participants = everyone (server contract); otherwise the selected ids.
       const participantIds = allCheck.checked ? [] : [...selected];
       if (!allCheck.checked && participantIds.length === 0) {
@@ -440,7 +456,8 @@ export function createAdmin(parent: HTMLElement): void {
         title: titleInput.value.trim() || "Team Meeting",
         startTime: selectedStart.toISOString(),
         durationMinutes: Number(durationInput.value),
-        roomName: roomSel.value,
+        roomName: room?.roomName,
+        roomFloorId: room?.roomFloorId,
         participantIds,
       };
       void post("/api/meetings", body, status, "Meeting scheduled.");

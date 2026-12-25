@@ -1,8 +1,10 @@
 import { ClientState, ErrorCode, type Client } from "colyseus";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { PresenceState, S2C } from "@pixeloffice/shared";
-import { container } from "../container";
+import { container, initContainer } from "../container";
 import { OfficeRoom } from "./office.room";
+
+beforeAll(() => initContainer({}));
 
 const identity = {
   userId: "fixture", name: "Test", avatarId: "ruby", department: "Design",

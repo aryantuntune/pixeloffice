@@ -14,6 +14,7 @@
 import { EventEmitter } from "node:events";
 import {
   PresenceState,
+  type JoinMeetingPayload,
   type MeetingInfo,
   type PresenceSource,
 } from "@pixeloffice/shared";
@@ -30,12 +31,20 @@ interface SessionRecord {
   trackedAt: number;
   lastState: PresenceState;
   lastSource: PresenceSource;
-  currentMeetingId: string | null;
+  /** After WELCOME, a running all-hands can be offered independently of status. */
+  welcomed: boolean;
+  /** Only the current offer, copied so an adapter cannot mutate it in place. */
+  offer?: Pick<MeetingInfo, "id" | "roomName" | "roomFloorId">;
+  /** ID-only clicks are ambiguous after withdrawal, replacement or revision.
+   * Null disables compatibility for this connection when the set fills up. */
+  retiredOffers: Set<string> | null;
   /** Meeting ids the user EXPLICITLY clicked Join on (human agency). */
   joinedMeetingIds: Set<string>;
 }
 
 const DEFAULT_AWAY_TIMEOUT_MS = 90_000;
+const MAX_RETIRED_OFFERS = 32;
+const MAX_RETIRED_ID_LENGTH = 512;
 
 export interface PresenceChange {
   sessionId: string;
@@ -46,7 +55,7 @@ export interface PresenceChange {
 /**
  * Emits:
  *   "change"          ({ sessionId, state, source })  — only on actual change
- *   "meeting-started" ({ sessionId, meeting })        — calendar meeting begins
+ *   "meeting-started" ({ sessionId, meeting })        — new or revised invitation
  *   "meeting-ended"   ({ sessionId, meetingId })      — calendar meeting ends
  */
 export class PresenceService extends EventEmitter {
@@ -72,7 +81,8 @@ export class PresenceService extends EventEmitter {
       trackedAt: nowMs,
       lastState: PresenceState.OFFLINE,
       lastSource: "SYSTEM",
-      currentMeetingId: null,
+      welcomed: false,
+      retiredOffers: new Set(),
       joinedMeetingIds: new Set<string>(),
     });
   }
@@ -127,6 +137,62 @@ export class PresenceService extends EventEmitter {
     return { state: rec.lastState, source: rec.lastSource };
   }
 
+  private readMeeting(rec: SessionRecord, nowMs: number): MeetingInfo | null {
+    try {
+      return this.calendar.getCurrentMeeting(rec.userId, nowMs);
+    } catch {
+      return null;
+    }
+  }
+
+  private offer(rec: SessionRecord, meeting: MeetingInfo | null, notify: boolean) {
+    const previous = rec.offer;
+    if (previous && meeting && previous.id === meeting.id &&
+        previous.roomName === meeting.roomName && previous.roomFloorId === meeting.roomFloorId) return;
+    if (previous && rec.retiredOffers) {
+      // Remember no old destinations or times. Never evict an ID and
+      // accidentally make a queued click for it eligible again.
+      if (rec.retiredOffers.size >= MAX_RETIRED_OFFERS || previous.id.length > MAX_RETIRED_ID_LENGTH) {
+        rec.retiredOffers = null;
+      } else {
+        rec.retiredOffers.add(previous.id);
+      }
+    }
+    if (!meeting) {
+      rec.offer = undefined;
+      if (notify && previous) this.emit("meeting-ended", { sessionId: rec.sessionId, meetingId: previous.id });
+      return;
+    }
+    const { id, roomName, roomFloorId } = meeting;
+    rec.offer = { id, roomName, roomFloorId };
+    if (notify) this.emit("meeting-started", { sessionId: rec.sessionId, meeting });
+  }
+
+  /** WELCOME can offer a running all-hands without changing the newcomer's status. */
+  welcomeMeeting(sessionId: string, nowMs: number): MeetingInfo | null {
+    const rec = this.records.get(sessionId);
+    if (!rec) return null;
+    const meeting = this.readMeeting(rec, nowMs);
+    rec.welcomed = true;
+    this.offer(rec, meeting, false);
+    return meeting;
+  }
+
+  /** Recheck the adapter at click time, including changes between presence
+   * ticks. A refresh is never itself permission to use the new destination. */
+  meetingForJoin(sessionId: string, request: JoinMeetingPayload, nowMs: number): MeetingInfo | null {
+    const rec = this.records.get(sessionId);
+    const seen = rec?.offer;
+    if (!rec || !seen || seen.id !== request.meetingId) return null;
+    const current = this.readMeeting(rec, nowMs);
+    if (!current || current.id !== seen.id) return null;
+    this.offer(rec, current, true);
+    if (rec.offer !== seen || !current.roomName) return null;
+    const legacy = request.roomName === undefined && request.roomFloorId === undefined;
+    if (legacy) return rec.retiredOffers && !rec.retiredOffers.has(seen.id) ? current : null;
+    return request.roomName === seen.roomName && request.roomFloorId === seen.roomFloorId ? current : null;
+  }
+
   /**
    * Resolve presence for every tracked session. Emits "change" on change and
    * meeting start/end transitions. The calendar call is wrapped in try/catch:
@@ -134,21 +200,8 @@ export class PresenceService extends EventEmitter {
    */
   tick(nowMs: number): void {
     for (const rec of this.records.values()) {
-      let meeting: MeetingInfo | null = null;
-      try {
-        // Meetings target the STABLE user identity (not the ephemeral
-        // sessionId) so a real calendar adapter is a drop-in replacement.
-        meeting = this.calendar.getCurrentMeeting(rec.userId, nowMs);
-      } catch {
-        meeting = null; // degrade gracefully
-      }
-
-      // An "everyone" meeting already in progress when a user joins does not
-      // silently flip their presence to IN_MEETING (human agency) — ignore it
-      // until they explicitly Join. A specific invite always applies.
-      if (meeting && !this.meetingApplies(rec, meeting)) {
-        meeting = null;
-      }
+      const meeting = this.readMeeting(rec, nowMs);
+      const applies = !!meeting && this.meetingApplies(rec, meeting);
 
       let inBreakEvent = false;
       try {
@@ -160,24 +213,16 @@ export class PresenceService extends EventEmitter {
       const result = resolvePresence({
         connected: true,
         manualStatus: rec.manualStatus,
-        inMeeting: meeting !== null,
+        inMeeting: applies,
         inBreakEvent,
         lastActivityAt: rec.lastActivityAt,
         now: nowMs,
         awayTimeoutMs: this.awayTimeoutMs,
       });
 
-      // Meeting start/end detection per session.
-      const newMeetingId = meeting ? meeting.id : null;
-      if (newMeetingId !== rec.currentMeetingId) {
-        const previous = rec.currentMeetingId;
-        rec.currentMeetingId = newMeetingId;
-        if (newMeetingId && meeting) {
-          this.emit("meeting-started", { sessionId: rec.sessionId, meeting });
-        } else if (previous) {
-          this.emit("meeting-ended", { sessionId: rec.sessionId, meetingId: previous });
-        }
-      }
+      // An interrupted all-hands should return as an invitation even for
+      // newcomers whose presence is unaffected until they choose Join.
+      this.offer(rec, applies || rec.welcomed ? meeting : null, true);
 
       if (result.state !== rec.lastState || result.source !== rec.lastSource) {
         rec.lastState = result.state;

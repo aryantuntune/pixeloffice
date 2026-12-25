@@ -6,6 +6,12 @@ import {
 } from "./layout-model";
 import { validateLayout } from "./layout-geometry";
 
+/** Stable IDs are opaque across the file format, routes and storage. */
+export function isLayoutId(value: unknown): value is string {
+  return typeof value === "string" && value.trim().length > 0 && value.length <= 120 &&
+    !/[\u0000-\u001f\u007f\ud800-\udfff]/u.test(value);
+}
+
 /** Read just the declared fields, allocating fresh records throughout. No
  *  methods, objects from the caller or unchecked array members reach the map. */
 class Reader {
@@ -32,7 +38,7 @@ class Reader {
   id(value: unknown, path: string): string {
     // Opaque identity across versions. Never trim, normalize or regenerate
     // legacy IDs here. All links must still refer to the exact same strings.
-    if (typeof value !== "string" || !value.trim() || value.length > 120 || /[\u0000-\u001f\u007f\ud800-\udfff]/u.test(value)) {
+    if (!isLayoutId(value)) {
       this.fail(path, "BAD_ID", path + " must be a non-empty ID of up to 120 printable characters");
     }
     return value;

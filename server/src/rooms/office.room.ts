@@ -23,7 +23,6 @@ import {
   S2C,
   AVATAR_IDS,
   DEPARTMENTS,
-  MAIN_OFFICE_FLOOR_ID,
   isWalkable,
   portalAt,
   PresenceState,
@@ -42,7 +41,6 @@ import {
   type MeetingInfo,
   type MeetingSeatPayload,
   type MovePayload,
-  type Building,
   type Floor,
   type BuildingSummary,
   type FloorChangedPayload,
@@ -113,7 +111,8 @@ import { diagnostic } from "../logging/logger";
 import { container } from "../container";
 import { TokenBucket } from "../http/rate-limit";
 import { SlotAllocator } from "./slot-allocator";
-import { NpcService, mulberry32, npcConfigFromEnv } from "../npcs/npc.service";
+import type { NpcService } from "../npcs/npc.service";
+import { indexFloors } from "../maps/office-floors";
 import type { NpcEffect } from "../npcs/npc.service";
 import type { FloorConsent } from "../location/floor-sync.service";
 
@@ -150,27 +149,11 @@ const WB_DEPARTMENTS = new Set<string>(DEPARTMENTS);
 export class OfficeRoom extends Room {
   maxClients = 120;
 
-  /**
-   * The Building this room serves. Multi-floor support: players can explore every
-   * floor in this building, and stepping on elevator/stair portals moves them
-   * between floors.
-   */
-  private building: Building = container.maps.getActiveBuilding();
-  /** Fast floorId -> Floor lookup (a Floor IS an OfficeMap, so all map helpers work). */
-  private readonly floors = new Map<string, Floor>(
-    this.building.floors.map((f) => [f.id, f]),
-  );
-  /** Fallback for legacy snapshots with no floor ID. Arrival uses the building entrance. */
-  private groundFloorId: string =
-    (this.building.floors.find((f) => f.index === 0) ?? this.building.floors[0]).id;
-  /**
-   * The floor whose geometry is exactly buildOfficeMap() (the rich main office),
-   * which reuses the SHARED container NPC engine (built on buildOfficeMap). Falls
-   * back to the ground floor for custom buildings lacking that floor id.
-   */
-  private mainOfficeFloorId: string = this.floors.has(MAIN_OFFICE_FLOOR_ID)
-    ? MAIN_OFFICE_FLOOR_ID
-    : this.groundFloorId;
+  private layout = indexFloors(container.layouts.active.building);
+  private get building() { return this.layout.building; }
+  private get floors() { return this.layout.floors; }
+  private get groundFloorId() { return this.layout.groundFloorId; }
+  private get mainOfficeFloorId() { return this.layout.mainOfficeFloorId; }
   /** Per-floor ambient NPC engines (each seeded from that floor's geometry). */
   private readonly npcByFloor = new Map<string, NpcService>();
   /** Reverse index: NPC sessionId -> floorId (NPCs never change floors). */
@@ -249,7 +232,6 @@ export class OfficeRoom extends Room {
   private onEventCreated?: (event: SocialEvent) => void;
   private onEventUpdated?: (event: SocialEvent) => void;
   private onEventEnded?: (eventId: string) => void;
-  private onMapActivated?: (building: Building) => void;
 
   onCreate(): void {
     this.autoDispose = false;
@@ -309,25 +291,14 @@ export class OfficeRoom extends Room {
     this.wireServiceListeners();
     this.registerMessageHandlers();
 
-    // Spawn ambient NPCs so the office never feels empty — now PER FLOOR. They
+    // Spawn ambient NPCs at spare desks on each floor. They
     // are inserted into the authoritative player map BEFORE any client joins, so
     // WELCOME naturally includes the joiner's-floor NPCs (carrying isNpc=true).
     // They are server-driven ambience: never join meetings, never touch HR,
     // never respond to humans, and never change floors.
-    //
-    // The MAIN OFFICE floor (the rich buildOfficeMap layout) reuses the SHARED
-    // container NPC engine (built on that exact geometry) so its existing
-    // behavior/tests are unchanged. Other floors get fresh per-floor engines
-    // (distinct sessionIds via a floor-id prefix so they never collide).
-    const npcCfg = npcConfigFromEnv(process.env);
     const now0 = Date.now();
     for (const floor of this.building.floors) {
-      let engine: NpcService;
-      if (floor.id === this.mainOfficeFloorId) {
-        engine = container.npcs; // shared engine = legacy rich-office behavior
-      } else {
-        engine = new NpcService(floor, mulberry32(npcCfg.seed + floor.index), npcCfg.count);
-      }
+      const engine = container.createNpcs(floor, floor.id === this.mainOfficeFloorId);
       this.npcByFloor.set(floor.id, engine);
       for (const snap of engine.spawnAll(now0)) {
         const id = floor.id === this.mainOfficeFloorId ? snap.sessionId : `${floor.id}:${snap.sessionId}`;
@@ -489,29 +460,6 @@ export class OfficeRoom extends Room {
       container.presence.tick(Date.now());
     };
     events.on("ended", this.onEventEnded);
-
-    this.onMapActivated = (newBuilding: Building) => {
-      this.building = newBuilding;
-      this.floors.clear();
-      for (const f of newBuilding.floors) {
-        this.floors.set(f.id, f);
-      }
-      this.groundFloorId = (newBuilding.floors.find((f) => f.index === 0) ?? newBuilding.floors[0]).id;
-      this.mainOfficeFloorId = this.floors.has(MAIN_OFFICE_FLOOR_ID) ? MAIN_OFFICE_FLOOR_ID : this.groundFloorId;
-
-      const summary: BuildingSummary = {
-        id: newBuilding.id,
-        name: newBuilding.name,
-        floors: newBuilding.floors.map((f) => ({ id: f.id, name: f.name, index: f.index })),
-      };
-
-      this.broadcast(S2C.BUILDING_UPDATED, {
-        activeBuildingId: newBuilding.id,
-        building: summary,
-      });
-      this.refreshEventFloors(Date.now());
-    };
-    container.maps.on("map-activated", this.onMapActivated);
   }
 
   // -------------------------------------------------------------------------
@@ -627,12 +575,7 @@ export class OfficeRoom extends Room {
       // received before bootstrap can't repair an earlier captured roster.
       const at = Date.now();
       const floorId = snapshot.floorId ?? this.groundFloorId;
-      let meeting: MeetingInfo | null = null;
-      try {
-        meeting = container.calendar.getCurrentMeeting(snapshot.userId, at);
-      } catch {
-        // The optional calendar must not block delivery of the office.
-      }
+      const meeting = container.presence.welcomeMeeting(client.sessionId, at);
       const welcome: WelcomePayload = {
         self: { ...snapshot },
         confirmsMeetingSeats: true,
@@ -723,7 +666,6 @@ export class OfficeRoom extends Room {
     if (this.onEventCreated) events.off("created", this.onEventCreated);
     if (this.onEventUpdated) events.off("updated", this.onEventUpdated);
     if (this.onEventEnded) events.off("ended", this.onEventEnded);
-    if (this.onMapActivated) container.maps.off("map-activated", this.onMapActivated);
 
     // No shared service may retain our humans if the transport skipped leave.
     // Do not walk the global presence records or disconnect another room's tabs.
@@ -1134,22 +1076,14 @@ export class OfficeRoom extends Room {
     const now = Date.now();
     container.presence.activity(client.sessionId, now);
 
-    const userId = this.sessionUser.get(client.sessionId)?.userId;
-    if (!userId) return;
-    let meeting: MeetingInfo | null = null;
-    try {
-      // The meeting must currently apply to this user (stable id) and be active.
-      meeting = container.calendar.getCurrentMeeting(userId, now);
-    } catch {
-      meeting = null;
-    }
-    if (!meeting || meeting.id !== meetingId) return;
-
     const snap = this.players.get(client.sessionId);
-    if (!snap) return;
-    const floor = container.arrivals.areaFloor(
-      this.building, meeting.roomName, snap.floorId ?? this.groundFloorId,
-    );
+    if (!snap || this.joining.has(client.sessionId) || this.meetingSlots.spaceFor(client.sessionId) === meetingId) return;
+    const meeting = container.presence.meetingForJoin(client.sessionId, payload, now);
+    if (!meeting) {
+      this.unavailable(client, "This invitation changed or ended. Check the meeting details before joining.");
+      return;
+    }
+    const floor = container.arrivals.meetingFloor(this.building, meeting, snap.floorId ?? this.groundFloorId);
     const index = this.meetingSlots.preview(meeting.id, client.sessionId);
     const seat = floor && container.arrivals.seat(
       floor, meeting.roomName, index, this.occupancy(client.sessionId),

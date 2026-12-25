@@ -110,7 +110,7 @@ export interface HudCallbacks {
   onSetStatus(state: SetStatusPayload["state"]): void;
   onJoinEvent(eventId: string): void;
   onLeaveEvent(eventId: string): void;
-  onJoinMeeting(meetingId: string): void;
+  onJoinMeeting(meeting: MeetingInfo): void;
   onLeaveMeeting(meetingId: string): void;
   onSendChat(text: string): void;
   /** Notify wiring that the chat input focus changed (to gate game input). */
@@ -288,10 +288,15 @@ export function createHud(parent: HTMLElement, store: Store, cb: HudCallbacks): 
 
   // Join Meeting button (only visible when invited; agency rule). Clicking it
   // seats the avatar in the in-office meeting room (existing behavior).
-  const meetingBtn = document.createElement("button");
-  meetingBtn.type = "button";
-  meetingBtn.className = "hud-meeting-btn";
-  meetingBtn.hidden = true;
+  function createMeetingButton(): HTMLButtonElement {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "hud-meeting-btn";
+    button.hidden = true;
+    return button;
+  }
+  let renderedMeeting: MeetingInfo | null = null;
+  let meetingBtn = createMeetingButton();
 
   // "Open Meet" anchor — a DISTINCT, explicit affordance that opens the external
   // Google Meet call in a new tab. Shown only when the meeting payload carries a
@@ -460,7 +465,8 @@ export function createHud(parent: HTMLElement, store: Store, cb: HudCallbacks): 
     details.append(
       detailRow("Start", timeLabel(m.startTime)),
       detailRow("Duration", durationLabel(m.startTime, m.endTime)),
-      detailRow("Room", m.roomName),
+      detailRow("Room", m.roomName || "Calendar only"),
+      ...(m.roomFloorId ? [detailRow("Floor", floorNameFor(store.get(), m.roomFloorId))] : []),
       detailRow("Invitees", m.participantIds.length === 0 ? "Everyone" : `${m.participantIds.length}`),
     );
     card.append(title, details);
@@ -480,6 +486,14 @@ export function createHud(parent: HTMLElement, store: Store, cb: HudCallbacks): 
 
   function renderMeeting(state: UiState): void {
     const m = state.myMeeting;
+    if (m !== renderedMeeting) {
+      // A pointer press or held Space key on the previous invitation must
+      // not finish as a click on a different destination.
+      const next = createMeetingButton();
+      meetingBtn.replaceWith(next);
+      meetingBtn = next;
+      renderedMeeting = m;
+    }
     if (!m) {
       dismissedMeetingId = null;
       meetingBtn.hidden = true;
@@ -490,7 +504,7 @@ export function createHud(parent: HTMLElement, store: Store, cb: HudCallbacks): 
       return;
     }
 
-    if (dismissedMeetingId === m.id) {
+    if (dismissedMeetingId === m.id && !state.joinedMeeting) {
       meetingBtn.hidden = true;
       meetLinkAnchor.hidden = true;
       dismissMeetingBtn.hidden = true;
@@ -509,11 +523,16 @@ export function createHud(parent: HTMLElement, store: Store, cb: HudCallbacks): 
       meetLinkAnchor.removeAttribute("href");
       meetLinkAnchor.hidden = true;
     }
-    meetingBtn.hidden = false;
-    dismissMeetingBtn.hidden = false;
+    meetingBtn.hidden = !state.joinedMeeting && !m.roomName;
+    dismissMeetingBtn.hidden = state.joinedMeeting || (!m.roomName && !meetLink);
+    if (meetingBtn.hidden) {
+      meetingBtn.onclick = null;
+      return;
+    }
     if (state.joinedMeeting) {
       meetingBtn.classList.remove("pulse");
       meetingBtn.classList.add("joined");
+      meetingBtn.title = "Leave this meeting";
       meetingBtn.textContent = `📅 Leave ${m.title}`;
       meetingBtn.disabled = false;
       meetingBtn.onclick = () => cb.onLeaveMeeting(m.id);
@@ -521,8 +540,10 @@ export function createHud(parent: HTMLElement, store: Store, cb: HudCallbacks): 
       meetingBtn.classList.add("pulse");
       meetingBtn.classList.remove("joined");
       meetingBtn.disabled = false;
+      const floor = m.roomFloorId ? " on " + floorNameFor(state, m.roomFloorId) : "";
+      meetingBtn.title = "Join in " + m.roomName + floor;
       meetingBtn.textContent = `📅 Join ${m.title}`;
-      meetingBtn.onclick = () => cb.onJoinMeeting(m.id);
+      meetingBtn.onclick = () => cb.onJoinMeeting(m);
     }
   }
 
@@ -924,7 +945,8 @@ export function createHud(parent: HTMLElement, store: Store, cb: HudCallbacks): 
     }
     const meeting = state.myMeeting;
     const meetLink = (meeting as { meetLink?: string } | null)?.meetLink;
-    if (meeting && meetLink && state.selfArea === meeting.roomName) {
+    if (meeting?.roomName && meetLink && state.selfArea === meeting.roomName &&
+        (meeting.roomFloorId === undefined || meeting.roomFloorId === store.selfFloorId())) {
       const anchor = document.createElement("a");
       anchor.className = "hud-room-meet-link";
       anchor.href = meetLink;
