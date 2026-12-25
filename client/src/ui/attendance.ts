@@ -50,6 +50,8 @@ function formatDuration(ms: number, withSeconds: boolean): string {
 export interface AttendanceWidgetHandle {
   /** Re-query the server status. */
   refresh(): Promise<void>;
+  /** Reset the checkout click-confirmation locally, never an attendance action. */
+  clearConfirmation(): void;
   /** Remove the widget from the DOM. */
   destroy(): void;
 }
@@ -58,6 +60,7 @@ export function mountAttendance(
   container: HTMLElement,
   opts: MountAttendanceOptions,
 ): AttendanceWidgetHandle {
+  if (opts.offered === false) return { refresh: async () => {}, clearConfirmation() {}, destroy() {} };
   const session = new AttendanceSession(opts, render);
   const pollMs = opts.pollMs ?? 20000;
 
@@ -289,6 +292,7 @@ export function mountAttendance(
   }
 
   function render(): void {
+    if (session.unavailableForSession) { destroy(); return; }
     const data = session.current;
     current = data?.status;
     root.hidden = session.status === "hidden";
@@ -520,30 +524,33 @@ export function mountAttendance(
 
   render();
   void refresh();
-  if (pollMs > 0) {
+  if (pollMs > 0 && !session.unavailableForSession) {
     pollTimer = window.setInterval(() => {
       void refresh();
     }, pollMs);
   }
 
+  function destroy(): void {
+    if (destroyed) return;
+    destroyed = true;
+    session.dispose();
+    reconnectInput.value = "";
+    opts.onOpenChange(false);
+    window.removeEventListener("pagehide", suspend);
+    window.removeEventListener("pageshow", restore);
+    if (feedbackTimer) window.clearTimeout(feedbackTimer);
+    if (pollTimer !== undefined) window.clearInterval(pollTimer);
+    if (armTimer !== undefined) window.clearTimeout(armTimer);
+    window.removeEventListener("keydown", onKeydown);
+    stopTicker();
+    overlay.remove();
+    reconnectOverlay.remove();
+    root.remove();
+  }
   return {
-    refresh,
-    destroy(): void {
-      if (destroyed) return;
-      destroyed = true;
-      session.dispose();
-      reconnectInput.value = "";
-      opts.onOpenChange(false);
-      window.removeEventListener("pagehide", suspend);
-      window.removeEventListener("pageshow", restore);
-      if (feedbackTimer) window.clearTimeout(feedbackTimer);
-      if (pollTimer !== undefined) window.clearInterval(pollTimer);
-      if (armTimer !== undefined) window.clearTimeout(armTimer);
-      window.removeEventListener("keydown", onKeydown);
-      stopTicker();
-      overlay.remove();
-      reconnectOverlay.remove();
-      root.remove();
+    refresh, destroy,
+    clearConfirmation() {
+      if (!destroyed && checkoutArmed) setCheckoutArmed(false);
     },
   };
 }

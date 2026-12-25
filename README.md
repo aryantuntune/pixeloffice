@@ -228,8 +228,23 @@ the current sign-in options. A rejected session returns to sign-in. **Log out**
 closes the office connection immediately after any unsaved Studio edits are
 confirmed. A signed-in profile keeps only the avatar preference on this device.
 The browser cannot confirm that a remote greytHR session ended. Remote cleanup is
-best effort and the external session may still be valid. No attendance action is
-triggered by sign-in, retry or logout.
+best effort and the external session may still be valid. Only a linked HR
+identity in an office offering HR sign-in (or a legacy server with unknown
+capability) attempts that optional cleanup. No attendance action is triggered by
+sign-in, retry or logout.
+
+Each new office WELCOME reports independent **route availability** for
+greytHR sign-in, attendance, and Google Calendar. Disabled integrations do not
+mount controls, bind their events, issue startup requests, or schedule polling;
+availability never proves a member is connected or authorized. Enabled services
+still perform live status checks using the exact current room session. An older
+server omitting a capability can receive one discovery request; only its
+definitive JSON route-not-found response retires that service for the session.
+Unknown-session, transport and rate-limit failures remain retryable. A new
+WELCOME reevaluates the flags and destroys old views and pending reads, so
+the previous account cannot update the replacement widgets. Disconnecting
+Calendar or recording attendance remains an explicit user action; an uncertain
+write is not automatically replayed.
 
 ### Assign office administrators
 

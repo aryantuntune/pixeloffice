@@ -229,6 +229,15 @@ const attendance = new AttendanceService(hr);
 
 const hrConfigured = greytHrEssAttendanceConfigured;
 
+// The exact same immutable predicates drive route mounting and WELCOME.
+// A true value offers a route; it does not assert any member is authorized,
+// linked, connected to a provider or able to record attendance.
+const integrationCapabilities = Object.freeze({
+  hrSignIn: !!(greytHrAuthService && greytHrLoginConfig),
+  attendance: hrConfigured,
+  googleCalendar: googleCalConfigured,
+});
+
 // "Open greytHR" deep link in the attendance widget (user-clicked, not a server call).
 const hrPortalUrl: string | undefined = greytHrLoginConfig?.subdomain
   ? process.env.GREYTHR_PORTAL_URL || `https://${greytHrLoginConfig.subdomain}.greythr.com`
@@ -266,6 +275,7 @@ export const container = {
   googleCalendar,
   /** True when the real Google Calendar integration is active. */
   googleCalConfigured,
+  integrationCapabilities,
   events,
   tableGames,
   presence,

@@ -74,8 +74,9 @@ import { createHud, type HudHandle } from "./ui/hud";
 import { Toasts } from "./ui/toasts";
 import { createAdmin } from "./ui/admin";
 import { mountConnectionBanner } from "./ui/connection-banner";
-import { mountAttendance, type AttendanceWidgetHandle } from "./ui/attendance";
-import { mountCalendarConnect, type CalendarConnectHandle } from "./ui/calendar-connect";
+import { mountAttendance } from "./ui/attendance";
+import { mountCalendarConnect } from "./ui/calendar-connect";
+import { integrationPolicy, linkedHrForOfficeLogout, OfficeIntegrationWidgets } from "./integrations/office-integrations";
 import { mountEmoteBar, type EmoteBarHandle } from "./ui/emote-bar";
 import { mountProfileCard, type ProfileCardHandle } from "./ui/profile-card";
 import { mountMinimap, type MinimapHandle } from "./ui/minimap";
@@ -134,8 +135,7 @@ const login = createLogin({
 // reconnect (fresh sessionId) starts from the server's authoritative truth.
 let game: OfficeGameHandle | null = null;
 let hud: HudHandle | null = null;
-let attendance: AttendanceWidgetHandle | null = null;
-let calendarConnect: CalendarConnectHandle | null = null;
+const integrationWidgets = new OfficeIntegrationWidgets();
 let store: Store | null = null;
 let storeUnsubscribe: (() => void) | null = null;
 let admin: ReturnType<typeof createAdmin> | null = null;
@@ -238,6 +238,7 @@ async function start(opts: JoinSubmission): Promise<void> {
   const previous = activeConn;
   activeConn = null;
   previous?.close();
+  integrationWidgets.dispose();
   const conn = new Connection();
   const attendanceReview = { required: false };
   activeConn = conn;
@@ -260,8 +261,7 @@ async function start(opts: JoinSubmission): Promise<void> {
     if (state === "reconnecting") {
       callPanel?.destroy();
       callPanel = null;
-      attendance?.destroy();
-      attendance = null;
+      integrationWidgets.dispose();
     }
   });
 
@@ -270,7 +270,7 @@ async function start(opts: JoinSubmission): Promise<void> {
   let bootAttempt = 0;
   conn.on<WelcomePayload>(S2C.WELCOME, (welcome) => {
     const attempt = ++bootAttempt;
-    const logout = () => finish("logout", welcome.self.userId.startsWith("greythr:"));
+    const logout = () => finish("logout", linkedHrForOfficeLogout(welcome.self.userId, integrationPolicy(welcome.integrations)));
     void boot(conn, welcome, attendanceReview, logout, opts.token).catch(() => {
       if (attempt !== bootAttempt || conn !== activeConn || conn.connectionState !== "online" ||
         conn.sessionId !== welcome.self.sessionId) return;
@@ -286,6 +286,7 @@ async function start(opts: JoinSubmission): Promise<void> {
   conn.onLeave(() => {
     if (conn !== activeConn) return;
     studio.suspend();
+    integrationWidgets.dispose();
     disposeAdmin();
     profileEditor.endSession();
     whiteboard?.destroy();
@@ -465,41 +466,28 @@ async function boot(
     onOpenChange: open => inputLocks.set("admin", open),
     onInterrupted: () => toasts.show("Submission unconfirmed. Check the office and your calendar before retrying."),
   });
-  const liveSessionId = (): string => {
-    try {
-      return conn.sessionId;
-    } catch {
-      return "";
-    }
-  };
-
-  // Bottom-left stack order (top → bottom): "Connect Google Calendar" then the
-  // attendance card, sitting just above the chat input. Both mount into the shared
-  // flex column (#hud-bl-stack) so they stack without overlap and either self-hides
-  // when its integration is absent (the column collapses the empty slot).
-
-  // "Connect Google Calendar" widget self-hides if Google is not configured
-  // (status 404) — integrations are optional; the office is unaffected. Mount
-  // once and refresh on later reconnects (mirrors attendance/settings) so
-  // a WELCOME re-seed never stacks duplicate widgets.
-  if (!calendarConnect) {
-    calendarConnect = mountCalendarConnect(bottomLeftStack, {
-      fetchBase: serverHttpBase(),
-      getSessionId: liveSessionId,
-      token,
-    });
-  } else {
-    void calendarConnect.refresh();
-  }
-
-  // Bind HR actions to this exact welcome. A reconnect gets a new view and
-  // preserves only whether an earlier operation still needs a status check.
-  attendance = mountAttendance(bottomLeftStack, {
-    fetchBase: serverHttpBase(), userId: welcome.self.userId, sessionId: welcome.self.sessionId,
-    token, review: attendanceReview,
-    isCurrent: () => activeConn === conn && store === localStore &&
-      conn.connectionState === "online" && conn.sessionId === welcome.self.sessionId,
-    onOpenChange: open => inputLocks.set("attendance", open),
+  // Optional controls belong to this exact WELCOME, not a live lookup
+  // of the next room's session. Missing flags retain legacy discovery; false
+  // mounts no DOM, handlers, timer, or requests for that feature.
+  const policy = integrationPolicy(welcome.integrations);
+  const ownsIntegrations = () => activeConn === conn && store === localStore &&
+    conn.connectionState === "online" && conn.sessionId === welcome.self.sessionId;
+  integrationWidgets.replace(policy, {
+    calendar: () => mountCalendarConnect(bottomLeftStack, {
+      fetchBase: serverHttpBase(), sessionId: welcome.self.sessionId, token,
+      offered: policy.googleCalendar, isCurrent: ownsIntegrations,
+      onConnected: () => {
+        if (returnedFromCalendarConnect && !calendarToastShown) {
+          calendarToastShown = true;
+          toasts.show("Google Calendar connected — your meetings now drive your presence", "meeting");
+        }
+      },
+    }),
+    attendance: () => mountAttendance(bottomLeftStack, {
+      fetchBase: serverHttpBase(), userId: welcome.self.userId, sessionId: welcome.self.sessionId,
+      token, review: attendanceReview, offered: policy.attendance, hrSignInOffered: policy.hrSignIn,
+      isCurrent: ownsIntegrations, onOpenChange: open => inputLocks.set("attendance", open),
+    }),
   });
 
   // --- Round features: emote bar, profile card, minimap, settings, tour -----
@@ -608,16 +596,6 @@ async function boot(
 
   login.hide();
 
-  // If we just returned from the calendar OAuth flow, confirm it once the HUD
-  // (and thus the toast surface) is live. Re-querying status reflects the new
-  // connected state without a manual refresh.
-  if (returnedFromCalendarConnect && !calendarToastShown) {
-    calendarToastShown = true;
-    toasts.show(
-      "Google Calendar connected — your meetings now drive your presence",
-      "meeting",
-    );
-  }
 }
 
 // ----------------------------------------------------------------------
@@ -812,10 +790,7 @@ function teardownSession(): void {
   retryMap.hidden = true;
   storeUnsubscribe?.();
   storeUnsubscribe = null;
-  attendance?.destroy();
-  attendance = null;
-  calendarConnect?.destroy();
-  calendarConnect = null;
+  integrationWidgets.dispose();
   // Per-session round widgets (emote bar lives inside the HUD's chat region, so
   // destroy it before the HUD; the profile card + minimap are HUD-root siblings).
   emoteBar?.destroy();
