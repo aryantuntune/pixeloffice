@@ -2453,6 +2453,14 @@ body:not(.office-route) #login-root {
 
 .admin-datetime-picker input {
   width: 100%;
+  min-width: 0;
+  color-scheme: dark;
+}
+
+@media (max-width: 370px) {
+  .admin-datetime-picker {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 .admin-date-quick {
