@@ -43,6 +43,7 @@ import { installShutdown } from "./lifecycle/shutdown";
 import { emailForName } from "./integrations/hr/mock-greythr.adapter";
 import { container, initContainer } from "./container";
 import { createDeploymentReadiness, trustProxyEnabled } from "./deployment/readiness";
+import { createAdmissionGate, installAdmissionServerGate } from "./deployment/admission-gate";
 
 const PORT = readPort();
 
@@ -57,6 +58,8 @@ async function main(): Promise<void> {
   // vars this is a no-op (in-memory); a configured-but-down store degrades to
   // in-memory here and never crashes boot.
   await initContainer();
+  const admission = createAdmissionGate(process.env, () => deployment.status().ready);
+  container.admissionAllowed = admission;
   if (!deployment.status().admissionReady) {
     console.warn("[PixelOffice] No configured sign-in method is available. Check the office admission settings and identity storage.");
   }
@@ -256,6 +259,9 @@ async function main(): Promise<void> {
     gracefullyShutdown: false,
   });
 
+  if (process.env.OFFICE_ADMISSION_GATE_FILE !== undefined) {
+    installAdmissionServerGate(httpServer, admission);
+  }
   gameServer.define(ROOM_NAME, OfficeRoom);
 
   // Keep the binding visible without disclosing host addresses.
