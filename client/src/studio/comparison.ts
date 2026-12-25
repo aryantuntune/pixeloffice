@@ -1,0 +1,220 @@
+import {
+  entryFloor, floorById, FloorNavigation, type BuildingJSON, type Floor, type TilePos,
+} from "@pixeloffice/shared";
+import type { Box } from "./items";
+import { StudioDocument } from "./document";
+
+export interface FieldChange { label: string; live: string; draft: string }
+interface Placement { key: string; text: string; boxes: Box[] }
+export interface LayerChange {
+  label: string;
+  removed: Placement[];
+  added: Placement[];
+  reordered: boolean;
+}
+export interface FloorChange {
+  id: string;
+  live?: Floor;
+  draft?: Floor;
+  state: "Added" | "Removed" | "Changed";
+  fields: FieldChange[];
+  layers: LayerChange[];
+}
+export interface PlanComparison {
+  fields: FieldChange[];
+  floors: FloorChange[];
+}
+
+const tile = ({ x, y }: TilePos) => "(" + x + ", " + y + ")";
+const size = (w: number, h: number) => w + " × " + h;
+const cell = (p: TilePos): Box => ({ x: p.x, y: p.y, w: 1, h: 1 });
+const placement = (identity: unknown[], text: string, ...boxes: Box[]): Placement =>
+  ({ key: JSON.stringify(identity), text, boxes });
+
+function field(changes: FieldChange[], label: string, live: string, draft: string) {
+  if (live !== draft) changes.push({ label, live, draft });
+}
+
+/** A repeated placement consumes just one match. There is no stable identity
+ * for individual objects. A removal and an addition do not imply a move.
+ * Also detect draw order and lookup priority changes among retained items. */
+function compareLayer(label: string, live: Placement[], draft: Placement[]): LayerChange | undefined {
+  const byKey = new Map<string, number[]>();
+  for (let i = live.length - 1; i >= 0; i--) {
+    const key = live[i].key;
+    const matches = byKey.get(key);
+    if (matches) matches.push(i);
+    else byKey.set(key, [i]);
+  }
+  const retained = new Set<number>();
+  const added: Placement[] = [];
+  let last = -1, reordered = false;
+  for (const item of draft) {
+    const index = byKey.get(item.key)?.pop();
+    if (index === undefined) added.push(item);
+    else {
+      if (index < last) reordered = true;
+      last = index;
+      retained.add(index);
+    }
+  }
+  if (!reordered && !added.length && retained.size === live.length) return;
+  return { label, added, removed: live.filter((_, i) => !retained.has(i)), reordered };
+}
+
+function placements(plan: BuildingJSON, floor: Floor, routes: Map<Floor, FloorNavigation>) {
+  function landingWarning(target: Floor | null, x: number, y: number) {
+    if (!target) return "Missing floor";
+    let nav = routes.get(target);
+    if (!nav) routes.set(target, nav = new FloorNavigation(target));
+    return nav.canStand(x, y) ? "" : "Unusable landing";
+  }
+  const points = (list: TilePos[]) => list.map(p => placement([p.x, p.y], tile(p), cell(p)));
+  const links = floor.portals.map(p => {
+    const target = floorById(plan, p.toFloorId);
+    const landing = { x: p.toX, y: p.toY };
+    const status = landingWarning(target, p.toX, p.toY);
+    const destination = target ? describe(target) + " [" + target.id + "]" : p.toFloorId;
+    const text = (p.kind === "stairs" ? "Stairs " : "Elevator ") + tile(p) + " → " + destination + " " +
+      tile(landing) + (p.label ? " · " + p.label : "") + (status ? " · " + status : "");
+    return placement([p.x, p.y, p.kind, p.toFloorId, p.toX, p.toY, p.label, status], text, cell(p));
+  });
+  const rooms = floor.areas.map(a => placement(
+    [a.name, a.type, a.department, a.x, a.y, a.w, a.h],
+    a.name + " · " + a.type.toLowerCase().replaceAll("_", " ") + (a.department ? " · " + a.department : "") +
+    " · " + size(a.w, a.h) + " at " + tile(a), a,
+  ));
+  const anchors = Object.keys(floor.anchors).sort().flatMap(name => {
+    const spots = floor.anchors[name];
+    return spots.length ? spots.map((p, i) =>
+      placement([name, i, p.x, p.y], name + " · spot " + (i + 1) + " at " + tile(p), cell(p))) :
+      [placement([name], name + " · empty spot list")];
+  });
+  const desks = floor.desks.map(d => {
+    const seat = { x: d.seatX, y: d.seatY };
+    return placement([d.x, d.y, d.seatX, d.seatY, d.department],
+      d.department + " · " + tile(d) + " · seat " + tile(seat), { ...d, w: 2, h: 1 }, cell(seat));
+  });
+  const furniture = floor.furniture.map(f => placement(
+    [f.kind, f.x, f.y, f.w, f.h, f.solid],
+    f.kind.replaceAll("-", " ") + " · " + size(f.w, f.h) + " at " + tile(f) +
+    (f.solid ? " · blocked" : " · non-blocking"), f,
+  ));
+  return new Map([
+    ["Floor links", links], ["Rooms", rooms], ["Spots", anchors], ["Desks", desks],
+    ["Furnishings", furniture], ["Walls", points(floor.walls)],
+    ["Extra blocked tiles", points(floor.collisionOnly ?? [])],
+  ]);
+}
+
+function describe(floor: Floor) {
+  return floor.index + " · " + floor.name;
+}
+
+function entrance(plan: BuildingJSON) {
+  const floor = entryFloor(plan);
+  if (!floor) return plan.entryFloorId ? "Missing floor · " + plan.entryFloorId : "Missing entrance";
+  return floor.name + " · " + floor.id + " " + tile(floor.spawn);
+}
+
+function policy(plan: BuildingJSON) {
+  return plan.arrivalPolicy === "reception-first" ? "Reception first" : "Department desk first";
+}
+
+function floorReview(live: BuildingJSON, draft: BuildingJSON, id: string,
+  routes: Map<Floor, FloorNavigation>): FloorChange | undefined {
+  const a = floorById(live, id) ?? undefined;
+  const b = floorById(draft, id) ?? undefined;
+  const fields: FieldChange[] = [];
+  if (a && b) {
+    field(fields, "Floor", describe(a), describe(b));
+    field(fields, "Size", size(a.width, a.height), size(b.width, b.height));
+    field(fields, "Arrival", tile(a.spawn), tile(b.spawn));
+  }
+  const before = a && placements(live, a, routes), after = b && placements(draft, b, routes);
+  const layers: LayerChange[] = [];
+  for (const name of (before ?? after)!.keys()) {
+    const changes = compareLayer(name, before?.get(name) ?? [], after?.get(name) ?? []);
+    if (changes) layers.push(changes);
+  }
+  if (a && b) {
+    // Include raw grid-only changes, even on an unfinished import whose
+    // collision doesn't yet match its objects. No need to list each tile
+    // again when a floor is entirely new or has been removed.
+    const removed: Placement[] = [], added: Placement[] = [];
+    // Group runs on the same row instead of allocating one description per tile.
+    const width = Math.max(a.width, b.width);
+    for (let y = 0; y < Math.max(a.height, b.height); y++) {
+      const row = (x: number) => Number(!!b.solid[y]?.[x]) - Number(!!a.solid[y]?.[x]);
+      for (let x = 0; x < width;) {
+        const start = x, change = row(x++);
+        if (!change) continue;
+        while (x < width && row(x) === change) x++;
+        const w = x - start;
+        const note = tile({ x: start, y }) + (w === 1 ? "" : " to " + tile({ x: x - 1, y }) + " · " + w + " tiles");
+        (change > 0 ? added : removed).push(placement([start, y, w], note, { x: start, y, w, h: 1 }));
+      }
+    }
+    if (added.length || removed.length) layers.push({ label: "Collision", removed, added, reordered: false });
+    if (!fields.length && !layers.length) return;
+  }
+  return { id, live: a, draft: b, state: !a ? "Added" : !b ? "Removed" : "Changed", fields, layers };
+}
+
+/** Compare immutable plans without reading live occupants or editor state. */
+export function compareLayouts(live: BuildingJSON, draft: BuildingJSON): PlanComparison {
+  const fields: FieldChange[] = [];
+  field(fields, "Office", live.name, draft.name);
+  field(fields, "Plan ID", live.id, draft.id);
+  // Renaming a floor doesn't move the entrance.
+  const a = entryFloor(live), b = entryFloor(draft);
+  if (a?.id !== b?.id || a?.spawn.x !== b?.spawn.x || a?.spawn.y !== b?.spawn.y ||
+      (!a && !b && live.entryFloorId !== draft.entryFloorId)) {
+    fields.push({ label: "Entrance", live: entrance(live), draft: entrance(draft) });
+  }
+  field(fields, "New arrivals", policy(live), policy(draft));
+  const ids = new Set([live, draft].flatMap(plan => [...plan.floors].sort((a, b) => a.index - b.index).map(f => f.id)));
+  const floors: FloorChange[] = [];
+  const routes = new Map<Floor, FloorNavigation>();
+  for (const id of ids) {
+    const change = floorReview(live, draft, id, routes);
+    if (change) floors.push(change);
+  }
+  return { fields, floors };
+}
+
+type ActiveReader = (signal: AbortSignal) => Promise<{ building: unknown; revision?: number }>;
+
+/** Reads only a snapshot. There is deliberately no reference to a draft save
+ * token, a write endpoint or a live game session. */
+export class ComparisonRequest {
+  private pending?: AbortController;
+
+  constructor(private readonly load: ActiveReader) {}
+
+  cancel() {
+    this.pending?.abort();
+    this.pending = undefined;
+  }
+
+  async run(draft: BuildingJSON) {
+    this.cancel();
+    const current = this.pending = new AbortController();
+    try {
+      const result = await this.load(current.signal);
+      if (current.signal.aborted) return null;
+      const { revision } = result;
+      if (typeof revision !== "number" || !Number.isSafeInteger(revision) || revision < 1) {
+        throw new Error("Unversioned layout");
+      }
+      const live = new StudioDocument(result.building);
+      if (live.validate().length) throw new Error("Invalid live layout");
+      return { revision, changes: compareLayouts(live.plan, draft) };
+    } catch (error) {
+      if (current.signal.aborted) return null;
+      throw error;
+    } finally {
+      if (this.pending === current) this.pending = undefined;
+    }
+  }
+}

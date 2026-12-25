@@ -1,0 +1,108 @@
+.ms-tools [data-id="compare"] { width: 100%; margin-top: 4px; }
+.ms-tools details > div { max-height: max(105px, 100dvh - 124px); overflow: auto; overscroll-behavior: contain; }
+
+.ms-shell .ms-review {
+  margin: auto;
+  width: min(810px, calc(100vw - 24px));
+  max-width: none;
+  max-height: calc(100dvh - 30px);
+  padding: 0;
+  background: var(--base);
+  border: 1px solid #465365;
+  border-radius: 16px;
+  color: var(--ink);
+  overflow: auto;
+  overscroll-behavior: contain;
+  overflow-wrap: anywhere;
+  box-shadow: 0 20px 50px #0007;
+}
+.ms-review::backdrop { background: #050a10ba; }
+.ms-review-header, .ms-review-status, .ms-review-caption, .ms-review-picker, .ms-review-nav {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.ms-review-header { position: sticky; top: 0; z-index: 1; background: var(--base); padding: 15px 22px; }
+.ms-review h2 { font-size: 19px; margin: 0; letter-spacing: -.03em; }
+.ms-review-status { padding: 8px 22px; background: var(--surface); color: #dde4ed; }
+.ms-shell .ms-review-status button { color: var(--mint); background: transparent; }
+.ms-review-body { padding: 18px 22px 22px; }
+.ms-review-body:empty { display: none; }
+.ms-shell .ms-review-body h3 { font: 600 14px/1.4 "Segoe UI", system-ui, sans-serif; margin: 0 0 9px; color: var(--ink); text-transform: none; letter-spacing: normal; }
+.ms-review-fields {
+  display: grid;
+  grid-template-columns: minmax(105px, .53fr) minmax(0, 1fr) 14px minmax(0, 1fr);
+  align-items: baseline;
+  gap: 8px 13px;
+  font-size: 13px;
+  margin-bottom: 16px;
+}
+.ms-review-fields strong { font-weight: 500; color: var(--secondary); }
+.ms-review-fields span:nth-child(4n) { color: var(--mint); }
+.ms-review-identity { margin: 7px 0 14px; font-size: 12px; color: var(--secondary); }
+.ms-review-picker select { min-width: 0; flex: 1; }
+.ms-review-picker button { flex: none; }
+.ms-review-plans { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 14px; }
+.ms-review-card { display: flex; flex-direction: column; gap: 9px; font-size: 13px; color: var(--secondary); }
+.ms-review-caption { gap: 4px; font-variant-numeric: tabular-nums; }
+.ms-review [data-side="live"] strong { color: #ffac8c; }
+.ms-review [data-side="draft"] strong { color: var(--mint); }
+.ms-review-caption strong { display: inline-flex; align-items: center; gap: 7px; }
+.ms-review-caption strong::before { content: ""; width: 9px; height: 9px; background: currentColor; border-radius: 2px; }
+.ms-review-picture {
+  display: grid;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+  place-items: center;
+  height: clamp(150px, 31dvh, 275px);
+  padding: 9px;
+  background: radial-gradient(#253141 1px, transparent 1px) center / 14px 14px #10151c;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+.ms-shell .ms-review canvas {
+  position: static;
+  display: block;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  object-fit: contain;
+  image-rendering: pixelated;
+  cursor: auto;
+  touch-action: auto;
+}
+.ms-review-layers { margin-top: 18px; border-bottom: 1px solid var(--line); }
+.ms-review details { border-top: 1px solid var(--line); }
+.ms-review :is(summary, button, select, .ms-review-nav) { scroll-margin-top: 75px; }
+.ms-shell .ms-review summary {
+  display: flex;
+  border: 0;
+  background: none;
+  padding: 10px 9px;
+  justify-content: start;
+  gap: 10px;
+  list-style: none;
+}
+.ms-review summary::-webkit-details-marker { display: none; }
+.ms-review summary span { text-align: right; white-space: pre-wrap; color: var(--secondary); margin-left: auto; }
+.ms-review summary::before { content: ""; width: 6px; height: 6px; border-right: 2px solid; border-bottom: 2px solid; transform: rotate(-45deg); color: var(--secondary); }
+.ms-review details[open] summary::before { transform: rotate(45deg); }
+.ms-review-nav { font-variant-numeric: tabular-nums; font-size: 12px; padding: 8px 0; }
+.ms-review-item { display: grid; grid-template-columns: 72px minmax(0,1fr); font-size: 13px; gap: 8px; padding: 5px 0; }
+.ms-review-item strong { font-weight: 500; }
+.ms-review-items:not(:empty) { padding-bottom: 13px; }
+@media (max-width: 580px) {
+  .ms-shell .ms-review { width: 100vw; height: 100dvh; max-height: 100dvh; border: 0; border-radius: 0; }
+  .ms-review-header, .ms-review-status { padding: 8px 13px; }
+  .ms-review-status { font-size: 13px; }
+  .ms-review-body { padding: 15px 13px; }
+  .ms-review-plans, .ms-review-picker, .ms-review-nav { gap: 8px; }
+  .ms-review-picture { height: clamp(112px, 34vw, 184px); padding: 4px; }
+  .ms-review-card { font-size: 12px; }
+  .ms-review-fields { grid-template-columns: minmax(0,1fr) 15px minmax(0,1fr); gap: 5px 7px; }
+  .ms-review-fields strong { grid-column: 1 / -1; }
+  .ms-review-header h2 { font-size: 17px; }
+  .ms-review-caption span { font-size: 11px; }
+  .ms-review-caption { flex-wrap: wrap; }
+}
