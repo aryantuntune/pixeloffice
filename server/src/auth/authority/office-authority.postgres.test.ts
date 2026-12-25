@@ -2,6 +2,7 @@
 // Only an explicitly configured literal-local test DB is permitted. All DDL
 // and synthetic rows live in a fresh verified schema inside one rollback.
 import { createHash, randomBytes } from "node:crypto";
+import { performance } from "node:perf_hooks";
 import { readFile } from "node:fs/promises";
 import { Pool, type PoolClient, type QueryResultRow } from "pg";
 import { describe, expect, it } from "vitest";
@@ -62,7 +63,7 @@ describe.skipIf(!configured)("disposable local PostgreSQL office authority contr
       const repo = new PostgresOfficeAuthorityRepository(tx, fixtureIssuer, [owner]);
       stage = "exercise repository contract";
       const actor = await repo.recordVerifiedAdmission(owner);
-      const change = { actor: { subject: owner, revision: actor.revision }, target: member, expectedRevision: null, enabled: false };
+      const change = { actor: { subject: owner, revision: actor.revision, expiresAt: Date.now() + 60_000, expiresMono: Math.floor(performance.now()) + 60_000 }, target: member, expectedRevision: null, enabled: false };
       const block = await repo.change(change);
       expect(block.kind).toBe("changed");
       if (block.kind !== "changed") throw Error();
