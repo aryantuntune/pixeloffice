@@ -83,7 +83,7 @@ export function mountCompactViewport(hud: HTMLElement, game: HTMLElement, option
   notice.className = "compact-play-warning";
   notice.setAttribute("role","status");
   notice.hidden = true;
-  notice.textContent = "Not enough clear room to walk. Collapse Map or Team, or use the full-screen toggle.";
+  notice.textContent = "Not enough room to walk. Use the eye button to hide the HUD, or close Map or Team.";
   hud.append(notice);
 
   function lock(view = visualRect()) {

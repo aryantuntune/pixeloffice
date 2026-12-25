@@ -5425,7 +5425,10 @@ body.reduced-motion *::after {
 }
 #hud-root .compact-play-warning {
   position: absolute;
-  z-index: 24;
+  /* A tiny viewport has no unoccupied warning-sized region. Paint the
+     walking status above ordinary HUD controls (topbar:40), below the
+     recovery eye/Settings (50) and other session/modal overlays. */
+  z-index: 45;
   top: 50%;
   left: 50%;
   transform: translate(-50%, -50%);
@@ -5437,7 +5440,10 @@ body.reduced-motion *::after {
   border-radius: 10px;
   font-size: 12px;
   line-height: 1.4;
-  pointer-events: none;
+  max-height: max(0px, calc(100% - 16px));
+  overflow: auto;
+  /* Clicking this opaque status must not activate a control behind it. */
+  pointer-events: auto;
 }
 #hud-root .compact-play-warning[hidden] { display: none; }
 #hud-root.compact-office .hud-status-menu {

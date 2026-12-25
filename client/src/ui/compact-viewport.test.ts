@@ -179,6 +179,49 @@ describe("compact viewport session ownership",()=>{
     expect(currentPlay()).toEqual(first);
   });
 
+  it("keeps the tiny-viewport warning above ordinary controls and below the real HUD recovery toggle",async()=>{
+    // JSDOM does not paint or hit-test. Exercise the real Settings toggle
+    // and CSS stacking rule; a Chromium fixture verifies actual pixels/hits.
+    dimensionsLike(320,240);
+    const top=child("hud-topbar",()=>rect(12,12,240,116));
+    const chat=child("hud-chat",()=>rect(12,154,306,224));
+    const map=child("minimap collapsed",()=>rect(246,100,306,150));
+    const settings=mountSettings(hud,{onZoom:vi.fn(),onReducedMotion:vi.fn(),onHideNpcs:vi.fn(),
+      onShowTour:vi.fn(),onLocationSync:vi.fn(),onLocationRequest:vi.fn()});
+    const wrap=hud.querySelector<HTMLElement>(".settings-wrap")!;
+    const toggle=wrap.querySelector<HTMLButtonElement>(".hud-toggle-btn")!;
+    installBox(wrap,()=>rect(242,16,310,50));
+    installBox(toggle,()=>rect(242,16,278,50));
+    const style=document.createElement("style");
+    const selectors=[/\.hud-topbar\s*\{[^}]+\}/g,/\.settings-wrap\s*\{[^}]+\}/g,/#hud-root \.compact-play-warning\s*\{[^}]+\}/g];
+    const rules=selectors.map((r,i)=>Array.from(sheet.matchAll(r),m=>m[0]).find(rule=>i===2||rule.includes("z-index:")));
+    expect(rules.every(Boolean)).toBe(true);
+    style.textContent=rules.join("\n");
+    document.head.append(style);
+    const lock=vi.fn();
+    const handle=mountCompactViewport(hud,game,{resizeGame:vi.fn(),onInputLock:lock});
+    sessions.push(handle);
+    try{
+      const notice=hud.querySelector<HTMLElement>(".compact-play-warning")!;
+      expect(notice.hidden).toBe(false);
+      expect(notice.getAttribute("role")).toBe("status");
+      expect(notice.textContent).toContain("eye button");
+      expect(Number(getComputedStyle(notice).zIndex)).toBeGreaterThan(Number(getComputedStyle(top).zIndex));
+      expect(Number(getComputedStyle(notice).zIndex)).toBeLessThan(Number(getComputedStyle(wrap).zIndex));
+      expect(getComputedStyle(notice).pointerEvents).toBe("auto");
+      expect(lock).toHaveBeenLastCalledWith(true);
+      toggle.click();
+      expect(hud.classList.contains("hud-hidden")).toBe(true);
+      await vi.waitFor(()=>expect(notice.hidden).toBe(true));
+      expect(lock).toHaveBeenLastCalledWith(false);
+      // Tight status recurs if the user restores controls in the same space.
+      toggle.click();
+      await vi.waitFor(()=>expect(notice.hidden).toBe(false));
+      expect(lock).toHaveBeenLastCalledWith(true);
+      expect(chat.isConnected&&map.isConnected).toBe(true);
+    }finally{handle.destroy();settings.destroy();style.remove()}
+  });
+
   it("disables the exact compact HUD glide transition on measured controls, but not desktop",()=>{
     // JSDOM has no layout/animation clock; apply this exact CSS rule to actual
     // DOM nodes and check the cascade against a pre-existing decorative glide.
