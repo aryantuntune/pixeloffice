@@ -1,0 +1,102 @@
+import { describe, expect, it, vi } from "vitest";
+import { createDeploymentReadiness, type DeploymentServices } from "./readiness";
+
+const secret = "a1b2c3d40f9e8d7c6b5a49f82a6b7c3d9f01e8d26b3a9f827364c5d0e1b2a3c4";
+const enterprise = {
+  OFFICE_DEPLOYMENT_PROFILE: "enterprise",
+  TRUST_PROXY: "true",
+  JWT_SECRET: secret,
+};
+
+function services(overrides: Partial<DeploymentServices> = {}): DeploymentServices {
+  return {
+    authConfig: { authRequired: true, jwt: { ephemeral: false }, providers: new Map() },
+    greytHrAuth: null,
+    greytHrLoginConfig: null,
+    layouts: { ready: true },
+    ...overrides,
+  };
+}
+
+describe("deployment preflight and readiness", () => {
+  it.each([{}, { OFFICE_DEPLOYMENT_PROFILE: "demo" }])("preserves zero-config guest mode %j", env => {
+    const deps = services();
+    deps.authConfig.authRequired = false;
+    deps.authConfig.jwt.ephemeral = true;
+    const release = createDeploymentReadiness(env, deps);
+    expect(release.preflightErrors).toEqual([]);
+    expect(release.status()).toEqual({ ready: true, storageReady: true, admissionReady: true });
+  });
+
+  it("refuses an unrecognized profile instead of silently using demo", () => {
+    const release = createDeploymentReadiness({ OFFICE_DEPLOYMENT_PROFILE: "secret-typo" }, services());
+    expect(release.preflightErrors).toHaveLength(1);
+    expect(release.preflightErrors.join()).not.toContain("secret-typo");
+    expect(release.status().ready).toBe(false);
+  });
+
+  it("refuses open administration, ephemeral/unsafe keys, and missing reverse proxy configuration", () => {
+    const deps = services();
+    deps.authConfig.authRequired = false;
+    deps.authConfig.jwt.ephemeral = true;
+    const release = createDeploymentReadiness({ OFFICE_DEPLOYMENT_PROFILE: "enterprise", JWT_SECRET: "fixture-key-value" }, deps);
+    expect(release.preflightErrors).toHaveLength(3);
+    expect(release.preflightErrors.join()).not.toContain("fixture-key-value");
+    expect(release.status().ready).toBe(false);
+  });
+
+  it.each(["", "a".repeat(64), "0123456789abcdef".repeat(4), " z".repeat(32)])("refuses malformed and repeating signing placeholders", key => {
+    expect(createDeploymentReadiness({ ...enterprise, JWT_SECRET: key }, services()).preflightErrors).toHaveLength(1);
+  });
+
+  it("both legacy and enterprise require an actually configured sign-in method when auth is required", () => {
+    for (const env of [{}, enterprise]) {
+      const release = createDeploymentReadiness(env, services());
+      expect(release.preflightErrors).toEqual([]);
+      expect(release.status()).toEqual({ ready: false, storageReady: true, admissionReady: false });
+    }
+  });
+
+  it("uses the effective company status (including its actual storage capability) and the current layout gate", () => {
+    let enabled = false;
+    let storage = true;
+    const status = vi.fn(() => ({ enabled }));
+    const release = createDeploymentReadiness(enterprise, services({
+      companySignIn: { status },
+      layouts: { get ready() { return storage; } },
+    }));
+    expect(release.preflightErrors).toEqual([]);
+    expect(release.status()).toEqual({ ready: false, storageReady: true, admissionReady: false });
+    enabled = true;
+    expect(release.status()).toEqual({ ready: true, storageReady: true, admissionReady: true });
+    storage = false;
+    expect(release.status()).toEqual({ ready: false, storageReady: false, admissionReady: true });
+    expect(status).toHaveBeenCalledTimes(3);
+  });
+
+  it.each(["oauth", "hr"])("never certifies mixed enterprise admission if an unverified %s path is exposed", mode => {
+    const deps = services({ companySignIn: { status: () => ({ enabled: true }) } });
+    if (mode === "oauth") deps.authConfig.providers = new Map([["legacy-provider", {}]]);
+    else {
+      deps.greytHrAuth = {};
+      deps.greytHrLoginConfig = {};
+    }
+    const release = createDeploymentReadiness(enterprise, deps);
+    expect(release.preflightErrors).toHaveLength(1);
+    expect(release.status().ready).toBe(false);
+  });
+
+  it.each(["oauth", "hr"])("preserves a valid configured legacy %s alternative when company sign-in is unavailable", mode => {
+    const deps = services({ companySignIn: { status: () => { throw Error("fixture-private"); } } });
+    if (mode === "oauth") deps.authConfig.providers = new Map([["legacy-provider", {}]]);
+    else {
+      deps.greytHrAuth = {};
+      deps.greytHrLoginConfig = {};
+    }
+    expect(createDeploymentReadiness({}, deps).status().ready).toBe(true);
+  });
+
+  it("does not equate an HR config without a mounted login service to an available method", () => {
+    expect(createDeploymentReadiness({}, services({ greytHrLoginConfig: {} })).status().ready).toBe(false);
+  });
+});

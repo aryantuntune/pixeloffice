@@ -355,7 +355,9 @@ has stopped before removing its exact registration.
 Use `GET /api/ready` to decide whether to route office traffic. A configured
 database fallback serves a separate temporary office with a 503 readiness
 response. `GET /api/health` reports liveness and includes a `ready` flag.
-An intentional zero-config launch remains ready.
+An intentional zero-config launch remains ready. When authenticated entry is
+required, readiness also requires an available locally configured sign-in method;
+it does not make a live request to your identity provider.
 
 Multiple provider identities may share one mailbox. Profiles and permissions
 stay separate. A fresh sign-in with a trusted address enables external
@@ -480,6 +482,14 @@ A test of committed state across connections needs its own disposable database.
 
 ### Docker
 
+For a **local demo**, explicitly set `OFFICE_DEPLOYMENT_PROFILE=demo` in the local
+`.env` file. This can permit guest entry and open administration; do not expose
+that office publicly. Existing unprofiled deployments retain their prior
+authentication settings for compatibility.
+
+For an organization, follow [enterprise deployment preflight](docs/enterprise-deployment.md).
+Set the enterprise profile and configure its admission policy **before** allowing access.
+
 ```bash
 docker build --platform linux/amd64 -t djdiptayan/pixeloffice:latest .
 docker push djdiptayan/pixeloffice:latest
@@ -532,15 +542,25 @@ docker run -d \
 echo "Container restarted successfully."
 ```
 
-Example `pixeloffice.env` values for this host:
+For an organization, start with the secure profile below, not the demo profile.
+Complete the company provider registration, admission policy and fresh secret
+as described in the [enterprise deployment guide](docs/enterprise-deployment.md).
+The placeholders below are not a working provider registration; do not admit staff
+until the checks in that guide pass.
 
 ```env
+OFFICE_DEPLOYMENT_PROFILE=enterprise
+AUTH_REQUIRED=true
+# Supply a freshly generated value privately: openssl rand -hex 32
+JWT_SECRET=
 PORT=2567
-CLIENT_APP_URL=https://pixeloffice.app/app
-OAUTH_REDIRECT_BASE=https://pixeloffice.app
-CORS_ORIGINS=https://pixeloffice.app,https://www.pixeloffice.app
+CLIENT_APP_URL=https://office.example.org/app
+OAUTH_REDIRECT_BASE=https://office.example.org
+CORS_ORIGINS=https://office.example.org
 TRUST_PROXY=true
 SERVE_CLIENT=true
+OIDC_ENABLED=true
+# Complete your provider's issuer, client credentials and assignment policy.
 ```
 
 The VM startup metadata runs this script after reboot, so the app should come back
@@ -556,7 +576,7 @@ Useful VM commands:
 ./start-pixeloffice.sh
 docker logs -f pixeloffice
 docker ps
-curl http://127.0.0.1:2567/api/health
+curl --fail http://127.0.0.1:2567/api/ready
 ```
 
 ### Caddy and Cloudflare

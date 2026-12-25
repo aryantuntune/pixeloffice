@@ -15,6 +15,7 @@ import {
   type ToastPayload,
 } from "@pixeloffice/shared";
 import { container } from "../container";
+import { createDeploymentReadiness, type DeploymentReadiness } from "../deployment/readiness";
 import { EventCreationPaused, isSocialEventType } from "../events/event.service";
 import { bearerToken, createAdminGuard, requireAuth, sessionOf } from "../auth/middleware";
 import { MeetingRequestError } from "../meetings/scheduler";
@@ -30,7 +31,9 @@ const EVENT_TITLES: Record<SocialEventType, string> = {
   TOWN_HALL: "Town Hall",
 };
 
-export function createAdminRouter(): Router {
+export function createAdminRouter(
+  deployment: DeploymentReadiness = createDeploymentReadiness(process.env, container),
+): Router {
   const router = Router();
 
   // Admin-only gate. NO-OP when AUTH_REQUIRED is unset (dev console stays open);
@@ -45,13 +48,13 @@ export function createAdminRouter(): Router {
   // GET /api/health -------------------------------------------------------
   // Always open: container/load-balancer probes must never require a token.
   router.get("/health", (_req: Request, res: Response) => {
-    res.set("Cache-Control", "no-store").json({ ok: true, ready: container.layouts.ready });
+    res.set("Cache-Control", "no-store").json({ ok: true, ready: deployment.status().ready });
   });
 
   // A configured fallback can serve its own temporary office but must not
   // receive traffic intended for a registered, durable office.
   router.get("/ready", (_req: Request, res: Response) => {
-    const ready = container.layouts.ready;
+    const ready = deployment.status().ready;
     res.set("Cache-Control", "no-store").status(ready ? 200 : 503).json({ ready });
   });
 
