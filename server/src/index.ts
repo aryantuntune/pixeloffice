@@ -40,6 +40,7 @@ import { requestErrorHandler } from "./http/request-error";
 import { createOfficeRateLimiter } from "./http/rate-limit";
 import { mountStaticClient, shouldServeClient } from "./http/static-client";
 import { installShutdown } from "./lifecycle/shutdown";
+import { StartupBind } from "./lifecycle/startup-bind";
 import { emailForName } from "./integrations/hr/mock-greythr.adapter";
 import { container, initContainer } from "./container";
 import { createDeploymentReadiness, trustProxyEnabled } from "./deployment/readiness";
@@ -267,22 +268,20 @@ async function main(): Promise<void> {
   }
   gameServer.define(ROOM_NAME, OfficeRoom);
 
-  // Keep the binding visible without disclosing host addresses.
-  httpServer.listen(PORT, () => {
-    console.log(`[PixelOffice] listening on all interfaces, port ${PORT} (ws room "${ROOM_NAME}", REST under /api)`);
-  });
-
   // Graceful shutdown: broadcast a restart toast, drain Colyseus, close HTTP,
   // and end any datastore connections (best-effort), with an 8s hard-exit
   // failsafe (Reliability: recover from service restarts).
   // Colyseus 0.15 may resolve gracefullyShutdown even on an internal error.
   // The final callback runs only after rooms and transport have shut down.
+  const binding = new StartupBind();
   let drained = false;
   gameServer.onShutdown(() => { drained = true; });
-  installShutdown({
+  const shutdown = installShutdown({
     layouts: {
       beginDrain: () => container.layouts.beginDrain(),
-      transportDrained: () => drained,
+      // If a signal cancelled a pending bind without a terminal event, do
+      // not infer that no admission happened from `server.listening`.
+      transportDrained: () => drained && binding.settled,
       releaseAfterDrain: () => container.layouts.releaseAfterDrain(),
     },
     gameServer,
@@ -290,6 +289,23 @@ async function main(): Promise<void> {
     getRoom: () => container.registry.room,
     closables: container.shutdownResources,
   });
+
+  // Register the drain owner before listen and await the actual Node outcome.
+  // The shared transport can consume an emitted bind error without rejecting
+  // main. A known startup failure must never become a successful boot exit.
+  const listening = await binding.listen(httpServer, PORT, () => {
+    process.exitCode = 1;
+    console.error("[PixelOffice] Server could not bind its listener; check the configured port.");
+    void shutdown.startupFailure();
+  });
+  if (!listening) {
+    await shutdown.startupFailure();
+    return;
+  }
+  if (!shutdown.started) {
+    // Keep the confirmed binding visible without disclosing host addresses.
+    console.log(`[PixelOffice] listening on all interfaces, port ${PORT} (ws room "${ROOM_NAME}", REST under /api)`);
+  }
 }
 
 void main().catch(error => {

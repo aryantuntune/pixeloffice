@@ -64,7 +64,10 @@ const required = new Map([
     "rejects noncanonical search path and temporary shadows without reading the temporary relation",
   ]],
   ["src/deployment/admission-gate.test.ts", ["blocks actual HTTP, matchmaking and raw websocket upgrades", "lingering open permit"]],
-  ["src/deployment/startup-durable.postgres.test.ts", ["held migration startup", "held identity startup", "held layout startup"]],
+  ["src/deployment/startup-durable.postgres.test.ts", ["held migration startup", "held identity startup", "held layout startup",
+    "refuses an occupied port, retires its own registration and successfully retries with sole authority",
+    "preserves an unrelated confirmed process token on occupied-port startup failure",
+    "retires its own registration after a synchronous invalid listener port exception"]],
 ]);
 export function verifyPostgresReport(report) {
   if (report?.success !== true || !Array.isArray(report.testResults) || report.numTotalTests < 1 ||
