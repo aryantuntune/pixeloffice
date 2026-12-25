@@ -2,7 +2,10 @@
 -- persistent office schema, never run automatically on startup. No legacy
 -- Redis grants are copied. Old-revision grants cannot be used after offboard.
 CREATE TABLE office_calendar_grants (
-  subject text PRIMARY KEY REFERENCES office_subject_authority(subject) ON DELETE RESTRICT,
+  -- Cross-table binding is checked under the authority lock in every operation.
+  -- A foreign key introduces RI triggers prohibited by the exact authority
+  -- schema attestation; do not weaken that prior contract.
+  subject text PRIMARY KEY CHECK (char_length(subject) BETWEEN 1 AND 686),
   authority_revision bigint NOT NULL CHECK (authority_revision > 0),
   state_version text NOT NULL CHECK (state_version ~ '^[A-Za-z0-9_-]{43}$'),
   intent_id text CHECK (intent_id ~ '^[A-Za-z0-9_-]{43}$'),

@@ -9,6 +9,7 @@ import { testPostgresConfig } from "../../persistence/postgres-test-config";
 import { companyId } from "../company/identity";
 import { PostgresAuthorityTransactions, PostgresOfficeAuthorityRepository, type OfficeAccess,
   type AuthorityClient, type AuthorityPool } from "../authority/office-authority.repository";
+import { inspectOfficeAuthoritySchema } from "../authority/office-authority-schema";
 import { PostgresOwnedCalendarGrants, PostgresCalendarGrantTransactions,
   type CalendarGrantMutation, type CalendarGrantOwner } from "./owned-calendar-grants";
 
@@ -32,12 +33,12 @@ const ok = (result: CalendarGrantMutation) => {
 };
 const reviewed = [
   ["office-authority.sql", "5766a09b2fb33a199665aa33a9844ba484144133efbad0c73c3d7574c64ccc03"],
-  ["office-calendar-grants.sql", "ca9eb02ec92bd205ebb24ff9aea0429e00a2fd17c0010e536c5ef8da09866953"],
+  ["office-calendar-grants.sql", "59f19e49ffcba1af7e2001d8e63bff3ca5ab6baf25f826c0ac4fb418f870b235"],
 ] as const;
 interface Hooks { started?(statement: string): void; finished?(statement: string): void }
 
 async function fixture(exercise: (store: PostgresOwnedCalendarGrants, authority: PostgresOfficeAuthorityRepository,
-  pool: Pool, schema: string, hooks: Hooks) => Promise<void>) {
+  pool: Pool, schema: string, hooks: Hooks, authorityTx: PostgresAuthorityTransactions) => Promise<void>) {
   const config = testPostgresConfig(configured!);
   if (!["127.0.0.1","::1"].includes(config.host ?? "") ||
       !/^pixeloffice_authority_test_[a-z0-9_]+$/.test(config.database ?? "")) throw Error("Requires a separate disposable authority test DB");
@@ -47,7 +48,7 @@ async function fixture(exercise: (store: PostgresOwnedCalendarGrants, authority:
     return data;
   }));
   const schema = "pocal_" + randomBytes(12).toString("hex");
-  const pool = new Pool({ ...config, max: 4, options: "-c search_path="+schema+",pg_catalog,pg_temp",
+  const pool = new Pool({ ...config, max: 4, options: "-c search_path="+schema+",pg_temp",
     connectionTimeoutMillis: 8000, query_timeout: 15000, statement_timeout: 12000, lock_timeout: 8000 });
   pool.on("error", () => {});
   pool.on("connect", c => c.on("error", () => {}));
@@ -85,11 +86,12 @@ async function fixture(exercise: (store: PostgresOwnedCalendarGrants, authority:
         release: destroy => { clients.delete(c); c.release(destroy); },
       };
     }};
-    const authority = new PostgresOfficeAuthorityRepository(new PostgresAuthorityTransactions(adapter), issuer, [officeOwner]);
+    const authorityTx = new PostgresAuthorityTransactions(adapter);
+    const authority = new PostgresOfficeAuthorityRepository(authorityTx, issuer, [officeOwner]);
     const store = new PostgresOwnedCalendarGrants(new PostgresCalendarGrantTransactions(adapter),
       { schema, issuer, officeNamespace: "fixture-office", encryptionSecret: secret });
     stage = "exercise contract";
-    await exercise(store, authority, pool, schema, hooks);
+    await exercise(store, authority, pool, schema, hooks, authorityTx);
   } catch (e) {
     if (e instanceof Error && e.name === "AssertionError") throw e;
     throw Error("Disposable Calendar grant PostgreSQL fixture: "+stage);
@@ -100,6 +102,45 @@ async function fixture(exercise: (store: PostgresOwnedCalendarGrants, authority:
 }
 
 describe.skipIf(!configured)("disposable PostgreSQL owned Calendar grant contract", () => {
+  it("installs both reviewed migrations while preserving the unchanged exact authority schema attestation", () => fixture(async (_store, authority, _pool, schema, _hooks, tx) => {
+    expect(await inspectOfficeAuthoritySchema(tx,schema)).toEqual({ready:true});
+    await authority.recordVerifiedAdmission(member);
+    expect(await inspectOfficeAuthoritySchema(tx,schema)).toEqual({ready:true});
+  }), 20000);
+
+  it("skips orphan candidates with a bounded cursor and never reattaches an old grant after fresh admission", () => fixture(async (store, authority, pool, schema) => {
+    const [first, second] = [member,member2].sort();
+    const firstAccess=await authority.recordVerifiedAdmission(first);
+    const old=owner(firstAccess), live=owner(await authority.recordVerifiedAdmission(second));
+    for (const o of [old,live]) {
+      const attempt=intent();ok(await store.begin(o,null,attempt));ok(await store.install(o,attempt.id,token1));
+    }
+    const accepted=await store.readGrant(first);
+    const pending=intent(), status=ok(await store.status(old));
+    ok(await store.begin(old,status.version,pending));
+    // Adversarial deletion is deliberately NOT an application path. Only
+    // this synthetic disposable fixture may delete a test authority row.
+    await pool.query('DELETE FROM "'+schema+'".office_subject_authority WHERE subject=$1',[first]);
+    expect(await store.readGrant(first)).toBeNull();
+    expect(await store.status(old)).toEqual({kind:"denied"});
+    expect(await store.install(old,pending.id,token2)).toEqual({kind:"denied"});
+    expect(await store.retireGrant(first,accepted!.version)).toBe(false);
+    const orphan=await store.connectedSubjects(null,1);
+    expect(orphan).toEqual({subjects:[],next:first});
+    expect(await store.connectedSubjects(orphan.next,1)).toEqual({subjects:[second],next:null});
+    const freshAccess=await authority.recordVerifiedAdmission(first);
+    expect(BigInt(freshAccess.revision)).toBeGreaterThan(BigInt(firstAccess.revision));
+    const fresh=owner(freshAccess);
+    expect(await store.readGrant(first)).toBeNull();
+    expect(await store.status(old)).toEqual({kind:"denied"});
+    expect(await store.install(old,pending.id,token2)).toEqual({kind:"denied"});
+    expect(ok(await store.status(fresh))).toEqual({connected:false,version:null});
+    const reconnect=intent();ok(await store.begin(fresh,null,reconnect));ok(await store.install(fresh,reconnect.id,token2));
+    expect((await store.readGrant(first))?.refreshToken).toBe(token2.refreshToken);
+    expect((await store.readGrant(first))?.version).not.toBe(accepted?.version);
+    expect(await store.retireGrant(first,accepted!.version)).toBe(false);
+  }), 20000);
+
   it("atomically binds accepted grants to stable subject and latest owner-specific intent, denies stale disconnect", () => fixture(async (store, authority, pool, schema) => {
     const access = await authority.recordVerifiedAdmission(member);
     const a = owner(access), b = owner(access), other = owner(await authority.recordVerifiedAdmission(member2));

@@ -10,9 +10,13 @@ production migration, provider authorization or revocation is performed.
 
 Apply the reviewed `server/db/office-calendar-grants.sql` manually, in a
 transaction in the already attested private persistent office schema **after**
-`office-authority.sql`. Verify that the current schema and foreign key resolve
-to the intended authority table. A dedicated catalog/privilege attestation
-for this table, index, constraint and foreign key is still required before
+`office-authority.sql`. Verify that the current schema resolves to the intended authority table.
+A cross-table foreign key would add internal RI triggers to the authority
+table, which the existing exact authority attestation deliberately rejects.
+This slice instead enforces cross-table binding with the current authority
+row lock and revision in the same transaction; it does not weaken the
+existing attestation. A dedicated catalog/privilege attestation
+for this table, index and constraints is still required before
 wiring startup or capability readiness. No automatic schema mutation. Use a
 bounded PG pool with verified TLS and only reviewed runtime grants; runtime
 grant methods require SELECT and the DML/row-lock privileges used by these
@@ -31,8 +35,15 @@ A disabled subject or an authority revision change makes the old grant
 unreadable and removes it from the connected index without needing a cached
 logout callback. Re-enable requires explicit new consent. No stale encrypted
 grant is reattached to the new revision; old row material is overwritten only
-on a fresh authorized enrollment. Retention/purge policy requires separate
-operator review.
+on a fresh authorized enrollment. No runtime authority DELETE exists. An orphan (for example from an
+unsupported external deletion) is inert; a re-admitted subject gets a fresh
+monotonic authority revision, and the old grant is never restored. Retention
+and purge policy require separate operator review: coordinated backup/restore
+of authority table, revision sequence and grant table from one consistent
+snapshot; never roll back the sequence alone or reuse old revisions. Purge
+only through a reviewed maintenance transaction with admission closed and
+exact subject/revision verification, not an automatic delete on an uncertain
+store/authority read.
 
 Three independent opaque versions have distinct purposes:
 
@@ -90,8 +101,12 @@ remains unchanged until separately reviewed cutover.
 
 The connected index is a bounded query of the **same accepted grant row**
 joined against the current enabled authority revision, not a separately
-mutable set. Pagination returns an opaque-in-use stable subject cursor to the
-private caller (never a public list). A bounded full-census consumer must
+mutable set. Pagination bounds the raw candidate page before the authority join, then
+returns only eligible subjects and advances the private cursor over stale or
+orphan candidates. A page with zero usable subjects can still have a next
+cursor. The candidate limit and short statement timeout bound a failed scan;
+physical query planner work is not promised. The stable subject cursor is
+private, never a public list. A bounded full-census consumer must
 treat incomplete/unavailable scans as unknown; this is not a cross-page
 snapshot guarantee. The adapter must fence every cached bearer/event version
 and conditional retirement against current storage and local authority;
@@ -104,8 +119,9 @@ or provider-side revocation claim.
 Unit tests exercise strict AES-GCM identity/version binding, malformed/wrong
 keys, pending replay and stale CAS, local guard retirement, stalled-wall
 expiry and sanitized uncertain COMMIT at the scripted query boundary. The
-new five-case disposable PostgreSQL 16 fixture is mandatory in
-`postgres-contract` CI (zero skipped): real accepted-vs-pending atomic CAS,
+new seven-case disposable PostgreSQL 16 fixture is mandatory in
+`postgres-contract` CI (zero skipped): preserved unchanged authority attestation, inert orphan/re-admission and
+bounded cursor, real accepted-vs-pending atomic CAS,
 multi-connection contention, offboard/re-enable and paged index, rollback
 on held owner retirement, and corrupt encrypted grant failure. It uses only
 the dedicated synthetic authority test DB, not application configuration.

@@ -16,6 +16,8 @@ const expectations = {
   ],
   "src/auth/authority/office-authority-contention.postgres.test.ts": ["real concurrent owner changes", "rolled-back authority write"],
   "src/auth/calendar/owned-calendar-grants.postgres.test.ts": [
+    "installs both reviewed migrations while preserving the unchanged exact authority schema attestation",
+    "skips orphan candidates with a bounded cursor and never reattaches an old grant after fresh admission",
     "atomically binds accepted grants to stable subject and latest owner-specific intent, denies stale disconnect",
     "atomically excludes disabled and superseded authority revisions from grants and paged index",
     "rolls back a real grant write when the initiating owner retires before commit dispatch",

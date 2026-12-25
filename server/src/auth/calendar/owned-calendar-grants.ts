@@ -314,20 +314,38 @@ export class PostgresOwnedCalendarGrants implements OwnedCalendarGrants {
     if (after !== null) this.assertSubject(after);
     if (!Number.isSafeInteger(limit) || limit < 1 || limit > MAX_PAGE) throw new CalendarGrantUnavailable();
     return this.tx.transaction(async db => {
-      const { rows } = await db.query(`SELECT g.subject FROM ${this.table} g JOIN ${this.authorityTable} a
-        ON a.subject=g.subject AND a.revision=g.authority_revision
-        WHERE a.enabled AND g.grant_version IS NOT NULL AND pg_catalog.starts_with(g.subject,$1)
-        AND ($2::text IS NULL OR g.subject COLLATE "C" > $2::text COLLATE "C")
-        ORDER BY g.subject COLLATE "C" LIMIT $3`, [this.prefix, after, limit + 1]);
+      // Bound the candidate page before checking authority. Stale/offboarded
+      // or orphaned encrypted rows never need an unbounded seek for active
+      // identities; an empty usable page may still have a continuation.
+      // Canonical issuer prefix ends in "."; "/" is its exclusive C-order
+      // upper bound. The partial grant index supports this range/order.
+      const upper = this.prefix.slice(0, -1) + "/";
+      const { rows } = await db.query(`WITH candidates AS MATERIALIZED (
+        SELECT g.subject, g.authority_revision FROM ${this.table} g
+        WHERE g.grant_version IS NOT NULL
+          AND g.subject COLLATE "C" >= $1::text COLLATE "C"
+          AND g.subject COLLATE "C" < $2::text COLLATE "C"
+          AND ($3::text IS NULL OR g.subject COLLATE "C" > $3::text COLLATE "C")
+        ORDER BY g.subject COLLATE "C" LIMIT $4
+      ) SELECT c.subject, (a.subject IS NOT NULL) AS connected FROM candidates c
+        LEFT JOIN ${this.authorityTable} a
+          ON a.subject=c.subject AND a.revision=c.authority_revision AND a.enabled
+        ORDER BY c.subject COLLATE "C"`, [this.prefix, upper, after, limit + 1]);
       if (!Array.isArray(rows) || rows.length > limit + 1) throw new CalendarGrantUnavailable();
       let previous = after;
       const subjects: string[] = [];
-      for (const row of rows) {
-        if (!row || typeof row.subject !== "string" || (previous !== null && row.subject <= previous)) throw new CalendarGrantUnavailable();
+      let cursor: string | null = null;
+      for (const [i, row] of rows.entries()) {
+        if (!row || typeof row.subject !== "string" || typeof row.connected !== "boolean" ||
+            (previous !== null && row.subject <= previous)) throw new CalendarGrantUnavailable();
         this.assertSubject(row.subject);
-        subjects.push(row.subject); previous = row.subject;
+        previous = row.subject;
+        if (i < limit) {
+          cursor = row.subject;
+          if (row.connected) subjects.push(row.subject);
+        }
       }
-      return { subjects: subjects.slice(0, limit), next: subjects.length > limit ? subjects[limit - 1] : null };
+      return { subjects, next: rows.length > limit ? cursor : null };
     });
   }
 }

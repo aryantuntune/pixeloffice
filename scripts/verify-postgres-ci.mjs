@@ -17,6 +17,8 @@ const required = new Map([
   ]],
   ["src/auth/authority/office-authority-contention.postgres.test.ts", ["real concurrent owner changes", "rolled-back authority write"]],
   ["src/auth/calendar/owned-calendar-grants.postgres.test.ts", [
+    "installs both reviewed migrations while preserving the unchanged exact authority schema attestation",
+    "skips orphan candidates with a bounded cursor and never reattaches an old grant after fresh admission",
     "atomically binds accepted grants to stable subject and latest owner-specific intent, denies stale disconnect",
     "atomically excludes disabled and superseded authority revisions from grants and paged index",
     "rolls back a real grant write when the initiating owner retires before commit dispatch",
@@ -36,7 +38,7 @@ export function verifyPostgresReport(report) {
     const file = report.testResults.find(entry => String(entry.name).replaceAll("\\", "/").endsWith("/" + path));
     const cases = file?.assertionResults;
     const minimum = path.endsWith("/office-authority-schema.postgres.test.ts") ? 20 :
-      path.endsWith("/owned-calendar-grants.postgres.test.ts") ? 5 : 1;
+      path.endsWith("/owned-calendar-grants.postgres.test.ts") ? 7 : 1;
     if (!Array.isArray(cases) || cases.length < minimum || cases.some(result => result.status !== "passed") ||
         markers.some(marker => !cases.some(result => String(result.fullName).includes(marker)))) {
       throw Error("Missing executed PostgreSQL coverage: " + path);

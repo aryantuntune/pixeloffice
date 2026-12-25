@@ -168,3 +168,19 @@ describe("owned Calendar repository state transitions (scripted DB boundary)", (
     await expect(store.status(fresh)).rejects.toThrow(CalendarGrantUnavailable);
   });
 });
+
+describe("bounded connected-grant candidate paging", () => {
+  it("advances a private cursor over an orphan even when the usable page is empty", async () => {
+    const other = companyId(issuer, "another"), [orphan, active] = [subject,other].sort();
+    let statement = "", params: readonly unknown[] | undefined;
+    const store = new PostgresOwnedCalendarGrants({ transaction: async operate => operate({
+      query: async <R extends QueryResultRow>(sql: string, p?: readonly unknown[]) => {
+        statement=sql;params=p;
+        return {rows:[{subject:orphan,connected:false},{subject:active,connected:true}] as unknown as R[]};
+      },
+    }) }, { schema:"office_fixture",issuer,officeNamespace:"office-a",encryptionSecret:secret });
+    expect(await store.connectedSubjects(null,1)).toEqual({subjects:[],next:orphan});
+    expect(statement).toMatch(/WITH candidates AS MATERIALIZED[\s\S]*LIMIT \$4[\s\S]*LEFT JOIN/);
+    expect(params?.slice(2)).toEqual([null,2]);
+  });
+});
