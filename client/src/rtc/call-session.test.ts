@@ -30,12 +30,12 @@ describe("admitted calls", () => {
     session.restore();
     session.state(state(3, "different"));
     session.request(send);
-    expect(send).toHaveBeenLastCalledWith({ pageGeneration: 1 });
+    expect(send).toHaveBeenLastCalledWith({ pageGeneration: 1, operationId: 1, expected: null });
     session.state(state(4, "late"));
     expect(manager.join).not.toHaveBeenCalled();
     expect(events.sendLeave.mock.calls).toEqual(["old", "different", "late"]
       .map(membership => [{ callId: "room", membership }]));
-    session.state({ ...state(5, "new"), pageGeneration: 1 });
+    session.state({ ...state(5, "new"), pageGeneration: 1, operationId: 1 });
     session.state(state(6, "new"));
     expect(manager.join).toHaveBeenCalledOnce();
     expect(manager.join).toHaveBeenCalledWith("room", "video", "new");
@@ -45,12 +45,81 @@ describe("admitted calls", () => {
     session.request(send);
     session.state({ ...state(7, "prior"), pageGeneration: 1 });
     expect(manager.join).toHaveBeenCalledOnce();
-    session.state({ ...state(8, "current"), pageGeneration: 2 });
+    session.state({ ...state(8, "current"), pageGeneration: 2, operationId: 2 });
     expect(manager.join).toHaveBeenCalledTimes(2);
     session.destroy();
     session.restore();
     session.request(send);
     expect(send).toHaveBeenCalledTimes(3);
+  });
+
+  it("serializes restored choices and rejects another operation in the same page", () => {
+    const { session, manager, events } = setup();
+    const send = vi.fn();
+    session.suspend();
+    session.restore();
+    const page = { pageGeneration: 1 };
+    expect(session.request(send)).toBe(true);
+    expect(session.request(send)).toBe(false);
+    session.decision({ ...page, operationId: 2, outcome: "rejected" });
+    expect(session.request(send)).toBe(false);
+    session.state({ ...state(1, "other"), ...page, operationId: 2 });
+    expect(manager.join).not.toHaveBeenCalled();
+    expect(events.sendLeave).toHaveBeenCalledWith({ callId: "room", membership: "other" });
+    session.decision({ ...page, operationId: 1, outcome: "rejected" });
+    expect(session.request(send)).toBe(true);
+    session.state({ ...state(2, "late"), ...page, operationId: 1 });
+    expect(manager.join).not.toHaveBeenCalled();
+    session.state({ ...state(3, "mine"), ...page, operationId: 2 });
+    expect(manager.join).toHaveBeenCalledOnce();
+    expect(session.request(send)).toBe(true);
+    expect(send).toHaveBeenLastCalledWith({
+      ...page, operationId: 3, expected: { callId: "room", kind: "video", membership: "mine" },
+    });
+    session.decision({ ...page, operationId: 3, outcome: "unchanged" });
+    expect(session.request(send)).toBe(true);
+    expect(manager.join).toHaveBeenCalledOnce();
+    expect(manager.leave).not.toHaveBeenCalled();
+    session.destroy();
+  });
+
+  it("retires an unobserved seat without capture and requires a fresh explicit action", () => {
+    const { session, manager, events } = setup();
+    const send = vi.fn();
+    session.suspend();
+    session.restore();
+    session.request(send);
+    const command = { pageGeneration: 1, operationId: 1 };
+    const current = { callId: "room", membership: "unseen" };
+    session.decision({ ...command, outcome: "stale", current });
+    session.decision({ ...command, outcome: "stale", current });
+    session.state({ ...state(1, "unseen"), ...command });
+    expect(events.sendLeave.mock.calls).toEqual([[current]]);
+    expect(manager.join).not.toHaveBeenCalled();
+    session.request(send);
+    session.state({ ...state(2, "fresh"), ...command, operationId: 2 });
+    expect(manager.join).toHaveBeenCalledOnce();
+    expect(manager.join).toHaveBeenCalledWith("room", "video", "fresh");
+    session.destroy();
+  });
+
+  it("does not admit a timed-out decision or a late response after a new click", () => {
+    vi.useFakeTimers();
+    try {
+      const { session, manager, events } = setup();
+      const send = vi.fn();
+      session.suspend();
+      session.restore();
+      session.request(send);
+      vi.advanceTimersByTime(10_001);
+      expect(session.request(send)).toBe(true);
+      session.state({ ...state(1, "expired"), pageGeneration: 1, operationId: 1 });
+      expect(manager.join).not.toHaveBeenCalled();
+      expect(events.sendLeave).toHaveBeenCalledOnce();
+      session.suspend();
+      expect(vi.getTimerCount()).toBe(0);
+      session.destroy();
+    } finally { vi.useRealTimers(); }
   });
 
   it("retains a pending invitation without starting or interrupting another call", () => {

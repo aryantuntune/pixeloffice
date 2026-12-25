@@ -1,5 +1,7 @@
 import { randomUUID } from "node:crypto";
-import type { RtcCallKind, CallEndReason, CallAnswer, RtcSignalC2S, RtcSignalS2C } from "@pixeloffice/shared";
+import type {
+  CallAnswer, CallCommand, CallDecisionS2C, CallEndReason, CallPage, RtcCallKind, RtcSignalC2S, RtcSignalS2C,
+} from "@pixeloffice/shared";
 
 export interface CallSession {
   id: string;
@@ -23,6 +25,16 @@ export interface CallEffect {
   notice: Array<{ to: string; kind: "declined" | "full" | "unavailable"; about?: string }>;
   /** roomKeys whose bound call appeared/disappeared: refresh S2C.ROOM_CALL for occupants. */
   rooms: string[];
+}
+
+interface CallTransition {
+  effect: CallEffect;
+  admission?: CallPage;
+  decision?: CallDecisionS2C;
+}
+
+function positive(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value > 0;
 }
 
 export interface CallServiceDeps {
@@ -70,6 +82,39 @@ export class CallService {
       }
     }
     return undefined;
+  }
+
+  /** Match a restored page's expectation before the action can alter any
+   * roster. Only an actual new admission may acknowledge permission to capture.
+   * Existing members adding someone to a call receive a decision instead. */
+  perform(session: string, input: CallCommand, action: () => CallEffect): CallTransition {
+    const { operationId, pageGeneration, expected } = input;
+    if (operationId === undefined) {
+      const prior = this.callOf(session)?.participants.get(session);
+      const effect = action();
+      const current = this.callOf(session)?.participants.get(session);
+      return { effect, admission: current && current !== prior && positive(pageGeneration) ? { pageGeneration } : undefined };
+    }
+    if (!positive(operationId) || !positive(pageGeneration)) return { effect: emptyEffect() };
+
+    const page = { operationId, pageGeneration };
+    const before = this.callOf(session);
+    const prior = before?.participants.get(session);
+    const matches = before ? expected?.callId === before.id && expected.kind === before.kind &&
+      expected.membership === prior : expected === null;
+    if (!matches) {
+      return { effect: emptyEffect(), decision: {
+        ...page, outcome: "stale", ...(before && prior && { current: { callId: before.id, membership: prior } }),
+      } };
+    }
+    const effect = action();
+    const after = this.callOf(session);
+    const current = after?.participants.get(session);
+    if (current && current !== prior && after && effect.updated.includes(after.id)) {
+      return { effect, admission: page };
+    }
+    const unchanged = after && current === prior && effect.updated.includes(after.id);
+    return { effect, decision: { ...page, outcome: unchanged ? "unchanged" : "rejected" } };
   }
 
   sharesCall(a: string, b: string): boolean {

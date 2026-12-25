@@ -6,6 +6,8 @@ export interface MediaTransport {
   receive?(peer: string, data: unknown): void;
   /** Install a newly captured camera on a call that started without one. */
   addCamera(track: MediaStreamTrack): Promise<void>;
+  /** Synchronously revoke every transport-owned copy of this camera. */
+  revokeCamera?(track: MediaStreamTrack): void;
   sync?(track: MediaStreamTrack): Promise<void>;
   ready?(track: MediaStreamTrack): boolean;
   failedPeer?(id: string): boolean;
@@ -24,6 +26,7 @@ export interface MediaOwner {
   remote(peer: string, stream: MediaStream): void;
   gone(peer: string): void;
   error(message: string): void;
+  cameraFailed(track: MediaStreamTrack): void;
   fail(message: string): void;
 }
 

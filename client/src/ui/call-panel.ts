@@ -8,7 +8,8 @@
 
 import type {
   CallInviteC2S,
-  CallPage,
+  CallCommand,
+  CallDecisionS2C,
   CallAnswerC2S,
   CallLeaveC2S,
   RtcSignalC2S,
@@ -32,7 +33,8 @@ export interface CallPanelDeps {
 }
 
 export interface CallPanelHandle {
-  request(send: (page: CallPage) => void): void;
+  request(send: (page: CallCommand) => void): void;
+  handleDecision(p: CallDecisionS2C): void;
   handleRing(p: CallRingS2C): void;
   handleState(p: CallStateS2C): void;
   handleEnded(p: CallEndedS2C): void;
@@ -106,6 +108,7 @@ export function mountCallPanel(parent: HTMLElement, deps: CallPanelDeps): CallPa
   const session = new CallSession(manager, {
     selfId: deps.getSelfId,
     sendLeave: deps.sendLeave,
+    notice: deps.toast,
     changed(next, joined) {
       if (!next) {
         releaseTiles();
@@ -207,7 +210,7 @@ export function mountCallPanel(parent: HTMLElement, deps: CallPanelDeps): CallPa
           e.preventDefault();
           const r = ring;
           if (r === invitation && !destroyed) {
-            session.request(page => deps.sendAnswer({ callId: r.callId, answer: "accept", ...page }));
+            if (!session.request(page => deps.sendAnswer({ callId: r.callId, answer: "accept", ...page }))) return;
             ring = null;
             stopRingtone();
             render();
@@ -241,7 +244,7 @@ export function mountCallPanel(parent: HTMLElement, deps: CallPanelDeps): CallPa
           e.preventDefault();
           const r = ring;
           if (r === invitation && !destroyed) {
-            session.request(page => deps.sendAnswer({ callId: r.callId, answer: "switch", ...page }));
+            if (!session.request(page => deps.sendAnswer({ callId: r.callId, answer: "switch", ...page }))) return;
             ring = null;
             stopRingtone();
             render();
@@ -257,7 +260,7 @@ export function mountCallPanel(parent: HTMLElement, deps: CallPanelDeps): CallPa
           e.preventDefault();
           const r = ring;
           if (r === invitation && !destroyed) {
-            session.request(page => deps.sendAnswer({ callId: r.callId, answer: "merge", ...page }));
+            if (!session.request(page => deps.sendAnswer({ callId: r.callId, answer: "merge", ...page }))) return;
             ring = null;
             stopRingtone();
             render();
@@ -523,6 +526,7 @@ export function mountCallPanel(parent: HTMLElement, deps: CallPanelDeps): CallPa
 
   return {
     request: send => session.request(send),
+    handleDecision: message => session.decision(message),
     handleRing(p: CallRingS2C): void {
       if (!session.available()) return;
       ring = p;

@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
-  fakeMedia, clearMedia, delayed, stream, setupManager, settle, FakePeerConnection, FakeTrack,
+  fakeMedia, clearMedia, delayed, stream, setupManager, settle, FakePeerConnection, FakeTrack, FakeMediaStream,
 } from "./media.fixture";
 
 const service = "wss://media.example.test";
@@ -219,6 +219,81 @@ describe("configured call service", () => {
       manager.leave();
     },
   );
+
+  it.each(["access timeout", "publication timeout", "cancel", "device loss"].flatMap(
+    cause => [true, false].map(succeeds => ({ cause, succeeds })),
+  ))("retires both camera tracks on $cause even on late publication (success=$succeeds)", async ({ cause, succeeds }) => {
+    media.preferences.set("pixeloffice.camera.enabled", "false");
+    const { manager, events } = setupManager();
+    await manager.join("room", "video");
+    const local = FakeRoom.instances[0].localParticipant;
+    const [mic] = local.publishTrack.mock.calls[0];
+    const capture = delayed<ReturnType<typeof stream>>();
+    const publish = delayed<void>();
+    media.capture.mockReturnValueOnce(capture.promise);
+    local.publishTrack.mockReturnValueOnce(publish.promise);
+    manager.setCamEnabled(true);
+    if (cause === "access timeout") await vi.advanceTimersByTimeAsync(40_000);
+    const original = new FakeTrack("video");
+    capture.resolve(new FakeMediaStream([original]));
+    await settle();
+    const [copy] = local.publishTrack.mock.calls[1];
+    expect(copy).not.toBe(original);
+    expect(copy.readyState).toBe("live");
+
+    if (cause === "cancel") manager.setCamEnabled(false);
+    else if (cause === "device loss") original.end();
+    else await vi.advanceTimersByTimeAsync(cause === "access timeout" ? 5_010 : 15_010);
+    expect(original.readyState).toBe("ended");
+    expect(copy.readyState).toBe("ended");
+    expect(mic.readyState).toBe("live");
+    await settle();
+    expect(manager.wantsCamera()).toBe(false);
+    expect(manager.isCamEnabled()).toBe(false);
+    expect(manager.isMicEnabled()).toBe(true);
+    expect(vi.getTimerCount()).toBe(0);
+
+    // A retry must work before the old SDK promise settles.
+    manager.setCamEnabled(true);
+    await settle();
+    expect(manager.isCamEnabled()).toBe(true);
+    const [fresh] = local.publishTrack.mock.calls[2];
+    if (succeeds) publish.resolve();
+    else publish.reject(new Error("untrusted SDK detail"));
+    await vi.advanceTimersByTimeAsync(46_000);
+    expect(local.unpublishTrack.mock.calls).toEqual(succeeds ? [[copy]] : []);
+    expect(copy.readyState).toBe("ended");
+    expect(fresh.readyState).toBe("live");
+    expect(manager.isCamEnabled()).toBe(true);
+    expect(manager.isMicEnabled()).toBe(true);
+    expect(events.onFailure).not.toHaveBeenCalled();
+    manager.leave();
+    expect(fresh.readyState).toBe("ended");
+    expect(mic.readyState).toBe("ended");
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("keeps the microphone after a rejected camera publication and allows explicit retry", async () => {
+    media.preferences.set("pixeloffice.camera.enabled", "false");
+    const { manager, events } = setupManager();
+    await manager.join("room", "video");
+    const local = FakeRoom.instances[0].localParticipant;
+    local.publishTrack.mockRejectedValueOnce(new Error("SDK detail"));
+    manager.setCamEnabled(true);
+    await settle();
+    expect(local.publishTrack.mock.calls[1][0].readyState).toBe("ended");
+    expect(manager.isCamEnabled()).toBe(false);
+    expect(manager.isMicEnabled()).toBe(true);
+    expect(events.onFailure).not.toHaveBeenCalled();
+    manager.setCamEnabled(true);
+    await settle();
+    expect(manager.isCamEnabled()).toBe(true);
+    manager.setCamEnabled(false);
+    const [copy] = local.publishTrack.mock.calls[2];
+    expect(copy.readyState).toBe("ended");
+    expect(local.unpublishTrack).toHaveBeenCalledWith(copy);
+    manager.leave();
+  });
 
   it("stops a timed-out toggle and disposes its late result", async () => {
     media.preferences.set("pixeloffice.mic.enabled", "false");

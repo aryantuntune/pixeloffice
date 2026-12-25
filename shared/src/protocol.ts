@@ -173,6 +173,7 @@ export const S2C = {
   CALL_RING: "call-ring",
   /** The roster of the call you are in changed (see CallStateS2C). */
   CALL_STATE: "call-state",
+  CALL_DECISION: "call-decision",
   /** A call you were in / invited to is over for you (see CallEndedS2C). */
   CALL_ENDED: "call-ended",
   /** The meeting room you are standing in: who is here + any open room call. */
@@ -474,9 +475,25 @@ export interface CallParticipantInfo {
  * Helps restored tabs reject admissions initiated before pagehide. No authority. */
 export interface CallPage {
   pageGeneration?: number;
+  /** Unique within the initiating client session. Never shared with peers. */
+  operationId?: number;
 }
 
-export interface CallInviteC2S extends CallPage {
+export interface CallCommand extends CallPage {
+  /** Explicitly idle, or the exact active seat the requesting tab knows. */
+  expected?: { callId: string; kind: RtcCallKind; membership: string } | null;
+}
+
+/** Private completion when no new admission was granted. A stale membership
+ * is returned for exact retirement only. It never authorizes device access. */
+export interface CallDecisionS2C {
+  pageGeneration: number;
+  operationId: number;
+  outcome: "stale" | "unchanged" | "rejected";
+  current?: { callId: string; membership: string };
+}
+
+export interface CallInviteC2S extends CallCommand {
   /** Target player's sessionId (any floor, must be a human). */
   to: string;
   kind: RtcCallKind;
@@ -490,16 +507,16 @@ export interface CallInviteC2S extends CallPage {
  */
 export type CallAnswer = "accept" | "reject" | "switch" | "merge";
 
-export interface CallAnswerC2S extends CallPage {
+export interface CallAnswerC2S extends CallCommand {
   callId: string;
   answer: CallAnswer;
 }
 
-export interface CallJoinC2S extends CallPage {
+export interface CallJoinC2S extends CallCommand {
   callId: string;
 }
 
-export interface CallStartRoomC2S extends CallPage {
+export interface CallStartRoomC2S extends CallCommand {
   /** Meeting-room area name the sender is standing in. */
   roomName: string;
   kind: RtcCallKind;

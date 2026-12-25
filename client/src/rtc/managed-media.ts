@@ -5,8 +5,13 @@ type Sender = {
   copy?: MediaStreamTrack;
   published?: MediaStreamTrack;
   pending?: Promise<void>;
+  cancel?: () => void;
   timeout?: ReturnType<typeof setTimeout>;
 };
+
+function canPublish(track: MediaStreamTrack): boolean {
+  return track.enabled && track.readyState === "live";
+}
 
 interface Remote {
   participant: RemoteParticipant;
@@ -115,10 +120,31 @@ export class ManagedMedia implements MediaTransport {
     return this.sync(track);
   }
 
+  revokeCamera(track: MediaStreamTrack): void {
+    const sender = this.senders.get(track);
+    if (!sender || track.kind !== "video") return;
+    // Detach before resolving the waiter. A late completion can only clean up
+    // this exact publication, never a subsequent user-requested camera.
+    this.senders.delete(track);
+    clearTimeout(sender.timeout);
+    sender.copy?.stop();
+    sender.copy = undefined;
+    sender.cancel?.();
+    if (sender.published) this.unpublish(sender.published);
+  }
+
+  private unpublish(copy: MediaStreamTrack): void {
+    // The source and clone are already stopped. An SDK error cannot restore them.
+    void this.room.localParticipant.unpublishTrack(copy).catch(() => {});
+  }
+
   /** Mute takes effect synchronously, even while publish is awaiting the SFU.
    * Coalesce rapid changes into one serialized publisher per source. */
   async sync(track: MediaStreamTrack): Promise<void> {
     if (!this.connected) return;
+    if (track.kind === "video" && !canPublish(track)) {
+      return this.revokeCamera(track);
+    }
     const sender: Sender = this.senders.get(track) ?? {};
     this.senders.set(track, sender);
     if (!track.enabled) {
@@ -127,33 +153,47 @@ export class ManagedMedia implements MediaTransport {
     }
     if (sender.pending) return sender.pending;
     sender.timeout = setTimeout(() => {
-      if (this.owner.current()) this.owner.fail("The call service did not confirm a media change.");
+      if (!this.owner.current() || this.senders.get(track) !== sender) return;
+      if (track.kind === "video") this.owner.cameraFailed(track);
+      else this.owner.fail("The call service did not confirm a media change.");
     }, 15_000);
-    sender.pending = Promise.resolve().then(() => this.update(track, sender)).finally(() => {
+    const update = Promise.resolve().then(() => this.update(track, sender));
+    const canceled = new Promise<void>(resolve => { sender.cancel = resolve; });
+    sender.pending = Promise.race([update, canceled]).finally(() => {
       clearTimeout(sender.timeout);
+      sender.cancel = undefined;
       sender.pending = undefined;
-      if (track.readyState === "ended" && !sender.copy) this.senders.delete(track);
+      if (track.readyState === "ended" && this.senders.get(track) === sender && !sender.copy) this.senders.delete(track);
     });
     return sender.pending;
   }
 
   private async update(track: MediaStreamTrack, sender: Sender): Promise<void> {
     const local = this.room.localParticipant;
-    while (this.owner.current()) {
+    while (this.owner.current() && this.senders.get(track) === sender) {
       if (sender.published && sender.published !== sender.copy) {
         await local.unpublishTrack(sender.published);
         sender.published = undefined;
-      } else if (track.enabled && track.readyState !== "ended" && !sender.copy) {
+      } else if (canPublish(track) && !sender.copy) {
         const copy = sender.copy = track.clone();
         try {
           await local.publishTrack(copy, {
             source: copy.kind === "audio" ? Track.Source.Microphone : Track.Source.Camera,
           });
-          sender.published = copy;
+          if (this.senders.get(track) !== sender || !this.owner.current() ||
+              !canPublish(track) || sender.copy !== copy) {
+            copy.stop();
+            if (sender.copy === copy) sender.copy = undefined;
+            if (this.owner.current()) {
+              if (this.senders.get(track) !== sender) return this.unpublish(copy);
+              await local.unpublishTrack(copy);
+            }
+          } else sender.published = copy;
         } catch {
           copy.stop();
           if (sender.copy === copy) {
             sender.copy = undefined;
+            if (track.kind === "video") return this.owner.cameraFailed(track);
             throw new Error("Publication failed");
           }
         } finally {
@@ -181,6 +221,7 @@ export class ManagedMedia implements MediaTransport {
     room.off(RoomEvent.ParticipantDisconnected, this.departed);
     for (const sender of this.senders.values()) {
       clearTimeout(sender.timeout);
+      sender.cancel?.();
       sender.copy?.stop();
     }
     this.senders.clear();

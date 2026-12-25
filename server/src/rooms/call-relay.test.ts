@@ -6,6 +6,58 @@ import { OfficeRoom } from "./office.room";
 
 beforeAll(() => initContainer({}));
 
+it("returns an exact restored-page decision privately and never relabels an existing seat as new", async () => {
+  const room = new OfficeRoom();
+  room.setPatchRate(null);
+  room.onCreate();
+  const peers = ["caller", "answer", "other"].map(sessionId => ({ sessionId, send: vi.fn() }));
+  const [a, b, c] = peers;
+  const [alice, bob] = peers as unknown as Client[];
+  const command = { pageGeneration: 1, operationId: 1, expected: null };
+  try {
+    vi.spyOn(room, "broadcast").mockImplementation(() => {});
+    for (const peer of peers) {
+      const client = peer as unknown as Client;
+      room.clients.push(client);
+      await room.onJoin(client, { name: peer.sessionId, department: "Design", avatarId: "ruby" });
+      peer.send.mockClear();
+    }
+    room["handleCallInvite"](alice, { to: "answer", kind: "video" });
+    const first = container.calls.callOf("caller")!;
+    const current = { callId: first.id, membership: first.participants.get("caller")! };
+    // Caller never observed the first roster, restored and clicked a different action.
+    a.send.mockClear();
+    c.send.mockClear();
+    room["handleCallInvite"](alice, { to: "other", kind: "audio", ...command });
+    expect(a.send.mock.calls).toEqual([[S2C.CALL_DECISION, {
+      pageGeneration: 1, operationId: 1, outcome: "stale", current,
+    }]]);
+    expect(first.invites.has("other")).toBe(false);
+    expect(c.send).not.toHaveBeenCalled();
+    room["handleCallLeave"](alice, current);
+    room["handleCallInvite"](alice, { ...command, operationId: 2, to: "answer", kind: "audio" });
+    const next = container.calls.callOf("caller")!;
+    const latest = (peer: typeof a) =>
+      peer.send.mock.calls.filter(([type]) => type === S2C.CALL_STATE).at(-1)![1] as CallStateS2C;
+    expect(latest(a)).toMatchObject({ pageGeneration: 1, operationId: 2, kind: "audio", callId: next.id });
+    expect(latest(b).operationId).toBeUndefined();
+    room["handleCallAnswer"](bob, { ...command, callId: next.id, answer: "accept" });
+    expect(latest(b)).toMatchObject({ pageGeneration: 1, operationId: 1, callId: next.id });
+    expect(latest(a).operationId).toBeUndefined();
+    const expected = { callId: next.id, membership: next.participants.get("caller")!, kind: next.kind };
+    room["handleCallInvite"](alice, { ...command, expected, operationId: 3, to: "other", kind: "audio" });
+    expect(latest(a).operationId).toBeUndefined();
+    expect(a.send).toHaveBeenCalledWith(S2C.CALL_DECISION, { pageGeneration: 1, operationId: 3, outcome: "unchanged" });
+    expect(c.send.mock.calls.some(([type]) => type === S2C.CALL_DECISION)).toBe(false);
+  } finally {
+    for (const peer of peers) room.onLeave(peer as unknown as Client);
+    room.onDispose();
+    room.clock.clear();
+    room.clock.stop();
+    vi.restoreAllMocks();
+  }
+});
+
 it("relays only current call admissions and cannot leave a replacement membership", async () => {
   const room = new OfficeRoom();
   room.setPatchRate(null);

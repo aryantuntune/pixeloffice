@@ -1,8 +1,9 @@
-import type { CallEndedS2C, CallLeaveC2S, CallPage, CallStateS2C, RtcSignalS2C } from "@pixeloffice/shared";
+import type { CallEndedS2C, CallLeaveC2S, CallCommand, CallDecisionS2C, CallStateS2C, RtcSignalS2C } from "@pixeloffice/shared";
 import type { CallManager } from "./call-manager";
 
 interface SessionEvents {
   selfId(): string;
+  notice?(message: string): void;
   sendLeave(payload: CallLeaveC2S): void;
   changed(call: CallStateS2C | null, joined: boolean): void;
 }
@@ -17,7 +18,8 @@ export class CallSession {
   private destroyed = false;
   private hidden = false;
   private generation = 0;
-  private requested = false;
+  private operation = 0;
+  private pending?: { id: number; timeout: ReturnType<typeof setTimeout> };
 
   constructor(
     private readonly manager: Pick<CallManager, "join" | "leave" | "setPeers" | "handleSignal">,
@@ -27,7 +29,7 @@ export class CallSession {
   suspend(): void {
     if (this.destroyed || this.hidden) return;
     this.hidden = true;
-    this.requested = false;
+    this.finishRequest();
     this.generation++;
     this.leave();
   }
@@ -40,10 +42,49 @@ export class CallSession {
     return !this.destroyed && !this.hidden;
   }
 
-  request(send: (page: CallPage) => void): void {
-    if (!this.available()) return;
-    this.requested = true;
-    send(this.generation ? { pageGeneration: this.generation } : {});
+  request(send: (command: CallCommand) => void): boolean {
+    if (!this.available()) return false;
+    if (!this.generation) {
+      send({});
+      return true;
+    }
+    // A restored page must never credit another decision to this click.
+    if (this.pending) {
+      this.events.notice?.("Wait for the current call request to finish.");
+      return false;
+    }
+    const id = ++this.operation;
+    const timeout = setTimeout(() => {
+      if (this.pending?.id !== id) return;
+      this.pending = undefined;
+      this.events.notice?.("Call request timed out. Try again.");
+    }, 10_000);
+    this.pending = { id, timeout };
+    const expected = this.active && this.membership ?
+      { callId: this.active.callId, kind: this.active.kind, membership: this.membership } : null;
+    send({ pageGeneration: this.generation, operationId: id, expected });
+    return true;
+  }
+
+  private finishRequest(): void {
+    clearTimeout(this.pending?.timeout);
+    this.pending = undefined;
+  }
+
+  decision(message: CallDecisionS2C): void {
+    if (!this.available() || !this.pending || this.generation !== message.pageGeneration ||
+        this.pending.id !== message.operationId) return;
+    this.finishRequest();
+    if (message.outcome === "unchanged") return;
+    if (message.outcome === "stale") {
+      const current = message.current;
+      const known = current && this.active?.callId === current.callId && this.membership === current.membership;
+      if (!known && this.active) this.clear();
+      if (current && !known && this.leaving.get(current.callId) !== current.membership) {
+        this.retire(current.callId, current.membership);
+      }
+    }
+    this.events.notice?.("Call changed. Choose again to continue.");
   }
 
   private accept(sequence: number | undefined): boolean {
@@ -68,11 +109,12 @@ export class CallSession {
     // Leave the exact late admission even if the first roster arrived while
     // frozen, on pageshow or after a different explicit request.
     if (joined && (this.hidden || (this.generation > 0 &&
-        (!this.requested || next.pageGeneration !== this.generation)))) {
+        (!this.pending || !self.membership || next.operationId !== this.pending.id ||
+         next.pageGeneration !== this.generation)))) {
       this.retire(next.callId, self.membership);
       return;
     }
-    if (joined) this.requested = false;
+    if (joined) this.finishRequest();
     this.active = next;
     this.membership = self.membership;
     if (joined) void this.manager.join(next.callId, next.kind, self.membership);
@@ -99,6 +141,7 @@ export class CallSession {
 
   leave(expected: CallStateS2C | null = this.active): void {
     if (!this.active || this.active !== expected) return;
+    this.finishRequest();
     const { callId } = this.active;
     const membership = this.membership;
     this.clear();
@@ -120,6 +163,7 @@ export class CallSession {
 
   destroy(): void {
     this.destroyed = true;
+    this.finishRequest();
     this.leave();
     this.leaving.clear();
   }

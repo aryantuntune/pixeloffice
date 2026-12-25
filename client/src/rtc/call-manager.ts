@@ -153,6 +153,7 @@ export class CallManager {
       remote: (id, stream) => events.onRemoteStream(id, stream),
       gone: id => events.onRemoteGone(id),
       error: message => events.onError(message),
+      cameraFailed: track => this.cameraLost(a, track, "Camera unavailable. You can keep talking."),
       fail: message => this.fail(a, message),
     };
   }
@@ -207,12 +208,24 @@ export class CallManager {
     track.onended = () => {
       if (a !== this.active) return;
       if (audio) return this.fail(a, "Microphone disconnected.");
-      a.cam = false;
-      track.enabled = false;
-      a.local?.removeTrack(track);
-      this.apply(a, track);
-      this.deps.events.onError("Camera disconnected.");
+      this.cameraLost(a, track, "Camera disconnected.");
     };
+  }
+
+  private releaseCamera(a: Attempt, track: MediaStreamTrack): void {
+    track.onended = null;
+    track.enabled = false;
+    a.transport?.revokeCamera?.(track);
+    if (track.readyState !== "ended") track.stop();
+    a.local?.removeTrack(track);
+  }
+
+  private cameraLost(a: Attempt, track: MediaStreamTrack, message: string): void {
+    if (a !== this.active || !a.local?.getVideoTracks().includes(track)) return;
+    a.cam = false;
+    this.releaseCamera(a, track);
+    this.changed(a);
+    this.deps.events.onError(message);
   }
 
   setMicEnabled(on: boolean): void {
@@ -227,6 +240,10 @@ export class CallManager {
     if (!a || a.kind !== "video") return;
     remember("camera", a.cam = on);
     const track = a.local?.getVideoTracks()[0];
+    if (!on && track && a.transport?.revokeCamera) {
+      this.releaseCamera(a, track);
+      return this.changed(a);
+    }
     this.apply(a, track);
     if (on && !track && a.ready) void this.acquireCamera(a);
   }
@@ -246,11 +263,7 @@ export class CallManager {
     let camera: MediaStream | undefined;
     const releaseCamera = () => {
       if (!camera) return;
-      stopTracks(camera);
-      for (const track of camera.getTracks()) {
-        track.onended = null;
-        a.local?.removeTrack(track);
-      }
+      for (const track of camera.getTracks()) this.releaseCamera(a, track);
       camera = undefined;
     };
     const timeout = a.cameraTimeout = setTimeout(() => {
@@ -271,7 +284,9 @@ export class CallManager {
       this.own(a, track);
       a.local.addTrack(track);
       await a.transport.addCamera(track);
-      if (a === this.active && track.readyState === "live") this.deps.events.onLocalStream(a.local, a.kind);
+      if (a === this.active && a.cameraTimeout === timeout && a.cam && track.readyState === "live") {
+        this.deps.events.onLocalStream(a.local, a.kind);
+      }
     } catch {
       releaseCamera();
       if (a === this.active && a.cameraTimeout === timeout && a.cam) {

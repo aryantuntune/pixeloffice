@@ -45,6 +45,7 @@ import {
   type FloorSyncCodePayload,
   type CallRingS2C,
   type CallStateS2C,
+  type CallDecisionS2C,
   type CallEndedS2C,
   type RoomCallS2C,
   type RtcSignalS2C,
@@ -784,6 +785,9 @@ function registerBridge(conn: Connection): void {
   // Call session & WebRTC signaling bridge
   conn.on<CallRingS2C>(S2C.CALL_RING, (payload) => {
     if (activeConn === conn) callPanel?.handleRing(payload);
+  });
+  conn.on<CallDecisionS2C>(S2C.CALL_DECISION, payload => {
+    if (activeConn === conn) callPanel?.handleDecision(payload);
   });
   conn.on<CallStateS2C>(S2C.CALL_STATE, (payload) => {
     if (activeConn === conn) callPanel?.handleState(payload);

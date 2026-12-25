@@ -326,8 +326,8 @@ describe("CallPanel", () => {
     expect(sendLeave.mock.calls).toEqual([[{ callId: "same", membership: "prior" }]]);
     panel.handleRing(invite);
     accept();
-    expect(sendAnswer).toHaveBeenLastCalledWith({ callId: "same", answer: "accept", pageGeneration: 1 });
-    panel.handleState({ ...admitted(3, "restored"), pageGeneration: 1 });
+    expect(sendAnswer).toHaveBeenLastCalledWith({ callId: "same", answer: "accept", pageGeneration: 1, operationId: 1, expected: null });
+    panel.handleState({ ...admitted(3, "restored"), pageGeneration: 1, operationId: 1 });
     expect(panel.isInCall()).toBe(true);
     lifecycle.dispatchEvent(new Event("pagehide"));
     lifecycle.dispatchEvent(new Event("pageshow"));
