@@ -243,9 +243,7 @@ async function main(): Promise<void> {
 
   // Static client (single-container production image). Registered LAST so the
   // SPA fallback never swallows /api routes. Off unless SERVE_CLIENT=true.
-  if (shouldServeClient()) {
-    mountStaticClient(app);
-  }
+  const staticClientMounted = shouldServeClient() && mountStaticClient(app);
 
   app.use(requestErrorHandler);
 
@@ -263,7 +261,7 @@ async function main(): Promise<void> {
   });
 
   if (process.env.OFFICE_ADMISSION_GATE_FILE !== undefined) {
-    installAdmissionServerGate(httpServer, admission);
+    installAdmissionServerGate(httpServer, admission, staticClientMounted);
   }
   gameServer.define(ROOM_NAME, OfficeRoom);
 

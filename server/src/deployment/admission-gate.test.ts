@@ -117,6 +117,11 @@ describe("standalone admission gate",()=>{
       const live=await office(root,marker);child=live.child;
       expect((await fetch(live.base+"/api/ready")).status).toBe(200);
       expect((await fetch(live.base+"/api/auth/config")).status).toBe(503);
+      // This actual entry serves APIs only, not the static client. Even a
+      // document navigation retains its original JSON denial here.
+      const apiOnly=await fetch(live.base+"/app",{headers:{Accept:"text/html","Sec-Fetch-Dest":"document","Sec-Fetch-Mode":"navigate"}});
+      expect(apiOnly.status).toBe(503);expect(apiOnly.headers.get("content-type")).toBe("application/json");
+      expect(await apiOnly.json()).toEqual({error:"Office temporarily unavailable.",code:"office_maintenance"});
       expect((await fetch(live.base+"/api/health?other=/matchmake/joinOrCreate/office")).status).toBe(503);
       const first=await fetch(live.base+"/matchmake/joinOrCreate/"+ROOM_NAME,{
         method:"POST",headers:{"Content-Type":"application/json"},body:"{}",
