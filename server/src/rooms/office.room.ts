@@ -1380,8 +1380,8 @@ export class OfficeRoom extends Room {
     return value;
   }
 
-  private performCall(client: Client, payload: CallCommand, action: () => CallEffect): void {
-    const { effect, admission, decision } = container.calls.perform(client.sessionId, payload, action);
+  private performCall(client: Client, payload: CallCommand, action: () => CallEffect, answering?: string): void {
+    const { effect, admission, decision } = container.calls.perform(client.sessionId, payload, action, answering);
     this.applyCallEffect(effect, client, admission);
     if (decision) this.deliver(client, S2C.CALL_DECISION, decision);
   }
@@ -1484,7 +1484,7 @@ export class OfficeRoom extends Room {
     const me = this.players.get(client.sessionId);
     if (!me || me.isNpc) return;
 
-    this.performCall(client, payload, () => container.calls.answer(client.sessionId, callId, answer));
+    this.performCall(client, payload, () => container.calls.answer(client.sessionId, callId, answer), callId);
   }
 
   private handleCallJoin(client: Client, payload: CallJoinC2S): void {

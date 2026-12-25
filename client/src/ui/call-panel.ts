@@ -109,6 +109,11 @@ export function mountCallPanel(parent: HTMLElement, deps: CallPanelDeps): CallPa
     selfId: deps.getSelfId,
     sendLeave: deps.sendLeave,
     notice: deps.toast,
+    answered(invitation, retry) {
+      if (destroyed || ring !== invitation) return;
+      if (!retry) ring = null;
+      render();
+    },
     changed(next, joined) {
       if (!next) {
         releaseTiles();
@@ -169,6 +174,18 @@ export function mountCallPanel(parent: HTMLElement, deps: CallPanelDeps): CallPa
     return found?.name ?? "Participant";
   }
 
+  function answerInvitation(invitation: CallRingS2C, answer: CallAnswerC2S["answer"]): void {
+    if (destroyed || ring !== invitation || session.answering(invitation) || !session.available()) return;
+    const send = (command: CallCommand) => {
+      if (command.operationId === undefined) ring = null;
+      stopRingtone();
+      render();
+      deps.sendAnswer({ callId: invitation.callId, answer, ...command });
+    };
+    if (answer === "reject") send({});
+    else session.request(send, invitation);
+  }
+
   function render(): void {
     if (destroyed) return;
     endGesture?.();
@@ -200,7 +217,15 @@ export function mountCallPanel(parent: HTMLElement, deps: CallPanelDeps): CallPa
       const btns = document.createElement("div");
       btns.className = "call-ring-btns";
 
-      if (!call) {
+      if (session.answering(invitation)) {
+        const waiting = document.createElement("button");
+        waiting.type = "button";
+        waiting.className = "call-btn call-btn-pending";
+        waiting.disabled = true;
+        waiting.textContent = "Waiting…";
+        ringCard.setAttribute("aria-busy", "true");
+        btns.appendChild(waiting);
+      } else if (!call) {
         // Idle state: Accept / Reject
         const acceptBtn = document.createElement("button");
         acceptBtn.type = "button";
@@ -208,13 +233,7 @@ export function mountCallPanel(parent: HTMLElement, deps: CallPanelDeps): CallPa
         acceptBtn.textContent = ring.kind === "video" ? "📹 Accept" : "🎤 Accept";
         acceptBtn.addEventListener("click", (e) => {
           e.preventDefault();
-          const r = ring;
-          if (r === invitation && !destroyed) {
-            if (!session.request(page => deps.sendAnswer({ callId: r.callId, answer: "accept", ...page }))) return;
-            ring = null;
-            stopRingtone();
-            render();
-          }
+          answerInvitation(invitation, "accept");
         });
 
         const rejectBtn = document.createElement("button");
@@ -223,13 +242,7 @@ export function mountCallPanel(parent: HTMLElement, deps: CallPanelDeps): CallPa
         rejectBtn.textContent = "Reject";
         rejectBtn.addEventListener("click", (e) => {
           e.preventDefault();
-          const r = ring;
-          if (r === invitation && !destroyed) {
-            deps.sendAnswer({ callId: r.callId, answer: "reject" });
-            ring = null;
-            stopRingtone();
-            render();
-          }
+          answerInvitation(invitation, "reject");
         });
 
         btns.append(acceptBtn, rejectBtn);
@@ -242,13 +255,7 @@ export function mountCallPanel(parent: HTMLElement, deps: CallPanelDeps): CallPa
         switchBtn.title = "Leave current call and take this one";
         switchBtn.addEventListener("click", (e) => {
           e.preventDefault();
-          const r = ring;
-          if (r === invitation && !destroyed) {
-            if (!session.request(page => deps.sendAnswer({ callId: r.callId, answer: "switch", ...page }))) return;
-            ring = null;
-            stopRingtone();
-            render();
-          }
+          answerInvitation(invitation, "switch");
         });
 
         const mergeBtn = document.createElement("button");
@@ -258,13 +265,7 @@ export function mountCallPanel(parent: HTMLElement, deps: CallPanelDeps): CallPa
         mergeBtn.title = "Combine everyone into one call";
         mergeBtn.addEventListener("click", (e) => {
           e.preventDefault();
-          const r = ring;
-          if (r === invitation && !destroyed) {
-            if (!session.request(page => deps.sendAnswer({ callId: r.callId, answer: "merge", ...page }))) return;
-            ring = null;
-            stopRingtone();
-            render();
-          }
+          answerInvitation(invitation, "merge");
         });
 
         const rejectBtn = document.createElement("button");
@@ -273,13 +274,7 @@ export function mountCallPanel(parent: HTMLElement, deps: CallPanelDeps): CallPa
         rejectBtn.textContent = "Reject";
         rejectBtn.addEventListener("click", (e) => {
           e.preventDefault();
-          const r = ring;
-          if (r === invitation && !destroyed) {
-            deps.sendAnswer({ callId: r.callId, answer: "reject" });
-            ring = null;
-            stopRingtone();
-            render();
-          }
+          answerInvitation(invitation, "reject");
         });
 
         btns.append(switchBtn, mergeBtn, rejectBtn);
@@ -529,6 +524,7 @@ export function mountCallPanel(parent: HTMLElement, deps: CallPanelDeps): CallPa
     handleDecision: message => session.decision(message),
     handleRing(p: CallRingS2C): void {
       if (!session.available()) return;
+      if (ring && ring !== p) session.dismiss(ring);
       ring = p;
       startRingtone();
       deps.toast?.(`${p.fromName} is ${p.kind === "video" ? "video " : ""}calling…`);
@@ -548,6 +544,7 @@ export function mountCallPanel(parent: HTMLElement, deps: CallPanelDeps): CallPa
       const wasActive = call?.callId === p.callId || ring?.callId === p.callId;
       if (!session.ended(p) || !wasActive) return;
       if (ring?.callId === p.callId) {
+        session.dismiss(ring);
         ring = null;
         stopRingtone();
       }

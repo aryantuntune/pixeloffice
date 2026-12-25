@@ -87,7 +87,7 @@ export class CallService {
   /** Match a restored page's expectation before the action can alter any
    * roster. Only an actual new admission may acknowledge permission to capture.
    * Existing members adding someone to a call receive a decision instead. */
-  perform(session: string, input: CallCommand, action: () => CallEffect): CallTransition {
+  perform(session: string, input: CallCommand, action: () => CallEffect, answering?: string): CallTransition {
     const { operationId, pageGeneration, expected } = input;
     if (operationId === undefined) {
       const prior = this.callOf(session)?.participants.get(session);
@@ -103,7 +103,12 @@ export class CallService {
     const matches = before ? expected?.callId === before.id && expected.kind === before.kind &&
       expected.membership === prior : expected === null;
     if (!matches) {
+      const destination = answering && this.calls.get(answering);
+      const from = destination && destination.invites.get(session);
+      const retry = destination && from && destination.participants.has(from)
+        ? { callId: destination.id, kind: destination.kind, from } : undefined;
       return { effect: emptyEffect(), decision: {
+        ...(retry && { retry }),
         ...page, outcome: "stale", ...(before && prior && { current: { callId: before.id, membership: prior } }),
       } };
     }

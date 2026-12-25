@@ -491,6 +491,8 @@ export interface CallDecisionS2C {
   operationId: number;
   outcome: "stale" | "unchanged" | "rejected";
   current?: { callId: string; membership: string };
+  /** This same incoming offer is still pending after the rejected decision. */
+  retry?: Pick<CallRingS2C, "callId" | "from" | "kind">;
 }
 
 export interface CallInviteC2S extends CallCommand {

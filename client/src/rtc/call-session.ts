@@ -1,9 +1,12 @@
-import type { CallEndedS2C, CallLeaveC2S, CallCommand, CallDecisionS2C, CallStateS2C, RtcSignalS2C } from "@pixeloffice/shared";
+import type {
+  CallCommand, CallDecisionS2C, CallEndedS2C, CallLeaveC2S, CallRingS2C, CallStateS2C, RtcSignalS2C,
+} from "@pixeloffice/shared";
 import type { CallManager } from "./call-manager";
 
 interface SessionEvents {
   selfId(): string;
   notice?(message: string): void;
+  answered?(invitation: CallRingS2C, retry: boolean): void;
   sendLeave(payload: CallLeaveC2S): void;
   changed(call: CallStateS2C | null, joined: boolean): void;
 }
@@ -19,7 +22,7 @@ export class CallSession {
   private hidden = false;
   private generation = 0;
   private operation = 0;
-  private pending?: { id: number; timeout: ReturnType<typeof setTimeout> };
+  private pending?: { id: number; timeout: ReturnType<typeof setTimeout>; invitation?: CallRingS2C };
 
   constructor(
     private readonly manager: Pick<CallManager, "join" | "leave" | "setPeers" | "handleSignal">,
@@ -42,7 +45,15 @@ export class CallSession {
     return !this.destroyed && !this.hidden;
   }
 
-  request(send: (command: CallCommand) => void): boolean {
+  answering(invitation: CallRingS2C): boolean {
+    return this.pending?.invitation === invitation;
+  }
+
+  dismiss(invitation: CallRingS2C): void {
+    if (this.answering(invitation)) this.finishRequest();
+  }
+
+  request(send: (command: CallCommand) => void, invitation?: CallRingS2C): boolean {
     if (!this.available()) return false;
     if (!this.generation) {
       send({});
@@ -56,10 +67,11 @@ export class CallSession {
     const id = ++this.operation;
     const timeout = setTimeout(() => {
       if (this.pending?.id !== id) return;
-      this.pending = undefined;
+      this.finishRequest();
+      if (invitation) this.events.answered?.(invitation, true);
       this.events.notice?.("Call request timed out. Try again.");
     }, 10_000);
-    this.pending = { id, timeout };
+    this.pending = { id, timeout, invitation };
     const expected = this.active && this.membership ?
       { callId: this.active.callId, kind: this.active.kind, membership: this.membership } : null;
     send({ pageGeneration: this.generation, operationId: id, expected });
@@ -74,8 +86,8 @@ export class CallSession {
   decision(message: CallDecisionS2C): void {
     if (!this.available() || !this.pending || this.generation !== message.pageGeneration ||
         this.pending.id !== message.operationId) return;
+    const { invitation } = this.pending;
     this.finishRequest();
-    if (message.outcome === "unchanged") return;
     if (message.outcome === "stale") {
       const current = message.current;
       const known = current && this.active?.callId === current.callId && this.membership === current.membership;
@@ -84,7 +96,14 @@ export class CallSession {
         this.retire(current.callId, current.membership);
       }
     }
-    this.events.notice?.("Call changed. Choose again to continue.");
+    // The previous seat is released before re-enabling any choice. A fresh
+    // click still goes through the service's current invitation checks.
+    if (invitation) {
+      const retry = message.retry;
+      this.events.answered?.(invitation, message.outcome === "stale" && retry?.callId === invitation.callId &&
+        retry.from === invitation.from && retry.kind === invitation.kind);
+    }
+    if (message.outcome !== "unchanged") this.events.notice?.("Call changed. Check your invitation or try again.");
   }
 
   private accept(sequence: number | undefined): boolean {

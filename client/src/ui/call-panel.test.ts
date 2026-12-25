@@ -301,6 +301,93 @@ describe("CallPanel", () => {
     fetchBase: "https://office.example.test",
   });
 
+  const incoming = { callId: "same", from: "other", fromName: "New caller", kind: "audio", participants: [] } as const;
+  const stale = {
+    pageGeneration: 1, operationId: 1, outcome: "stale", current: { callId: "old", membership: "missed" },
+    retry: { callId: "same", from: "other", kind: "audio" },
+  } as const;
+
+  function pendingRing() {
+    const lifecycle = new EventTarget();
+    vi.stubGlobal("addEventListener", lifecycle.addEventListener.bind(lifecycle));
+    vi.stubGlobal("removeEventListener", lifecycle.removeEventListener.bind(lifecycle));
+    const panel = mount();
+    lifecycle.dispatchEvent(new Event("pagehide"));
+    lifecycle.dispatchEvent(new Event("pageshow"));
+    panel.handleRing({ ...incoming, participants: [] });
+    const press = root.querySelector(".call-btn-accept")!.eventListeners.click[0];
+    press({ preventDefault() {} });
+    press({ preventDefault() {} });
+    expect(sendAnswer).toHaveBeenCalledOnce();
+    expect(root.querySelector(".call-btn-accept")).toBeNull();
+    expect(root.querySelector(".call-ring")?.attributes["aria-busy"]).toBe("true");
+    expect(root.querySelector(".call-btn-pending")).toMatchObject({ disabled: true });
+    return panel;
+  }
+
+  it("keeps the invitation pending until the exact decision and requires a new click after retiring a missed seat", () => {
+    const panel = pendingRing();
+    panel.handleDecision({ ...stale, operationId: 7 });
+    expect(root.querySelector(".call-btn-accept")).toBeNull();
+    panel.handleDecision(stale);
+    expect(sendLeave.mock.calls).toEqual([[stale.current]]);
+    expect(sendAnswer).toHaveBeenCalledOnce();
+    expect(fetch).not.toHaveBeenCalled();
+    expect(navigator.mediaDevices.getUserMedia).not.toHaveBeenCalled();
+    panel.handleEnded({ ...stale.current, reason: "left", sequence: 1 });
+    root.querySelector(".call-btn-accept")!.eventListeners.click[0]({ preventDefault() {} });
+    expect(sendAnswer).toHaveBeenLastCalledWith({
+      callId: "same", answer: "accept", pageGeneration: 1, operationId: 2, expected: null,
+    });
+    panel.handleDecision(stale);
+    expect(root.querySelector(".call-btn-pending")).not.toBeNull();
+    panel.handleState({ ...admitted(2, "fresh"), pageGeneration: 1, operationId: 2 });
+    expect(panel.isInCall()).toBe(true);
+    expect(root.querySelector(".call-ring")).toBeNull();
+    panel.destroy();
+  });
+
+  it.each(["cancel", "replace", "decline", "different sponsor", "different media", "destroy"])(
+    "never revives a superseded invitation or starts capture on a late decision (%s)", scenario => {
+      const panel = pendingRing();
+      if (scenario === "cancel") panel.handleEnded({ callId: "same", reason: "cancelled", sequence: 1 });
+      if (scenario === "replace") panel.handleRing({ ...incoming, callId: "another", fromName: "Replacement", participants: [] });
+      if (scenario === "decline") panel.handleDecision({ pageGeneration: 1, operationId: 1, outcome: "rejected" });
+      if (scenario === "different sponsor") panel.handleDecision({ ...stale, retry: { ...stale.retry, from: "different" } });
+      if (scenario === "different media") panel.handleDecision({ ...stale, retry: { ...stale.retry, kind: "video" } });
+      if (scenario === "destroy") {
+        panel.destroy();
+      }
+      panel.handleDecision(stale);
+      if (scenario === "replace") {
+        expect(root.querySelector(".call-ring-title")?.textContent).toContain("Replacement");
+        root.querySelector(".call-btn-accept")!.eventListeners.click[0]({ preventDefault() {} });
+        expect(sendAnswer).toHaveBeenLastCalledWith(expect.objectContaining({ callId: "another", operationId: 2 }));
+      } else if (scenario !== "destroy") {
+        expect(root.querySelector(".call-ring")).toBeNull();
+      }
+      expect(fetch).not.toHaveBeenCalled();
+      expect(navigator.mediaDevices.getUserMedia).not.toHaveBeenCalled();
+      panel.destroy();
+    },
+  );
+
+  it("allows an explicit retry after timeout and retires a late first admission", () => {
+    vi.useFakeTimers();
+    const panel = pendingRing();
+    try {
+      vi.advanceTimersByTime(10_000);
+      expect(sendAnswer).toHaveBeenCalledOnce();
+      expect(root.querySelector(".call-btn-accept")).not.toBeNull();
+      panel.handleState({ ...admitted(1, "expired"), pageGeneration: 1, operationId: 1 });
+      expect(sendLeave).toHaveBeenCalledWith({ callId: "same", membership: "expired" });
+      expect(fetch).not.toHaveBeenCalled();
+    } finally {
+      panel.destroy();
+      vi.useRealTimers();
+    }
+  });
+
   it.each([true, false])("cannot start capture after pagehide before admission (restored first %s)", async restored => {
     const lifecycle = new EventTarget();
     vi.stubGlobal("addEventListener", lifecycle.addEventListener.bind(lifecycle));
