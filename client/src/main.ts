@@ -102,7 +102,7 @@ const loginRoot = document.getElementById("login-root")!;
 // `bottom` offsets made them overlap each other when both were visible (their
 // heights vary). Instead we mount both into ONE flex column anchored just above
 // the chat region, so they stack cleanly regardless of height and never collide.
-// Persists across reconnects (a HUD-root sibling, like toasts/banner/admin).
+// Persists across reconnects (a HUD-root sibling, like toasts/banner).
 const bottomLeftStack = document.createElement("div");
 bottomLeftStack.id = "hud-bl-stack";
 hudRoot.appendChild(bottomLeftStack);
@@ -141,13 +141,18 @@ let attendance: AttendanceWidgetHandle | null = null;
 let calendarConnect: CalendarConnectHandle | null = null;
 let store: Store | null = null;
 let storeUnsubscribe: (() => void) | null = null;
-let adminMounted = false;
+let admin: ReturnType<typeof createAdmin> | null = null;
+
+function disposeAdmin() {
+  admin?.destroy();
+  admin = null;
+}
 let selfId = ""; // current sessionId; refreshed on every WELCOME
 let activeConn: Connection | null = null; // current Connection; closed on relogin
 
 // New social/navigation widgets. The emote bar + profile card are rebuilt per
 // session (they bind to the live HUD/connection); the settings popover and
-// onboarding tour mount ONCE and persist across reconnects (like admin), reading
+// onboarding tour mount ONCE and persist across reconnects, reading
 // the live game handle lazily. The minimap is rebuilt per session (it binds to
 // the current store) but its collapsed state persists in localStorage.
 let emoteBar: EmoteBarHandle | null = null;
@@ -214,9 +219,9 @@ function emoteKeysBlocked(): boolean {
   if (ae && (ae.tagName === "INPUT" || ae.tagName === "TEXTAREA" || ae.isContentEditable)) {
     return true;
   }
-  // Any open overlay: admin modal, settings popover, profile card, onboarding.
+  // Also check overlays that do not use input locks.
   return !!document.querySelector(
-    ".admin-backdrop:not([hidden]), .settings-pop:not([hidden]), .profile-card:not([hidden]), .onboard-overlay:not([hidden])",
+    ".settings-pop:not([hidden]), .profile-card:not([hidden]), .onboard-overlay:not([hidden])",
   );
 }
 
@@ -269,6 +274,7 @@ async function start(opts: JoinSubmission): Promise<void> {
   conn.onLeave(() => {
     if (conn !== activeConn) return;
     studio.suspend();
+    disposeAdmin();
     profileEditor.endSession();
     floorSync.disconnected();
     floorView?.dispose();
@@ -371,6 +377,7 @@ async function boot(conn: Connection, welcome: WelcomePayload, token?: string): 
         if (activeConn !== conn || store !== localStore) return;
         if (studio.current?.dirty && !confirm("Signing out discards your local map edits. Sign out anyway?")) return;
         studio.clear();
+        disposeAdmin();
         floorSync.reset();
         void (async () => {
           // End the real greytHR session server-side (best-effort), then drop
@@ -438,12 +445,16 @@ async function boot(conn: Connection, welcome: WelcomePayload, token?: string): 
     profileCard?.render();
   });
 
-  // Admin console + attendance widget mount once (persist across reconnects;
-  // they read the live connection lazily via getSessionId / fetch).
-  if (!adminMounted) {
-    createAdmin(hudRoot);
-    adminMounted = true;
-  }
+  admin = createAdmin(hudRoot, {
+    manage: welcome.canManageOffice === true,
+    store: localStore,
+    token: token ?? null,
+    base: serverHttpBase(),
+    isCurrent: () => activeConn === conn && store === localStore &&
+      conn.connectionState === "online" && conn.sessionId === welcome.self.sessionId,
+    onOpenChange: open => inputLocks.set("admin", open),
+    onInterrupted: () => toasts.show("Submission unconfirmed. Check the office and your calendar before retrying."),
+  });
   const liveSessionId = (): string => {
     try {
       return conn.sessionId;
@@ -459,7 +470,7 @@ async function boot(conn: Connection, welcome: WelcomePayload, token?: string): 
 
   // "Connect Google Calendar" widget self-hides if Google is not configured
   // (status 404) — integrations are optional; the office is unaffected. Mount
-  // once and refresh on later reconnects (mirrors attendance/admin/settings) so
+  // once and refresh on later reconnects (mirrors attendance/settings) so
   // a WELCOME re-seed never stacks duplicate widgets.
   if (!calendarConnect) {
     calendarConnect = mountCalendarConnect(bottomLeftStack, {
@@ -538,7 +549,7 @@ async function boot(conn: Connection, welcome: WelcomePayload, token?: string): 
   if (!localStore.get().floor) void floorView.show("welcome");
 
   // Settings popover + onboarding tour mount ONCE and persist across reconnects
-  // (like admin). They read the LIVE game handle lazily through the `game` ref,
+  // and read the LIVE game handle lazily through the `game` ref,
   // so a reconnect that rebuilds the game keeps them working.
   if (!settings) {
     settings = mountSettings(hudRoot, {
@@ -779,6 +790,7 @@ function registerBridge(conn: Connection): void {
 
 /** Tear down the per-session game/HUD/store (used on reconnect + on offline). */
 function teardownSession(): void {
+  disposeAdmin();
   inputLocks.detach();
   profileEditor.endSession();
   floorView?.dispose();
