@@ -213,7 +213,7 @@ export function mountGameOverlay(
 
             if (val === "" && isMyTurn && myRole) {
               cell.addEventListener("click", () => {
-                callbacks.onGameInput(game.id, { cellIndex: i });
+                callbacks.onGameInput(game.id, { cellIndex: i }, game.turnId);
               });
             } else {
               cell.disabled = true;
@@ -243,7 +243,7 @@ export function mountGameOverlay(
             const colFull = state.board[0][c] !== "";
             if (isMyTurn && myRole && !colFull) {
               colBtn.addEventListener("click", () => {
-                callbacks.onGameInput(game.id, { colIndex: c });
+                callbacks.onGameInput(game.id, { colIndex: c }, game.turnId);
               });
             } else {
               colBtn.disabled = true;
@@ -381,8 +381,9 @@ function mountPongView(
   let currentGame: ActiveGame | null = null;
   let snap: PongState | null = null;
   let snapAt = performance.now();
-  let currPaddle1Y = 160;
-  let currPaddle2Y = 160;
+  const centerY = (PONG_COURT_H - PONG_PADDLE_H) / 2;
+  let currPaddle1Y = centerY;
+  let currPaddle2Y = centerY;
   let lastPongDir: "up" | "down" | "stop" = "stop";
   let rafId: number | null = null;
   let lastStatus: string | null = null;
@@ -404,37 +405,43 @@ function mountPongView(
 
     if (dir && dir !== lastPongDir) {
       lastPongDir = dir;
-      callbacks.onGameInput(currentGame.id, { dir });
+      callbacks.onGameInput(currentGame.id, { dir }, currentGame.turnId);
     }
   };
 
+  const stopPaddle = () => {
+    if (!currentGame || lastPongDir === "stop") return;
+    lastPongDir = "stop";
+    callbacks.onGameInput(currentGame.id, { dir: "stop" }, currentGame.turnId);
+  };
   const handleKeyUp = (e: KeyboardEvent) => {
     if (!currentGame) return;
     if (
       ((e.key === "ArrowUp" || e.key === "w" || e.key === "W") && lastPongDir === "up") ||
       ((e.key === "ArrowDown" || e.key === "s" || e.key === "S") && lastPongDir === "down")
     ) {
-      lastPongDir = "stop";
-      callbacks.onGameInput(currentGame.id, { dir: "stop" });
+      stopPaddle();
     }
   };
 
   window.addEventListener("keydown", handleKeyDown);
   window.addEventListener("keyup", handleKeyUp);
+  window.addEventListener("blur", stopPaddle);
 
   const ctx = canvas.getContext("2d");
 
   function draw() {
-    if (!ctx) return;
-    const now = performance.now();
-    const t = Math.min(now - snapAt, 100) / 1000;
+    rafId = null;
+    if (!ctx || !snap || !currentGame || currentGame.status === "waiting") return;
+    const live = currentGame.status === "playing";
+    const t = live ? Math.min(performance.now() - snapAt, 100) / 1000 : 0;
 
-    const targetP1 = snap?.paddle1Y ?? 160;
-    const targetP2 = snap?.paddle2Y ?? 160;
+    const targetP1 = snap.paddle1Y;
+    const targetP2 = snap.paddle2Y;
     currPaddle1Y += (targetP1 - currPaddle1Y) * 0.25;
     currPaddle2Y += (targetP2 - currPaddle2Y) * 0.25;
 
-    const isServeFrozen = (snap?.serveIn ?? 0) > 0;
+    const isServeFrozen = live && (snap.serveIn ?? 0) > 0;
     const baseBallX = snap?.ballX ?? PONG_COURT_W / 2;
     const baseBallY = snap?.ballY ?? PONG_COURT_H / 2;
     const velX = snap?.ballVelX ?? 0;
@@ -483,16 +490,27 @@ function mountPongView(
       ctx.fillText(`Serve in ${remainingSec}...`, PONG_COURT_W / 2, PONG_COURT_H / 2 - 30);
     }
 
-    rafId = requestAnimationFrame(draw);
+    if (live) rafId = requestAnimationFrame(draw);
   }
-
-  rafId = requestAnimationFrame(draw);
 
   return {
     update(game: ActiveGame) {
+      const fresh = game.status !== "playing" || currentGame?.status !== "playing" || currentGame.turnId !== game.turnId;
       currentGame = game;
-      snap = (game.state as PongState) ?? null;
+      snap = game.state as PongState | null;
       snapAt = performance.now();
+      if (fresh) {
+        lastPongDir = "stop";
+        currPaddle1Y = snap?.paddle1Y ?? centerY;
+        currPaddle2Y = snap?.paddle2Y ?? centerY;
+      }
+      if (game.status === "playing") {
+        if (rafId === null) rafId = requestAnimationFrame(draw);
+      } else {
+        if (rafId !== null) cancelAnimationFrame(rafId);
+        rafId = null;
+        if (game.status === "gameover") draw();
+      }
 
       const selfId = store.get().selfId;
       const isPlayer1 = game.player1?.sessionId === selfId;
@@ -552,6 +570,7 @@ function mountPongView(
       }
       window.removeEventListener("keydown", handleKeyDown);
       window.removeEventListener("keyup", handleKeyUp);
+      window.removeEventListener("blur", stopPaddle);
       header.remove();
       scoreboard.remove();
       content.remove();
