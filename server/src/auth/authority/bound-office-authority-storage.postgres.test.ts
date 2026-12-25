@@ -849,7 +849,9 @@ describe.skipIf(!url)("dedicated real PostgreSQL 16 bound office authority stora
           expect(statements.filter(registryCatalog)).toHaveLength(3);
           expect(statements.filter(statement => statement.includes("server_version_num"))).toHaveLength(2);
           expect(statements.some(statement => statement.includes("SHARE ROW EXCLUSIVE MODE NOWAIT"))).toBe(true);
-          expect(statements.findIndex(statement => statement.includes("SELECT draft_revision, document"))).toBeLessThan(statements.findIndex(statement => statement.includes("INSERT INTO") && statement.includes(".office_layout_processes")));
+          const draftReceipt = statements.findIndex(statement => statement.includes("SELECT id, name, draft_revision, document"));
+          expect(draftReceipt).toBeGreaterThan(-1);
+          expect(draftReceipt).toBeLessThan(statements.findIndex(statement => statement.includes("INSERT INTO") && statement.includes(".office_layout_processes")));
           expect(statements.at(-1)).toBe("COMMIT");
           const canonical = parseBuilding(buildDefaultBuilding(), { rejectUnknownFields: true });
           expect(registration.snapshot).toEqual({ id: canonical.id, name: canonical.name, building: canonical, revision: 1, draftRevision: 1 });
@@ -976,6 +978,26 @@ describe.skipIf(!url)("dedicated real PostgreSQL 16 bound office authority stora
         }
         // Explicit fresh strict attempt after restoring the fixture, not an
         // automatic retry or a rewrite of a committed unsupported document.
+        const fresh = await prepareBoundOfficeAuthorityStorage(database, expected);
+        let registration: StrictOfficeRegistration | undefined;
+        try { registration = await strict(fresh, own()); expect(registration.snapshot.revision).toBe(1); }
+        finally { try { await registration?.releaseNeverExposed(); } finally { fresh.close(); } }
+        expect(await countRegistrations()).toBe(0);
+      }, 20000);
+
+      it("rolls back actual strict seed when only the relational draft name diverges", async () => {
+        await resetGeometry();
+        const binding = await prepareBoundOfficeAuthorityStorage(database, expected);
+        let installed = false;
+        try {
+          await registryDdl("CREATE FUNCTION strict_name_drift() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN NEW.name := 'changed relational name'; RETURN NEW; END $$; CREATE TRIGGER strict_name_drift BEFORE INSERT ON office_layout_drafts FOR EACH ROW EXECUTE FUNCTION strict_name_drift()");
+          installed = true;
+          await expect(strict(binding, own())).rejects.toThrow(generic);
+          expect(await countRegistrations()).toBe(0); expect(await geometryCounts()).toEqual({ drafts: 0, pubs: 0, active: 0 });
+        } finally {
+          binding.close();
+          if (installed) await registryDdl("DROP TRIGGER strict_name_drift ON office_layout_drafts; DROP FUNCTION strict_name_drift()");
+        }
         const fresh = await prepareBoundOfficeAuthorityStorage(database, expected);
         let registration: StrictOfficeRegistration | undefined;
         try { registration = await strict(fresh, own()); expect(registration.snapshot.revision).toBe(1); }

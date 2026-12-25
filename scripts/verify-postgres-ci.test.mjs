@@ -75,6 +75,7 @@ const expectations = {
     "refuses actual strict relation lock contention without registered or seeded mutation",
     "refuses actual strict registry write privilege loss before reading membership or mutating",
     "rolls back actual strict seed whose canonical readback was altered by a fixture-only trigger",
+    "rolls back actual strict seed when only the relational draft name diverges",
     "refuses actual incompatible active geometry without registering or projecting it",
     "rejects actual strict dirty T checkout before any SQL or prior-borrower commit",
     "rejects actual strict dirty E checkout before any SQL or prior-borrower commit",

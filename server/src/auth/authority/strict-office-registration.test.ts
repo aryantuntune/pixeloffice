@@ -48,7 +48,7 @@ function fixture() {
           else if (statement.includes("bounded_registry")) response = result([{ sole: staged.tokens.length === 1 && staged.tokens[0] === params[0] }], "SELECT");
           else if (statement.includes("SELECT p.* FROM office_layout_active")) response = result(staged.active ? [staged.active] : [], "SELECT");
           else if (statement.includes("SELECT NOT (") && statement.includes("office_layout_drafts")) response = result([{ empty: !staged.active && !staged.draft && !staged.tokens.length }], "SELECT");
-          else if (statement.includes("SELECT draft_revision, document FROM office_layout_drafts")) response = result(staged.draft ? [staged.draft] : [], "SELECT");
+          else if (statement.includes("SELECT id, name, draft_revision, document FROM office_layout_drafts")) response = result(staged.draft ? [staged.draft] : [], "SELECT");
           else if (statement.includes("INSERT INTO office_layout_drafts")) {
             mutations.push("draft"); staged.draft = { id: params[0], name: params[1], draft_revision: String(params[2]), document: JSON.parse(String(params[3])) }; response = result([], "INSERT", 1);
           } else if (statement.includes("INSERT INTO office_layout_publications")) {
@@ -123,14 +123,20 @@ describe("strict original registration (unwired)", () => {
     f.hooks.reply = async (statement, reply) => f.mutations.at(-1) === which && statement.trim().startsWith("INSERT") ? { ...reply, rowCount: 0 } : reply;
     await expect(f.start()).rejects.toThrow(generic); expect(f.world.tokens).toEqual([]); expect(f.world.active).toBeNull(); expect(f.sql).not.toContain("COMMIT");
   });
-  it.each(["wrong command", "string count", "altered seed", "extra field", "false sole", "changed catalog"])("rejects %s before confirmation", async problem => {
+  it.each(["wrong command", "string count", "altered seed", "extra field", "altered relational name", "altered relational id", "malformed revision", "false sole", "changed catalog"])("rejects %s before confirmation", async problem => {
     const f = fixture();
     f.hooks.reply = async (statement, reply) => {
       if (problem === "wrong command" && statement.includes('INSERT INTO "fixture".office_layout_processes')) return { ...reply, command:"UPDATE" };
       if (problem === "string count" && statement.includes("INSERT INTO office_layout_active")) return { ...reply, rowCount:"1" as unknown as number };
-      if ((problem === "altered seed" || problem === "extra field") && statement.includes("SELECT draft_revision, document") && reply.rows.length) {
+      if ((problem === "altered seed" || problem === "extra field") && statement.includes("SELECT id, name, draft_revision, document") && reply.rows.length) {
         const row = reply.rows[0] as DraftRow;
         return { ...reply, rows: [{ ...row, document: { ...row.document, ...(problem === "altered seed" ? {name:"different"} : {unexpected: true}) } }] };
+      }
+      if (statement.includes("SELECT id, name, draft_revision, document") && reply.rows.length) {
+        const row = reply.rows[0] as DraftRow;
+        if (problem === "altered relational name") return { ...reply, rows: [{...row, name:"changed"}] };
+        if (problem === "altered relational id") return { ...reply, rows: [{...row, id:"changed"}] };
+        if (problem === "malformed revision") return { ...reply, rows: [{...row, draft_revision: true}] };
       }
       if (problem === "false sole" && statement.includes("bounded_registry")) return result([{sole:false}],"SELECT");
       if (problem === "changed catalog" && statement.includes("WITH target AS") && f.catalogue === 3) return result([{relation_oid:"10",primary_oid:"22",schema_oid:"12"}],"SELECT");

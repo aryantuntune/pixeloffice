@@ -366,6 +366,7 @@ export interface StrictLayoutQueries {
   }>;
 }
 export type InitialLayoutTransaction = Pick<LayoutTransaction, "active" | "empty" | "putDraft" | "append" | "draft">;
+const strictRevision = (value: unknown): value is string => typeof value === "string" && /^[1-9][0-9]*$/.test(value) && Number.isSafeInteger(Number(value));
 export function strictInitialLayoutTransaction(store: LayoutStore, database: Database, db: StrictLayoutQueries, guard: () => void): InitialLayoutTransaction {
   if (!sameStrictLayoutDatabase(store, database)) throw new LayoutStorageError();
   const query: Query = async <R extends QueryResultRow = QueryResultRow>(sql: string, values?: unknown[]) => {
@@ -380,12 +381,31 @@ export function strictInitialLayoutTransaction(store: LayoutStore, database: Dat
       if (result.rowCount !== result.rows.length || result.rows.length > 1 ||
           result.rows.some(row => !row || typeof row !== "object" || Array.isArray(row))) throw new LayoutStorageError();
       if (sql.includes("AS empty") && (result.rows.length !== 1 || typeof result.rows[0].empty !== "boolean")) throw new LayoutStorageError();
+      // pg's bigint text must be canonical on the strict receipt path.
+      if (sql.includes("SELECT p.* FROM office_layout_active") && result.rows.length === 1) {
+        const row = result.rows[0];
+        if (typeof row.id !== "string" || typeof row.name !== "string" ||
+            !strictRevision(row.revision) || !strictRevision(row.draft_revision)) throw new LayoutStorageError();
+      }
     }
     return { command: result.command, rows: result.rows, rowCount: result.rowCount };
   };
   const tx = new Transaction(query);
   return { active: () => tx.active(), empty: () => tx.empty(), putDraft: draft => tx.putDraft(draft),
-    append: publication => tx.append(publication), draft: id => tx.draft(id) };
+    append: publication => tx.append(publication),
+    async draft(id) {
+      // The ordinary draft reader intentionally exposes only JSON + revision.
+      // Strict seed verification must also attest the actual relational
+      // metadata, which may diverge from the JSON (e.g. a trigger).
+      const { rows: [row] } = await query("SELECT id, name, draft_revision, document FROM office_layout_drafts WHERE id = $1", [id]);
+      if (!row) return null;
+      const doc: unknown = row.document;
+      if (row.id !== id || typeof row.name !== "string" || !strictRevision(row.draft_revision) ||
+          !doc || typeof doc !== "object" || Array.isArray(doc) ||
+          !("id" in doc) || doc.id !== row.id || !("name" in doc) || doc.name !== row.name) throw new LayoutStorageError();
+      return { building: row.document, draftRevision: number(row.draft_revision) };
+    },
+  };
 }
 
 export class PostgresLayoutStore extends Reader implements LayoutStore {
