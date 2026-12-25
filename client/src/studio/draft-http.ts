@@ -1,8 +1,9 @@
 import {
   isLayoutId, isLayoutStoreId, type StudioActive, type StudioDraft, type LayoutPublication,
-  type RestoreLayout, type SaveLayoutDraft,
+  type RestoreLayout, type SaveLayoutDraft, type StudioPublication, type StudioPublish,
 } from "@pixeloffice/shared";
 import { revision, type DraftStore, type StudioOverview } from "./drafts";
+import { PublicationRejected, type PublicationStore } from "./publication";
 
 export class DraftRequestError extends Error {
   constructor(message: string, readonly recovery?: "conflict" | "uncertain") { super(message); }
@@ -27,8 +28,23 @@ function failure(status: number, reply: { code?: string; currentRevision?: numbe
     : "Cannot read the drafts right now. Try again or export your local copy.", writing ? "uncertain" : undefined);
 }
 
+function publicationFailure(status: number, body: { code?: string; error?: string } | null) {
+  if (status === 401 || status === 403) {
+    return new PublicationRejected("Publishing needs management access. Check your session and reopen Drafts.");
+  }
+  if (status === 409 && body && typeof body.error === "string" && body.error.length > 0 && body.error.length <= 240) {
+    return new PublicationRejected(body.error);
+  }
+  if (status === 422) return new PublicationRejected("Fix the layout checks and save the draft again.");
+  if ([400, 404, 409, 413].includes(status) || (status === 503 && body?.code === "PUBLICATION_DISABLED")) {
+    return new PublicationRejected("Publication unavailable. Check the live office and reopen Drafts.");
+  }
+  // An upstream error, malformed success or timeout cannot disprove a commit.
+  return new Error("Publication unconfirmed.");
+}
+
 /** Session-bound requests. Never retry an ambiguous write behind the editor's back. */
-export class HttpDraftStore implements DraftStore {
+export class HttpDraftStore implements DraftStore, PublicationStore {
   constructor(private readonly base: string, private readonly token: string | null) {}
 
   private async request(path: string, signal: AbortSignal, method = "GET", data?: unknown) {
@@ -48,10 +64,13 @@ export class HttpDraftStore implements DraftStore {
         signal: timer.signal, cache: "no-store",
       });
       const body = await response.json().catch(() => null);
-      if (!response.ok || !body) throw failure(response.status, body, writing);
+      if (!response.ok || !body) {
+        if (path === "/publish") throw publicationFailure(response.status, body);
+        throw failure(response.status, body, writing);
+      }
       return body;
     } catch (error) {
-      if (signal.aborted || error instanceof DraftRequestError) throw error;
+      if (signal.aborted || path === "/publish" || error instanceof DraftRequestError) throw error;
       throw failure(0, null, writing);
     } finally {
       signal.removeEventListener("abort", cancel);
@@ -89,6 +108,10 @@ export class HttpDraftStore implements DraftStore {
 
   save(data: SaveLayoutDraft & { storeId: string }, signal: AbortSignal): Promise<StudioDraft> {
     return this.request("/draft", signal, "PUT", data);
+  }
+
+  publish(data: StudioPublish, signal: AbortSignal): Promise<StudioPublication> {
+    return this.request("/publish", signal, "POST", data);
   }
 
   restore(data: RestoreLayout & { storeId: string }, signal: AbortSignal): Promise<StudioDraft> {

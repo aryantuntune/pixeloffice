@@ -5,6 +5,7 @@ import {
 import type { MapStudioHandle, MapStudioOptions } from "../ui/map-studio";
 import { shell } from "./chrome";
 import { DraftSession } from "./drafts";
+import { StudioPublisher } from "./publication";
 import { HttpDraftStore } from "./draft-http";
 import { openDrafts } from "./draft-dialog";
 import { openFloors } from "./floor-dialog";
@@ -62,6 +63,7 @@ export function mountWorkspace(parent: HTMLElement, options: MapStudioOptions): 
   let pending: AbortController | undefined;
   const storage = new HttpDraftStore(options.storage.base, options.storage.token);
   const drafts = new DraftSession(storage);
+  const publisher = new StudioPublisher(storage, drafts);
   let draftPanel: ReturnType<typeof openDrafts> | undefined;
   let interrupted = false;
   let destroyed = false;
@@ -480,8 +482,9 @@ export function mountWorkspace(parent: HTMLElement, options: MapStudioOptions): 
     generation++;
     cancelGesture();
     setMode("select");
-    draftPanel = openDrafts(modal, storage, drafts, {
+    draftPanel = openDrafts(modal, storage, drafts, publisher, {
       exportCopy,
+      published: note => message(note),
       accept(next, note) {
         interrupted = false;
         const same = doc === next;
@@ -492,7 +495,8 @@ export function mountWorkspace(parent: HTMLElement, options: MapStudioOptions): 
       closed(uncertain) {
         draftPanel = undefined;
         if (uncertain) interrupted = true;
-        if (interrupted) message("Save unconfirmed. Export a copy and check the latest draft before saving again.", true);
+        if (publisher.unconfirmed) message("Publication unconfirmed. Check the live version in Drafts.", true);
+        else if (interrupted) message("Save unconfirmed. Export a copy and check the latest draft before saving again.", true);
       },
     });
   }
@@ -629,7 +633,8 @@ export function mountWorkspace(parent: HTMLElement, options: MapStudioOptions): 
       options.onOpenChange(true);
       if (!doc) void load();
       else surface.setFloor(floor, true);
-      if (interrupted) message("Save unconfirmed. Check the latest draft before saving again.", true);
+      if (publisher.unconfirmed) message("Publication unconfirmed. Check the live version in Drafts.", true);
+      else if (interrupted) message("Save unconfirmed. Check the latest draft before saving again.", true);
       canvas.focus();
     },
     close() {
