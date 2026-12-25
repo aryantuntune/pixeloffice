@@ -1,0 +1,104 @@
+import { BuildingParseError, type Floor, type TilePos } from "@pixeloffice/shared";
+import { dimension, field, row, selectField } from "./form";
+import { button, element } from "./inspector";
+import type { Box } from "./items";
+import type { Placement, PlacementEdit } from "./placement";
+
+export interface PlacementActions {
+  accept(edit: PlacementEdit): void;
+  aim(placement: Placement, back: (at: TilePos, drawn?: Box) => void): void;
+}
+
+interface Configuration {
+  title: string;
+  floor: Floor;
+  origin: TilePos;
+  fields: HTMLElement[];
+  update(): void;
+  resize?(box: Box): void;
+  place?(): Placement;
+  edit?(): PlacementEdit;
+}
+
+/** The same placement command serves the keyboard form and plan gesture.
+ * A failed coordinate edit leaves all the entered values in place. */
+export function openPlacementDialog(
+  parent: HTMLDialogElement, config: Configuration, actions: PlacementActions,
+) {
+  const dialog = element("dialog");
+  dialog.className = "ms-floors ms-placement";
+  dialog.setAttribute("aria-label", config.title);
+  const { floor, origin } = config;
+  const form = element("form");
+  const cancel = button("Cancel", () => dialog.close());
+  const status = element("p");
+  status.className = "ms-alert";
+  status.setAttribute("role", "alert");
+  const method = selectField({ plan: "On the plan", exact: "Use coordinates" }, "plan");
+  const x = dimension(origin.x, 0, floor.width - 1);
+  const y = dimension(origin.y, 0, floor.height - 1);
+  const coordinates = row(field("Origin X", x), field("Origin Y", y));
+  const submit = element("button");
+  submit.className = "ms-primary";
+  const fields = element("div");
+  fields.className = "ms-placement-fields";
+  fields.append(...config.fields);
+  if (config.place) fields.append(field("Placement", method), coordinates);
+  fields.append(status);
+  form.append(fields, submit);
+  dialog.append(row(element("h2", config.title), cancel), form);
+
+  function warn(error: unknown) {
+    status.textContent = error instanceof BuildingParseError ? error.errors[0].message :
+      error instanceof Error ? error.message : "Check the placement.";
+  }
+  function refresh() {
+    status.textContent = "";
+    const exact = method.value === "exact";
+    coordinates.hidden = x.disabled = y.disabled = !exact;
+    submit.textContent = config.edit ? "Apply changes" : exact ? "Place here" : "Choose on plan";
+    try { config.update(); } catch (error) { warn(error); }
+  }
+  form.oninput = refresh;
+  form.onsubmit = event => {
+    event.preventDefault();
+    if (!dialog.open || !parent.open) return;
+    try {
+      if (config.edit) actions.accept(config.edit());
+      else {
+        const placement = config.place!();
+        if (method.value === "exact") actions.accept(placement.place({ x: x.valueAsNumber, y: y.valueAsNumber }));
+        else {
+          dialog.close();
+          actions.aim(placement, (at, drawn) => {
+            if (drawn && config.resize) {
+              config.resize(drawn);
+              method.value = "exact";
+            }
+            x.value = String(at.x);
+            y.value = String(at.y);
+            refresh();
+            if (parent.open) show();
+          });
+          return;
+        }
+      }
+      dialog.close();
+    } catch (error) {
+      warn(error);
+      status.scrollIntoView({ block: "nearest" });
+    }
+  };
+  dialog.onkeydown = e => e.stopPropagation();
+  dialog.oncancel = e => e.stopPropagation();
+  dialog.onclose = () => { if (!dialog.open) dialog.remove(); };
+  function show() {
+    if (!dialog.isConnected) parent.append(dialog);
+    dialog.showModal();
+    form.querySelector<HTMLElement>("select, input")?.focus({ preventScroll: true });
+    fields.scrollTop = 0;
+  }
+  refresh();
+  show();
+  return dialog;
+}

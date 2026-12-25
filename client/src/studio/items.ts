@@ -23,10 +23,10 @@ const same = (a: TilePos, b: TilePos) => a.x === b.x && a.y === b.y;
 const cellKey = (p: TilePos) => p.x + "," + p.y;
 export const contains = (box: Box, p: TilePos) =>
   p.x >= box.x && p.y >= box.y && p.x < box.x + box.w && p.y < box.y + box.h;
-const intersects = (a: Box, b: Box) =>
+export const intersects = (a: Box, b: Box) =>
   a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
 export const hits = (item: Item, p: TilePos) => contains(item, p) || !!(item.seat && same(item.seat, p));
-export const itemKey = (i: Item) => JSON.stringify([i.layer, i.index, i.room]);
+export const itemKey = (i: Pick<Item, "layer" | "index" | "room">) => JSON.stringify([i.layer, i.index, i.room]);
 
 export function furnitureName(kind: FurnitureKind): string {
   const name = kind.replaceAll("-", " ");

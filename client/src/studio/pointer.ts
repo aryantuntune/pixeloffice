@@ -8,12 +8,14 @@ interface Gesture {
   last: TilePos;
   grab: TilePos;
   item?: Item;
+  origin?: TilePos;
   pan: boolean;
   dragged: boolean;
 }
 
 interface Actions {
-  mode(): "select" | "pan" | "place" | "preview";
+  mode(): "select" | "pan" | "place" | "preview" | "draw";
+  rectangle(origin: TilePos, end: TilePos, done: boolean): void;
   hit(point: TilePos): Item | undefined;
   hover(point: TilePos, dragged?: Item): void;
   select(point: TilePos): void;
@@ -45,9 +47,10 @@ export function bindPointer(view: PlanSurface, action: Actions) {
     const point = view.tileAt(e);
     const mode = action.mode();
     const pan = e.button === 1 || mode === "pan";
-    const item = pan || mode === "preview" ? undefined : action.hit(point);
+    const origin = !pan && mode === "draw" ? point : undefined;
+    const item = pan || origin || mode === "preview" ? undefined : action.hit(point);
     const grab = item && mode !== "place" ? { x: point.x - item.x, y: point.y - item.y } : { x: 0, y: 0 };
-    gesture = { id: e.pointerId, start: pos(e), last: pos(e), item, grab, pan, dragged: false };
+    gesture = { id: e.pointerId, start: pos(e), last: pos(e), item, grab, pan, origin, dragged: false };
     canvas.setPointerCapture(e.pointerId);
   };
   canvas.onpointermove = e => {
@@ -60,7 +63,8 @@ export function bindPointer(view: PlanSurface, action: Actions) {
     if (e.pointerId !== g.id) return;
     if (!g.dragged && Math.hypot(e.clientX - g.start.x, e.clientY - g.start.y) < 5) return;
     g.dragged = true;
-    if (g.item) action.hover(target(point, g), g.item);
+    if (g.origin) action.rectangle(g.origin, point, false);
+    else if (g.item) action.hover(target(point, g), g.item);
     else view.pan(e.clientX - g.last.x, e.clientY - g.last.y);
     g.last = pos(e);
   };
@@ -69,7 +73,8 @@ export function bindPointer(view: PlanSurface, action: Actions) {
     const g = gesture;
     gesture = undefined;
     const point = view.tileAt(e);
-    if (g.item && (g.dragged || action.mode() === "place")) action.drop(g.item, target(point, g));
+    if (g.origin && g.dragged) action.rectangle(g.origin, point, true);
+    else if (g.item && (g.dragged || action.mode() === "place")) action.drop(g.item, target(point, g));
     else if (!g.pan && !g.dragged) action.select(point);
   };
   canvas.onpointercancel = canvas.onlostpointercapture = e => {

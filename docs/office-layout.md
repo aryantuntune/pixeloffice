@@ -89,6 +89,33 @@ empty strip can be the only path to a seat. Check warnings after resizing and
 undo if a route was lost. To remove a floor, pick a different entrance if
 needed, remove incoming links and keep at least one floor.
 
+### Add rooms and areas
+
+Use **Add room** and choose a preset. Meeting rooms, cabins and focus rooms
+can all be scheduled once the layout is active. A cabin or focus room gives
+people a smaller space. Anyone in the office can walk in. A team area labels
+a department and leaves desk assignments alone. For events, keep the exact
+destination name **Coffee Area**, **Lounge** or **Reception** on the event floor.
+
+- **Furnished** places walls (if selected), furniture and spots together.
+  **Empty** starts without furniture and picks one reachable spot where
+  needed. **No walls** lets you mark out an area around existing objects.
+  Only areas on different floors can share a name.
+- Dimensions include perimeter walls. Choose a door side and leave the
+  position blank to center it, or count tiles from the left or top corner.
+  Position 1 is the first tile after that corner. Keep a clear tile on both
+  sides of the opening.
+- With **Choose on plan**, tap the top left or use the arrows and Enter.
+  To draw a rectangle, drag from one corner to the other. Review the size
+  and coordinates before choosing **Place here**. **Use coordinates** also
+  accepts exact positions directly. **Back** reopens the settings. Escape
+  cancels placement. Undo removes a new room and its contents in one step.
+- Pick a boundary in the inspector to **Edit area** or **Add spot**. Renaming
+  keeps the order of spots. Resizing leaves their positions fixed. Meeting
+  capacity comes from the spots, so adding a loose chair alone does not
+  increase it. Turn on the seat guide in **View** to check all the spots.
+  Deleting a boundary removes its named spots and keeps physical objects.
+
 ### Connect floors
 
 Select **Manage floors → Links**. Pick the source, destination and link type,

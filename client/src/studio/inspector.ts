@@ -1,5 +1,6 @@
 import type { Floor, TilePos } from "@pixeloffice/shared";
 import type { Item } from "./items";
+import { spotsFor } from "./rooms";
 
 export function element<K extends keyof HTMLElementTagNameMap>(tag: K, text?: string) {
   const node = document.createElement(tag);
@@ -19,6 +20,7 @@ interface Actions {
   pick(item: Item): void;
   apply(point: TilePos | null): void;
   place(): void;
+  room(item: Item, spot?: boolean): void;
 }
 
 export function inspect(
@@ -81,6 +83,19 @@ export function inspect(
     row.append(remove);
   }
   panel.append(form, row);
+  if (layer === "area") {
+    const area = floor.areas[index];
+    const count = spotsFor(floor, area.name).length;
+    const controls = element("div");
+    controls.className = "ms-row";
+    controls.append(button("Edit area", () => actions.room(selected)));
+    if (area.type !== "DEPARTMENT") controls.append(button("Add spot", () => actions.room(selected, true)));
+    if (count || area.type !== "DEPARTMENT") {
+      panel.append(element("p", count + (count === 1 ? " spot" : " spots") +
+        (area.type === "MEETING_ROOM" ? " for scheduling." : " for arrivals.")));
+    }
+    panel.append(controls);
+  }
   if (layers.length > 1) {
     const list = element("div");
     list.className = "ms-layers";

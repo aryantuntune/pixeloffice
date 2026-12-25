@@ -7,6 +7,7 @@ import {
 } from "./floor-edits";
 import type { LinkOptions } from "./floor-link";
 import { button, element } from "./inspector";
+import { dimension, field, row } from "./form";
 
 interface Actions {
   apply(next: BuildingJSON, floorId: string, message: string): void;
@@ -34,30 +35,6 @@ function textField(value: string): HTMLInputElement {
   field.maxLength = 120;
   field.value = value;
   return field;
-}
-
-function dimension(value: number): HTMLInputElement {
-  const field = element("input");
-  field.type = "number";
-  field.required = true;
-  field.min = "1";
-  field.max = String(LAYOUT_LIMITS.side);
-  field.value = String(value);
-  field.inputMode = "numeric";
-  return field;
-}
-
-function field(label: string, input: HTMLElement) {
-  const wrapper = element("label", label);
-  wrapper.append(input);
-  return wrapper;
-}
-
-function row(...items: HTMLElement[]): HTMLDivElement {
-  const line = element("div");
-  line.className = "ms-floor-row";
-  line.append(...items);
-  return line;
 }
 
 function chooseFloor(floors: Floor[], current?: Floor) {
