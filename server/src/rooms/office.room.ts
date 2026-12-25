@@ -82,24 +82,11 @@ import {
   type ToastPayload,
   type WelcomePayload,
   POOL_AI_SESSION_ID,
-  type ActiveGame,
   type GamePlayer,
-  type PoolState,
-  type PoolShotInput,
 } from "@pixeloffice/shared";
 import type { TableChange } from "../games/paired-tables";
 import type { CallEffect } from "../calls/call.service";
-import {
-  applyShot,
-  resolveShot,
-  pickShot,
-  makePrng,
-  joinPool,
-  leavePool,
-  rematchPool,
-  type PoolDifficulty,
-  type PoolLifecycleResult,
-} from "../games/pool";
+import type { PoolUpdate } from "../games/pool/pool-matches";
 import type { AuthenticatedUser } from "../auth/auth-provider";
 import { diagnostic } from "../logging/logger";
 import { container } from "../container";
@@ -204,21 +191,9 @@ export class OfficeRoom extends Room {
 
   private readonly tables = container.tableGames.create();
   private pongInterval?: { clear(): void };
-  /** Pool owns a separate lifecycle, including a possible AI seat. */
-  private readonly games = new Map<string, ActiveGame>();
-  /** Per-pool-game AI turn timers (so a leave can cancel a pending AI shot). */
-  private readonly poolAiTimers = new Map<string, { clear(): void }>();
-  // Unique even when the last player leaves and a table ID is reused in this room.
-  private poolTurn = 0;
-  /** Monotonic seed source for deterministic-per-game AI PRNGs. */
-  private poolSeedCounter = 0x9e3779b1;
-  /** AI difficulty for solo pool (env-overridable; defaults to medium). */
-  private readonly poolAiDifficulty: PoolDifficulty =
-    (["easy", "medium", "hard"] as const).includes(
-      (process.env.POOL_AI_DIFFICULTY ?? "").toLowerCase() as PoolDifficulty,
-    )
-      ? ((process.env.POOL_AI_DIFFICULTY as string).toLowerCase() as PoolDifficulty)
-      : "medium";
+  private readonly pools = container.poolGames.create(
+    run => this.clock.setTimeout(run, 1400), update => this.applyPoolUpdate(update),
+  );
 
   // Bound service-listener handlers, retained so onDispose can remove EXACTLY
   // the listeners this instance added to the shared singleton emitters (a 2nd
@@ -247,18 +222,6 @@ export class OfficeRoom extends Room {
       },
     });
     container.registry.room = this;
-
-    this.games.set("lounge:pool", {
-      id: "lounge:pool",
-      type: "pool",
-      player1: null,
-      player2: null,
-      score1: 0,
-      score2: 0,
-      winnerSessionId: null,
-      state: null,
-      status: "idle",
-    });
 
     this.wireServiceListeners();
     this.registerMessageHandlers();
@@ -296,7 +259,7 @@ export class OfficeRoom extends Room {
     return {
       people,
       meetings: this.meetingSlots.destinations(),
-      games: [...this.games.values(), ...this.tables.occupied()].filter(g => g.player1 || g.player2)
+      games: [...this.pools.occupied(), ...this.tables.occupied()]
         .map(g => this.layout.findStation(g.id) ?? g.type),
       boards: container.boards.dependencies(this),
     };
@@ -648,10 +611,6 @@ export class OfficeRoom extends Room {
     }
     if (!this.owns(client)) return;
     this.welcomed.add(id);
-    for (const game of this.games.values()) {
-      if (!this.owns(client)) return;
-      if (game.status !== "idle") this.deliver(client, S2C.GAME_UPDATE, { game });
-    }
   }
 
   onLeave(client: Client): void {
@@ -690,11 +649,8 @@ export class OfficeRoom extends Room {
     if (this.disposed) return;
     const seat = this.tables.seat(sessionId);
     if (seat) this.leaveTable(sessionId, seat);
-    for (const game of this.games.values()) {
-      if (game.player1?.sessionId === sessionId || game.player2?.sessionId === sessionId) {
-        this.applyPoolLifecycle(game, leavePool(game, sessionId));
-      }
-    }
+    const pool = this.pools.seat(sessionId);
+    if (pool !== undefined) this.pools.leave(sessionId, pool);
     this.applyCallEffect(calls);
     if (vacatedKey && !calls.rooms.includes(vacatedKey)) {
       for (const occupant of this.roomOccupants(vacatedKey)) this.sendRoomCall(occupant.sessionId);
@@ -714,7 +670,7 @@ export class OfficeRoom extends Room {
     container.boards.disposeRoom(this);
     this.detachLayout?.();
     this.detachLayout = undefined;
-    for (const id of this.poolAiTimers.keys()) this.cancelPoolTurn(id);
+    this.pools.dispose();
     // Remove EXACTLY the listeners this instance added to the shared singleton
     // emitters. Without this a disposed/overflow room's closures stay attached,
     // cross-broadcast to the wrong room, pin this.players, and accumulate past
@@ -1657,21 +1613,19 @@ export class OfficeRoom extends Room {
     if (typeof gameId !== "string" || !snap || !this.welcomed.has(client.sessionId) || this.tables.seat(client.sessionId)) return;
     const index = this.layout.interactions.get(snap.floorId ?? this.groundFloorId);
     const station = index?.gameAt(gameId, snap);
-    const game = this.games.get(gameId);
+    const pool = container.poolGames.starter(gameId);
     const paired = container.tableGames.starter(gameId);
-    if (!station || station.type !== (game?.type ?? paired?.type)) {
+    if (!station || station.type !== (pool?.type ?? paired?.type)) {
       return this.unavailable(client, "Walk up to an available game table and try again.");
     }
-    if (payload.turnId !== undefined && payload.turnId !== game?.turnId) return;
-
-    // Only an in-place pool mode change can reuse the current seat.
-    for (const g of this.games.values()) {
-      if (g === game && payload.mode === "ai") continue;
-      if (g.player1?.sessionId === client.sessionId || g.player2?.sessionId === client.sessionId) return;
-    }
     const player: GamePlayer = { sessionId: client.sessionId, name: snap.name, avatarId: snap.avatarId };
-    if (game) return this.applyPoolLifecycle(game, joinPool(game, player, payload.mode));
-    if (!paired || (payload.mode !== undefined && payload.mode !== "group")) return;
+    if (pool) {
+      const result = this.pools.join(pool, player, payload, Date.now());
+      if (result === "full") this.unavailable(client, "Both seats at this pool table are taken.");
+      return;
+    }
+    if (!paired || this.pools.seat(client.sessionId) !== undefined || payload.turnId !== undefined ||
+        (payload.mode !== undefined && payload.mode !== "group")) return;
     const change = this.tables.join(paired, player, Date.now());
     if (!change) return this.unavailable(client, "This table already has two players.");
     this.applyTableChange(change);
@@ -1711,21 +1665,20 @@ export class OfficeRoom extends Room {
     this.syncCourtClock();
   }
 
-  /** Apply a framework-free pool lifecycle decision: presence locks + broadcast. */
-  private applyPoolLifecycle(game: ActiveGame, result: PoolLifecycleResult): void {
-    if (!result.broadcast) {
-      if (result.spectator) this.deliver(this.clientFor(result.spectator), S2C.GAME_UPDATE, { game });
-      return;
-    }
-    // Only an accepted seat change or a fresh rack supersedes a pending turn.
-    this.cancelPoolTurn(game.id);
-    game.turnId = ++this.poolTurn;
-    for (const sid of result.lock) this.lockForGame(sid);
-    for (const sid of result.unlock) {
+  private applyPoolUpdate({ game, lock, unlock }: PoolUpdate): void {
+    for (const sid of lock) this.lockForGame(sid);
+    for (const sid of unlock) {
+      if (!this.players.has(sid)) continue;
       container.presence.setManual(sid, "AVAILABLE");
       container.presence.tick(Date.now());
     }
-    this.notifyGameTransition(game);
+    // Include the leaver once to dismiss their view. A full table is never an
+    // implicit subscription, and a broken socket cannot block the other seat.
+    for (const id of [game.player1?.sessionId, game.player2?.sessionId, ...unlock]) {
+      if (id && id !== POOL_AI_SESSION_ID && this.welcomed.has(id)) {
+        this.deliver(this.clientFor(id), S2C.GAME_UPDATE, { game });
+      }
+    }
   }
 
   /** Set a human to FOCUS for the duration of a game (locks ambient walking UI). */
@@ -1739,25 +1692,14 @@ export class OfficeRoom extends Room {
     if (!this.allow(this.actionBuckets, client)) return;
     const gameId = payload?.gameId;
     if (typeof gameId !== "string") return;
-    const game = this.games.get(gameId);
-    if (game) this.applyPoolLifecycle(game, leavePool(game, client.sessionId));
+    if (this.pools.seat(client.sessionId) === gameId) this.pools.leave(client.sessionId, gameId);
     else this.leaveTable(client.sessionId, gameId);
-  }
-
-  /** Isolate each recipient on pool seat changes. */
-  private notifyGameTransition(game: ActiveGame): void {
-    for (const client of this.sessionClients.values()) {
-      if (this.welcomed.has(client.sessionId) && this.owns(client)) {
-        this.deliver(client, S2C.GAME_UPDATE, { game });
-      }
-    }
   }
 
   private handleGameInput(client: Client, payload: GameInputPayload): void {
     const gameId = payload?.gameId;
     if (typeof gameId !== "string") return;
-    const game = this.games.get(gameId);
-    if (!game) {
+    if (this.pools.seat(client.sessionId) !== gameId) {
       if (this.clientFor(client.sessionId) !== client) return;
       const controls = this.controlBuckets.get(client.sessionId);
       if (!controls) return;
@@ -1767,140 +1709,8 @@ export class OfficeRoom extends Room {
       return;
     }
     if (!this.allow(this.actionBuckets, client)) return;
-    const input = payload.input;
-    if (!input || (payload.turnId !== undefined && payload.turnId !== game.turnId)) return;
-    if (input.rematch === true) {
-      this.applyPoolLifecycle(game, rematchPool(game, client.sessionId));
-    } else if (game.status === "playing") {
-      this.handlePoolShot(client.sessionId, game, input);
-    }
+    this.pools.input(client.sessionId, payload, Date.now());
   }
-
-  // -------------------------------------------------------------------------
-  // 8-Ball Pool (server-authoritative; framework-free engine in games/pool/**).
-  // -------------------------------------------------------------------------
-
-  /**
-   * Validate a human shot, simulate it deterministically, apply 8-ball rules,
-   * broadcast the resulting animation state, then advance the turn (and schedule
-   * the AI's reply in solo mode). Spectators are simply ignored as shooters.
-   */
-  private handlePoolShot(sessionId: string, game: ActiveGame, input: unknown): void {
-    const state = game.state as PoolState | null;
-    if (!state || state.animating) return; // mid-shot: drop input
-
-    // Only the player whose turn it is may shoot. The AI shoots via its timer.
-    if (state.currentTurn !== sessionId) return;
-    // The shooter must occupy a real seat (not a spectator).
-    if (game.player1?.sessionId !== sessionId && game.player2?.sessionId !== sessionId) return;
-
-    const shot = this.parsePoolShot(input);
-    if (!shot) return;
-
-    this.applyPoolShot(game, sessionId, shot);
-  }
-
-  private parsePoolShot(input: unknown): PoolShotInput | null {
-    if (!input || typeof input !== "object") return null;
-    const i = input as Record<string, unknown>;
-    const angleRad = i.angleRad;
-    const power = i.power;
-    if (typeof angleRad !== "number" || !Number.isFinite(angleRad)) return null;
-    if (typeof power !== "number" || !Number.isFinite(power)) return null;
-    const shot: PoolShotInput = {
-      angleRad,
-      power: Math.max(0, Math.min(1, power)),
-    };
-    if (typeof i.cueX === "number" && Number.isFinite(i.cueX)) shot.cueX = i.cueX;
-    if (typeof i.cueY === "number" && Number.isFinite(i.cueY)) shot.cueY = i.cueY;
-    return shot;
-  }
-
-  /**
-   * Core shot pipeline shared by humans + AI. Simulates to rest, applies rules,
-   * sets winner/score, broadcasts the animation, and schedules the AI if it is
-   * the AI's turn next.
-   */
-  private applyPoolShot(game: ActiveGame, shooter: string, shot: PoolShotInput): void {
-    const state = game.state as PoolState;
-    const p1 = game.player1!.sessionId;
-    const p2 = game.player2!.sessionId;
-    const opponent = shooter === p1 ? p2 : p1;
-
-    // Honor ball-in-hand re-spot before the shot (clamped on the client; we trust
-    // only finite numbers inside the playfield-ish range — physics clamps anyway).
-    const balls = state.balls.map((b) => ({ ...b }));
-    if (state.ballInHand && typeof shot.cueX === "number" && typeof shot.cueY === "number") {
-      const cue = balls.find((b) => b.id === 0);
-      if (cue) {
-        cue.pocketed = false;
-        cue.x = shot.cueX;
-        cue.y = shot.cueY;
-        cue.vx = 0;
-        cue.vy = 0;
-      }
-    } else if (state.ballInHand) {
-      // Ball-in-hand but no placement given: re-spot a pocketed cue to the head spot.
-      const cue = balls.find((b) => b.id === 0);
-      if (cue && cue.pocketed) {
-        cue.pocketed = false;
-        cue.x = 50; // POOL_TABLE_W * 0.25
-        cue.y = 50; // POOL_TABLE_H / 2
-        cue.vx = 0;
-        cue.vy = 0;
-      }
-    }
-
-    const sim = applyShot(balls, shot.angleRad, shot.power);
-    const result = resolveShot({ ...state, balls }, shooter, opponent, sim);
-
-    const next = result.state;
-    next.trajectory = sim.trajectory;
-    game.state = next;
-    game.turnId = ++this.poolTurn;
-
-    if (result.winnerSessionId !== undefined) {
-      game.winnerSessionId = result.winnerSessionId; // may be "AI"
-      game.status = "gameover";
-      this.cancelPoolTurn(game.id);
-      this.broadcast(S2C.GAME_UPDATE, { game });
-      return;
-    }
-
-    this.broadcast(S2C.GAME_UPDATE, { game });
-
-    // Solo vs AI: if it is now the AI's turn, schedule the AI's reply after a
-    // short delay so the client can animate the human's shot first.
-    if (game.vsAi && next.currentTurn === POOL_AI_SESSION_ID && game.status === "playing") {
-      this.scheduleAiPoolTurn(game);
-    }
-  }
-
-  private cancelPoolTurn(id: string): void {
-    const timer = this.poolAiTimers.get(id);
-    this.poolAiTimers.delete(id);
-    timer?.clear();
-  }
-
-  /** A callback can already be queued when a takeover or re-rack clears it. */
-  private scheduleAiPoolTurn(game: ActiveGame): void {
-    this.cancelPoolTurn(game.id);
-    const { turnId, state } = game;
-    const timer = this.clock.setTimeout(() => {
-      if (this.poolAiTimers.get(game.id) !== timer) return;
-      this.poolAiTimers.delete(game.id);
-      if (this.disposed || this.games.get(game.id) !== game || game.turnId !== turnId ||
-          game.state !== state || game.status !== "playing" || !game.vsAi ||
-          game.player2?.sessionId !== POOL_AI_SESSION_ID) return;
-      const st = state as PoolState | null;
-      if (st?.currentTurn !== POOL_AI_SESSION_ID) return;
-      const seed = (this.poolSeedCounter = (this.poolSeedCounter + 0x9e3779b1) | 0);
-      const shot = pickShot(st, POOL_AI_SESSION_ID, this.poolAiDifficulty, makePrng(seed));
-      this.applyPoolShot(game, POOL_AI_SESSION_ID, shot);
-    }, 1400);
-    this.poolAiTimers.set(game.id, timer);
-  }
-
 }
 
 const EMOTE_SET: ReadonlySet<string> = new Set(EMOTES);

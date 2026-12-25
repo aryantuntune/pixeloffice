@@ -1,7 +1,7 @@
 import { ClientState, type Client } from "colyseus";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import {
-  buildDefaultBuilding, deriveCollision, S2C,
+  buildDefaultBuilding, deriveCollision, gameStation, S2C,
   type Building, type BuildingUpdatedPayload, type MeetingInfo, type PublishLayout,
 } from "@pixeloffice/shared";
 import { container, initContainer } from "../container";
@@ -423,6 +423,84 @@ describe("publication with real office rooms", () => {
     expect(manual).not.toHaveBeenCalled();
   });
 
+  it("keeps a second floor's pool match separate across adoption, leave and exact removal", async () => {
+    const main = plan.floors[2], ground = plan.floors[0];
+    const copy = { ...main.furniture.find(f => f.kind === "pool-table")!, x: 40, y: 13 };
+    ground.furniture = ground.furniture.map(f => f.kind === "chess-table" ? copy : f);
+    ground.solid = deriveCollision(ground);
+    await layouts.publish(await draft());
+    const first = "lounge:pool", second = gameStation(ground.id, copy)!.id;
+    // Extend the test directory only. The real layout still has to admit
+    // each player from a valid approach on the right floor.
+    const lookup = container.poolGames.starter.bind(container.poolGames);
+    vi.spyOn(container.poolGames, "starter").mockImplementation(id =>
+      id === second ? { id, type: "pool" } : lookup(id));
+    const room = create(), a = await join(room, "a"), b = await join(room, "b"), c = await join(room, "c");
+    const watcher = await join(room, "d");
+    Object.assign(a.snap, { x: 43, y: 20 });
+    Object.assign(b.snap, { x: 40, y: 12, floorId: ground.id });
+    Object.assign(c.snap, { x: 41, y: 12, floorId: ground.id });
+    Object.assign(watcher.snap, { x: 44, y: 20 });
+    room["handleJoinGame"](a.client, { gameId: first, mode: "ai" });
+    room["handleJoinGame"](b.client, { gameId: second });
+    room["handleJoinGame"](c.client, { gameId: second });
+    const [solo, group] = room["pools"].occupied();
+    expect(solo).toMatchObject({ id: first, status: "playing", vsAi: true });
+    expect(group).toMatchObject({ id: second, status: "playing", vsAi: false });
+    expect(room["layoutDependencies"]().games).toEqual([room["layout"].findStation(first), room["layout"].findStation(second)]);
+    ground.furniture = ground.furniture.filter(f => f !== copy);
+    ground.solid = deriveCollision(ground);
+    await expect(layouts.publish(await draft())).rejects.toMatchObject({ reason: "GAME", floorId: ground.id });
+    ground.furniture.push(copy);
+    ground.solid = deriveCollision(ground);
+    ground.name = "New lobby";
+    const action = await draft();
+    const delay = store.delay(), published = layouts.publish(action);
+    await delay.entered;
+    const shot = { angleRad: Math.PI / 2, power: 0.04 };
+    const ticks = vi.spyOn(room.clock, "setTimeout");
+    try {
+      room["handleGameInput"](a.client, { gameId: first, input: shot });
+      const canceled = vi.spyOn(ticks.mock.results.at(-1)!.value, "clear");
+      room["handleJoinGame"](watcher.client, { gameId: first });
+      expect(solo.vsAi).toBe(true);
+      room["handleGameInput"](b.client, { gameId: second, input: shot });
+      room["handleLeaveGame"](a.client, { gameId: first });
+      expect(canceled).toHaveBeenCalledOnce();
+      ticks.mock.calls.at(-1)![0]();
+      expect(room["pools"].seat("a")).toBeUndefined();
+      expect(room["pools"].seat("d")).toBeUndefined();
+    } finally {
+      delay.finish();
+      await published;
+    }
+    expect([...room["pools"].occupied()]).toEqual([group]);
+    expect([...room["pools"].occupied()][0]).toBe(group);
+    expect(group.state).toMatchObject({ currentTurn: "c" });
+    expect(group.state).not.toHaveProperty("trajectory");
+    const shots = (person: typeof a) => person.send.mock.calls.filter(
+      ([t, p]) => t === S2C.GAME_UPDATE && p.game.state?.trajectory).map(([, p]) => p.game.id);
+    expect(shots(a)).toEqual([first]);
+    expect(shots(b)).toEqual([second]);
+    expect(shots(c)).toEqual([second]);
+    expect(shots(watcher)).toEqual([]);
+    main.furniture = main.furniture.filter(f => f.kind !== "pool-table");
+    main.solid = deriveCollision(main);
+    await layouts.publish(await draft());
+    expect(room["layout"].findStation(first)).toBeUndefined();
+    expect([...room["pools"].occupied()][0]).toBe(group);
+    ground.furniture = ground.furniture.filter(f => f !== copy);
+    ground.solid = deriveCollision(ground);
+    const remove = await draft();
+    room["handleLeaveGame"](c.client, { gameId: second });
+    expect(group.status).toBe("gameover");
+    await expect(layouts.publish(remove)).rejects.toMatchObject({ reason: "GAME", floorId: ground.id });
+    room["handleLeaveGame"](b.client, { gameId: second });
+    await layouts.publish(remove);
+    expect([...room["pools"].occupied()]).toEqual([]);
+  });
+
+
   it("holds only the occupied chess table and keeps the same seats during an unrelated move", async () => {
     const room = create(), a = await join(room, "one"), b = await join(room, "two");
     const gameId = "lounge:tic-tac-toe";
@@ -469,7 +547,7 @@ describe("publication with real office rooms", () => {
     Object.assign(snap, { x: 43, y: 20 });
     const gameId = "lounge:pool";
     room["handleJoinGame"](client, { gameId });
-    expect(room["games"].get(gameId)?.status).toBe("waiting");
+    expect([...room["pools"].occupied()]).toMatchObject([{ id: gameId, status: "waiting" }]);
     const main = plan.floors[2];
     main.furniture = main.furniture.filter(f => f.kind !== "pool-table");
     main.solid = deriveCollision(main);
@@ -658,7 +736,7 @@ describe("publication with real office rooms", () => {
     Object.assign(p.snap, { x: 43, y: 20 });
     const gameId = "lounge:pool";
     room["handleJoinGame"](p.client, { gameId, mode: "ai" });
-    const game = room["games"].get(gameId)!;
+    const [game] = room["pools"].occupied();
     game.status = "gameover";
     plan.name = "Tournament";
     const action = await draft();
@@ -666,6 +744,7 @@ describe("publication with real office rooms", () => {
     const result = layouts.publish(action);
     await delay.entered;
     try {
+      const schedule = vi.spyOn(room.clock, "setTimeout");
       const before = game.turnId;
       room["handleGameInput"](p.client, { gameId, turnId: before, input: { rematch: true } });
       expect(game.status).toBe("playing");
@@ -673,9 +752,11 @@ describe("publication with real office rooms", () => {
       room["handleGameInput"](p.client, {
         gameId, turnId: game.turnId, input: { angleRad: Math.PI / 2, power: 0.04 },
       });
-      expect(room["poolAiTimers"].has(gameId)).toBe(true);
+      expect(schedule).toHaveBeenCalledOnce();
+      const cleared = vi.spyOn(schedule.mock.results[0].value, "clear");
       room["handleLeaveGame"](p.client, { gameId });
-      expect(room["poolAiTimers"].size).toBe(0);
+      expect(cleared).toHaveBeenCalledOnce();
+      expect([...room["pools"].occupied()]).toEqual([]);
       room["handleJoinGame"](p.client, { gameId });
       expect(game.status).toBe("idle");
     } finally {
@@ -701,14 +782,14 @@ describe("publication with real office rooms", () => {
     Object.assign(leaving.snap, { x: 43, y: 20 });
     const schedule = vi.spyOn(room.clock, "setTimeout");
     room["handleJoinGame"](leaving.client, { gameId, mode: mode === "ai" ? "ai" : "group" });
-    const game = room["games"].get(gameId)!;
+    const [game] = room["pools"].occupied();
     if (mode === "ai") {
       room["handleGameInput"](leaving.client, {
         gameId, turnId: game.turnId, input: { angleRad: Math.PI / 2, power: 0.04 },
       });
     }
     const turnId = game.turnId;
-    const timer = room["poolAiTimers"].get(gameId);
+    const timer = schedule.mock.results.at(-1)?.value;
     const cleared = timer && vi.spyOn(timer, "clear");
     expect(!!timer).toBe(mode === "ai");
     room["handleWhiteboardOpen"](leaving.client, { board: "Engineering" });
@@ -733,7 +814,7 @@ describe("publication with real office rooms", () => {
       room["handleJoinGame"](witness.client, { gameId });
       room["handleJoinGame"](leaving.client, { gameId, mode: "ai", turnId });
       expect(game.turnId).toBe(turnId);
-      expect(room["poolAiTimers"].get(gameId)).toBe(timer);
+      if (cleared) expect(cleared).not.toHaveBeenCalled();
       room.onLeave(leaving.client);
       room.onLeave(leaving.client);
       expect(game.turnId).not.toBe(turnId);
@@ -741,7 +822,7 @@ describe("publication with real office rooms", () => {
         expect(cleared).toHaveBeenCalledOnce();
         schedule.mock.calls.at(-1)![0]();
       }
-      expect(room["poolAiTimers"].size).toBe(0);
+      expect([...room["pools"].occupied()]).toEqual([]);
       expect(game.status).toBe("idle");
     } finally {
       delay.finish();
@@ -751,7 +832,7 @@ describe("publication with real office rooms", () => {
     expect(delivered.filter(t => t === S2C.EVENT_UPDATED)).toHaveLength(2);
     expect(delivered.filter(t => t === S2C.PLAYER_LEFT)).toHaveLength(1);
     expect(delivered).toContain(S2C.ROOM_CALL);
-    expect(delivered.filter(t => t === S2C.GAME_UPDATE)).toHaveLength(1);
+    expect(delivered).not.toContain(S2C.GAME_UPDATE);
     expect(delivered.filter(t => t === S2C.CALL_ENDED)).toHaveLength(1);
     expect(events.map(e => e.participantIds)).toEqual([[], []]);
     expect(container.calls.roomCall(key)).toBeUndefined();

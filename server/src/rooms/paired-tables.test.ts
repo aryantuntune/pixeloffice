@@ -145,12 +145,12 @@ describe("room delivery for two-player tables", () => {
     expect(a.frames).toHaveLength(0);
     a.join();
     a.join(pool);
-    expect(room["games"].get(pool)?.status).toBe("idle");
+    expect([...room["pools"].occupied()]).toEqual([]);
     b.join(pool);
     b.join();
     expect(room["tables"].seat("b")).toBeUndefined();
     expect(room["tables"].seat("a")).toBe(gameId);
-    expect(room["games"].get(pool)?.player1?.sessionId).toBe("b");
+    expect(room["pools"].seat("b")).toBe(pool);
   });
 
   it("keeps a broken player from blocking the other player's update or disposal", async () => {

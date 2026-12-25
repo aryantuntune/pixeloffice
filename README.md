@@ -136,7 +136,8 @@ Everything below is **built and working today** in the zero-config dev experienc
 
 - **8-Ball Pool**, **Ping-Pong**, **Tic-Tac-Toe**, **Connect Four** — walk up to a
   starter station in the Lounge and press **E** to play. Pool offers **vs AI**
-  ("Pool Bot") or **group** (two humans, plus spectators). Taking a seat sets
+  ("Pool Bot") or **group** (two people). Only players receive pool shots. A full
+  table shows a notice. Taking a seat sets
   manual Focus. Games never move your avatar or check you in for attendance.
   See [table location and access rules](docs/office-interactions.md) before
   changing the layout.
