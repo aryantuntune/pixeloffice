@@ -36,6 +36,10 @@ function fixture(reducedMotion = false) {
   store.setSelfFloor("floor-2");
   const camera = Object.assign(new EventEmitter(), {
     fadeIn: vi.fn(), fadeOut: vi.fn(), fadeEffect: { reset: vi.fn() },
+    panEffect: { isRunning: false, reset: vi.fn(), destination: { x: 48, y: 96 } },
+    zoomEffect: { isRunning: false, reset: vi.fn(), destination: 1.75 },
+    setZoom: vi.fn(), centerOn: vi.fn(), setBounds: vi.fn(),
+    width: 1440, height: 900, displayWidth: 960, displayHeight: 600,
   });
   const scene = new OfficeScene();
   Object.assign(scene, { cameras: { main: camera } });
@@ -66,6 +70,35 @@ function fixture(reducedMotion = false) {
 }
 
 describe("active building and scene handoff", () => {
+  it("keeps Locate on its target through a resize and cancels its return timer on a switch", () => {
+    const { scene, camera } = fixture();
+    const remove = vi.fn();
+    scene["locating"] = { x: 512, y: 364, resume: { remove } as never };
+    scene["refreshCameraBounds"]();
+    camera.width = 390;
+    camera.displayWidth = 260;
+    scene["refreshCameraBounds"]();
+    scene["refreshCameraBounds"]();
+    expect(camera.centerOn).toHaveBeenCalledOnce();
+    expect(camera.centerOn).toHaveBeenCalledWith(512, 364);
+    expect(remove).not.toHaveBeenCalled();
+    scene["cancelLocate"]();
+    expect(remove).toHaveBeenCalledOnce();
+    expect(scene["locating"]).toBeUndefined();
+    expect(camera.panEffect.reset).toHaveBeenCalledTimes(2);
+  });
+
+  it("finishes an in-flight zoom and locate when motion is reduced without cancelling the floor fade", () => {
+    const { camera, scene } = fixture();
+    camera.panEffect.isRunning = camera.zoomEffect.isRunning = true;
+    scene.apiSetReducedMotion(true);
+    expect(camera.zoomEffect.reset).toHaveBeenCalledOnce();
+    expect(camera.panEffect.reset).toHaveBeenCalledOnce();
+    expect(camera.setZoom).toHaveBeenCalledWith(1.75);
+    expect(camera.centerOn).toHaveBeenCalledWith(48, 96);
+    expect(camera.fadeEffect.reset).not.toHaveBeenCalled();
+  });
+
   it("takes self and the current roster at fade completion after a publication", async () => {
     const { store, camera, rebuild, loads, onSwap, view } = fixture();
     store.upsertPlayer(player("left"));
