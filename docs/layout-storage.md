@@ -38,7 +38,7 @@ The document limit is 4 MiB of compact UTF-8 JSON. The upload endpoint allows an
 
 A legacy `POST /` with a raw building can only create a draft with an unused ID. Existing IDs and all legacy `POST /:id/activate` requests return 409 with `UPGRADE_REQUIRED`. Older Studio builds used the same sequence for preview and activation, so the server cannot infer a publication decision. Export any open edits before upgrading. Use the explicit draft endpoint for IDs that overlap route names.
 
-This stage exposes draft administration only. The server reports `publicationEnabled: false`. Rooms participate in the internal handoff described below. The client still needs revision checks before the HTTP publish action can be enabled. The server enforces one registered publisher for the internal handoff. [Map Studio](office-layout.md#save-and-recover-drafts) saves only on an explicit action. It supports independent JSON export even when draft storage is unavailable.
+This stage exposes draft administration only. The server reports `publicationEnabled: false`. Rooms participate in the internal handoff described below. The server enforces one registered publisher for the internal handoff. [Map Studio](office-layout.md#save-and-recover-drafts) saves only on an explicit action. It supports independent JSON export even when draft storage is unavailable.
 
 | Storage mode | Operator action |
 | --- | --- |
@@ -97,6 +97,23 @@ Every live room joins the layout coordinator before admitting a session. An empt
 - A successful commit keeps human snapshots live and replaces only affected ambient characters. An explicit meeting return still uses the original home floor even after the entrance changes. No one joins or leaves an event or a meeting because of publication.
 - The optional `building.revision` on `WELCOME` identifies the baseline. After all rooms apply the new plan, each already welcomed session receives one `BUILDING_UPDATED` with the new building summary and a `floor` snapshot containing its confirmed tile, local roster and current floor events. A pending welcome waits for all rooms to finish installation or recovery. It starts on the committed revision, or the previous revision after rollback. It cannot combine an old revision with a newer floor list. An identical publish retry sends nothing.
 - Disconnect removes the player, home and meeting seats, board subscriptions, event membership and game or call seats even during publication. A broken recipient cannot interrupt cleanup or suppress notifications to other clients. The room releases a connection if its initial welcome cannot be delivered.
+
+### Browser handoff
+
+The client takes the confirmed tile, facing, local roster and events from the room together. The browser hides the previous geometry and pauses walking until the authenticated active read returns **the same plan ID and revision** as the room. A newer HTTP response must wait for its room update as well. Newer joins, departures, status changes and confirmed seat actions received while loading take effect in order. Duplicate and older room publications cannot rewind the live floor.
+
+If the map is unavailable, select **Retry loading** to read the published plan again. Another valid publication also starts a new read. A new connection discards pending work and starts with its own welcome. Route the room connection and active reads to the same office. Identical plan IDs and counters in two independent installations do not establish that they share an office.
+
+New clients include the accepted `floorId` and `layoutRevision` on `MOVE`. The server rejects a delayed step after a crossing or publication even when those coordinates are walkable. A correction marked `supersededBy` cannot rewind steps taken after receiving that server baseline. A normal correction or explicit seat change still takes effect. Older clients omitting the new fields retain their original walkability and distance checks. Refresh those tabs to pick up the extra protection.
+
+### Upgrading connected offices
+
+Roll out the client, HTTP maps API and WebSocket room as a matched release. If they are deployed separately, drain old room connections and update both server paths before serving the new client. Have users reconnect and refresh old tabs. Keep publication disabled during the switch. On rollback, restore the matching set and reconnect.
+
+- A versioned room and HTTP response must agree on plan ID and revision. A completely unversioned legacy pair can still load its original geometry.
+- The intermediate server that returned a revision from `GET /api/maps/active` but omitted it from `WELCOME.building` is **incompatible with the new client**. It is indistinguishable from a stale room paired with a newer map. Even a matching plan ID and floor list cannot prove that walls and seats match.
+- If **Map unavailable** persists after Retry, check the room and HTTP versions. Retry only rereads HTTP. It cannot supply a missing room revision. Finish the deployment and reconnect to receive a matching room snapshot.
+
 
 ## Write and recovery contract
 

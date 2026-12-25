@@ -2,6 +2,7 @@ import { EventEmitter } from "node:events";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { buildDefaultBuilding, PresenceState, type Building, type PlayerSnapshot } from "@pixeloffice/shared";
 import { FloorView, fetchBuilding } from "./floor-view";
+import { localStep, receivePublication, receiveTeleport, type ActivePlan } from "./live-floor";
 import { OfficeScene } from "./game/scene";
 import { Store } from "./ui/state";
 
@@ -24,9 +25,12 @@ function building(name: string): Building {
 }
 
 function deferred() {
-  let resolve!: (b: Building) => void;
+  let resolve!: (b: Building, revision?: number) => void;
   let reject!: (e: Error) => void;
-  const promise = new Promise<Building>((ok, fail) => { resolve = ok; reject = fail; });
+  const promise = new Promise<ActivePlan>((ok, fail) => {
+    resolve = (building, revision) => ok({ building, revision });
+    reject = fail;
+  });
   return { promise, resolve, reject };
 }
 
@@ -388,16 +392,216 @@ describe("active building and scene handoff", () => {
   });
 });
 
+describe("versioned floor handoff", () => {
+  const office = building("Office");
+  const overview = (revision: number) => ({
+    id: office.id, revision, name: office.name, floors: office.floors.map(({ id, name, index }) => ({ id, name, index })),
+  });
+  const event = { id: "new", title: "Coffee", areaName: "Coffee Area", type: "COFFEE_BREAK" as const,
+    participantIds: [], startTime: 0, endTime: 5_000 };
+  const publish = (revision: number) => ({
+    activeBuildingId: office.id, building: overview(revision),
+    floor: {
+      selfFloorId: "floor-2", x: 13, y: 14, dir: "right" as const,
+      players: [player("new")], events: [event],
+    },
+  });
+  const move = { x: 14, y: 14, dir: "right" as const, moving: true };
+  function welcome(store: Store, revision = 1) {
+    store.welcome({
+      building: overview(revision), self: player("self"), players: [player("old")],
+      events: [{ ...event, id: "old" }], meeting: null,
+    });
+  }
+
+  it("applies a publication once during boot, replacing a prediction, peers and events in one notification", async () => {
+    const { store, view, loads, camera, rebuild, signals } = fixture();
+    welcome(store);
+    store.acceptFloor(office.floors[2]);
+    store.setInteractPrompt("Play", "old");
+    store.movePlayer("self", 12, 13, "up", true);
+    store.setPresence("self", PresenceState.FOCUS, "MANUAL");
+    const frames: unknown[] = [];
+    store.subscribe(s => frames.push({
+      revision: s.building?.revision, self: { ...store.self() }, peers: store.otherPlayers().map(p => p.sessionId),
+      events: [...s.events.keys()], floor: s.floor, area: s.selfArea, prompt: s.interactPrompt, game: s.interactGameId,
+    }));
+    expect(receivePublication(store, publish(3))).toBe(true);
+    expect(frames).toEqual([{
+      revision: 3,
+      self: { ...player("self"), x: 13, dir: "right", presence: "FOCUS", source: "MANUAL" },
+      peers: ["new"], events: ["new"], floor: null, area: null, prompt: null, game: null,
+    }]);
+    expect(localStep(store, move)).toBeNull();
+    const current = view.show("welcome");
+    store.removePlayer("new");
+    store.upsertPlayer(player("late"));
+    store.removeEvent("new");
+    store.teleportPlayer("self", 11, 14);
+    for (const duplicate of [publish(3), publish(1), { activeBuildingId: office.id }]) {
+      expect(receivePublication(store, duplicate)).toBe(false);
+    }
+    expect(signals[0].aborted).toBe(false);
+    loads[0].resolve(office, 3);
+    await current;
+    camera.emit("black");
+    expect(rebuild).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ x: 11, y: 14 }), [player("late")]);
+    expect(store.get().events.size).toBe(0);
+    expect(localStep(store, move)).toEqual({ ...move, layoutRevision: 3, floorId: "floor-2" });
+  });
+
+  it.each([["other", 3], [office.id, 2], [office.id, 4], [office.id, undefined], [office.id, "3"]] as const)(
+    "pauses through a mismatched active read (%s, %s) and accepts only the exact retry", async (id, revision) => {
+      const { store, view, loads, rebuild, scene, onUnavailable } = fixture(true);
+      welcome(store, 3);
+      const first = view.show("welcome");
+      loads[0].resolve({ ...office, id }, revision as number);
+      await first;
+      expect(store.get().floor).toBeNull();
+      expect(scene["floorPending"]).toBe(true);
+      expect(onUnavailable).toHaveBeenLastCalledWith(true);
+      expect(rebuild).not.toHaveBeenCalled();
+      const retry = view.show("retry");
+      loads[1].resolve(office, 3);
+      await retry;
+      expect(onUnavailable).toHaveBeenLastCalledWith(false);
+      expect(scene["floorPending"]).toBe(false);
+      expect(rebuild).toHaveBeenCalledOnce();
+    },
+  );
+
+  it("never rewinds a newer prediction for an old step, but applies real teleports and current corrections", async () => {
+    const { store, view, loads } = fixture(true);
+    welcome(store, 1);
+    expect(receivePublication(store, publish(2))).toBe(true);
+    const current = view.show("publication");
+    const correction = { sessionId: "self", x: 13, y: 14, supersededBy: { floorId: "floor-2", revision: 2 } };
+    expect(receiveTeleport(store, { sessionId: "self", x: 10, y: 14 })).toBe(true);
+    expect(receiveTeleport(store, correction)).toBe(false);
+    loads[0].resolve(office, 2);
+    await current;
+    expect(store.self()?.x).toBe(10);
+    store.movePlayer("self", 11, 14, "right", true);
+    expect(receiveTeleport(store, correction)).toBe(false);
+    expect(store.self()?.x).toBe(11);
+    expect(receiveTeleport(store, { sessionId: "self", x: 10, y: 14 })).toBe(true);
+    expect(store.self()?.x).toBe(10);
+    expect(receiveTeleport(store, { sessionId: "new", x: 9, y: 14 })).toBe(true);
+    expect(store.otherPlayers()[0].x).toBe(9);
+  });
+
+  it("waits for a leading HTTP revision's baseline and coalesces a subsequent lift ride", async () => {
+    const { store, view, loads, signals, rebuild, scene } = fixture(true);
+    welcome(store);
+    const ahead = view.show("welcome");
+    loads[0].resolve(office, 2);
+    await ahead;
+    expect(scene["floorPending"]).toBe(true);
+    expect(receivePublication(store, publish(2))).toBe(true);
+    const loading = view.show("publication");
+    arrive(store, "ground");
+    const elevator = view.show("floor");
+    expect(loads).toHaveLength(2);
+    expect(signals[1].aborted).toBe(false);
+    loads[1].resolve(office, 2);
+    await Promise.all([loading, elevator]);
+    expect(rebuild).toHaveBeenCalledOnce();
+    expect(store.get().floor?.id).toBe("ground");
+    expect(localStep(store, move)).toMatchObject({ floorId: "ground", layoutRevision: 2 });
+  });
+
+  it("cannot overwrite a new plan with a slow response or resurrect it after a reconnect", async () => {
+    const old = fixture(true);
+    welcome(old.store, 9);
+    const request = old.view.show("welcome");
+    const update = publish(10);
+    update.building.id = update.activeBuildingId = "second-plan";
+    expect(receivePublication(old.store, update)).toBe(true);
+    const next = old.view.show("publication");
+    expect(old.signals[0].aborted).toBe(true);
+    old.loads[0].resolve(office, 9);
+    await request;
+    expect(old.rebuild).not.toHaveBeenCalled();
+    old.view.dispose();
+    const fresh = fixture(true);
+    welcome(fresh.store);
+    const reset = fresh.view.show("welcome");
+    fresh.loads[0].resolve(office, 1);
+    await reset;
+    old.loads[1].resolve({ ...office, id: "second-plan" }, 10);
+    await next;
+    expect(old.rebuild).not.toHaveBeenCalled();
+    expect(localStep(fresh.store, move)).toMatchObject({ layoutRevision: 1 });
+  });
+
+  it("ignores malformed, wrong-floor and inconsistent publications without moving the recipient", () => {
+    const { store } = fixture();
+    welcome(store);
+    const change = vi.fn();
+    store.subscribe(change);
+    const newer = publish(2);
+    for (const update of [
+      publish(NaN), publish(1.5), publish(Number.MAX_SAFE_INTEGER + 1),
+      { ...newer, activeBuildingId: "different" }, { ...newer, floor: undefined },
+      { ...newer, floor: { ...newer.floor, selfFloorId: "ground" } },
+    ]) expect(receivePublication(store, update)).toBe(false);
+    expect(change).not.toHaveBeenCalled();
+    expect(store.self()?.floorId).toBe("floor-2");
+  });
+
+  it("keeps the map unavailable when only HTTP knows the revision, including on retry", async () => {
+    const { store, view, loads, rebuild, scene, onUnavailable } = fixture(true);
+    // The intermediate release included the right plan ID and floors in
+    // WELCOME, but only /active carried a revision. A newer HTTP server
+    // paired with a lagging room looks exactly the same.
+    const { id, name, floors } = overview(3);
+    store.welcome({
+      building: { id, name, floors }, self: player("self"), players: [], events: [], meeting: null,
+    });
+    for (const reason of ["welcome", "retry"] as const) {
+      const request = view.show(reason);
+      loads.at(-1)!.resolve(office, 3);
+      await request;
+      expect(store.get().building?.revision).toBeUndefined();
+      expect(onUnavailable).toHaveBeenLastCalledWith(true);
+      expect(store.get().floor).toBeNull();
+      expect(localStep(store, move)).toBeNull();
+      expect(scene["floorPending"]).toBe(true);
+      expect(rebuild).not.toHaveBeenCalled();
+    }
+    expect(loads).toHaveLength(2);
+    // Only a new room baseline can establish which revision is safe.
+    expect(receivePublication(store, publish(3))).toBe(true);
+    const next = view.show("publication");
+    loads[2].resolve(office, 3);
+    await next;
+    expect(rebuild).toHaveBeenCalledOnce();
+    expect(localStep(store, move)).toMatchObject({ layoutRevision: 3 });
+  });
+
+  it("still accepts an unversioned map change on a legacy connection", async () => {
+    const { view, store, loads } = fixture(true);
+    expect(receivePublication(store, { activeBuildingId: "other" })).toBe(true);
+    const change = view.show("publication");
+    loads[0].resolve({ ...office, id: "other" });
+    await change;
+    expect(localStep(store, move)).toEqual(move);
+    expect(store.otherPlayers()).toEqual([]);
+    expect(store.self()?.floorId).toBe("floor-2");
+  });
+});
+
 describe("active map request", () => {
   afterEach(() => vi.unstubAllGlobals());
 
   it("forwards the session token and abort signal only to the configured map endpoint", async () => {
-    const response = new Response(JSON.stringify({ building: building("Team") }));
+    const response = new Response(JSON.stringify({ building: building("Team"), revision: 24 }));
     const network = vi.fn().mockResolvedValue(response);
     vi.stubGlobal("fetch", network);
     const { signal } = new AbortController();
     const result = await fetchBuilding("http://localhost:2567", "example", signal);
-    expect(result.floors[0].name).toBe("Team");
+    expect(result.building.floors[0].name).toBe("Team");
+    expect(result.revision).toBe(24);
     expect(network).toHaveBeenCalledWith("http://localhost:2567/api/maps/active", {
       signal, cache: "no-store", headers: { Authorization: "Bearer example" },
     });
