@@ -70,6 +70,82 @@ export function runUserRepositoryContract(
       expect(ids).toEqual(["u-alice", "u-bob"]);
     });
 
+    contract("never lets a profile edit inject a destination and returns the stored profile", async repo => {
+      const old = { ...userA, email: "stale@example.invalid" };
+      expect(await repo.save(old)).toEqual(userA);
+      const revision = await repo.beginSignIn();
+      const email = "new@example.invalid";
+      expect(await repo.saveIdentity(userA, { revision, email })).toEqual({ ...userA, email });
+      const edit = { ...old, name: "Renamed", department: "Design" as const };
+      const saved = await repo.save(edit);
+      expect(saved).toEqual({ ...edit, email });
+      saved.email = "changed@example.invalid";
+      const [listed] = await repo.all();
+      expect(listed).toEqual({ ...edit, email });
+      listed.name = "Mutated";
+      expect(await repo.findById(userA.id)).toEqual({ ...edit, email });
+    });
+
+    contract("keeps identical subjects in separate namespaces with the same delivery address", async repo => {
+      const identities = ["google:Case", "microsoft:Case", "google:case", "issuer1:Case", "issuer2:Case"];
+      const users = identities.map((id, i) => ({ ...(i % 2 ? userB : userA), id }));
+      for (const user of users.slice().reverse()) {
+        const email = user === users[1] ? "Mail@example.invalid" : "mail@example.invalid";
+        expect(await repo.saveIdentity(user, { revision: await repo.beginSignIn(), email }))
+          .toEqual({ ...user, email });
+      }
+      expect(await repo.all()).toHaveLength(5);
+      for (const user of users.slice(0, 2)) {
+        expect(await repo.saveIdentity(user, { revision: await repo.beginSignIn(), email: null })).toEqual(user);
+      }
+      expect(await repo.findById(identities[2])).toEqual({ ...users[2], email: "mail@example.invalid" });
+    });
+
+    contract("rejects earlier or replayed completions even after a clear", async repo => {
+      const a = await repo.beginSignIn();
+      const b = await repo.beginSignIn();
+      const email = "latest@example.invalid";
+      const old = "first@example.invalid";
+      expect(await repo.saveIdentity(userA, { revision: b, email })).toEqual({ ...userA, email });
+      expect(await repo.saveIdentity({ ...userA, name: "Late" }, { revision: a, email: old })).toBeNull();
+      expect(await repo.saveIdentity(userA, { revision: b, email: null })).toBeNull();
+      expect(await repo.findById(userA.id)).toEqual({ ...userA, email });
+      expect(await repo.saveIdentity(userA, { revision: await repo.beginSignIn(), email: old }))
+        .toEqual({ ...userA, email: old });
+      expect(await repo.saveIdentity(userA, { revision: await repo.beginSignIn(), email: null })).toEqual(userA);
+      expect(await repo.saveIdentity(userA, { revision: b, email })).toBeNull();
+      expect(await repo.save({ ...userA })).toEqual(userA);
+    });
+
+    contract("preserves profile changes in either order and isolates identities", async repo => {
+      const a = { ...userA, name: "Chosen", avatarId: "sapphire" as const };
+      const email = "kept@example.invalid";
+      for (const first of [true, false]) {
+        const revA = await repo.beginSignIn();
+        const revB = await repo.beginSignIn();
+        const writes = [
+          () => repo.saveIdentity(userA, { revision: revA, email }),
+          () => repo.save(a),
+          () => repo.saveIdentity(userB, { revision: revB, email }),
+        ];
+        for (const write of first ? writes : writes.reverse()) await write();
+        expect(await repo.findById(a.id)).toEqual({ ...a, email });
+        expect(await repo.findById(userB.id)).toEqual({ ...userB, email });
+      }
+    });
+
+    contract("rejects malformed versions and destinations without a partial save", async repo => {
+      for (const revision of [0n, -1n, null, 9223372036854775808n]) {
+        await expect(repo.saveIdentity(userA, { revision, email: null })).rejects.toThrow();
+      }
+      const revision = await repo.beginSignIn();
+      for (const email of ["", "a@", "bad", "x@@example.invalid", "x@y.net,other@y.net",
+        "x@y.net\r\n", "x@y..net", "x@-y.net", "x@x.y ", "a".repeat(65) + "@x.org"]) {
+        await expect(repo.saveIdentity(userA, { revision, email })).rejects.toThrow();
+      }
+      expect(await repo.all()).toEqual([]);
+    });
+
     contract("all() is empty on a fresh repository", async repo => {
       expect(await repo.all()).toEqual([]);
     });

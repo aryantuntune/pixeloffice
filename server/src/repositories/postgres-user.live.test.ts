@@ -70,8 +70,8 @@ describe.skipIf(!url)("disposable PostgreSQL fixture", () => {
       throw new Error("deliberate assertion failure");
     })).rejects.toThrow("repository assertion failed");
     await expect(runPostgresCase(url!, async repo => {
-      await repo.save({ ...example, email: "same@example.invalid" });
-      await repo.save({ ...example, id: "two", email: "same@example.invalid" });
+      // Deliberately violate NOT NULL in this transaction only.
+      await repo.save({ ...example, name: null as unknown as string });
     })).rejects.toThrow("repository query failed");
     await runPostgresCase(url!, async repo => { expect(await repo.all()).toEqual([]); });
   }, 45000);

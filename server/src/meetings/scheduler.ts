@@ -5,9 +5,9 @@ import {
 import type { CreateMeetingInput } from "../integrations/calendar/calendar-adapter";
 import type { GoogleCreateMeetingInput } from "../integrations/calendar/google-calendar.adapter";
 import type { MeetingRooms } from "../maps/meeting-rooms";
-import type { UserRepository } from "../repositories/user.repository";
+import { invitationEmail, type UserRepository } from "../repositories/user.repository";
 
-interface Organizer { sub: string; email: string }
+interface Organizer { sub: string }
 
 export interface MeetingScheduler {
   schedule(body: Record<string, unknown>, organizer: Organizer | null, now: number): Promise<MeetingScheduleResult>;
@@ -129,14 +129,17 @@ export class OfficeMeetingScheduler implements MeetingScheduler {
     const people = ids.length ? ids : this.services.online().filter(p => !p.isNpc).map(p => p.userId);
     const targets = [...new Set(people)].filter(id => id !== organizer.sub);
     const addresses = new Set<string>();
-    const own = organizer.email.trim().toLowerCase();
+    // The session's address may have changed since this token was issued.
+    // Never guess which mailbox to exclude from external fan-out.
+    const own = invitationEmail((await this.services.users.findById(organizer.sub))?.email)?.toLowerCase();
+    if (!own) return { addresses: [], omitted: targets.length };
     // Bound simultaneous lookups for large groups. Completion order must not
     // change the invitation order or turn a missing address into a wider group.
     for (let i = 0; i < targets.length; i += 8) {
       const batch = await Promise.all(targets.slice(i, i + 8).map(async id => {
         try {
           const user = await this.services.users.findById(id);
-          return user?.email?.trim().toLowerCase();
+          return invitationEmail(user?.email)?.toLowerCase();
         } catch { return undefined; }
       }));
       for (const email of batch) {

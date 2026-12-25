@@ -40,8 +40,14 @@ export const postgresFixture: FixtureDriver = {
 };
 
 // Review before changing this pin. The current file contains only transactional,
-// unqualified DDL for users and its two indexes. Line endings vary by checkout.
-const REVIEWED_BOOTSTRAP = "1f91dce63404d30f8d660c3cf78dc10693dfe2709b54f8d2808d4249ff628bfc";
+// fresh-schema DDL for users, its indexes and its owned sequence. Line endings vary by checkout.
+const REVIEWED_BOOTSTRAP = "4c46eee3f170cf8c37cf5b72a82ae8b1b2be64efe387563969e30394eb71d96b";
+
+export async function reviewedUserBootstrap(io: FixtureDriver = postgresFixture): Promise<string> {
+  const sql = (await io.sql()).replace(/\r\n/g, "\n");
+  if (createHash("sha256").update(sql).digest("hex") !== REVIEWED_BOOTSTRAP) throw new Error();
+  return sql;
+}
 
 const OWN_SCHEMA = `
   SELECT n.oid::text AS id
@@ -73,8 +79,7 @@ export async function runPostgresCase(
   try {
     const config = testPostgresConfig(url);
     stage = "bootstrap missing or changed since review";
-    const sql = (await io.sql()).replace(/\r\n/g, "\n");
-    if (createHash("sha256").update(sql).digest("hex") !== REVIEWED_BOOTSTRAP) throw new Error();
+    const sql = await reviewedUserBootstrap(io);
 
     stage = "connection failed";
     pool = await io.pool(config);
@@ -106,7 +111,7 @@ export async function runPostgresCase(
           throw new Error();
         }
       },
-    });
+    }, true);
     await exercise(repository);
     if (broken) {
       stage = "connection lost";

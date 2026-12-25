@@ -177,6 +177,9 @@ const auth: AuthProvider = new JwtAuthProvider({
 const greytHrLoginConfig = buildGreytHrLoginConfig(process.env);
 // Read the repository through the live getter (it's set in initContainer).
 const usersProxy: UserRepository = {
+  get supportsIndependentIdentities() { return container.users.supportsIndependentIdentities; },
+  beginSignIn: () => container.users.beginSignIn(),
+  saveIdentity: (u, address) => container.users.saveIdentity(u, address),
   save: (u) => container.users.save(u),
   findById: (id) => container.users.findById(id),
   all: () => container.users.all(),

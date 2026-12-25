@@ -14,6 +14,8 @@ export interface OAuthIdentity {
   /** Stable IdP subject (e.g. Google `sub`, Microsoft `oid`/`sub`). */
   subject: string;
   email: string;
+  /** This provider can currently attest the mailbox for delivery. Never drives role or admission. */
+  invitationVerified?: true;
   name: string;
 }
 

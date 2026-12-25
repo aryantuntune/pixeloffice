@@ -20,7 +20,7 @@ function setup() {
   const lookup = vi.fn(async (id: string) => {
     if (id === "unavailable") throw new Error("unavailable");
     if (id === "missing") return null;
-    const email = id === "alias" ? "PERSON@EXAMPLE.invalid " : id + "@example.invalid";
+    const email = id === "alias" ? "PERSON@EXAMPLE.invalid" : id + "@example.invalid";
     return { email, id, name: "Person", avatarId: "ruby" as const, department: "Engineering" as const };
   });
   const choose = vi.fn((_name: unknown, _floor: unknown, _count: number) =>
@@ -69,7 +69,7 @@ describe("meeting audience", () => {
     const result = await scheduler.schedule(input, organizer, now);
     expect(choose).toHaveBeenNthCalledWith(1, "A", "library", 6);
     expect(online).not.toHaveBeenCalled();
-    expect(lookup).toHaveBeenCalledTimes(5);
+    expect(lookup).toHaveBeenCalledTimes(6);
     expect(google).toHaveBeenCalledOnce();
     expect(google).toHaveBeenCalledWith(expect.objectContaining({
       attendeeEmails: ["person@example.invalid"], roomEmail: "room@example.invalid", roomFloorId: "library",
@@ -89,9 +89,30 @@ describe("meeting audience", () => {
     expect(choose).toHaveBeenCalledWith(undefined, undefined, 0);
     expect(result.meeting.participantIds).toEqual([]);
     expect(office.getCurrentMeeting("arrives-later", now)?.title).toBe("Sync");
-    expect(lookup.mock.calls).toEqual([["person"], ["unavailable"]]);
+    expect(lookup.mock.calls).toEqual([["me"], ["person"], ["unavailable"]]);
     expect(google.mock.calls[0][0].attendeeEmails).toEqual(["person@example.invalid"]);
     expect(result.calendar).toEqual({ status: "created", requestedAddresses: 1, omitted: 1 });
+  });
+
+  it("excludes the current organizer even when the signed session carries a different address", async () => {
+    const { scheduler, google } = setup();
+    const stale = { sub: "me", email: "person@example.invalid" };
+    const result = await scheduler.schedule({ ...selected, participantIds: ["person", "ME", "alias"] }, stale, now);
+    expect(google.mock.calls[0][0].attendeeEmails).toEqual(["person@example.invalid"]);
+    expect(result.calendar).toMatchObject({ requestedAddresses: 1, omitted: 2 });
+    expect(result.meeting.participantIds).toEqual(["person", "ME", "alias", "me"]);
+  });
+
+  it("keeps the selected audience narrow without trusted organizer or attendee mail", async () => {
+    const { scheduler, google, online, lookup } = setup();
+    lookup.mockResolvedValueOnce(null);
+    const result = await scheduler.schedule(selected, organizer, now);
+    expect(google.mock.calls[0][0].attendeeEmails).toEqual([]);
+    expect(result.calendar).toMatchObject({ requestedAddresses: 0, omitted: 1 });
+    expect(result.meeting.participantIds).toEqual(["person", "me"]);
+    await scheduler.schedule({ ...selected, participantIds: ["missing", "unavailable"] }, organizer, now);
+    expect(google.mock.calls[1][0].attendeeEmails).toEqual([]);
+    expect(online).not.toHaveBeenCalled();
   });
 
   it("makes one office entry and no provider retry after an ambiguous external outcome", async () => {

@@ -16,7 +16,7 @@ import { createAuthRouter } from "./auth.routes";
 import type { AuthConfig } from "../auth/auth-config";
 import { JwtService } from "../auth/jwt.service";
 import { InMemoryUserRepository } from "../repositories/user.repository";
-import type { GreytHrAuthService } from "../auth/greythr/greythr-auth.service";
+import { GreytHrAuthError, type GreytHrAuthService } from "../auth/greythr/greythr-auth.service";
 import type { GreytHrLoginInput } from "../integrations/greythr/greythr-ess.client";
 
 const SECRET = "reconnect-test-secret";
@@ -45,22 +45,19 @@ interface FakeService {
 function fakeService(opts: {
   /** userId the login resolves to (defaults to "greythr:<loginId>"). */
   resolvedUserId?: (input: GreytHrLoginInput) => string;
-  /** When set, loginWithCredentials throws this instead of resolving. */
+  /** When set, reconnect throws this instead of resolving. */
   throwErr?: Error;
 }): FakeService {
   const logins: GreytHrLoginInput[] = [];
   const loggedOut: string[] = [];
   const service = {
-    async loginWithCredentials(input: GreytHrLoginInput) {
+    async reconnect(expected: string, input: GreytHrLoginInput) {
       logins.push(input);
       if (opts.throwErr) throw opts.throwErr;
       const userId = opts.resolvedUserId
         ? opts.resolvedUserId(input)
         : `greythr:${input.loginId}`;
-      return {
-        token: "ignored-fresh-token",
-        profile: { userId } as never,
-      };
+      if (userId !== expected) throw new GreytHrAuthError("Wrong account", 403);
     },
     async logout(userId: string) {
       loggedOut.push(userId);
@@ -154,7 +151,7 @@ describe("POST /api/auth/greythr/reconnect", () => {
     expect(fake.logins[0].subdomain).toBe("kalvium");
   });
 
-  it("403 + cleanup when credentials resolve to a different account", async () => {
+  it("403 without touching another account's session", async () => {
     const config = makeConfig();
     const fake = fakeService({ resolvedUserId: () => "greythr:OTHER" });
     let base: string;
@@ -165,7 +162,6 @@ describe("POST /api/auth/greythr/reconnect", () => {
       body: JSON.stringify({ password: "pw" }),
     });
     expect(res.status).toBe(403);
-    // The mismatched session that was just created must be dropped.
-    expect(fake.loggedOut).toContain("greythr:OTHER");
+    expect(fake.loggedOut).toEqual([]);
   });
 });

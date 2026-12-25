@@ -139,13 +139,15 @@ describe("admin/user meeting routes", () => {
     const createMeeting = vi.fn(async () => created);
     (container as unknown as { googleCalendar: unknown }).googleCalendar = { createMeeting };
     (container as unknown as { googleCalConfigured: boolean }).googleCalConfigured = true;
-    await container.users.save({
+    await container.users.saveIdentity({
+      id: "google:organizer", name: "Organizer", department: "Engineering", avatarId: "ruby",
+    }, { revision: await container.users.beginSignIn(), email: "organizer@example.com" });
+    await container.users.saveIdentity({
       id: "google:invitee",
       name: "Invitee",
-      email: "invitee@example.com",
       department: "Engineering",
       avatarId: "ruby",
-    });
+    }, { revision: await container.users.beginSignIn(), email: "invitee@example.com" });
     container.registry.room = {
       listPlayers: () => [
         {
@@ -212,13 +214,15 @@ describe("admin/user meeting routes", () => {
     const createMeeting = vi.fn(async () => created);
     (container as unknown as { googleCalendar: unknown }).googleCalendar = { createMeeting };
     (container as unknown as { googleCalConfigured: boolean }).googleCalConfigured = true;
-    await container.users.save({
+    await container.users.saveIdentity({
+      id: "google:organizer-all", name: "Organizer", department: "Engineering", avatarId: "ruby",
+    }, { revision: await container.users.beginSignIn(), email: "organizer@example.com" });
+    await container.users.saveIdentity({
       id: "google:known",
       name: "Known User",
-      email: "known@example.com",
       department: "Engineering",
       avatarId: "ruby",
-    });
+    }, { revision: await container.users.beginSignIn(), email: "known@example.com" });
     container.registry.room = {
       listPlayers: () => [
         {

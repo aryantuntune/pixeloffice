@@ -1,34 +1,28 @@
--- ---------------------------------------------------------------------------
--- PixelOffice schema bootstrap (Layer 4 — Persistence).
+-- PixelOffice bootstrap for a fresh install. Database.migrate serializes
+-- application boot. Docker runs this once during cluster initialization.
+-- Existing user relations are deliberately untouched. Use the reviewed
+-- users:schema command during maintenance to transition an older installation.
 --
--- Applied idempotently at startup by server/src/persistence/database.ts when
--- AUTO_MIGRATE is enabled (default true whenever DATABASE_URL is set), and by
--- docker-compose (mounted into the postgres container's init dir).
---
--- Every statement uses IF NOT EXISTS so re-running is safe.
---
--- NO-SURVEILLANCE NOTE (plan Principle 2): we persist user identity for spawn /
--- roster / OAuth + GreytHR sync only. There is intentionally NO activity-log,
--- keystroke, screenshot, or productivity table. Presence belongs to live
--- sessions in the server process and is never restored from a database.
--- ---------------------------------------------------------------------------
-
-CREATE TABLE IF NOT EXISTS users (
-  id           text PRIMARY KEY,
-  email        text,
-  display_name text NOT NULL,
-  avatar_id    text NOT NULL,
-  department   text NOT NULL,
-  role         text NOT NULL DEFAULT 'member',
-  created_at   timestamptz NOT NULL DEFAULT now(),
-  updated_at   timestamptz NOT NULL DEFAULT now()
-);
-
--- Email lookup (OAuth sign-in maps an email to an existing user).
-CREATE UNIQUE INDEX IF NOT EXISTS users_email_key
-  ON users (email)
-  WHERE email IS NOT NULL;
-
--- Roster grouping is by department.
-CREATE INDEX IF NOT EXISTS users_department_idx
-  ON users (department);
+-- Identity and the current trusted invitation address only. No attendance,
+-- activity logs, location history, chat or persisted presence.
+DO $bootstrap$
+BEGIN
+  IF pg_catalog.to_regclass(pg_catalog.format('%I.users', pg_catalog.current_schema())) IS NULL THEN
+    CREATE TABLE users (
+      id                   text PRIMARY KEY,
+      email                text,
+      display_name         text NOT NULL,
+      avatar_id            text NOT NULL,
+      department           text NOT NULL,
+      role                 text NOT NULL DEFAULT 'member',
+      created_at           timestamptz NOT NULL DEFAULT now(),
+      updated_at           timestamptz NOT NULL DEFAULT now(),
+      invitation_revision  bigint
+    );
+    CREATE INDEX users_invitation_email_idx ON users (email) WHERE email IS NOT NULL;
+    CREATE SEQUENCE users_invitation_revision_seq AS bigint NO CYCLE CACHE 1
+      OWNED BY users.invitation_revision;
+    CREATE INDEX users_department_idx ON users (department);
+  END IF;
+END
+$bootstrap$;

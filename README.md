@@ -265,7 +265,7 @@ confirming a new check-out. The office never resubmits a previous action.
 | Variable | Default | Purpose |
 |---|---|---|
 | `DATABASE_URL` | _(unset)_ | Postgres users and versioned office layouts. A configured outage enables temporary drafts and disables publication. |
-| `AUTO_MIGRATE` | `true` (when DB set) | Run `server/db/init.sql` and `server/db/layouts.sql` on boot (idempotent). |
+| `AUTO_MIGRATE` | `true` (when DB set) | Bootstrap fresh users and initialize office layouts. Existing user tables require explicit maintenance. |
 | `DATABASE_SSL` | `require` | Postgres TLS mode: `require`, `no-verify`, or `disable`. |
 | `REDIS_URL` | _(unset)_ | Persists Google Calendar grants. If Redis is unreachable at startup, the server warns and uses memory. |
 
@@ -288,6 +288,13 @@ Use `GET /api/ready` to decide whether to route office traffic. A configured
 database fallback serves a separate temporary office with a 503 readiness
 response. `GET /api/health` reports liveness and includes a `ready` flag.
 An intentional zero-config launch remains ready.
+
+Multiple provider identities may share one mailbox. Profiles and permissions
+stay separate. A fresh sign-in with a trusted address enables external
+invitations. A profile edit or old session cannot set it. See the
+[invitation and schema upgrade guide](docs/user-schema.md) before upgrading
+an existing database. It covers delivery restrictions, maintenance,
+verification and rollback.
 
 ### Presence lifetime and upgrades
 
