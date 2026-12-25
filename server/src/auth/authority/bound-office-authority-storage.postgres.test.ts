@@ -830,10 +830,10 @@ describe.skipIf(!url)("dedicated real PostgreSQL 16 bound office authority stora
       async function geometryCounts() {
         return (await database.query("SELECT (SELECT count(*)::integer FROM office_layout_drafts) AS drafts, (SELECT count(*)::integer FROM office_layout_publications) AS pubs, (SELECT count(*)::integer FROM office_layout_active) AS active")).rows[0];
       }
-      async function settledOrphan() {
+      async function onlySyntheticToken() {
         const rows = await tokens();
-        if (rows.length > 1) throw Error("Refuse cleanup of an ambiguous disposable registration");
-        if (rows.length === 1) await cleanupExact(rows[0]);
+        if (rows.length !== 1) throw Error("Expected one known disposable registration");
+        return rows[0];
       }
 
       it("strictly seeds exact canonical active and draft in the same real original registration transaction", async () => {
@@ -886,6 +886,31 @@ describe.skipIf(!url)("dedicated real PostgreSQL 16 bound office authority stora
         let registration: StrictOfficeRegistration | undefined;
         try { registration = await strict(fresh, own()); expect(registration.state).toBe("owned"); }
         finally { try { await registration?.releaseNeverExposed(); } finally { fresh.close(); } }
+        expect(await countRegistrations()).toBe(0);
+      }, 20000);
+
+      it("denies structural and cross-database strict claims synchronously and consumes exact binding and owner once", async () => {
+        const other = clientFor(url!);
+        const binding = await prepareBoundOfficeAuthorityStorage(database, expected);
+        const secondBinding = await prepareBoundOfficeAuthorityStorage(database, expected);
+        const layout = own();
+        let registration: StrictOfficeRegistration | undefined, opening: Promise<StrictOfficeRegistration> | undefined;
+        const seen = await watchNextCheckout();
+        try {
+          await expect(strict({ ...binding }, layout)).rejects.toThrow(generic);
+          await expect(strict(binding, own(other))).rejects.toThrow(generic);
+          await expect(strict(binding, new VersionedLayouts(new MemoryLayoutStore()))).rejects.toThrow(generic);
+          expect(seen.statements).toEqual([]);
+          opening = strict(binding, layout);
+          await expect(strict(binding, own())).rejects.toThrow(generic);
+          await expect(strict(secondBinding, layout)).rejects.toThrow(generic);
+          await expect(layout.initialize(buildDefaultBuilding())).rejects.toThrow();
+          registration = await opening; expect(registration.state).toBe("owned");
+          seen.restore(); expect(await countRegistrations()).toBe(1);
+        } finally {
+          try { registration ??= await opening?.catch(() => undefined); seen.restore(); await registration?.releaseNeverExposed(); }
+          finally { seen.restore(); binding.close(); secondBinding.close(); await other.end(); }
+        }
         expect(await countRegistrations()).toBe(0);
       }, 20000);
 
@@ -989,7 +1014,7 @@ describe.skipIf(!url)("dedicated real PostgreSQL 16 bound office authority stora
         let registration: StrictOfficeRegistration | undefined, token: string | undefined;
         try {
           registration = await strict(binding, own());
-          [token] = await tokens(); expect(token).toBeTruthy();
+          token = await onlySyntheticToken();
           await replaceRegistryCopyingOwnToken();
           expect(await registration.witness.observe()).toBe("lost");
           await expect(registration.releaseNeverExposed()).rejects.toThrow(generic);
@@ -1044,12 +1069,15 @@ describe.skipIf(!url)("dedicated real PostgreSQL 16 bound office authority stora
         let mono = 1000;
         const binding = await prepareBoundOfficeAuthorityStorage(database, { ...expected, monotonicNow: () => mono }), layout = own();
         const reached = deferred<void>(), response = deferred<void>();
-        let pending: Promise<StrictOfficeRegistration> | undefined;
+        let pending: Promise<StrictOfficeRegistration> | undefined, token: string | undefined;
         const seen = await watchNextCheckout(async sql => { if (sql === "COMMIT") { reached.resolve(); await response.promise; } });
         try {
           expect(await countRegistrations()).toBe(0);
           pending = strict(binding, layout);
           await Promise.race([reached.promise, pending.then(() => { throw Error("Strict COMMIT not held"); })]);
+          // Actual COMMIT has completed while its driver acknowledgement is held.
+          // Record only this exact known synthetic registration for disposal.
+          token = await onlySyntheticToken();
           mono += 8000; response.resolve(); await expect(pending).rejects.toThrow(generic);
           expect(seen.statements.filter(sql => sql === "COMMIT")).toHaveLength(1);
           expect(seen.statements.some(sql => sql.startsWith("DELETE"))).toBe(false);
@@ -1058,7 +1086,7 @@ describe.skipIf(!url)("dedicated real PostgreSQL 16 bound office authority stora
         } finally {
           response.resolve();
           try { await pending?.catch(() => {}); }
-          finally { seen.restore(); binding.close(); await settledOrphan(); } // explicit disposable fixture-only cleanup
+          finally { seen.restore(); binding.close(); if (token && (await tokens()).includes(token)) await cleanupExact(token); } // exact fixture-only cleanup
         }
         expect(await countRegistrations()).toBe(0);
       }, 20000);
@@ -1069,7 +1097,7 @@ describe.skipIf(!url)("dedicated real PostgreSQL 16 bound office authority stora
           let registration: StrictOfficeRegistration | undefined, ordinary: VersionedLayouts | undefined;
           try {
             registration = await strict(binding, own());
-            const [token] = await tokens(); expect(token).toBeTruthy();
+            const token = await onlySyntheticToken();
             ordinary = await layouts(); // mixed legacy runtime is explicitly unsupported, tested only to prove release specificity
             const other = (await tokens()).filter(row => row !== token);
             expect(other).toHaveLength(1);

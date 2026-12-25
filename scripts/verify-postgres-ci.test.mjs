@@ -69,6 +69,7 @@ const expectations = {
     "does not report sole from a real committed read whose receipt crosses its bounded deadline",
     "strictly seeds exact canonical active and draft in the same real original registration transaction",
     "allows only one cooperating actual strict initializer and a fresh owner after exact release",
+    "denies structural and cross-database strict claims synchronously and consumes exact binding and owner once",
     "refuses existing actual ordinary registration before seed or mutation and never removes it",
     "refuses actual strict advisory lock contention without registered or seeded mutation",
     "refuses actual strict relation lock contention without registered or seeded mutation",

@@ -72,6 +72,7 @@ const required = new Map([
     "does not report sole from a real committed read whose receipt crosses its bounded deadline",
     "strictly seeds exact canonical active and draft in the same real original registration transaction",
     "allows only one cooperating actual strict initializer and a fresh owner after exact release",
+    "denies structural and cross-database strict claims synchronously and consumes exact binding and owner once",
     "refuses existing actual ordinary registration before seed or mutation and never removes it",
     "refuses actual strict advisory lock contention without registered or seeded mutation",
     "refuses actual strict relation lock contention without registered or seeded mutation",
@@ -139,7 +140,7 @@ export function verifyPostgresReport(report) {
     const minimum = path.endsWith("/office-authority-schema.postgres.test.ts") ? 20 :
       path.endsWith("/owned-calendar-grants.postgres.test.ts") ? 9 :
       path.endsWith("/owned-calendar-grant-schema.postgres.test.ts") ? 20 :
-      path.endsWith("/bound-office-authority-storage.postgres.test.ts") ? 47 : 1;
+      path.endsWith("/bound-office-authority-storage.postgres.test.ts") ? 48 : 1;
     const exact = path.endsWith("/owned-calendar-grant-schema.postgres.test.ts") || path.endsWith("/owned-calendar-grants.postgres.test.ts") ||
       path.endsWith("/bound-office-authority-storage.postgres.test.ts");
     if (!Array.isArray(cases) || cases.length < minimum || cases.some(result => result.status !== "passed") ||
