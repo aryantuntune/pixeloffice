@@ -12,6 +12,7 @@
 // ---------------------------------------------------------------------------
 
 import Phaser from "phaser";
+import { createFloorLayer, floorKeys, floorTiles } from "./floor-tiles";
 import type { FloorFrame } from "../floor-view";
 import {
   EMOTE_EMOJI,
@@ -52,8 +53,6 @@ import {
   TEX,
   animKey,
   buildAllTextures,
-  floorTextureForArea,
-  floorVariantForTile,
   frameIndex,
   installVariants,
   type SheetDir,
@@ -119,8 +118,8 @@ export class OfficeScene extends Phaser.Scene {
   private portals: Portal[] = [];
   /** The current floor id (for the UI bridge / minimap). Defaults to "ground". */
   private floorId = "ground";
-  // Every world-layer game object built by drawWorld(), tracked so a floor swap
-  // can tear the old floor down cleanly before rebuilding (avatars are separate).
+  private floorLayer?: Phaser.Tilemaps.Tilemap;
+  // Non-tilemap world objects have separate lifetimes from avatars.
   private worldObjects: Phaser.GameObjects.GameObject[] = [];
   private flickerTimer?: Phaser.Time.TimerEvent;
   private avatars = new Map<string, Avatar>();
@@ -192,16 +191,17 @@ export class OfficeScene extends Phaser.Scene {
     this.cameras.main.setBackgroundColor("#0e1116");
     this.refreshCameraBounds();
     this.events.on(Phaser.Scenes.Events.PRE_RENDER, this.refreshCameraBounds, this);
+    // A game may be destroyed directly without a prior scene shutdown.
+    this.events.once(Phaser.Scenes.Events.DESTROY, this.releaseFloorLayer, this);
     this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => {
+      this.events.off(Phaser.Scenes.Events.DESTROY, this.releaseFloorLayer, this);
       this.events.off(Phaser.Scenes.Events.PRE_RENDER, this.refreshCameraBounds, this);
       this.framing.reset();
       this.locating = undefined;
+      this.teardownWorld();
     });
 
     this.drawWorld();
-    // Phaser tears down the display list on shutdown and owns every remaining
-    // texture on game destruction. Floor changes release their own variants.
-    this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => this.teardownWorld());
 
     // Local avatar (the game owns and controls it — contract rule).
     this.spawnAvatar(this.selfStart, true);
@@ -293,19 +293,13 @@ export class OfficeScene extends Phaser.Scene {
   }
 
   private drawWorld(): void {
-    // Floors: paint each area's floor, hallway elsewhere. Pick one of the
-    // deterministic variant tiles per position so large floors don't band.
-    for (let y = 0; y < this.map.height; y++) {
-      for (let x = 0; x < this.map.width; x++) {
-        const area = areaAt(this.map, x, y);
-        const base = area
-          ? floorTextureForArea(area.type, area.department)
-          : TEX.hallwayFloor;
-        const key = floorVariantForTile(base, x, y);
-        const img = this.add.image(x * TILE, y * TILE, key).setOrigin(0, 0);
-        img.setDepth(DEPTH_FLOOR);
-        this.track(img);
-      }
+    const tiles = floorTiles(this.map);
+    this.floorLayer = createFloorLayer(this, tiles);
+    if (!this.floorLayer) {
+      // A renderer that refuses the layer can still show the same office.
+      tiles.forEach((row, y) => row.forEach((id, x) => {
+        this.track(this.add.image(x * TILE, y * TILE, floorKeys[id]).setOrigin(0, 0).setDepth(DEPTH_FLOOR));
+      }));
     }
 
     // Area labels: pixel-font styling (caps, letter-spacing, outline).
@@ -790,8 +784,14 @@ export class OfficeScene extends Phaser.Scene {
     this.reportArea(local);
   }
 
+  private releaseFloorLayer(): void {
+    this.floorLayer?.destroy();
+    this.floorLayer = undefined;
+  }
+
   /** Destroy everything drawWorld() created so the next floor starts clean. */
   private teardownWorld(): void {
+    this.releaseFloorLayer();
     this.flickerTimer?.remove();
     this.flickerTimer = undefined;
     this.flickerPieces = [];
