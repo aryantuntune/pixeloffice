@@ -57,6 +57,7 @@ import type { RedisStore } from "./persistence/redis";
 import { NpcService, mulberry32, npcConfigFromEnv } from "./npcs/npc.service";
 import { ReachableArrivals, type ArrivalService } from "./maps/arrival.service";
 import { diagnostic } from "./logging/logger";
+import { OfficeMeetingScheduler, type MeetingScheduler } from "./meetings/scheduler";
 import { OfficeMeetingRooms, type MeetingRooms } from "./maps/meeting-rooms";
 import { openLayouts } from "./maps/open-layouts";
 import { OfficePopulation, type RoomPopulation } from "./npcs/room-population";
@@ -221,9 +222,18 @@ export interface RoomRegistry {
   room: OfficeRoom | null;
 }
 const registry: RoomRegistry = { room: null };
+const scheduler: MeetingScheduler = new OfficeMeetingScheduler({
+  rooms: meetingRooms,
+  users: usersProxy,
+  online: () => registry.room?.listPlayers() ?? [],
+  office: mockCalendar,
+  calendar: () => container.googleCalendar,
+  resourceEmails: () => process.env.GOOGLE_MEETING_ROOM_EMAILS,
+  reportFallback: () => diagnostic("calendar.create_fallback"),
+});
 
 export const container = {
-  /** Concrete mock adapter — admin REST needs `createMeeting`. */
+  scheduler,
   meetingRooms,
   mockCalendar,
   /** Interface view of the calendar (what services depend on). */

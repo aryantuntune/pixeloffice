@@ -112,11 +112,22 @@ Everything below is **built and working today** in the zero-config dev experienc
 
 ### Meetings
 
-- **Meetings + the Join button (human-agency rule).** When a scheduled meeting starts,
-  invited users get a toast and a persistent **Join Meeting** button. Your avatar is
-  **never** teleported automatically — only clicking Join seats you in the assigned
-  room (≤4 → Room A, ≤8 → Room B, else Room C). With Google Calendar connected, **Open
-  Meet** opens the Google Meet video link in a new tab.
+- **Scheduling.** Open **Meetings** or, for administrators, **Admin → Meetings**.
+  Choose specific colleagues on your current floor, **Just me**, or confirm
+  **Everyone in the office**. The organizer is included. Each colleague is listed
+  once, even with several tabs open. Remove unavailable recipients or wait for
+  them to return. Admins can also choose from the online list in the registered
+  room. This is a view of connected people, not an organization directory.
+- **Meeting rooms.** Pick a room by floor or use approximate seat capacity to
+  select one automatically. Rooms are shared. An office without meeting rooms
+  supports calendar-only meetings. At the scheduled time, invitees see a toast
+  and a **Join Meeting** button. Only clicking Join seats you. **Open Meet** opens
+  the video link when available.
+- **Delivery.** Office-wide meetings include people who join later. When Google
+  Calendar is connected, external guest invitations for this choice use known
+  addresses of online colleagues. The result reports the calendar outcome and
+  any omitted guests. A created event does not confirm delivery. If a reply is
+  lost, check the office and calendar before submitting again.
 - **Google Calendar integration.** Connect your calendar from the HUD; real meetings
   drive your status to `IN_MEETING` (source `CALENDAR`) and surface a Join link.
   Optional title-privacy mode shows "Busy" instead of event names.
@@ -148,7 +159,7 @@ Everything below is **built and working today** in the zero-config dev experienc
   plan, make a separate copy or restore a published version for editing.
   [Check the storage mode](docs/layout-storage.md) and export temporary work
   before a restart. Drafts and previews leave the live office unchanged.
-- **Admin console.** The ⚙ Admin button opens a modal (plain REST) to create events,
+- **Admin console.** The **Admin** button opens a dialog for administrators and local development to create events,
   schedule meetings, send broadcasts, and view the live roster.
 - **Auto-reconnect.** If the server restarts, the client shows a "Reconnecting…"
   banner and re-joins automatically with your identity — no refresh needed.
