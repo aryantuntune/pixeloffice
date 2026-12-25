@@ -168,6 +168,93 @@ describe("startup probe and terminal close ownership", () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
+  it("coalesces driver callbacks for one epoch, preserving the current callback when an older setup finishes late", async () => {
+    const h = held();
+    const driver = h.driver as unknown as {
+      connectionEpoch: number;
+      _readyCheck(callback: (error: Error | null, info?: unknown) => void): void;
+    };
+    const loading = deferred<string>();
+    const ready = deferred<string>();
+    const info = vi.spyOn(h.driver, "info").mockReturnValueOnce(loading.result).mockReturnValueOnce(ready.result);
+    h.driver.options.maxLoadingRetryTime = 120;
+    h.driver.status = "connect";
+    driver.connectionEpoch = 2;
+    const current = vi.fn();
+    const retiredEpochCallback = vi.fn();
+    driver._readyCheck(current);
+    driver._readyCheck(retiredEpochCallback);
+    expect(info).toHaveBeenCalledOnce();
+    loading.resolve("loading:1\r\nloading_eta_seconds:600\r\n");
+    await Promise.resolve();
+    expect(vi.getTimerCount()).toBe(1);
+    await vi.advanceTimersByTimeAsync(120);
+    expect(info).toHaveBeenCalledTimes(2);
+    ready.resolve("loading:0\r\nvalue:contains:colon\r\n");
+    await Promise.resolve();
+    expect(current).toHaveBeenCalledOnce();
+    expect(current).toHaveBeenCalledWith(null, expect.objectContaining({ loading: "0", value: "contains:colon" }));
+    expect(retiredEpochCallback).toHaveBeenCalledOnce();
+    expect(vi.getTimerCount()).toBe(0);
+    h.store.discard();
+  });
+
+  it("invalidates the closed epoch and ignores a stale INFO response during a current attempt or retirement", async () => {
+    const h = held();
+    const driver = h.driver as unknown as {
+      connectionEpoch: number;
+      _readyCheck(callback: (error: Error | null, info?: unknown) => void): void;
+    };
+    const old = deferred<string>();
+    const current = deferred<string>();
+    const info = vi.spyOn(h.driver, "info").mockReturnValueOnce(old.result).mockReturnValueOnce(current.result);
+    h.driver.status = "connect";
+    driver.connectionEpoch = 1;
+    const oldCallback = vi.fn();
+    const currentCallback = vi.fn();
+    driver._readyCheck(oldCallback);
+    h.driver.status = "close";
+    h.driver.emit("close");
+    driver.connectionEpoch = 2;
+    h.driver.status = "connect";
+    driver._readyCheck(currentCallback);
+    old.resolve("loading:1\r\nloading_eta_seconds:600\r\n");
+    await Promise.resolve();
+    expect(oldCallback).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+    expect(info).toHaveBeenCalledTimes(2);
+    h.store.discard();
+    current.resolve("loading:1\r\nloading_eta_seconds:600\r\n");
+    await Promise.resolve();
+    expect(currentCallback).not.toHaveBeenCalled();
+    driver._readyCheck(vi.fn());
+    expect(info).toHaveBeenCalledTimes(2);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("clears an active epoch loading timer on transport close instead of refreshing the new connection", async () => {
+    const h = held();
+    const driver = h.driver as unknown as {
+      connectionEpoch: number;
+      _readyCheck(callback: (error: Error | null, info?: unknown) => void): void;
+    };
+    const info = vi.spyOn(h.driver, "info").mockResolvedValue("loading:1\r\nloading_eta_seconds:600\r\n");
+    h.driver.options.maxLoadingRetryTime = 600_000;
+    h.driver.status = "connect";
+    driver.connectionEpoch = 1;
+    const callback = vi.fn();
+    driver._readyCheck(callback);
+    await Promise.resolve();
+    expect(vi.getTimerCount()).toBe(1);
+    h.driver.status = "reconnecting";
+    h.driver.emit("close");
+    expect(vi.getTimerCount()).toBe(0);
+    await vi.advanceTimersByTimeAsync(600_000);
+    expect(info).toHaveBeenCalledOnce();
+    expect(callback).not.toHaveBeenCalled();
+    h.store.discard();
+  });
+
   it("also clears the exact lingering driver watchdog when the raw client already reports end", () => {
     const h = held();
     const driver = h.driver as unknown as { socketTimeoutTimer?: NodeJS.Timeout; setSocketTimeout(): void };

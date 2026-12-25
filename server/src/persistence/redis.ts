@@ -74,6 +74,21 @@ type IoredisSocketWatchdog = {
   setSocketTimeout(): void;
 };
 
+// The pinned optional INFO readiness method also owns an anonymous loading
+// retry timer with no public cancellation handle. Preserve its protocol and
+// configured retry delay (including on an active reconnect), but own the
+// attempt and timer for this particular connection epoch.
+type ReadyCheckCallback = (error: Error | null, info?: unknown) => void;
+type IoredisReadyCheck = {
+  connectionEpoch: number;
+  _readyCheck(callback: ReadyCheckCallback): void;
+};
+type ReadyCheckAttempt = {
+  epoch: number;
+  callbacks: Set<ReadyCheckCallback>;
+  timer?: NodeJS.Timeout;
+};
+
 /**
  * Owns one connection and its startup selection/terminal close. Construct via
  * fromEnv(); callers fall back only before selecting a grant backend.
@@ -85,6 +100,7 @@ export class RedisStore {
   private startup?: Promise<boolean>;
   private cancelStartup?: () => void;
   private closePromise?: Promise<void>;
+  private readyCheckAttempt?: ReadyCheckAttempt;
 
   constructor(config: RedisConfig) {
     this.client = new RedisWithLifecycleOptions({
@@ -100,6 +116,19 @@ export class RedisStore {
     });
     // Never log provider errors, endpoint URLs or grant data.
     this.client.on("error", () => diagnostic("redis.client_failed"));
+    const driver = this.client as unknown as IoredisReadyCheck;
+    // Before this lazy connection can begin its handshake, replace only its
+    // private ready-check implementation. The configured enableReadyCheck
+    // option still determines whether the driver calls it.
+    driver._readyCheck = callback => this.startReadyCheck(driver, callback);
+    const cancelClosedCheck = () => {
+      const attempt = this.readyCheckAttempt;
+      if (attempt && (driver.connectionEpoch !== attempt.epoch || this.client.status !== "connect")) {
+        this.cancelReadyCheck();
+      }
+    };
+    this.client.on("close", cancelClosedCheck);
+    this.client.on("end", cancelClosedCheck);
   }
 
   /** Build from env, or use the in-memory path when unconfigured. */
@@ -141,6 +170,88 @@ export class RedisStore {
     return this.startup;
   }
 
+  private cancelReadyCheck(): void {
+    const attempt = this.readyCheckAttempt;
+    this.readyCheckAttempt = undefined;
+    if (attempt?.timer !== undefined) clearTimeout(attempt.timer);
+  }
+
+  private startReadyCheck(driver: IoredisReadyCheck, callback: ReadyCheckCallback): void {
+    // A late setup completion may reach this method after retirement, or
+    // after the underlying connection has closed.
+    if (this.state === "closing" || this.state === "retired" || this.client.status !== "connect") return;
+    const pending = this.readyCheckAttempt;
+    if (pending?.epoch === driver.connectionEpoch) {
+      // A driver setup callback from a previous epoch can arrive after a
+      // current one. Share the current probe rather than evict its valid
+      // callback. The driver's callback itself checks its original epoch.
+      pending.callbacks.add(callback);
+      return;
+    }
+    this.cancelReadyCheck();
+    const attempt: ReadyCheckAttempt = { epoch: driver.connectionEpoch, callbacks: new Set([callback]) };
+    this.readyCheckAttempt = attempt;
+    this.queryReadyCheck(driver, attempt);
+  }
+
+  private ownsReadyCheck(driver: IoredisReadyCheck, attempt: ReadyCheckAttempt): boolean {
+    return this.readyCheckAttempt === attempt && driver.connectionEpoch === attempt.epoch
+      && this.state !== "closing" && this.state !== "retired" && this.client.status === "connect";
+  }
+
+  private queryReadyCheck(driver: IoredisReadyCheck, attempt: ReadyCheckAttempt): void {
+    if (!this.ownsReadyCheck(driver, attempt)) return;
+    const complete = (error: Error | null, info?: unknown) => {
+      if (!this.ownsReadyCheck(driver, attempt)) return;
+      this.cancelReadyCheck();
+      for (const callback of attempt.callbacks) {
+        try { callback(error, info); }
+        catch { diagnostic("redis.client_failed"); }
+      }
+    };
+    const failed = (reason: unknown) => {
+      if (!this.ownsReadyCheck(driver, attempt)) return;
+      const error = reason instanceof Error ? reason : new Error("Redis readiness check failed");
+      // Match ioredis's NOPERM behavior for managed ACLs without printing the
+      // Redis reply (which may contain account/endpoint details).
+      if (error.message.includes("NOPERM")) {
+        diagnostic("redis.ready_check_acl_skipped");
+        complete(null, {});
+      } else complete(error);
+    };
+    try {
+      void this.client.info().then(response => {
+        if (!this.ownsReadyCheck(driver, attempt)) return;
+        if (typeof response !== "string") {
+          complete(null, response);
+          return;
+        }
+        // Same INFO field parsing as the locked driver, including colon values.
+        const info: Record<string, string> = Object.create(null);
+        for (const line of response.split("\r\n")) {
+          const [field, ...parts] = line.split(":");
+          const value = parts.join(":");
+          if (value) info[field] = value;
+        }
+        if (!info.loading || info.loading === "0") {
+          complete(null, info);
+          return;
+        }
+        const loadingEtaMs = Number(info.loading_eta_seconds || 1) * 1000;
+        const max = this.client.options.maxLoadingRetryTime;
+        const delay = max && max < loadingEtaMs ? max : loadingEtaMs;
+        // One owned retry, same configured cadence as ioredis. A retired or
+        // superseded attempt cannot schedule or dispatch another INFO.
+        attempt.timer = setTimeout(() => {
+          attempt.timer = undefined;
+          this.queryReadyCheck(driver, attempt);
+        }, delay);
+      }, failed).catch(() => {});
+    } catch (reason) {
+      failed(reason);
+    }
+  }
+
   private retireSocketWatchdog(): void {
     const driver = this.client as unknown as IoredisSocketWatchdog;
     // The pinned driver's once-data callback may call this method again
@@ -164,6 +275,7 @@ export class RedisStore {
     this.state = "retired";
     // Even a driver already reporting "end" can retain a referenced timer.
     this.retireSocketWatchdog();
+    this.cancelReadyCheck();
     if (alreadyRetired) return;
     this.cancelStartup?.();
     if (this.client.status === "end") return;
@@ -187,6 +299,7 @@ export class RedisStore {
       return this.closePromise = Promise.resolve();
     }
     this.state = "closing";
+    this.cancelReadyCheck();
     const quit = bounded(QUIT_BUDGET_MS, async inWindow => {
       if (this.state !== "closing" || this.client.status !== "ready" || !inWindow()) return undefined;
       return this.client.quit();

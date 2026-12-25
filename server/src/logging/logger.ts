@@ -21,6 +21,7 @@ const DIAGNOSTICS = {
   "postgres.migration_fallback": "warn",
   "redis.client_failed": "error",
   "redis.health_failed": "error",
+  "redis.ready_check_acl_skipped": "warn",
   "redis.close_unconfirmed": "warn",
   "redis.grants_fallback": "warn",
 } as const satisfies Record<string, LogLevel>;
