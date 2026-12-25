@@ -86,7 +86,7 @@ export function mountWorkspace(parent: HTMLElement, options: MapStudioOptions): 
 
   function message(text: string, error = false) {
     hint.textContent = text;
-    if (preview) hint.scrollTop = 0;
+    if (preview || picking()) hint.scrollTop = 0;
     hint.classList.toggle("ms-alert", error);
   }
 
@@ -267,6 +267,8 @@ export function mountWorkspace(parent: HTMLElement, options: MapStudioOptions): 
     const active = picking();
     modal.classList.toggle("ms-connecting", active);
     part("trip").hidden = !active;
+    if (active) hint.tabIndex = 0;
+    else hint.removeAttribute("tabindex");
     compare.disabled = active;
     checks.disabled = active || !problems.length;
     for (const id of ["drafts", "import", "export", "preview", "add"]) tool(id).disabled = active;
