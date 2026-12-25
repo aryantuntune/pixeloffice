@@ -9,7 +9,7 @@
 //
 // Seating contract:
 //   - First human -> seat 1 (player1). Group mode by default (status "waiting").
-//   - "ai" mode on the first join -> seat 2 becomes the server AI, play starts.
+//   - "ai" from an empty table or the sole occupant -> bot in seat 2, play starts.
 //   - Second HUMAN at a group (non-AI) table -> seat 2, play starts (re-rack).
 //   - A human joining a SOLO-vs-AI table where the original human is the ONLY real
 //     player MAY take over the AI seat (converting to a two-human game) so a human
@@ -67,49 +67,39 @@ export function joinPool(
   const result = empty();
   const sid = player.sessionId;
 
-  // Already seated here: nothing to do (idempotent re-entry).
-  if (game.player1?.sessionId === sid || game.player2?.sessionId === sid) {
-    return result;
-  }
+  if (sid === POOL_AI_SESSION_ID || (mode !== undefined && mode !== "group" && mode !== "ai")) return result;
+  const host = game.player1 ?? game.player2;
+  const full = !!game.player1 && !!game.player2;
 
-  if (!game.player1) {
-    game.player1 = player;
-    result.lock.push(sid);
-    if (mode === "ai") {
-      game.vsAi = true;
-      game.player2 = { ...POOL_AI_PLAYER };
-      rackPool(game);
-    } else {
-      game.vsAi = false;
-      game.status = "waiting";
-    }
-    result.broadcast = true;
-    return result;
-  }
-
-  // Seat 1 is a human; seat 2 open and not an AI table => second human sits.
-  if (!game.player2 && !game.vsAi) {
-    game.player2 = player;
-    result.lock.push(sid);
+  if (mode === "ai") {
+    // An explicit solo request never displaces a human or silently starts a group.
+    if (full || (host && (host.sessionId !== sid ||
+        (game.status !== "waiting" && game.status !== "gameover")))) return result;
+    if (!host) result.lock.push(sid);
+    game.player1 = host ?? player;
+    game.player2 = { ...POOL_AI_PLAYER };
+    game.vsAi = true;
     rackPool(game);
-    result.broadcast = true;
-    return result;
-  }
-
-  // Seat 1 human, seat 2 is the AI (solo mode): a real human may take over the AI
-  // seat so they are never stuck as a spectator behind a bot. Convert to a
-  // two-human game and re-rack fresh.
-  if (game.vsAi && game.player2?.sessionId === POOL_AI_SESSION_ID && game.player1.sessionId !== sid) {
+  } else if (!host) {
+    game.player1 = player;
+    game.vsAi = false;
+    game.status = "waiting";
+    result.lock.push(sid);
+  } else {
+    if (game.player1?.sessionId === sid || game.player2?.sessionId === sid) return result;
+    if (full && !(game.vsAi && game.player2?.sessionId === POOL_AI_SESSION_ID)) {
+      result.spectator = sid;
+      return result;
+    }
+    // A forfeit may leave the winner in either seat. Keep their result until
+    // this explicit join, then let them break the new rack.
+    game.player1 = host;
     game.player2 = player;
     game.vsAi = false;
     result.lock.push(sid);
     rackPool(game);
-    result.broadcast = true;
-    return result;
   }
-
-  // Both seats are real humans (or otherwise full): spectator.
-  result.spectator = sid;
+  result.broadcast = true;
   return result;
 }
 
@@ -120,7 +110,7 @@ export function joinPool(
  */
 export function rematchPool(game: ActiveGame, sessionId: string): PoolLifecycleResult {
   const result = empty();
-  if (game.status !== "gameover") return result;
+  if (sessionId === POOL_AI_SESSION_ID || game.status !== "gameover") return result;
   const isP1 = game.player1?.sessionId === sessionId;
   const isP2 = game.player2?.sessionId === sessionId;
   if (!isP1 && !isP2) return result;
@@ -145,63 +135,30 @@ export function rematchPool(game: ActiveGame, sessionId: string): PoolLifecycleR
 export function leavePool(game: ActiveGame, sessionId: string): PoolLifecycleResult {
   const result = empty();
 
-  let removed = false;
-  let wasPlayer1 = false;
-  if (game.player1?.sessionId === sessionId) {
-    game.player1 = null;
-    removed = true;
-    wasPlayer1 = true;
-  } else if (game.player2?.sessionId === sessionId) {
-    game.player2 = null;
-    removed = true;
-  }
-  if (!removed) return result; // spectator left — nothing to free
+  if (sessionId === POOL_AI_SESSION_ID) return result;
+  if (game.player1?.sessionId === sessionId) game.player1 = null;
+  else if (game.player2?.sessionId === sessionId) game.player2 = null;
+  else return result;
+
   result.unlock.push(sessionId);
-
-  if (game.status === "playing") {
-    if (game.vsAi) {
-      // Lone human left a solo game: drop the AI seat, reset the table to idle.
-      game.player1 = null;
-      game.player2 = null;
-      game.vsAi = false;
-      game.status = "idle";
-      game.state = null;
-      game.winnerSessionId = null;
-    } else {
-      const remaining = wasPlayer1 ? game.player2 : game.player1;
-      if (remaining) {
-        game.winnerSessionId = remaining.sessionId;
-        game.status = "gameover";
-      } else {
-        game.status = "idle";
-        game.state = null;
-      }
-    }
-  } else {
-    // waiting / gameover / idle: normalize. Drop any leftover AI seat so a fresh
-    // human can take seat 2 (this is the fix for "stuck after a vs-AI game").
-    if (game.vsAi || game.player2?.sessionId === POOL_AI_SESSION_ID) {
-      game.player2 = null;
-      game.vsAi = false;
-    }
-    if (!game.player1 && !game.player2) {
-      game.status = "idle";
-      game.state = null;
-      game.vsAi = false;
-      game.winnerSessionId = null;
-    } else {
-      // Promote a lone seat-2 human into seat 1 so player1 (the breaker) is always
-      // the occupied seat for a clean re-rack on the next join.
-      if (!game.player1 && game.player2) {
-        game.player1 = game.player2;
-        game.player2 = null;
-      }
-      game.status = "waiting";
-      game.winnerSessionId = null;
-    }
+  result.broadcast = true;
+  const remaining = game.player1 ?? game.player2;
+  const human = remaining?.sessionId === POOL_AI_SESSION_ID ? null : remaining;
+  game.vsAi = false;
+  if (game.status === "playing" && human) {
+    game.winnerSessionId = human.sessionId;
+    game.status = "gameover";
+    // Keep the original seats and result, but never replay the previous shot.
+    const state = game.state as PoolState | null;
+    if (state) delete state.trajectory;
+    return result;
   }
 
-  result.broadcast = true;
+  game.player1 = human;
+  game.player2 = null;
+  game.status = human ? "waiting" : "idle";
+  game.state = null;
+  game.winnerSessionId = null;
   return result;
 }
 

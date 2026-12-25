@@ -672,7 +672,6 @@ function mountPoolView(
   let rafId = 0;
   // Animation: when a new trajectory arrives we replay it frame-by-frame.
   let anim: { frames: PoolState["trajectory"]; idx: number; t: number } | null = null;
-  let lastTrajectoryRef: PoolState["trajectory"] | undefined; // identity guard
   // The ball positions currently being PAINTED (interpolated during replay,
   // else the authoritative rest positions).
   let renderBalls: PoolBall[] = [];
@@ -686,11 +685,6 @@ function mountPoolView(
   // Ball-in-hand re-spot: a pending cue position (table units) the player set.
   let respot: { x: number; y: number } | null = null;
   let draggingCue = false;
-
-  // True between clicking "Play again" and the server's fresh GAME_UPDATE landing.
-  // Keeps the game-over banner hidden so the overlay never sticks on the terminal
-  // screen while we wait for the re-racked table.
-  let rematchPending = false;
 
   function selfId(): string {
     return store.get().selfId;
@@ -796,7 +790,7 @@ function mountPoolView(
       input.cueX = respot.x;
       input.cueY = respot.y;
     }
-    if (game) callbacks.onGameInput(game.id, input);
+    if (game && canShoot()) callbacks.onGameInput(game.id, input, game.turnId);
     aimPower = 0;
     respot = null;
     hoverAngle = null;
@@ -1150,14 +1144,8 @@ function mountPoolView(
     const aiBtn = document.createElement("button");
     aiBtn.className = "pool-choose-btn primary";
     aiBtn.innerHTML = "🤖<span>Play vs Bot</span>";
-    aiBtn.addEventListener("click", () => {
-      if (!game || !callbacks.onJoinGame) return;
-      const id = game.id;
-      // Leave the group seat, then immediately rejoin as solo-vs-AI. The server
-      // collapses the lone waiting seat to idle on leave, then seats us + the AI.
-      callbacks.onLeaveGame(id);
-      callbacks.onJoinGame(id, "ai");
-    });
+    const { id, turnId } = game;
+    aiBtn.addEventListener("click", () => callbacks.onJoinGame?.(id, "ai", turnId));
 
     const friendBtn = document.createElement("button");
     friendBtn.className = "pool-choose-btn";
@@ -1175,7 +1163,7 @@ function mountPoolView(
   }
 
   function renderOver() {
-    if (!game || game.status !== "gameover" || rematchPending) {
+    if (!game || game.status !== "gameover") {
       overBanner.style.display = "none";
       return;
     }
@@ -1198,32 +1186,24 @@ function mountPoolView(
     reason.className = "game-over-stats";
     const s = poolState();
     const r = s?.lastEvent?.reason;
-    reason.textContent =
-      r === "illegal-8-loss"
-        ? "The 8-ball was sunk illegally."
-        : r === "win"
-        ? "8-ball sunk cleanly."
-        : game.winnerSessionId && game.winnerSessionId !== me && !isSeated()
-        ? ""
-        : "";
+    const forfeit = !game.player1 || !game.player2;
+    reason.textContent = forfeit
+      ? "Your opponent left. Wait for a friend or start a new rack with the bot."
+      : r === "illegal-8-loss" ? "The 8-ball was sunk illegally."
+      : r === "win" ? "8-ball sunk cleanly." : "";
 
     const actions = document.createElement("div");
     actions.className = "pool-over-actions";
 
-    // Rematch / Play again — only seated players can re-rack (per the rematch
-    // contract). The server resets the rack with the SAME seats and broadcasts a
-    // fresh GAME_UPDATE (status "playing"), which `update` renders as a live table.
-    if (isSeated()) {
+    // Keep the result visible and retryable until the server accepts a new rack.
+    if (isSeated() && (!forfeit || callbacks.onJoinGame)) {
+      const { id, turnId } = game;
       const again = document.createElement("button");
       again.className = "game-over-btn primary";
-      again.textContent = "Play again";
+      again.textContent = forfeit ? "Play vs Bot" : "Play again";
       again.addEventListener("click", () => {
-        if (!game) return;
-        // Optimistically clear the local terminal view so we never get stuck on
-        // the game-over screen; the authoritative fresh state arrives next tick.
-        rematchPending = true;
-        overBanner.style.display = "none";
-        callbacks.onGameInput(game.id, { rematch: true });
+        if (forfeit) callbacks.onJoinGame?.(id, "ai", turnId);
+        else callbacks.onGameInput(id, { rematch: true }, turnId);
       });
       actions.appendChild(again);
     }
@@ -1270,27 +1250,20 @@ function mountPoolView(
   }
 
   function update(next: ActiveGame) {
+    if (next === game) return;
+    // Cancel a drag or replay that belonged to the previous seats or turn.
+    // A human can take over the bot's seat while the old balls are rolling.
     game = next;
+    anim = null;
+    dragging = draggingCue = false;
+    aimPower = 0;
+    respot = hoverAngle = null;
     const s = poolState();
-    // Once the server delivers a non-terminal state, the rematch has landed —
-    // drop the pending guard so future game-overs render normally.
-    if (next.status !== "gameover") rematchPending = false;
-    // Detect a new shot trajectory (server sends it once per resolved shot).
-    if (s?.trajectory && s.trajectory !== lastTrajectoryRef && s.trajectory.length > 1) {
-      lastTrajectoryRef = s.trajectory;
+
+    if (game.status === "playing" && s?.trajectory && s.trajectory.length > 1) {
       anim = { frames: s.trajectory, idx: 0, t: 0 };
-      // Cancel any in-progress aim.
-      dragging = false;
-      aimPower = 0;
-      respot = null;
-      hoverAngle = null;
-    } else if (!anim) {
-      // No animation running: paint the authoritative rest positions.
-      if (s) renderBalls = s.balls.map((b) => ({ ...b }));
-      else renderBalls = [];
-    }
-    if (s && !s.trajectory) {
-      lastTrajectoryRef = undefined;
+    } else {
+      renderBalls = s?.balls.map(b => ({ ...b })) ?? [];
     }
     syncDom();
   }
