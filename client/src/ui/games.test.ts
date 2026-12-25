@@ -250,9 +250,15 @@ describe("persistent accessible multiplayer board overlay", () => {
     expect(f.input).toHaveBeenCalledTimes(1);
     vi.advanceTimersByTime(1);
     expect(f.input).toHaveBeenCalledTimes(1);
-    expect(f.status().textContent).toContain("Choose a move to try again");
+    expect(f.status().textContent).toContain("Retry the same move");
     expect(document.activeElement).toBe(f.status());
     expect(controls[0].disabled).toBe(false);
+    expect(controls.slice(1).every(cell => cell.disabled)).toBe(true);
+    const reload = Array.from(f.dialog.querySelectorAll("button")).find(button =>
+      computeAccessibleName(button) === "Reload office to reconnect")!;
+    expect(reload.hidden).toBe(false);
+    controls[1].dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    expect(f.input).toHaveBeenCalledTimes(1);
     const held = new KeyboardEvent("keydown", { key: "Enter", repeat: true, cancelable: true });
     controls[0].dispatchEvent(held);
     expect(held.defaultPrevented).toBe(true);
@@ -280,6 +286,7 @@ describe("persistent accessible multiplayer board overlay", () => {
     vi.advanceTimersByTime(BOARD_RETRY_MS);
     expect(f.leave).toHaveBeenCalledTimes(1);
     expect(f.status().textContent).toContain("Leave not confirmed");
+    expect(f.status().textContent).toContain("reload to reconnect");
     expect(f.header().getAttribute("aria-disabled")).toBe("false");
     const held = new KeyboardEvent("keydown", { key: "Escape", repeat: true, bubbles: true, cancelable: true });
     f.dialog.dispatchEvent(held);

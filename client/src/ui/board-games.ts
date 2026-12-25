@@ -148,6 +148,11 @@ export function mountBoardView(
   returnButton.textContent = "Return to Office";
   returnButton.onclick = leave;
   returnButton.onkeydown = preventRepeatedActivation;
+  const reconnectButton = node("button", "game-over-btn", content);
+  reconnectButton.type = "button";
+  reconnectButton.textContent = "Reload office to reconnect";
+  reconnectButton.onclick = () => { if (!destroyed) location.reload(); };
+  reconnectButton.onkeydown = preventRepeatedActivation;
   // Existing styles specify display on these containers. Set display as well
   // as hidden so CSS cannot accidentally leave inactive controls visible.
   const visible = (element: HTMLElement, show: boolean, display = "") => {
@@ -163,6 +168,7 @@ export function mountBoardView(
   let pending: string | undefined;
   let moveTimer: number | undefined;
   let retryMove = false;
+  let moveIndex = -1;
   let legacyUnconfirmed = false;
   let leaving: false | "pending" | "retry" = false;
   let leaveTimer: number | undefined;
@@ -175,7 +181,8 @@ export function mountBoardView(
   }
   function canMove(index: number): boolean {
     if (destroyed || leaving || !game || !current || game.status !== "playing" ||
-        !owner(game) || current.turn !== store.get().selfId || pending === revisionKey) return false;
+        !owner(game) || current.turn !== store.get().selfId || pending === revisionKey ||
+        (retryMove && index !== moveIndex)) return false;
     return current.cells[index] === "";
   }
   function cancelMove() {
@@ -183,6 +190,7 @@ export function mountBoardView(
     moveTimer = undefined;
     pending = undefined;
     retryMove = legacyUnconfirmed = false;
+    moveIndex = -1;
   }
   function cancelLeave() {
     if (leaveTimer !== undefined) window.clearTimeout(leaveTimer);
@@ -196,6 +204,7 @@ export function mountBoardView(
     if (!canMove(index) || !game) return;
     const owned = revisionKey;
     pending = owned;
+    moveIndex = index;
     retryMove = false;
     refresh();
     // Focus repair can synchronously dispatch a listener that supersedes
@@ -268,9 +277,11 @@ export function mountBoardView(
     visible(waiting, next.status === "waiting" || next.status === "idle");
     visible(board, !!current && (playing || ended));
     visible(over, ended);
+    const recovery = leaving === "retry" || (!leaving && (retryMove || legacyUnconfirmed));
+    visible(reconnectButton, recovery);
     let message: string;
     if (leaving === "pending") message = "Leaving game…";
-    else if (leaving === "retry") message = "Leave not confirmed. Use Leave game to try again.";
+    else if (leaving === "retry") message = "Leave not confirmed. Try Leave again, or reload to reconnect if it stays unconfirmed.";
     else if (ended) {
       const result = outcome(next);
       text(resultTitle, result.title);
@@ -281,9 +292,9 @@ export function mountBoardView(
       message = result.detail + " " + score;
     } else if (!playing) message = (seated ? "" : "Spectating. ") + "Waiting for an opponent to join…";
     else if (!current) message = "Board unavailable. Leave and rejoin.";
-    else if (legacyUnconfirmed) message = "Move not confirmed. Leave and rejoin before playing again.";
+    else if (legacyUnconfirmed) message = "Move not confirmed. Leave and rejoin or reload to reconnect before playing again.";
     else if (pending === revisionKey) message = "Move sent. Waiting for turn update…";
-    else if (retryMove) message = "No turn update received. Choose a move to try again.";
+    else if (retryMove) message = "Move not confirmed. Retry the same move, or reload to reconnect if it stays unconfirmed.";
     else if (isMyTurn) message = "Your turn!";
     else {
       const turn = [next.player1, next.player2].find(player => player?.sessionId === current!.turn);
@@ -336,7 +347,7 @@ export function mountBoardView(
           if (focused !== status) status.focus({ preventScroll: true });
         }
       }
-    } else if (focused === returnButton && !ended) {
+    } else if (focused === returnButton && !ended || focused === reconnectButton && !recovery) {
       preferred = -1;
       status.focus({ preventScroll: true });
     } else preferred = -1;
@@ -383,8 +394,8 @@ export function mountBoardView(
       game = undefined;
       current = null;
       controls.forEach(button => { button.onclick = null; button.onkeydown = null; });
-      leaveButton.onclick = returnButton.onclick = null;
-      leaveButton.onkeydown = returnButton.onkeydown = null;
+      leaveButton.onclick = returnButton.onclick = reconnectButton.onclick = null;
+      leaveButton.onkeydown = returnButton.onkeydown = reconnectButton.onkeydown = null;
     },
   };
 }
