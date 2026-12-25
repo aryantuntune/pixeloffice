@@ -2,6 +2,7 @@ import {
   canLayerObstacles, isDeskBody,
   type BuildingJSON, type Floor, type FurnitureKind, type TilePos,
 } from "@pixeloffice/shared";
+import { furnitureOrder } from "../game/furniture-plan";
 import { replaceFloor, withCollision } from "./document";
 
 export type Layer = "desk" | "furniture" | "wall" | "collision" | "spawn" | "portal" | "area" | "anchor";
@@ -72,7 +73,7 @@ export function itemsFor(floor: Floor): Item[] {
     add("portal", i, p.label || (p.kind === "elevator" ? "Elevator" : "Stairs"), p, { artwork });
   });
   add("spawn", 0, "Arrival point", floor.spawn);
-  for (let i = floor.furniture.length - 1; i >= 0; i--) {
+  for (const { index: i } of furnitureOrder(floor.furniture).reverse()) {
     if (taken.has(i)) continue;
     const f = floor.furniture[i];
     add("furniture", i, furnitureName(f.kind), f, { obstacle: f.solid ? f.kind : undefined, artwork: [i] });

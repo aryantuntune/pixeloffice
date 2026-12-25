@@ -113,6 +113,33 @@ describe("Map Studio document", () => {
     expect(doc.plan.floors[0].desks).toEqual([]);
   });
 
+  it.each([true, false])("selects the visible appliance above its counter, machine first %s", first => {
+    const source = custom();
+    const floor = source.floors[0];
+    floor.desks = [];
+    floor.anchors = {};
+    floor.furniture = [
+      { kind: "coffee-machine", x: 5, y: 2, w: 1, h: 1, solid: true },
+      { kind: "counter", x: 3, y: 2, w: 7, h: 4, solid: true },
+    ];
+    if (!first) floor.furniture.reverse();
+    floor.solid = deriveCollision(floor);
+    const doc = new StudioDocument(source);
+    const original = doc.export();
+    const layers = itemsFor(doc.plan.floors[0]).filter(i => hits(i, { x: 5, y: 2 }));
+    expect(layers.slice(0, 2).map(i => i.label)).toEqual(["Coffee machine", "Counter"]);
+    const machine = layers[0];
+    expect(machine.index).toBe(first ? 0 : 1);
+    doc.apply(editItem(doc.plan, machine, null));
+    expect(doc.plan.floors[0].furniture.map(f => f.kind)).toEqual(["counter"]);
+    doc.undo();
+    expect(doc.export()).toEqual(original);
+    doc.apply(editItem(doc.plan, machine, { x: 7, y: 4 }));
+    expect(doc.plan.floors[0].furniture[machine.index]).toMatchObject({ x: 7, y: 4 });
+    doc.undo();
+    expect(doc.export()).toEqual(original);
+  });
+
   it("rejects blocked or off-floor placements before recording a gesture", () => {
     const doc = new StudioDocument(custom());
     const all = itemsFor(doc.plan.floors[0]);

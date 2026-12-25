@@ -328,6 +328,38 @@ function drawWindowWall(scene: Phaser.Scene): void {
 // Some kinds expose a 2-frame variant (glow on/off) for a cheap flicker.
 // ---------------------------------------------------------------------------
 
+/** Draw before registration. Phaser.createCanvas claims a pooled slot before
+ * a context exists, and CanvasTexture can fail after creating the GL source
+ * but before registering the key. A private canvas identifies our upload even
+ * across that gap, without relying on wrapper order or deleting other keys. */
+function registerFurniture(scene: Phaser.Scene, frame: FurnitureFrame, key: string) {
+  const canvas = document.createElement("canvas");
+  const { textures } = scene;
+  try {
+    canvas.width = frame.w * TILE;
+    canvas.height = frame.h * TILE;
+    const ctx = canvas.getContext("2d", { willReadFrequently: true });
+    if (!ctx) throw new Error("Missing furniture canvas context");
+    ctx.imageSmoothingEnabled = false;
+    paintFurniture(ctx, frame.kind, frame.w, frame.h, key === frame.alt);
+    ctx.getImageData(0, 0, 1, 1); // reject unavailable readback before upload
+    const texture = textures.addCanvas(key, canvas);
+    if (!texture) throw new Error("Could not register furniture");
+    return texture;
+  } catch (error) {
+    // The add event can also throw after insertion or replace this key.
+    if (textures.exists(key) && textures.get(key).getSourceImage() === canvas) textures.remove(key);
+    const renderer = scene.game.renderer;
+    if ("glTextureWrappers" in renderer) {
+      for (const upload of renderer.glTextureWrappers.filter(w => w.pixels === canvas)) {
+        renderer.deleteTexture(upload);
+      }
+    }
+    canvas.width = 0;
+    throw error;
+  }
+}
+
 /** Install frames once per texture manager. Cleanup removes only textures
  * created by this invocation, after the last dependent sprite is destroyed. */
 export function installFurniture(scene: Phaser.Scene, frames: readonly FurnitureFrame[]) {
@@ -342,10 +374,7 @@ export function installFurniture(scene: Phaser.Scene, frames: readonly Furniture
     for (const frame of frames) {
       for (const key of [frame.key, frame.alt]) {
         if (!key || scene.textures.exists(key)) continue;
-        const { tex, ctx } = makeCanvas(scene, key, frame.w * TILE, frame.h * TILE);
-        owned.set(key, tex);
-        paintFurniture(ctx, frame.kind, frame.w, frame.h, key === frame.alt);
-        tex.refresh();
+        owned.set(key, registerFurniture(scene, frame, key));
       }
     }
     return release;

@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   buildDefaultBuilding, FURNITURE_KINDS, TILE, type Furniture, type FurnitureKind,
 } from "@pixeloffice/shared";
@@ -137,7 +137,7 @@ describe("furniture projection", () => {
 
 function smallCanvas() {
   return {
-    clearRect() {}, fillRect() {}, beginPath() {}, stroke() {}, fill() {}, save() {}, restore() {},
+    getImageData() {}, clearRect() {}, fillRect() {}, beginPath() {}, stroke() {}, fill() {}, save() {}, restore() {},
     arc() {}, moveTo() {}, lineTo() {}, closePath() {},
     rotate: vi.fn(), translate: vi.fn(),
     ellipse(_x: number, _y: number, a: number, b: number) {
@@ -147,6 +147,8 @@ function smallCanvas() {
 }
 
 describe("fitted frame lifecycle", () => {
+  afterEach(() => { vi.unstubAllGlobals(); });
+
   it("handles small and asymmetric variants and turns the sofa across its longer axis", () => {
     for (const kind of FURNITURE_KINDS) {
       for (const [w, h] of [[1, 1], [2, 1], [1, 3], [1, 16], [16, 1], [16, 16]]) {
@@ -164,7 +166,7 @@ describe("fitted frame lifecycle", () => {
     expect(() => paintFurniture(smallCanvas(), "counter", 1.5, 1)).toThrow(RangeError);
   });
 
-  it.each(["allocation", "context", "smoothing", "refresh"])(
+  it.each(["allocation", "context", "smoothing", "readback", "upload", "registered"])(
     "rolls back a failed glow %s, draws the base and retries on the next floor",
     failure => {
       const { pieces, variants } = furniturePlan([item("coffee-machine", 3, 2), item("rug", 1, 1)]);
@@ -172,27 +174,42 @@ describe("fitted frame lifecycle", () => {
       const machine = pieces.find(p => p.frame.kind === "coffee-machine")!;
       const rug = pieces.find(p => p.ground)!;
       let fault = true;
+      const fail = (at: string) => fault && failure === at && textures.has(machine.frame.key);
+      vi.stubGlobal("document", { createElement: () => ({
+        getContext() {
+          if (fail("context")) return null;
+          const context = smallCanvas();
+          if (fail("readback")) context.getImageData = () => { throw new Error("readback"); };
+          return fail("smoothing") ? Object.freeze(context) : context;
+        },
+      }) });
+      const unrelated = { pixels: {} };
+      const renderer = {
+        glTextureWrappers: [unrelated],
+        deleteTexture(upload: typeof unrelated) {
+          this.glTextureWrappers.splice(this.glTextureWrappers.indexOf(upload), 1);
+        },
+      };
       const manager = {
         exists: (key: string) => textures.has(key),
         get: (key: string) => textures.get(key),
         remove: (key: string) => textures.delete(key),
-        createCanvas(key: string) {
-          const fail = (at: string) => fault && failure === at && key === machine.frame.alt;
+        addCanvas(key: string, canvas: HTMLCanvasElement) {
           if (fail("allocation")) return null;
-          const tex = {
-            getContext() {
-              if (fail("context")) return null;
-              return fail("smoothing") ? Object.freeze(smallCanvas()) : smallCanvas();
-            },
-            refresh() { if (fail("refresh")) throw new Error("upload failed"); },
-          };
+          if (fail("upload")) {
+            renderer.glTextureWrappers.unshift({ pixels: canvas });
+            throw new Error("upload before registration");
+          }
+          const tex = { getSourceImage: () => canvas };
           textures.set(key, tex);
+          if (fail("registered")) throw new Error("after registration");
           return tex;
         },
       };
-      const scene = { textures: manager } as never;
+      const scene = { textures: manager, game: { renderer } } as never;
       const first = installVariants(scene, variants);
       expect([...textures.keys()]).toEqual([rug.frame.key]);
+      expect(renderer.glTextureWrappers).toEqual([unrelated]);
       expect(availablePiece(rug, first.unavailable)).toBe(rug);
       const fallback = availablePiece(machine, first.unavailable);
       expect(fallback.frame).toEqual(nativeFrame("coffee-machine"));
@@ -214,13 +231,14 @@ describe("fitted frame lifecycle", () => {
     const { variants } = furniturePlan([item("coffee-machine", 2, 1), item("rug", 1, 1)]);
     const machine = variants.find(v => v.kind === "coffee-machine")!;
     const rug = variants.find(v => v.kind === "rug")!;
+    vi.stubGlobal("document", { createElement: () => ({ getContext: smallCanvas }) });
     const textures = new Map<string, object>([[rug.key, {}]]);
     const manager = {
       exists: (key: string) => textures.has(key),
       get: (key: string) => textures.get(key),
       remove: (key: string) => textures.delete(key),
-      createCanvas(key: string) {
-        const tex = { getContext: smallCanvas, refresh() {} };
+      addCanvas(key: string, canvas: HTMLCanvasElement) {
+        const tex = { getSourceImage: () => canvas };
         textures.set(key, tex);
         return tex;
       },

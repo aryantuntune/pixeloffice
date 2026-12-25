@@ -118,24 +118,28 @@ export function availablePiece(piece: FurniturePiece, unavailable: ReadonlySet<s
     : piece;
 }
 
-/** Shared placement and painter order for the game and editor. Neither the
- * submitted arrays nor their coordinate records are sorted in place. */
-export function furniturePlan(items: readonly Furniture[]) {
-  const variants = chooseVariants(items);
+/** Back to front for drawing. Picking walks these same indices in reverse.
+ * Ties keep the original source order. The input remains untouched. */
+export function furnitureOrder(items: readonly Furniture[]) {
   const supports = supportEdges(items);
-  const pieces = items.map((item): FurniturePiece => {
-    const frame = variants.get(variantKey(item.kind, item.w, item.h)) ?? nativeFrame(item.kind);
-    const x = item.x * TILE, y = item.y * TILE, w = item.w * TILE, h = item.h * TILE;
-    const footprint = { x, y, w, h };
+  return items.map((item, index) => {
     const ground = item.kind === "rug" || item.kind === "door-mat";
-    let foot = y + h;
+    let foot = (item.y + item.h) * TILE;
     if (item.kind === "coffee-machine") {
       // The machine sits ON the counter even if its own edge is farther back.
       cells(item, cell => { foot = Math.max(foot, supports.get(cell) ?? 0); });
       foot += 0.25;
     }
-    return place(frame, footprint, foot, ground);
+    return { index, ground, foot };
+  }).sort((a, b) => Number(b.ground) - Number(a.ground) || a.foot - b.foot || a.index - b.index);
+}
+
+export function furniturePlan(items: readonly Furniture[]) {
+  const variants = chooseVariants(items);
+  const pieces = furnitureOrder(items).map(({ index, ground, foot }) => {
+    const { kind, x, y, w, h } = items[index];
+    const frame = variants.get(variantKey(kind, w, h)) ?? nativeFrame(kind);
+    return place(frame, { x: x * TILE, y: y * TILE, w: w * TILE, h: h * TILE }, foot, ground);
   });
-  pieces.sort((a, b) => Number(b.ground) - Number(a.ground) || a.foot - b.foot);
   return { pieces, variants: Array.from(variants.values()) };
 }
