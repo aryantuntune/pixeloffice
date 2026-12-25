@@ -231,8 +231,25 @@ PixelOffice. Register the extra redirect URI
 
 PixelOffice **never talks to greytHR cloud directly** — all greytHR traffic (sign-in,
 attendance, profile) flows through one self-hosted **greytHR ESS client proxy** at
-`GREYTHR_CLIENT_URL`. PixelOffice forwards the password once, server-to-server, and
-keeps only the JWT it mints.
+`GREYTHR_CLIENT_URL`. PixelOffice forwards a password once per explicit submission.
+The browser uses the office JWT for the session. The server holds the proxy's
+opaque session handle in memory for attendance. A local cancellation cannot undo
+an operation the proxy has already accepted.
+
+**Upgrading the client.** Office sign-in no longer saves or prefills an employee
+number or password. Enter both at sign-in or use your browser's password manager.
+Deploy the matching client and server together. Retire older cached builds on
+all supported origins. Opening the updated app or public pages, even with a
+restored session or HR disabled, and signing out each attempt to remove the two
+obsolete app entries on that origin. This cleanup needs writable storage and a
+visit in each browser profile. It cannot reach other origins, devices or password
+managers. Administrators should handle any remaining shared workstations privately.
+
+**After expiry or an uncertain result.** Reconnect signs in and reads your
+status. If the result is unavailable, use **Check status** to ask again. A
+cached fallback cannot confirm a pending action. Once status is confirmed,
+review it before starting a new check-in with the current location choices or
+confirming a new check-out. The office never resubmits a previous action.
 
 | Variable | Default | Purpose |
 |---|---|---|

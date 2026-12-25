@@ -28,6 +28,7 @@ import { Router, type Request, type Response } from "express";
 import type { AttendanceService, AttendanceStatus } from "../integrations/hr/attendance.service";
 import type { AttendanceMarkOptions, HrAdapter } from "../integrations/hr/hr-adapter";
 import type { JwtService } from "../auth/jwt.service";
+import type { AttendanceSnapshot } from "@pixeloffice/shared";
 import { requireAuth, sessionOf } from "../auth/middleware";
 
 /** The minimal user identity the HR routes need from a live session. */
@@ -137,6 +138,8 @@ export function createHrRouter(deps: HrRouterDeps): Router {
     res.json({
       userId: user.userId,
       status,
+      // A successful HTTP response can still contain yesterday's local state.
+      statusConfirmed: !deps.hr.getStatus || view.remote !== null,
       lastActionAtMs: view.lastActionAtMs,
       // When false, the greytHR session expired/was wiped and the widget shows a
       // one-click "Reconnect" prompt (no logout). Absent for non-greytHR users.
@@ -158,7 +161,7 @@ export function createHrRouter(deps: HrRouterDeps): Router {
       // Only present when the real GreytHR integration is configured; the widget
       // renders an "Open greytHR" deep link iff this is present.
       ...(deps.portalUrl ? { portalUrl: deps.portalUrl } : {}),
-    });
+    } satisfies AttendanceSnapshot);
   });
 
   // GET /api/hr/employee?email= -------------------------------------------

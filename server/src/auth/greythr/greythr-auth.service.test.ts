@@ -152,6 +152,12 @@ describe("GreytHrAuthService.loginWithCredentials", () => {
     expect(client.loginCalls[0]?.subdomain).toBe("kalvium");
   });
 
+  it("keeps arbitrary upstream validation text out of the login response", async () => {
+    const { service } = makeService(new FakeEssClient(new GreytHrEssError("private detail", "bad_request", 400)));
+    await expect(service.loginWithCredentials({ loginId: "employee", password: "fixture" }))
+      .rejects.toMatchObject({ status: 400, message: "Check your greytHR login details." });
+  });
+
   it("maps a credentials error to a 401 GreytHrAuthError", async () => {
     const client = new FakeEssClient(
       new GreytHrEssError("bad creds", "credentials", 401),
