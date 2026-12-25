@@ -135,7 +135,8 @@ export class GoogleCalendarAdapter implements CalendarAdapter {
   private readonly cache = new Map<string, MeetingInfo[]>();
   /** Per-user minted access tokens. */
   private readonly accessTokens = new Map<string, AccessToken>();
-  private timer: ReturnType<typeof setInterval> | null = null;
+  private schedule: { generation: symbol; timer: ReturnType<typeof setInterval> } | null = null;
+  private scheduledRound: symbol | null = null;
 
   constructor(
     private readonly config: GoogleCalendarConfig,
@@ -242,46 +243,92 @@ export class GoogleCalendarAdapter implements CalendarAdapter {
 
   // --- Background refresh loop --------------------------------------------
 
-  /** Start the per-user poll loop. Idempotent. Does an immediate refresh. */
+  /** Start the per-user poll loop. Idempotent; attempt an immediate round. */
   start(): void {
-    if (this.timer) return;
-    void this.refreshAll();
-    this.timer = setInterval(() => {
-      void this.refreshAll();
+    if (this.schedule) return;
+    const generation = Symbol();
+    const timer = setInterval(() => {
+      void this.poll(generation);
     }, this.pollIntervalMs);
-    // Do not keep the process alive solely for the calendar poll.
-    if (typeof this.timer.unref === "function") this.timer.unref();
+    // Install the schedule before dispatching: the token census can yield or
+    // synchronously cause a lifecycle change. Do not keep the process alive
+    // solely for the calendar poll.
+    this.schedule = { generation, timer };
+    if (typeof timer.unref === "function") timer.unref();
+    void this.poll(generation);
   }
 
-  /** Stop the poll loop. Safe to call when not started. */
+  /** Retire the schedule, not its still-unsettled round. */
   stop(): void {
-    if (this.timer) {
-      clearInterval(this.timer);
-      this.timer = null;
+    const schedule = this.schedule;
+    this.schedule = null;
+    if (schedule) clearInterval(schedule.timer);
+  }
+
+  private async poll(generation: symbol): Promise<void> {
+    if (this.schedule?.generation !== generation || this.scheduledRound !== null) return;
+    // Missed ticks are dropped, not queued. A retired round retains its
+    // reservation through a restart until its actual work settles.
+    const owner = Symbol();
+    this.scheduledRound = owner;
+    const current = () => this.schedule?.generation === generation && this.scheduledRound === owner;
+    try {
+      await this.refreshConnectedUsers(current);
+    } catch {
+      this.warnScheduled(current, "[google-calendar] scheduled refresh unavailable");
+    } finally {
+      if (this.scheduledRound === owner) this.scheduledRound = null;
     }
   }
 
-  /** Refresh every connected user's cache once (best-effort, never throws). */
-  async refreshAll(): Promise<void> {
+  private warnScheduled(current: () => boolean, message: string): void {
+    if (!current()) return;
+    // Observe both synchronous throws and a rejecting asynchronous diagnostic
+    // sink without waiting on it or holding the round reservation.
+    try { void Promise.resolve(this.warn(message)).catch(() => {}); }
+    catch { /* Optional diagnostic must not reject a background round. */ }
+  }
+
+  /** Deliberate full refresh, independent of background schedule ownership. */
+  refreshAll(): Promise<void> {
+    return this.refreshConnectedUsers();
+  }
+
+  private async refreshConnectedUsers(current?: () => boolean): Promise<void> {
+    const allowed = () => current ? current() : true;
+    if (!allowed()) return;
     let userIds: string[];
     try {
       userIds = await this.tokens.connectedUserIds();
     } catch {
-      this.warn("[google-calendar] connected user lookup unavailable");
+      const message = "[google-calendar] connected user lookup unavailable";
+      if (current) this.warnScheduled(current, message);
+      else this.warn(message);
       return;
     }
-    // Drop cache entries for users who disconnected since the last round.
+    // A stale scheduled census cannot prune or launch work for the stopped
+    // generation. A deliberate refresh retains its existing behavior.
+    if (!allowed()) return;
     const live = new Set(userIds);
+    if (!allowed()) return;
     for (const cached of [...this.cache.keys()]) {
       if (!live.has(cached)) this.cache.delete(cached);
     }
     for (const userId of userIds) {
-      await this.refreshUser(userId);
+      if (!allowed()) return;
+      // An admitted individual refresh retains its existing grant/cache
+      // semantics. Stopping the schedule does not undo already-started I/O.
+      if (current) await this.refreshUserWithWarning(userId, message => this.warnScheduled(current, message));
+      else await this.refreshUser(userId);
     }
   }
 
   /** Refresh one user's cache. Degrades to "no meetings" on any failure. */
-  async refreshUser(userId: string): Promise<void> {
+  refreshUser(userId: string): Promise<void> {
+    return this.refreshUserWithWarning(userId, message => this.warn(message));
+  }
+
+  private async refreshUserWithWarning(userId: string, warn: (message: string) => void): Promise<void> {
     try {
       const events = await this.fetchEvents(userId);
       this.cache.set(userId, this.mapEvents(userId, events));
@@ -295,12 +342,12 @@ export class GoogleCalendarAdapter implements CalendarAdapter {
         } catch {
           /* best-effort */
         }
-        this.warn("[google-calendar] invalid_grant, connection removed");
+        warn("[google-calendar] invalid_grant, connection removed");
         return;
       }
       // Integrations are optional: degrade silently to "no meetings".
       this.cache.set(userId, []);
-      this.warn("[google-calendar] refresh unavailable");
+      warn("[google-calendar] refresh unavailable");
     }
   }
 
