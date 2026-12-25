@@ -81,7 +81,7 @@ describe("pool transitions in the room", () => {
     expect(room["layout"].interactions.get(room["players"].get(a.sessionId)!.floorId!)!
       .gameAt("lounge:ping-pong", { x: 38, y: 20 })).toBeDefined();
     room["handleJoinGame"](a, { gameId: "lounge:ping-pong" });
-    expect(room["games"].get("lounge:ping-pong")?.player1).toBeNull();
+    expect(room["tables"].seat(a.sessionId)).toBeUndefined();
   });
 
   it("honors a friend who joined first and drops delayed solo choices, shots and rematches", () => {

@@ -89,11 +89,35 @@ class Reader {
 }
 
 class Transaction extends Reader implements LayoutTransaction {
+  async registerProcess(token: string) {
+    const result = await this.query("INSERT INTO office_layout_processes (token) VALUES ($1)", [token]);
+    if (result.rowCount !== 1) throw new LayoutStorageError();
+  }
+
+  async processAuthority(token: string) {
+    const { rows: [row] } = await this.query(
+      "SELECT bool_or(token = $1) AS present, count(*) = 1 AS alone FROM office_layout_processes", [token],
+    );
+    if (row?.present !== true) return "missing" as const;
+    return row.alone === true ? "sole" as const : "shared" as const;
+  }
+
+  async removeProcess(token: string) {
+    const result = await this.query("DELETE FROM office_layout_processes WHERE token = $1", [token]);
+    return result.rowCount === 1;
+  }
+
+  async registeredProcesses() {
+    const { rows } = await this.query<{ token: string }>("SELECT token FROM office_layout_processes ORDER BY token");
+    return rows.map(row => row.token);
+  }
+
   async empty() {
     const { rows } = await this.query(`
       SELECT NOT (
         EXISTS (SELECT FROM office_layout_active) OR EXISTS (SELECT FROM office_layout_drafts)
         OR EXISTS (SELECT FROM office_layout_publications) OR EXISTS (SELECT FROM office_layout_receipts)
+        OR EXISTS (SELECT FROM office_layout_processes)
       ) AS empty`);
     return rows[0]?.empty === true;
   }
@@ -214,9 +238,9 @@ async function useConnection<T>(source: Source, work: (query: Query, within: Bou
   }
 }
 
-async function transact<T>(source: Source, work: (query: Query) => Promise<T>): Promise<T> {
+async function transact<T>(source: Source, work: (query: Query) => Promise<T>, readOnly = false): Promise<T> {
   return useConnection(source, async (query, within) => {
-    await query("BEGIN ISOLATION LEVEL READ COMMITTED");
+    await query(readOnly ? "BEGIN ISOLATION LEVEL READ COMMITTED READ ONLY" : "BEGIN ISOLATION LEVEL READ COMMITTED");
     let result: T;
     try {
       await query("SET LOCAL statement_timeout = '3s'; SET LOCAL lock_timeout = '1500ms'; " +
@@ -249,7 +273,7 @@ export class PostgresLayoutStore extends Reader implements LayoutStore {
     await transact(this.source, query => query(sql));
   }
 
-  transaction<T>(work: (tx: LayoutTransaction) => Promise<T>): Promise<T> {
-    return transact(this.source, query => work(new Transaction(query)));
+  transaction<T>(work: (tx: LayoutTransaction) => Promise<T>, options?: { readOnly: boolean }): Promise<T> {
+    return transact(this.source, query => work(new Transaction(query)), options?.readOnly);
   }
 }

@@ -25,7 +25,7 @@ export function revision(value: unknown): value is number {
 
 const invalidReply = "Cannot verify the server response. Export a copy before reloading the draft.";
 
-function checkedDraft(value: StudioDraft, id: string, storeId: string, expected?: number): StudioDocument {
+export function checkedDraft(value: StudioDraft, id: string, storeId: string, expected?: number): StudioDocument {
   if (!isLayoutStoreId(storeId) || value?.storeId !== storeId || !revision(value.draftRevision) || value.building?.id !== id ||
     (expected !== undefined && value.draftRevision !== expected)) throw new Error(invalidReply);
   return new StudioDocument(value.building);
@@ -33,7 +33,7 @@ function checkedDraft(value: StudioDraft, id: string, storeId: string, expected?
 
 /** Use the versioned schema at the persistence boundary. This records the
  * effective legacy entrance without mutating the local file or repairing a grid. */
-function forStorage(plan: BuildingJSON, copy?: DraftCopy): BuildingJSON {
+export function forStorage(plan: BuildingJSON, copy?: DraftCopy): BuildingJSON {
   const result = { ...plan };
   if (copy) {
     if (!isLayoutId(copy.id) || copy.id === plan.id) throw new Error("Choose a new plan ID.");

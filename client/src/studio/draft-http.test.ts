@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { HttpDraftStore } from "./draft-http";
+import { PublicationRejected } from "./publication";
 import { blankOffice } from "./floor-edits";
 
 const storeId = "482df86e-b246-40ab-a7cf-b44598b8f6e6";
@@ -42,6 +43,31 @@ describe("draft HTTP adapter", () => {
     }
     expect(JSON.parse(calls[2][1].body)).toEqual(save);
     expect(JSON.parse(calls[3][1].body)).toEqual(restore);
+  });
+
+  it("sends the exact decision with the session and never retries an uncertain publication", async () => {
+    const input = {
+      id, storeId, expectedActiveRevision: 7, expectedDraftRevision: 3,
+      operationId: "96230156-4a04-4805-bbf9-a36aee601974",
+    };
+    const fetch = vi.fn()
+      .mockResolvedValueOnce(Response.json({ code: "PUBLICATION_UNCONFIRMED" }, { status: 503 }))
+      .mockResolvedValueOnce(Response.json({ code: "ACTIVE_CONFLICT", error: "The office changed." }, { status: 409 }))
+      .mockResolvedValueOnce(Response.json({ error: "internal details" }, { status: 403 }))
+      .mockResolvedValueOnce(Response.json({ code: "INVALID_LAYOUT" }, { status: 422 }))
+      .mockResolvedValueOnce(new Response("not a receipt"));
+    vi.stubGlobal("fetch", fetch);
+    await expect(store.publish(input, signal)).rejects.toThrow("unconfirmed");
+    expect(fetch).toHaveBeenCalledOnce();
+    const [url, options] = fetch.mock.calls[0];
+    expect(url).toBe(endpoint + "/publish");
+    expect(options).toMatchObject({ method: "POST", cache: "no-store", headers: { Authorization: "Bearer session-only" } });
+    expect(JSON.parse(options.body)).toEqual(input);
+    await expect(store.publish(input, signal)).rejects.toThrow("office changed");
+    await expect(store.publish(input, signal)).rejects.toThrow("management access");
+    await expect(store.publish(input, signal)).rejects.toBeInstanceOf(PublicationRejected);
+    await expect(store.publish(input, signal)).rejects.toThrow("unconfirmed");
+    expect(fetch).toHaveBeenCalledTimes(5);
   });
 
   it("keeps dev open and rejects mismatched catalogue and history metadata", async () => {
