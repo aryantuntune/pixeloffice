@@ -45,7 +45,8 @@ export class ManagementAccess {
   private disposed = false;
   private leases = new AbortController();
   constructor(private readonly token: string | null, private readonly session: TabSession,
-    private readonly verify: (signal: AbortSignal) => Promise<Result>, private readonly show: (state: AccessState) => void) {}
+    private readonly verify: (signal: AbortSignal) => Promise<Result>, private readonly show: (state: AccessState) => void,
+    private readonly restoredHrSession?: true) {}
 
   private set(state: AccessState) {
     if (this.disposed) return;
@@ -64,8 +65,13 @@ export class ManagementAccess {
   /** Only a verified original subject can request the existing server-side
    * exact-owner HR logout. The caller's CAS still protects a newer tab token. */
   linkedHrForLogout(): boolean {
-    return this.sameAccount() && typeof this.subject === "string" &&
-      this.subject.startsWith("greythr:") && this.subject.length > "greythr:".length;
+    if (!this.sameAccount() || !this.token) return false;
+    // Before the second Studio check finishes (or if its policy read fails),
+    // the preceding restored-login /me already verified this exact bearer.
+    // This flag authorizes cleanup only and cannot open Studio.
+    if (this.subject === undefined) return this.restoredHrSession === true;
+    return typeof this.subject === "string" && this.subject.startsWith("greythr:") &&
+      this.subject.length > "greythr:".length;
   }
   private cancel() {
     this.pending?.abort();

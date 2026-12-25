@@ -29,7 +29,7 @@ export interface LoginOptions {
   parent: HTMLElement;
   destination?: "studio";
   session?: TabSession;
-  onSubmit(opts: JoinSubmission): void;
+  onSubmit(opts: JoinSubmission, verifiedHrSession?: true): void;
 }
 
 export function createLogin(opts: LoginOptions): LoginHandle {
@@ -308,10 +308,11 @@ export function createLogin(opts: LoginOptions): LoginHandle {
       const url = base + "/api/auth/" + provider.id + "/login";
       location.assign(standalone ? studioSignInUrl(url, sessionStorage) : url);
     },
-    join(profile) {
+    join(profile, verifiedHrSession) {
       joiningOffice = true;
       if (!standalone) persistLoginProfile(profile, !!profile.token);
-      opts.onSubmit(profile);
+      if (standalone && verifiedHrSession) opts.onSubmit(profile, true);
+      else opts.onSubmit(profile);
     },
   });
 

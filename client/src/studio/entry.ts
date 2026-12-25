@@ -116,14 +116,14 @@ export function bootStudio(): void {
     }, true));
   }
 
-  function start(profile: JoinSubmission) {
+  function start(profile: JoinSubmission, verifiedHrSession?: true) {
     clear();
     login.hide();
     token = profile.token ?? null;
     reopen = true;
     const ownedToken = token;
     gate = new ManagementAccess(ownedToken, session,
-      signal => verifyManagement(base, ownedToken, signal), show);
+      signal => verifyManagement(base, ownedToken, signal), show, verifiedHrSession);
     void gate.refresh();
   }
 

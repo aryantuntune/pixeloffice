@@ -13,6 +13,8 @@ export type SignInMethods =
 export interface SessionProfile {
   name: string;
   department: Department;
+  /** Cleanup hint from the server-verified subject only; never a join option. */
+  verifiedHrSession?: true;
 }
 
 export interface SignInSource {
@@ -61,7 +63,10 @@ export function parseAccount(input: unknown): SessionProfile {
   const name = input.name.trim() || input.email.trim();
   const department = input.department === undefined ? DEPARTMENTS[0] : input.department;
   if (!name || !DEPARTMENTS.includes(department as Department)) invalid();
-  return { name, department: department as Department };
+  const profile: SessionProfile = { name, department: department as Department };
+  if (input.sub.startsWith("greythr:") && input.sub.length > "greythr:".length)
+    profile.verifiedHrSession = true;
+  return profile;
 }
 
 export function signInSource(base: string, request: typeof fetch = fetch): SignInSource {

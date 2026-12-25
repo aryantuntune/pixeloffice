@@ -92,6 +92,27 @@ describe("one verified owner", () => {
     expect(other.linkedHrForLogout()).toBe(false);
   });
 
+  it("permits cleanup of the restored verified HR bearer during its first Studio recheck or an outage only", async () => {
+    const session = tab(), next = deferred<never>();
+    const show = vi.fn();
+    const pending = new ManagementAccess("old", session, () => next.promise, show, true);
+    const checking = pending.refresh();
+    expect(pending.linkedHrForLogout()).toBe(true);
+    expect(() => pending.check()).toThrow(); // no management authorization yet
+    pending.dispose();
+    await checking;
+    expect(pending.linkedHrForLogout()).toBe(false);
+    const failed = new ManagementAccess("old", session, async () => { throw new Error("config unavailable"); }, show, true);
+    await failed.refresh();
+    expect(failed.linkedHrForLogout()).toBe(true);
+    expect(() => failed.check()).toThrow();
+    const nonHr = new ManagementAccess("old", session, async () => { throw new Error("config unavailable"); }, show);
+    await nonHr.refresh();
+    expect(nonHr.linkedHrForLogout()).toBe(false);
+    session.replace("old", "new");
+    expect(failed.linkedHrForLogout()).toBe(false);
+  });
+
   it("ignores a late accepted result after a new account takes the tab", async () => {
     const session = tab(), response = deferred<typeof granted>(), show = vi.fn();
     const access = new ManagementAccess("old", session, () => response.promise, show);
