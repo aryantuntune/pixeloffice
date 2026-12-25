@@ -171,6 +171,7 @@ export function mountGameOverlay(
         const hadBoardFocus = document.hasFocus() && dialog.contains(document.activeElement);
         disposeBoardView();
         dialog.replaceChildren();
+        if (destroyed || generation !== renderGeneration || activeGameId !== game.id) return;
         view = boardView = mountBoardView(dialog, store, callbacks, game.id, game.type, closeAndLeave);
         if (shown && hadBoardFocus)
           dialog.querySelector<HTMLButtonElement>(".game-leave-btn")?.focus({ preventScroll: true });
