@@ -22,6 +22,11 @@ export function changedTiles(change: FloorChange, side: Side) {
     for (const placement of side === "live" ? layer.removed : layer.added) {
       for (const box of placement.boxes) mark(box);
     }
+    // Retained objects may change drawing or lookup priority with no change
+    // to their geometry. Mark their union on both pictures.
+    for (const order of layer.orderChanges ?? []) {
+      for (const box of order[side].boxes) mark(box);
+    }
   }
   if (change.live && change.draft && (change.live.spawn.x !== change.draft.spawn.x ||
       change.live.spawn.y !== change.draft.spawn.y)) mark({ ...floor.spawn, w: 1, h: 1 });
