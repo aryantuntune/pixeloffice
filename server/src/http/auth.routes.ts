@@ -26,6 +26,7 @@ import { bearerToken } from "../auth/middleware";
 import type { OAuthProviderId } from "../auth/oauth-provider";
 import type { GoogleTokenStore } from "../auth/google-token.store";
 import type { FetchLike } from "../auth/oauth-provider";
+import { greytHrTenant } from "../auth/greythr/greythr-auth.config";
 import {
   GreytHrAuthError,
   type GreytHrAuthService,
@@ -63,7 +64,7 @@ export interface GoogleCalendarConnectDeps {
 /** greytHR login deps; present only when GREYTHR_LOGIN_ENABLED=true. */
 export interface GreytHrLoginDeps {
   service: GreytHrAuthService;
-  /** Default subdomain advertised to the client login form (may be empty). */
+  /** Operator-configured tenant. Never choose an employee namespace from a credential form. */
   subdomain: string;
 }
 
@@ -103,6 +104,7 @@ const CAL_SCOPES = [
 export function createAuthRouter(deps: AuthRouterDeps): Router {
   const router = Router();
   const { config, users } = deps;
+  const hrTenant = greytHrTenant(deps.greytHrLogin?.subdomain);
 
   // --- Google Calendar incremental-grant connect flow --------------------
   // Only mounted when Google Calendar is configured; otherwise these paths fall
@@ -114,7 +116,7 @@ export function createAuthRouter(deps: AuthRouterDeps): Router {
   // --- greytHR ESS login (credentials -> our JWT) ------------------------
   // Only mounted when greytHR login is enabled; otherwise the path 404s.
   if (deps.greytHrLogin) {
-    mountGreytHrLoginRoutes(router, config, deps.greytHrLogin);
+    mountGreytHrLoginRoutes(router, config, deps.greytHrLogin, hrTenant);
   }
 
   // GET /api/auth/config --------------------------------------------------
@@ -129,10 +131,9 @@ export function createAuthRouter(deps: AuthRouterDeps): Router {
       authRequired: config.authRequired,
       defaultDepartment: config.defaultDepartment,
       departments: DEPARTMENTS,
-      // Advertise greytHR sign-in so the client renders its form (and the
-      // subdomain it should prefill). Absent integration => { enabled: false }.
-      greythr: deps.greytHrLogin
-        ? { enabled: true, subdomain: deps.greytHrLogin.subdomain }
+      // An unconfigured HR tenant must never fall through to a different login policy.
+      greythr: hrTenant
+        ? { enabled: true, subdomain: hrTenant }
         : { enabled: false },
     });
   });
@@ -266,7 +267,21 @@ function mountGreytHrLoginRoutes(
   router: Router,
   config: AuthConfig,
   deps: GreytHrLoginDeps,
+  tenant: string | undefined,
 ): void {
+  // Existing clients echo the advertised tenant. It is a consistency check,
+  // never the source of the tenant sent to the trusted office ESS proxy.
+  function pinnedTenant(hint: unknown, res: Response): string | undefined {
+    if (!tenant) {
+      res.status(503).json({ error: "greytHR sign-in is not configured for this office." });
+      return;
+    }
+    if (hint !== undefined && greytHrTenant(hint) !== tenant) {
+      res.status(400).json({ error: "greytHR tenant does not match this office." });
+      return;
+    }
+    return tenant;
+  }
   router.post("/greythr/login", async (req: Request, res: Response) => {
     const body = (req.body ?? {}) as Record<string, unknown>;
     const loginId =
@@ -274,10 +289,8 @@ function mountGreytHrLoginRoutes(
       (typeof body.username === "string" && body.username.trim()) ||
       "";
     const password = typeof body.password === "string" ? body.password : "";
-    const subdomain =
-      typeof body.subdomain === "string" && body.subdomain.trim()
-        ? body.subdomain.trim()
-        : deps.subdomain || undefined;
+    const subdomain = pinnedTenant(body.subdomain, res);
+    if (!subdomain) return;
 
     if (!loginId || !password) {
       res.status(400).json({ error: "loginId and password are required" });
@@ -335,10 +348,8 @@ function mountGreytHrLoginRoutes(
       res.status(400).json({ error: "password is required" });
       return;
     }
-    const subdomain =
-      typeof body.subdomain === "string" && body.subdomain.trim()
-        ? body.subdomain.trim()
-        : deps.subdomain || undefined;
+    const subdomain = pinnedTenant(body.subdomain, res);
+    if (!subdomain) return;
 
     try {
       await deps.service.reconnect(session.sub, { subdomain, loginId: employeeNo, password });
