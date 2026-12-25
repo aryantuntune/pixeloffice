@@ -1,0 +1,332 @@
+import type { ActiveGame, ConnectFourState, TicTacToeState } from "@pixeloffice/shared";
+import type { Store } from "./state";
+import type { HudCallbacks } from "./hud";
+
+type BoardType = "tic-tac-toe" | "connect-four";
+type Picture = { cells: string[]; turn: string };
+export interface BoardView {
+  id: string;
+  type: BoardType;
+  update(game: ActiveGame): void;
+  beginLeave(): boolean;
+  destroy(): void;
+}
+
+export function isBoardGame(type: ActiveGame["type"]): type is BoardType {
+  return type === "tic-tac-toe" || type === "connect-four";
+}
+
+function picture(game: ActiveGame, type: BoardType): Picture | null {
+  const raw = game.state as TicTacToeState | ConnectFourState | null;
+  if (!raw || typeof raw.turn !== "string" || !Array.isArray(raw.board)) return null;
+  const cells = type === "tic-tac-toe" ? raw.board :
+    raw.board.length === 6 && raw.board.every(row => Array.isArray(row) && row.length === 7)
+      ? (raw.board as string[][]).flat() : [];
+  const marks = type === "tic-tac-toe" ? ["", "X", "O"] : ["", "R", "Y"];
+  if (cells.length !== (type === "tic-tac-toe" ? 9 : 42) ||
+      !cells.every(mark => typeof mark === "string" && marks.includes(mark))) return null;
+  return { cells: [...cells] as string[], turn: raw.turn };
+}
+
+function readable(mark: string): string {
+  return mark === "R" ? "Red" : mark === "Y" ? "Yellow" : mark || "Empty";
+}
+
+/** Persistent native controls keyed by table and coordinate. All click/keyboard
+ * handlers read the last accepted server snapshot, not their creation turn. */
+export function mountBoardView(
+  dialog: HTMLElement, store: Store, callbacks: HudCallbacks, id: string, type: BoardType, leave: () => void,
+): BoardView {
+  const ttt = type === "tic-tac-toe";
+  const label = ttt ? "Tic-Tac-Toe" : "Connect Four";
+  const node = <K extends keyof HTMLElementTagNameMap>(tag: K, className: string, parent?: HTMLElement) => {
+    const element = document.createElement(tag);
+    element.className = className;
+    parent?.append(element);
+    return element;
+  };
+  const text = (element: HTMLElement, value: string) => {
+    if (element.textContent !== value) element.textContent = value;
+  };
+  const attr = (element: HTMLElement, key: string, value: string) => {
+    if (element.getAttribute(key) !== value) element.setAttribute(key, value);
+  };
+  const header = node("div", "game-header", dialog);
+  const title = node("h2", "game-title", header);
+  title.id = "game-dialog-title";
+  title.textContent = label;
+  const leaveButton = node("button", "game-leave-btn", header);
+  leaveButton.type = "button";
+  leaveButton.textContent = "✕";
+  leaveButton.title = "Leave Game";
+  leaveButton.setAttribute("aria-label", "Leave game");
+  leaveButton.onclick = leave;
+
+  const scores = node("div", "game-scoreboard", dialog);
+  function badge(first: boolean) {
+    const root = node("div", "game-player-badge " + (first ? "p1" : "p2"), scores);
+    const name = node("span", "game-avatar-icon dept-chip");
+    name.dataset.dept = first ? "Engineering" : "Design";
+    const points = node("span", "game-score");
+    root.append(...(first ? [name, points] : [points, name]));
+    return { root, name, points };
+  }
+  const p1 = badge(true);
+  node("span", "game-vs", scores).textContent = "VS";
+  const p2 = badge(false);
+
+  const content = node("div", "game-content", dialog);
+  const status = node("div", "game-turn-info", content);
+  status.setAttribute("role", "status");
+  status.setAttribute("aria-live", "polite");
+  status.setAttribute("aria-atomic", "true");
+  status.tabIndex = -1;
+  const waiting = node("div", "game-lobby", content);
+  const spinner = node("div", "lobby-spinner", waiting);
+  spinner.setAttribute("aria-hidden", "true");
+
+  const board = node("div", ttt ? "ttt-grid" : "c4-container", content);
+  board.setAttribute("role", "group");
+  board.setAttribute("aria-label", label + " controls");
+  const controlParent = ttt ? board : node("div", "c4-header-row", board);
+  const controls: HTMLButtonElement[] = [];
+  const slots: HTMLElement[] = [];
+  const cellsForReaders: HTMLTableCellElement[] = [];
+  for (let index = 0; index < (ttt ? 9 : 7); index++) {
+    const button = node("button", ttt ? "ttt-cell" : "c4-col-btn", controlParent);
+    button.type = "button";
+    button.textContent = ttt ? "" : "▼";
+    button.onclick = () => move(index);
+    button.onkeydown = event => arrow(event, index);
+    controls.push(button);
+  }
+  if (!ttt) {
+    // The colored circles are decorative here. A separate semantic table
+    // supplies real row and column relationships for nonvisual exploration.
+    const grid = node("div", "c4-grid", board);
+    grid.setAttribute("aria-hidden", "true");
+    for (let index = 0; index < 42; index++) {
+      const slot = node("div", "c4-slot", grid);
+      Object.assign(slot.style, { display: "grid", placeItems: "center", color: "#0a0d12", fontWeight: "700" });
+      slots.push(slot);
+    }
+    const table = node("table", "", board);
+    table.setAttribute("aria-label", "Connect Four board, rows from top to bottom");
+    Object.assign(table.style, {
+      position: "absolute", width: "1px", height: "1px", padding: "0", overflow: "hidden",
+      clipPath: "inset(50%)", whiteSpace: "nowrap", border: "0",
+    });
+    const headings = table.createTHead().insertRow();
+    const corner = document.createElement("th");
+    corner.scope = "col";
+    corner.textContent = "Row";
+    headings.append(corner);
+    for (let column = 0; column < 7; column++) {
+      const th = document.createElement("th");
+      th.scope = "col";
+      th.textContent = "Column " + (column + 1);
+      headings.append(th);
+    }
+    const body = table.createTBody();
+    for (let row = 0; row < 6; row++) {
+      const tr = body.insertRow();
+      const th = document.createElement("th");
+      th.scope = "row";
+      th.textContent = "Row " + (row + 1);
+      tr.append(th);
+      for (let column = 0; column < 7; column++) cellsForReaders.push(tr.insertCell());
+    }
+  }
+
+  const over = node("div", "game-over-banner", content);
+  const resultTitle = node("h3", "game-over-title", over);
+  const finalScore = node("div", "game-over-stats", over);
+  const returnButton = node("button", "game-over-btn", over);
+  returnButton.type = "button";
+  returnButton.textContent = "Return to Office";
+  returnButton.onclick = leave;
+  // Existing styles specify display on these containers. Set display as well
+  // as hidden so CSS cannot accidentally leave inactive controls visible.
+  const visible = (element: HTMLElement, show: boolean, display = "") => {
+    if (element.hidden === show) element.hidden = !show;
+    const nextDisplay = show ? display : "none";
+    if (element.style.display !== nextDisplay) element.style.display = nextDisplay;
+  };
+
+  let game: ActiveGame | undefined;
+  let current: Picture | null = null;
+  let revisionKey = "";
+  let snapshotKey = "";
+  let pending: string | undefined;
+  let leaving = false;
+  let destroyed = false;
+  let preferred = -1;
+
+  function owner(next: ActiveGame): boolean {
+    const self = store.get().selfId;
+    return next.player1?.sessionId === self || next.player2?.sessionId === self;
+  }
+  function canMove(index: number): boolean {
+    if (destroyed || leaving || !game || !current || game.status !== "playing" ||
+        !owner(game) || current.turn !== store.get().selfId || pending === revisionKey) return false;
+    return current.cells[index] === "";
+  }
+  function move(index: number): void {
+    if (!canMove(index) || !game) return;
+    const next = game;
+    pending = revisionKey;
+    refresh();
+    callbacks.onGameInput(next.id, ttt ? { cellIndex: index } : { colIndex: index }, next.turnId);
+  }
+  function arrow(event: KeyboardEvent, index: number) {
+    if (!["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End"].includes(event.key)) return;
+    event.preventDefault();
+    const enabled = controls.map((button, i) => button.disabled ? -1 : i).filter(i => i >= 0);
+    if (!enabled.length) return;
+    if (event.key === "Home" || event.key === "End") {
+      controls[event.key === "Home" ? enabled[0] : enabled[enabled.length - 1]].focus();
+      return;
+    }
+    const delta = event.key === "ArrowLeft" ? -1 : event.key === "ArrowRight" ? 1 :
+      event.key === "ArrowUp" ? (ttt ? -3 : -1) : (ttt ? 3 : 1);
+    for (let target = index + delta; target >= 0 && target < controls.length; target += delta) {
+      if (ttt && Math.abs(delta) === 1 && Math.floor(target / 3) !== Math.floor(index / 3)) return;
+      if (!controls[target].disabled) { controls[target].focus(); return; }
+    }
+  }
+
+  function outcome(next: ActiveGame) {
+    const self = store.get().selfId;
+    if (next.winnerSessionId === null) return { title: "DRAW GAME", detail: "Draw game.", style: "#e6ecf2" };
+    if (next.winnerSessionId === self && owner(next)) return { title: "VICTORY!", detail: "You won!", style: "#3ecf6e" };
+    if (owner(next)) return { title: "DEFEAT", detail: "You lost.", style: "#ef6258" };
+    const winner = [next.player1, next.player2].find(player => player?.sessionId === next.winnerSessionId);
+    return { title: "GAME OVER", detail: (winner?.name || "The winning player") + " won.", style: "#e6ecf2" };
+  }
+  function refresh() {
+    if (!game || destroyed) return;
+    const focused = document.activeElement;
+    const index = controls.indexOf(focused as HTMLButtonElement);
+    const fromBoard = index >= 0 || (focused === status && preferred >= 0);
+    const wanted = index >= 0 ? index : preferred;
+    const next = game;
+    const seated = owner(next);
+    const self = store.get().selfId;
+    const isMyTurn = seated && current?.turn === self && next.status === "playing";
+    p1.root.classList.toggle("self", next.player1?.sessionId === self);
+    p2.root.classList.toggle("self", next.player2?.sessionId === self);
+    text(p1.name, (next.player1?.name ?? "Empty") + (ttt ? " (X)" : " (Red)"));
+    text(p2.name, (next.player2?.name ?? "Waiting...") + (ttt ? " (O)" : " (Yellow)"));
+    text(p1.points, String(next.score1));
+    text(p2.points, String(next.score2));
+
+    const playing = next.status === "playing";
+    const ended = next.status === "gameover";
+    visible(waiting, next.status === "waiting" || next.status === "idle");
+    visible(board, !!current && (playing || ended));
+    visible(over, ended);
+    let message: string;
+    if (leaving) message = "Leaving game…";
+    else if (ended) {
+      const result = outcome(next);
+      text(resultTitle, result.title);
+      resultTitle.style.color = result.style;
+      resultTitle.className = result.title === "VICTORY!" ? "banner-victory animate-victory" : "game-over-title";
+      const score = "Final score: " + next.score1 + " – " + next.score2;
+      text(finalScore, score);
+      message = result.detail + " " + score;
+    } else if (!playing) message = (seated ? "" : "Spectating. ") + "Waiting for an opponent to join…";
+    else if (!current) message = "Board unavailable. Leave and rejoin.";
+    else if (pending === revisionKey) message = "Move sent. Waiting for turn update…";
+    else if (isMyTurn) message = "Your turn!";
+    else {
+      const turn = [next.player1, next.player2].find(player => player?.sessionId === current!.turn);
+      message = (seated ? "" : "Spectating. ") + (turn?.name ?? "Opponent") + "’s turn…";
+    }
+    text(status, message);
+    status.classList.toggle("active", !!isMyTurn && !leaving && pending !== revisionKey);
+    attr(leaveButton, "aria-disabled", String(leaving));
+    attr(returnButton, "aria-disabled", String(leaving));
+    controls.forEach((button, i) => {
+      const mark = current?.cells[i] ?? "";
+      const disabled = !canMove(i);
+      if (button.disabled !== disabled) button.disabled = disabled;
+      if (ttt) {
+        text(button, mark);
+        button.style.color = mark === "X" ? "#ef6258" : mark === "O" ? "#2e6fd8" : "";
+        attr(button, "aria-label", "Row " + (Math.floor(i / 3) + 1) + ", column " + (i % 3 + 1) + ": " + readable(mark));
+      } else {
+        const filled = current?.cells.filter((mark, at) => at % 7 === i && !!mark).length ?? 0;
+        attr(button, "aria-label", "Column " + (i + 1) + ": " + filled + " of 6 filled" + (filled === 6 ? ", full" : ""));
+      }
+    });
+    if (!ttt) slots.forEach((slot, i) => {
+      const mark = current?.cells[i] ?? "";
+      slot.classList.toggle("red", mark === "R");
+      slot.classList.toggle("yellow", mark === "Y");
+      text(slot, mark);
+      text(cellsForReaders[i], readable(mark));
+    });
+
+    // Never refocus the board merely because the turn changed. Only repair
+    // actual focus from a board control (or the status it fell back to).
+    if (!document.hasFocus()) return;
+    if (fromBoard) {
+      if (ended && !leaving) {
+        preferred = wanted;
+        returnButton.focus({ preventScroll: true });
+      } else if (controls[wanted] && !controls[wanted].disabled) {
+        preferred = -1;
+        if (focused !== controls[wanted]) controls[wanted].focus({ preventScroll: true });
+      } else {
+        const available = controls.map((button, i) => ({ button, i }))
+          .filter(({ button }) => !button.disabled)
+          .sort((a, b) => Math.abs(a.i - wanted) - Math.abs(b.i - wanted) || a.i - b.i)[0];
+        if (available) {
+          preferred = -1;
+          available.button.focus({ preventScroll: true });
+        } else {
+          preferred = wanted;
+          if (focused !== status) status.focus({ preventScroll: true });
+        }
+      }
+    } else if (focused === returnButton && !ended) {
+      preferred = -1;
+      status.focus({ preventScroll: true });
+    } else preferred = -1;
+  }
+  return {
+    id, type,
+    update(next) {
+      if (destroyed || next.id !== id || next.type !== type) return;
+      if (game?.turnId !== undefined && (next.turnId === undefined || next.turnId < game.turnId)) return;
+      const data = picture(next, type);
+      const snapshot = JSON.stringify([next.status, next.player1?.sessionId, next.player2?.sessionId,
+        next.winnerSessionId, next.score1, next.score2, data]);
+      // The same opaque server token cannot express two different boards.
+      if (game?.turnId !== undefined && next.turnId === game.turnId && snapshot !== snapshotKey) return;
+      // Legacy servers may omit a token; the actual board/turn/seat snapshot
+      // then serves as a local double-submit fence.
+      const key = next.turnId === undefined ? snapshot : String(next.turnId);
+      if (key !== revisionKey) pending = undefined;
+      revisionKey = key;
+      snapshotKey = snapshot;
+      game = { ...next };
+      current = data;
+      refresh();
+    },
+    beginLeave() {
+      if (destroyed || leaving) return false;
+      leaving = true;
+      refresh();
+      return true;
+    },
+    destroy() {
+      destroyed = true;
+      game = undefined;
+      current = null;
+      controls.forEach(button => { button.onclick = null; button.onkeydown = null; });
+      leaveButton.onclick = returnButton.onclick = null;
+    },
+  };
+}

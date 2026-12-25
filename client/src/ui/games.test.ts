@@ -1,0 +1,239 @@
+// @vitest-environment jsdom
+import { computeAccessibleName } from "dom-accessibility-api";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { ActiveGame, ConnectFourState, TicTacToeState } from "@pixeloffice/shared";
+import { mountGameOverlay, type GameOverlayHandle } from "./games";
+import type { HudCallbacks } from "./hud";
+import { Store } from "./state";
+
+const alice = { sessionId: "alice", name: "Alice", avatarId: "ruby" };
+const bob = { sessionId: "bob", name: "Bob", avatarId: "sapphire" };
+
+function tic(turnId: number | undefined, turn: string, marks: Record<number, string> = {}, extra: Partial<ActiveGame> = {}): ActiveGame {
+  const board = Array<string>(9).fill("");
+  for (const [index, mark] of Object.entries(marks)) board[Number(index)] = mark;
+  return { id: "ttt", type: "tic-tac-toe", player1: alice, player2: bob,
+    score1: 0, score2: 0, winnerSessionId: null, status: "playing",
+    turnId, state: { turn, board } satisfies TicTacToeState, ...extra };
+}
+
+function connect(turnId: number, turn: string, board = Array.from({ length: 6 }, () => Array<string>(7).fill(""))): ActiveGame {
+  return { id: "c4", type: "connect-four", player1: alice, player2: bob, score1: 0, score2: 0,
+    winnerSessionId: null, status: "playing", turnId, state: { turn, board } satisfies ConnectFourState };
+}
+
+const overlays: GameOverlayHandle[] = [];
+beforeEach(() => {
+  // JSDOM supports real DOM focus/disabled states and semantic names. It
+  // does not implement the browser's modal top layer or keyboard defaults.
+  vi.stubGlobal("HTMLDialogElement", window.HTMLDialogElement);
+  Object.defineProperties(HTMLDialogElement.prototype, {
+    showModal: { configurable: true, value(this: HTMLDialogElement) {
+      this.open = true;
+      this.querySelector<HTMLElement>("button:not(:disabled)")?.focus();
+    } },
+    close: { configurable: true, value(this: HTMLDialogElement) { this.open = false; } },
+  });
+});
+afterEach(() => {
+  for (const overlay of overlays.splice(0)) overlay.destroy();
+  document.body.replaceChildren();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+
+function fixture(self = "alice") {
+  const origin = document.createElement("button");
+  origin.textContent = "Join table";
+  const outside = document.createElement("button");
+  outside.textContent = "Another control";
+  document.body.append(origin, outside);
+  origin.focus();
+  const input = vi.fn(), leave = vi.fn();
+  const store = new Store(self);
+  const overlay = mountGameOverlay(document.body, store, { onGameInput: input, onLeaveGame: leave } as unknown as HudCallbacks);
+  overlays.push(overlay);
+  const dialog = document.querySelector("dialog")!;
+  const cells = () => Array.from(dialog.querySelectorAll<HTMLButtonElement>(".ttt-cell, .c4-col-btn"));
+  const status = () => dialog.querySelector<HTMLElement>("[role=status]")!;
+  const header = () => dialog.querySelector<HTMLButtonElement>(".game-leave-btn")!;
+  return { origin, outside, input, leave, overlay, dialog, cells, status, header };
+}
+
+describe("persistent accessible multiplayer board overlay", () => {
+  it("gives all nine native cells distinct coordinate and readable state names; arrow keys navigate valid controls", () => {
+    const f = fixture();
+    f.overlay.render(tic(2, "alice", { 1: "O", 7: "X" }));
+    const cells = f.cells(), names = cells.map(button => computeAccessibleName(button));
+    expect(names).toEqual([
+      "Row 1, column 1: Empty", "Row 1, column 2: O", "Row 1, column 3: Empty",
+      "Row 2, column 1: Empty", "Row 2, column 2: Empty", "Row 2, column 3: Empty",
+      "Row 3, column 1: Empty", "Row 3, column 2: X", "Row 3, column 3: Empty",
+    ]);
+    expect(cells[1].disabled && cells[7].disabled).toBe(true);
+    expect(cells[0].type).toBe("button");
+    expect(computeAccessibleName(f.header())).toBe("Leave game");
+    cells[0].focus();
+    const right = new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true, cancelable: true });
+    cells[0].dispatchEvent(right);
+    expect(right.defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(cells[2]); // skip already occupied
+    expect(f.input).not.toHaveBeenCalled();
+    cells[2].dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
+    expect(document.activeElement).toBe(cells[5]);
+    // Native button activation (Enter/Space in a browser) enters the same path.
+    cells[5].click();
+    expect(f.input).toHaveBeenCalledTimes(1);
+    expect(f.input).toHaveBeenCalledWith("ttt", { cellIndex: 5 }, 2);
+  });
+
+  it("retains control identity/focus across duplicate snapshots, submits only once per turn and restores a valid coordinate", async () => {
+    const f = fixture();
+    f.overlay.render(tic(10, "alice"));
+    const cells = f.cells(), status = f.status();
+    cells[4].focus();
+    const mutations = vi.fn();
+    const observer = new MutationObserver(mutations);
+    observer.observe(status, { childList: true, characterData: true, subtree: true });
+    observer.observe(cells[4], { attributes: true, attributeFilter: ["aria-label", "disabled"] });
+    f.overlay.render(tic(10, "alice"));
+    await Promise.resolve();
+    expect(f.cells().every((cell, index) => cell === cells[index])).toBe(true);
+    expect(f.status()).toBe(status);
+    expect(document.activeElement).toBe(cells[4]);
+    expect(mutations).not.toHaveBeenCalled();
+    cells[4].click();
+    cells[3].dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    expect(f.input).toHaveBeenCalledTimes(1);
+    expect(f.input).toHaveBeenCalledWith("ttt", { cellIndex: 4 }, 10);
+    expect(document.activeElement).toBe(status);
+    expect(status.textContent).toContain("Move sent");
+    f.overlay.render(tic(10, "alice"));
+    expect(cells.every(button => button.disabled)).toBe(true);
+    f.overlay.render(tic(11, "bob", { 4: "X" }));
+    expect(document.activeElement).toBe(status);
+    expect(status.textContent).toContain("Bob");
+    f.overlay.render(tic(12, "alice", { 4: "X", 1: "O" }));
+    expect(f.cells().every((cell, index) => cell === cells[index])).toBe(true);
+    expect(document.activeElement).toBe(cells[3]); // original now occupied
+    expect(status.textContent).toBe("Your turn!");
+    f.overlay.render(tic(11, "bob", { 4: "X" })); // late old generation
+    f.overlay.render(tic(12, "bob", { 4: "X", 1: "O" })); // inconsistent duplicate token
+    expect(document.activeElement).toBe(cells[3]);
+    cells[3].click();
+    expect(f.input).toHaveBeenLastCalledWith("ttt", { cellIndex: 3 }, 12);
+    expect(f.input).toHaveBeenCalledTimes(2);
+    observer.disconnect();
+  });
+
+  it("names each Connect Four column, exposes actual table cells and prevents full-column or duplicate sends", () => {
+    const f = fixture();
+    const grid = Array.from({ length: 6 }, () => Array<string>(7).fill(""));
+    grid.forEach((row, index) => { row[0] = index % 2 ? "Y" : "R"; });
+    grid[5][2] = "R";
+    f.overlay.render(connect(20, "alice", grid));
+    const controls = f.cells();
+    expect(controls.map(button => computeAccessibleName(button))).toEqual([
+      "Column 1: 6 of 6 filled, full", "Column 2: 0 of 6 filled", "Column 3: 1 of 6 filled",
+      "Column 4: 0 of 6 filled", "Column 5: 0 of 6 filled", "Column 6: 0 of 6 filled", "Column 7: 0 of 6 filled",
+    ]);
+    const table = f.dialog.querySelector("table")!;
+    expect(computeAccessibleName(table)).toContain("Connect Four board");
+    expect(table.tBodies[0].rows.length).toBe(6);
+    expect(table.tBodies[0].rows[0].cells[1].textContent).toBe("Red");
+    expect(table.tBodies[0].rows[5].cells[3].textContent).toBe("Red");
+    expect(table.tBodies[0].rows[0].cells[2].textContent).toBe("Empty");
+    expect(controls[0].disabled).toBe(true);
+    controls[0].dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    expect(f.input).not.toHaveBeenCalled();
+    controls[2].focus();
+    controls[2].click();
+    controls[3].dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    expect(f.input).toHaveBeenCalledTimes(1);
+    expect(f.input).toHaveBeenCalledWith("c4", { colIndex: 2 }, 20);
+    f.overlay.render(connect(21, "bob", grid));
+    expect(f.cells().every((cell, index) => cell === controls[index])).toBe(true);
+    expect(f.dialog.querySelector("table")).toBe(table);
+  });
+
+  it("never steals focus from Leave or another control; ends with reachable return and restores origin on teardown", () => {
+    const f = fixture();
+    f.overlay.render(tic(1, "alice"));
+    const controls = f.cells(), leave = f.header();
+    leave.focus();
+    f.overlay.render(tic(2, "bob", { 0: "X" }));
+    expect(document.activeElement).toBe(leave);
+    f.outside.focus();
+    f.overlay.render(tic(3, "alice", { 0: "X", 2: "O" }));
+    expect(document.activeElement).toBe(f.outside);
+    controls[4].focus();
+    f.overlay.render(tic(4, "alice", { 0: "X", 2: "O", 4: "X" },
+      { status: "gameover", winnerSessionId: "alice", score1: 1 }));
+    const back = f.dialog.querySelector<HTMLButtonElement>(".game-over-btn")!;
+    expect(document.activeElement).toBe(back);
+    expect(computeAccessibleName(back)).toBe("Return to Office");
+    expect(f.status().textContent).toContain("You won!");
+    expect(controls.every(button => button.disabled)).toBe(true);
+    back.click();
+    leave.click();
+    f.dialog.dispatchEvent(new Event("cancel", { cancelable: true }));
+    expect(f.leave).toHaveBeenCalledTimes(1);
+    expect(f.leave).toHaveBeenCalledWith("ttt");
+    f.overlay.destroy();
+    expect(document.activeElement).toBe(f.origin);
+    controls[5].dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    expect(f.input).not.toHaveBeenCalled();
+  });
+
+  it("keeps waiting and rematch controls keyed, rejects detached clicks and reports spectator outcomes correctly", () => {
+    const f = fixture("spectator");
+    f.overlay.render(tic(1, "alice", {}, { status: "waiting", player2: null, state: null }));
+    const old = f.cells();
+    expect(f.status().textContent).toContain("Spectating");
+    expect(old.every(button => button.disabled)).toBe(true);
+    f.overlay.render(tic(2, "alice"));
+    expect(f.cells().every((cell, index) => cell === old[index])).toBe(true);
+    expect(f.status().textContent).toContain("Alice");
+    old[0].dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    f.overlay.render(tic(3, "bob", { 2: "O" }, { status: "gameover", winnerSessionId: "bob" }));
+    expect(f.status().textContent).toContain("Bob won");
+    f.overlay.render(tic(4, "alice", {}, { status: "waiting", player2: null, state: null }));
+    f.overlay.render(tic(5, "alice"));
+    expect(f.cells().every((cell, index) => cell === old[index])).toBe(true);
+    expect(f.dialog.querySelector<HTMLElement>(".game-over-banner")!.hidden).toBe(true);
+    f.overlay.render(connect(6, "alice"));
+    expect(f.cells()).toHaveLength(7);
+    f.overlay.render(tic(5, "alice")); // previous table's stale generation
+    expect(f.cells()).toHaveLength(7);
+    old[0].dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    expect(f.input).not.toHaveBeenCalled();
+  });
+
+  it("permits the second seated player only on their new turn and sends the same wire shape", () => {
+    const f = fixture("bob");
+    f.overlay.render(tic(10, "alice"));
+    const controls = f.cells();
+    expect(controls.every(cell => cell.disabled)).toBe(true);
+    expect(f.status().textContent).toContain("Alice");
+    f.overlay.render(tic(11, "bob", { 4: "X" }));
+    expect(controls[4].disabled).toBe(true);
+    expect(controls[2].disabled).toBe(false);
+    controls[2].focus();
+    controls[2].click();
+    expect(f.input).toHaveBeenCalledTimes(1);
+    expect(f.input).toHaveBeenCalledWith("ttt", { cellIndex: 2 }, 11);
+  });
+  it("fences a legacy undefined token by the actual snapshot, without inventing wire tokens", () => {
+    const f = fixture();
+    f.overlay.render(tic(undefined, "alice"));
+    f.cells()[0].click();
+    f.overlay.render(tic(undefined, "alice"));
+    f.cells()[1].dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    expect(f.input).toHaveBeenCalledTimes(1);
+    expect(f.input).toHaveBeenCalledWith("ttt", { cellIndex: 0 }, undefined);
+    f.overlay.render(tic(undefined, "bob", { 0: "X" }));
+    f.overlay.render(tic(undefined, "alice", { 0: "X", 1: "O" }));
+    f.cells()[2].click();
+    expect(f.input).toHaveBeenLastCalledWith("ttt", { cellIndex: 2 }, undefined);
+  });
+});
