@@ -4,6 +4,9 @@
 import { performance } from "node:perf_hooks";
 import type { QueryResultRow } from "pg";
 import { inspectUserSchema } from "../../persistence/user-schema";
+import { enterpriseAuthorityCheckout, type Database } from "../../persistence/database";
+import { claimLayoutRegistration, type VersionedLayouts } from "../../maps/layout-repository";
+import { createRegistrationObservation, type ObservedOwnRegistration } from "./office-registration-observation.internal";
 import { isCompanyId, isIssuer } from "../company/identity";
 import type { RolePolicy } from "../rbac";
 import { guardedAuthorityClock } from "./authority-clock";
@@ -232,11 +235,56 @@ export class BoundedTransactions {
   }
 }
 
+interface OriginalBinding {
+  readonly database: Database;
+  readonly expected: Pick<AuthorityBindingOptions, "database" | "role" | "schema">;
+  readonly identity: Identity;
+  readonly executor: BoundedTransactions;
+  claimed: boolean;
+  closed: boolean;
+}
+// Only a binding minted from the actual original strict Database gets this
+// capability. The normal injectable unit binding cannot become a witness.
+const originalBindings = new WeakMap<BoundOfficeAuthorityStorage, OriginalBinding>();
+
+/** Unwired observation of a current exact local registration on the same
+ * original bound DB. Claim synchronously against both identities, never
+ * selecting another pool or treating a caller's DSN/schema/token as proof. */
+export function claimObservedRegistration(
+  binding: BoundOfficeAuthorityStorage, layouts: VersionedLayouts,
+): ObservedOwnRegistration {
+  const original = originalBindings.get(binding);
+  if (!original || original.closed || original.claimed) throw unavailable();
+  const local = claimLayoutRegistration(layouts, original.database, original.expected.schema);
+  if (!local) throw unavailable();
+  original.claimed = true;
+  return createRegistrationObservation({
+    schema: original.expected.schema, namespace: original.identity.schema_oid,
+    current: () => !original.closed,
+    readOnly: work => original.executor.run(true, async db => {
+      const guard = () => { if (original.closed || !local.locallyOwned()) throw unavailable(); };
+      guard();
+      if (!same(await identity(db, original.expected), original.identity)) throw unavailable();
+      guard();
+      const result = await work(db);
+      guard();
+      // Recheck the exact original binding after the current registry
+      // observation while its relation/advisory locks are still held.
+      if (!same(await identity(db, original.expected), original.identity)) throw unavailable();
+      guard();
+      return result;
+    }),
+  }, local);
+}
+
 /** Internal/test seam; callers of the actual binding use the strict Database
  * capability, never a pool chosen from an HTTP/JWT/environment hint. */
-export async function bindAuthorityStorage(checkout: AuthorityCheckout, options: AuthorityBindingOptions, limits: Limits = {}): Promise<BoundOfficeAuthorityStorage> {
+export async function bindAuthorityStorage(checkout: AuthorityCheckout, options: AuthorityBindingOptions,
+  limits: Limits = {}, originalDatabase?: Database,
+): Promise<BoundOfficeAuthorityStorage> {
   let driver: BoundedTransactions | undefined;
   try {
+    if (originalDatabase !== undefined && enterpriseAuthorityCheckout(originalDatabase) !== checkout) throw unavailable();
     const { database, role, schema, issuer, roles, now, monotonicNow } = options;
     if (!Array.isArray(options.owners) || options.owners.length < 1 || options.owners.length > 2048) throw unavailable();
     const owners = Object.freeze([...options.owners]);
@@ -264,7 +312,15 @@ export async function bindAuthorityStorage(checkout: AuthorityCheckout, options:
       }),
     };
     const repository = new PostgresOfficeAuthorityRepository(transactions, issuer, owners, now, monotonicNow);
-    return Object.freeze({ repository, close: () => executor.close() });
+    const original = originalDatabase === undefined ? undefined : {
+      database: originalDatabase, expected, identity: receipt, executor, claimed: false, closed: false,
+    };
+    const binding = Object.freeze({ repository, close: () => {
+      if (original) original.closed = true;
+      executor.close();
+    } });
+    if (original) originalBindings.set(binding, original);
+    return binding;
   } catch {
     driver?.close(); throw unavailable();
   }

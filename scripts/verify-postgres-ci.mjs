@@ -51,6 +51,25 @@ const required = new Map([
     "rejects a replaced actual users relation and invitation sequence rather than accepting a stale identity receipt",
     "does not acknowledge or replay a real committed authority write whose driver receipt crosses the deadline",
     "retains a real late checkout reservation until exact client destruction and permits a later fresh checkout",
+    "observes one actual current own registration on the same strict Database without changing it",
+    "denies a different genuine Database object with the same DSN and memory/legacy layouts before observation",
+    "retires on a confirmed actual not-sole registry and never revives after the other process drains",
+    "returns actual advisory try-lock busy without registry queries and re-observes only after release",
+    "admits a same-shape copied token before first proof but terminally refuses replacement after the first pin",
+    "pins actual primary-key identity independently of the same registry table",
+    "refuses actual concurrent in-place index DDL after the locked catalog receipt before membership can confirm sole",
+    "refuses actual registry catalog mutation without a data SELECT: extra column",
+    "refuses actual registry catalog mutation without a data SELECT: dropped column",
+    "refuses actual registry catalog mutation without a data SELECT: extra index",
+    "refuses actual registry catalog mutation without a data SELECT: row security",
+    "refuses actual registry catalog mutation without a data SELECT: policy without RLS",
+    "refuses actual registry catalog mutation without a data SELECT: same-name view",
+    "rejects a genuine temporary namespace shadow before any registry observation",
+    "rejects a genuine wrong base search path before any registry observation",
+    "rejects a genuine wrong current role before any registry observation",
+    "fails terminally on an actual NOWAIT relation lock conflict instead of waiting or reading data",
+    "local drain during a held actual COMMIT receipt refuses sole and still releases the exact own registration",
+    "does not report sole from a real committed read whose receipt crosses its bounded deadline",
   ]],
   ["src/auth/calendar/owned-calendar-grants.postgres.test.ts", [
     "installs both reviewed migrations while preserving the unchanged exact authority schema attestation",
@@ -104,7 +123,7 @@ export function verifyPostgresReport(report) {
     const minimum = path.endsWith("/office-authority-schema.postgres.test.ts") ? 20 :
       path.endsWith("/owned-calendar-grants.postgres.test.ts") ? 9 :
       path.endsWith("/owned-calendar-grant-schema.postgres.test.ts") ? 20 :
-      path.endsWith("/bound-office-authority-storage.postgres.test.ts") ? 12 : 1;
+      path.endsWith("/bound-office-authority-storage.postgres.test.ts") ? 31 : 1;
     const exact = path.endsWith("/owned-calendar-grant-schema.postgres.test.ts") || path.endsWith("/owned-calendar-grants.postgres.test.ts") ||
       path.endsWith("/bound-office-authority-storage.postgres.test.ts");
     if (!Array.isArray(cases) || cases.length < minimum || cases.some(result => result.status !== "passed") ||

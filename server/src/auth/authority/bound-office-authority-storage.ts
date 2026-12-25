@@ -10,5 +10,5 @@ export type { AuthorityBindingOptions, BoundOfficeAuthorityStorage } from "./bou
 export async function prepareBoundOfficeAuthorityStorage(database: Database, options: AuthorityBindingOptions): Promise<BoundOfficeAuthorityStorage> {
   const checkout = enterpriseAuthorityCheckout(database);
   if (!checkout) throw new OfficeAuthorityUnavailable();
-  return bindAuthorityStorage(checkout, options);
+  return bindAuthorityStorage(checkout, options, {}, database);
 }
