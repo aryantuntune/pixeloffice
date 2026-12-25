@@ -79,7 +79,7 @@ describe("deployment preflight and readiness", () => {
     if (mode === "oauth") deps.authConfig.providers = new Map([["legacy-provider", {}]]);
     else {
       deps.greytHrAuth = {};
-      deps.greytHrLoginConfig = {};
+      deps.greytHrLoginConfig = { subdomain: "fixture-company" };
     }
     const release = createDeploymentReadiness(enterprise, deps);
     expect(release.preflightErrors).toHaveLength(1);
@@ -91,12 +91,25 @@ describe("deployment preflight and readiness", () => {
     if (mode === "oauth") deps.authConfig.providers = new Map([["legacy-provider", {}]]);
     else {
       deps.greytHrAuth = {};
-      deps.greytHrLoginConfig = {};
+      deps.greytHrLoginConfig = { subdomain: "fixture-company" };
     }
     expect(createDeploymentReadiness({}, deps).status().ready).toBe(true);
   });
 
+  it("does not mark a mounted but unconfigured HR tenant or hidden alternatives ready", () => {
+    const deps = services({
+      greytHrAuth: {},
+      greytHrLoginConfig: { subdomain: "" },
+      companySignIn: { status: () => ({ enabled: true }) },
+    });
+    deps.authConfig.providers = new Map([["legacy-provider", {}]]);
+    expect(createDeploymentReadiness({}, deps).status().ready).toBe(false);
+    expect(createDeploymentReadiness(enterprise, deps).preflightErrors).toHaveLength(1);
+    deps.greytHrLoginConfig = { subdomain: "fixture-company" };
+    expect(createDeploymentReadiness({}, deps).status().ready).toBe(true);
+  });
+
   it("does not equate an HR config without a mounted login service to an available method", () => {
-    expect(createDeploymentReadiness({}, services({ greytHrLoginConfig: {} })).status().ready).toBe(false);
+    expect(createDeploymentReadiness({}, services({ greytHrLoginConfig: { subdomain: "fixture-company" } })).status().ready).toBe(false);
   });
 });

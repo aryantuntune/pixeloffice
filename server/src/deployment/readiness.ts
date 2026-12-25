@@ -8,7 +8,7 @@ export interface DeploymentServices {
     providers: { readonly size: number };
   };
   greytHrAuth: unknown;
-  greytHrLoginConfig: unknown;
+  greytHrLoginConfig: { readonly subdomain: string } | null;
   // Structural seam for CompanySignIn, also compatible with older containers.
   companySignIn?: { status(): { enabled: boolean } } | null;
   layouts: { readonly ready: boolean };
@@ -59,8 +59,8 @@ export function createDeploymentReadiness(
   const enterprise = profile === "enterprise";
   // Conservative: do not qualify one validated method while another exposed
   // login service lacks a verified organization admission policy of its own.
-  const legacyExposed = () => services.authConfig.providers.size > 0 ||
-    !!(services.greytHrAuth && services.greytHrLoginConfig);
+  const hrExposed = () => !!(services.greytHrAuth && services.greytHrLoginConfig);
+  const legacyExposed = () => services.authConfig.providers.size > 0 || hrExposed();
   const errors: Diagnostic[] = [];
   if (profile !== undefined && profile !== "demo" && !enterprise) errors.push("unknown-profile");
   if (enterprise) {
@@ -82,10 +82,15 @@ export function createDeploymentReadiness(
       let companyReady = false;
       try { companyReady = services.companySignIn?.status().enabled === true; }
       catch { /* Local admission status unavailable; never infer success. */ }
-      const legacyReady = legacyExposed();
+      // HR login is exclusive. Its service and routes can exist while the
+      // normalized owner-pinned tenant is missing; the login then returns 503.
+      // Never count hidden OAuth/company alternatives in that exclusive mode.
+      const configuredMethod = hrExposed()
+        ? !!services.greytHrLoginConfig?.subdomain
+        : companyReady || services.authConfig.providers.size > 0;
       const admissionReady = preflightErrors.length === 0 && (enterprise
-        ? services.authConfig.authRequired && !legacyReady && companyReady
-        : !services.authConfig.authRequired || companyReady || legacyReady);
+        ? services.authConfig.authRequired && !legacyExposed() && companyReady
+        : !services.authConfig.authRequired || configuredMethod);
       return { storageReady, admissionReady, ready: storageReady && admissionReady };
     },
   };
