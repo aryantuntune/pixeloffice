@@ -5,6 +5,8 @@ import type { AddressInfo } from "node:net";
 import { buildAuthConfig } from "../auth/auth-config";
 import { companyPolicy } from "../auth/company/registration";
 import { CompanySignIn } from "../auth/company/sign-in.service";
+import { OfficeAuthority } from "../auth/authority/office-authority.service";
+import type { AuthorityChangeResult, OfficeAccess } from "../auth/authority/office-authority.repository";
 import { companyId } from "../auth/company/identity";
 import { InMemoryUserRepository } from "../repositories/user.repository";
 import { createAuthRouter } from "./auth.routes";
@@ -12,10 +14,11 @@ import { createCompanyRouter } from "./company.routes";
 
 const issuer = "https://id.example.test";
 const member = { id: companyId(issuer, "Sub"), name: "Example", email: "alias@example.test" };
+const manager = companyId(issuer, "Manager");
 let server: Server;
 afterEach(() => { server?.close(); });
 
-async function setup(extra: NodeJS.ProcessEnv = {}) {
+async function setup(extra: NodeJS.ProcessEnv = {}, stamped = false) {
   const app = express();
   server = createServer(app);
   await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
@@ -25,16 +28,45 @@ async function setup(extra: NodeJS.ProcessEnv = {}) {
   const env = {
     OIDC_ENABLED: "true", OIDC_ISSUER: issuer, OIDC_ALLOWED_SUBJECTS: '["Sub"]',
     OIDC_CLIENT_ID: "office", OIDC_CLIENT_SECRET: "private-value", OAUTH_REDIRECT_BASE: origin,
-    JWT_SECRET: "fixture", OFFICE_OWNER_IDS: member.id, GOOGLE_CLIENT_ID: "google", GOOGLE_CLIENT_SECRET: "fixture",
+    JWT_SECRET: "fixture", OFFICE_OWNER_IDS: member.id + "," + manager, GOOGLE_CLIENT_ID: "google", GOOGLE_CLIENT_SECRET: "fixture",
     MS_CLIENT_ID: "office", MS_CLIENT_SECRET: "fixture", ...extra,
   };
   const policy = companyPolicy(env, () => {});
   const config = buildAuthConfig(env, policy);
   const users = new InMemoryUserRepository();
+  const rows = new Map<string, OfficeAccess>();
+  let revision = 0n, wall = Date.now(), mono = 0;
+  const put = (subject: string, enabled: boolean) => {
+    const row = { subject, enabled, revision: String(++revision) };
+    rows.set(subject, row);
+    return row;
+  };
+  const authority = stamped ? new OfficeAuthority({
+    issuer, roles: config.roles, now: () => wall, monotonicNow: () => mono, repository: {
+      read: async subject => rows.get(subject) ?? null,
+      readMany: async subjects => new Map(subjects.flatMap(subject => {
+        const row = rows.get(subject); return row ? [[subject, row] as const] : [];
+      })),
+      recordVerifiedAdmission: async subject => rows.get(subject) ?? put(subject, true),
+      change: async (request): Promise<AuthorityChangeResult> => {
+        const acting = rows.get(request.actor.subject), current = rows.get(request.target) ?? null;
+        if (!acting?.enabled || acting.revision !== request.actor.revision || request.actor.subject !== manager ||
+            request.target === manager || request.actor.expiresAt <= wall || request.actor.expiresMono <= mono) {
+          return { kind: "forbidden" };
+        }
+        if ((current?.revision ?? null) !== request.expectedRevision || (!current && request.enabled)) {
+          return { kind: "conflict", current };
+        }
+        if (current?.enabled === request.enabled) return { kind: "unchanged", access: current };
+        return { kind: "changed", access: put(request.target, request.enabled) };
+      },
+    },
+  }) : undefined;
+  if (authority) expect(await authority.refresh()).toBe(true);
   const companySignIn = new CompanySignIn({
-    auth: config, users, registration: policy.registration,
+    auth: config, users, registration: policy.registration, authority,
     provider: { offer: async () => ({ authorizationUrl: issuer, redeem: async () => member }) },
-  });
+  }, stamped ? () => wall : Date.now);
   app.set("trust proxy", "loopback");
   app.use("/api/auth/company", createCompanyRouter(companySignIn));
   app.use("/api/auth", createAuthRouter({ users, config, companySignIn }));
@@ -47,10 +79,72 @@ async function setup(extra: NodeJS.ProcessEnv = {}) {
     method: "POST", headers: { "x-forwarded-proto": "https", origin: issuer, cookie },
     body: new URLSearchParams({ code: "provider-code", state, iss: issuer }),
   });
-  return { users, base, post, callback, config };
+  return { users, base, post, callback, config, authority, rows,
+    advanceAuthority: (ms: number) => { wall += ms; mono += ms; } };
 }
 
 describe("company routes", () => {
+  it("keeps stamped authority claims out of the handoff receipt, explicit response DTO and /me profile", async () => {
+    const { base, post, callback, config, users } = await setup({}, true);
+    const start = await post("start", {});
+    expect(start.status).toBe(200);
+    const cookie = start.headers.get("set-cookie")!.split(";")[0], { state, proof } = await start.json();
+    const html = await (await callback(cookie, state)).text();
+    expect(html).not.toMatch(/officeRevision|officeLoginId|"token"/);
+    const ticket = html.match(/"ticket":"([a-zA-Z0-9_-]{43})"/)![1];
+    const finish = await post("finish", { state, proof, ticket }, { cookie });
+    expect(finish.status).toBe(200);
+    const result = await finish.json();
+    expect(Object.keys(result).sort()).toEqual(["department", "name", "token"]);
+    const claims = config.jwt.verify(result.token);
+    expect(claims).toMatchObject({ sub: member.id, role: "superadmin", officeRevision: "1", officeLoginId: expect.any(String) });
+    const me = await fetch(base + "me", { headers: { authorization: "Bearer " + result.token } });
+    expect(me.status).toBe(200); // /me authority enforcement is a later, separate gate
+    const profile = await me.json();
+    expect(profile.sub).toBe(member.id);
+    for (const value of [profile, ...(await users.all())]) {
+      expect(value).not.toHaveProperty("officeRevision");
+      expect(value).not.toHaveProperty("officeLoginId");
+    }
+  });
+
+  it.each(["disable", "deadline"] as const)(
+    "refuses the actual HTTP token after a queued %s between service completion and JSON serialization", async action => {
+    const f = await setup({}, true);
+    const authority = f.authority!;
+    const owner = await authority.prepareVerifiedCompanyAdmission(manager);
+    if (owner.kind !== "admitted") throw Error("fixture owner unavailable");
+    const boss = { sub: manager, role: owner.stamp.role, officeRevision: owner.stamp.officeRevision,
+      officeLoginId: owner.stamp.officeLoginId, exp: Math.floor(Date.now() / 1000) + 3600 };
+    const start = await f.post("start", {});
+    const cookie = start.headers.get("set-cookie")!.split(";")[0], { state, proof } = await start.json();
+    const html = await (await f.callback(cookie, state)).text();
+    const ticket = html.match(/"ticket":"([a-zA-Z0-9_-]{43})"/)![1];
+    const actualAcquire = authority.acquire.bind(authority);
+    let changing: ReturnType<OfficeAuthority["change"]> | undefined;
+    let queued = false;
+    vi.spyOn(authority, "acquire").mockImplementationOnce(async claims => {
+      const result = await actualAcquire(claims);
+      expect(result.kind).toBe("authorized");
+      // First microtask schedules the second just before the finish()
+      // continuation returns. The second runs before the HTTP route resumes.
+      queueMicrotask(() => queueMicrotask(() => {
+        queued = true;
+        if (action === "deadline") f.advanceAuthority(30_000);
+        else changing = authority.change(boss, member.id, f.rows.get(member.id)!.revision, false);
+      }));
+      return result;
+    });
+    const response = await f.post("finish", { state, proof, ticket }, { cookie });
+    expect(queued).toBe(true);
+    if (changing) expect((await changing).kind).toBe("changed");
+    if (action === "disable") expect(f.rows.get(member.id)?.enabled).toBe(false);
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({ error: "company_sign_in_unavailable" });
+    expect(response.headers.get("set-cookie")).toContain("__Host-po-" + state + "=;");
+    expect((await f.post("finish", { state, proof, ticket }, { cookie })).status).not.toBe(200);
+  });
+
   it("requires HTTPS, POST, same-origin actions, JSON and the dedicated header", async () => {
     const { base, post } = await setup();
     const invalid: Record<string, string>[] = [{ origin: "https://elsewhere.test" }, { "x-pixeloffice-company": "" },

@@ -6,9 +6,15 @@ import { isCompanyId, isIssuer } from "../company/identity";
 import type { Role } from "../jwt.service";
 import type { RolePolicy } from "../rbac";
 import { authorityClock, type AuthorityTime } from "./authority-clock";
+import { officeSessionStamp } from "./office-authority-claims";
 import {
   authorityRevision, type AuthorityChangeResult, type OfficeAccess, type OfficeAuthorityRepository,
 } from "./office-authority.repository";
+
+// The token is an opaque, process-local object, never a client/URL claim.
+declare const officeHandoffBrand: unique symbol;
+export interface OfficeHandoffFence { readonly [officeHandoffBrand]: never }
+interface HandoffState { readonly subject: string; readonly epoch: number; readonly deadline: number; started: boolean }
 
 export interface PrivateOfficeStamp {
   readonly subject: string;
@@ -54,9 +60,6 @@ interface Options {
   maxReads?: number;
 }
 
-const loginId = (value: unknown): value is string =>
-  typeof value === "string" && /^[A-Za-z0-9_-]{43}$/.test(value);
-
 /** Single-process coordination for already verified session ownership. DB
  * authority wins, never a token's self-asserted role or an expired cache. */
 export class OfficeAuthority {
@@ -68,7 +71,11 @@ export class OfficeAuthority {
   private readonly maxLeases: number;
   private readonly maxReads: number;
   private readonly leases = new Set<Tracked>();
+  // Key lifetime is owned by the bounded, single-use company attempt. A
+  // forgotten key cannot keep this state or an enrollment alive.
+  private readonly handoffs = new WeakMap<OfficeHandoffFence, HandoffState>();
   private epoch = 0;
+  private handoffEpoch = 0;
   private readCount = 0;
   private changing = false;
   private refreshing = false;
@@ -104,14 +111,14 @@ export class OfficeAuthority {
 
   private session(verified: VerifiedOfficeSession): Session | undefined {
     const { sub, role, exp, officeRevision, officeLoginId } = verified;
+    const stamp = officeSessionStamp(sub, officeRevision, officeLoginId);
     const expiresAt = exp * 1000;
     const { wall, mono } = this.clock();
     const expiresMono = mono + (expiresAt - wall);
     if (!this.validSubject(sub) || (role !== "member" && role !== "admin" && role !== "superadmin") || !Number.isInteger(exp) || !Number.isSafeInteger(expiresAt) ||
         expiresAt <= wall || !Number.isSafeInteger(expiresMono) || mono >= expiresMono ||
-        !authorityRevision(officeRevision) || !loginId(officeLoginId) ||
-        this.role(sub) !== role) return;
-    return { subject: sub, officeRevision, officeLoginId, role, expiresAt, expiresMono };
+        !stamp || this.role(sub) !== role) return;
+    return { subject: sub, ...stamp, role, expiresAt, expiresMono };
   }
 
   private checkRecord(access: OfficeAccess, subject: string): void {
@@ -120,10 +127,37 @@ export class OfficeAuthority {
     }
   }
 
-  /** This is a short authority health lease, not database schema readiness. */
-  get ready(): boolean {
-    return !this.closed && this.clock().mono < this.healthyUntil;
+  /** A health gap invalidates old provider receipts even if the next durable
+   * read succeeds. It need not invalidate a fresh in-flight DB read. */
+  private healthyAt(mono: number): boolean {
+    if (this.healthyUntil !== 0 && mono >= this.healthyUntil) {
+      this.healthyUntil = 0;
+      ++this.handoffEpoch;
+    }
+    return !this.closed && mono < this.healthyUntil;
   }
+
+  /** This is a short authority health lease, not database schema readiness. */
+  get ready(): boolean { return this.healthyAt(this.clock().mono); }
+
+  /** Only after the provider verified this company identity. No enrollment,
+   * profile or JWT is created here. The initiating tab proof is still needed. */
+  captureVerifiedCompanyHandoff(subject: string, ttlMs: number): OfficeHandoffFence | null {
+    const { mono } = this.clock(), deadline = mono + ttlMs;
+    if (!this.validSubject(subject) || !Number.isSafeInteger(ttlMs) || ttlMs <= 0 || ttlMs > 30_000 ||
+        !Number.isSafeInteger(deadline) || this.changing || !this.healthyAt(mono)) return null;
+    const key = Object.freeze({}) as OfficeHandoffFence;
+    this.handoffs.set(key, { subject, deadline, epoch: this.handoffEpoch, started: false });
+    return key;
+  }
+
+  companyHandoffCurrent(key: OfficeHandoffFence, subject: string): boolean {
+    const state = this.handoffs.get(key), { mono } = this.clock();
+    return this.healthyAt(mono) && !this.changing && !!state && state.subject === subject &&
+      state.epoch === this.handoffEpoch && mono < state.deadline;
+  }
+
+  discardCompanyHandoff(key: OfficeHandoffFence): void { this.handoffs.delete(key); }
 
   private current(lease: Tracked): boolean {
     if (!lease.active) return false;
@@ -151,6 +185,7 @@ export class OfficeAuthority {
 
   private failClosed(): void {
     ++this.epoch;
+    ++this.handoffEpoch;
     this.healthyUntil = 0;
     for (const lease of this.leases) this.retire(lease, true);
   }
@@ -167,6 +202,7 @@ export class OfficeAuthority {
 
   private renewedHealth(): void {
     const { wall, mono } = this.clock(), until = mono + this.leaseMs;
+    this.healthyAt(mono);
     if (!Number.isFinite(wall) || !Number.isSafeInteger(until)) {
       this.failClosed();
       throw new Error("Invalid authority health deadline");
@@ -176,8 +212,13 @@ export class OfficeAuthority {
 
   /** Verified provider admission is still required on EVERY sign-in. Merely
    * reading an enabled durable subject is never a new authentication. */
-  async prepareVerifiedCompanyAdmission(subject: string): Promise<OfficeAdmission> {
+  async prepareVerifiedCompanyAdmission(subject: string, handoff?: OfficeHandoffFence): Promise<OfficeAdmission> {
     if (!this.validSubject(subject)) return { kind: "denied" };
+    if (handoff) {
+      const state = this.handoffs.get(handoff);
+      if (!state || state.started || !this.companyHandoffCurrent(handoff, subject)) return { kind: "unavailable" };
+      state.started = true;
+    }
     const fence = this.startRead();
     if (fence === undefined) return { kind: "unavailable" };
     try {
@@ -186,6 +227,7 @@ export class OfficeAuthority {
       if (!this.readCurrent(fence)) return { kind: "unavailable" };
       if (!this.reconcile(subject, access) || !this.readCurrent(fence)) return { kind: "unavailable" };
       this.renewedHealth();
+      if (handoff && !this.companyHandoffCurrent(handoff, subject)) return { kind: "unavailable" };
       const role = this.role(subject);
       if (!access.enabled || !role) return { kind: "denied" };
       return { kind: "admitted", stamp: Object.freeze({
@@ -309,6 +351,7 @@ export class OfficeAuthority {
     if (!Number.isFinite(time.mono)) return { kind: "unavailable" };
     if (time.wall >= actor.expiresAt || time.mono >= actor.expiresMono) return { kind: "denied" };
     this.changing = true;
+    ++this.handoffEpoch;
     const fence = ++this.epoch;
     try {
       const result = await this.repository.change({
