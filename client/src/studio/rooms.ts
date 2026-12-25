@@ -4,7 +4,7 @@ import {
 } from "@pixeloffice/shared";
 import { replaceFloor, withCollision } from "./document";
 import { contains, intersects, itemKey, itemsFor, type Box, type Item } from "./items";
-import { FloorAccess, PlacementGrid, type Placement, type PlacementEdit, type PlacementPreview } from "./placement";
+import { FloorAccess, PlacementGrid, roomSpotGrid, type Placement, type PlacementEdit, type PlacementPreview } from "./placement";
 import { checkDimensions, roomLayout, ROOMS, type RoomDetails, type RoomKind, type RoomOptions } from "./room-presets";
 
 const tile = (p: TilePos) => ({ x: p.x, y: p.y, w: 1, h: 1 });
@@ -197,11 +197,7 @@ export class RoomSpot implements Placement {
     this.label = "Add spot · " + area.name;
     this.start = { x: area.x + Math.floor(area.w / 2), y: area.y + Math.floor(area.h / 2) };
     this.nav = new FloorNavigation(floor);
-    this.grid = new PlacementGrid(plan, floor, itemsFor(floor).filter(i => {
-      if (i.layer !== "furniture") return true;
-      const piece = floor.furniture[i.index];
-      return piece.solid || !(piece.kind === "beanbag" || piece.kind === "chair" || piece.kind.startsWith("chair-"));
-    }));
+    this.grid = roomSpotGrid(plan, floor, itemsFor(floor));
   }
 
   preview(point: TilePos): PlacementPreview {

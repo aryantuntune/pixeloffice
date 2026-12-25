@@ -1,12 +1,12 @@
 import {
-  canLayerObstacles, FloorNavigation, isDeskBody,
+  canLayerObstacles, FloorNavigation, isDeskBody, isWalkable,
   type BuildingJSON, type Floor, type FurnitureKind, type TilePos,
 } from "@pixeloffice/shared";
 import { FurnitureFit } from "./furniture-fit";
 import { isLooseKind } from "./furniture-catalog";
 import { furnitureOrder } from "../game/furniture-plan";
 import { replaceFloor, withCollision } from "./document";
-import { FloorAccess, PlacementGrid } from "./placement";
+import { FloorAccess, hasReachableTile, PlacementGrid, roomSpotGrid } from "./placement";
 
 export type Layer = "desk" | "furniture" | "wall" | "collision" | "spawn" | "portal" | "area" | "anchor";
 export interface Box extends TilePos { w: number; h: number }
@@ -164,11 +164,63 @@ function wallMove(plan: BuildingJSON, item: Item, items: Item[]) {
   };
 }
 
+/** Moving an existing entrance changes traversal just like placing a new
+ * one. Its old approach is deliberately retired; other approaches stay live. */
+function portalMove(plan: BuildingJSON, item: Item, items: Item[]) {
+  const { floor, index, artwork } = item;
+  const grid = new PlacementGrid(plan, floor, items, item);
+  const access = new FloorAccess(plan, floor);
+  return (p: TilePos) => {
+    const problem = grid.conflict({ x: p.x, y: p.y, w: 1, h: 1 });
+    if (problem) return { problem };
+    const portals = floor.portals.slice();
+    portals[index] = { ...portals[index], x: p.x, y: p.y };
+    let next = { ...floor, portals };
+    if (artwork.length) {
+      next.furniture = floor.furniture.slice();
+      for (const i of artwork) next.furniture[i] = { ...next.furniture[i], x: p.x, y: p.y };
+      // An unfinished import may have a solid elevator sprite.
+      if (artwork.some(i => floor.furniture[i].solid)) next = withCollision(next);
+    }
+    const nav = new FloorNavigation(next);
+    if (!isWalkable(next, p.x, p.y) || !nav.canApproach(p.x, p.y)) {
+      return { problem: "Choose a walkable entrance with a clear approach." };
+    }
+    return { problem: access.conflict(nav, "Moving this entrance", index), next };
+  };
+}
+
+function areaMove(plan: BuildingJSON, item: Item, items: Item[]) {
+  const { floor, index } = item, area = floor.areas[index];
+  const nav = new FloorNavigation(floor);
+  const spots = Object.hasOwn(floor.anchors, area.name) ? floor.anchors[area.name] : [];
+  const grid = spots.length ? roomSpotGrid(plan, floor, items, area.name) : undefined;
+  return (ghost: Item) => {
+    const problem = blockedBy(ghost, items, item);
+    if (problem) return problem;
+    // Moving a boundary does not move walls or furnishings. Check the
+    // translated positions, not the currently valid old ones.
+    for (const spot of spots) {
+      const at = moved(spot, ghost.x - item.x, ghost.y - item.y);
+      if (!contains(ghost, at) || !nav.canStand(at.x, at.y)) {
+        return "Keep every named spot on a reachable tile inside " + area.name + ".";
+      }
+      const occupied = grid!.conflict({ ...at, w: 1, h: 1 });
+      if (occupied) return occupied;
+    }
+    return !spots.length && !hasReachableTile(nav, ghost) ? "Keep a reachable tile in " + area.name + "." : null;
+  };
+}
+
 /** Reuse occupancy while dragging. The connectivity checks mirror placement
  * without committing the candidate wall or furnishing. */
 export function moveCheck(plan: BuildingJSON, item: Item, items: Item[]) {
-  if (item.layer === "wall") {
-    const check = wallMove(plan, item, items);
+  if (item.layer === "area") {
+    const check = areaMove(plan, item, items);
+    return (ghost: Item) => same(item, ghost) ? null : check(ghost);
+  }
+  if (item.layer === "wall" || item.layer === "portal") {
+    const check = item.layer === "wall" ? wallMove(plan, item, items) : portalMove(plan, item, items);
     return (ghost: Item) => same(item, ghost) ? null : check(ghost).problem;
   }
   const piece = item.layer === "furniture" ? item.floor.furniture[item.index] : undefined;
@@ -188,10 +240,11 @@ export function editItem(plan: BuildingJSON, item: Item, target: TilePos | null)
   if (target) {
     const all = itemsFor(floor);
     const original = all.find(i => itemKey(i) === itemKey(item));
-    if (layer === "wall") {
+    if (layer === "wall" || layer === "portal") {
       if (!original) throw new Error("Select this item again.");
-      const result = wallMove(plan, original, all)(target);
-      if (result.problem || !result.next) throw new Error(result.problem ?? "Choose a clear wall tile.");
+      const check = layer === "wall" ? wallMove(plan, original, all) : portalMove(plan, original, all);
+      const result = check(target);
+      if (result.problem || !result.next) throw new Error(result.problem ?? "Choose a clear tile.");
       return replaceFloor(plan, floor, result.next);
     }
     if (layer === "furniture" && isLooseKind(floor.furniture[index].kind)) {
@@ -201,7 +254,8 @@ export function editItem(plan: BuildingJSON, item: Item, target: TilePos | null)
       if (!fit.next) throw new Error(fit.problem!);
       return replaceFloor(plan, floor, fit.next);
     }
-    const problem = blockedBy(shifted(item, target), all, original);
+    const ghost = shifted(item, target);
+    const problem = layer === "area" && original ? areaMove(plan, original, all)(ghost) : blockedBy(ghost, all, original);
     if (problem) throw new Error(problem);
     if (layer === "desk") {
       const grid = new PlacementGrid(plan, floor, all, original);

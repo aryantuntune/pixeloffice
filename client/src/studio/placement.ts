@@ -1,4 +1,4 @@
-import { FloorNavigation, type Area, type BuildingJSON, type Floor, type Furniture, type Portal, type TilePos } from "@pixeloffice/shared";
+import { FloorNavigation, type BuildingJSON, type Floor, type Furniture, type Portal, type TilePos } from "@pixeloffice/shared";
 import type { Box, Item } from "./items";
 
 export interface FloorLink {
@@ -12,7 +12,7 @@ export function linksTo(plan: BuildingJSON, floor: Floor): FloorLink[] {
     .map(portal => ({ from, portal })));
 }
 
-function accessible(nav: FloorNavigation, area: Area): boolean {
+export function hasReachableTile(nav: FloorNavigation, area: Box): boolean {
   for (let y = area.y; y < area.y + area.h; y++) {
     for (let x = area.x; x < area.x + area.w; x++) {
       if (nav.canStand(x, y)) return true;
@@ -37,12 +37,12 @@ export class FloorAccess {
     ].filter(p => this.before.canStand(p.x, p.y));
   }
 
-  conflict(after: FloorNavigation, subject: string): string | null {
-    if (this.required.some(p => !after.canStand(p.x, p.y)) || this.floor.portals.some(p =>
-      this.before.canApproach(p.x, p.y) && !after.canApproach(p.x, p.y))) {
+  conflict(after: FloorNavigation, subject: string, replacedPortal?: number): string | null {
+    if (this.required.some(p => !after.canStand(p.x, p.y)) || this.floor.portals.some((p, index) =>
+      index !== replacedPortal && this.before.canApproach(p.x, p.y) && !after.canApproach(p.x, p.y))) {
       return subject + " would cut off an existing seat, spot or link.";
     }
-    const cutOff = this.floor.areas.find(area => !accessible(after, area) && accessible(this.before, area));
+    const cutOff = this.floor.areas.find(area => !hasReachableTile(after, area) && hasReachableTile(this.before, area));
     return cutOff ? subject + " would cut off " + cutOff.name + "." : null;
   }
 }
@@ -82,6 +82,17 @@ export class PlacementGrid {
     }
     return null;
   }
+}
+
+/** Match named-spot placement rules. During a boundary move the original spots
+ * travel together, so they must not reserve one another's previous tiles. */
+export function roomSpotGrid(plan: BuildingJSON, floor: Floor, items: Item[], movingRoom?: string) {
+  return new PlacementGrid(plan, floor, items.filter(item => {
+    if (item.layer === "anchor" && item.room === movingRoom) return false;
+    if (item.layer !== "furniture") return true;
+    const piece = floor.furniture[item.index];
+    return piece.solid || !(piece.kind === "beanbag" || piece.kind === "chair" || piece.kind.startsWith("chair-"));
+  }));
 }
 
 /** A drag includes both end tiles, in either direction. */
