@@ -255,7 +255,7 @@ describe.skipIf(!url)("isolated user schema maintenance", () => {
     await db.query(`CREATE SCHEMA "${competing}"`);
     await db.query(`SET search_path TO "${target.schema}", "${competing}"`);
     const effective = await db.query(
-      "SELECT pg_catalog.current_schemas(false)::text[] AS path, pg_catalog.has_schema_privilege($1, 'USAGE') AS usable",
+      "SELECT pg_catalog.current_schemas(false)::text[] AS path, pg_catalog.has_schema_privilege($1::text, 'USAGE') AS usable",
       [competing],
     );
     expect(effective.rows).toEqual([{ path: [target.schema, competing], usable: true }]);
