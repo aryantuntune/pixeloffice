@@ -1,11 +1,8 @@
 // ---------------------------------------------------------------------------
 // Pool TABLE lifecycle (framework-free, pure decisions over a plain ActiveGame).
 //
-// The room owns the live ActiveGame object, presence locking, and broadcasting;
-// it delegates the seat/rematch/leave DECISIONS here so the lifecycle is testable
-// without Colyseus. Each function mutates the passed game in place (the room
-// already treats `games.get(id)` as a mutable record) and returns a small result
-// describing side effects the room must perform (lock/unlock presence, broadcast).
+// RoomPools owns each live record and applies these decisions only after
+// validating membership and any turn token. The room delivers accepted changes.
 //
 // Seating contract:
 //   - First human -> seat 1 (player1). Group mode by default (status "waiting").
@@ -37,9 +34,9 @@ export interface PoolLifecycleResult {
   lock: string[];
   /** The sessionId left a seat and its FOCUS lock must be released. */
   unlock: string[];
-  /** Broadcast the (mutated) game's GAME_UPDATE to everyone. */
+  /** The change was accepted and must be delivered to the affected players. */
   broadcast: boolean;
-  /** Send the current game only to this sessionId (spectator catch-up). */
+  /** No seat available. Do not implicitly subscribe the requester. */
   spectator?: string;
 }
 

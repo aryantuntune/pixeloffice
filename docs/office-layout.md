@@ -96,6 +96,44 @@ before restarting it. Temporary plans cannot migrate to a recovered
 database automatically. No draft operation moves occupants or changes
 the active office.
 
+### Review a saved draft for publication
+
+This control is available only on servers that explicitly support the
+[publication contract](layout-storage.md). The current standard server
+keeps publication off. Opening, comparing, saving or restoring a draft
+never publishes it.
+
+1. Finish the layout checks. Open a saved draft or save your edits, then
+   reopen **Drafts**. A selected item in **Saved plans** must be opened
+   before it can replace the office.
+2. Choose **Review publication**. Studio reads the saved draft and live
+   version again. Check both plan IDs, the versions, affected floors,
+   desk and meeting-space counts, entrance and arrival policy. **Back to
+   drafts** and **Escape** leave the decision unsubmitted.
+3. Select **Publish draft** with the displayed number only when ready.
+   Everyone keeps their position. If an occupied space blocks the change,
+   revise the layout or wait until it is free. A competing save or
+   publication requires reviewing the updated versions. You can export
+   your original edits at any point.
+
+**Publication unconfirmed** means the reply was lost or could not be
+verified. Opening **Drafts** checks the live version. **Review retry**
+shows the original decision. **Retry publication** submits that same
+request. It can still publish the reviewed draft if the first attempt
+failed. A receipt can confirm an earlier version even after someone else
+has published a newer one.
+
+If a retry is refused, the original result stays unconfirmed. For
+example, the server may have accepted the first request before your
+session expired. Check the live version and history before continuing.
+Studio never retries automatically.
+
+**Stop retrying** forgets the pending request in this editor. It cannot
+cancel an operation already sent. Closing the editor during a submission
+does not roll it back. Reloading the page or changing accounts clears
+local retry information. Check the live version and history before making
+another decision.
+
 ### Set up a building
 
 1. Select **Manage floors** (the building icon), then **Office**. **New
@@ -122,6 +160,33 @@ empty strip can be the only path to a seat. Check warnings after resizing and
 undo if a route was lost. To remove a floor, pick a different entrance if
 needed, remove incoming links and keep at least one floor.
 
+### Add rooms and areas
+
+Choose **Add → Room or area** and select a preset. Meeting rooms, cabins and focus rooms
+can all be scheduled once the layout is active. A cabin or focus room gives
+people a smaller space. Anyone in the office can walk in. A team area labels
+a department and leaves desk assignments alone. For events, keep the exact
+destination name **Coffee Area**, **Lounge** or **Reception** on the event floor.
+
+- **Furnished** places walls (if selected), furniture and spots together.
+  **Empty** starts without furniture and picks one reachable spot where
+  needed. **No walls** lets you mark out an area around existing objects.
+  Only areas on different floors can share a name.
+- Dimensions include perimeter walls. Choose a door side and leave the
+  position blank to center it, or count tiles from the left or top corner.
+  Position 1 is the first tile after that corner. Keep a clear tile on both
+  sides of the opening.
+- With **Choose on plan**, tap the top left or use the arrows and Enter.
+  To draw a rectangle, drag from one corner to the other. Review the size
+  and coordinates before choosing **Place here**. **Use coordinates** also
+  accepts exact positions directly. **Back** reopens the settings. Escape
+  cancels placement. Undo removes a new room and its contents in one step.
+- Pick a boundary in the inspector to **Edit area** or **Add spot**. Renaming
+  keeps the order of spots. Resizing leaves their positions fixed. Meeting
+  capacity comes from the spots, so adding a loose chair alone does not
+  increase it. Turn on the seat guide in **View** to check all the spots.
+  Deleting a boundary removes its named spots and keeps physical objects.
+
 ### Connect floors
 
 Select **Manage floors → Links**. Pick the source, destination and link type,
@@ -144,9 +209,28 @@ each floor. **Links** lists both incoming and outgoing routes. Select the
 specific entrance to move or delete. To change a landing, replace that
 direction. The editor never assumes which other route is its reverse.
 
+### Add desks and seats
+
+Choose **Add → Desks**. Select a team, one of the six seat
+positions and the desk count. For a row, choose **Across** or **Down** and
+the number of clear tiles between workstations. The preview shows the whole
+footprint including the chairs.
+
+Use **Choose on plan** to place the left tile of the first desk. Point,
+tap, or move with the arrow keys and press Enter. Drag to pan. **Back**
+reopens the same settings and Escape cancels. Alternatively choose
+**Use coordinates** and enter the zero-based X and Y of the first desk.
+Red outlines flag a conflict. The editor checks the path to each seat,
+standing spot, room and floor link after the entire row is in place.
+
+Select a desk or its chair. **Edit desk** changes the team or seat position.
+**Copy desks** starts a new row with that desk's settings and keeps the
+original. One undo removes the new row. The inspector counts usable seats
+on this floor without consulting live occupancy.
+
 ### Furnish a floor
 
-Choose **Furnish**. Search for a name, pick a category or use the arrow keys
+Choose **Add → Furniture**. Search for a name, pick a category or use the arrow keys
 in the catalog. On narrow screens, **Change item** returns to the list.
 The sample shows the footprint and whether people can walk on the item.
 A loose chair leaves the tile walkable. It creates no desk assignment or
@@ -187,8 +271,11 @@ meeting spot. Use the floor link tool for an elevator so it has a destination.
   zoom. Zero fits the floor. Use Pan or drag the background to move the view.
 - **Preview** checks the whole plan and lets you walk with a private marker
   using the arrows, directional controls or a tap on the neighboring tile.
-  Stepping onto stairs or an elevator follows its configured destination. This checks
-  static access only. Live occupants and meeting reservations are excluded.
+  Blue stairs and gold elevators lead to other floors. Stand next to an
+  entrance to see its direction and destination. Take one more step onto it to
+  cross. With the plan focused, use plus or minus to zoom and zero to fit.
+  The marker stays clear of the controls as you walk. Preview checks static
+  access only. Live occupants and meeting reservations are excluded.
 - **Export JSON** downloads the whole draft, including unfinished links and
   unsaved changes. **Import JSON** accepts files up to 4 MiB and checks them
   before replacement. Unrecognized fields are reported so an import cannot
@@ -199,6 +286,25 @@ no server writes. Save or export before leaving the tab or changing accounts.
 Undo history
 is local, capped at 80 edits and an estimated 12 MiB of changes. A successful
 new edit after undo replaces the redo history.
+
+### Compare a draft with the live office
+
+Use **View → Compare with live** to review an imported file, an unfinished
+plan or unsaved edits. **Refresh** fetches the latest office and revision
+together. Closing or refreshing this view leaves your edits and Undo intact.
+It cannot save, publish or move anyone.
+
+Check the entrance and new-arrival policy first. Choose an affected floor
+to see the two plans at the same scale. Orange highlights the live side
+and mint highlights the draft. Floor IDs distinguish floors with identical
+names. **Show in plan** takes you to that floor in the draft if it still exists.
+
+Expand a row to read the changes. A changed seat, landing or room can appear
+as one removal and one addition because individual objects have no stable
+IDs. Blocked tiles are grouped into continuous ranges within a single row.
+Check the layout report and walk the preview separately. The comparison
+doesn't account for live occupants or reservations, and the office may have
+changed since the revision shown.
 
 ## How furniture fits a floor
 

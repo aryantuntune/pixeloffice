@@ -304,6 +304,27 @@ describe("HR routes — greythrConnected signal", () => {
     email: "e@kalvium.com",
   };
 
+  it("distinguishes a cached response from a confirmed status while the provider is unavailable", async () => {
+    class Unavailable extends FixedConnAdapter {
+      async getStatus() { return null; }
+    }
+    const body = await statusBody(new Unavailable(true), greytHrUser);
+    expect(body).toMatchObject({ greythrConnected: true, statusConfirmed: false });
+  });
+
+  it("confirms a current read including a change from another session", async () => {
+    class Live extends FixedConnAdapter {
+      async getStatus() {
+        return {
+          status: "CHECKED_IN" as const, firstInMs: 123, lastOutMs: null, workLocation: null,
+          workLocationId: null, allowLocationSelection: false, locations: [], shiftName: null,
+        };
+      }
+    }
+    const body = await statusBody(new Live(true), greytHrUser);
+    expect(body).toMatchObject({ statusConfirmed: true, status: "CHECKED_IN", lastCheckInMs: 123 });
+  });
+
   it("reports greythrConnected:true for a connected greytHR user", async () => {
     const body = await statusBody(new FixedConnAdapter(true), greytHrUser);
     expect(body.greythrConnected).toBe(true);
@@ -325,6 +346,7 @@ describe("HR routes — greythrConnected signal", () => {
 
   it("omits greythrConnected when the adapter has no isConnected (mock)", async () => {
     const body = await statusBody(new MockGreytHrAdapter(), greytHrUser);
+    expect(body.statusConfirmed).toBe(true);
     expect(body).not.toHaveProperty("greythrConnected");
   });
 });

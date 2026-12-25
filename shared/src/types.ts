@@ -349,10 +349,31 @@ export interface ActiveGame {
    * a synthetic GamePlayer with sessionId "AI".
    */
   vsAi?: boolean;
-  /** Opaque pool action generation, renewed on each seating, rack or shot. */
+  /** Opaque action generation. Changes on each seating, pool rack or shot,
+   * and accepted board move. Stable for the duration of a ping-pong match. */
   turnId?: number;
 }
 
 /** The synthetic sessionId used for the server AI opponent in solo pool. */
 export const POOL_AI_SESSION_ID = "AI";
+
+/** Personal attendance status, transported only to the requesting session. */
+export type AttendanceStatus = "NOT_CHECKED_IN" | "CHECKED_IN" | "CHECKED_OUT";
+
+export interface AttendanceSnapshot {
+  userId: string;
+  status: AttendanceStatus;
+  /** False when a live adapter had to fall back to local information. */
+  statusConfirmed?: boolean;
+  lastActionAtMs: number | null;
+  lastCheckInMs?: number;
+  lastCheckOutMs?: number;
+  workLocation?: string;
+  shiftName?: string;
+  allowLocationSelection?: boolean;
+  locations?: { id: number; description: string }[];
+  workLocationId?: number;
+  portalUrl?: string;
+  greythrConnected?: boolean;
+}
 

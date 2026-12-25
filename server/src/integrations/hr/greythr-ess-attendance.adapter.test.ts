@@ -254,6 +254,71 @@ describe("GreytHrEssAttendanceAdapter — check-in / check-out", () => {
     expect(fetchFn).not.toHaveBeenCalled();
   });
 
+  it.each([
+    {}, { performed: true }, { performed: true, status: { signedIn: false } },
+    { action: "sign-out", performed: true, status: { signedIn: true } },
+    { ok: false, status: "CHECKED_IN", recordedAtMs: 456 },
+    { ok: true, status: "CHECKED_OUT", recordedAtMs: 456 },
+    { performed: false, alreadyDone: true, status: { signedIn: true } },
+  ])("requires a matching confirmation before recording a mark locally", async data => {
+    const sessions = storeWith("u1", "fixture");
+    const fetchFn = vi.fn(async () => jsonResponse({ success: true, data }));
+    const adapter = new GreytHrEssAttendanceAdapter({ baseUrl: BASE, sessions, fetchFn });
+    expect(await adapter.checkIn("u1", 123)).toMatchObject({ ok: false });
+    expect(fetchFn).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    {}, { signedIn: "false" }, { signedIn: null },
+    { signedIn: true, nextAction: "sign-in" },
+    { signedIn: false, allowLocationSelection: true, locations: [] },
+    { signedIn: false, locations: [null] },
+    { signedIn: false, locations: "missing" },
+  ])(
+    "does not turn an incomplete provider reply into a confirmed status", async data => {
+      const sessions = storeWith("u1", "fixture");
+      const adapter = new GreytHrEssAttendanceAdapter({
+        baseUrl: BASE, sessions, fetchFn: async () => jsonResponse({ success: true, data }),
+      });
+      expect(await adapter.getStatus("u1")).toBeNull();
+      expect(adapter.isConnected("u1")).toBe(true);
+    },
+  );
+
+  describe.each(["sign-in", "sign-out"] as const)("%s confirmations", action => {
+    const signedIn = action === "sign-in";
+    const status = { signedIn, nextAction: signedIn ? "sign-out" : "sign-in" };
+    function fixture(data: object, overflow = false) {
+      const sessions = storeWith("member", "fixture");
+      const fetchFn = vi.fn(async () => {
+        const text = JSON.stringify({ success: true, data: { action, performed: true, status, ...data } });
+        // JSON.stringify(Infinity) becomes null. Exercise the actual JSON parser.
+        return new Response(overflow ? text.replace('"overflow"', "1e999") : text);
+      });
+      const a = new GreytHrEssAttendanceAdapter({ baseUrl: BASE, sessions, fetchFn });
+      return { fetchFn, mark: () => signedIn ? a.checkIn("member", 123) : a.checkOut("member", 123) };
+    }
+
+    it("rejects a next action inconsistent with the reported state", async () => {
+      const { mark, fetchFn } = fixture({ status: { signedIn, nextAction: action } });
+      expect((await mark()).ok).toBe(false);
+      expect(fetchFn).toHaveBeenCalledOnce();
+    });
+
+    it("rejects overflowing, invalid and unusable timestamps instead of inventing a time", async () => {
+      for (const recordedAtMs of ["overflow", null, "123", -1, 9e15]) {
+        const { mark } = fixture({ recordedAtMs }, recordedAtMs === "overflow");
+        expect((await mark()).ok).toBe(false);
+      }
+    });
+
+    it("keeps a coherent result and defaults the time only when it was omitted", async () => {
+      const expected = signedIn ? "CHECKED_IN" : "CHECKED_OUT";
+      expect(await fixture({}).mark()).toEqual({ ok: true, status: expected, recordedAtMs: 123 });
+      expect(await fixture({ recordedAtMs: 456 }).mark()).toEqual({ ok: true, status: expected, recordedAtMs: 456 });
+    });
+  });
+
   it("getStatus drops the session and returns null on a 401", async () => {
     const sessions = storeWith("u1", "stale");
     const fetchFn = vi.fn(async () =>

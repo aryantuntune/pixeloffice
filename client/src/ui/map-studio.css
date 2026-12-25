@@ -170,6 +170,11 @@
 #ms-hint { color: var(--secondary); min-width: 0; overflow-wrap: anywhere; max-height: 56px; overflow: auto; }
 #ms-hint.ms-alert { color: #ffc581; }
 .ms-shell [data-id="position"] { margin-left: auto; }
+/* A wrapping hint must not shift the tile under a drag or a preview step. */
+.ms-shell:is(.ms-preview, .ms-connecting) footer { height: 58px; }
+.ms-shell:is(.ms-preview, .ms-connecting) [data-id="checks"] { display: none; }
+.ms-shell:is(.ms-preview, .ms-connecting) #ms-hint { max-height: 100%; white-space: pre-line; overscroll-behavior: contain; }
+.ms-shell:is(.ms-preview, .ms-connecting) #ms-hint:focus-visible { outline-offset: 0; }
 
 @media (max-width: 1000px), (max-height: 680px) {
   .ms-shell { width: 100vw; height: 100dvh; border: 0; border-radius: 0; }
@@ -218,6 +223,7 @@
   .ms-shell i { margin: 0 2px; }
   .ms-shell [data-id="checks"] { font-size: 12px; }
   .ms-shell footer { padding-block: 2px; line-height: 1.24; }
+  .ms-shell:is(.ms-preview, .ms-connecting) footer { height: 52px; }
   .ms-shell.ms-preview [data-tool="preview"] span { display: inline; }
   .ms-shell.ms-preview :is([data-tool="import"], [data-tool="export"]) { display: none; }
 }
@@ -238,6 +244,21 @@
    around the dialog and leave enough room for an on-screen keyboard. */
 .ms-shell .ms-tools :is([data-tool="floors"], [data-tool="add"]) { flex: none; gap: 6px; }
 .ms-shell [data-tool="add"] { background: #24433f; color: var(--mint); border-color: #3d675d; }
+.ms-shell .ms-add-menu > button {
+  display: grid;
+  text-align: left;
+  justify-content: start;
+  padding: 14px;
+  width: 100%;
+  gap: 5px;
+  margin-top: 12px;
+  min-height: auto;
+  white-space: normal;
+}
+.ms-shell .ms-add-menu > button strong { font-size: 15px; color: var(--mint); }
+.ms-shell .ms-add-menu > button span { font-weight: 400; color: var(--secondary); }
+.ms-shell .ms-desk-actions { margin-top: 16px; }
+.ms-shell .ms-desk-actions button { flex: 1; padding-inline: 6px; }
 .ms-shell .ms-sample {
   padding: 12px;
   min-height: 98px;

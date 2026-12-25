@@ -2,6 +2,9 @@ import type { Client } from "colyseus";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { POOL_AI_SESSION_ID, S2C, type ActiveGame, type PoolState } from "@pixeloffice/shared";
 import { container, initContainer } from "../container";
+import { FairPoolOpponent } from "../games/pool/pool-opponent";
+import { OfficePoolGames } from "../games/pool/pool-matches";
+import { manual } from "../games/pool/manual-queue.fixture";
 import { OfficeRoom } from "./office.room";
 
 const gameId = "lounge:pool";
@@ -10,9 +13,13 @@ const client = (sessionId: string) => ({ sessionId, send: vi.fn() }) as unknown 
 const a = client("alice"), b = client("bob");
 let room: OfficeRoom;
 let game: ActiveGame;
+let io: ReturnType<typeof manual>;
 
 beforeAll(() => initContainer({}));
 beforeEach(async () => {
+  io = manual();
+  const games = new OfficePoolGames(new FairPoolOpponent(io.defer, "medium"));
+  vi.spyOn(container.poolGames, "create").mockImplementation((wait, send) => games.create(wait, send));
   room = new OfficeRoom();
   room.setPatchRate(null);
   room.onCreate();
@@ -20,9 +27,12 @@ beforeEach(async () => {
   for (const c of [a, b]) {
     room.clients.push(c);
     await room.onJoin(c, { name: c.sessionId, department: "Design", avatarId: "ruby" });
+    Object.assign(room["players"].get(c.sessionId)!, { x: c === a ? 43 : 44, y: 20 });
   }
   room.clock.tick();
-  game = room["games"].get(gameId)!;
+  expect([...room["pools"].occupied()]).toEqual([]);
+  vi.mocked(a.send).mockClear();
+  vi.mocked(b.send).mockClear();
 });
 afterEach(() => {
   room.onDispose();
@@ -31,12 +41,17 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+function start(mode?: "ai") {
+  room["handleJoinGame"](a, { gameId, mode });
+  [game] = room["pools"].occupied();
+}
+
 function solo() {
-  room["handleJoinGame"](a, { gameId, mode: "ai" });
+  start("ai");
   const timeout = vi.spyOn(room.clock, "setTimeout");
   room["handleGameInput"](a, { gameId, turnId: game.turnId, input: shot });
   expect(game.state).toMatchObject({ currentTurn: POOL_AI_SESSION_ID });
-  const timer = room["poolAiTimers"].get(gameId)!;
+  const timer = timeout.mock.results.at(-1)!.value;
   expect(timer).toBeDefined();
   const fire = timeout.mock.calls.at(-1)![0];
   return { timer, fire, clear: vi.spyOn(timer, "clear") };
@@ -44,7 +59,7 @@ function solo() {
 
 describe("pool transitions in the room", () => {
   it("ignores unrelated Leave, rematch and invalid shot without interrupting an AI turn", () => {
-    const { timer, fire, clear } = solo();
+    const { fire, clear } = solo();
     const turnId = game.turnId;
     const before = structuredClone(game);
     room["handleLeaveGame"](b, { gameId });
@@ -54,16 +69,39 @@ describe("pool transitions in the room", () => {
     }
     expect(game).toEqual(before);
     expect(clear).not.toHaveBeenCalled();
-    expect(room["poolAiTimers"].get(gameId)).toBe(timer);
+    expect(room["pools"].seat(a.sessionId)).toBe(gameId);
     fire();
+    expect(game.turnId).toBe(turnId);
+    expect(io.flush()).toBeGreaterThan(1);
     expect(game.turnId).not.toBe(turnId);
     const after = game.state;
     fire();
+    expect(io.flush()).toBe(0);
     expect(game.state).toBe(after);
   });
 
+  it("keeps a solo replay with the seated human and cancels work after the delay fires", () => {
+    const gameUpdate = ([type]: unknown[]) => type === S2C.GAME_UPDATE;
+    const stranger = vi.mocked(b.send);
+    const human = vi.mocked(a.send);
+    stranger.mockClear();
+    human.mockClear();
+    const { fire, clear } = solo();
+    expect(human.mock.calls.filter(gameUpdate)).toHaveLength(2);
+    expect(game.state).not.toHaveProperty("trajectory");
+    expect(stranger.mock.calls.filter(gameUpdate)).toHaveLength(0);
+    fire();
+    room["handleJoinGame"](b, { gameId });
+    const rack = game.state;
+    expect(io.flush()).toBe(0);
+    expect(clear).toHaveBeenCalledOnce();
+    expect(room["pools"].seat(b.sessionId)).toBe(gameId);
+    expect(game.state).toBe(rack);
+    expect(game.vsAi).toBe(false);
+  });
+
   it("accepts a single in-place switch without transient leave, re-lock or second seat", () => {
-    room["handleJoinGame"](a, { gameId });
+    start();
     const turnId = game.turnId;
     const manual = vi.spyOn(container.presence, "setManual");
     const updates = vi.mocked(a.send);
@@ -75,12 +113,16 @@ describe("pool transitions in the room", () => {
     expect(manual).not.toHaveBeenCalled();
     expect(updates).toHaveBeenCalledOnce();
     expect(updates).toHaveBeenCalledWith(S2C.GAME_UPDATE, { game });
+    // This tile reaches the second table, so the existing seat is the only veto.
+    Object.assign(room["players"].get(a.sessionId)!, { x: 38, y: 20 });
+    expect(room["layout"].interactions.get(room["players"].get(a.sessionId)!.floorId!)!
+      .gameAt("lounge:ping-pong", { x: 38, y: 20 })).toBeDefined();
     room["handleJoinGame"](a, { gameId: "lounge:ping-pong" });
-    expect(room["games"].get("lounge:ping-pong")?.player1).toBeNull();
+    expect(room["tables"].seat(a.sessionId)).toBeUndefined();
   });
 
   it("honors a friend who joined first and drops delayed solo choices, shots and rematches", () => {
-    room["handleJoinGame"](a, { gameId });
+    start();
     const waiting = game.turnId;
     room["handleJoinGame"](b, { gameId });
     const first = game.turnId;
@@ -102,20 +144,63 @@ describe("pool transitions in the room", () => {
     expect(game.status).toBe("waiting");
   });
 
-  it("isolates a broken spectator without disturbing a seated pair", async () => {
-    room["handleJoinGame"](a, { gameId });
+  it("sends a full-table notice without exposing the game or disturbing a seated pair", async () => {
+    start();
     room["handleJoinGame"](b, { gameId });
     const spectator = client("watcher");
     room.clients.push(spectator);
     await room.onJoin(spectator, { name: "Watcher", department: "Design", avatarId: "ruby" });
+    Object.assign(room["players"].get(spectator.sessionId)!, { x: 45, y: 20 });
     room.clock.tick();
     const initial = structuredClone(game);
     const send = vi.mocked(spectator.send);
+    expect(send).not.toHaveBeenCalledWith(S2C.GAME_UPDATE, { game: expect.objectContaining({ id: gameId }) });
     send.mockClear();
     send.mockImplementation(() => { throw new Error("disconnected"); });
     room["handleJoinGame"](spectator, { gameId });
-    expect(send).toHaveBeenCalledWith(S2C.GAME_UPDATE, { game });
+    expect(send).toHaveBeenCalledWith(S2C.TOAST, expect.anything());
+    expect(send).not.toHaveBeenCalledWith(S2C.GAME_UPDATE, expect.anything());
     expect(game).toEqual(initial);
+    room["handleGameInput"](a, { gameId, input: shot });
+    expect(send).not.toHaveBeenCalledWith(S2C.GAME_UPDATE, expect.anything());
+  });
+
+  it("delivers a shot to the other seat through a send failure and dismisses each player on exit", () => {
+    start();
+    expect(b.send).not.toHaveBeenCalledWith(S2C.GAME_UPDATE, expect.anything());
+    room["handleJoinGame"](b, { gameId });
+    const first = vi.mocked(a.send), second = vi.mocked(b.send);
+    first.mockClear().mockImplementationOnce(() => { throw Error("closed"); });
+    second.mockClear();
+    room["handleGameInput"](a, { gameId, input: shot });
+    for (const send of [first, second]) {
+      expect(send).toHaveBeenCalledWith(S2C.GAME_UPDATE, {
+        game: expect.objectContaining({ state: expect.objectContaining({ trajectory: expect.any(Array) }) }),
+      });
+    }
+    expect(room.broadcast).not.toHaveBeenCalledWith(S2C.GAME_UPDATE, expect.anything());
+    room["handleLeaveGame"](a, { gameId });
+    expect(first).toHaveBeenCalledWith(S2C.GAME_UPDATE, {
+      game: expect.objectContaining({ status: "gameover", player1: null, winnerSessionId: b.sessionId }),
+    });
+    first.mockClear();
+    room["handleLeaveGame"](b, { gameId });
+    expect(second).toHaveBeenCalledWith(S2C.GAME_UPDATE, {
+      game: expect.objectContaining({ status: "idle", player1: null, player2: null }),
+    });
+    expect(first).not.toHaveBeenCalledWith(S2C.GAME_UPDATE, expect.anything());
+    expect([...room["pools"].occupied()]).toEqual([]);
+  });
+
+  it("cannot create a pool record from an unknown id or a player already playing another game", () => {
+    room["handleJoinGame"](a, { gameId: "other:pool" });
+    const player = room["players"].get(a.sessionId)!;
+    Object.assign(player, { x: 38, y: 20 });
+    room["handleJoinGame"](a, { gameId: "lounge:ping-pong" });
+    Object.assign(player, { x: 43, y: 20 });
+    room["handleJoinGame"](a, { gameId, mode: "ai" });
+    expect(room["tables"].seat(a.sessionId)).toBe("lounge:ping-pong");
+    expect([...room["pools"].occupied()]).toEqual([]);
   });
 
   it("cancels on takeover and protects a later timer at the same station", () => {
@@ -130,17 +215,16 @@ describe("pool transitions in the room", () => {
     const turn = game.turnId;
     prior.fire();
     expect(game.turnId).toBe(turn);
-    expect(room["poolAiTimers"].get(gameId)).toBe(current.timer);
+    expect([...room["pools"].occupied()]).toEqual([game]);
     expect(current.clear).not.toHaveBeenCalled();
     room.onLeave(a);
     expect(current.clear).toHaveBeenCalledOnce();
-    expect(room["poolAiTimers"].size).toBe(0);
+    expect([...room["pools"].occupied()]).toEqual([]);
     expect(game.status).toBe("idle");
   });
 
-  it.each(["record", "generation", "state", "turn", "disposal"])("rejects stale callbacks after %s changes", reason => {
+  it.each(["generation", "state", "turn", "disposal"])("rejects stale callbacks after %s changes", reason => {
     const { fire, clear } = solo();
-    if (reason === "record") room["games"].set(gameId, { ...game });
     if (reason === "generation") game.turnId = game.turnId! + 1;
     if (reason === "state") game.state = structuredClone(game.state);
     if (reason === "turn") (game.state as PoolState).currentTurn = a.sessionId;
@@ -150,8 +234,8 @@ describe("pool transitions in the room", () => {
     }
     const before = structuredClone(game);
     fire();
+    io.flush();
     expect(game).toEqual(before);
-    expect(room["games"].get(gameId)).toEqual(before);
-    expect(room["poolAiTimers"].size).toBe(0);
+    expect([...room["pools"].occupied()]).toEqual(reason === "disposal" ? [] : [before]);
   });
 });

@@ -1,0 +1,39 @@
+.ms-drafts .ms-publish {
+  border-block: 1px solid var(--line);
+  margin-top: 16px;
+  padding: 12px 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.ms-shell .ms-drafts .ms-publish :is(h3, p) { flex-basis: 100%; margin: 0; }
+.ms-shell .ms-drafts .ms-publish h3 { font: 600 14px/1.4 "Segoe UI", system-ui, sans-serif; text-transform: none; }
+.ms-drafts .ms-figures ~ details { margin-top: 10px; font-size: 13px; }
+.ms-shell .ms-drafts .ms-figures ~ details summary { display: list-item; padding: 6px 0; cursor: pointer; }
+.ms-drafts .ms-publish button:first-of-type { color: var(--mint); }
+.ms-shell .ms-figures {
+  width: 100%;
+  table-layout: fixed;
+  border-collapse: collapse;
+  margin-top: 16px;
+  font-size: 13px;
+  text-align: left;
+  user-select: text;
+}
+.ms-figures :is(th, td) {
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--line);
+  vertical-align: top;
+  text-align: start;
+  white-space: pre-wrap;
+}
+.ms-figures th:first-child { width: 28%; padding-left: 0; }
+.ms-figures th { color: var(--secondary); font-weight: 500; }
+.ms-figures tr > :last-child { background: #20352f; }
+.ms-figures thead th:last-child { color: var(--mint); font-weight: 650; }
+.ms-figures thead th { border-bottom-color: #485466; }
+.ms-figures small { display: block; color: var(--secondary); font-size: 12px; }
+@media (max-width: 440px) {
+  .ms-figures :is(th, td) { padding: 7px 5px; }
+  .ms-drafts .ms-figures ~ .ms-draft-row button { flex: 1 0 auto; min-height: 44px; }
+}
