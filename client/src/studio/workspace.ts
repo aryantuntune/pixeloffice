@@ -7,6 +7,9 @@ import { shell } from "./chrome";
 import { usableSeats } from "./desks";
 import { openDesks } from "./desk-dialog";
 import type { Placement, PlacementEdit, PlacementPreview } from "./placement";
+import { DraftSession } from "./drafts";
+import { HttpDraftStore } from "./draft-http";
+import { openDrafts } from "./draft-dialog";
 import { openFloors } from "./floor-dialog";
 import { LinkPlacement } from "./floor-link";
 import { readPlanFile, StudioDocument, UnsupportedPlanField } from "./document";
@@ -66,7 +69,10 @@ export function mountWorkspace(parent: HTMLElement, options: MapStudioOptions): 
   let link: LinkPlacement | undefined;
   let problems: BuildingValidationError[] = [];
   let pending: AbortController | undefined;
-  let imported = false;
+  const storage = new HttpDraftStore(options.storage.base, options.storage.token);
+  const drafts = new DraftSession(storage);
+  let draftPanel: ReturnType<typeof openDrafts> | undefined;
+  let interrupted = false;
   let destroyed = false;
   let generation = 0;
 
@@ -208,7 +214,10 @@ export function mountWorkspace(parent: HTMLElement, options: MapStudioOptions): 
     empty.hidden = true;
     modal.classList.remove("ms-loading");
     part("name").textContent = plan.name;
-    part("state").textContent = doc.dirty ? "Unsaved edits" : imported ? "Imported copy" : "Local copy";
+    const source = drafts.source;
+    part("state").textContent = doc.dirty ? "Unsaved edits" : source?.origin === "live" ? "Live v" + source.activeRevision :
+      source?.base ? "Draft " + source.base.draftRevision :
+      source?.origin === "file" ? "Imported copy" : "Local copy";
     part("state").classList.toggle("ms-alert", doc.dirty);
     tool("undo").disabled = !doc.canUndo;
     tool("redo").disabled = !doc.canRedo;
@@ -244,7 +253,7 @@ export function mountWorkspace(parent: HTMLElement, options: MapStudioOptions): 
     modal.classList.toggle("ms-connecting", active);
     part("trip").hidden = !active;
     checks.disabled = active || !problems.length;
-    for (const id of ["import", "export", "preview", "add"]) tool(id).disabled = active;
+    for (const id of ["drafts", "import", "export", "preview", "add"]) tool(id).disabled = active;
     guides.open = false;
     drawer(false);
   }
@@ -381,9 +390,10 @@ export function mountWorkspace(parent: HTMLElement, options: MapStudioOptions): 
         if (doc?.dirty && !confirm("Replace your unsaved edits with this local office?")) return false;
         generation++;
         doc = fresh;
-        imported = false;
+        drafts.local(doc, "new");
+        interrupted = false;
         sync();
-        message("New local office. Export a copy to keep it.");
+        message("New local office. Save a draft or export a copy.");
         return true;
       },
       connect(options) {
@@ -468,7 +478,7 @@ export function mountWorkspace(parent: HTMLElement, options: MapStudioOptions): 
     const active = !!preview;
     modal.classList.toggle("ms-preview", active);
     find(".ms-pad").hidden = !active;
-    for (const name of ["import", "export", "floors", "add"]) tool(name).disabled = active;
+    for (const name of ["drafts", "import", "export", "floors", "add"]) tool(name).disabled = active;
     const label = active ? "Exit preview" : "Preview";
     const toggle = tool("preview");
     toggle.setAttribute("aria-label", label);
@@ -497,9 +507,9 @@ export function mountWorkspace(parent: HTMLElement, options: MapStudioOptions): 
     part("retry").hidden = true;
     part("new").hidden = true;
     try {
-      const raw = await options.load(controller.signal);
+      const raw = await storage.active(controller.signal);
       if (!destroyed && generation === request) {
-        doc = new StudioDocument(raw);
+        doc = drafts.live(raw);
         sync();
       }
     } catch (error) {
@@ -520,7 +530,7 @@ export function mountWorkspace(parent: HTMLElement, options: MapStudioOptions): 
   upload.onchange = async () => {
     const file = upload.files?.[0];
     upload.value = "";
-    if (!file || preview || picking() || placementPanel?.open || floorPanel?.open) return;
+    if (!file || preview || picking() || placementPanel?.open || floorPanel?.open || draftPanel) return;
     const current = doc?.plan;
     const epoch = ++generation;
     pending?.abort();
@@ -528,11 +538,12 @@ export function mountWorkspace(parent: HTMLElement, options: MapStudioOptions): 
     try {
       if (file.size > LAYOUT_LIMITS.bytes) throw new Error("Choose a file up to 4 MiB.");
       const text = await file.text();
-      if (destroyed || !modal.open || preview || picking() || placementPanel?.open || floorPanel?.open || doc?.plan !== current || epoch !== generation) return;
+      if (destroyed || !modal.open || preview || picking() || placementPanel?.open || floorPanel?.open || draftPanel || doc?.plan !== current || epoch !== generation) return;
       const next = new StudioDocument(readPlanFile(text));
       if (doc?.dirty && !confirm("Replace your unsaved edits with this file?")) return;
       doc = next;
-      imported = true;
+      drafts.local(doc, "file");
+      interrupted = false;
       sync();
       message("Imported a local copy. The live office is unchanged.");
     } catch (error) { if (epoch === generation) warn(error); }
@@ -548,6 +559,30 @@ export function mountWorkspace(parent: HTMLElement, options: MapStudioOptions): 
     window.setTimeout(() => URL.revokeObjectURL(url), 1500);
   }
   tool("export").onclick = () => { if (!preview) exportCopy(); };
+
+  function manageDrafts() {
+    if (destroyed || pending || preview || picking() || draftPanel || placementPanel?.open || floorPanel?.open || !modal.open) return;
+    generation++;
+    cancelGesture();
+    setMode("select");
+    draftPanel = openDrafts(modal, storage, drafts, {
+      exportCopy,
+      accept(next, note) {
+        interrupted = false;
+        const same = doc === next;
+        doc = next;
+        sync(same ? floor.id : undefined, same && selected ? itemKey(selected) : undefined);
+        message(note);
+      },
+      closed(uncertain) {
+        draftPanel = undefined;
+        if (uncertain) interrupted = true;
+        if (interrupted) message("Save unconfirmed. Export a copy and check the latest draft before saving again.", true);
+      },
+    });
+  }
+  tool("drafts").onclick = manageDrafts;
+  tool("drafts").setAttribute("aria-haspopup", "dialog");
 
   picker.onchange = () => {
     const next = doc && floorById(doc.plan, picker.value);
@@ -606,6 +641,11 @@ export function mountWorkspace(parent: HTMLElement, options: MapStudioOptions): 
       else if (preview) togglePreview();
       else if (modal.classList.contains("ms-expanded")) drawer(false);
       else handle.close();
+      return;
+    }
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
+      e.preventDefault();
+      manageDrafts();
       return;
     }
     if (!doc || e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement) return;
@@ -673,10 +713,12 @@ export function mountWorkspace(parent: HTMLElement, options: MapStudioOptions): 
       options.onOpenChange(true);
       if (!doc) void load();
       else surface.setFloor(floor, true);
+      if (interrupted) message("Save unconfirmed. Check the latest draft before saving again.", true);
       canvas.focus();
     },
     close() {
       if (!modal.open) return;
+      draftPanel?.close();
       floorPanel?.close();
       placementPanel?.close();
       placementPanel = undefined;
@@ -700,6 +742,7 @@ export function mountWorkspace(parent: HTMLElement, options: MapStudioOptions): 
       destroyed = true;
       handle.close();
       pending?.abort();
+      drafts.cancel();
       window.removeEventListener("beforeunload", leave);
       surface.destroy();
       modal.remove();

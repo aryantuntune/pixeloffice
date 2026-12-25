@@ -1,9 +1,3 @@
-// ---------------------------------------------------------------------------
-// WhiteboardService — per-board Excalidraw element storage: isolation, version
-// reconciliation (last-writer-wins), clear, and the memory cap (tombstone
-// pruning). State transitions for the collaborative whiteboard.
-// ---------------------------------------------------------------------------
-
 import { describe, it, expect } from "vitest";
 import { WhiteboardService, WB_MAX_ELEMENTS } from "./whiteboard.service";
 import type { WhiteboardElement } from "@pixeloffice/shared";
@@ -82,15 +76,60 @@ describe("WhiteboardService", () => {
     expect(wb.elements("Engineering")[0].version).toBe(1);
   });
 
-  it("prunes deleted tombstones first once past the cap", () => {
+  it("deeply detaches input, results and snapshots, including nested points", () => {
     const wb = new WhiteboardService();
-    // Seed one deleted element, then fill past the cap with live ones.
-    wb.applyElements("Engineering", [el("ghost", 1, { isDeleted: true })]);
-    const batch: WhiteboardElement[] = [];
-    for (let i = 0; i < WB_MAX_ELEMENTS; i++) batch.push(el(`live${i}`));
-    wb.applyElements("Engineering", batch);
-    const ids = wb.elements("Engineering").map((e) => e.id);
-    expect(ids).toHaveLength(WB_MAX_ELEMENTS);
-    expect(ids).not.toContain("ghost"); // tombstone pruned, live elements kept
+    const points = [[1, 2], [3, 4]];
+    const [applied] = wb.applyElements("Design", [el("line", 1, { points })]);
+    points[0][0] = 99;
+    for (const result of [applied, wb.elements("Design")[0], wb.snapshot("Design")[0][0]]) {
+      expect(result.points).toEqual([[1, 2], [3, 4]]);
+      (result.points as number[][])[1][1] = 99;
+    }
+    expect(wb.elements("Design")[0].points).toEqual([[1, 2], [3, 4]]);
+  });
+
+  it("rejects a malformed loser without changing any winner", () => {
+    const wb = new WhiteboardService();
+    wb.applyElements("HR", [el("a", 3)]);
+    expect(() => wb.applyElements("HR", [el("b"), el("a", 2, { y: NaN })])).toThrow("invalid");
+    expect(wb.elements("HR")).toEqual([el("a", 3)]);
+  });
+
+  it("budgets the net delta of final winners, even with duplicate IDs and ties", () => {
+    const wb = new WhiteboardService(533); // 402-byte winner + 131-byte reserved record
+    const large = { text: "z".repeat(300) };
+    wb.applyElements("Design", [el("a"), el("b", 1, large)]);
+    const win = el("a", 2, { ...large, versionNonce: 91 });
+    expect(wb.applyElements("Design", [
+      el("a", 2, { versionNonce: 90 }), el("b", 3, large), win, el("b", 4), el("a", 1),
+    ])).toEqual([win, el("b", 4)]);
+    expect(() => wb.applyElements("Design", [el("a", 3, large), el("b", 5, large)])).toThrow("capacity");
+    expect(wb.elements("Design")).toEqual([win, el("b", 4)]);
+  });
+
+  it("allows deletion on a byte-full board and keeps only the version floor", () => {
+    const wb = new WhiteboardService(131);
+    wb.applyElements("HR", [el("a")]);
+    expect(() => wb.applyElements("HR", [el("b")])).toThrow("capacity");
+    const deleted = el("a", 8, { isDeleted: true, versionNonce: 5, text: "private".repeat(100) });
+    expect(wb.applyElements("HR", [deleted])).toEqual([{ id: "a", version: 8, versionNonce: 5, isDeleted: true }]);
+    expect(wb.applyElements("HR", [el("a", 7), el("a", 8, { versionNonce: 4 })])).toEqual([]);
+    expect(wb.applyElements("HR", [el("a", 9)])).toEqual([el("a", 9)]);
+  });
+
+  it("never evicts a live shape or a tombstone at the record cap", () => {
+    const wb = new WhiteboardService();
+    expect(wb.snapshot("Engineering")).toEqual([[]]);
+    for (let i = 0; i < WB_MAX_ELEMENTS; i += 500) {
+      wb.applyElements("Engineering", Array.from({ length: 500 }, (_, j) => el("live" + (i + j))));
+    }
+    expect(wb.snapshot("Engineering").map(chunk => chunk.length)).toEqual(Array(20).fill(400));
+    expect(() => wb.applyElements("Engineering", [el("live3", 2), el("extra")])).toThrow("capacity");
+    expect(wb.elements("Engineering")[3].version).toBe(1);
+    wb.applyElements("Engineering", [el("live3", 4, { isDeleted: true })]);
+    expect(() => wb.applyElements("Engineering", [el("extra")])).toThrow("capacity");
+    expect(wb.applyElements("Engineering", [el("live3", 3)])).toEqual([]);
+    wb.clear("Engineering");
+    expect(wb.applyElements("Engineering", [el("extra")])).toEqual([el("extra")]);
   });
 });
