@@ -7,6 +7,21 @@ const self: PlayerSnapshot = {
   dir: "up", x: 3, y: 4, presence: PresenceState.AVAILABLE, source: "SYSTEM",
 };
 
+it("does not wake HUD subscribers for unchanged position/facing wire poses", () => {
+  const store = new Store(self.sessionId);
+  store.upsertPlayer(self);
+  const updates: string[] = [];
+  store.subscribe(() => updates.push(store.self()!.dir));
+  store.movePlayer(self.sessionId, self.x, self.y, "up", false);
+  store.movePlayer(self.sessionId, self.x, self.y, "up", true);
+  expect(updates).toEqual([]);
+  store.movePlayer(self.sessionId, self.x, self.y, "right", false);
+  expect(updates).toEqual(["right"]);
+  store.movePlayer(self.sessionId, self.x + 1, self.y, "right", true);
+  store.movePlayer(self.sessionId, self.x + 1, self.y, "right", false);
+  expect(updates).toEqual(["right", "right"]);
+});
+
 it("drops a vacated table and ignores game snapshots for unrelated seats", () => {
   const store = new Store(self.sessionId);
   const game = {
