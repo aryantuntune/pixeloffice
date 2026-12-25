@@ -12,6 +12,36 @@ const entry = fileURLToPath(new URL("../index.ts", import.meta.url));
 const loader = createRequire(import.meta.url).resolve("tsx/cjs");
 
 describe("actual server admission preflight", () => {
+  it("actual zero-config entry fails nonzero on an occupied listener port", async () => {
+    const root = mkdtempSync(join(tmpdir(), "pixeloffice-bind-demo-"));
+    const cwd = join(root, "cwd"); mkdirSync(cwd);
+    const guard = createServer(socket => socket.destroy());
+    await new Promise<void>(resolve => guard.listen(0, "127.0.0.1", resolve));
+    const port = (guard.address() as AddressInfo).port;
+    try {
+      const child = spawn(process.execPath, ["--require", loader, entry], {
+        cwd, env: { PORT: String(port), NPC_COUNT: "0", SystemRoot: process.env.SystemRoot },
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+      let stdout = "", stderr = "";
+      child.stdout?.on("data", chunk => { stdout += String(chunk); });
+      child.stderr?.on("data", chunk => { stderr += String(chunk); });
+      const exit = await new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((resolve, reject) => {
+        const timer = setTimeout(() => { child.kill("SIGKILL"); reject(Error("Failed bind did not terminate")); }, 15000);
+        child.once("error", error => { clearTimeout(timer); reject(error); });
+        child.once("close", (code, signal) => { clearTimeout(timer); resolve({ code, signal }); });
+      });
+      expect(exit).toEqual({ code: 1, signal: null });
+      expect(stderr).toContain("Server could not bind its listener; check the configured port.");
+      expect(stdout).not.toContain("listening on all interfaces");
+      expect(stdout).toContain("clean shutdown complete");
+      expect(guard.listening).toBe(true);
+    } finally {
+      await new Promise<void>(resolve => guard.close(() => resolve()));
+      rmSync(root, { recursive: true, force: true });
+    }
+  }, 20000);
+
   it.each([
     [{ OFFICE_DEPLOYMENT_PROFILE: "enterprise" }, "Enterprise mode requires authenticated entry"],
     [{ OFFICE_DEPLOYMENT_PROFILE: "fixture-private-profile" }, "OFFICE_DEPLOYMENT_PROFILE must be demo or enterprise"],

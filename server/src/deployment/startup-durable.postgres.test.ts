@@ -10,9 +10,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Client } from "pg";
+import { buildDefaultBuilding } from "@pixeloffice/shared";
 import { describe, expect, it } from "vitest";
 import { Database, MIGRATION_LOCK_KEY } from "../persistence/database";
 import { PostgresLayoutStore } from "../maps/postgres-layout-store";
+import { VersionedLayouts } from "../maps/layout-repository";
 import { verifiedEnterpriseFixture } from "./enterprise-postgres.fixture";
 import { runWithoutRedis } from "./disabled-calendar-redis.fixture";
 
@@ -105,6 +107,138 @@ describe.skipIf(!url)("actual durable enterprise startup under held PostgreSQL r
   it.each(["migration", "identity", "layout"] as const)("refuses held %s startup before listening", async phase => {
     await runEntry(phase);
   }, 45000);
+});
+
+
+// Unlike the resource-lock cases above, these tests prove a durable layout
+// registration was created and the failed listener retires only its own token.
+function startBindEntry(cwd: string, port: number, syntheticIssuerPort: number) {
+  const child = spawn(process.execPath, ["--require", loader, entry], {
+    cwd, stdio: ["ignore", "pipe", "pipe"],
+    env: {
+      OFFICE_DEPLOYMENT_PROFILE: "enterprise", DATABASE_URL: url!, AUTO_MIGRATE: "true",
+      AUTH_REQUIRED: "true", TRUST_PROXY: "true", JWT_SECRET: secret,
+      PORT: String(port), NPC_COUNT: "0", SystemRoot: process.env.SystemRoot,
+      OIDC_ENABLED: "true", OIDC_ISSUER: `https://127.0.0.1:${syntheticIssuerPort}/realm`,
+      OIDC_CLIENT_ID: "fixture-bind-company", OIDC_CLIENT_SECRET: "fixture-bind-only",
+      OIDC_REQUIRED_ASSIGNMENT: "staff", OAUTH_REDIRECT_BASE: "https://office.example.invalid",
+    },
+  });
+  let stdout = "", stderr = "";
+  child.stdout?.on("data", bytes => { stdout += String(bytes); });
+  child.stderr?.on("data", bytes => { stderr += String(bytes); });
+  const closed = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((resolve, reject) => {
+    child.once("error", reject);
+    child.once("close", (code, signal) => resolve({ code, signal }));
+  });
+  // An early spawn error is observed even while a readiness poll is in flight.
+  void closed.catch(() => {});
+  async function wait(ms: number) {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([closed, new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(Error("Disposable startup child did not terminate")), ms);
+      })]);
+    } finally { clearTimeout(timer); }
+  }
+  return {
+    child, wait,
+    logs: () => ({ stdout, stderr }),
+    async cleanup() {
+      if (child.exitCode === null && child.signalCode === null) child.kill("SIGTERM");
+      try { await wait(6000); }
+      catch {
+        if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+        await wait(3000);
+      }
+    },
+  };
+}
+
+async function bindFailure(mode: "occupied" | "unrelated" | "invalid") {
+  const config = await verifiedEnterpriseFixture(url!, "startup");
+  const db = Database.fromEnv({ OFFICE_DEPLOYMENT_PROFILE: "enterprise", DATABASE_URL: url!, AUTO_MIGRATE: "true" })!;
+  const inspector = new Client(config);
+  inspector.on("error", () => {});
+  const root = mkdtempSync(join(tmpdir(), "pixeloffice-durable-bind-"));
+  const cwd = join(root, "cwd"); mkdirSync(cwd);
+  const guard = createServer(socket => socket.destroy());
+  let guardOpen = false;
+  let ownSentinel: VersionedLayouts | undefined;
+  let failed: ReturnType<typeof startBindEntry> | undefined, retry: ReturnType<typeof startBindEntry> | undefined;
+  try {
+    await db.migrate();
+    const store = new PostgresLayoutStore(db);
+    await store.migrate();
+    await inspector.connect();
+    const tokens = async (): Promise<string[]> =>
+      (await inspector.query<{ token: string }>("SELECT token FROM office_layout_processes ORDER BY token")).rows.map(row => row.token);
+    // This is the dedicated disposable database only. Never reset unknown rows
+    // to arrange a passing test: unexpected records fail the fixture.
+    expect(await tokens()).toEqual([]);
+    if (mode === "unrelated") {
+      const sentinel = new VersionedLayouts(store);
+      await sentinel.initialize(buildDefaultBuilding());
+      ownSentinel = sentinel;
+    }
+    const before = await tokens();
+    expect(before).toHaveLength(mode === "unrelated" ? 1 : 0);
+    await new Promise<void>(resolve => guard.listen(0, "127.0.0.1", resolve));
+    guardOpen = true;
+    const guardedPort = (guard.address() as AddressInfo).port;
+    failed = startBindEntry(cwd, mode === "invalid" ? 65536 : guardedPort, guardedPort);
+    expect(await failed.wait(35000)).toEqual({ code: 1, signal: null });
+    const { stdout, stderr } = failed.logs();
+    expect(stdout).toContain("using PostgreSQL user storage");
+    expect(stdout).not.toContain("listening on all interfaces");
+    expect(stderr).toContain("Server could not bind its listener; check the configured port.");
+    expect(stdout).toContain("clean shutdown complete");
+    expect(stderr).not.toContain("incomplete drain");
+    for (const value of [url!, config.password as string, secret, "fixture-bind-only"]) {
+      expect(stdout + stderr).not.toContain(value);
+    }
+    expect(guard.listening).toBe(true);
+    expect(await tokens()).toEqual(before);
+    if (mode === "occupied") {
+      await new Promise<void>(resolve => guard.close(() => resolve()));
+      guardOpen = false;
+      // Retry the exact formerly occupied port against the unchanged DB.
+      // A stale registration would now foil sole publication authority.
+      retry = startBindEntry(cwd, guardedPort, guardedPort);
+      const deadline = Date.now() + 30_000;
+      for (;;) {
+        if (retry.child.exitCode !== null || retry.child.signalCode !== null) throw Error("Retry child did not start");
+        const response = await fetch(`http://127.0.0.1:${guardedPort}/api/ready`, { signal: AbortSignal.timeout(1500) }).catch(() => null);
+        if (response?.status === 200) break;
+        if (Date.now() >= deadline) throw Error("Retry child did not become ready");
+        await new Promise(resolve => setTimeout(resolve, 100));
+      }
+      expect(await tokens()).toHaveLength(1);
+      retry.child.kill("SIGTERM");
+      expect(await retry.wait(15000)).toEqual({ code: 0, signal: null });
+      expect(await tokens()).toEqual([]);
+    }
+  } finally {
+    await failed?.cleanup();
+    await retry?.cleanup();
+    if (guardOpen) await new Promise<void>(resolve => guard.close(() => resolve()));
+    if (ownSentinel) {
+      // Retire only the exact confirmed registration created by this test.
+      ownSentinel.stopWrites();
+      try { await ownSentinel.releaseProcess(); }
+      finally { await inspector.end().catch(() => {}); await db.end(); rmSync(root, { recursive: true, force: true }); }
+    } else {
+      await inspector.end().catch(() => {});
+      await db.end();
+      rmSync(root, { recursive: true, force: true });
+    }
+  }
+}
+
+describe.skipIf(!url)("actual durable enterprise listener bind failure", () => {
+  it("refuses an occupied port, retires its own registration and successfully retries with sole authority", () => bindFailure("occupied"), 65_000);
+  it("preserves an unrelated confirmed process token on occupied-port startup failure", () => bindFailure("unrelated"), 50_000);
+  it("retires its own registration after a synchronous invalid listener port exception", () => bindFailure("invalid"), 50_000);
 });
 
 

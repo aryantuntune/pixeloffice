@@ -64,7 +64,10 @@ const expectations = {
   ],
   "src/deployment/admission-gate.test.ts": ["blocks actual HTTP, matchmaking and raw websocket upgrades", "lingering open permit"],
   "src/deployment/startup-durable.postgres.test.ts": ["held migration startup", "held identity startup", "held layout startup",
-    "company-only durable startup with disabled Calendar never connects to Redis"],
+    "company-only durable startup with disabled Calendar never connects to Redis",
+    "refuses an occupied port, retires its own registration and successfully retries with sole authority",
+    "preserves an unrelated confirmed process token on occupied-port startup failure",
+    "retires its own registration after a synchronous invalid listener port exception"],
 };
 const fixture = () => ({
   success: true, numTotalTests: 12, numPendingTests: 0, numTodoTests: 0, numFailedTests: 0,
@@ -93,6 +96,9 @@ test("accepts only a report which includes all named real PostgreSQL cases", () 
   const grantCases=replacedGrantSchema.testResults.find(file=>file.name.endsWith("owned-calendar-grant-schema.postgres.test.ts")).assertionResults;
   grantCases[1]={...grantCases[0]};
   assert.throws(()=>verifyPostgresReport(replacedGrantSchema),/Missing executed/);
+  const missingBind = fixture();
+  missingBind.testResults.find(file => file.name.endsWith("startup-durable.postgres.test.ts")).assertionResults.pop();
+  assert.throws(() => verifyPostgresReport(missingBind), /Missing executed/);
   const incompleteBound = fixture();
   incompleteBound.testResults.find(file => file.name.endsWith("bound-office-authority-storage.postgres.test.ts")).assertionResults.pop();
   assert.throws(() => verifyPostgresReport(incompleteBound), /Missing executed/);
