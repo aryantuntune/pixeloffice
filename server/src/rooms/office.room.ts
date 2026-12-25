@@ -17,13 +17,13 @@
 
 import { ClientState, ErrorCode, Room, ServerError, type Client } from "colyseus";
 import type { Arrival, Occupancy } from "../maps/arrival.service";
+import { matchesView, validStep } from "../maps/movement";
 import {
   C2S,
   EMOTES,
   S2C,
   AVATAR_IDS,
   DEPARTMENTS,
-  isWalkable,
   portalAt,
   PresenceState,
   type AvatarId,
@@ -296,7 +296,8 @@ export class OfficeRoom extends Room {
     return {
       people,
       meetings: this.meetingSlots.destinations(),
-      games: [...this.games.values(), ...this.tables.occupied()].filter(g => g.player1 || g.player2).map(g => g.type),
+      games: [...this.games.values(), ...this.tables.occupied()].filter(g => g.player1 || g.player2)
+        .map(g => this.layout.findStation(g.id) ?? g.type),
       boards: container.boards.dependencies(this),
     };
   }
@@ -827,26 +828,18 @@ export class OfficeRoom extends Room {
     const map = this.floors.get(floorId);
     if (!map) return;
 
-    const x = payload?.x;
-    const y = payload?.y;
-    const dir = payload?.dir;
-    const moving = !!payload?.moving;
-
-    const valid =
-      !container.layouts.paused &&
-      Number.isInteger(x) &&
-      Number.isInteger(y) &&
-      isValidDir(dir) &&
-      isWalkable(map, x, y) &&
-      manhattan(snap.x, snap.y, x, y) <= 1;
-
-    if (!valid) {
+    if (container.layouts.paused || !validStep(map, this.layout.revision, snap, payload)) {
       // Reject: snap the offending client back to our authoritative position.
       const tp: PlayerTeleportedPayload = { sessionId: client.sessionId, x: snap.x, y: snap.y };
+      if (payload && !matchesView(floorId, this.layout.revision, payload)) {
+        tp.supersededBy = { revision: this.layout.revision, floorId };
+      }
       client.send(S2C.PLAYER_TELEPORTED, tp);
       return;
     }
 
+    const { x, y, dir } = payload;
+    const moving = !!payload.moving;
     container.presence.activity(client.sessionId, Date.now());
 
     // The browser predicts a step. Keep the last confirmed tile until there
@@ -1649,9 +1642,13 @@ export class OfficeRoom extends Room {
     const gameId = payload?.gameId;
     const snap = this.players.get(client.sessionId);
     if (typeof gameId !== "string" || !snap || !this.welcomed.has(client.sessionId) || this.tables.seat(client.sessionId)) return;
+    const index = this.layout.interactions.get(snap.floorId ?? this.groundFloorId);
+    const station = index?.gameAt(gameId, snap);
     const game = this.games.get(gameId);
-    const station = container.tableGames.starter(gameId);
-    if (!game && !station) return;
+    const paired = container.tableGames.starter(gameId);
+    if (!station || station.type !== (game?.type ?? paired?.type)) {
+      return this.unavailable(client, "Walk up to an available game table and try again.");
+    }
     if (payload.turnId !== undefined && payload.turnId !== game?.turnId) return;
 
     // Only an in-place pool mode change can reuse the current seat.
@@ -1661,8 +1658,8 @@ export class OfficeRoom extends Room {
     }
     const player: GamePlayer = { sessionId: client.sessionId, name: snap.name, avatarId: snap.avatarId };
     if (game) return this.applyPoolLifecycle(game, joinPool(game, player, payload.mode));
-    if (!station || (payload.mode !== undefined && payload.mode !== "group")) return;
-    const change = this.tables.join(station, player, Date.now());
+    if (!paired || (payload.mode !== undefined && payload.mode !== "group")) return;
+    const change = this.tables.join(paired, player, Date.now());
     if (!change) return this.unavailable(client, "This table already has two players.");
     this.applyTableChange(change);
     this.syncCourtClock();
@@ -1891,14 +1888,6 @@ export class OfficeRoom extends Room {
     this.poolAiTimers.set(game.id, timer);
   }
 
-}
-
-function manhattan(ax: number, ay: number, bx: number, by: number): number {
-  return Math.abs(ax - bx) + Math.abs(ay - by);
-}
-
-function isValidDir(dir: unknown): dir is Direction {
-  return dir === "up" || dir === "down" || dir === "left" || dir === "right";
 }
 
 const EMOTE_SET: ReadonlySet<string> = new Set(EMOTES);

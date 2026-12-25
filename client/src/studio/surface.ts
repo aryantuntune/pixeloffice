@@ -4,8 +4,9 @@ import {
 import { floorKeys, floorTiles } from "../game/floor-tiles";
 import { TEX } from "../game/textures";
 import { paintFurniture } from "../game/furniture-art";
-import { availablePiece, furniturePlan, type FurniturePiece } from "../game/furniture-plan";
+import { availablePiece, furniturePlan, nativeFrame, type FurniturePiece } from "../game/furniture-plan";
 import type { Box, Item } from "./items";
+import type { PlacementPreview } from "./placement";
 
 export type Sprite = (key: string) => HTMLCanvasElement | null;
 export type Guide = "grid" | "rooms" | "collision" | "seats" | "access";
@@ -16,6 +17,7 @@ export interface Overlay {
   blocked?: boolean;
   marker?: TilePos;
   placed?: TilePos[];
+  placement?: PlacementPreview;
   guides: Set<Guide>;
 }
 
@@ -348,7 +350,17 @@ export class PlanSurface {
       outline(selected, "#fff286");
       if (selected.seat) outline({ ...selected.seat, w: 1, h: 1 }, "#fff286");
     }
-    if (ghost) {
+    const placement = this.overlay.placement;
+    if (placement) {
+      const color = placement.problem ? "#ff776a" : "#77ffcf";
+      c.globalAlpha = .85;
+      for (const art of placement.artwork) {
+        const image = this.texture(nativeFrame(art.kind).key);
+        if (image) c.drawImage(image, art.x * t, art.y * t, art.w * t, art.h * t);
+      }
+      c.globalAlpha = 1;
+      for (const box of placement.boxes) outline(box, color, true);
+    } else if (ghost) {
       const color = blocked ? "#ff776a" : "#77ffcf";
       outline(ghost, color, true);
       if (ghost.seat) outline({ ...ghost.seat, w: 1, h: 1 }, color, true);

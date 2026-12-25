@@ -1,6 +1,7 @@
-import { floorById, parseBuilding, type Building, type Floor, type PlayerSnapshot } from "@pixeloffice/shared";
+import { floorById, parseBuilding, type Floor, type PlayerSnapshot } from "@pixeloffice/shared";
 import { displayFloor, onFloor } from "./floor-display";
 import type { Store } from "./ui/state";
+import { matchesPublication, type ActivePlan } from "./live-floor";
 
 export interface FloorFrame {
   floor: Floor;
@@ -14,18 +15,20 @@ export interface FloorRenderer {
   setActiveFloor(read: () => FloorFrame | null, done: (built: boolean) => void): void;
 }
 
-export async function fetchLayout(base: string, token: string | null, signal: AbortSignal): Promise<unknown> {
+async function fetchActive(base: string, token: string | null, signal: AbortSignal):
+  Promise<{ building: unknown; revision?: number }> {
   const response = await fetch(`${base}/api/maps/active`, {
     signal,
     headers: token ? { Authorization: `Bearer ${token}` } : {},
     cache: "no-store",
   });
   if (!response.ok) throw new Error("Map unavailable");
-  return (await response.json()).building;
+  return response.json();
 }
 
-export async function fetchBuilding(base: string, token: string | null, signal: AbortSignal): Promise<Building> {
-  return parseBuilding(await fetchLayout(base, token, signal));
+export async function fetchBuilding(base: string, token: string | null, signal: AbortSignal): Promise<ActivePlan> {
+  const { building, revision } = await fetchActive(base, token, signal);
+  return { building: parseBuilding(building), revision };
 }
 
 interface FloorViewOptions {
@@ -33,13 +36,13 @@ interface FloorViewOptions {
   game: FloorRenderer;
   /** Recheck connection and session handles even before teardown has run. */
   isActive(): boolean;
-  load(signal: AbortSignal): Promise<Building>;
+  load(signal: AbortSignal): Promise<ActivePlan>;
   onUnavailable(unavailable: boolean): void;
 }
 
 /** One per WELCOME. A floor change can reuse geometry, a publication cannot. */
 export class FloorView {
-  private request?: { controller: AbortController; result: Promise<Building> };
+  private request?: { controller: AbortController; result: Promise<ActivePlan> };
   private transition = 0;
   private disposed = false;
 
@@ -64,7 +67,9 @@ export class FloorView {
     if (this.disposed || !isActive()) return;
     const transition = ++this.transition;
     const floorId = store.self()?.floorId;
-    const current = () => !this.disposed && isActive() && transition === this.transition && store.self()?.floorId === floorId;
+    const expected = store.get().building;
+    const current = () => !this.disposed && isActive() && transition === this.transition &&
+      store.self()?.floorId === floorId && store.get().building === expected;
     game.setFloorPending(true);
     store.invalidateFloor();
     onUnavailable(false);
@@ -83,14 +88,18 @@ export class FloorView {
       this.request = { controller, result };
     }
     const request = this.request;
-    const building = await request.result.catch(() => null);
+    const plan = await request.result.catch(() => null);
     if (!current() || request !== this.request) return;
-    const selected = building && floorById(building, floorId);
     const failed = () => {
       this.invalidate();
       onUnavailable(true);
     };
-    if (!building || !selected) return failed();
+    // Even a newer HTTP result is unsafe until its room snapshot arrives.
+    // A newer broadcast will start its own fetch, or the user can retry.
+    if (!plan || !matchesPublication(plan, expected)) return failed();
+    const { building } = plan;
+    const selected = floorById(building, floorId);
+    if (!selected) return failed();
 
     const floor = displayFloor(building, selected);
     let complete = false;
