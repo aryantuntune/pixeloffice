@@ -93,6 +93,11 @@ export function mountCompactViewport(hud: HTMLElement, game: HTMLElement, option
     const overlay = compact && !hidden && Array.from(hud.querySelectorAll<HTMLElement>(
       ".minimap:not(.collapsed),.hud-sidebar:not(.collapsed)," + compactPopovers,
     )).some(el => !!renderedRect(el));
+    // A deliberate visible overlay owns the interaction surface already.
+    // Keep the tiny-viewport notice above ordinary controls, but out of an
+    // open map, Team drawer or anchored menu. Closing the overlay restores
+    // the notice without releasing the separate tight/zero-size lock.
+    notice.hidden = !compact || !tight || overlay;
     const desired = compact && (rectWidth(view) <= 0 || rectHeight(view) <= 0 || tight || overlay);
     if (desired !== locked) {
       locked = desired;
@@ -147,7 +152,6 @@ export function mountCompactViewport(hud: HTMLElement, game: HTMLElement, option
       });
     const safe = safePlayRect(region,occupied);
     tight = !safe || rectWidth(safe) < 128 || rectHeight(safe) < 128;
-    notice.hidden = !tight;
     lock(view);
     // Even a transient zero-size viewport never gives Phaser negative
     // dimensions or presents an offscreen walking surface as usable.

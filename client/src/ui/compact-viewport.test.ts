@@ -186,12 +186,18 @@ describe("compact viewport session ownership",()=>{
     const top=child("hud-topbar",()=>rect(12,12,240,116));
     const chat=child("hud-chat",()=>rect(12,154,306,224));
     const map=child("minimap collapsed",()=>rect(246,100,306,150));
+    const team=child("hud-sidebar collapsed",()=>rect(150,90,306,200));
+    const floor=child("hud-floor-menu",()=>rect(18,60,305,186),true);
+    const status=child("hud-status-menu",()=>rect(18,120,290,192),true);
     const settings=mountSettings(hud,{onZoom:vi.fn(),onReducedMotion:vi.fn(),onHideNpcs:vi.fn(),
       onShowTour:vi.fn(),onLocationSync:vi.fn(),onLocationRequest:vi.fn()});
     const wrap=hud.querySelector<HTMLElement>(".settings-wrap")!;
     const toggle=wrap.querySelector<HTMLButtonElement>(".hud-toggle-btn")!;
     installBox(wrap,()=>rect(242,16,310,50));
     installBox(toggle,()=>rect(242,16,278,50));
+    const gear=wrap.querySelector<HTMLButtonElement>('button[aria-label="Settings"]')!;
+    const settingsPop=wrap.querySelector<HTMLElement>(".settings-pop")!;
+    installBox(settingsPop,()=>rect(60,52,306,210));
     const style=document.createElement("style");
     const selectors=[/\.hud-topbar\s*\{[^}]+\}/g,/\.settings-wrap\s*\{[^}]+\}/g,/#hud-root \.compact-play-warning\s*\{[^}]+\}/g];
     const rules=selectors.map((r,i)=>Array.from(sheet.matchAll(r),m=>m[0]).find(rule=>i===2||rule.includes("z-index:")));
@@ -210,6 +216,31 @@ describe("compact viewport session ownership",()=>{
       expect(Number(getComputedStyle(notice).zIndex)).toBeLessThan(Number(getComputedStyle(wrap).zIndex));
       expect(getComputedStyle(notice).pointerEvents).toBe("auto");
       expect(lock).toHaveBeenLastCalledWith(true);
+      // All deliberate visible overlays have precedence over the notice;
+      // their open/close never releases the underlying geometry lock.
+      const overlays=[
+        ()=>{map.classList.remove("collapsed");return ()=>map.classList.add("collapsed")},
+        ()=>{team.classList.remove("collapsed");return ()=>team.classList.add("collapsed")},
+        ()=>{floor.hidden=false;return ()=>{floor.hidden=true}},
+        ()=>{status.hidden=false;return ()=>{status.hidden=true}},
+        ()=>{gear.click();return ()=>gear.click()},
+      ];
+      for(const show of overlays){
+        const close=show();
+        await vi.waitFor(()=>expect(notice.hidden).toBe(true));
+        expect(lock).toHaveBeenCalledTimes(1);
+        close();
+        await vi.waitFor(()=>expect(notice.hidden).toBe(false));
+        expect(lock).toHaveBeenCalledTimes(1);
+      }
+      // A hidden role-controlled menu never suppresses the notice.
+      floor.hidden=true;
+      dimensionsLike(0,0);
+      await vi.waitFor(()=>expect(currentPlay().right-currentPlay().left).toBe(1));
+      expect(notice.hidden).toBe(false);
+      expect(lock).toHaveBeenCalledTimes(1);
+      dimensionsLike(320,240);
+      await vi.waitFor(()=>expect(currentPlay().right-currentPlay().left).toBeGreaterThan(1));
       toggle.click();
       expect(hud.classList.contains("hud-hidden")).toBe(true);
       await vi.waitFor(()=>expect(notice.hidden).toBe(true));
