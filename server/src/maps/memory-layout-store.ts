@@ -1,13 +1,14 @@
 import type {
   LayoutDraft, LayoutPlanInfo, LayoutPublication, PublicationReceipt, PublishedLayout,
 } from "@pixeloffice/shared";
-import { RETAIN_PUBLICATIONS, type LayoutStore, type LayoutTransaction } from "./layout-store";
+import { LayoutStorageError, RETAIN_PUBLICATIONS, type LayoutStore, type LayoutTransaction } from "./layout-store";
 
 interface State {
   live: PublishedLayout | null;
   drafts: Map<string, LayoutDraft>;
   versions: Map<string, PublishedLayout[]>;
   receipts: Map<string, PublicationReceipt>;
+  processes: Set<string>;
 }
 
 function metadata({ id, name, revision, draftRevision }: LayoutPublication): LayoutPublication {
@@ -42,8 +43,21 @@ class Transaction extends Reader implements LayoutTransaction {
     for (const [key, receipt] of this.pending) this.state.receipts.set(key, receipt);
   }
 
+  async registerProcess(token: string) {
+    if (this.state.processes.has(token)) throw new LayoutStorageError();
+    this.state.processes.add(token);
+  }
+
+  async processAuthority(token: string) {
+    if (!this.state.processes.has(token)) return "missing" as const;
+    return this.state.processes.size === 1 ? "sole" as const : "shared" as const;
+  }
+
+  async removeProcess(token: string) { return this.state.processes.delete(token); }
+  async registeredProcesses() { return [...this.state.processes].sort(); }
+
   async empty() {
-    return !this.state.live && !this.state.drafts.size && !this.state.versions.size && !this.state.receipts.size;
+    return !this.state.processes.size && !this.state.live && !this.state.drafts.size && !this.state.versions.size && !this.state.receipts.size;
   }
 
   async activeRevision() { return this.state.live?.revision ?? 0; }
@@ -67,7 +81,7 @@ export class MemoryLayoutStore extends Reader implements LayoutStore {
   private ready = Promise.resolve();
 
   constructor() {
-    super({ live: null, drafts: new Map(), versions: new Map(), receipts: new Map() });
+    super({ live: null, drafts: new Map(), versions: new Map(), receipts: new Map(), processes: new Set() });
   }
 
   transaction<T>(work: (tx: LayoutTransaction) => Promise<T>): Promise<T> {
@@ -79,6 +93,7 @@ export class MemoryLayoutStore extends Reader implements LayoutStore {
         drafts: new Map(this.state.drafts),
         versions: new Map(this.state.versions),
         receipts: this.state.receipts,
+        processes: new Set(this.state.processes),
       };
       const tx = new Transaction(next);
       const value = await work(tx);

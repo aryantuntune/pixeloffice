@@ -245,6 +245,19 @@ REDIS_URL=redis://localhost:6379 \
 npm run dev                       # persist user profiles and Google Calendar grants
 ```
 
+### Layout availability
+
+Use [the registration and recovery guide](docs/layout-storage.md#process-registration-and-shutdown)
+when upgrading a database-backed office. Drain older versions before enabling
+publication. Each running process has one durable registration. A lost database
+connection cannot release it. After an unclean shutdown, verify the old process
+has stopped before removing its exact registration.
+
+Use `GET /api/ready` to decide whether to route office traffic. A configured
+database fallback serves a separate temporary office with a 503 readiness
+response. `GET /api/health` reports liveness and includes a `ready` flag.
+An intentional zero-config launch remains ready.
+
 ### Presence lifetime and upgrades
 
 Presence belongs to connected sessions in a single server process. A tab
@@ -310,7 +323,7 @@ See [floor sync setup and migration](docs/SSID-FLOOR-SYNC.md) and
 | Variable | Default | Purpose |
 |---|---|---|
 | `SERVE_CLIENT` | `false` | Serve `client/dist` from Express on the API port (single-container deploy; the Docker image sets `true`). |
-| `API_RATE_LIMIT` / `API_RATE_WINDOW_MS` | `60` / `60000` | Token-bucket rate limit on `/api` per client IP (`GET /api/health` never throttled). |
+| `API_RATE_LIMIT` / `API_RATE_WINDOW_MS` | `60` / `60000` | Token-bucket rate limit on `/api` per client IP (health and readiness probes are never throttled). |
 | `TRUST_PROXY` | `false` | Set `true` behind a reverse proxy to trust `X-Forwarded-For` client IPs. |
 | `CORS_ORIGINS` | `https://pixeloffice.app,https://www.pixeloffice.app,http://localhost:5173,http://localhost:4173` | Comma-separated allowed browser origins for `/api`. Never wildcard in production. |
 
@@ -369,7 +382,7 @@ docker compose up -d
 ```
 
 The image builds the client, serves it from Express (`SERVE_CLIENT=true`), runs as the
-unprivileged `node` user, exposes `2567`, and has a `HEALTHCHECK` on `/api/health`.
+unprivileged `node` user, exposes `2567`, and has a `HEALTHCHECK` on `/api/ready`.
 
 ### Google Cloud VM deploy
 

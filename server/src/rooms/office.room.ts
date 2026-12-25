@@ -240,6 +240,7 @@ export class OfficeRoom extends Room {
   private onEventEnded?: (eventId: string) => void;
 
   onCreate(): void {
+    if (!container.layouts.admitting) throw this.unavailableJoin();
     this.autoDispose = false;
 
     // Construction and onCreate can straddle a publication. Admit nobody
@@ -540,6 +541,7 @@ export class OfficeRoom extends Room {
     if (this.disposed || this.sessionClients.has(id) || client.state === ClientState.LEAVING) {
       throw cancelled();
     }
+    if (!container.layouts.admitting) throw this.unavailableJoin();
     if (container.layouts.paused) throw this.updatingOffice();
     this.sessionClients.set(id, client);
     try {
@@ -566,6 +568,7 @@ export class OfficeRoom extends Room {
       if (!this.owns(client)) throw cancelled();
       // Recheck after the last await. A crossing or arrival must not enter
       // the gap between the occupancy read and durable installation.
+      if (!container.layouts.admitting) throw this.unavailableJoin();
       if (container.layouts.paused) throw this.updatingOffice();
       try {
         if (this.registerPlayer(client, identity)) return;
@@ -659,7 +662,12 @@ export class OfficeRoom extends Room {
   private sendWelcome(client: Client): void {
     const id = client.sessionId;
     if (this.clientFor(id) !== client || this.welcomed.has(id)) return;
-    const { active, paused } = container.layouts;
+    const { active, paused, admitting } = container.layouts;
+    if (!admitting) {
+      this.onLeave(client);
+      try { client.leave(4011); } catch { /* Already detached. */ }
+      return;
+    }
     if (paused || active.revision !== this.layout.revision || active.building !== this.building) {
       this.deferredWelcomes.add(client);
       return;

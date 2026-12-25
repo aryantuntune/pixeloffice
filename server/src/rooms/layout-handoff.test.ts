@@ -121,6 +121,33 @@ function meeting(): MeetingInfo {
 }
 
 describe("publication with real office rooms", () => {
+  it("blocks new and in-flight joins throughout drain and requires every room to detach", async () => {
+    const room = create(), other = create();
+    await join(room, "here");
+    const pending = socket(room, "waiting");
+    const entered = signal(), go = signal();
+    vi.spyOn(container.users, "save").mockImplementationOnce(async user => {
+      entered.release();
+      await go.wait;
+      return user;
+    });
+    const joining = room.onJoin(pending.client, profile);
+    await entered.wait;
+    const stopping = layouts.beginDrain();
+    expect(layouts.admitting).toBe(false);
+    expect(layouts.paused).toBe(false);
+    go.release();
+    await expect(joining).rejects.toThrow();
+    await stopping;
+    room.clock.tick();
+    expect(pending.send).not.toHaveBeenCalledWith(S2C.WELCOME, expect.anything());
+    await expect(other.onJoin(socket(other, "next").client, profile)).rejects.toThrow();
+    other.onDispose();
+    await expect(layouts.releaseAfterDrain()).rejects.toBeInstanceOf(LayoutStorageError);
+    room.onDispose();
+    await layouts.releaseAfterDrain();
+  });
+
   it("checks even the oldest room and detaches it on disposal", async () => {
     const first = create();
     const person = await join(first, "first");

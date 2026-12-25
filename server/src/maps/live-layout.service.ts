@@ -28,6 +28,11 @@ export interface LiveLayouts {
   readonly drafts: Pick<LayoutRepository, "mode" | "plans" | "draft" | "save" | "history" | "restore">;
   readonly state: "ready" | "publishing" | "recovering";
   readonly paused: boolean;
+  /** Admission and deployment readiness have different fallback semantics. */
+  readonly admitting: boolean;
+  readonly ready: boolean;
+  beginDrain(): Promise<void>;
+  releaseAfterDrain(): Promise<void>;
   /** Register before admitting anyone. The room must start on active. */
   register(room: LiveOffice): () => void;
   publish(action: PublishLayout): Promise<PublishResult>;
@@ -66,7 +71,10 @@ function snapshot(layout: PublishedLayout): PublishedLayout {
  * replaying a receipt must not stall the office. */
 export class LiveLayoutService implements LiveLayouts {
   private readonly rooms = new Set<LiveOffice>();
-  private writing = false;
+  private writing?: Promise<PublishResult>;
+  private draining = false;
+  private retry?: ReturnType<typeof setTimeout>;
+  private delay = 1_000;
   private handoff?: Handoff;
   private repairing?: Promise<PublishResult | null>;
 
@@ -84,11 +92,14 @@ export class LiveLayoutService implements LiveLayouts {
   get active() { return this.current; }
   get drafts(): LiveLayouts["drafts"] { return this.repository; }
   get paused() { return !!this.handoff; }
+  get admitting() { return !this.draining && this.repository.accepting; }
+  get ready() { return this.admitting && !this.paused && this.repository.mode !== "degraded"; }
   get state(): LiveLayouts["state"] {
     return this.writing ? "publishing" : this.paused ? "recovering" : "ready";
   }
 
   register(room: LiveOffice) {
+    if (!this.admitting) throw new LayoutStorageError();
     if (this.rooms.has(room)) throw new Error("Office already registered");
     // A new room may appear after the last preflight. It starts empty and its
     // join path observes the same pause as every existing room.
@@ -109,33 +120,54 @@ export class LiveLayoutService implements LiveLayouts {
   }
 
   async publish(input: PublishLayout): Promise<PublishResult> {
+    if (!this.admitting) throw new LayoutStorageError();
     if (this.writing || this.repairing) throw new PublicationBusy();
     const { id, expectedActiveRevision, expectedDraftRevision, operationId } = input;
     const action = { id, expectedActiveRevision, expectedDraftRevision, operationId };
-    this.writing = true;
-    try {
-      // A retry of a lost response can finish the original operation. A new
-      // request still goes through normal compare-and-set after reconciliation.
-      if (this.handoff) await this.repair();
-      let result: PublishResult;
-      try {
-        result = await this.repository.publish(action, next => this.prepare(action, next));
-      } catch (error) {
-        if (this.handoff && error instanceof LayoutStorageError && error.uncertain) {
-          const committed = await this.repair();
-          if (committed) return committed;
-          throw new LayoutStorageError(false, error.reason);
-        }
-        // Failed validation, rollback or failure before COMMIT. Nothing staged
-        // was installed, so resume with the last complete snapshot.
-        this.release();
-        throw error;
-      }
-      if (result.applied) this.adopt(result.receipt);
-      return result;
-    } finally {
-      this.writing = false;
+    this.cancelRetry();
+    this.writing = this.attempt(action);
+    try { return await this.writing; }
+    finally {
+      this.writing = undefined;
+      this.scheduleRecovery();
     }
+  }
+
+  private async attempt(action: PublishLayout): Promise<PublishResult> {
+    // A retry may finish the original publish. A new request still goes
+    // through the normal compare-and-set after reconciliation.
+    if (this.handoff) await this.repair();
+    let result: PublishResult;
+    try {
+      result = await this.repository.publish(action, next => this.prepare(action, next));
+    } catch (error) {
+      if (this.handoff && error instanceof LayoutStorageError && error.uncertain) {
+        const committed = await this.repair();
+        if (committed) return committed;
+        throw new LayoutStorageError(false, error.reason);
+      }
+      this.release();
+      throw error;
+    }
+    if (result.applied) this.adopt(result.receipt);
+    return result;
+  }
+
+  /** Shut the gate before the first await. An in-flight receipt read may
+   * finish a previous install but it cannot reopen admission or start a write. */
+  async beginDrain() {
+    this.draining = true;
+    this.repository.stopWrites();
+    this.cancelRetry();
+    await Promise.allSettled([this.writing, this.repairing]);
+  }
+
+  /** Called only after independent confirmation of transport and HTTP drain. */
+  async releaseAfterDrain() {
+    if (!this.draining || this.rooms.size || this.handoff || this.writing || this.repairing) {
+      throw new LayoutStorageError();
+    }
+    await this.repository.releaseProcess();
   }
 
   private prepare(action: PublishLayout, candidate: PublishedLayout) {
@@ -157,6 +189,8 @@ export class LiveLayoutService implements LiveLayouts {
     if (!pending) return;
     pending.events.release();
     this.handoff = undefined;
+    this.delay = 1_000;
+    this.cancelRetry();
     if (announce) {
       for (const install of pending.installs.values()) {
         try { install.notify()?.catch(() => this.diagnose("layout-notification")); }
@@ -192,9 +226,28 @@ export class LiveLayoutService implements LiveLayouts {
     this.release(true);
   }
 
+  private cancelRetry() {
+    clearTimeout(this.retry);
+    this.retry = undefined;
+  }
+
+  private scheduleRecovery() {
+    if (this.retry || !this.admitting || !this.handoff || this.writing || this.repairing) return;
+    this.retry = setTimeout(() => {
+      this.retry = undefined;
+      // reconcile() diagnoses failures. Timer retries only read the receipt
+      // and active snapshot or finish an already acknowledged assignment.
+      void this.recover().catch(() => {});
+    }, this.delay);
+    this.retry.unref();
+    this.delay = Math.min(30_000, this.delay * 2);
+  }
+
   async recover() {
-    if (this.writing || !this.handoff) return;
-    await this.repair();
+    if (!this.admitting || this.writing || !this.handoff) return;
+    this.cancelRetry();
+    try { await this.repair(); }
+    finally { this.scheduleRecovery(); }
   }
 
   private repair(): Promise<PublishResult | null> {

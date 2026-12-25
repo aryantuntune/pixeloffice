@@ -250,7 +250,16 @@ async function main(): Promise<void> {
   // Graceful shutdown: broadcast a restart toast, drain Colyseus, close HTTP,
   // and end any datastore connections (best-effort), with an 8s hard-exit
   // failsafe (Reliability: recover from service restarts).
+  // Colyseus 0.15 may resolve gracefullyShutdown even on an internal error.
+  // The final callback runs only after rooms and transport have shut down.
+  let drained = false;
+  gameServer.onShutdown(() => { drained = true; });
   installShutdown({
+    layouts: {
+      beginDrain: () => container.layouts.beginDrain(),
+      transportDrained: () => drained,
+      releaseAfterDrain: () => container.layouts.releaseAfterDrain(),
+    },
     gameServer,
     httpServer,
     getRoom: () => container.registry.room,
