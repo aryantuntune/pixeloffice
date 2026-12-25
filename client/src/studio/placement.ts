@@ -1,5 +1,6 @@
 import { FloorNavigation, type BuildingJSON, type Floor, type Furniture, type Portal, type TilePos } from "@pixeloffice/shared";
 import type { Box, Item } from "./items";
+import { isWalkableCovering } from "./floor-covering";
 
 export interface FloorLink {
   from: Floor;
@@ -58,7 +59,7 @@ export class PlacementGrid {
     const reserve = (x: number, y: number, name: string) => { this.cells[y * floor.width + x] ??= name; };
     for (const item of items) {
       if (item === ignore || item.layer === "area") continue;
-      if (!reserveGround && item.layer === "furniture" && ["rug", "door-mat"].includes(floor.furniture[item.index].kind)) continue;
+      if (!reserveGround && item.layer === "furniture" && isWalkableCovering(floor.furniture[item.index])) continue;
       for (let y = item.y; y < item.y + item.h; y++) {
         for (let x = item.x; x < item.x + item.w; x++) reserve(x, y, item.label);
       }
