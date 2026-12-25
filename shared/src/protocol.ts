@@ -176,6 +176,8 @@ export const S2C = {
   RTC_SIGNAL: "rtc-signal",
   /** Full current state of a whiteboard, sent to a client when it opens one. */
   WHITEBOARD_STATE: "wb-state",
+  /** Private refusal. No drawing data or identity is included. */
+  WHITEBOARD_REJECTED: "wb-rejected",
   /** A chunk of the full whiteboard state (for large boards). */
   WHITEBOARD_STATE_CHUNK: "wb-state-chunk",
   /** Changed elements another viewer made on a whiteboard. */
@@ -192,6 +194,12 @@ export interface BuildingUpdatedPayload {
   /** Reconcile the current tile, local roster (including NPCs) and events
    * together. Publication never moves a person to a different floor. */
   floor?: FloorChangedPayload;
+}
+
+export interface WhiteboardRejectedS2C {
+  board: string;
+  action: "open" | "update" | "clear";
+  reason: import("./whiteboard-wire").BoardDataIssue | "busy" | "rate" | "closed" | "delivery";
 }
 
 export interface WhiteboardStateChunkS2C {
