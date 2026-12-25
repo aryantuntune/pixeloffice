@@ -20,6 +20,49 @@ function controlledServer() {
 }
 
 describe("actual startup bind observation", () => {
+  it("permanently cancels a never-attempted listener without manufacturing a bind or listener event", () => {
+    const { server, listen, events } = controlledServer();
+    const binding = new StartupBind();
+    expect(binding.settled).toBe(false);
+    binding.cancelBeforeListen();
+    expect(binding.settled).toBe(true);
+    expect(binding.everListened).toBe(false);
+    expect(() => binding.listen(server, 2567, () => {})).toThrow("cancelled before bind");
+    expect(listen).not.toHaveBeenCalled();
+    expect(events.listenerCount("listening")).toBe(0);
+    expect(events.listenerCount("close")).toBe(0);
+  });
+
+  it("a never-attempted cancellation permits only independently confirmed drain and release", async () => {
+    for (const confirmed of [true, false]) {
+      const server = createServer();
+      const binding = new StartupBind();
+      const release = vi.fn(async () => {}), exit = vi.fn();
+      const shutdown = shutdownOwner({
+        layouts: { beginDrain: async () => {}, transportDrained: () => confirmed && binding.settled, releaseAfterDrain: release },
+        gameServer: { gracefullyShutdown: async () => {} },
+        httpServer: server,
+        exit, setTimer: () => ({}), logger: { log() {}, error() {} },
+      });
+      binding.cancelBeforeListen();
+      await Promise.all([shutdown.startupFailure(), shutdown.signal("SIGTERM"), shutdown.startupFailure()]);
+      expect(release).toHaveBeenCalledTimes(confirmed ? 1 : 0);
+      expect(exit.mock.calls).toEqual([[1]]);
+      expect(server.listening).toBe(false);
+      expect(binding.everListened).toBe(false);
+    }
+  });
+
+  it("cannot turn an attempted unresolved bind into a never-attempted cancellation", async () => {
+    const { server, events } = controlledServer();
+    const binding = new StartupBind();
+    const result = binding.listen(server, 2567, () => {});
+    expect(() => binding.cancelBeforeListen()).toThrow("already attempted");
+    expect(binding.settled).toBe(false);
+    events.emit("error", Error("synthetic terminal bind failure"));
+    expect(await result).toBe(false);
+  });
+
   it("acknowledges listening before the transport handler and detaches startup-only observers", async () => {
     const server = createServer();
     const binding = new StartupBind();

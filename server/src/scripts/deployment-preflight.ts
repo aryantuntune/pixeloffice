@@ -4,6 +4,7 @@
 import "../load-env";
 import { container } from "../container";
 import { createDeploymentReadiness } from "../deployment/readiness";
+import { enterpriseStaticClientError } from "../http/static-client";
 
 const readiness = createDeploymentReadiness(process.env, {
   authConfig: container.authConfig,
@@ -15,6 +16,8 @@ const readiness = createDeploymentReadiness(process.env, {
   layouts: { ready: false },
 });
 const errors = [...readiness.preflightErrors];
+const staticPreflightError = enterpriseStaticClientError();
+if (staticPreflightError) errors.push(staticPreflightError);
 if (process.env.OFFICE_DEPLOYMENT_PROFILE !== "enterprise") {
   errors.push("The standalone release launcher requires OFFICE_DEPLOYMENT_PROFILE=enterprise.");
 }

@@ -7,14 +7,23 @@ type Listener = Pick<Server, "listen" | "prependOnceListener" | "once" | "remove
  * was cancelled before it could accept traffic. Never retry a failed bind. */
 export class StartupBind {
   private attempted = false;
-  private outcome: "pending" | "listening" | "failed" = "pending";
+  private outcome: "pending" | "listening" | "failed" | "cancelled" = "pending";
   private listened = false;
 
   get settled(): boolean { return this.outcome !== "pending"; }
   get everListened(): boolean { return this.listened; }
 
+  /** Positively retire a listener that has never been attempted. This is
+   * permitted only before listen() and permanently prevents a future attempt.
+   * An attempted but pending bind must still await a real terminal event. */
+  cancelBeforeListen(): void {
+    if (this.attempted) throw new Error("Office listener already attempted");
+    this.outcome = "cancelled";
+  }
+
   listen(server: Listener, port: number, failed: () => void): Promise<boolean> {
     if (this.attempted) throw new Error("Office listener already attempted");
+    if (this.outcome === "cancelled") throw new Error("Office listener cancelled before bind");
     this.attempted = true;
     return new Promise<boolean>(resolve => {
       const detach = () => {

@@ -124,7 +124,9 @@ const expectations = {
     "company-only durable startup with disabled Calendar never connects to Redis",
     "refuses an occupied port, retires its own registration and successfully retries with sole authority",
     "preserves an unrelated confirmed process token on occupied-port startup failure",
-    "retires its own registration after a synchronous invalid listener port exception"],
+    "retires its own registration after a synchronous invalid listener port exception",
+    "refuses a static entry removed during held migration, retires only its own registration before any bind",
+    "serves the exact readable static entry and preserves API routing and explicit API-only startup"],
 };
 const fixture = () => ({
   success: true, numTotalTests: 12, numPendingTests: 0, numTodoTests: 0, numFailedTests: 0,
@@ -154,8 +156,18 @@ test("accepts only a report which includes all named real PostgreSQL cases", () 
   grantCases[1]={...grantCases[0]};
   assert.throws(()=>verifyPostgresReport(replacedGrantSchema),/Missing executed/);
   const missingBind = fixture();
-  missingBind.testResults.find(file => file.name.endsWith("startup-durable.postgres.test.ts")).assertionResults.pop();
+  const bindCases = missingBind.testResults.find(file => file.name.endsWith("startup-durable.postgres.test.ts")).assertionResults;
+  bindCases.splice(bindCases.findIndex(result => result.fullName.includes("synchronous invalid listener port exception")), 1);
   assert.throws(() => verifyPostgresReport(missingBind), /Missing executed/);
+  for (const marker of [
+    "refuses a static entry removed during held migration, retires only its own registration before any bind",
+    "serves the exact readable static entry and preserves API routing and explicit API-only startup",
+  ]) {
+    const missingStatic = fixture();
+    const cases = missingStatic.testResults.find(file => file.name.endsWith("startup-durable.postgres.test.ts")).assertionResults;
+    cases.splice(cases.findIndex(result => result.fullName === marker), 1);
+    assert.throws(() => verifyPostgresReport(missingStatic), /Missing executed/);
+  }
   const incompleteBound = fixture();
   incompleteBound.testResults.find(file => file.name.endsWith("bound-office-authority-storage.postgres.test.ts")).assertionResults.pop();
   assert.throws(() => verifyPostgresReport(incompleteBound), /Missing executed/);

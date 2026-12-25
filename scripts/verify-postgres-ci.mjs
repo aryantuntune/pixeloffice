@@ -127,7 +127,9 @@ const required = new Map([
     "company-only durable startup with disabled Calendar never connects to Redis",
     "refuses an occupied port, retires its own registration and successfully retries with sole authority",
     "preserves an unrelated confirmed process token on occupied-port startup failure",
-    "retires its own registration after a synchronous invalid listener port exception"]],
+    "retires its own registration after a synchronous invalid listener port exception",
+    "refuses a static entry removed during held migration, retires only its own registration before any bind",
+    "serves the exact readable static entry and preserves API routing and explicit API-only startup"]],
 ]);
 export function verifyPostgresReport(report) {
   if (report?.success !== true || !Array.isArray(report.testResults) || report.numTotalTests < 1 ||
