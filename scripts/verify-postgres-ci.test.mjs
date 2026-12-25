@@ -15,6 +15,20 @@ const expectations = {
     ...Array.from({ length: 18 }, (_, i) => "other verified schema case " + i),
   ],
   "src/auth/authority/office-authority-contention.postgres.test.ts": ["real concurrent owner changes", "rolled-back authority write"],
+  "src/auth/authority/bound-office-authority-storage.postgres.test.ts": [
+    "attests both actual schemas on the strict enterprise pool without allocating a revision",
+    "rejects the wrong actual database or login role despite a valid separate restricted role",
+    "rejects a real session_user and current_user mismatch before private queries",
+    "rejects an actual alternate base search path or expected schema without repinning the checkout",
+    "rejects a real temporary relation shadow even when the pinned base path is unchanged",
+    "rejects an already-open or failed actual prior transaction before startup SQL and never commits its sentinel",
+    "rejects an already-open or failed actual prior transaction before runtime SQL and destroys only that socket",
+    "rejects a released actual in-flight query even while its last transaction status byte is idle",
+    "rejects a replaced actual authority relation and sequence even with the reviewed catalog shape",
+    "rejects a replaced actual users relation and invitation sequence rather than accepting a stale identity receipt",
+    "does not acknowledge or replay a real committed authority write whose driver receipt crosses the deadline",
+    "retains a real late checkout reservation until exact client destruction and permits a later fresh checkout",
+  ],
   "src/auth/calendar/owned-calendar-grants.postgres.test.ts": [
     "installs both reviewed migrations while preserving the unchanged exact authority schema attestation",
     "skips orphan candidates with a bounded cursor and never reattaches an old grant after fresh admission",
@@ -58,7 +72,7 @@ const fixture = () => ({
   })),
 });
 test("accepts only a report which includes all named real PostgreSQL cases", () => {
-  assert.equal(verifyPostgresReport(fixture()).length, 12);
+  assert.equal(verifyPostgresReport(fixture()).length, 13);
   const skipped = fixture(); skipped.numPendingTests = 1;
   assert.throws(() => verifyPostgresReport(skipped), /skipped/);
   const misleading = fixture(); misleading.testResults[2].assertionResults[1].status = "pending";
@@ -78,6 +92,13 @@ test("accepts only a report which includes all named real PostgreSQL cases", () 
   const grantCases=replacedGrantSchema.testResults.find(file=>file.name.endsWith("owned-calendar-grant-schema.postgres.test.ts")).assertionResults;
   grantCases[1]={...grantCases[0]};
   assert.throws(()=>verifyPostgresReport(replacedGrantSchema),/Missing executed/);
+  const incompleteBound = fixture();
+  incompleteBound.testResults.find(file => file.name.endsWith("bound-office-authority-storage.postgres.test.ts")).assertionResults.pop();
+  assert.throws(() => verifyPostgresReport(incompleteBound), /Missing executed/);
+  const replacedBound = fixture();
+  const boundCases = replacedBound.testResults.find(file => file.name.endsWith("bound-office-authority-storage.postgres.test.ts")).assertionResults;
+  boundCases[1] = { ...boundCases[0] };
+  assert.throws(() => verifyPostgresReport(replacedBound), /Missing executed/);
   const omitted = fixture(); omitted.testResults.pop();
   assert.throws(() => verifyPostgresReport(omitted), /Missing executed/);
 });

@@ -16,6 +16,20 @@ const required = new Map([
     "orders actual bigint revisions numerically across digit boundaries and refuses a colliding sequence rewind",
   ]],
   ["src/auth/authority/office-authority-contention.postgres.test.ts", ["real concurrent owner changes", "rolled-back authority write"]],
+  ["src/auth/authority/bound-office-authority-storage.postgres.test.ts", [
+    "attests both actual schemas on the strict enterprise pool without allocating a revision",
+    "rejects the wrong actual database or login role despite a valid separate restricted role",
+    "rejects a real session_user and current_user mismatch before private queries",
+    "rejects an actual alternate base search path or expected schema without repinning the checkout",
+    "rejects a real temporary relation shadow even when the pinned base path is unchanged",
+    "rejects an already-open or failed actual prior transaction before startup SQL and never commits its sentinel",
+    "rejects an already-open or failed actual prior transaction before runtime SQL and destroys only that socket",
+    "rejects a released actual in-flight query even while its last transaction status byte is idle",
+    "rejects a replaced actual authority relation and sequence even with the reviewed catalog shape",
+    "rejects a replaced actual users relation and invitation sequence rather than accepting a stale identity receipt",
+    "does not acknowledge or replay a real committed authority write whose driver receipt crosses the deadline",
+    "retains a real late checkout reservation until exact client destruction and permits a later fresh checkout",
+  ]],
   ["src/auth/calendar/owned-calendar-grants.postgres.test.ts", [
     "installs both reviewed migrations while preserving the unchanged exact authority schema attestation",
     "skips orphan candidates with a bounded cursor and never reattaches an old grant after fresh admission",
@@ -63,8 +77,10 @@ export function verifyPostgresReport(report) {
     const cases = file?.assertionResults;
     const minimum = path.endsWith("/office-authority-schema.postgres.test.ts") ? 20 :
       path.endsWith("/owned-calendar-grants.postgres.test.ts") ? 9 :
-      path.endsWith("/owned-calendar-grant-schema.postgres.test.ts") ? 20 : 1;
-    const exact = path.endsWith("/owned-calendar-grant-schema.postgres.test.ts") || path.endsWith("/owned-calendar-grants.postgres.test.ts");
+      path.endsWith("/owned-calendar-grant-schema.postgres.test.ts") ? 20 :
+      path.endsWith("/bound-office-authority-storage.postgres.test.ts") ? 12 : 1;
+    const exact = path.endsWith("/owned-calendar-grant-schema.postgres.test.ts") || path.endsWith("/owned-calendar-grants.postgres.test.ts") ||
+      path.endsWith("/bound-office-authority-storage.postgres.test.ts");
     if (!Array.isArray(cases) || cases.length < minimum || cases.some(result => result.status !== "passed") ||
         (exact && (cases.length !== markers.length || new Set(cases.map(result=>String(result.fullName))).size!==cases.length)) ||
         markers.some(marker => exact ? cases.filter(result=>String(result.fullName).includes(marker)).length!==1 :
