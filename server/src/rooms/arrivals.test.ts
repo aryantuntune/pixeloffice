@@ -44,7 +44,9 @@ describe("office admission, crossings and explicit seating", () => {
   });
 
   function activate(building: Building) {
-    room["layout"] = indexFloors(building);
+    const active = { ...container.layouts.active, building };
+    vi.spyOn(container.layouts, "active", "get").mockReturnValue(active);
+    room["layout"] = { ...indexFloors(building), revision: active.revision };
     room["refreshEventFloors"](Date.now());
   }
 

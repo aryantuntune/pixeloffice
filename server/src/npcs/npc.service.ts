@@ -172,12 +172,12 @@ export class NpcService {
    * naturally — no join broadcast needed at create). Idempotent-ish: calling it
    * again would re-add; the room calls it exactly once in onCreate.
    */
-  spawnAll(nowMs: number): PlayerSnapshot[] {
+  spawnAll(nowMs: number, reserved?: (x: number, y: number) => boolean): PlayerSnapshot[] {
     const snapshots: PlayerSnapshot[] = [];
     if (this.count === 0) return snapshots;
 
     const roster = DEFAULT_ROSTER.slice(0, this.count);
-    const seats = this.assignSeats(roster);
+    const seats = this.assignSeats(roster, reserved);
 
     roster.forEach((entry, i) => {
       const sessionId = `npc-${i + 1}`;
@@ -421,12 +421,13 @@ export class NpcService {
 
   /** Use spare desks on this floor only. The first two seats per team and
    * the entrance always belong to people, even in a one-tile office. */
-  private assignSeats(roster: RosterEntry[]) {
+  private assignSeats(roster: RosterEntry[], reserved?: (x: number, y: number) => boolean) {
     const byDept = new Map<Department, Array<{ x: number; y: number }>>();
     for (const dept of new Set(roster.map(r => r.department))) {
       const seats = this.map.desks.filter(d => d.department === dept).slice(2)
         .map(d => ({ x: d.seatX, y: d.seatY }))
-        .filter(({ x, y }) => (x !== this.map.spawn.x || y !== this.map.spawn.y) && isWalkable(this.map, x, y));
+        .filter(({ x, y }) => (x !== this.map.spawn.x || y !== this.map.spawn.y) &&
+          isWalkable(this.map, x, y) && !reserved?.(x, y));
       byDept.set(dept, seats);
     }
     return roster.map(entry => byDept.get(entry.department)?.pop());

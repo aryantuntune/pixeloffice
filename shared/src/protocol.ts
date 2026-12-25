@@ -189,6 +189,9 @@ export const S2C = {
 export interface BuildingUpdatedPayload {
   activeBuildingId: string;
   building?: BuildingSummary;
+  /** Reconcile the current tile, local roster (including NPCs) and events
+   * together. Publication never moves a person to a different floor. */
+  floor?: FloorChangedPayload;
 }
 
 export interface WhiteboardStateChunkS2C {
@@ -223,6 +226,8 @@ export interface FloorSummary {
 
 /** The active building, summarized for the client (floor list, ordered by index). */
 export interface BuildingSummary {
+  /** Monotonic across publications, including switches to another plan. */
+  revision?: number;
   id: string;
   name: string;
   floors: FloorSummary[];

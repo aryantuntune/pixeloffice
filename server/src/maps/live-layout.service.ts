@@ -19,6 +19,8 @@ export interface LiveOffice {
   dependencies(): LiveDependencies;
   /** Compute derived indexes and NPC changes without mutating the room. */
   stage(next: PublishedLayout): LayoutInstall;
+  /** Release deferred baselines after rollback or after all commit notifications. */
+  resume?(): void;
 }
 
 export interface LiveLayouts {
@@ -150,9 +152,23 @@ export class LiveLayoutService implements LiveLayouts {
     return points;
   }
 
-  private release() {
-    this.handoff?.events.release();
+  private release(announce = false) {
+    const pending = this.handoff;
+    if (!pending) return;
+    pending.events.release();
     this.handoff = undefined;
+    if (announce) {
+      for (const install of pending.installs.values()) {
+        try { install.notify()?.catch(() => this.diagnose("layout-notification")); }
+        catch { this.diagnose("layout-notification"); }
+      }
+    }
+    // A pending WELCOME is the baseline. Send it only after notifying clients
+    // who already had a baseline, including when a failed install is repaired.
+    for (const room of this.rooms) {
+      try { room.resume?.(); }
+      catch { this.diagnose("layout-notification"); }
+    }
   }
 
   private diagnose(category: "layout-notification" | "layout-recovery") {
@@ -173,11 +189,7 @@ export class LiveLayoutService implements LiveLayouts {
       throw new LayoutStorageError(true);
     }
     this.current = pending.next;
-    this.release();
-    for (const install of pending.installs.values()) {
-      try { install.notify()?.catch(() => this.diagnose("layout-notification")); }
-      catch { this.diagnose("layout-notification"); }
-    }
+    this.release(true);
   }
 
   async recover() {

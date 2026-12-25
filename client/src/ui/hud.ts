@@ -11,18 +11,16 @@ import {
   type MeetingInfo,
   PRESENCE_META,
   PresenceState,
-  areaAt,
-  buildOfficeMap,
   type PlayerSnapshot,
   type SetStatusPayload,
   type SocialEvent,
   type SocialEventType,
   type RtcCallKind,
 } from "@pixeloffice/shared";
+import { areaNameFor } from "../floor-display";
 import type { Store, UiState } from "./state";
 import { mountGameOverlay, type GameOverlayHandle } from "./games";
 
-const MAP = buildOfficeMap();
 const CHAT_MAX = 140;
 
 /** Roster grouping order requested by the contract. */
@@ -53,10 +51,6 @@ const EVENT_EMOJI: Record<SocialEventType, string> = {
   TEAM_GATHERING: "🎉",
   TOWN_HALL: "📣",
 };
-
-function areaNameFor(p: PlayerSnapshot): string {
-  return areaAt(MAP, p.x, p.y)?.name ?? "Hallway";
-}
 
 /**
  * Build the OPT-IN physical-location pill for a player, or `null` when the player
@@ -206,9 +200,21 @@ export function createHud(parent: HTMLElement, store: Store, cb: HudCallbacks): 
   floorMenu.className = "hud-floor-menu";
   floorMenu.hidden = true;
 
+  function fitFloorMenu() {
+    if (floorMenu.hidden) return;
+    const anchor = floorWidget.getBoundingClientRect();
+    const shift = Math.min(0, window.innerWidth - 12 - anchor.left - floorMenu.offsetWidth);
+    floorMenu.style.left = Math.max(12 - anchor.left, shift) + "px";
+    floorMenu.style.maxHeight = Math.min(420, Math.max(72, window.innerHeight - anchor.bottom - 20)) + "px";
+  }
+  window.addEventListener("resize", fitFloorMenu);
   floorButton.addEventListener("click", () => {
     const open = floorMenu.hidden;
     floorMenu.hidden = !open;
+    if (open) {
+      fitFloorMenu();
+      floorMenu.scrollTop = 0;
+    }
     floorButton.setAttribute("aria-expanded", open ? "true" : "false");
   });
   const onFloorDocClick = (e: MouseEvent): void => {
@@ -544,31 +550,47 @@ export function createHud(parent: HTMLElement, store: Store, cb: HudCallbacks): 
 
   /** Short floor badge ("G" for ground, else the index) for compact labels. */
   function floorBadgeText(index: number): string {
-    return index <= 0 ? "G" : String(index);
+    return index === 0 ? "G" : String(index);
   }
 
   /** Resolve a floor's display name from the building summary (or a fallback). */
   function floorNameFor(state: UiState, floorId: string): string {
+    if (state.floor?.id === floorId && state.floor.name) return state.floor.name;
     const f = state.building?.floors.find((fl) => fl.id === floorId);
     if (f) return f.name;
     if (floorId === "ground") return "Ground Floor";
     return floorId;
   }
 
+  let renderedBuilding: UiState["building"] | undefined;
+  let renderedFloor: UiState["floor"] | undefined;
   function renderFloorWidget(state: UiState): void {
-    const building = state.building;
+    const { building, floor } = state;
+    if (renderedBuilding === building && renderedFloor === floor) return;
+    renderedBuilding = building;
+    renderedFloor = floor;
     const currentId = store.selfFloorId();
     const floors = building?.floors ? [...building.floors].sort((a, b) => a.index - b.index) : [];
 
     // Hide the whole widget on a single-floor / pre-multifloor server — there is
     // nothing meaningful to show or switch between.
-    if (floors.length <= 1) {
+    if (!floor || floors.length <= 1) {
+      floorMenu.replaceChildren();
+      floorButton.removeAttribute("title");
+      floorButton.replaceChildren();
+      floorButton.setAttribute("aria-expanded", "false");
+      floorButton.removeAttribute("aria-label");
       floorWidget.hidden = true;
       floorMenu.hidden = true;
       return;
     }
     floorWidget.hidden = false;
 
+    const doors = floor.portals ?? [];
+    const stairs = doors.some(p => p.kind === "stairs");
+    const elevator = doors.some(p => p.kind === "elevator");
+    const travel = stairs ? (elevator ? "an elevator or stairs" : "stairs") : "an elevator";
+    const instruction = doors.length ? "Walk into " + travel + " to change floors." : "No exits on this floor.";
     const current = floors.find((f) => f.id === currentId);
     const currentIndex = current?.index ?? 0;
 
@@ -581,14 +603,15 @@ export function createHud(parent: HTMLElement, store: Store, cb: HudCallbacks): 
     badge.textContent = floorBadgeText(currentIndex);
     const label = document.createElement("span");
     label.className = "hud-floor-label";
-    label.textContent = current?.name ?? floorNameFor(state, currentId);
+    label.textContent = floor.name ?? floorNameFor(state, currentId);
     const caret = document.createElement("span");
     caret.className = "hud-caret";
     caret.textContent = "▾";
     floorButton.append(icon, badge, label, caret);
+    floorButton.title = label.textContent;
     floorButton.setAttribute(
       "aria-label",
-      `Current floor: ${current?.name ?? currentId}. Walk into an elevator to change floors.`,
+      `Current floor: ${label.textContent}. ${instruction}`,
     );
 
     // The menu lists every floor (top floor first so it reads like a lift panel),
@@ -616,15 +639,15 @@ export function createHud(parent: HTMLElement, store: Store, cb: HudCallbacks): 
 
     const note = document.createElement("div");
     note.className = "hud-floor-note";
-    note.textContent = "Walk into an elevator to change floors.";
+    note.textContent = instruction;
     floorMenu.appendChild(note);
 
     // Optional camera-only "locate elevator" affordance (never moves the avatar).
-    if (cb.onLocateElevator) {
+    if (cb.onLocateElevator && doors.length) {
       const locateBtn = document.createElement("button");
       locateBtn.type = "button";
       locateBtn.className = "hud-floor-locate";
-      locateBtn.textContent = "🧭 Find the elevator";
+      locateBtn.textContent = stairs ? (elevator ? "🧭 Find the nearest exit" : "🧭 Find the stairs") : "🧭 Find the elevator";
       locateBtn.addEventListener("click", () => {
         floorMenu.hidden = true;
         floorButton.setAttribute("aria-expanded", "false");
@@ -645,7 +668,7 @@ export function createHud(parent: HTMLElement, store: Store, cb: HudCallbacks): 
     }
     // Resolve "Floor N" from self's floor for an OFFICE tag.
     const floorLabel =
-      place === "OFFICE" ? floorNameFor(state, store.selfFloorId()) : undefined;
+      place === "OFFICE" ? state.floor?.name : undefined;
     const pill = placePill(place, floorLabel);
     selfPlace.innerHTML = "";
     if (pill) {
@@ -656,115 +679,144 @@ export function createHud(parent: HTMLElement, store: Store, cb: HudCallbacks): 
     }
   }
 
-  function renderRoster(state: UiState): void {
-    rosterBody.innerHTML = "";
-    const hideNpcs = cb.isNpcHidden?.() ?? false;
-    // Filter ambient NPCs out of the roster when "hide bots" is on (display-only;
-    // the player still exists server-side — we just don't list them).
-    const players = [...state.players.values()].filter((p) => !(p.isNpc && hideNpcs));
-    // Self first within each group: handled by sorting self to the front overall.
-    const grouped = new Map<PresenceState, PlayerSnapshot[]>();
-    for (const s of GROUP_ORDER) grouped.set(s, []);
-    for (const p of players) {
-      const bucket = grouped.get(p.presence) ?? grouped.get(PresenceState.AVAILABLE)!;
-      bucket.push(p);
-    }
+  // Keep row controls mounted during movement and timer updates. Locate remains
+  // available to keyboard users even when the minimap dots are close together.
+  const rows = new Map<string, ReturnType<typeof rosterRow>>();
+  const groups = GROUP_ORDER.map(status => {
+    const section = document.createElement("div");
+    section.className = "roster-group";
+    section.hidden = true;
+    const head = document.createElement("div");
+    head.className = "roster-group-head";
+    const dot = document.createElement("span");
+    dot.className = "presence-dot";
+    dot.style.background = PRESENCE_META[status].color;
+    const label = document.createTextNode("");
+    head.append(dot, label);
+    section.append(head);
+    rosterBody.append(section);
+    return { status, section, label };
+  });
+  const emptyRoster = document.createElement("div");
+  emptyRoster.className = "hud-empty";
+  emptyRoster.textContent = "No one here yet.";
+  rosterBody.append(emptyRoster);
 
-    for (const s of GROUP_ORDER) {
-      const bucket = grouped.get(s)!;
-      if (bucket.length === 0) continue;
-      bucket.sort((a, b) => {
-        if (a.sessionId === state.selfId) return -1;
-        if (b.sessionId === state.selfId) return 1;
-        return a.name.localeCompare(b.name);
-      });
+  function rosterRow(id: string) {
+    const row = document.createElement("div");
+    row.className = "roster-row";
+    row.dataset.session = id;
+    const locate = document.createElement("button");
+    locate.type = "button";
+    locate.className = "roster-locate";
+    const dot = document.createElement("span");
+    dot.className = "presence-dot";
+    const info = document.createElement("span");
+    info.className = "roster-info";
+    const name = document.createElement("span");
+    name.className = "roster-name";
+    const sub = document.createElement("span");
+    sub.className = "roster-sub";
+    const chip = document.createElement("span");
+    chip.className = "dept-chip";
+    const area = document.createElement("span");
+    area.className = "roster-area";
+    const tag = document.createElement("span");
+    tag.className = "roster-floor";
+    sub.append(chip, area, tag);
+    info.append(name, sub);
+    locate.append(dot, info);
+    const profile = document.createElement("button");
+    profile.type = "button";
+    profile.className = "roster-info-btn";
+    profile.textContent = "ⓘ";
+    profile.onclick = () => cb.onOpenProfile?.(id);
+    locate.onclick = () => { if (!locate.disabled) cb.onLocate?.(id); };
+    row.onclick = e => { if (e.target === row) locate.click(); };
+    row.append(locate, profile);
 
-      const groupEl = document.createElement("div");
-      groupEl.className = "roster-group";
-      const head = document.createElement("div");
-      head.className = "roster-group-head";
-      const meta = PRESENCE_META[s];
-      const gdot = document.createElement("span");
-      gdot.className = "presence-dot";
-      gdot.style.background = meta.color;
-      head.append(gdot, document.createTextNode(`${GROUP_LABEL[s]} (${bucket.length})`));
-      groupEl.appendChild(head);
-
-      for (const p of bucket) {
-        const row = document.createElement("div");
-        row.className = "roster-row";
-        row.dataset.session = p.sessionId;
-        // Mark ambient NPCs so the stylesheet can dim them (display-only; NPCs
-        // render identically in-game). Backward-compatible: humans have no flag.
+    let prior: PlayerSnapshot | undefined;
+    let x: number, y: number;
+    let place: PlayerSnapshot["place"];
+    let presence: PlayerSnapshot["presence"] | undefined;
+    let previousMap: UiState["floor"] | undefined;
+    let pill: HTMLElement | null = null;
+    function update(state: UiState, p: PlayerSnapshot) {
+      const regroup = prior !== p || presence !== p.presence;
+      const changed = prior !== p || previousMap !== state.floor;
+      if (regroup) dot.style.background = PRESENCE_META[p.presence].color;
+      if (changed) {
         if (p.isNpc) row.dataset.npc = "true";
-        // Clicking the row (anywhere but the ⓘ) locates the player: pans the
-        // CAMERA to them (never moves an avatar — human-agency rule).
-        row.addEventListener("click", () => cb.onLocate?.(p.sessionId));
-        const dot = document.createElement("span");
-        dot.className = "presence-dot";
-        dot.style.background = PRESENCE_META[p.presence].color;
-        const info = document.createElement("div");
-        info.className = "roster-info";
-        const nameEl = document.createElement("div");
-        nameEl.className = "roster-name";
-        nameEl.textContent = p.sessionId === state.selfId ? `${p.name} (you)` : p.name;
-        const sub = document.createElement("div");
-        sub.className = "roster-sub";
-        const chip = document.createElement("span");
-        chip.className = "dept-chip";
+        else delete row.dataset.npc;
+        name.textContent = id === state.selfId ? p.name + " (you)" : p.name;
         chip.dataset.dept = p.department;
         chip.textContent = p.department;
-        const area = document.createElement("span");
-        area.className = "roster-area";
-        area.textContent = areaNameFor(p);
-        sub.append(chip, area);
-        // Per-row floor label — shown only in a multifloor building, and only
-        // when the player is on a DIFFERENT floor than the viewer (the server
-        // floor-scopes the roster, so usually everyone shares one floor; this is
-        // a robust readout for any cross-floor entries). Display-only.
-        const pFloor = p.floorId ?? "ground";
-        const selfFloor = store.selfFloorId();
-        const floorCount = state.building?.floors.length ?? 0;
-        if (floorCount > 1 && pFloor !== selfFloor) {
-          const floorTag = document.createElement("span");
-          floorTag.className = "roster-floor";
-          const idx =
-            state.building?.floors.find((f) => f.id === pFloor)?.index ?? 0;
-          floorTag.textContent = `· ${floorBadgeText(idx)}`;
-          floorTag.title = floorNameFor(state, pFloor);
-          sub.append(floorTag);
-        }
-        // OPT-IN physical-location pill (Office/Remote). Absent => render nothing.
-        // For an OFFICE tag, label the player's floor when the building is known.
-        const floorCountForPlace = state.building?.floors.length ?? 0;
-        const placeFloorLabel =
-          p.place === "OFFICE" && floorCountForPlace > 1
-            ? floorNameFor(state, pFloor)
-            : undefined;
-        const pill = placePill(p.place, placeFloorLabel);
-        if (pill) sub.append(pill);
-        info.append(nameEl, sub);
-        // ⓘ affordance opens the profile card (distinct from row-click = locate).
-        const infoBtn = document.createElement("button");
-        infoBtn.type = "button";
-        infoBtn.className = "roster-info-btn";
-        infoBtn.textContent = "ⓘ";
-        infoBtn.setAttribute("aria-label", `Open ${p.name}'s profile`);
-        infoBtn.addEventListener("click", (e) => {
-          e.stopPropagation(); // don't also trigger the row's locate handler
-          cb.onOpenProfile?.(p.sessionId);
-        });
-        row.append(dot, info, infoBtn);
-        groupEl.appendChild(row);
+        profile.setAttribute("aria-label", "Open " + p.name + "'s profile");
+        const other = state.floor && p.floorId && p.floorId !== state.floor.id
+          ? state.building?.floors.find(f => f.id === p.floorId) : undefined;
+        tag.textContent = other ? "· " + floorBadgeText(other.index) : "";
+        tag.title = other?.name ?? "";
+        tag.hidden = !other;
       }
-      rosterBody.appendChild(groupEl);
+      if (changed || place !== p.place) {
+        pill?.remove();
+        const label = state.floor && p.floorId && (state.building?.floors.length ?? 0) > 1
+          ? floorNameFor(state, p.floorId) : undefined;
+        pill = placePill(p.place, label);
+        if (pill) sub.append(pill);
+      }
+      if (changed || x !== p.x || y !== p.y) {
+        const location = areaNameFor(state.floor, p);
+        area.hidden = location === null;
+        if (area.textContent !== (location ?? "")) area.textContent = location ?? "";
+        locate.disabled = !cb.onLocate || location === null;
+        locate.setAttribute("aria-label", location === null ? p.name : "Locate " + p.name + " in " + location);
+      }
+      prior = p;
+      ({ x, y, place, presence } = p);
+      previousMap = state.floor;
+      return regroup;
     }
+    return { row, update };
+  }
 
-    if (players.length === 0) {
-      const empty = document.createElement("div");
-      empty.className = "hud-empty";
-      empty.textContent = "No one here yet.";
-      rosterBody.appendChild(empty);
+  function renderRoster(state: UiState): void {
+    const hideNpcs = cb.isNpcHidden?.() ?? false;
+    let regroup = false;
+    for (const [id, entry] of rows) {
+      const p = state.players.get(id);
+      if (!p || (hideNpcs && p.isNpc)) {
+        entry.row.remove();
+        rows.delete(id);
+        regroup = true;
+      }
+    }
+    for (const p of state.players.values()) {
+      if (p.isNpc && hideNpcs) continue;
+      let entry = rows.get(p.sessionId);
+      if (!entry) rows.set(p.sessionId, entry = rosterRow(p.sessionId));
+      if (entry.update(state, p)) regroup = true;
+    }
+    emptyRoster.hidden = !!rows.size;
+    if (!regroup) return;
+    const players = [...state.players.values()].filter(p => rows.has(p.sessionId));
+    const focused = document.activeElement;
+    for (const { status, section, label } of groups) {
+      const bucket = players.filter(p => p.presence === status);
+      section.hidden = !bucket.length;
+      if (!bucket.length) continue;
+      const title = GROUP_LABEL[status] + " (" + bucket.length + ")";
+      if (label.data !== title) label.data = title;
+      bucket.sort((a, b) => Number(b.sessionId === state.selfId) - Number(a.sessionId === state.selfId)
+        || a.name.localeCompare(b.name));
+      bucket.forEach((p, index) => {
+        const entry = rows.get(p.sessionId)!;
+        const at = section.children.item(index + 1);
+        if (at !== entry.row) section.insertBefore(entry.row, at);
+      });
+    }
+    if (focused instanceof HTMLElement && rosterBody.contains(focused) && document.activeElement !== focused) {
+      focused.focus({ preventScroll: true });
     }
   }
 
@@ -827,7 +879,8 @@ export function createHud(parent: HTMLElement, store: Store, cb: HudCallbacks): 
 
   function renderRoomCall(state: UiState): void {
     const rc = state.roomCall;
-    if (!rc || !rc.roomName || rc.occupants.length < 2) {
+    if (!state.floor || !rc || !rc.roomName || rc.occupants.length < 2 ||
+        (rc.floorId !== null && rc.floorId !== state.floor.id)) {
       roomCallPanel.hidden = true;
       roomCallBody.innerHTML = "";
       return;
@@ -916,7 +969,9 @@ export function createHud(parent: HTMLElement, store: Store, cb: HudCallbacks): 
   function render(): void {
     const state = store.get();
     const self = store.self();
-    areaName.textContent = state.selfArea || "Hallway";
+    areaName.hidden = state.selfArea === null;
+    areaName.textContent = state.selfArea ?? "";
+    areaName.title = state.selfArea ?? "";
     renderFloorWidget(state);
     renderSelfPlace(state);
     renderStatusPill(self);
@@ -933,14 +988,14 @@ export function createHud(parent: HTMLElement, store: Store, cb: HudCallbacks): 
 
   function renderInteractPrompt(state: UiState): void {
     promptEl.innerHTML = "";
-    if (state.interactPrompt) {
+    if (state.floor && state.interactPrompt) {
       promptEl.textContent = state.interactPrompt;
       promptEl.style.display = "block";
       return;
     }
     const meeting = state.myMeeting;
     const meetLink = (meeting as { meetLink?: string } | null)?.meetLink;
-    if (meeting?.roomName && meetLink && state.selfArea === meeting.roomName &&
+    if (state.floor && meeting?.roomName && meetLink && state.selfArea === meeting.roomName &&
         (meeting.roomFloorId === undefined || meeting.roomFloorId === store.selfFloorId())) {
       const anchor = document.createElement("a");
       anchor.className = "hud-room-meet-link";
@@ -978,6 +1033,7 @@ export function createHud(parent: HTMLElement, store: Store, cb: HudCallbacks): 
       window.clearInterval(timerId);
       document.removeEventListener("click", onDocClick);
       document.removeEventListener("click", onFloorDocClick);
+      window.removeEventListener("resize", fitFloorMenu);
       if (gameOverlay) {
         gameOverlay.destroy();
         gameOverlay = null;

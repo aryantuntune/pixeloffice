@@ -53,12 +53,12 @@ import { createUserRepository, createGrantConnection } from "./persistence/facto
 import type { ClosableLike } from "./lifecycle/shutdown";
 import type { Database } from "./persistence/database";
 import type { RedisStore } from "./persistence/redis";
-import type { Floor } from "@pixeloffice/shared";
 import { NpcService, mulberry32, npcConfigFromEnv } from "./npcs/npc.service";
 import { ReachableArrivals, type ArrivalService } from "./maps/arrival.service";
 import { diagnostic } from "./logging/logger";
 import { OfficeMeetingRooms, type MeetingRooms } from "./maps/meeting-rooms";
 import { openLayouts } from "./maps/open-layouts";
+import { OfficePopulation, type RoomPopulation } from "./npcs/room-population";
 import { LiveLayoutService, type LiveLayouts } from "./maps/live-layout.service";
 import {
   createFloorLocationAdapter,
@@ -143,9 +143,9 @@ const floorSync: FloorSyncService = new SessionFloorSync(floorLocation.enabled()
 // at create and tick() on its clock interval; effects become wire broadcasts.
 const npcConfig = npcConfigFromEnv(process.env);
 // The main floor can be a custom plan and each room owns its simulation.
-function createNpcs(floor: Floor, primary: boolean) {
-  return new NpcService(floor, mulberry32(npcConfig.seed + (primary ? 0 : floor.index)), npcConfig.count);
-}
+const population: RoomPopulation = new OfficePopulation((floor, primary) =>
+  new NpcService(floor, mulberry32(npcConfig.seed + (primary ? 0 : floor.index)), npcConfig.count),
+);
 
 // Auth provider (JWT in front of dev). greytHR is the single source of truth:
 // when greytHR login is enabled it is the only way in, so a valid token is
@@ -239,7 +239,7 @@ export const container = {
   /** Call sessions (voice/video conferences and meeting-room calls). */
   calls,
   /** Ambient office NPCs (framework-free; the room wires effects to the wire). */
-  createNpcs,
+  population,
   get layouts(): LiveLayouts { return layouts; },
   arrivals,
   floorLocation,

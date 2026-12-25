@@ -21,6 +21,7 @@ beforeEach(async () => {
     room.clients.push(c);
     await room.onJoin(c, { name: c.sessionId, department: "Design", avatarId: "ruby" });
   }
+  room.clock.tick();
   game = room["games"].get(gameId)!;
 });
 afterEach(() => {
@@ -65,7 +66,7 @@ describe("pool transitions in the room", () => {
     room["handleJoinGame"](a, { gameId });
     const turnId = game.turnId;
     const manual = vi.spyOn(container.presence, "setManual");
-    const updates = vi.mocked(room.broadcast);
+    const updates = vi.mocked(a.send);
     updates.mockClear();
     room["handleJoinGame"](a, { gameId, mode: "ai", turnId });
     room["handleJoinGame"](a, { gameId, mode: "ai", turnId });
@@ -99,6 +100,22 @@ describe("pool transitions in the room", () => {
     room["handleLeaveGame"](b, { gameId });
     room["handleJoinGame"](a, { gameId, mode: "ai", turnId: waiting });
     expect(game.status).toBe("waiting");
+  });
+
+  it("isolates a broken spectator without disturbing a seated pair", async () => {
+    room["handleJoinGame"](a, { gameId });
+    room["handleJoinGame"](b, { gameId });
+    const spectator = client("watcher");
+    room.clients.push(spectator);
+    await room.onJoin(spectator, { name: "Watcher", department: "Design", avatarId: "ruby" });
+    room.clock.tick();
+    const initial = structuredClone(game);
+    const send = vi.mocked(spectator.send);
+    send.mockClear();
+    send.mockImplementation(() => { throw new Error("disconnected"); });
+    room["handleJoinGame"](spectator, { gameId });
+    expect(send).toHaveBeenCalledWith(S2C.GAME_UPDATE, { game });
+    expect(game).toEqual(initial);
   });
 
   it("cancels on takeover and protects a later timer at the same station", () => {

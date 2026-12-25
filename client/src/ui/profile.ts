@@ -27,9 +27,35 @@ export interface ProfileModalOptions {
   onLogout?(): void;
 }
 
-/** Open the profile modal. Single-instance: a second call is a no-op while open. */
-export function openProfileModal(opts: ProfileModalOptions): void {
-  if (opts.parent.querySelector(".profile-overlay")) return; // already open
+interface ProfileModalHandle {
+  readonly dirty: boolean;
+  destroy(): void;
+}
+
+/** Own one modal and its keyboard listener until it closes or the session ends. */
+export class ProfileEditor {
+  private modal?: ProfileModalHandle;
+
+  constructor(private onOpenChange: (open: boolean) => void, private onDiscard: () => void) {}
+
+  open(opts: ProfileModalOptions): void {
+    if (this.modal) return;
+    this.modal = openProfileModal(opts, () => {
+      this.modal = undefined;
+      this.onOpenChange(false);
+    });
+    this.onOpenChange(true);
+  }
+
+  endSession(): void {
+    const dirty = this.modal?.dirty;
+    this.modal?.destroy();
+    if (dirty) this.onDiscard();
+  }
+}
+
+function openProfileModal(opts: ProfileModalOptions, onClose: () => void): ProfileModalHandle {
+  let closed = false;
 
   let selectedAvatar: AvatarId = AVATAR_IDS.includes(opts.current.avatarId)
     ? opts.current.avatarId
@@ -145,6 +171,7 @@ export function openProfileModal(opts: ProfileModalOptions): void {
   logout.style.marginTop = "4px";
   logout.textContent = "Log out";
   logout.addEventListener("click", () => {
+    if (closed) return;
     close();
     opts.onLogout?.();
   });
@@ -161,8 +188,11 @@ export function openProfileModal(opts: ProfileModalOptions): void {
 
   // --- lifecycle ---
   const close = () => {
+    if (closed) return;
+    closed = true;
     document.removeEventListener("keydown", onKey);
     overlay.remove();
+    onClose();
   };
   const onKey = (e: KeyboardEvent) => {
     if (e.key === "Escape") close();
@@ -175,6 +205,7 @@ export function openProfileModal(opts: ProfileModalOptions): void {
 
   form.addEventListener("submit", (e) => {
     e.preventDefault();
+    if (closed) return;
     const name = nameInput.value.trim().slice(0, 24) || opts.current.name;
     opts.onSave({
       name,
@@ -183,4 +214,12 @@ export function openProfileModal(opts: ProfileModalOptions): void {
     });
     close();
   });
+
+  return {
+    get dirty() {
+      return nameInput.value !== opts.current.name || deptSelect.value !== opts.current.department ||
+        selectedAvatar !== opts.current.avatarId;
+    },
+    destroy: close,
+  };
 }

@@ -13,6 +13,7 @@
 
 import Phaser from "phaser";
 import { createFloorLayer, floorKeys, floorTiles } from "./floor-tiles";
+import type { DisplayFloor } from "../floor-display";
 import type { FloorFrame } from "../floor-view";
 import {
   EMOTE_EMOJI,
@@ -98,6 +99,7 @@ export interface SceneCallbacks {
   onInteractPrompt?(prompt: string | null, gameId?: string): void;
   /** Local user double-clicked their own avatar (open the profile modal). */
   onProfileOpen?(): void;
+  onLocateEnd?(): void;
 }
 
 const BADGE_FOR: Record<PresenceState, string> = {
@@ -113,7 +115,7 @@ export class OfficeScene extends Phaser.Scene {
   // The geometry currently being rendered. Defaults to the legacy single-floor
   // map (back-compat: a caller that never supplies a Floor keeps the old office).
   // A Floor is a structural superset of OfficeMap, so this holds either.
-  private map: OfficeMap | Floor = buildOfficeMap();
+  private map!: OfficeMap;
   /** Portals on the current floor (empty for a plain single-floor OfficeMap). */
   private portals: Portal[] = [];
   /** The current floor id (for the UI bridge / minimap). Defaults to "ground". */
@@ -146,7 +148,7 @@ export class OfficeScene extends Phaser.Scene {
   private reducedMotion = false;
   private npcVisible = true;
   private readonly framing = new FloorFraming();
-  private locating?: { x: number; y: number; resume: Phaser.Time.TimerEvent };
+  private locating?: { x: number; y: number; sessionId?: string; resume: Phaser.Time.TimerEvent };
   private keyE!: Phaser.Input.Keyboard.Key;
   private currentPromptGameId?: string;
   /** Department whose white table the player is standing next to (for [E]). */
@@ -156,20 +158,17 @@ export class OfficeScene extends Phaser.Scene {
     super({ key: "office" });
   }
 
-  init(data: { self: PlayerSnapshot; cb: SceneCallbacks; floor?: Floor }): void {
+  init(data: { self: PlayerSnapshot; cb: SceneCallbacks; floor?: DisplayFloor; waitForFloor?: boolean }): void {
     this.selfStart = data.self;
     this.selfId = data.self.sessionId;
     this.cb = data.cb;
-    // If the UI bridge already fetched the player's floor geometry (from
-    // GET /api/maps/active) it passes it here so create() renders the correct
-    // floor immediately. Otherwise we fall back to the legacy single-floor map
-    // and the bridge swaps in the real floor via setActiveFloor() afterwards.
-    if (data.floor) {
-      this.map = data.floor;
-      this.portals = data.floor.portals ?? [];
-      this.floorId = data.floor.id;
-    } else {
-      this.floorId = data.self.floorId ?? "ground";
+    // A modern welcome has no geometry yet. Skip the starter map entirely
+    // so that it cannot leak room labels, prompts, or a frame of wrong scenery.
+    this.floorPending = data.waitForFloor ?? (!data.floor && data.self.floorId !== undefined);
+    this.floorId = data.floor?.id ?? data.self.floorId ?? "ground";
+    if (!this.floorPending) {
+      this.map = data.floor ?? buildOfficeMap();
+      this.portals = data.floor?.portals ?? [];
     }
   }
 
@@ -179,6 +178,7 @@ export class OfficeScene extends Phaser.Scene {
   }
 
   private refreshCameraBounds(): void {
+    if (!this.map) return;
     const camera = this.cameras.main;
     const resized = this.framing.update(camera, this.map.width * TILE, this.map.height * TILE, this.locating);
     if (!resized || this.locating) return;
@@ -201,12 +201,12 @@ export class OfficeScene extends Phaser.Scene {
       this.teardownWorld();
     });
 
-    this.drawWorld();
-
-    // Local avatar (the game owns and controls it — contract rule).
-    this.spawnAvatar(this.selfStart, true);
-    const self = this.avatars.get(this.selfId)!;
-    this.cameras.main.startFollow(self.sprite, true, 0.15, 0.15);
+    if (!this.floorPending) {
+      this.drawWorld();
+      const self = this.spawnAvatar(this.selfStart, true);
+      this.cameras.main.startFollow(self.sprite, true, 0.15, 0.15);
+      this.reportArea(self);
+    }
 
     // Input.
     const kb = this.input.keyboard!;
@@ -219,10 +219,7 @@ export class OfficeScene extends Phaser.Scene {
     };
     this.keyE = kb.addKey(Phaser.Input.Keyboard.KeyCodes.E);
 
-    // Announce initial area.
-    this.reportArea(self);
-
-    // Signal the handle factory that the scene is fully live (self avatar built).
+    // The handle can accept an initial floor now.
     this.game.events.emit("office-ready");
   }
 
@@ -609,7 +606,7 @@ export class OfficeScene extends Phaser.Scene {
   }
 
   private reportArea(a: Avatar): void {
-    if (a.snap.sessionId !== this.selfId) return;
+    if (this.floorPending || a.snap.sessionId !== this.selfId) return;
     const area = areaAt(this.map, a.snap.x, a.snap.y);
     const name = area?.name ?? "Hallway";
     if (name !== this.lastArea) {
@@ -639,9 +636,10 @@ export class OfficeScene extends Phaser.Scene {
       return false;
     }
     const onTile = near.x === x && near.y === y;
-    const label = near.label ?? `Elevator → ${near.toFloorId}`;
-    const text = onTile ? `${label} — step in to ride` : `${label} ↪ walk in`;
+    const label = near.label ?? (near.kind === "stairs" ? "Stairs" : "Elevator");
+    const text = onTile ? label : `${label} ↪ walk in`;
     this.currentPortalLabel = label;
+    this.currentPromptBoard = undefined;
     this.currentPromptGameId = undefined; // not an [E] interaction
     this.cb.onInteractPrompt(text);
     return true;
@@ -718,10 +716,18 @@ export class OfficeScene extends Phaser.Scene {
 
   setFloorPending(pending: boolean): void {
     this.floorPending = pending;
+    if (pending) {
+      if (this.locating) this.cancelLocate();
+      this.currentPromptBoard = this.currentPromptGameId = undefined;
+      this.currentPortalLabel = null;
+    } else {
+      const self = this.avatars.get(this.selfId);
+      if (self) this.reportArea(self);
+    }
   }
 
   /** The bridge supplies the latest frame when the camera is ready to swap. */
-  apiLoadFloor(read: () => FloorFrame | null): void {
+  apiLoadFloor(read: () => FloorFrame | null, done: (built: boolean) => void): void {
     const cam = this.cameras.main;
     const event = Phaser.Cameras.Scene2D.Events.FADE_OUT_COMPLETE;
     if (this.finishFade) {
@@ -729,8 +735,15 @@ export class OfficeScene extends Phaser.Scene {
       this.finishFade = undefined;
     }
     const swap = () => {
-      const frame = read();
-      if (frame) this.rebuildForFloor(frame.floor, frame.self, frame.others);
+      try {
+        const frame = read();
+        if (!frame) return done(false);
+        this.rebuildForFloor(frame.floor, frame.self, frame.others);
+      } catch {
+        done(false);
+        return;
+      }
+      done(true);
     };
     if (this.reducedMotion) {
       cam.fadeEffect.reset();
@@ -763,7 +776,7 @@ export class OfficeScene extends Phaser.Scene {
     this.lastArea = "__force__";
     this.currentPortalLabel = null;
     this.currentPromptGameId = undefined;
-    this.cb.onInteractPrompt?.(null);
+    this.currentPromptBoard = undefined;
 
     // 4. Rebuild the world + camera bounds for the new floor.
     this.drawWorld();
@@ -779,9 +792,6 @@ export class OfficeScene extends Phaser.Scene {
 
     // 6. Add the co-located remote players already on the new floor.
     for (const p of others) this.apiAddPlayer(p);
-
-    // 7. Announce the new area + portal/lounge prompts.
-    this.reportArea(local);
   }
 
   private releaseFloorLayer(): void {
@@ -818,6 +828,7 @@ export class OfficeScene extends Phaser.Scene {
   }
 
   apiRemovePlayer(sessionId: string): void {
+    if (this.locating?.sessionId === sessionId) this.resumeFollowSelf();
     const a = this.avatars.get(sessionId);
     if (!a) return;
     a.stepTween?.stop();
@@ -907,9 +918,10 @@ export class OfficeScene extends Phaser.Scene {
   }
 
   apiPanToPlayer(sessionId: string): void {
+    if (this.floorPending) return;
     const a = this.avatars.get(sessionId);
     if (!a) return;
-    this.locate(a.sprite.x, a.sprite.y);
+    this.locate(a.sprite.x, a.sprite.y, sessionId);
   }
 
   /**
@@ -919,7 +931,7 @@ export class OfficeScene extends Phaser.Scene {
    * no portals. Returns true if a portal was found and panned to.
    */
   apiPanToNearestPortal(): boolean {
-    if (this.portals.length === 0) return false;
+    if (this.floorPending || this.portals.length === 0) return false;
     const self = this.avatars.get(this.selfId);
     const fromX = self?.snap.x ?? this.selfStart.x;
     const fromY = self?.snap.y ?? this.selfStart.y;
@@ -936,16 +948,17 @@ export class OfficeScene extends Phaser.Scene {
     return true;
   }
 
-  private locate(x: number, y: number): void {
+  private locate(x: number, y: number, sessionId?: string): void {
     this.cancelLocate();
     const camera = this.cameras.main;
     camera.stopFollow();
     if (this.reducedMotion) camera.centerOn(x, y);
     else camera.pan(x, y, PAN_MS, "Sine.easeInOut");
-    this.locating = { x, y, resume: this.time.delayedCall(PAN_RESUME_MS, () => this.resumeFollowSelf()) };
+    this.locating = { x, y, sessionId, resume: this.time.delayedCall(PAN_RESUME_MS, () => this.resumeFollowSelf()) };
   }
 
   private cancelLocate(): void {
+    if (this.locating?.sessionId) this.cb.onLocateEnd?.();
     this.locating?.resume.remove();
     this.locating = undefined;
     this.cameras.main.panEffect.reset();
@@ -973,6 +986,8 @@ export class OfficeScene extends Phaser.Scene {
 
   apiSetNpcVisibility(visible: boolean): void {
     this.npcVisible = visible;
+    const target = this.locating?.sessionId;
+    if (!visible && target && this.avatars.get(target)?.snap.isNpc) this.resumeFollowSelf();
     for (const a of this.avatars.values()) {
       if (a.snap.isNpc) this.applyAvatarVisibility(a, visible);
     }

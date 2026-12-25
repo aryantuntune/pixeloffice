@@ -31,7 +31,7 @@ The document limit is 4 MiB of compact UTF-8 JSON. The upload endpoint allows an
 
 A legacy `POST /` with a raw building can only create a draft with an unused ID. Existing IDs and all legacy `POST /:id/activate` requests return 409 with `UPGRADE_REQUIRED`. Older Studio builds used the same sequence for preview and activation, so the server cannot infer a publication decision. Export any open edits before upgrading. Use the explicit draft endpoint for IDs that overlap route names.
 
-This stage exposes draft administration only. The server reports `publicationEnabled: false` until every live room participates in publication. The current Studio keeps edits local and supports JSON export.
+This stage exposes draft administration only. The server reports `publicationEnabled: false`. Rooms participate in the internal handoff described below. The client still needs revision checks and the server needs a single-writer guard before the HTTP publish action can be enabled. The current Studio keeps edits local and supports JSON export.
 
 | Storage mode | Operator action |
 | --- | --- |
@@ -48,6 +48,16 @@ Initialize the office before saving. The codec checks the compact JSON size in U
 The office has a single active publication, initially revision 1. Its counter increases on every successful new publish across **all** plans. A live document always passes the shared playability checks. Changing a draft never changes the active document. Restoring a prior publication copies it to a new draft and requires the same explicit review and publication as any other edit.
 
 The server retains the latest publication plus up to ten earlier documents **per plan**. It keeps a compact receipt for every successful publish, including those whose large documents have been retired. Receipts contain only an opaque operation ID, plan identifier and revision numbers. Reuse the same operation ID for an identical retry. Reusing an ID with different inputs is a conflict. Use randomly generated IDs and never encode a name, room occupant, address or timestamp in them. Receipts consume a small amount of additional storage per publication.
+
+## Connected rooms
+
+Every live room joins the layout coordinator before admitting a session. An empty room created during a commit joins the same handoff. Disposed rooms detach. The latest-room pointer for admin requests has no role in publication decisions.
+
+- Preflight checks current and home tiles, original meeting reservations even after a calendar edit, open calls and boards, event destinations, and occupied or waiting games. A wall may not cut off the final reachable approach to an in-use station. The current shared game IDs and department board names conservatively protect matching fixtures across floors.
+- During the commit, a step receives a correction to the last confirmed tile. Other actions that would change a position or add a destination prompt the caller to retry. A blocked floor report never queues movement. A new connection may retry. Chat, presence, profile edits, leaving a game, opting out and disconnects continue.
+- A successful commit keeps human snapshots live and replaces only affected ambient characters. An explicit meeting return still uses the original home floor even after the entrance changes. No one joins or leaves an event or a meeting because of publication.
+- The optional `building.revision` on `WELCOME` identifies the baseline. After all rooms apply the new plan, each already welcomed session receives one `BUILDING_UPDATED` with the new building summary and a `floor` snapshot containing its confirmed tile, local roster and current floor events. A pending welcome waits for all rooms to finish installation or recovery. It starts on the committed revision, or the previous revision after rollback. It cannot combine an old revision with a newer floor list. An identical publish retry sends nothing.
+- Disconnect removes the player, home and meeting seats, board subscriptions, event membership and game or call seats even during publication. A broken recipient cannot interrupt cleanup or suppress notifications to other clients. The room releases a connection if its initial welcome cannot be delivered.
 
 ## Write and recovery contract
 
