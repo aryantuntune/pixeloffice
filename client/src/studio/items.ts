@@ -1,9 +1,10 @@
 import {
-  canLayerObstacles, isDeskBody,
+  canLayerObstacles, FloorNavigation, isDeskBody,
   type BuildingJSON, type Floor, type FurnitureKind, type TilePos,
 } from "@pixeloffice/shared";
 import { furnitureOrder } from "../game/furniture-plan";
 import { replaceFloor, withCollision } from "./document";
+import { FloorAccess, PlacementGrid } from "./placement";
 
 export type Layer = "desk" | "furniture" | "wall" | "collision" | "spawn" | "portal" | "area" | "anchor";
 export interface Box extends TilePos { w: number; h: number }
@@ -26,7 +27,7 @@ export const contains = (box: Box, p: TilePos) =>
 export const intersects = (a: Box, b: Box) =>
   a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
 export const hits = (item: Item, p: TilePos) => contains(item, p) || !!(item.seat && same(item.seat, p));
-export const itemKey = (i: Pick<Item, "layer" | "index" | "room">) => JSON.stringify([i.layer, i.index, i.room]);
+export const itemKey = (i: Pick<Item, "index" | "layer" | "room">) => JSON.stringify([i.layer, i.index, i.room]);
 
 export function furnitureName(kind: FurnitureKind): string {
   const name = kind.replaceAll("-", " ");
@@ -157,6 +158,12 @@ export function editItem(plan: BuildingJSON, item: Item, target: TilePos | null)
     const original = all.find(i => itemKey(i) === itemKey(item));
     const problem = blockedBy(shifted(item, target), all, original);
     if (problem) throw new Error(problem);
+    if (layer === "desk") {
+      const grid = new PlacementGrid(plan, floor, all, original);
+      const { seat, ...body } = shifted(item, target);
+      const occupied = grid.conflict(body) || grid.conflict({ ...seat!, w: 1, h: 1 });
+      if (occupied) throw new Error(occupied);
+    }
   }
   const dx = target ? target.x - item.x : 0, dy = target ? target.y - item.y : 0;
   function edit<T extends TilePos>(list: T[], indices = [index]): T[] {
@@ -195,5 +202,13 @@ export function editItem(plan: BuildingJSON, item: Item, target: TilePos | null)
   }
   // A walkable logical item can own solid artwork in a repairable draft.
   // Rebuild from the remaining footprints and share every unchanged row.
-  return replaceFloor(plan, floor, withCollision(next));
+  const result = withCollision(next);
+  if (layer === "desk" && target) {
+    const nav = new FloorNavigation(result);
+    const desk = result.desks[index];
+    if (!nav.canStand(desk.seatX, desk.seatY)) throw new Error("Leave a path to this seat.");
+    const conflict = new FloorAccess(plan, floor, index).conflict(nav, "Moving the desk");
+    if (conflict) throw new Error(conflict);
+  }
+  return replaceFloor(plan, floor, result);
 }

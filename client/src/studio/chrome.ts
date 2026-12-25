@@ -3,7 +3,7 @@ const paths = {
   close: "M6 6l12 12M18 6 6 18",
   undo: "M9 5 3 11l6 6M3 11h11a6 6 0 0 1 6 6v2",
   redo: "m15 5 6 6-6 6m6-6H10a6 6 0 0 0-6 6v2",
-  add: "M9 20H3V4h18v16h-6M12 8v8m-4-4h8",
+  add: "M12 4v16M4 12h16",
   select: "M4 3l16 8-7 2 4 7-3 1-4-7-5 5z",
   pan: "M5 12V7a1.5 1.5 0 0 1 3 0v4-7a1.5 1.5 0 0 1 3 0v7-8a1.5 1.5 0 0 1 3 0v8-6a1.5 1.5 0 0 1 3 0v7l2-2a1.8 1.8 0 0 1 3 2l-5 8q-1 2-5 2-6 0-7-6z",
   floors: "M3 21h18M5 21V5h14v16M9 5V2h6v3M9 9h2m2 0h2M9 13h2m2 0h2M10 21v-4h4v4",
@@ -53,7 +53,7 @@ export const shell = `
   <div class="ms-tools">
     <select data-id="floor" aria-label="Current floor"></select>
     <button data-tool="floors" title="Manage floors" aria-label="Manage floors">${icon("floors")}<span>Floors</span></button>
-    ${tool("add", "Add room", true)}
+    ${tool("add", "Add", true)}
     <div data-id="trip" hidden>
       <strong data-id="trip-step" role="status"></strong>
       <button data-id="trip-back">Back</button>
@@ -73,6 +73,7 @@ export const shell = `
         <label><input type="checkbox" value="collision">Blocked tiles</label>
         <label><input type="checkbox" value="seats">Seats and spots</label>
         <label><input type="checkbox" value="access">Reachable tiles</label>
+        <button data-id="compare" aria-haspopup="dialog" disabled>Compare with live</button>
       </div>
     </details>
   </div>

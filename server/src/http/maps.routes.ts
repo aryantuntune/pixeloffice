@@ -6,8 +6,10 @@ import { createAdminGuard, requireAuth } from "../auth/middleware";
 import { LayoutConflict, LayoutRequestError } from "../maps/layout-repository";
 import { LayoutStorageError } from "../maps/layout-store";
 import type { LiveLayouts } from "../maps/live-layout.service";
+import { canPublish, publishFromStudio, type PublishingOffice } from "./publication";
 
 type DraftAccess = Pick<LiveLayouts, "active" | "drafts">;
+type MapAuth = Pick<AuthConfig, "jwt" | "authRequired">;
 
 function planId(value: unknown): string {
   if (!isLayoutId(value)) {
@@ -45,7 +47,18 @@ function upgrade(res: Response) {
   });
 }
 
-export function createMapsRouter(layouts: DraftAccess, auth: Pick<AuthConfig, "jwt" | "authRequired">): Router {
+/** Default boot exposes the draft API only. No request or environment
+ * setting can turn publication on in this rollout stage. */
+export function createMapsRouter(layouts: DraftAccess, auth: MapAuth): Router {
+  return routes(layouts, auth);
+}
+
+/** Opt in at server composition only after all handoff safeguards ship. */
+export function createPublishingMapsRouter(layouts: PublishingOffice, auth: MapAuth): Router {
+  return routes(layouts, auth, layouts);
+}
+
+function routes(layouts: DraftAccess, auth: MapAuth, publisher?: PublishingOffice): Router {
   const router = Router();
   router.use((_req, res, next) => {
     res.set("Cache-Control", "private, no-store");
@@ -96,7 +109,7 @@ export function createMapsRouter(layouts: DraftAccess, auth: Pick<AuthConfig, "j
     const result: LayoutOverview = {
       maps: plans.map(plan => ({ ...plan, active: active.id === plan.id })),
       activeId: active.id, activeRevision: active.revision, activeDraftRevision: active.draftRevision, storeId,
-      storageMode: drafts.mode, publicationEnabled: false,
+      storageMode: drafts.mode, publicationEnabled: !!publisher && canPublish(publisher),
     };
     res.json(result);
   }));
@@ -122,6 +135,11 @@ export function createMapsRouter(layouts: DraftAccess, auth: Pick<AuthConfig, "j
     const draft = await drafts.restore(planId(req.body?.id), req.body.revision, req.body.expectedDraftRevision);
     res.json({ ...draft, storeId });
   }));
+
+  if (publisher) {
+    router.post("/publish", json({ limit: 4096 }), handle((req, res) =>
+      publishFromStudio(publisher, storeId, req.body, res)));
+  }
 
   // Compatibility for old Studio clients. A raw POST may create a new
   // draft, never overwrite an existing one or change the live layout.

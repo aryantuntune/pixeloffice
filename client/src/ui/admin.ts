@@ -1,26 +1,16 @@
-// ---------------------------------------------------------------------------
-// Admin console modal. Plain `fetch` to the server REST API (CORS-enabled).
-// Tabs: Events, Meetings, Broadcast, Users. No client-side business logic — it
-// posts intents and renders responses. Admin auth/RBAC arrives with OAuth in
-// production (the plan's security section); this dev console is unauthenticated.
-// ---------------------------------------------------------------------------
-
+// Session-owned scheduling and management controls. The server enforces role policy.
 import {
   SOCIAL_EVENT_TYPES,
   type MeetingRoomOption,
+  type MeetingScheduleResult,
   type SocialEventType,
 } from "@pixeloffice/shared";
-import { serverHttpBase } from "../net/connection";
-import { readStoredToken } from "./login";
+import { AdminPanel, type AdminSession } from "../admin-session";
+import { meetingConfirmation } from "../meeting-audience";
+import { createMeetingPicker } from "./meeting-picker";
+import type { Store } from "./state";
 import { readHideNpcs } from "./settings";
 import { localDate, MEETING_STEP_MINUTES, MeetingStartField } from "../meeting-time";
-
-/** Attach the OAuth bearer token when one exists so admin writes work under
- *  AUTH_REQUIRED. On the dev path no token exists and the header is omitted. */
-function authHeaders(base: Record<string, string> = {}): Record<string, string> {
-  const token = readStoredToken();
-  return token ? { ...base, Authorization: `Bearer ${token}` } : { ...base };
-}
 
 /** Friendly labels for the social event type select. */
 const EVENT_TYPE_LABELS: Record<SocialEventType, string> = {
@@ -41,76 +31,75 @@ interface UserRow {
   isNpc?: boolean;
 }
 
-function api(path: string): string {
-  return `${serverHttpBase()}${path}`;
+interface AdminOptions extends AdminSession {
+  manage: boolean;
+  store: Store;
+  onOpenChange(open: boolean): void;
+  onInterrupted(): void;
 }
 
-/** Fetch the connected players, surfacing the server's error message on failure. */
-async function fetchUsers(): Promise<{ ok: true; users: UserRow[] } | { ok: false; error: string }> {
-  try {
-    const res = await fetch(api("/api/users"), { headers: authHeaders() });
-    if (!res.ok) {
-      const body = (await res.json().catch(() => null)) as { error?: string } | null;
-      return { ok: false, error: body?.error || `Could not load users (${res.status}).` };
-    }
-    const data = (await res.json()) as { users?: UserRow[] };
-    return { ok: true, users: Array.isArray(data.users) ? data.users : [] };
-  } catch (err) {
-    return { ok: false, error: `Network error: ${(err as Error).message}` };
-  }
-}
+export function createAdmin(parent: HTMLElement, options: AdminOptions) {
+  const { manage } = options;
+  let destroyed = false;
+  let active: AdminPanel | undefined;
 
-export function createAdmin(parent: HTMLElement): void {
-  // Trigger button (bottom-right).
   const trigger = document.createElement("button");
   trigger.type = "button";
   trigger.className = "admin-trigger";
-  // Distinct glyph from the personal-settings gear (⚙) so a newcomer doesn't read
-  // the two as the same control; admin tooling is a separate, labeled affordance.
-  trigger.textContent = "🛠 Admin";
-  parent.appendChild(trigger);
-
-  // Backdrop + modal.
-  const backdrop = document.createElement("div");
-  backdrop.className = "admin-backdrop";
-  backdrop.hidden = true;
-
-  const modal = document.createElement("div");
+  trigger.textContent = manage ? "🛠 Admin" : "Meetings";
+  trigger.setAttribute("aria-haspopup", "dialog");
+  const modal = document.createElement("dialog");
   modal.className = "admin-modal";
-
+  modal.setAttribute("aria-labelledby", "admin-title");
   const header = document.createElement("div");
   header.className = "admin-header";
   const heading = document.createElement("h2");
-  heading.textContent = "Admin Console";
-  const note = document.createElement("span");
-  note.className = "admin-note";
-  note.textContent = "Dev console — auth/RBAC arrives with OAuth in production";
+  heading.id = "admin-title";
+  heading.textContent = manage ? "Admin console" : "Schedule a meeting";
   const closeBtn = document.createElement("button");
   closeBtn.type = "button";
   closeBtn.className = "admin-close";
+  closeBtn.setAttribute("aria-label", "Close");
   closeBtn.textContent = "✕";
-  header.append(heading, note, closeBtn);
+  header.append(heading, closeBtn);
 
   const tabBar = document.createElement("div");
   tabBar.className = "admin-tabs";
   const panel = document.createElement("div");
   panel.className = "admin-panel";
+  modal.append(header);
+  if (manage) modal.append(tabBar);
+  modal.append(panel);
+  parent.append(trigger, modal);
 
-  modal.append(header, tabBar, panel);
-  backdrop.appendChild(modal);
-  parent.appendChild(backdrop);
+  function clearPanel() {
+    if (active?.posting) options.onInterrupted();
+    active?.dispose();
+    active = undefined;
+    panel.replaceChildren();
+  }
 
-  const open = () => {
-    backdrop.hidden = false;
-    showTab("events");
-  };
-  const close = () => {
-    backdrop.hidden = true;
-  };
-  trigger.addEventListener("click", open);
+  function close() {
+    if (!modal.open && !active) return;
+    clearPanel();
+    modal.close();
+    options.onOpenChange(false);
+    if (!destroyed && options.isCurrent()) trigger.focus({ preventScroll: true });
+  }
+
+  trigger.addEventListener("click", () => {
+    if (destroyed || modal.open || !options.isCurrent()) return;
+    modal.showModal();
+    options.onOpenChange(true);
+    showTab(manage ? "events" : "meetings");
+  });
   closeBtn.addEventListener("click", close);
-  backdrop.addEventListener("click", (e) => {
-    if (e.target === backdrop) close();
+  modal.addEventListener("cancel", e => { e.preventDefault(); close(); });
+  modal.addEventListener("close", () => { if (!modal.open) close(); });
+  modal.addEventListener("click", e => {
+    if (e.target !== modal) return;
+    const rect = modal.getBoundingClientRect();
+    if (e.clientX < rect.left || e.clientX > rect.right || e.clientY < rect.top || e.clientY > rect.bottom) close();
   });
 
   const tabs: { id: TabId; label: string }[] = [
@@ -120,24 +109,40 @@ export function createAdmin(parent: HTMLElement): void {
     { id: "users", label: "Users" },
   ];
   const tabButtons = new Map<TabId, HTMLButtonElement>();
-  for (const t of tabs) {
+  if (manage) for (const { id, label } of tabs) {
     const b = document.createElement("button");
     b.type = "button";
     b.className = "admin-tab";
-    b.textContent = t.label;
-    b.addEventListener("click", () => showTab(t.id));
-    tabButtons.set(t.id, b);
+    b.textContent = label;
+    b.addEventListener("click", () => { if (!b.classList.contains("active")) showTab(id); });
+    tabButtons.set(id, b);
     tabBar.appendChild(b);
   }
 
-  function showTab(id: TabId): void {
-    for (const [tid, b] of tabButtons) b.classList.toggle("active", tid === id);
-    panel.innerHTML = "";
-    if (id === "events") panel.appendChild(buildEventsTab());
-    else if (id === "meetings") panel.appendChild(buildMeetingsTab());
-    else if (id === "broadcast") panel.appendChild(buildBroadcastTab());
-    else panel.appendChild(buildUsersTab());
+  function showTab(id: TabId) {
+    if (destroyed || !modal.open || !options.isCurrent() || (!manage && id !== "meetings")) return;
+    for (const [tid, b] of tabButtons) {
+      b.classList.toggle("active", tid === id);
+      b.setAttribute("aria-pressed", String(tid === id));
+    }
+    clearPanel();
+    active = new AdminPanel(options);
+    if (id === "events") panel.append(buildEventsTab(active));
+    else if (id === "meetings") panel.append(buildMeetingsTab(active));
+    else if (id === "broadcast") panel.append(buildBroadcastTab(active));
+    else panel.append(buildUsersTab(active));
+    panel.scrollTop = 0;
   }
+
+  return {
+    destroy() {
+      destroyed = true;
+      close();
+      trigger.disabled = true;
+      trigger.remove();
+      modal.remove();
+    },
+  };
 
   // --- shared form helpers ---
 
@@ -153,41 +158,66 @@ export function createAdmin(parent: HTMLElement): void {
   function statusLine(): HTMLElement {
     const el = document.createElement("div");
     el.className = "admin-status";
+    el.setAttribute("role", "status");
     return el;
   }
 
-  async function post(path: string, body: unknown, status: HTMLElement, okMsg: string): Promise<void> {
-    status.className = "admin-status";
-    status.textContent = "Sending…";
-    try {
-      const res = await fetch(api(path), {
-        method: "POST",
-        headers: authHeaders({ "Content-Type": "application/json" }),
-        body: JSON.stringify(body),
-      });
-      if (!res.ok) {
-        const text = await res.text().catch(() => "");
-        let msg = text;
-        try {
-          msg = (JSON.parse(text) as { error?: string }).error || text;
-        } catch {
-          /* not JSON — show the raw text */
-        }
-        status.className = "admin-status error";
-        status.textContent = msg || `Request failed (${res.status}).`;
+  function bindForm(
+    scope: AdminPanel, form: HTMLFormElement, submit: HTMLButtonElement, status: HTMLElement,
+    tab: Exclude<TabId, "users">, prepare: () => object | null | Promise<object | null>,
+  ) {
+    // Disable the entire editable group while rechecking the audience and
+    // awaiting the write. Keep status and the Close button available.
+    const fields = document.createElement("fieldset");
+    fields.append(...Array.from(form.children));
+    form.append(fields, status);
+    status.tabIndex = -1;
+    form.addEventListener("input", () => {
+      if (!fields.disabled && scope.writable) status.textContent = "";
+    });
+    form.addEventListener("submit", async e => {
+      e.preventDefault();
+      if (fields.disabled || submit.disabled || !scope.writable) return;
+      fields.disabled = true;
+      status.className = "admin-status";
+      status.textContent = "";
+      const body = await prepare();
+      if (!scope.writable) return;
+      if (!body) {
+        fields.disabled = false;
+        if (status.textContent) status.focus();
+        else form.reportValidity();
         return;
       }
-      status.className = "admin-status ok";
-      status.textContent = okMsg;
-    } catch (err) {
-      status.className = "admin-status error";
-      status.textContent = `Network error: ${(err as Error).message}`;
-    }
+      status.textContent = "Sending…";
+      const result = await scope.write<MeetingScheduleResult>(`/api/${tab}`, body);
+      if (!result) return;
+      fields.disabled = !scope.writable;
+      status.className = result.ok ? "admin-status ok" : "admin-status error";
+      status.textContent = !result.ok ? result.error :
+        tab === "meetings" ? meetingConfirmation(result.data) :
+        tab === "events" ? "Event created." : "Broadcast sent.";
+      if (!scope.writable) scope.dispose();
+      if (result.ok) {
+        const again = document.createElement("button");
+        again.type = "button";
+        again.className = "admin-refresh";
+        again.textContent = tab === "meetings" ? "Schedule another meeting" :
+          tab === "events" ? "Create another event" : "Write another broadcast";
+        again.addEventListener("click", () => {
+          if (active !== scope || !options.isCurrent()) return;
+          showTab(tab);
+          panel.querySelector<HTMLElement>("input,select,textarea")?.focus();
+        });
+        form.replaceChildren(status, again);
+      }
+      status.focus();
+    });
   }
 
   // --- Events tab ---
 
-  function buildEventsTab(): HTMLElement {
+  function buildEventsTab(scope: AdminPanel): HTMLElement {
     const form = document.createElement("form");
     form.className = "admin-form";
 
@@ -221,30 +251,20 @@ export function createAdmin(parent: HTMLElement): void {
       field("Title", titleInput),
       field("Duration (minutes)", durationInput),
       submit,
-      status,
     );
 
-    form.addEventListener("submit", (e) => {
-      e.preventDefault();
-      const durationMinutes = Number(durationInput.value);
-      void post(
-        "/api/events",
-        {
-          type: typeSel.value,
-          title: titleInput.value.trim() || EVENT_TYPE_LABELS[typeSel.value as SocialEventType],
-          durationMinutes,
-        },
-        status,
-        "Event created.",
-      );
-    });
+    bindForm(scope, form, submit, status, "events", () => ({
+      type: typeSel.value,
+      title: titleInput.value.trim() || EVENT_TYPE_LABELS[typeSel.value as SocialEventType],
+      durationMinutes: Number(durationInput.value),
+    }));
 
     return form;
   }
 
   // --- Meetings tab ---
 
-  function buildMeetingsTab(): HTMLElement {
+  function buildMeetingsTab(scope: AdminPanel): HTMLElement {
     const form = document.createElement("form");
     form.className = "admin-form";
 
@@ -281,7 +301,6 @@ export function createAdmin(parent: HTMLElement): void {
     controls.append(dateInput, timeInput, quickWrap);
     const feedback = statusLine();
     feedback.id = "meeting-start-feedback";
-    feedback.setAttribute("role", "status");
     dateTimeWrap.append(label, controls, feedback);
 
     function checkStart(edited = false): Date | null {
@@ -351,80 +370,9 @@ export function createAdmin(parent: HTMLElement): void {
     roomSel.disabled = true;
     roomSel.add(new Option("Loading rooms…", ""));
 
-    const allCheck = document.createElement("input");
-    allCheck.type = "checkbox";
-    allCheck.checked = true;
-    const allLabel = document.createElement("label");
-    allLabel.className = "admin-check";
-    allLabel.append(allCheck, document.createTextNode(" Invite all participants"));
-
-    // Individual-invitee picker (shown only when "Invite all" is unchecked).
-    const picker = document.createElement("div");
-    picker.className = "admin-participants";
-    picker.hidden = true;
-
-    const pickerBar = document.createElement("div");
-    pickerBar.className = "admin-users-bar";
-    const pickerTitle = document.createElement("span");
-    pickerTitle.textContent = "Invite who's online:";
-    const pickerRefresh = document.createElement("button");
-    pickerRefresh.type = "button";
-    pickerRefresh.className = "admin-refresh";
-    pickerRefresh.textContent = "Refresh";
-    pickerBar.append(pickerTitle, pickerRefresh);
-
-    const pickerStatus = statusLine();
-    const pickerList = document.createElement("div");
-    pickerList.className = "admin-participants-list";
-    picker.append(pickerBar, pickerStatus, pickerList);
-
-    const selected = new Set<string>();
-    let loaded = false;
-
-    async function loadParticipants(): Promise<void> {
-      pickerStatus.className = "admin-status";
-      pickerStatus.textContent = "Loading\u2026";
-      pickerList.innerHTML = "";
-      const result = await fetchUsers();
-      if (!result.ok) {
-        pickerStatus.className = "admin-status error";
-        pickerStatus.textContent = result.error;
-        return;
-      }
-      loaded = true;
-      const humans = result.users.filter((u) => !u.isNpc && u.userId);
-      if (humans.length === 0) {
-        pickerStatus.textContent = "No one is online right now.";
-        return;
-      }
-      pickerStatus.textContent = "";
-      for (const u of humans) {
-        const id = u.userId as string;
-        const row = document.createElement("label");
-        row.className = "admin-check";
-        const cb = document.createElement("input");
-        cb.type = "checkbox";
-        cb.checked = selected.has(id);
-        cb.addEventListener("change", () => {
-          if (cb.checked) selected.add(id);
-          else selected.delete(id);
-        });
-        const avail = (u.presence ?? "").toUpperCase() === "AVAILABLE";
-        row.append(
-          cb,
-          document.createTextNode(
-            ` ${u.name ?? "Unknown"} \u00b7 ${u.department ?? "\u2014"} \u00b7 ${avail ? "available" : (u.presence ?? "").toLowerCase() || "online"}`,
-          ),
-        );
-        pickerList.appendChild(row);
-      }
-    }
-
-    allCheck.addEventListener("change", () => {
-      picker.hidden = allCheck.checked;
-      if (!allCheck.checked && !loaded) void loadParticipants();
-    });
-    pickerRefresh.addEventListener("click", () => void loadParticipants());
+    const roomHint = document.createElement("span");
+    roomHint.className = "admin-status";
+    const audience = createMeetingPicker(scope, options.store, manage);
 
     const submit = document.createElement("button");
     submit.type = "submit";
@@ -435,10 +383,18 @@ export function createAdmin(parent: HTMLElement): void {
     const status = statusLine();
     async function loadRooms(): Promise<void> {
       try {
-        const response = await fetch(api("/api/meetings/rooms"), { headers: authHeaders() });
-        if (!response.ok) throw new Error();
-        const data: { rooms: MeetingRoomOption[] } = await response.json();
-        rooms = data.rooms;
+        const result = await scope.read<{ rooms: MeetingRoomOption[] }>("/api/meetings/rooms");
+        if (!result) return;
+        if (!result.ok) {
+          roomSel.replaceChildren(new Option("Rooms unavailable", ""));
+          status.className = "admin-status error";
+          status.textContent = result.error + " Reopen Meetings to retry.";
+          return;
+        }
+        rooms = result.data.rooms;
+        roomHint.textContent = rooms.length
+          ? "Automatic selection uses seat count. Rooms are shared and may be in use."
+          : "No room is needed. Colleagues still see the meeting in the office.";
         roomSel.replaceChildren(new Option(rooms.length ? "Choose automatically" : "Calendar only · no office rooms", ""));
         rooms.forEach((room, index) => {
           const label = `${room.roomName} · ${room.floorName} (${room.floorIndex}) · ${room.seats} ${room.seats === 1 ? "seat" : "seats"}`;
@@ -459,37 +415,46 @@ export function createAdmin(parent: HTMLElement): void {
       dateTimeWrap,
       field("Duration (minutes)", durationInput),
       field("Meeting room", roomSel),
-      allLabel,
-      picker,
+      roomHint,
+      audience.root,
       submit,
-      status,
     );
 
-    form.addEventListener("submit", (e) => {
-      e.preventDefault();
-      if (submit.disabled) return;
-      const room = roomSel.value === "" ? undefined : rooms[Number(roomSel.value)];
-      // Empty participants = everyone (server contract); otherwise the selected ids.
-      const participantIds = allCheck.checked ? [] : [...selected];
-      if (!allCheck.checked && participantIds.length === 0) {
+    bindForm(scope, form, submit, status, "meetings", async () => {
+      if (!checkStart()) {
         status.className = "admin-status error";
-        status.textContent = "Pick at least one person, or check “Invite all participants”.";
-        return;
+        status.textContent = feedback.textContent;
+        return null;
+      }
+      status.textContent = "Checking participants…";
+      await audience.recheck();
+      if (!scope.current) return null;
+      const invitation = audience.invitation();
+      if (!invitation.ok) {
+        status.className = "admin-status error";
+        status.textContent = invitation.error;
+        return null;
+      }
+      if (invitation.recipients.recipientMode === "everyone" &&
+          !confirm("Invite everyone in the office, including people who join later? Online colleagues may also receive calendar invitations.")) {
+        status.textContent = "Meeting not sent.";
+        return null;
       }
       const selectedStart = checkStart();
       if (!selectedStart) {
-        form.reportValidity();
-        return;
+        status.className = "admin-status error";
+        status.textContent = feedback.textContent;
+        return null;
       }
-      const body = {
+      const room = roomSel.value === "" ? undefined : rooms[Number(roomSel.value)];
+      return {
         title: titleInput.value.trim() || "Team Meeting",
         startTime: selectedStart.toISOString(),
         durationMinutes: Number(durationInput.value),
         roomName: room?.roomName,
         roomFloorId: room?.roomFloorId,
-        participantIds,
+        ...invitation.recipients,
       };
-      void post("/api/meetings", body, status, "Meeting scheduled.");
     });
 
     return form;
@@ -497,7 +462,7 @@ export function createAdmin(parent: HTMLElement): void {
 
   // --- Broadcast tab ---
 
-  function buildBroadcastTab(): HTMLElement {
+  function buildBroadcastTab(scope: AdminPanel): HTMLElement {
     const form = document.createElement("form");
     form.className = "admin-form";
 
@@ -513,17 +478,16 @@ export function createAdmin(parent: HTMLElement): void {
 
     const status = statusLine();
 
-    form.append(field("Message", msgInput), submit, status);
+    form.append(field("Message", msgInput), submit);
 
-    form.addEventListener("submit", (e) => {
-      e.preventDefault();
+    bindForm(scope, form, submit, status, "broadcast", () => {
       const message = msgInput.value.trim();
       if (!message) {
         status.className = "admin-status error";
         status.textContent = "Message cannot be empty.";
-        return;
+        return null;
       }
-      void post("/api/broadcast", { message }, status, "Broadcast sent.");
+      return { message };
     });
 
     return form;
@@ -531,7 +495,7 @@ export function createAdmin(parent: HTMLElement): void {
 
   // --- Users tab ---
 
-  function buildUsersTab(): HTMLElement {
+  function buildUsersTab(scope: AdminPanel): HTMLElement {
     const wrap = document.createElement("div");
     wrap.className = "admin-users";
 
@@ -550,17 +514,21 @@ export function createAdmin(parent: HTMLElement): void {
     wrap.append(bar, status, tableWrap);
 
     async function load(): Promise<void> {
+      if (refresh.disabled || !scope.current) return;
       status.className = "admin-status";
       status.textContent = "Loading…";
       tableWrap.innerHTML = "";
-      const result = await fetchUsers();
-      if (!result.ok) {
+      refresh.disabled = true;
+      const result = await scope.read<{ users: UserRow[] }>("/api/users");
+      if (!result) return;
+      refresh.disabled = false;
+      if (!result.ok || !Array.isArray(result.data?.users)) {
         status.className = "admin-status error";
-        status.textContent = result.error;
+        status.textContent = !result.ok ? result.error : "Could not load users.";
         return;
       }
       status.textContent = "";
-      const rows = result.users;
+      const rows = result.data.users;
       renderTable(readHideNpcs() ? rows.filter((r) => !r.isNpc) : rows);
     }
 
@@ -574,17 +542,26 @@ export function createAdmin(parent: HTMLElement): void {
         return;
       }
       const table = document.createElement("table");
+      const labels = ["Name", "Department", "Presence", "Area"];
       const thead = document.createElement("thead");
-      thead.innerHTML =
-        "<tr><th>Name</th><th>Department</th><th>Presence</th><th>Area</th></tr>";
+      const headings = thead.insertRow();
+      for (const name of labels) {
+        const th = document.createElement("th");
+        th.scope = "col";
+        th.textContent = name;
+        headings.append(th);
+      }
       const tbody = document.createElement("tbody");
       for (const r of rows) {
         const tr = document.createElement("tr");
-        for (const v of [r.name, r.department, r.presence, r.area]) {
-          const td = document.createElement("td");
-          td.textContent = v ?? "—";
-          tr.appendChild(td);
-        }
+        [r.name, r.department, r.presence, r.area].forEach((v, index) => {
+          const td = tr.insertCell();
+          const mobileLabel = document.createElement("span");
+          mobileLabel.className = "admin-column";
+          mobileLabel.setAttribute("aria-hidden", "true");
+          mobileLabel.textContent = labels[index];
+          td.append(mobileLabel, v ?? "—");
+        });
         tbody.appendChild(tr);
       }
       table.append(thead, tbody);

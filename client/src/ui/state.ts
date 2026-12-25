@@ -34,8 +34,6 @@ export interface UiState {
   /** Only the map accepted by the current scene. Null during a handoff or outage. */
   floor: DisplayFloor | null;
   selfArea: string | null;
-  activeGames: Map<string, ActiveGame>;
-  activeGameId: string | null;
   interactPrompt: string | null;
   interactGameId: string | null;
   /**
@@ -51,10 +49,13 @@ export interface UiState {
 }
 
 type Listener = (state: UiState) => void;
+type GameListener = (game: ActiveGame | null) => void;
 
 export class Store {
   private state: UiState;
   private listeners = new Set<Listener>();
+  private readonly gameListeners = new Set<GameListener>();
+  private game: ActiveGame | null = null;
 
   constructor(selfId: string) {
     this.state = {
@@ -65,8 +66,6 @@ export class Store {
       joinedMeeting: false,
       floor: null,
       selfArea: null,
-      activeGames: new Map(),
-      activeGameId: null,
       interactPrompt: null,
       interactGameId: null,
       building: null,
@@ -186,19 +185,24 @@ export class Store {
     this.emit();
   }
 
+  /** Only the active player's overlay consumes these frames. The roster,
+   * minimap and profile do not subscribe to the simulation clock. */
+  subscribeGame(fn: GameListener): () => void {
+    this.gameListeners.add(fn);
+    fn(this.game);
+    return () => this.gameListeners.delete(fn);
+  }
+
   setGame(game: ActiveGame): void {
-    this.state.activeGames.set(game.id, game);
-    const selfId = this.state.selfId;
-    const isPlayer1 = game.player1?.sessionId === selfId;
-    const isPlayer2 = game.player2?.sessionId === selfId;
-    if (isPlayer1 || isPlayer2) {
-      this.state.activeGameId = game.id;
+    const { selfId } = this.state;
+    if (game.player1?.sessionId === selfId || game.player2?.sessionId === selfId) {
+      this.game = game;
     } else {
-      if (this.state.activeGameId === game.id) {
-        this.state.activeGameId = null;
-      }
+      // Tolerate an older server sending unrelated tables at join or play.
+      if (this.game?.id !== game.id) return;
+      this.game = null;
     }
-    this.emit();
+    for (const fn of this.gameListeners) fn(this.game);
   }
 
   private replaceFloor(self: PlayerSnapshot, players: PlayerSnapshot[], events: SocialEvent[]): void {
@@ -220,9 +224,11 @@ export class Store {
     this.emit();
   }
 
-  changeFloor(payload: FloorChangedPayload): void {
+  changeFloor(payload: FloorChangedPayload, building?: BuildingSummary): void {
     const self = this.self();
     if (!self) return;
+    // Subscribers must not see a new summary with the preceding roster.
+    if (building) this.state.building = building;
     const { selfFloorId: floorId, x, y, dir, players, events } = payload;
     // The server may refresh the destination room before FLOOR_CHANGED.
     // Keep only that invitation. The HUD waits for accepted geometry to show it.
