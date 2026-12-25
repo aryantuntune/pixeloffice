@@ -16,9 +16,10 @@ export interface SignInEvents {
   join(profile: JoinSubmission): void;
   authorize(provider: ProviderChoice): void;
   avatar(): AvatarId;
+  resetGuest(): void;
 }
 
-const changed = "The account in this tab changed. Choose a sign-in method to continue.";
+const changed = "The account in this tab changed. Try again to check the current sign-in.";
 const rejected = "Your sign-in is no longer valid. Please sign in again.";
 const unavailable = "We couldn’t load the sign-in options. Check your connection and try again.";
 const storageWarning = "This browser couldn’t clear the saved sign-in. Close this tab before leaving.";
@@ -30,6 +31,7 @@ export class SignIn {
   private active?: AbortController;
   private expected: string | null = null;
   private retryToken?: string;
+  private paused?: { expected: string | null; view: SignInScreen };
 
   constructor(
     private readonly source: SignInSource,
@@ -48,6 +50,7 @@ export class SignIn {
   }
 
   private render(screen: SignInScreen): void {
+    this.paused = undefined;
     this.active?.abort();
     this.active = undefined;
     this.screen = screen;
@@ -55,29 +58,42 @@ export class SignIn {
   }
 
   private problem(message: string, token?: string): void {
+    this.expected = token ?? null;
     this.retryToken = token;
     this.render({ kind: "problem", message, canSwitch: !!token });
   }
 
-  private check<T>(load: (signal: AbortSignal) => Promise<T>, accept: (value: T) => void, failed: () => void): void {
+  private changed(): void {
+    this.events.resetGuest();
+    this.problem(changed, this.session.read() ?? undefined);
+  }
+
+  private check<T>(
+    expected: string | null,
+    load: (signal: AbortSignal) => Promise<T>,
+    accept: (value: T) => void,
+    failed: () => void,
+  ): void {
     this.retryToken = undefined;
-    this.expected = this.session.read();
+    if (this.session.read() !== expected) return this.changed();
+    this.expected = expected;
     this.render({ kind: "checking" });
     const attempt = this.active = new AbortController();
-    const timer = setTimeout(() => {
-      if (this.active !== attempt) return;
-      attempt.abort();
-      failed();
-    }, 12_000);
-    attempt.signal.addEventListener("abort", () => clearTimeout(timer), { once: true });
     const current = () => {
       clearTimeout(timer);
       if (this.active !== attempt || attempt.signal.aborted) return false;
       this.active = undefined;
-      if (this.session.read() === this.expected) return true;
-      this.problem(changed);
+      if (this.session.read() === expected) return true;
+      this.changed();
       return false;
     };
+    const timer = setTimeout(() => {
+      if (this.active !== attempt) return;
+      const owned = current();
+      attempt.abort();
+      if (owned) failed();
+    }, 12_000);
+    attempt.signal.addEventListener("abort", () => clearTimeout(timer), { once: true });
     void (async () => load(attempt.signal))().then(
       value => { if (current()) accept(value); },
       () => { if (current()) failed(); },
@@ -85,8 +101,7 @@ export class SignIn {
   }
 
   private verify(token: string): void {
-    if (this.session.read() !== token) return this.problem(changed);
-    this.check(signal => this.source.account(token, signal), profile => {
+    this.check(token, signal => this.source.account(token, signal), profile => {
       if (profile === "expired") {
         this.recover("rejected", token);
         return;
@@ -95,8 +110,12 @@ export class SignIn {
     }, () => this.problem("We couldn’t verify your session. Your sign-in is still saved.", token));
   }
 
-  discover(note?: string): void {
-    this.check(signal => this.source.methods(signal), methods => {
+  private discover(note?: string): void {
+    // A failed provider return or stale logout must never expose guest
+    // controls alongside a saved session, or silently restore that session.
+    const token = this.session.read();
+    if (token) return this.problem(note ?? changed, token);
+    this.check(null, signal => this.source.methods(signal), methods => {
       if (methods.type === "office" && !methods.guest && !methods.providers.length) {
         this.problem("Sign-in isn’t set up for this office. Contact your office administrator.");
       } else {
@@ -113,8 +132,8 @@ export class SignIn {
 
   private owns(view: SignInScreen): boolean {
     if (this.screen !== view) return false;
-    if (this.session.read() === this.expected) return true;
-    this.problem(changed);
+    if (this.expected === null && this.session.read() === null) return true;
+    this.changed();
     return false;
   }
 
@@ -147,8 +166,27 @@ export class SignIn {
 
   hr(view: SignInScreen, identity: HrIdentity): void {
     if (view.kind !== "methods" || view.methods.type !== "hr" || !this.owns(view)) return;
-    if (this.session.replace(this.expected, identity.token) === "changed") return this.problem(changed);
+    if (this.session.replace(this.expected, identity.token) === "changed") return this.changed();
     this.join({ ...identity, avatarId: this.events.avatar() });
+  }
+
+  /** A cached page may resume an in-flight verification only for its
+   * original token. Explicit retry and logout remain explicit. */
+  suspend(): void {
+    if (!this.screen) return;
+    const paused = { expected: this.expected, view: this.screen };
+    this.hide();
+    this.paused = paused;
+  }
+
+  restore(): void {
+    if (!this.paused) return;
+    const { expected, view } = this.paused;
+    this.paused = undefined;
+    if (expected !== this.session.read()) return this.changed();
+    if (view.kind === "checking" && expected) return this.verify(expected);
+    if (view.kind === "problem") return this.problem(view.message, expected ?? undefined);
+    this.discover(view.kind === "methods" ? view.note : undefined);
   }
 
   /** Login is no longer on screen. A stale response cannot reopen it. */
@@ -157,14 +195,17 @@ export class SignIn {
     this.active = undefined;
     this.retryToken = undefined;
     this.screen = undefined;
+    this.paused = undefined;
+    this.expected = null;
   }
 
   recover(reason: ExitReason, token?: string, linkedHr = false): void {
     this.hide();
     if (reason === "interrupted" && token) {
-      this.expected = this.session.read();
+      if (this.session.read() !== token) return this.changed();
       return this.problem("We couldn’t connect to the office. Try again or use another account.", token);
     }
+    if (token || reason === "logout") this.events.resetGuest();
     const result = token ? this.session.replace(token, null) : "saved";
     const note = result === "changed" ? changed : result === "volatile" ? storageWarning :
       reason === "rejected" ? rejected : reason === "interrupted" ? "Couldn’t connect. Please try again." : undefined;

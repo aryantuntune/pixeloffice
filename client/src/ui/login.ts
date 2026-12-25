@@ -5,9 +5,9 @@ import { serverHttpBase } from "../net/connection";
 import { SignIn, type ExitReason, type JoinSubmission, type SignInScreen } from "../auth/sign-in";
 import { signInSource } from "../auth/sign-in-source";
 import { loginReturn, tabSession } from "../auth/tab-session";
+import { loadPreferences, persistLoginProfile } from "../auth/guest-preferences";
 
 export type { JoinSubmission };
-const STORAGE_KEY = "pixeloffice.login";
 
 /** Palette colors for each avatar swatch (matches the in-game avatar tints). */
 const AVATAR_COLORS: Record<AvatarId, string> = {
@@ -18,47 +18,6 @@ const AVATAR_COLORS: Record<AvatarId, string> = {
   violet: "#8e44ad",
   slate: "#7f8c8d",
 };
-
-interface SavedProfile {
-  name: string;
-  department: Department;
-  avatarId: AvatarId;
-}
-
-function loadSaved(): Partial<SavedProfile> {
-  try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    const value = raw ? JSON.parse(raw) : null;
-    if (!value || typeof value !== "object") return {};
-    return {
-      name: typeof value.name === "string" ? value.name.slice(0, 24) : "",
-      department: DEPARTMENTS.includes(value.department) ? value.department : undefined,
-      avatarId: AVATAR_IDS.includes(value.avatarId) ? value.avatarId : undefined,
-    };
-  } catch {
-    return {};
-  }
-}
-
-function save(profile: SavedProfile): void {
-  try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(profile));
-  } catch {
-    /* storage may be unavailable; profile persistence is best-effort */
-  }
-}
-
-/** Persist an edited profile (from the profile modal) under the same key the
- *  login screen reads, so the next session prefills the user's chosen values. */
-export function persistLoginProfile(profile: {
-  name: string;
-  department: Department;
-  avatarId: AvatarId;
-}, signedIn = false): void {
-  // Only guest profiles are reusable. Keep the avatar preference when a
-  // signed-in member edits a profile, never their name or department.
-  save(signedIn ? { name: "", department: DEPARTMENTS[0], avatarId: profile.avatarId } : profile);
-}
 
 export interface LoginHandle {
   hide(): void;
@@ -71,15 +30,13 @@ export interface LoginOptions {
 }
 
 export function createLogin(opts: LoginOptions): LoginHandle {
-  const saved = loadSaved();
-  let selectedAvatar: AvatarId =
-    saved.avatarId && AVATAR_IDS.includes(saved.avatarId) ? saved.avatarId : AVATAR_IDS[0];
+  const saved = loadPreferences();
+  let selectedAvatar = saved.avatarId;
   const base = serverHttpBase();
   const hr = new HrSignIn(base);
   const session = tabSession();
   let current: SignInScreen | undefined;
   let joiningOffice = false;
-  let rediscover = false;
   const root = opts.parent;
   root.innerHTML = "";
 
@@ -107,7 +64,7 @@ export function createLogin(opts: LoginOptions): LoginHandle {
   nameInput.type = "text";
   nameInput.maxLength = 24;
   nameInput.placeholder = "e.g. Aryan";
-  nameInput.value = saved.name ?? "";
+  nameInput.value = saved.guest?.name ?? "";
   nameLabel.appendChild(nameInput);
 
   // Department select
@@ -122,9 +79,7 @@ export function createLogin(opts: LoginOptions): LoginHandle {
     o.textContent = d;
     deptSelect.appendChild(o);
   }
-  if (saved.department && DEPARTMENTS.includes(saved.department)) {
-    deptSelect.value = saved.department;
-  }
+  if (saved.guest) deptSelect.value = saved.guest.department;
   deptLabel.appendChild(deptSelect);
 
   // Avatar swatch picker
@@ -307,11 +262,16 @@ export function createLogin(opts: LoginOptions): LoginHandle {
 
   const flow = new SignIn(signInSource(base), session, {
     show, avatar: () => selectedAvatar,
+    resetGuest() {
+      nameInput.value = "";
+      deptSelect.value = DEPARTMENTS[0];
+      selectedAvatar = AVATAR_IDS[0];
+      syncSwatches();
+    },
     authorize: provider => location.assign(base + "/api/auth/" + provider.id + "/login"),
     join(profile) {
       joiningOffice = true;
-      if (!profile.token) save(profile);
-      else persistLoginProfile(profile, true);
+      persistLoginProfile(profile, !!profile.token);
       opts.onSubmit(profile);
     },
   });
@@ -319,15 +279,12 @@ export function createLogin(opts: LoginOptions): LoginHandle {
   window.addEventListener("pagehide", () => {
     resetHr();
     if (!current || joiningOffice) return;
-    rediscover = true;
-    flow.hide();
+    flow.suspend();
     content.replaceChildren();
     current = undefined;
   });
   window.addEventListener("pageshow", event => {
-    if (!event.persisted || !rediscover) return;
-    rediscover = false;
-    flow.discover();
+    if (event.persisted) flow.restore();
   });
 
   flow.open(loginReturn(location.hash, () => {
@@ -337,19 +294,13 @@ export function createLogin(opts: LoginOptions): LoginHandle {
     hide() {
       resetHr();
       flow.hide();
-      joiningOffice = rediscover = false;
+      joiningOffice = false;
       current = undefined;
       root.style.display = "none";
       content.replaceChildren();
     },
     recover(reason, token, linkedHr) {
-      joiningOffice = rediscover = false;
-      if (token || reason === "logout") {
-        nameInput.value = "";
-        deptSelect.value = DEPARTMENTS[0];
-        selectedAvatar = AVATAR_IDS[0];
-        syncSwatches();
-      }
+      joiningOffice = false;
       flow.recover(reason, token, linkedHr);
     },
   };

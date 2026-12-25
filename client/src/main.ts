@@ -67,9 +67,9 @@ import { localStep, receivePublication, receiveTeleport } from "./live-floor";
 import { FloorView, fetchBuilding } from "./floor-view";
 import {
   createLogin,
-  persistLoginProfile,
   type JoinSubmission,
 } from "./ui/login";
+import { persistLoginProfile } from "./auth/guest-preferences";
 import { ProfileEditor } from "./ui/profile";
 import { createHud, type HudHandle } from "./ui/hud";
 import { Toasts } from "./ui/toasts";

@@ -28,7 +28,7 @@ function setup(initial: string | null = null) {
   };
   let screen!: SignInScreen;
   const events = {
-    join: vi.fn(), avatar: () => "ruby" as const, authorize: vi.fn(),
+    join: vi.fn(), resetGuest: vi.fn(), avatar: () => "ruby" as const, authorize: vi.fn(),
     show: vi.fn((s: SignInScreen) => { screen = s; }),
   };
   const source = {
@@ -220,5 +220,103 @@ describe("sign-in attempts", () => {
     f.flow.hide();
     expect(vi.getTimerCount()).toBe(0);
     expect(f.source.methods.mock.calls[0][0].aborted).toBe(true);
+  });
+  it("resumes only the current account check once and ignores the obsolete response", async () => {
+    const f = setup("current");
+    const old = deferred<"expired">();
+    f.source.account.mockReturnValueOnce(old.promise);
+    f.source.methods.mockResolvedValue(dev);
+    f.flow.open();
+    f.flow.suspend();
+    expect(f.source.account.mock.calls[0][1].aborted).toBe(true);
+    f.flow.restore();
+    f.flow.restore();
+    await flush();
+    old.resolve("expired");
+    await flush();
+    expect(f.source.methods).not.toHaveBeenCalled();
+    expect(f.source.account).toHaveBeenCalledTimes(2);
+    expect(f.session.read()).toBe("current");
+    expect(f.events.join.mock.calls).toEqual([[{ ...guest, token: "current" }]]);
+    expect(f.events.resetGuest).not.toHaveBeenCalled();
+  });
+
+  it.each(["restore", "deadline", "policy deadline", "submission"])(
+    "requires a choice when a saved session appears or changes before %s", async step => {
+      const f = setup(step === "restore" || step === "deadline" ? "old" : null);
+      f.source.account.mockReturnValueOnce(new Promise(() => {}));
+      if (step === "policy deadline") f.source.methods.mockReturnValueOnce(new Promise(() => {}));
+      f.source.methods.mockResolvedValue(dev);
+      f.flow.open();
+      await flush();
+      const view = f.view();
+      if (step === "restore") f.flow.suspend();
+      f.change("next");
+      if (step === "restore") f.flow.restore();
+      if (step === "submission") f.flow.guest(view, guest);
+      await vi.advanceTimersByTimeAsync(12_001);
+      expect(f.view()).toMatchObject({ kind: "problem", canSwitch: true, message: expect.stringContaining("changed") });
+      expect(f.session.read()).toBe("next");
+      expect(f.session.replace).not.toHaveBeenCalled();
+      f.flow.guest(view, guest);
+      f.flow.switchAccount(f.view());
+      await flush();
+      expect(vi.mocked(f.session.replace).mock.calls).toEqual([["next", null]]);
+      expect(f.view()).toMatchObject({ kind: "methods", methods: dev });
+      expect(f.events.join).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(["provider error", "transient", "room interruption"])(
+    "does not auto-restore, discard the token or show guests on a cached %s page", async cause => {
+      const f = setup("saved");
+      f.source.methods.mockResolvedValue(dev);
+      if (cause === "provider error") f.flow.open({ error: "Sign-in stopped." });
+      if (cause === "room interruption") f.flow.recover("interrupted", "saved");
+      if (cause === "transient") {
+        f.source.account.mockRejectedValueOnce(new Error("temporary"));
+        f.flow.open();
+      }
+      await flush();
+      const old = f.view();
+      f.flow.suspend();
+      f.flow.restore();
+      await flush();
+      expect(f.source.account).toHaveBeenCalledTimes(cause === "transient" ? 1 : 0);
+      expect(f.source.methods).not.toHaveBeenCalled();
+      expect(f.view()).toMatchObject({ kind: "problem", canSwitch: true });
+      f.flow.switchAccount(old);
+      expect(f.session.read()).toBe("saved");
+      f.flow.switchAccount(f.view());
+      await flush();
+      expect(f.events.resetGuest).toHaveBeenCalledOnce();
+      expect(f.session.read()).toBeNull();
+      f.flow.guest(f.view(), guest);
+      expect(f.events.join.mock.calls).toEqual([[guest]]);
+      f.flow.recover("logout");
+      f.flow.suspend();
+      f.flow.restore();
+      await flush();
+      expect(f.view()).toMatchObject({ kind: "methods", methods: dev });
+      expect(f.events.join).toHaveBeenCalledOnce();
+    },
+  );
+
+  it("clears the guest form on an internal 401 and rejects a late guest choice", async () => {
+    const f = setup("old");
+    f.source.account.mockResolvedValueOnce("expired");
+    f.source.methods.mockResolvedValue(dev);
+    f.flow.open();
+    await flush();
+    expect(f.events.resetGuest).toHaveBeenCalledOnce();
+    const stale = f.view();
+    f.flow.suspend();
+    f.change("replacement");
+    f.flow.restore();
+    await flush();
+    f.flow.guest(stale, guest);
+    expect(f.events.join).not.toHaveBeenCalled();
+    expect(f.session.read()).toBe("replacement");
+    expect(f.view().kind).toBe("problem");
   });
 });
