@@ -47,12 +47,14 @@ function layerDetails(layer: LayerChange) {
   const changes = [];
   if (layer.removed.length) changes.push("−" + layer.removed.length);
   if (layer.added.length) changes.push("+" + layer.added.length);
-  if (layer.reordered) changes.push("Reordered");
+  const orderChanges = layer.orderChanges ?? [];
+  if (layer.reordered) changes.push(orderChanges.length + " reordered");
   const label = layer.label === "Collision" ? "Blocked tile ranges" : layer.label;
   summary.append(element("strong", label), element("span", changes.join("  ")));
   const entries = group("items");
   const pageSize = 10;
-  const total = layer.removed.length + layer.added.length;
+  const placements = layer.removed.length + layer.added.length;
+  const total = placements + orderChanges.length;
   let start = 0;
   const previous = button("Previous", () => turn(-1));
   const next = button("Next", () => turn(1));
@@ -69,18 +71,26 @@ function layerDetails(layer: LayerChange) {
     start = offset;
     const end = Math.min(total, start + pageSize);
     for (let i = start; i < end; i++) {
-      const removed = i < layer.removed.length;
-      const item = removed ? layer.removed[i] : layer.added[i - layer.removed.length];
-      const row = group("item", element("strong", removed ? "Removed" : "Added"), element("span", item.text));
-      row.dataset.side = removed ? "live" : "draft";
-      entries.append(row);
+      if (i >= placements) {
+        const order = orderChanges[i - placements];
+        const text = order.live.text === order.draft.text ? order.draft.text : order.live.text + " → " + order.draft.text;
+        const positions = "Live position " + order.livePosition + " → Draft position " + order.draftPosition;
+        entries.append(group("item", element("strong", "Reordered"), element("span", text + " · " + positions)));
+      } else {
+        const removed = i < layer.removed.length;
+        const item = removed ? layer.removed[i] : layer.added[i - layer.removed.length];
+        const row = group("item", element("strong", removed ? "Removed" : "Added"), element("span", item.text));
+        row.dataset.side = removed ? "live" : "draft";
+        entries.append(row);
+      }
     }
     previous.disabled = start === 0;
     next.disabled = end === total;
     range.textContent = (start + 1) + "–" + end + " of " + total;
   }
   detail.append(summary);
-  if (layer.reordered) detail.append(element("p", "The order of existing items changed in this layer."));
+  if (layer.reordered) detail.append(element("p",
+    "These retained items changed relative order. Positions refer to the whole layer; affected items are marked on both plans."));
   if (total > pageSize) detail.append(nav);
   detail.append(entries);
   detail.ontoggle = () => {

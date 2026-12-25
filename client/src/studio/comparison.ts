@@ -6,11 +6,18 @@ import { StudioDocument } from "./document";
 
 export interface FieldChange { label: string; live: string; draft: string }
 interface Placement { key: string; text: string; boxes: Box[] }
+interface OrderChange {
+  live: Placement;
+  draft: Placement;
+  livePosition: number;
+  draftPosition: number;
+}
 export interface LayerChange {
   label: string;
   removed: Placement[];
   added: Placement[];
   reordered: boolean;
+  orderChanges?: OrderChange[];
 }
 export interface FloorChange {
   id: string;
@@ -48,18 +55,39 @@ function compareLayer(label: string, live: Placement[], draft: Placement[]): Lay
   }
   const retained = new Set<number>();
   const added: Placement[] = [];
-  let last = -1, reordered = false;
-  for (const item of draft) {
+  const pairs: { live: number; draft: number }[] = [];
+  for (const [draftIndex, item] of draft.entries()) {
     const index = byKey.get(item.key)?.pop();
     if (index === undefined) added.push(item);
     else {
-      if (index < last) reordered = true;
-      last = index;
       retained.add(index);
+      pairs.push({ live: index, draft: draftIndex });
     }
   }
+  // The retained live indices, in draft order, describe every change in
+  // relative ordering. A retained item participates in an inversion exactly
+  // when an earlier index is greater or a later index is smaller. Two scans
+  // identify both ends in linear work, even when the entire layer reverses.
+  // Additions/removals alone never count, including shifted duplicates.
+  const changed = new Uint8Array(pairs.length);
+  let max = -1;
+  for (const [i, pair] of pairs.entries()) {
+    if (pair.live < max) changed[i] = 1;
+    max = Math.max(max, pair.live);
+  }
+  let min = live.length;
+  for (let i = pairs.length - 1; i >= 0; i--) {
+    if (pairs[i].live > min) changed[i] = 1;
+    min = Math.min(min, pairs[i].live);
+  }
+  const orderChanges = pairs.flatMap((pair, i) => changed[i] ? [{
+    live: live[pair.live], draft: draft[pair.draft],
+    livePosition: pair.live + 1, draftPosition: pair.draft + 1,
+  }] : []);
+  const reordered = orderChanges.length > 0;
   if (!reordered && !added.length && retained.size === live.length) return;
-  return { label, added, removed: live.filter((_, i) => !retained.has(i)), reordered };
+  return { label, added, removed: live.filter((_, i) => !retained.has(i)), reordered,
+    ...(reordered && { orderChanges }) };
 }
 
 function placements(plan: BuildingJSON, floor: Floor, routes: Map<Floor, FloorNavigation>) {
