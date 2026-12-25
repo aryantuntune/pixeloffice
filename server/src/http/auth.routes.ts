@@ -26,6 +26,7 @@ import { bearerToken } from "../auth/middleware";
 import type { OAuthProviderId } from "../auth/oauth-provider";
 import type { GoogleTokenStore } from "../auth/google-token.store";
 import type { FetchLike } from "../auth/oauth-provider";
+import { greytHrOwner } from "../auth/greythr/greythr-session.store";
 import { greytHrTenant } from "../auth/greythr/greythr-auth.config";
 import {
   GreytHrAuthError,
@@ -323,11 +324,9 @@ function mountGreytHrLoginRoutes(
     }
 
     try {
-      const { token, profile } = await deps.service.loginWithCredentials({
-        subdomain,
-        loginId,
-        password,
-      });
+      const abort = new AbortController();
+      res.once("close", () => { if (!res.writableFinished) abort.abort(); });
+      const { token, profile } = await deps.service.loginWithCredentials({ subdomain, loginId, password }, abort.signal);
       res.json({ token, profile });
     } catch (err) {
       if (err instanceof GreytHrAuthError) {
@@ -377,7 +376,14 @@ function mountGreytHrLoginRoutes(
     if (!subdomain) return;
 
     try {
-      await deps.service.reconnect(session.sub, { subdomain, loginId: employeeNo, password });
+      const owner = greytHrOwner(session, subdomain);
+      if (!owner) {
+        res.status(403).json({ error: "Sign in again to reconnect greytHR." });
+        return;
+      }
+      const abort = new AbortController();
+      res.once("close", () => { if (!res.writableFinished) abort.abort(); });
+      await deps.service.reconnect(owner, { subdomain, loginId: employeeNo, password }, abort.signal);
       res.json({ ok: true });
     } catch (err) {
       if (err instanceof GreytHrAuthError) {
@@ -393,9 +399,8 @@ function mountGreytHrLoginRoutes(
   router.post("/greythr/logout", async (req: Request, res: Response) => {
     const token = bearerToken(req);
     const session = token ? config.jwt.tryVerify(token) : null;
-    if (session?.sub) {
-      await deps.service.logout(session.sub);
-    }
+    const owner = session && tenant ? greytHrOwner(session, tenant) : undefined;
+    if (owner) deps.service.logout(owner);
     res.json({ ok: true });
   });
 }

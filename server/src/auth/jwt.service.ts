@@ -33,6 +33,9 @@ export interface SessionClaims {
   role: Role;
   /** Only an eligible provider subject can be copied for named grants. */
   accountIdEligible?: boolean;
+  /** Private, server-minted ownership of one greytHR login. */
+  hrLoginId?: string;
+  hrTenant?: string;
   /**
    * Optional office department, set by IdPs that know it (e.g. greytHR). Used as
    * the initial department; absent on the OAuth/dev paths.
@@ -97,6 +100,7 @@ export class JwtService {
       name: claims.name,
       role: claims.role,
       ...(typeof claims.accountIdEligible === "boolean" && { accountIdEligible: claims.accountIdEligible }),
+      ...(claims.hrLoginId && { hrLoginId: claims.hrLoginId, hrTenant: claims.hrTenant }),
       // Included only when the IdP supplied a department (e.g. greytHR).
       ...(typeof claims.department === "string" ? { department: claims.department } : {}),
     };
@@ -147,6 +151,9 @@ export class JwtService {
       role,
       ...(typeof decoded.accountIdEligible === "boolean" && { accountIdEligible: decoded.accountIdEligible }),
       ...(typeof department === "string" ? { department } : {}),
+      ...(/^greythr:.+/.test(sub) && typeof decoded.hrLoginId === "string" && /^[A-Za-z0-9_-]{43}$/.test(decoded.hrLoginId) &&
+        typeof decoded.hrTenant === "string" && /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(decoded.hrTenant) &&
+        { hrLoginId: decoded.hrLoginId, hrTenant: decoded.hrTenant }),
       iat: typeof decoded.iat === "number" ? decoded.iat : 0,
       exp: typeof decoded.exp === "number" ? decoded.exp : 0,
     };

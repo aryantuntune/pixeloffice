@@ -15,7 +15,7 @@ import type { AddressInfo } from "node:net";
 import { createAuthRouter } from "./auth.routes";
 import { createHrRouter } from "./hr.routes";
 import { AttendanceService } from "../integrations/hr/attendance.service";
-import { InMemoryGreytHrSessionStore } from "../auth/greythr/greythr-session.store";
+import { InMemoryGreytHrSessionStore, greytHrOwner, type GreytHrOwner } from "../auth/greythr/greythr-session.store";
 import { GreytHrEssAttendanceAdapter } from "../integrations/hr/greythr-ess-attendance.adapter";
 import type { AuthConfig } from "../auth/auth-config";
 import { createRolePolicy } from "../auth/rbac";
@@ -56,16 +56,16 @@ function fakeService(opts: {
   const logins: GreytHrLoginInput[] = [];
   const loggedOut: string[] = [];
   const service = {
-    async reconnect(expected: string, input: GreytHrLoginInput) {
+    async reconnect(expected: GreytHrOwner, input: GreytHrLoginInput) {
       logins.push(input);
       if (opts.throwErr) throw opts.throwErr;
       const userId = opts.resolvedUserId
         ? opts.resolvedUserId(input)
         : `greythr:${input.loginId}`;
-      if (userId !== expected) throw new GreytHrAuthError("Wrong account", 403);
+      if (userId !== expected.userId) throw new GreytHrAuthError("Wrong account", 403);
     },
-    async logout(userId: string) {
-      loggedOut.push(userId);
+    logout(owner: GreytHrOwner) {
+      loggedOut.push(owner.userId);
     },
   } as unknown as GreytHrAuthService;
   return { service, logins, loggedOut };
@@ -83,7 +83,7 @@ async function boot(config: AuthConfig, svc: GreytHrAuthService, hr?: GreytHrEss
     }),
   );
   if (hr) app.use("/api/hr", createHrRouter({
-    hr, attendance: new AttendanceService(hr), resolveSession: () => null, auth: { required: true, jwt: config.jwt },
+    hr, attendance: new AttendanceService(hr), greytHrTenant: "kalvium", resolveSession: () => null, auth: { required: false, jwt: config.jwt },
   }));
   const server = createServer(app);
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -96,7 +96,7 @@ describe("POST /api/auth/greythr/reconnect", () => {
   afterEach(() => server?.close());
 
   function tokenFor(config: AuthConfig, sub: string): string {
-    return config.jwt.sign({ sub, email: "e@kalvium.com", name: "Emp", role: "member" });
+    return config.jwt.sign({ sub, email: "e@kalvium.com", name: "Emp", role: "member", hrLoginId: "a".repeat(43), hrTenant: "kalvium" });
   }
 
   it("keeps a new connection after an earlier status request returns 401, without replaying attendance", async () => {
@@ -138,6 +138,138 @@ describe("POST /api/auth/greythr/reconnect", () => {
     expect(await (await status()).json()).toMatchObject({ greythrConnected: true, statusConfirmed: true, status: "CHECKED_IN" });
     expect(login).toHaveBeenCalledTimes(2);
     expect(transport.mock.calls.map(([_, opt]) => opt?.method)).toEqual(["GET", "GET"]);
+  });
+
+  it("independently owns two same-employee connections, fences reconnect replies and retires only the caller", async () => {
+    const config = makeConfig(), sessions = new InMemoryGreytHrSessionStore();
+    const account = {
+      employeeId: 1, employeeNo: "member", loginId: null, name: "Fixture", email: null, department: null,
+      designation: null, location: null, reportingManager: null, company: null, isManager: false, roles: [],
+    };
+    const login = vi.fn(async () => ({ account, sessionId: "shared-provider-id" }));
+    const logout = vi.fn(async () => {});
+    const service = new GreytHrAuthService({
+      client: { login, logout, getAccount: async () => account },
+      jwt: config.jwt, users: new InMemoryUserRepository(), roles: config.roles, defaultDepartment: "Engineering", sessions,
+    });
+    const transport = vi.fn(async () => Response.json({ success: true, data: { signedIn: true } }));
+    const hr = new GreytHrEssAttendanceAdapter({ baseUrl: "https://fixture.invalid", sessions, fetchFn: transport });
+    let base: string;
+    ({ server, base } = await boot(config, service, hr));
+    const post = (path: string, token?: string, body: object = {}) => fetch(base + path, {
+      method: "POST", headers: { "content-type": "application/json", ...(token && { authorization: "Bearer " + token }) },
+      body: JSON.stringify(body),
+    });
+    const signIn = async () => {
+      const result = await post("/api/auth/greythr/login", undefined, { loginId: "member", password: "fixture" });
+      expect(result.status).toBe(200);
+      return (await result.json()).token as string;
+    };
+    const a = await signIn(), b = await signIn();
+    expect(a).not.toBe(b);
+    const get = (path: string, token: string) => fetch(base + path, { headers: { authorization: "Bearer " + token } });
+    const status = async (token: string) => (await get("/api/hr/status", token)).json();
+    const me = await (await get("/api/auth/me", a)).json();
+    expect(me).not.toHaveProperty("hrLoginId");
+    expect(me).not.toHaveProperty("hrTenant");
+    const legacy = config.jwt.sign({ sub: "greythr:member", name: "Fixture", email: "", role: "member" });
+    expect((await get("/api/hr/status", legacy)).status).toBe(403);
+    expect((await fetch(base + "/api/hr/status?sessionId=fixture")).status).toBe(401);
+    expect(transport).not.toHaveBeenCalled();
+    expect(await status(a)).toMatchObject({ greythrConnected: true, statusConfirmed: true });
+    expect(await status(b)).toMatchObject({ greythrConnected: true, statusConfirmed: true });
+
+    // Two reconnect attempts for A. The latest accepted response wins.
+    let firstStarted!: () => void, firstRelease!: () => void;
+    const started = new Promise<void>(resolve => { firstStarted = resolve; });
+    const gate = new Promise<void>(resolve => { firstRelease = resolve; });
+    login.mockImplementationOnce(async () => { firstStarted(); await gate; return { account, sessionId: "obsolete" }; });
+    login.mockResolvedValueOnce({ account, sessionId: "newer" });
+    const reconnect = (token: string) => post("/api/auth/greythr/reconnect", token, { password: "fixture" });
+    const first = reconnect(a);
+    await started;
+    try { expect((await reconnect(a)).status).toBe(200); } finally { firstRelease(); }
+    expect((await first).status).toBe(409);
+    expect(await status(a)).toMatchObject({ greythrConnected: true, statusConfirmed: true });
+
+    // An outstanding reconnect cannot resurrect A after logout.
+    let secondStarted!: () => void, secondRelease!: () => void;
+    const waiting = new Promise<void>(resolve => { secondStarted = resolve; });
+    const blocked = new Promise<void>(resolve => { secondRelease = resolve; });
+    login.mockImplementationOnce(async () => { secondStarted(); await blocked; return { account, sessionId: "late" }; });
+    const pending = reconnect(a);
+    await waiting;
+    try {
+      expect((await post("/api/auth/greythr/logout", a)).status).toBe(200);
+      expect((await post("/api/auth/greythr/logout", a)).status).toBe(200);
+    } finally { secondRelease(); }
+    expect((await pending).status).toBe(409);
+    expect((await reconnect(a)).status).toBe(409);
+    expect(await status(a)).toMatchObject({ greythrConnected: false, statusConfirmed: false });
+    expect(await status(b)).toMatchObject({ greythrConnected: true, statusConfirmed: true });
+    let startedRead!: () => void, releaseRead!: () => void;
+    const reading = new Promise<void>(resolve => { startedRead = resolve; });
+    const readGate = new Promise<void>(resolve => { releaseRead = resolve; });
+    transport.mockImplementationOnce(async () => {
+      startedRead(); await readGate;
+      return Response.json({ success: true, data: { signedIn: true, firstInTime: "08:45 AM" } });
+    });
+    const valid = status(b);
+    await reading;
+    try {
+      const retired = await status(a);
+      expect(retired).toMatchObject({ statusConfirmed: false, greythrConnected: false });
+      expect(retired).not.toHaveProperty("lastCheckInMs");
+      expect((await post("/api/hr/check-in", a)).status).toBe(502);
+    } finally { releaseRead(); }
+    expect(await valid).toMatchObject({ statusConfirmed: true, status: "CHECKED_IN", greythrConnected: true });
+    expect(logout).not.toHaveBeenCalled();
+    expect(login).toHaveBeenCalledTimes(5);
+    expect(transport).toHaveBeenCalledTimes(5); // status only; no recycled provider action
+  });
+
+  it("does not serialize cached attendance if the fallback owner retires between return and the HTTP response", async () => {
+    const config = makeConfig(), sessions = new InMemoryGreytHrSessionStore();
+    const account = {
+      employeeId: 1, employeeNo: "member", loginId: null, name: "Fixture", email: null, department: null,
+      designation: null, location: null, reportingManager: null, company: null, isManager: false, roles: [],
+    };
+    const service = new GreytHrAuthService({
+      client: { login: async () => ({ account, sessionId: "synthetic" }), logout: async () => {}, getAccount: async () => account },
+      jwt: config.jwt, users: new InMemoryUserRepository(), roles: config.roles, defaultDepartment: "Engineering", sessions,
+    });
+    const transport = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(Response.json({ success: true, data: { signedIn: true, firstInTime: "2026-06-08T04:15:28.352487" } }))
+      .mockRejectedValueOnce(new Error("synthetic transient outage"));
+    const hr = new GreytHrEssAttendanceAdapter({ baseUrl: "https://fixture.invalid", sessions, fetchFn: transport });
+    let base: string;
+    ({ server, base } = await boot(config, service, hr));
+    const signIn = await fetch(base + "/api/auth/greythr/login", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ loginId: "member", password: "fixture" }),
+    });
+    expect(signIn.status).toBe(200);
+    const token = (await signIn.json()).token as string;
+    const getStatus = () => fetch(base + "/api/hr/status", { headers: { authorization: "Bearer " + token } });
+    expect(await (await getStatus()).json()).toMatchObject({
+      status: "CHECKED_IN", statusConfirmed: true, greythrConnected: true,
+    });
+    const real = AttendanceService.prototype.describeStatus;
+    let fallback: Awaited<ReturnType<AttendanceService["describeStatus"]>> | undefined;
+    const spy = vi.spyOn(AttendanceService.prototype, "describeStatus").mockImplementationOnce(async function (this: AttendanceService, ...args) {
+      const view = await real.apply(this, args);
+      fallback = view;
+      queueMicrotask(() => sessions.retire(greytHrOwner(config.jwt.verify(token), "kalvium")!));
+      return view;
+    });
+    try {
+      const disconnected = await (await getStatus()).json();
+      expect(fallback).toMatchObject({ status: "CHECKED_IN", remote: null });
+      expect(fallback?.lastCheckInMs).toBe(Date.parse("2026-06-08T04:15:28.352Z"));
+      expect(disconnected).toMatchObject({ status: "NOT_CHECKED_IN", statusConfirmed: false, greythrConnected: false, lastActionAtMs: null });
+      expect(disconnected).not.toHaveProperty("lastCheckInMs");
+      expect(disconnected).not.toHaveProperty("lastCheckOutMs");
+    } finally { spy.mockRestore(); }
   });
 
   it("401 without a bearer token", async () => {

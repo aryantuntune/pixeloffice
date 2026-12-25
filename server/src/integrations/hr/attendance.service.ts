@@ -23,6 +23,7 @@
 // a reason and DO NOT mutate the user's local state — the office is unaffected.
 // ---------------------------------------------------------------------------
 
+import type { GreytHrOwner } from "../../auth/greythr/greythr-session.store";
 import { EventEmitter } from "node:events";
 import type {
   AttendanceMarkOptions,
@@ -64,6 +65,8 @@ export interface AttendanceChange {
 /** Local attendance state reconciled with the live HR snapshot (when available). */
 export interface AttendanceView extends AttendanceState {
   remote: RemoteAttendanceSnapshot | null;
+  /** Private recheck at HTTP serialization; never sent to clients. */
+  stillConfirmed?: () => boolean;
 }
 
 /**
@@ -72,7 +75,28 @@ export interface AttendanceView extends AttendanceState {
  *
  * Failures are NOT emitted (no state changed) — they are returned to the caller.
  */
+interface Work {
+  readers: number;
+  latest?: object;
+  writing: boolean;
+  needsReview: boolean;
+}
+
 export class AttendanceService extends EventEmitter {
+  // In-flight work only: one explicit provider mutation per stable employee.
+  // Superseded status requests may finish but may not publish their snapshot.
+  private readonly work = new Map<string, Work>();
+  private workFor(userId: string): Work | undefined {
+    const old = this.work.get(userId);
+    if (old) return old;
+    if (this.work.size >= 4096) return;
+    const fresh: Work = { readers: 0, writing: false, needsReview: false };
+    this.work.set(userId, fresh);
+    return fresh;
+  }
+  private prune(userId: string, work: Work): void {
+    if (!work.writing && !work.readers && !work.needsReview && this.work.get(userId) === work) this.work.delete(userId);
+  }
   private readonly states = new Map<string, AttendanceState>();
   /** Cache: office user email -> resolved GreytHR employee id (or null miss). */
   private readonly employeeIdByEmail = new Map<string, string | null>();
@@ -81,17 +105,14 @@ export class AttendanceService extends EventEmitter {
     super();
   }
 
-  /** Current attendance state for a user (NOT_CHECKED_IN if never acted). */
+  /** No private cached attendance when the caller has no active HR connection. */
+  emptyState(userId: string): AttendanceState {
+    return { userId, status: "NOT_CHECKED_IN", lastActionAtMs: null, lastCheckInMs: null, lastCheckOutMs: null };
+  }
+
+  /** Current aggregate attendance state for a user (NOT_CHECKED_IN if never acted). */
   getState(userId: string): AttendanceState {
-    return (
-      this.states.get(userId) ?? {
-        userId,
-        status: "NOT_CHECKED_IN",
-        lastActionAtMs: null,
-        lastCheckInMs: null,
-        lastCheckOutMs: null,
-      }
-    );
+    return this.states.get(userId) ?? this.emptyState(userId);
   }
 
   /**
@@ -99,31 +120,42 @@ export class AttendanceService extends EventEmitter {
    * adapter exposes one. Read-only: performs no swipe and emits no event.
    * Degrades to local state on any failure.
    */
-  async describeStatus(userId: string, email?: string): Promise<AttendanceView> {
-    const local = this.getState(userId);
-    if (!this.hr.getStatus) return { ...local, remote: null };
-
+  async describeStatus(userId: string, email?: string, owner?: GreytHrOwner): Promise<AttendanceView> {
+    // Capture at invocation, before even trivial async ID resolution. A missing
+    // or replaced owner may not see another device's aggregate cached facts.
+    const current = this.hr.captureConnection ? this.hr.captureConnection(userId, owner) : () => true;
+    const localOnly = (): AttendanceView => ({
+      ...(current?.() ? this.getState(userId) : this.emptyState(userId)), remote: null,
+    });
+    if (!this.hr.getStatus || !current) return localOnly();
     const employeeId = await this.resolveEmployeeId(userId, email, Date.now());
-    if (typeof employeeId !== "string") return { ...local, remote: null };
-
-    let remote: RemoteAttendanceSnapshot | null = null;
+    if (typeof employeeId !== "string" || !current()) return localOnly();
+    // Only a current, about-to-dispatch reader may supersede a sibling.
+    const work = this.workFor(userId);
+    if (!work || work.writing) return localOnly();
+    const read = {};
+    work.latest = read;
+    work.readers++;
     try {
-      remote = await this.hr.getStatus(employeeId);
-    } catch {
-      remote = null;
+      let remote: RemoteAttendanceSnapshot | null;
+      try { remote = await this.hr.getStatus(employeeId, owner, current); } catch { remote = null; }
+      if (!remote || !current() || work.writing || work.latest !== read) return localOnly();
+      const local = this.getState(userId);
+      const reconciled: AttendanceState = {
+        ...local, userId, status: remote.status,
+        lastCheckInMs: remote.firstInMs ?? local.lastCheckInMs,
+        lastCheckOutMs: remote.lastOutMs ?? local.lastCheckOutMs,
+      };
+      this.states.set(userId, reconciled);
+      work.needsReview = false;
+      return { ...reconciled, remote, ...(this.hr.captureConnection && { stillConfirmed: () => {
+        const ongoing = this.work.get(userId);
+        return current() && this.states.get(userId) === reconciled && !ongoing?.writing && !ongoing?.needsReview;
+      } }) };
+    } finally {
+      work.readers--;
+      this.prune(userId, work);
     }
-    if (!remote) return { ...local, remote: null };
-
-    // greytHR is the source of truth: take its status and swipe times.
-    const reconciled: AttendanceState = {
-      ...local,
-      userId,
-      status: remote.status,
-      lastCheckInMs: remote.firstInMs ?? local.lastCheckInMs,
-      lastCheckOutMs: remote.lastOutMs ?? local.lastCheckOutMs,
-    };
-    this.states.set(userId, reconciled);
-    return { ...reconciled, remote };
   }
 
   /**
@@ -136,12 +168,9 @@ export class AttendanceService extends EventEmitter {
     atMs: number,
     email?: string,
     options?: AttendanceMarkOptions,
+    owner?: GreytHrOwner,
   ): Promise<AttendanceResult> {
-    const employeeId = await this.resolveEmployeeId(userId, email, atMs);
-    if (typeof employeeId !== "string") return employeeId; // resolution failed
-    const result = await this.safe(() => this.hr.checkIn(employeeId, atMs, options), atMs, "CHECKED_IN");
-    if (result.ok) this.commit(userId, "CHECKED_IN", result.recordedAtMs);
-    return result;
+    return this.mark(userId, atMs, "CHECKED_IN", email, options, owner);
   }
 
   /**
@@ -153,14 +182,46 @@ export class AttendanceService extends EventEmitter {
     atMs: number,
     email?: string,
     options?: AttendanceMarkOptions,
+    owner?: GreytHrOwner,
   ): Promise<AttendanceResult> {
-    // Guard: checking out when not checked in is a no-op state-wise, but we
-    // still honor the explicit action by delegating; the adapter decides.
+    return this.mark(userId, atMs, "CHECKED_OUT", email, options, owner);
+  }
+
+  private async mark(userId: string, atMs: number, intended: "CHECKED_IN" | "CHECKED_OUT",
+    email?: string, options?: AttendanceMarkOptions, owner?: GreytHrOwner): Promise<AttendanceResult> {
+    const current = this.hr.captureConnection ? this.hr.captureConnection(userId, owner) : () => true;
+    const uncertain = (): AttendanceResult => ({ ok: false, status: intended, recordedAtMs: atMs,
+      reason: "Review current attendance before continuing." });
+    if (!current) return { ...uncertain(), reason: "Sign in with greytHR to record attendance." };
     const employeeId = await this.resolveEmployeeId(userId, email, atMs);
-    if (typeof employeeId !== "string") return employeeId; // resolution failed
-    const result = await this.safe(() => this.hr.checkOut(employeeId, atMs, options), atMs, "CHECKED_OUT");
-    if (result.ok) this.commit(userId, "CHECKED_OUT", result.recordedAtMs);
-    return result;
+    if (typeof employeeId !== "string") return employeeId;
+    if (!current()) return uncertain();
+    // Reject before taking the shared employee epoch when the caller cannot act.
+    const work = this.workFor(userId);
+    if (!work || work.writing || work.needsReview) return uncertain();
+    work.writing = true;
+    work.latest = undefined;
+    try {
+      // Any admitted action invalidates an earlier response even if it fails
+      // without changing the cache. Copying the snapshot advances its epoch
+      // without inventing any status or recording activity history.
+      const cache = this.states.get(userId);
+      if (cache) this.states.set(userId, { ...cache });
+      const result = await this.safe(() => intended === "CHECKED_IN"
+        ? this.hr.checkIn(employeeId, atMs, options, owner, current)
+        : this.hr.checkOut(employeeId, atMs, options, owner, current), atMs, intended);
+      // Once a real provider write was dispatched, any ambiguous result
+      // requires a fresh live read before another explicit swipe is admitted.
+      if (owner && (!result.ok || !current())) {
+        work.needsReview = true;
+        if (result.ok) return uncertain();
+      }
+      if (result.ok) this.commit(userId, intended, result.recordedAtMs);
+      return result;
+    } finally {
+      work.writing = false;
+      this.prune(userId, work);
+    }
   }
 
   /** Drop a user's local attendance state (e.g. on disconnect). NOT an action. */

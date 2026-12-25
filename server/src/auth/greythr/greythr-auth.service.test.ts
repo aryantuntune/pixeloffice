@@ -9,6 +9,7 @@ import {
   type GreytHrLoginInput,
   type GreytHrLoginResult,
 } from "../../integrations/greythr/greythr-ess.client";
+import { greytHrOwner, InMemoryGreytHrSessionStore } from "./greythr-session.store";
 import { GreytHrAuthError, GreytHrAuthService } from "./greythr-auth.service";
 
 function account(over: Partial<GreytHrAccount> = {}): GreytHrAccount {
@@ -57,7 +58,9 @@ function makeService(
 ) {
   const users = new InMemoryUserRepository();
   const jwt = new JwtService({ secret: "test-secret", warn: () => {} });
+  const sessions = new InMemoryGreytHrSessionStore();
   const service = new GreytHrAuthService({
+    sessions,
     client,
     jwt,
     users,
@@ -65,21 +68,22 @@ function makeService(
     defaultDepartment: "Engineering",
     allowedEmailDomains: over.allowedDomains,
   });
-  return { service, users, jwt };
+  return { service, users, jwt, sessions };
 }
 
 describe("GreytHrAuthService.loginWithCredentials", () => {
   it("does not let an ESS hint or reconnect attest a mailbox or overwrite another profile", async () => {
     const client = new FakeEssClient(account());
-    const { service, users } = makeService(client);
-    const input = { loginId: "KCC00896", password: "fixture" };
-    const { profile } = await service.loginWithCredentials(input);
+    const { service, users, jwt } = makeService(client);
+    const input = { subdomain: "example", loginId: "KCC00896", password: "fixture" };
+    const { profile, token } = await service.loginWithCredentials(input);
     const stored = (await users.findById(profile.userId))!;
     expect(stored).not.toHaveProperty("email");
     const edited = { ...stored, name: "Chosen" };
     await users.save(edited);
-    await service.reconnect(profile.userId, input);
-    await expect(service.reconnect("greythr:OTHER", input)).rejects.toMatchObject({ status: 403 });
+    const owner = greytHrOwner(jwt.verify(token), "example")!;
+    await service.reconnect(owner, input);
+    await expect(service.reconnect({ ...owner, loginId: "other", userId: "greythr:OTHER" }, input)).rejects.toMatchObject({ status: 403 });
     expect(await users.all()).toEqual([edited]);
     expect(client.logoutCalls).toEqual([]);
   });
@@ -89,6 +93,7 @@ describe("GreytHrAuthService.loginWithCredentials", () => {
     const { service, jwt } = makeService(client);
 
     const { token, profile } = await service.loginWithCredentials({
+      subdomain: "example",
       loginId: "KCC00896",
       password: "secret",
     });
@@ -110,6 +115,7 @@ describe("GreytHrAuthService.loginWithCredentials", () => {
     const { service, users } = makeService(client);
 
     const { profile } = await service.loginWithCredentials({
+      subdomain: "example",
       loginId: "KCC00896",
       password: "secret",
     });
@@ -126,6 +132,7 @@ describe("GreytHrAuthService.loginWithCredentials", () => {
     const { service } = makeService(client);
 
     const { profile } = await service.loginWithCredentials({
+      subdomain: "example",
       loginId: "KCC00896",
       password: "secret",
     });
@@ -139,6 +146,7 @@ describe("GreytHrAuthService.loginWithCredentials", () => {
     const { service, jwt } = makeService(client, { adminEmails: "boss@kalvium.com" });
 
     const { token } = await service.loginWithCredentials({
+      subdomain: "example",
       loginId: "KCC00896",
       password: "secret",
     });
@@ -150,6 +158,7 @@ describe("GreytHrAuthService.loginWithCredentials", () => {
     const { service, jwt } = makeService(client);
 
     const { token } = await service.loginWithCredentials({
+      subdomain: "example",
       loginId: "KCC00896",
       password: "secret",
     });
@@ -169,7 +178,7 @@ describe("GreytHrAuthService.loginWithCredentials", () => {
 
   it("keeps arbitrary upstream validation text out of the login response", async () => {
     const { service } = makeService(new FakeEssClient(new GreytHrEssError("private detail", "bad_request", 400)));
-    await expect(service.loginWithCredentials({ loginId: "employee", password: "fixture" }))
+    await expect(service.loginWithCredentials({ subdomain: "example", loginId: "employee", password: "fixture" }))
       .rejects.toMatchObject({ status: 400, message: "Check your greytHR login details." });
   });
 
@@ -179,7 +188,7 @@ describe("GreytHrAuthService.loginWithCredentials", () => {
     );
     const { service } = makeService(client);
     await expect(
-      service.loginWithCredentials({ loginId: "KCC00896", password: "wrong" }),
+      service.loginWithCredentials({ subdomain: "example", loginId: "KCC00896", password: "wrong" }),
     ).rejects.toMatchObject({ name: "GreytHrAuthError", status: 401 });
   });
 
@@ -187,7 +196,7 @@ describe("GreytHrAuthService.loginWithCredentials", () => {
     const client = new FakeEssClient(new GreytHrEssError("timed out", "timeout"));
     const { service } = makeService(client);
     await expect(
-      service.loginWithCredentials({ loginId: "KCC00896", password: "x" }),
+      service.loginWithCredentials({ subdomain: "example", loginId: "KCC00896", password: "x" }),
     ).rejects.toMatchObject({ status: 504 });
   });
 
@@ -197,7 +206,7 @@ describe("GreytHrAuthService.loginWithCredentials", () => {
       allowedDomains: new Set(["kalvium.com"]),
     });
     await expect(
-      service.loginWithCredentials({ loginId: "KCC00896", password: "x" }),
+      service.loginWithCredentials({ subdomain: "example", loginId: "KCC00896", password: "x" }),
     ).rejects.toBeInstanceOf(GreytHrAuthError);
   });
 
@@ -205,25 +214,24 @@ describe("GreytHrAuthService.loginWithCredentials", () => {
     const client = new FakeEssClient(account({ employeeNo: null, loginId: null }));
     const { service } = makeService(client);
     await expect(
-      service.loginWithCredentials({ loginId: "x", password: "y" }),
+      service.loginWithCredentials({ subdomain: "example", loginId: "x", password: "y" }),
     ).rejects.toMatchObject({ status: 502 });
   });
 
-  it("logout ends the greytHR session captured at login", async () => {
+  it("logout retires only the initiating owner without revoking a potentially shared ESS session", async () => {
     const client = new FakeEssClient(account(), "sid-xyz");
-    const { service } = makeService(client);
-    const { profile } = await service.loginWithCredentials({
-      loginId: "KCC00896",
-      password: "secret",
-    });
-    await service.logout(profile.userId);
-    expect(client.logoutCalls).toEqual(["sid-xyz"]);
-  });
-
-  it("logout is a no-op (no throw) for an unknown user", async () => {
-    const client = new FakeEssClient(account());
-    const { service } = makeService(client);
-    await service.logout("greythr:UNKNOWN");
+    const { service, jwt, sessions } = makeService(client);
+    const input = { subdomain: "example", loginId: "KCC00896", password: "fixture" };
+    const a = greytHrOwner(jwt.verify((await service.loginWithCredentials(input)).token), "example")!;
+    const b = greytHrOwner(jwt.verify((await service.loginWithCredentials(input)).token), "example")!;
+    expect(a.loginId).not.toBe(b.loginId);
+    expect(sessions.get(a)).not.toBe(sessions.get(b));
+    service.logout(a);
+    service.logout(a);
+    expect(sessions.get(a)).toBeNull();
+    expect(sessions.get(b)).toMatchObject({ sessionId: "sid-xyz" });
     expect(client.logoutCalls).toEqual([]);
+    await expect(service.reconnect(a, input)).rejects.toMatchObject({ status: 409 });
+    expect(client.loginCalls).toHaveLength(2);
   });
 });
