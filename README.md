@@ -324,9 +324,9 @@ confirming a new check-out. The office never resubmits a previous action.
 |---|---|---|
 | `GREYTHR_LOGIN_ENABLED` | `false` | When `true`, swaps the dev login card for greytHR sign-in (forces `AUTH_REQUIRED`). |
 | `GREYTHR_CLIENT_URL` | `http://localhost:3000` | Base URL of the self-hosted greytHR ESS API service. |
-| `GREYTHR_SUBDOMAIN` | _(empty)_ | Company subdomain prefilled + forwarded (e.g. `kalvium`). |
+| `GREYTHR_SUBDOMAIN` | _(empty)_ | Required, fixed tenant label for HR login and reconnect (e.g. `example`). Missing/invalid configuration keeps HR sign-in unavailable. |
 | `GREYTHR_LOGIN_TIMEOUT_MS` | `120000` | Timeout for the greytHR login proxy request. |
-| `GREYTHR_PORTAL_URL` | ESS home (when set) | User-facing "Open greytHR ↗" deep link in the attendance widget. |
+| `GREYTHR_PORTAL_URL` | Configured tenant’s greytHR home | User-facing "Open greytHR ↗" deep link in the attendance widget. |
 
 ### Persistence (optional)
 

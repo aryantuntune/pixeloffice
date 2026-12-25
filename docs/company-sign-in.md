@@ -8,10 +8,12 @@ Use one organization and a unique, randomly generated `JWT_SECRET` per deploymen
 
 | Policy | Operator setup |
 | --- | --- |
-| greytHR | Enable `GREYTHR_LOGIN_ENABLED=true` and configure the existing ESS proxy. HR sign-in is exclusive, even with OAuth credentials present. Keep company sign-in off. |
+| greytHR | Enable `GREYTHR_LOGIN_ENABLED=true`, set `GREYTHR_SUBDOMAIN` to the office’s fixed tenant label, and configure the existing ESS proxy. HR sign-in is exclusive, even with OAuth credentials present. Keep company sign-in off. |
 | Google only | Set `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` and `OAUTH_REDIRECT_BASE`. Register `/api/auth/google/callback` on that origin, restrict the application at the provider and clear other login credentials. |
 | Microsoft only | Set `MS_CLIENT_ID`, `MS_CLIENT_SECRET`, `MS_TENANT` and `OAUTH_REDIRECT_BASE`. Use a specific tenant and app GUID. Register `/api/auth/microsoft/callback` and require assignment. |
 | Company SSO or email | Use the settings below. Both force authenticated access. Only explicitly listed additional sign-in methods may be used. |
+
+**Upgrading an HR office:** Set the tenant for the existing employee namespace before deploying, including offices that previously relied on their proxy’s default. Missing or invalid labels disable new HR sign-in and reconnect rather than allowing the browser to choose a tenant. Configure and verify your trusted ESS proxy to authenticate only against that tenant; PixelOffice does not treat a company display name or employee mailbox as evidence of employer membership. Existing employee IDs are unchanged. Do not switch tenants against the same identity database: a different employer can reuse employee numbers. Provision a separate office/database and session secret, and verify its administrator grants.
 
 ## Register a company provider
 

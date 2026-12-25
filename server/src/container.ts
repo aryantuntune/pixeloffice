@@ -212,7 +212,7 @@ const greytHrAuthService: GreytHrAuthService | null = greytHrLoginConfig
 
 // HR / GreytHR: all attendance goes through the self-hosted ESS API. No fallback
 // — greytHR is the single source of truth.
-const greytHrEssAttendanceConfigured = greytHrLoginConfig !== null;
+const greytHrEssAttendanceConfigured = !!greytHrLoginConfig?.subdomain;
 const hr: HrAdapter = new GreytHrEssAttendanceAdapter({
   baseUrl:
     greytHrLoginConfig?.baseUrl ??
@@ -226,9 +226,8 @@ const attendance = new AttendanceService(hr);
 const hrConfigured = greytHrEssAttendanceConfigured;
 
 // "Open greytHR" deep link in the attendance widget (user-clicked, not a server call).
-const DEFAULT_GREYTHR_PORTAL_URL = "https://kalvium.greythr.com";
-const hrPortalUrl: string | undefined = hrConfigured
-  ? process.env.GREYTHR_PORTAL_URL || DEFAULT_GREYTHR_PORTAL_URL
+const hrPortalUrl: string | undefined = greytHrLoginConfig?.subdomain
+  ? process.env.GREYTHR_PORTAL_URL || `https://${greytHrLoginConfig.subdomain}.greythr.com`
   : undefined;
 
 // --- Persistence: defaults are in-memory; initContainer() may upgrade them --
