@@ -79,6 +79,7 @@ const expectations = {
   ],
   "src/deployment/admission-gate.test.ts": ["blocks actual HTTP, matchmaking and raw websocket upgrades", "lingering open permit"],
   "src/deployment/startup-durable.postgres.test.ts": ["held migration startup", "held identity startup", "held layout startup",
+    "company-only durable startup with disabled Calendar never connects to Redis",
     "refuses an occupied port, retires its own registration and successfully retries with sole authority",
     "preserves an unrelated confirmed process token on occupied-port startup failure",
     "retires its own registration after a synchronous invalid listener port exception"],
@@ -120,6 +121,10 @@ test("accepts only a report which includes all named real PostgreSQL cases", () 
   const boundCases = replacedBound.testResults.find(file => file.name.endsWith("bound-office-authority-storage.postgres.test.ts")).assertionResults;
   boundCases[1] = { ...boundCases[0] };
   assert.throws(() => verifyPostgresReport(replacedBound), /Missing executed/);
+  const disabledRedisMissing = fixture();
+  const startupCases = disabledRedisMissing.testResults.find(file => file.name.endsWith("startup-durable.postgres.test.ts")).assertionResults;
+  startupCases.splice(startupCases.findIndex(result => result.fullName.includes("disabled Calendar never connects to Redis")), 1);
+  assert.throws(() => verifyPostgresReport(disabledRedisMissing), /Missing executed/);
   const omitted = fixture(); omitted.testResults.pop();
   assert.throws(() => verifyPostgresReport(omitted), /Missing executed/);
 });

@@ -81,6 +81,7 @@ const required = new Map([
   ]],
   ["src/deployment/admission-gate.test.ts", ["blocks actual HTTP, matchmaking and raw websocket upgrades", "lingering open permit"]],
   ["src/deployment/startup-durable.postgres.test.ts", ["held migration startup", "held identity startup", "held layout startup",
+    "company-only durable startup with disabled Calendar never connects to Redis",
     "refuses an occupied port, retires its own registration and successfully retries with sole authority",
     "preserves an unrelated confirmed process token on occupied-port startup failure",
     "retires its own registration after a synchronous invalid listener port exception"]],

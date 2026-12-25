@@ -359,7 +359,10 @@ export async function initContainer(
     throw error;
   }
 
-  redis = await createGrantConnection(env);
+  // Redis is only a grant store for the actual legacy Calendar consumer.
+  // A stale storage URL must not become a startup dependency when no adapter
+  // exists (including the certified enterprise profile with Calendar disabled).
+  redis = googleCalendar ? await createGrantConnection(env) : null;
 
   if (redis) {
     activeGoogleTokenStore = new RedisGoogleTokenStore(

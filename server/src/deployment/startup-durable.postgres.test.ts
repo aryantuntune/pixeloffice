@@ -16,6 +16,7 @@ import { Database, MIGRATION_LOCK_KEY } from "../persistence/database";
 import { PostgresLayoutStore } from "../maps/postgres-layout-store";
 import { VersionedLayouts } from "../maps/layout-repository";
 import { verifiedEnterpriseFixture } from "./enterprise-postgres.fixture";
+import { runWithoutRedis } from "./disabled-calendar-redis.fixture";
 
 const url = process.env.TEST_ENTERPRISE_STARTUP_DATABASE_URL;
 const loader = createRequire(import.meta.url).resolve("tsx/cjs");
@@ -238,4 +239,42 @@ describe.skipIf(!url)("actual durable enterprise listener bind failure", () => {
   it("refuses an occupied port, retires its own registration and successfully retries with sole authority", () => bindFailure("occupied"), 65_000);
   it("preserves an unrelated confirmed process token on occupied-port startup failure", () => bindFailure("unrelated"), 50_000);
   it("retires its own registration after a synchronous invalid listener port exception", () => bindFailure("invalid"), 50_000);
+});
+
+
+describe.skipIf(!url)("actual durable enterprise startup without a Calendar consumer", () => {
+  it("company-only durable startup with disabled Calendar never connects to Redis", async () => {
+    const config = await verifiedEnterpriseFixture(url!, "startup");
+    const db = Database.fromEnv({ OFFICE_DEPLOYMENT_PROFILE: "enterprise", DATABASE_URL: url!, AUTO_MIGRATE: "true" })!;
+    try {
+      await db.migrate();
+      await new PostgresLayoutStore(db).migrate();
+    } finally { await db.end(); }
+    const inspector = new Client(config);
+    inspector.on("error", () => {});
+    try {
+      await inspector.connect();
+      const registrations = async () => (await inspector.query<{ n: number }>("SELECT count(*)::int AS n FROM office_layout_processes")).rows[0]?.n;
+      // Dedicated disposable test database only; do not erase any unknown rows.
+      expect(await registrations()).toBe(0);
+      const result = await runWithoutRedis({
+        OFFICE_DEPLOYMENT_PROFILE: "enterprise", DATABASE_URL: url!, AUTO_MIGRATE: "true",
+        AUTH_REQUIRED: "true", TRUST_PROXY: "true", JWT_SECRET: secret,
+        OIDC_ENABLED: "true", OIDC_ISSUER: "https://id.example.invalid/realm",
+        OIDC_CLIENT_ID: "fixture-company", OIDC_CLIENT_SECRET: "fixture-calendar-disabled",
+        OIDC_REQUIRED_ASSIGNMENT: "staff", OAUTH_REDIRECT_BASE: "https://office.example.invalid",
+      }, async () => { expect(await registrations()).toBe(1); });
+      expect(result.ready).toBe(200);
+      expect(result.exit).toEqual({ code: 0, signal: null });
+      expect(result.accepted).toBe(0);
+      expect(result.bytes).toBe(0);
+      expect(result.stdout).toContain("using PostgreSQL user storage");
+      expect(result.stdout).toContain("clean shutdown complete");
+      expect(result.stderr).not.toContain("redis.grants_fallback");
+      for (const value of [url!, config.password as string, secret, "fixture-calendar-disabled"]) {
+        expect(result.stdout + result.stderr).not.toContain(value);
+      }
+      expect(await registrations()).toBe(0);
+    } finally { await inspector.end().catch(() => {}); }
+  }, 55_000);
 });

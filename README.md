@@ -337,7 +337,7 @@ confirming a new check-out. The office never resubmits a previous action.
 | `AUTO_MIGRATE` | `true` (when DB set) | Bootstrap fresh users and initialize office layouts. Existing user tables require explicit maintenance. |
 | `DATABASE_SSL` | Enterprise: verified TLS; legacy/demo: unset | Enterprise accepts `require` or `verify-full` (both verify certificate/host), or explicit `disable` only on literal loopback. Legacy URL/driver options remain compatible; use TLS for remote storage. |
 | `DATABASE_SSL_CA_FILE` | _(unset)_ | Optional enterprise trusted PEM CA bundle for the intended database. Omit for the Node trust store. |
-| `REDIS_URL` | _(unset)_ | Persists Google Calendar grants. If Redis is unreachable at startup, the server warns and uses memory. |
+| `REDIS_URL` | _(unset)_ | Used only when the legacy Google Calendar adapter is configured, to persist its grants. If the startup Redis health check fails, the server warns and uses memory. |
 
 ```bash
 docker compose up                # starts ONLY postgres + redis
