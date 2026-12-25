@@ -224,9 +224,11 @@ export class Store {
     this.emit();
   }
 
-  changeFloor(payload: FloorChangedPayload): void {
+  changeFloor(payload: FloorChangedPayload, building?: BuildingSummary): void {
     const self = this.self();
     if (!self) return;
+    // Subscribers must not see a new summary with the preceding roster.
+    if (building) this.state.building = building;
     const { selfFloorId: floorId, x, y, dir, players, events } = payload;
     // The server may refresh the destination room before FLOOR_CHANGED.
     // Keep only that invitation. The HUD waits for accepted geometry to show it.

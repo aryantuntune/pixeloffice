@@ -60,6 +60,7 @@ import { Connection, serverHttpBase } from "./net/connection";
 import { createOfficeGame, type OfficeGameHandle } from "./game";
 import { Store } from "./ui/state";
 import { onFloor } from "./floor-display";
+import { localStep, receivePublication, receiveTeleport } from "./live-floor";
 import { FloorView, fetchBuilding } from "./floor-view";
 import {
   createLogin,
@@ -324,8 +325,11 @@ async function boot(conn: Connection, welcome: WelcomePayload, token?: string): 
     floor: initial ?? undefined,
     waitForFloor: !initial,
     onLocalMove: (x, y, dir, moving) => {
-      if (store !== localStore || activeConn !== conn || !localStore.get().floor) return;
-      conn.send(C2S.MOVE, { x, y, dir, moving });
+      if (store !== localStore || activeConn !== conn || conn.connectionState !== "online" ||
+          conn.sessionId !== selfId) return;
+      const step = localStep(localStore, { x, y, dir, moving });
+      if (!step) return;
+      conn.send(C2S.MOVE, step);
       // Mirror locally so the roster's "current area" tracks self movement.
       localStore.movePlayer(selfId, x, y, dir, moving);
       // Locate is camera-only: as soon as the user walks, stop "following" and
@@ -560,7 +564,7 @@ async function boot(conn: Connection, welcome: WelcomePayload, token?: string): 
     store: localStore,
     game: localGame,
     isActive: () => activeConn === conn && game === localGame && store === localStore,
-    load: (signal) => fetchBuilding(serverHttpBase(), readStoredToken(), signal),
+    load: (signal) => fetchBuilding(serverHttpBase(), token ?? null, signal),
     onUnavailable: (failed) => { retryMap.hidden = !failed; },
   });
   // A legacy single-floor server provides neither field nor a geometry route.
@@ -670,9 +674,9 @@ function registerBridge(conn: Connection): void {
     if (store.get().floor) game?.movePlayer(sessionId, x, y, dir, moving);
   });
 
-  conn.on<PlayerTeleportedPayload>(S2C.PLAYER_TELEPORTED, ({ sessionId, x, y }) => {
-    if (activeConn !== conn || !store) return;
-    store.teleportPlayer(sessionId, x, y);
+  conn.on<PlayerTeleportedPayload>(S2C.PLAYER_TELEPORTED, (payload) => {
+    if (activeConn !== conn || !store || !receiveTeleport(store, payload)) return;
+    const { sessionId, x, y } = payload;
     if (store.get().floor) game?.teleportPlayer(sessionId, x, y); // may target self (after a Join click)
   });
 
@@ -790,8 +794,7 @@ function registerBridge(conn: Connection): void {
 
   conn.on<BuildingUpdatedPayload>(S2C.BUILDING_UPDATED, (payload) => {
     if (activeConn !== conn || !store) return;
-    store.invalidateFloor(payload.building);
-    void floorView?.show("publication");
+    if (receivePublication(store, payload)) void floorView?.show("publication");
   });
 }
 
