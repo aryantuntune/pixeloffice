@@ -16,6 +16,7 @@
 // ---------------------------------------------------------------------------
 
 import "./styles.css";
+import { forgetLegacyHrLogin } from "./hr/credentials";
 import {
   C2S,
   S2C,
@@ -243,12 +244,17 @@ async function start(opts: JoinSubmission): Promise<void> {
   floorSync.reset();
   activeConn?.close();
   const conn = new Connection();
+  const attendanceReview = { required: false };
   activeConn = conn;
 
   // Banner reflects every state change; login only returns when truly offline.
   conn.onState((state) => {
     if (conn !== activeConn) return;
     banner.setState(state);
+    if (state === "reconnecting") {
+      attendance?.destroy();
+      attendance = null;
+    }
     if (state === "offline") {
       floorSync.reset(false);
       teardown();
@@ -261,7 +267,7 @@ async function start(opts: JoinSubmission): Promise<void> {
   let bootAttempt = 0;
   conn.on<WelcomePayload>(S2C.WELCOME, (welcome) => {
     const attempt = ++bootAttempt;
-    void boot(conn, welcome, opts.token).catch((err) => {
+    void boot(conn, welcome, attendanceReview, opts.token).catch((err) => {
       if (attempt !== bootAttempt || conn !== activeConn || conn.connectionState !== "online" ||
         conn.sessionId !== welcome.self.sessionId) return;
       conn.close();
@@ -301,7 +307,7 @@ async function start(opts: JoinSubmission): Promise<void> {
   }
 }
 
-async function boot(conn: Connection, welcome: WelcomePayload, token?: string): Promise<void> {
+async function boot(conn: Connection, welcome: WelcomePayload, attendanceReview: { required: boolean }, token?: string): Promise<void> {
   if (conn !== activeConn) return;
   // On a reconnect welcome the sessionId changed: tear down the old game/HUD
   // and rebuild from the authoritative welcome (rare path — clarity over micro-
@@ -381,6 +387,9 @@ async function boot(conn: Connection, welcome: WelcomePayload, token?: string): 
       onLogout: () => {
         if (activeConn !== conn || store !== localStore) return;
         if (studio.current?.dirty && !confirm("Signing out discards your local map edits. Sign out anyway?")) return;
+        forgetLegacyHrLogin();
+        attendance?.destroy();
+        attendance = null;
         studio.clear();
         disposeAdmin();
         floorSync.reset();
@@ -486,16 +495,15 @@ async function boot(conn: Connection, welcome: WelcomePayload, token?: string): 
     void calendarConnect.refresh();
   }
 
-  // Attendance widget self-hides if the HR integration is absent (status 404).
-  // Mount once; reusing the instance across reconnects avoids stacking widgets.
-  if (!attendance) {
-    attendance = mountAttendance(bottomLeftStack, {
-      fetchBase: serverHttpBase(),
-      getSessionId: liveSessionId,
-    });
-  } else {
-    void attendance.refresh();
-  }
+  // Bind HR actions to this exact welcome. A reconnect gets a new view and
+  // preserves only whether an earlier operation still needs a status check.
+  attendance = mountAttendance(bottomLeftStack, {
+    fetchBase: serverHttpBase(), userId: welcome.self.userId, sessionId: welcome.self.sessionId,
+    token, review: attendanceReview,
+    isCurrent: () => activeConn === conn && store === localStore &&
+      conn.connectionState === "online" && conn.sessionId === welcome.self.sessionId,
+    onOpenChange: open => inputLocks.set("attendance", open),
+  });
 
   // --- Round features: emote bar, profile card, minimap, settings, tour -----
 
@@ -846,6 +854,8 @@ function serverDownMessage(err: unknown): string {
 }
 }
 
+// Run on public pages too, before a redirect or session restore can skip the form.
+forgetLegacyHrLogin();
 const redirect = appRedirectForPublicHash(location.pathname, location.hash);
 if (redirect) {
   location.replace(redirect);

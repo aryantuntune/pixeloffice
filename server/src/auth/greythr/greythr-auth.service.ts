@@ -220,7 +220,7 @@ export class GreytHrAuthService {
       case "credentials":
         return "Invalid greytHR Employee No or password.";
       case "bad_request":
-        return err.message;
+        return "Check your greytHR login details.";
       case "timeout":
       case "network":
         return "Could not reach greytHR. Please try again.";

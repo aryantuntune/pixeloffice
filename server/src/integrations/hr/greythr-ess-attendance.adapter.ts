@@ -45,7 +45,8 @@ interface GreytHrActionData {
   alreadyDone?: boolean;
   message?: string;
   swipe?: { firstInTime?: string | null; lastOutTime?: string | null; attWorkLocation?: number | null } | null;
-  status?: GreytHrStatusData | null;
+  status?: GreytHrStatusData | "CHECKED_IN" | "CHECKED_OUT" | null;
+  ok?: boolean;
   /** Legacy flat field (older backend); used as a fallback for recordedAtMs. */
   recordedAtMs?: number;
 }
@@ -198,6 +199,12 @@ export class GreytHrEssAttendanceAdapter implements HrAdapter {
     }
 
     const d = envelope.data;
+    if (envelope.success !== true || typeof d.signedIn !== "boolean" ||
+        (d.nextAction !== undefined && d.nextAction !== (d.signedIn ? "sign-out" : "sign-in")) ||
+        (d.allowLocationSelection !== undefined && typeof d.allowLocationSelection !== "boolean") ||
+        (d.locations != null && (!Array.isArray(d.locations) || d.locations.some(l =>
+          !Number.isSafeInteger(l?.id) || (l?.description != null && typeof l.description !== "string")))) ||
+        (!d.signedIn && d.allowLocationSelection && !d.locations?.length)) return null;
     return {
       status: snapshotStatus(d.signedIn, d.lastOutTime),
       firstInMs: parseHrTimeToMs(d.firstInTime),
@@ -255,7 +262,7 @@ export class GreytHrEssAttendanceAdapter implements HrAdapter {
       const reason =
         err instanceof Error && err.name === "AbortError"
           ? `greytHR attendance timed out after ${this.timeoutMs}ms`
-          : `greytHR attendance network error: ${err instanceof Error ? err.message : String(err)}`;
+          : "greytHR attendance network error";
       return { ok: false, recordedAtMs: atMs, status: intended, reason };
     } finally {
       clearTimeout(timer);
@@ -270,7 +277,7 @@ export class GreytHrEssAttendanceAdapter implements HrAdapter {
 
     if (!res.ok || !envelope || !envelope.success || !envelope.data) {
       const code = envelope?.error?.code;
-      let reason = envelope?.error?.message ?? `greytHR attendance HTTP ${res.status}`;
+      let reason = "greytHR could not confirm attendance.";
       if (res.status === 401 || code === "UNAUTHORIZED" || code === "SESSION_EXPIRED") {
         this.sessions.delete(userId);
         reason = "greytHR session expired. Sign in again to record attendance.";
@@ -278,9 +285,17 @@ export class GreytHrEssAttendanceAdapter implements HrAdapter {
       return { ok: false, recordedAtMs: atMs, status: intended, reason };
     }
 
-    // greytHR is idempotent; `intended` is the resulting state. It returns no
-    // epoch, so use the caller's clock (the older flat recordedAtMs as fallback).
+    // A transport success alone does not confirm an attendance action.
+    // Keep the older flat result, or require a matching post-action state.
     const data = envelope.data;
+    const flat = data.ok === true && data.status === intended && Number.isFinite(data.recordedAtMs);
+    const performed = data.performed === true && data.alreadyDone !== true &&
+      typeof data.status === "object" && data.status?.signedIn === (action === "sign-in");
+    if (envelope.success !== true || data.ok === false || data.performed === false ||
+        data.alreadyDone === true || (data.action !== undefined && data.action !== action) ||
+        (!flat && !performed)) {
+      return { ok: false, recordedAtMs: atMs, status: intended, reason: "Review current attendance before continuing." };
+    }
     return {
       ok: true,
       recordedAtMs: typeof data.recordedAtMs === "number" ? data.recordedAtMs : atMs,

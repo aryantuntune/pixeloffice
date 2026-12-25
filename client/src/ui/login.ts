@@ -21,6 +21,7 @@ import {
   type Department,
   type JoinOptions,
 } from "@pixeloffice/shared";
+import { HrSignIn } from "../hr/credentials";
 
 const STORAGE_KEY = "pixeloffice.login";
 const TOKEN_KEY = "pixeloffice.token";
@@ -74,13 +75,6 @@ interface AuthConfigResponse {
   greythr?: { enabled: boolean; subdomain?: string };
 }
 
-interface GreytHrLoginProfile {
-  name: string;
-  department: string;
-  designation?: string | null;
-  /** Deterministic default avatar from greytHR employeeNo (server-derived). */
-  defaultAvatarId?: string;
-}
 
 function loadSaved(): Partial<SavedProfile> {
   try {
@@ -173,34 +167,6 @@ async function fetchMe(token: string): Promise<{ name?: string; email?: string }
   }
 }
 
-/** POST credentials to the server's greytHR login; it mints our JWT. The
- *  password is sent once to our server (which forwards it to the greytHR ESS
- *  client) and is never stored in the browser — only the returned token is. */
-async function greytHrLogin(body: {
-  subdomain?: string;
-  loginId: string;
-  password: string;
-}): Promise<{ token: string; profile: GreytHrLoginProfile } | { error: string }> {
-  try {
-    const res = await fetch(`${serverHttpBase()}/api/auth/greythr/login`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body),
-    });
-    const data = (await res.json().catch(() => ({}))) as {
-      token?: string;
-      profile?: GreytHrLoginProfile;
-      error?: string;
-    };
-    if (!res.ok || !data.token || !data.profile) {
-      return { error: data.error || `Sign-in failed (${res.status})` };
-    }
-    return { token: data.token, profile: data.profile };
-  } catch {
-    return { error: "Could not reach the office server." };
-  }
-}
-
 export interface LoginHandle {
   hide(): void;
   show(): void;
@@ -219,6 +185,7 @@ export function createLogin(opts: LoginOptions): LoginHandle {
   // greytHR company subdomain, autofilled from the server config (.env) so the
   // user only enters their Employee No + password.
   let greytHrSubdomain = "";
+  const signIn = new HrSignIn(serverHttpBase());
 
   const root = opts.parent;
   root.innerHTML = "";
@@ -336,6 +303,7 @@ export function createLogin(opts: LoginOptions): LoginHandle {
 
   form.addEventListener("submit", (e) => {
     e.preventDefault();
+    if (form.hidden || !form.isConnected || submit.disabled) return;
     const name = nameInput.value.trim();
     if (!name) {
       errorLine.hidden = false;
@@ -371,6 +339,7 @@ export function createLogin(opts: LoginOptions): LoginHandle {
 
   // greytHR sign-in area (shown only when the server enables greytHR login).
   const greytHrArea = document.createElement("form");
+  greytHrArea.method = "post";
   greytHrArea.className = "login-form";
   greytHrArea.style.marginBottom = "8px";
   greytHrArea.hidden = true;
@@ -388,11 +357,6 @@ export function createLogin(opts: LoginOptions): LoginHandle {
   gtIdInput.type = "text";
   gtIdInput.autocomplete = "username";
   gtIdInput.placeholder = "e.g. KCC00000";
-  try {
-    gtIdInput.value = localStorage.getItem("pixeloffice.greythr.loginId") ?? "";
-  } catch {
-    gtIdInput.value = "";
-  }
   gtIdLabel.appendChild(gtIdInput);
 
   const gtPwLabel = document.createElement("label");
@@ -402,11 +366,6 @@ export function createLogin(opts: LoginOptions): LoginHandle {
   gtPwInput.className = "login-input";
   gtPwInput.type = "password";
   gtPwInput.autocomplete = "current-password";
-  try {
-    gtPwInput.value = localStorage.getItem("pixeloffice.greythr.password") ?? "";
-  } catch {
-    gtPwInput.value = "";
-  }
   gtPwLabel.appendChild(gtPwInput);
 
   const gtError = document.createElement("div");
@@ -419,56 +378,49 @@ export function createLogin(opts: LoginOptions): LoginHandle {
   gtSubmit.textContent = "Sign in with greytHR";
 
   const setGreytHrBusy = (busy: boolean) => {
-    gtSubmit.disabled = busy;
+    gtIdInput.disabled = gtPwInput.disabled = gtSubmit.disabled = busy;
     gtSubmit.textContent = busy ? "Signing in\u2026" : "Sign in with greytHR";
   };
 
   greytHrArea.append(gtTitle, gtIdLabel, gtPwLabel, gtError, gtSubmit);
 
-  greytHrArea.addEventListener("submit", (e) => {
-    e.preventDefault();
-    const loginId = gtIdInput.value.trim();
-    const password = gtPwInput.value;
-    if (!loginId || !password) {
-      gtError.hidden = false;
-      gtError.textContent = "Enter your Employee No and password.";
-      return;
-    }
+  let prompt = 0;
+  const resetSignIn = () => {
+    prompt++;
+    signIn.cancel();
+    gtIdInput.value = gtPwInput.value = "";
+    gtError.hidden = true;
+    gtError.textContent = "";
+    setGreytHrBusy(false);
+  };
+  window.addEventListener("pagehide", resetSignIn);
+  window.addEventListener("pageshow", event => { if (event.persisted) resetSignIn(); });
+
+  greytHrArea.addEventListener("submit", (event) => {
+    event.preventDefault();
+    if (greytHrArea.hidden || gtSubmit.disabled || !card.isConnected || root.style.display === "none") return;
+    const attempt = ++prompt;
     activeErrorLine = gtError;
     gtError.hidden = true;
+    const request = signIn.submit(gtIdInput.value, gtPwInput.value, greytHrSubdomain);
+    gtIdInput.value = gtPwInput.value = "";
     setGreytHrBusy(true);
-    void (async () => {
-      const result = await greytHrLogin({
-        subdomain: greytHrSubdomain || undefined,
-        loginId,
-        password,
-      });
-      // Never keep the password around once the request is done.
-      gtPwInput.value = "";
-      if ("error" in result) {
+    void request.then(result => {
+      if (attempt !== prompt || !card.isConnected || !result) return;
+      if (typeof result === "string") {
+        resetSignIn();
         gtError.hidden = false;
-        gtError.textContent = result.error;
-        setGreytHrBusy(false);
+        gtError.textContent = result;
+        gtIdInput.focus();
         return;
       }
-      try {
-        localStorage.setItem("pixeloffice.greythr.loginId", loginId);
-        localStorage.setItem("pixeloffice.greythr.password", password);
-      } catch {
-        /* best-effort */
-      }
-      storeToken(result.token);
-      const department: Department = (DEPARTMENTS as readonly string[]).includes(
-        result.profile.department,
-      )
-        ? (result.profile.department as Department)
-        : ((saved.department as Department) ?? DEPARTMENTS[0]);
-      const name = result.profile.name || "Employee";
-      const avatarId = selectedAvatar; // the avatar chosen with the picker above
-      save({ name, department, avatarId });
-      // main.ts hides the card on a successful join.
-      opts.onSubmit({ name, department, avatarId, token: result.token });
-    })();
+      const { token, department, name } = result;
+      storeToken(token);
+      // The provider can use an employee number for a missing display name.
+      // Keep the avatar preference without persisting that fallback.
+      save({ name: saved.name ?? "", department, avatarId: selectedAvatar });
+      opts.onSubmit({ name, department, avatarId: selectedAvatar, token });
+    });
   });
 
   card.append(title, subtitle, oauthArea, greytHrArea, divider, form, footer);
@@ -550,14 +502,17 @@ export function createLogin(opts: LoginOptions): LoginHandle {
 
   return {
     hide() {
+      resetSignIn();
       root.style.display = "none";
     },
     show() {
+      resetSignIn();
       root.style.display = "";
       setBusy(false);
       setGreytHrBusy(false);
     },
     showError(message: string) {
+      resetSignIn();
       activeErrorLine.hidden = false;
       activeErrorLine.textContent = message;
       setBusy(false);

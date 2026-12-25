@@ -2,51 +2,12 @@
 // check-in / check-out. Presentation only — it POSTs the user's click and
 // renders the server's response. Self-hides when the HR integration is absent.
 
-import { readStoredToken } from "./login";
+import type { AttendanceStatus } from "@pixeloffice/shared";
+import { AttendanceSession, type AttendanceOptions, type Mark } from "../hr/attendance-session";
 
-/** Add the OAuth bearer token when one exists (omitted on the dev path). */
-function authHeaders(base: Record<string, string> = {}): Record<string, string> {
-  const token = readStoredToken();
-  return token ? { ...base, Authorization: `Bearer ${token}` } : { ...base };
-}
-
-export interface MountAttendanceOptions {
-  /** Base URL of the server REST API, e.g. "http://localhost:2567". */
-  fetchBase: string;
-  /** Returns the live Colyseus sessionId (resolved server-side to the user). */
-  getSessionId(): string;
-  /** Injectable fetch for tests; defaults to window.fetch. */
-  fetchFn?: typeof fetch;
-  /** Status poll interval in ms (0 disables). Defaults to 20000. */
+export interface MountAttendanceOptions extends AttendanceOptions {
   pollMs?: number;
-}
-
-type AttendanceStatus = "NOT_CHECKED_IN" | "CHECKED_IN" | "CHECKED_OUT";
-
-interface AttendanceLocation {
-  id: number;
-  description: string;
-}
-
-interface StatusResponse {
-  status: AttendanceStatus;
-  lastActionAtMs: number | null;
-  lastCheckInMs?: number;
-  lastCheckOutMs?: number;
-  workLocation?: string;
-  shiftName?: string;
-  allowLocationSelection?: boolean;
-  locations?: AttendanceLocation[];
-  workLocationId?: number;
-  portalUrl?: string;
-  /** False when the greytHR session expired/was wiped and a reconnect is needed. */
-  greythrConnected?: boolean;
-}
-
-interface ActionResponse {
-  ok: boolean;
-  status: AttendanceStatus;
-  reason?: string;
+  onOpenChange(open: boolean): void;
 }
 
 const STATUS_LABEL: Record<AttendanceStatus, string> = {
@@ -97,8 +58,7 @@ export function mountAttendance(
   container: HTMLElement,
   opts: MountAttendanceOptions,
 ): AttendanceWidgetHandle {
-  const fetchFn = opts.fetchFn ?? ((...a: Parameters<typeof fetch>) => fetch(...a));
-  const base = opts.fetchBase.replace(/\/+$/, "");
+  const session = new AttendanceSession(opts, render);
   const pollMs = opts.pollMs ?? 20000;
 
   // Remove any widget/overlay left by a prior mount (HMR / reconnect) so modals
@@ -168,7 +128,11 @@ export function mountAttendance(
   checkOutBtn.className = "attendance-btn attendance-check-out";
   checkOutBtn.textContent = "Check out";
 
-  actions.append(checkInBtn, checkOutBtn);
+  const checkStatus = document.createElement("button");
+  checkStatus.type = "button";
+  checkStatus.className = "attendance-btn attendance-refresh";
+  checkStatus.textContent = "Check status";
+  actions.append(checkInBtn, checkOutBtn, checkStatus);
 
   const feedback = document.createElement("div");
   feedback.className = "attendance-feedback";
@@ -241,9 +205,10 @@ export function mountAttendance(
   const reconnectDesc = document.createElement("div");
   reconnectDesc.className = "attendance-reconnect-desc";
   reconnectDesc.textContent =
-    "Your greytHR session expired. Enter your greytHR password to reconnect — you'll stay in the office.";
+    "Reconnect to check your current status. Choose Check in or Check out separately when you’re ready.";
 
   const reconnectForm = document.createElement("form");
+  reconnectForm.method = "post";
   reconnectForm.className = "attendance-reconnect-form";
 
   const reconnectInput = document.createElement("input");
@@ -276,24 +241,15 @@ export function mountAttendance(
   reconnectOverlay.appendChild(reconnectModal);
   container.appendChild(reconnectOverlay);
 
-  let current: AttendanceStatus = "NOT_CHECKED_IN";
-  let busy = false;
+  let current: AttendanceStatus | undefined;
   let destroyed = false;
   let feedbackTimer: number | undefined;
   // Checkout misclick guard: the button must be "armed" by a first click before
   // a second click commits, so a stray click never checks the user out.
   let checkoutArmed = false;
   let armTimer: number | undefined;
-  // The action to retry after a successful reconnect (set when a swipe fails
-  // because the greytHR session had expired).
-  let pendingAction: { kind: "check-in" | "check-out"; attLocation?: number } | null = null;
-  let reconnectBusy = false;
   let lastCheckInMs: number | undefined;
   let lastCheckOutMs: number | undefined;
-  let workLocation: string | undefined;
-  let locations: AttendanceLocation[] = [];
-  let allowLocationSelection = false;
-  let workLocationId: number | undefined;
   let elapsedTimer: number | undefined;
   let pollTimer: number | undefined;
 
@@ -332,18 +288,39 @@ export function mountAttendance(
     }
   }
 
-  /** Render the status line and toggle the action buttons off the live status. */
   function render(): void {
-    statusText.textContent = workLocation
-      ? `${STATUS_LABEL[current]} · ${workLocation}`
-      : STATUS_LABEL[current];
-    dot.style.background = STATUS_COLOR[current];
-    checkInBtn.disabled = busy || current === "CHECKED_IN";
-    checkOutBtn.disabled = busy || current !== "CHECKED_IN";
+    const data = session.current;
+    current = data?.status;
+    root.hidden = session.status === "hidden";
+    const label = current ? STATUS_LABEL[current] :
+      session.needsReview ? "Attendance unconfirmed" : "Status unavailable";
+    statusText.textContent = data?.workLocation ? label + " · " + data.workLocation : label;
+    dot.style.background = current ? STATUS_COLOR[current] : STATUS_COLOR.NOT_CHECKED_IN;
+    checkInBtn.hidden = checkOutBtn.hidden = session.status !== "ready";
+    checkInBtn.disabled = !session.canMark("check-in");
+    checkOutBtn.disabled = !session.canMark("check-out");
+    checkStatus.hidden = session.status !== "unknown";
+    checkStatus.disabled = session.busy;
+    checkStatus.textContent = session.busy ? "Checking…" : "Check status";
+    reconnectBanner.hidden = session.status !== "expired";
+    reconnectBannerBtn.disabled = session.busy;
+    reconnectInput.disabled = reconnectSubmit.disabled = session.reconnecting;
+    if (data?.portalUrl && /^https?:\/\//i.test(data.portalUrl)) {
+      portalLink.href = data.portalUrl;
+      portalLink.hidden = false;
+    } else {
+      portalLink.removeAttribute("href");
+      portalLink.hidden = true;
+    }
+    if (lastCheckInMs !== data?.lastCheckInMs) stopTicker();
+    lastCheckInMs = data?.lastCheckInMs;
+    lastCheckOutMs = data?.lastCheckOutMs;
+    renderTimes(lastCheckInMs, lastCheckOutMs);
+    renderElapsed();
     // Check-out is a two-step confirm to prevent misclicks: the first click arms
     // it ("Confirm check out"), the second commits. Only meaningful while checked
     // in; disarm whenever the button can't act.
-    if (current !== "CHECKED_IN" && checkoutArmed) {
+    if (checkOutBtn.disabled && checkoutArmed) {
       checkoutArmed = false;
       if (armTimer !== undefined) {
         window.clearTimeout(armTimer);
@@ -376,15 +353,19 @@ export function mountAttendance(
 
   function closeModal(): void {
     overlay.hidden = true;
+    opts.onOpenChange(!reconnectOverlay.hidden);
     modalList.replaceChildren();
   }
 
   /** Open the location modal; resolves the chosen work-location id on confirm. */
   function openLocationModal(): void {
-    if (current === "CHECKED_IN" || locations.length === 0) return;
+    const source = session.current;
+    const locations = source?.locations ?? [];
+    if (!source || !session.canMark("check-in") || !locations.length) return;
+    session.pausePoll();
     modalList.replaceChildren();
     const preferredId =
-      workLocationId ?? locations.find((l) => /office/i.test(l.description))?.id ?? locations[0]?.id;
+      source.workLocationId ?? locations.find((l) => /office/i.test(l.description))?.id ?? locations[0]?.id;
     for (const loc of locations) {
       const btn = document.createElement("button");
       btn.type = "button";
@@ -392,12 +373,14 @@ export function mountAttendance(
       if (loc.id === preferredId) btn.classList.add("is-preferred");
       btn.textContent = loc.description;
       btn.addEventListener("click", () => {
+        if (overlay.hidden || !btn.isConnected || source !== session.current) return;
         closeModal();
         void act("check-in", loc.id);
       });
       modalList.appendChild(btn);
     }
     overlay.hidden = false;
+    opts.onOpenChange(true);
     const focusTarget =
       modalList.querySelector<HTMLButtonElement>(".is-preferred") ??
       (modalList.firstElementChild as HTMLButtonElement | null);
@@ -422,178 +405,72 @@ export function mountAttendance(
     render();
   }
 
-  /** True when an HR failure reason indicates the greytHR session is gone. */
-  function looksLikeSessionLoss(reason: string): boolean {
-    return /sign in with greythr|session expired|sign in again/i.test(reason);
-  }
-
   function closeReconnect(): void {
     reconnectOverlay.hidden = true;
     reconnectInput.value = "";
     reconnectError.textContent = "";
+    session.cancelReconnect();
+    opts.onOpenChange(!overlay.hidden);
   }
 
-  /** Open the reconnect modal (only meaningful when we hold an office token). */
-  function openReconnect(reason?: string): void {
-    if (!readStoredToken()) {
-      // No office JWT (dev path without greytHR login) — nothing to reconnect.
-      if (reason) showFeedback(reason, "error");
-      return;
-    }
+  function openReconnect(): void {
+    if (session.status !== "expired" || session.busy || !opts.isCurrent()) return;
     reconnectError.textContent = "";
     reconnectOverlay.hidden = false;
-    window.setTimeout(() => reconnectInput.focus(), 0);
+    opts.onOpenChange(true);
+    reconnectInput.focus();
   }
 
-  async function submitReconnect(): Promise<void> {
-    if (reconnectBusy || destroyed) return;
-    const password = reconnectInput.value;
-    if (!password) {
+  function submitReconnect() {
+    if (destroyed || reconnectOverlay.hidden || session.busy) return;
+    if (!reconnectInput.value) {
       reconnectError.textContent = "Password is required.";
       reconnectInput.focus();
       return;
     }
-    reconnectBusy = true;
-    reconnectSubmit.disabled = true;
     reconnectError.textContent = "";
-    try {
-      const res = await fetchFn(`${base}/api/auth/greythr/reconnect`, {
-        method: "POST",
-        headers: authHeaders({ "Content-Type": "application/json" }),
-        body: JSON.stringify({ password }),
-      });
-      const data = (await res.json().catch(() => null)) as
-        | { ok?: boolean; error?: string }
-        | null;
-      if (res.ok && data?.ok) {
+    const result = session.reconnect(reconnectInput.value);
+    reconnectInput.value = "";
+    void result.then(error => {
+      if (error === undefined || destroyed || reconnectOverlay.hidden || !opts.isCurrent()) return;
+      reconnectInput.value = "";
+      if (error) {
+        reconnectError.textContent = error;
+        reconnectInput.focus();
+      } else {
         closeReconnect();
-        showFeedback("Reconnected to greytHR.", "ok");
-        await refresh();
-        // Resume the action the user originally clicked, now that we have a session.
-        if (pendingAction) {
-          const next = pendingAction;
-          pendingAction = null;
-          void act(next.kind, next.attLocation);
-        }
-      } else {
-        reconnectError.textContent =
-          data?.error ?? "Reconnect failed. Check your password and try again.";
+        showFeedback("Reconnected. Review your status before continuing.", "ok");
       }
-    } catch {
-      reconnectError.textContent = "Could not reach the server. Try again.";
-    } finally {
-      reconnectBusy = false;
-      reconnectSubmit.disabled = false;
+    });
+  }
+
+  async function act(kind: Mark, location?: number) {
+    const result = await session.mark(kind, location);
+    if (!result || destroyed || !opts.isCurrent()) return;
+    if (result === "confirmed") {
+      showFeedback(kind === "check-in" ? "Checked in." : "Checked out.", "ok");
+    } else if (result === "expired") {
+      openReconnect();
+    } else {
+      showFeedback("Check your status before trying again.", "error");
     }
   }
 
-  async function refresh(): Promise<void> {
-    const sessionId = opts.getSessionId();
-    if (!sessionId) {
-      stopTicker();
-      root.hidden = true;
-      return;
-    }
-    try {
-      const res = await fetchFn(
-        `${base}/api/hr/status?sessionId=${encodeURIComponent(sessionId)}`,
-        { headers: authHeaders() },
-      );
-      if (res.status === 404 || !res.ok) {
-        stopTicker();
-        root.hidden = true;
-        return;
-      }
-      const data = (await res.json()) as StatusResponse;
-      current = data.status;
-      lastCheckInMs = data.lastCheckInMs;
-      lastCheckOutMs = data.lastCheckOutMs;
-      workLocation = data.workLocation;
-      locations = Array.isArray(data.locations) ? data.locations : [];
-      allowLocationSelection = data.allowLocationSelection === true;
-      workLocationId = data.workLocationId;
-      renderTimes(lastCheckInMs, lastCheckOutMs);
-      renderElapsed();
-      if (data.portalUrl) {
-        portalLink.href = data.portalUrl;
-        portalLink.hidden = false;
-      } else {
-        portalLink.removeAttribute("href");
-        portalLink.hidden = true;
-      }
-      // Surface (or clear) the proactive reconnect banner from the live signal.
-      // Only present for greytHR identities; undefined leaves the banner hidden.
-      if (data.greythrConnected === false) {
-        reconnectBanner.hidden = false;
-      } else {
-        reconnectBanner.hidden = true;
-        // A live session means any stale pending action is no longer blocked.
-        if (data.greythrConnected === true && reconnectOverlay.hidden) pendingAction = null;
-      }
-      root.hidden = false;
-      // Once signed in, no location is needed — never leave the modal open.
-      if (current === "CHECKED_IN" && !overlay.hidden) closeModal();
-      render();
-    } catch {
-      root.hidden = true;
-    }
+  function refresh() {
+    if (destroyed || !overlay.hidden || !reconnectOverlay.hidden) return Promise.resolve();
+    return session.refresh();
   }
 
-  /** Submit a check-in/out; `attLocation` is the greytHR work-location id. */
-  async function act(kind: "check-in" | "check-out", attLocation?: number): Promise<void> {
-    if (busy || destroyed) return;
-    const sessionId = opts.getSessionId();
-    if (!sessionId) return;
-    const body: Record<string, unknown> = { sessionId };
-    if (kind === "check-in" && typeof attLocation === "number") body.attLocation = attLocation;
-    busy = true;
-    render();
-    try {
-      const res = await fetchFn(`${base}/api/hr/${kind}`, {
-        method: "POST",
-        headers: authHeaders({ "Content-Type": "application/json" }),
-        body: JSON.stringify(body),
-      });
-      const data = (await res.json().catch(() => null)) as ActionResponse | null;
-      if (res.ok && data?.ok) {
-        current = data.status;
-        if (kind === "check-in") lastCheckInMs = Date.now();
-        else lastCheckOutMs = Date.now();
-        showFeedback(kind === "check-in" ? "Checked in." : "Checked out.", "ok");
-        void refresh();
-      } else {
-        const reason = data?.reason ?? "HR action failed. Try again later.";
-        // If the greytHR session expired, offer in-place reconnect (and retry the
-        // same action afterward) instead of forcing a full office logout/login.
-        if (looksLikeSessionLoss(reason) && readStoredToken()) {
-          pendingAction = { kind, attLocation };
-          showFeedback("greytHR session expired — reconnect to continue.", "error");
-          openReconnect();
-        } else {
-          showFeedback(reason, "error");
-        }
-      }
-    } catch {
-      showFeedback("HR unavailable. The office still works.", "error");
-    } finally {
-      busy = false;
-      render();
-    }
-  }
-
-  /** Check-in entry point: prompt for a location when greytHR offers a choice. */
-  function startCheckIn(): void {
-    if (busy || destroyed || current === "CHECKED_IN") return;
-    if (allowLocationSelection && locations.length > 0) openLocationModal();
-    else void act("check-in");
-  }
-
+  checkStatus.addEventListener("click", () => void session.refresh(true));
   checkInBtn.addEventListener("click", () => {
     if (checkoutArmed) setCheckoutArmed(false);
-    startCheckIn();
+    if (!session.canMark("check-in")) return;
+    const data = session.current;
+    if (data?.allowLocationSelection && data.locations?.length) openLocationModal();
+    else void act("check-in");
   });
   checkOutBtn.addEventListener("click", () => {
-    if (busy || destroyed || current !== "CHECKED_IN") return;
+    if (!session.canMark("check-out")) return;
     // First click arms; second click within the window commits.
     if (!checkoutArmed) {
       setCheckoutArmed(true);
@@ -611,20 +488,13 @@ export function mountAttendance(
     void submitReconnect();
   });
   reconnectBannerBtn.addEventListener("click", () => openReconnect());
-  reconnectCancel.addEventListener("click", () => {
-    pendingAction = null;
-    closeReconnect();
-  });
-  reconnectOverlay.addEventListener("click", (e) => {
-    if (e.target === reconnectOverlay) {
-      pendingAction = null;
-      closeReconnect();
-    }
+  reconnectCancel.addEventListener("click", closeReconnect);
+  reconnectOverlay.addEventListener("click", event => {
+    if (event.target === reconnectOverlay) closeReconnect();
   });
   const onKeydown = (e: KeyboardEvent): void => {
     if (e.key !== "Escape") return;
     if (!reconnectOverlay.hidden) {
-      pendingAction = null;
       closeReconnect();
     } else if (!overlay.hidden) {
       closeModal();
@@ -633,19 +503,39 @@ export function mountAttendance(
     }
   };
   window.addEventListener("keydown", onKeydown);
+  const suspend = () => {
+    closeModal();
+    closeReconnect();
+    setCheckoutArmed(false);
+    session.suspend();
+  };
+  const restore = (event: PageTransitionEvent) => {
+    if (event.persisted) {
+      suspend();
+      void refresh();
+    }
+  };
+  window.addEventListener("pagehide", suspend);
+  window.addEventListener("pageshow", restore);
 
   render();
   void refresh();
   if (pollMs > 0) {
     pollTimer = window.setInterval(() => {
-      if (!destroyed && !busy && overlay.hidden && reconnectOverlay.hidden) void refresh();
+      void refresh();
     }, pollMs);
   }
 
   return {
     refresh,
     destroy(): void {
+      if (destroyed) return;
       destroyed = true;
+      session.dispose();
+      reconnectInput.value = "";
+      opts.onOpenChange(false);
+      window.removeEventListener("pagehide", suspend);
+      window.removeEventListener("pageshow", restore);
       if (feedbackTimer) window.clearTimeout(feedbackTimer);
       if (pollTimer !== undefined) window.clearInterval(pollTimer);
       if (armTimer !== undefined) window.clearTimeout(armTimer);
