@@ -140,8 +140,10 @@ Everything below is **built and working today** in the zero-config dev experienc
 - **In-browser Map Studio.** [Edit a local copy of the office](docs/office-layout.md#working-in-map-studio),
   start a blank building, arrange floors, choose an entrance and connect levels
   with stairs or elevators. Move desks and layered furniture, inspect blocked
-  tiles and walk the preview. Studio keeps changes in the current tab. Export
-  JSON before signing out. The [draft API](docs/layout-storage.md) is separate.
+  tiles and walk the preview. **Drafts** lets office managers save and reopen a
+  plan, make a separate copy or restore a published version for editing.
+  [Check the storage mode](docs/layout-storage.md) and export temporary work
+  before a restart. Drafts and previews leave the live office unchanged.
 - **Admin console.** The ⚙ Admin button opens a modal (plain REST) to create events,
   schedule meetings, send broadcasts, and view the live roster.
 - **Auto-reconnect.** If the server restarts, the client shows a "Reconnecting…"
