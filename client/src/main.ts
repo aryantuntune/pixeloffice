@@ -250,8 +250,12 @@ async function start(opts: JoinSubmission): Promise<void> {
 
   // Register the WELCOME handler BEFORE connect so we never miss it. It is NOT
   // one-shot: the first welcome boots; every later (reconnect) welcome re-seeds.
+  let bootAttempt = 0;
   conn.on<WelcomePayload>(S2C.WELCOME, (welcome) => {
+    const attempt = ++bootAttempt;
     void boot(conn, welcome, opts.token).catch((err) => {
+      if (attempt !== bootAttempt || conn !== activeConn || conn.connectionState !== "online" ||
+        conn.sessionId !== welcome.self.sessionId) return;
       conn.close();
       login.showError(serverDownMessage(err));
     });
@@ -291,7 +295,7 @@ async function boot(conn: Connection, welcome: WelcomePayload, token?: string): 
   // On a reconnect welcome the sessionId changed: tear down the old game/HUD
   // and rebuild from the authoritative welcome (rare path — clarity over micro-
   // optimization). Idempotent: clears stale avatars + store before re-seeding.
-  studio.suspend();
+  const enableStudio = studio.welcome(conn, token ? welcome.self.userId : null, welcome.canManageOffice);
   teardownSession();
 
   selfId = welcome.self.sessionId;
@@ -555,7 +559,7 @@ async function boot(conn: Connection, welcome: WelcomePayload, token?: string): 
   if (!onboarding) {
     onboarding = mountOnboarding(hudRoot);
   }
-  studio.welcome(conn, token ? welcome.self.userId : null, welcome.canManageOffice, () =>
+  enableStudio(() =>
     createMapStudio(hudRoot, {
       load: signal => fetchLayout(serverHttpBase(), token ?? null, signal),
       texture: key => game?.texture(key) ?? null,
@@ -810,10 +814,7 @@ function teardownSession(): void {
 
 /** Full teardown when the connection is gone for good (return to login). */
 function teardown(): void {
-  if (studio.current?.dirty && confirm("The office disconnected. Download your local map before returning to login?")) {
-    studio.current.exportCopy();
-  }
-  studio.clear();
+  studio.disconnect(() => confirm("The office disconnected. Download your local map before returning to login?"));
   teardownSession();
 }
 
