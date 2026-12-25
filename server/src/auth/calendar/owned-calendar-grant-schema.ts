@@ -66,7 +66,8 @@ WITH target AS (
      AND NOT COALESCE((pg_catalog.to_jsonb(i)->>'indnullsnotdistinct')::boolean,false)
    ) AS base_exact FROM indexes i
 )
-SELECT d.oid::text AS database_oid, r.oid::text AS role_oid, t.relnamespace::text AS schema_oid,
+SELECT pg_catalog.current_setting('server_version_num') AS server_version_num,
+       d.oid::text AS database_oid, r.oid::text AS role_oid, t.relnamespace::text AS schema_oid,
        t.oid::text AS grant_oid, a.oid::text AS authority_oid,
        p.indexrelid::text AS primary_oid, b.indexrelid::text AS connected_index_oid,
        (
@@ -120,16 +121,17 @@ JOIN pg_catalog.pg_roles r ON r.rolname=current_user
 `;
 
 const fields = ["database_oid","role_oid","schema_oid","grant_oid","authority_oid","primary_oid","connected_index_oid"] as const;
-type Catalog = Record<typeof fields[number],string>;
+type Catalog = Record<typeof fields[number],string> & { server_version_num: string };
 const isRecord = (v: unknown): v is Record<string,unknown> => v!==null && typeof v==="object" && !Array.isArray(v);
 const isOid = (v: unknown): v is string => typeof v==="string" && /^[1-9][0-9]{0,9}$/.test(v) && BigInt(v)<=4294967295n;
+const isPG16 = (v: unknown): v is string => typeof v==="string" && /^16[0-9]{4}$/.test(v);
 
 async function catalog(db: AuthorityQueries, schema: string): Promise<Catalog | null> {
   const result: unknown = await db.query(CATALOG,[schema,REVIEWED_CALENDAR_GRANT_CHECKS]);
   if (!isRecord(result) || !Array.isArray(result.rows) || result.rows.length!==1) return null;
   const row: unknown = result.rows[0];
-  if (!isRecord(row) || row.compatible!==true || !fields.every(field=>isOid(row[field]))) return null;
-  return Object.fromEntries(fields.map(field=>[field,row[field]])) as Catalog;
+  if (!isRecord(row) || row.compatible!==true || !isPG16(row.server_version_num) || !fields.every(field=>isOid(row[field]))) return null;
+  return { ...Object.fromEntries(fields.map(field=>[field,row[field]])) as Record<typeof fields[number],string>, server_version_num:row.server_version_num };
 }
 
 /** Two nonmutating bounded catalog statements, no data/ciphertext read,
@@ -143,7 +145,7 @@ export async function inspectOwnedCalendarGrantSchema(tx: AuthorityTransactions,
       const before=await catalog(db,schema);
       if(!before)return mismatch;
       const after=await catalog(db,schema);
-      if(!after || !fields.every(field=>before[field]===after[field]))return mismatch;
+      if(!after || before.server_version_num!==after.server_version_num || !fields.every(field=>before[field]===after[field]))return mismatch;
       return {ready:true};
     });
   } catch {return unavailable;}

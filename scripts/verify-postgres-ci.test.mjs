@@ -25,12 +25,26 @@ const expectations = {
     "fails closed when encrypted storage is corrupted, never accepting plaintext as a legacy migration",
   ],
   "src/auth/calendar/owned-calendar-grant-schema.postgres.test.ts": [
+    "pins the actual running PostgreSQL 16 version in both catalog receipts",
     "accepts the exact grant schema and unmodified authority schema without reading or changing private synthetic rows",
-    "rejects malformed grant catalog: unexpected cross-table FK",
-    "rejects malformed grant catalog: broadened partial predicate",
+    "rejects malformed grant catalog: missing grant relation",
     "rejects malformed grant catalog: extra dropped column",
+    "rejects malformed grant catalog: wrong column type",
+    "rejects malformed grant catalog: nullable authority revision",
+    "rejects malformed grant catalog: unexpected column default",
+    "rejects malformed grant catalog: missing subject PK",
+    "rejects malformed grant catalog: weakened subject bound",
+    "rejects malformed grant catalog: unvalidated ciphertext bound",
+    "rejects malformed grant catalog: unexpected cross-table FK",
+    "rejects malformed grant catalog: missing connected index",
+    "rejects malformed grant catalog: broadened partial predicate",
+    "rejects malformed grant catalog: wrong index collation",
+    "rejects malformed grant catalog: extra index",
+    "rejects malformed grant catalog: row security",
+    "rejects malformed grant catalog: policy without current RLS",
+    "rejects malformed grant catalog: custom trigger",
+    "rejects malformed grant catalog: missing grant update privilege",
     "rejects noncanonical search path and temporary shadows without reading the temporary relation",
-    ...Array.from({length:14},(_,i)=>"other grant catalog case "+i),
   ],
   "src/deployment/admission-gate.test.ts": ["blocks actual HTTP, matchmaking and raw websocket upgrades", "lingering open permit"],
   "src/deployment/startup-durable.postgres.test.ts": ["held migration startup", "held identity startup", "held layout startup"],
@@ -58,6 +72,10 @@ test("accepts only a report which includes all named real PostgreSQL cases", () 
   const incompleteGrantSchema = fixture();
   incompleteGrantSchema.testResults.find(file => file.name.endsWith("owned-calendar-grant-schema.postgres.test.ts")).assertionResults.pop();
   assert.throws(() => verifyPostgresReport(incompleteGrantSchema), /Missing executed/);
+  const replacedGrantSchema = fixture();
+  const grantCases=replacedGrantSchema.testResults.find(file=>file.name.endsWith("owned-calendar-grant-schema.postgres.test.ts")).assertionResults;
+  grantCases[1]={...grantCases[0]};
+  assert.throws(()=>verifyPostgresReport(replacedGrantSchema),/Missing executed/);
   const omitted = fixture(); omitted.testResults.pop();
   assert.throws(() => verifyPostgresReport(omitted), /Missing executed/);
 });

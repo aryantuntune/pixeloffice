@@ -34,9 +34,10 @@ authority and retained grants, including any orphan records. The service
 never deletes authority rows; external deletion or sequence rewinds are not
 supported.
 
-The exact catalog compatibility check targets PostgreSQL 16 as used by the
+The exact catalog compatibility check pins the actual PostgreSQL 16 major and
+identical canonical numeric server version in both reads, as used by the
 disposable CI service; do not claim unsupported server versions. There are
-20 synthetic query-boundary cases, and 19 mandatory actual PostgreSQL cases
+31 synthetic query-boundary cases, and 20 mandatory individually named actual PostgreSQL cases
 (including exact deparsed constraints and unchanged authority attestation,
 malformed catalog, wrong partial predicate/collation, RLS, extra FK/trigger,
 role grants and shadowed path). No actual database acceptance is claimed

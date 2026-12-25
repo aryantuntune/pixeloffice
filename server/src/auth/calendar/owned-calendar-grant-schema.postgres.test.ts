@@ -51,6 +51,20 @@ async function fixture<T>(exercise:(client:PoolClient,schema:string,tx:Authority
 }
 
 describe.skipIf(!configured)("disposable PostgreSQL Calendar grant schema attestation",()=>{
+  it("pins the actual running PostgreSQL 16 version in both catalog receipts",()=>fixture(async(client,schema,tx)=>{
+    const current=await client.query("SELECT pg_catalog.current_setting('server_version_num') AS version");
+    expect(current.rows[0].version).toMatch(/^16[0-9]{4}$/);
+    const observations:unknown[]=[];
+    const observed:AuthorityTransactions={transaction:operate=>tx.transaction(db=>operate({
+      query:async <R extends QueryResultRow>(statement:string,params?:readonly unknown[])=>{
+        const result=await db.query<R>(statement,params);
+        observations.push(result.rows[0]?.server_version_num);
+        return result;
+      },
+    }))};
+    expect(await inspectOwnedCalendarGrantSchema(observed,schema)).toEqual({ready:true});
+    expect(observations).toEqual([current.rows[0].version,current.rows[0].version]);
+  }),20000);
   it("accepts the exact grant schema and unmodified authority schema without reading or changing private synthetic rows",()=>fixture(async(client,schema,tx)=>{
     const sub=companyId("https://fixture.example.test","synthetic-member");
     await client.query("INSERT INTO office_subject_authority(subject,enabled,revision) VALUES($1,true,nextval('office_authority_revision_seq'))",[sub]);
