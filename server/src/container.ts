@@ -301,6 +301,9 @@ export const container = {
   hrConfigured,
   greytHrSessionStore,
   registry,
+  // Installed once by the actual server before listening. With a configured
+  // gate, direct room tests/alternate entrypoints fail closed until installed.
+  admissionAllowed: (): boolean => process.env.OFFICE_ADMISSION_GATE_FILE === undefined,
 
   // Persistence — these getters return the live impls chosen by initContainer().
   get users(): UserRepository {

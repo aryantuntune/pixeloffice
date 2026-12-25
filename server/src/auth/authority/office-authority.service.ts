@@ -1,0 +1,402 @@
+// Framework-independent enterprise authority. Not wired into auth routes,
+// token minting, readiness or rooms by this slice. Inputs named "verified"
+// must come from the authenticated IdP/JWT boundary, never a request body.
+import { randomBytes } from "node:crypto";
+import { isCompanyId, isIssuer } from "../company/identity";
+import type { Role } from "../jwt.service";
+import type { RolePolicy } from "../rbac";
+import { authorityClock, type AuthorityTime } from "./authority-clock";
+import { officeSessionStamp } from "./office-authority-claims";
+import {
+  authorityRevision, type AuthorityChangeResult, type OfficeAccess, type OfficeAuthorityRepository,
+} from "./office-authority.repository";
+
+// The token is an opaque, process-local object, never a client/URL claim.
+declare const officeHandoffBrand: unique symbol;
+export interface OfficeHandoffFence { readonly [officeHandoffBrand]: never }
+interface HandoffState { readonly subject: string; readonly epoch: number; readonly deadline: number; started: boolean }
+
+export interface PrivateOfficeStamp {
+  readonly subject: string;
+  readonly role: Role;
+  readonly officeRevision: string;
+  readonly officeLoginId: string;
+}
+export interface VerifiedOfficeSession {
+  readonly sub: string;
+  readonly role: Role;
+  readonly exp: number;
+  readonly officeRevision?: string;
+  readonly officeLoginId?: string;
+}
+export interface OfficeAuthorityLease extends PrivateOfficeStamp {
+  readonly expiresAt: number;
+  current(): boolean;
+  release(): void;
+}
+type Refusal = { kind: "denied" | "unavailable" };
+export type OfficeAdmission = Refusal | { kind: "admitted"; stamp: PrivateOfficeStamp };
+export type OfficeAuthorization = Refusal | { kind: "authorized"; lease: OfficeAuthorityLease };
+export type OfficeChange = Refusal | AuthorityChangeResult;
+
+interface Session extends PrivateOfficeStamp { expiresAt: number; expiresMono: number }
+interface Tracked {
+  readonly session: Session;
+  readonly onRetire?: () => void;
+  readonly expiresMono: number;
+  until: number;
+  active: boolean;
+}
+
+interface Options {
+  repository: OfficeAuthorityRepository;
+  issuer: string;
+  roles: Pick<RolePolicy, "company">;
+  now?: () => number;
+  monotonicNow?: () => number;
+  /** Production integration must refresh active leases before this deadline. */
+  leaseMs?: number;
+  maxLeases?: number;
+  maxReads?: number;
+}
+
+/** Single-process coordination for already verified session ownership. DB
+ * authority wins, never a token's self-asserted role or an expired cache. */
+export class OfficeAuthority {
+  private readonly repository: OfficeAuthorityRepository;
+  private readonly roles: Pick<RolePolicy, "company">;
+  private readonly prefix: string;
+  private readonly clock: () => AuthorityTime;
+  private readonly leaseMs: number;
+  private readonly maxLeases: number;
+  private readonly maxReads: number;
+  private readonly leases = new Set<Tracked>();
+  // Key lifetime is owned by the bounded, single-use company attempt. A
+  // forgotten key cannot keep this state or an enrollment alive.
+  private readonly handoffs = new WeakMap<OfficeHandoffFence, HandoffState>();
+  private epoch = 0;
+  private handoffEpoch = 0;
+  private readCount = 0;
+  private changing = false;
+  private refreshing = false;
+  private closed = false;
+  private healthyUntil = 0;
+
+  constructor(options: Options) {
+    if (!isIssuer(options.issuer)) throw new Error("Invalid office authority issuer");
+    this.repository = options.repository;
+    this.roles = options.roles;
+    this.prefix = "oidc:" + Buffer.from(options.issuer).toString("base64url") + ".";
+    this.clock = authorityClock(options.now, options.monotonicNow);
+    this.leaseMs = options.leaseMs ?? 10_000;
+    this.maxLeases = options.maxLeases ?? 4096;
+    this.maxReads = options.maxReads ?? 64;
+    if (!Number.isSafeInteger(this.leaseMs) || this.leaseMs <= 0 || this.leaseMs > 30_000 ||
+        !Number.isSafeInteger(this.maxLeases) || this.maxLeases <= 0 || this.maxLeases > 4096 ||
+        !Number.isSafeInteger(this.maxReads) || this.maxReads <= 0 || this.maxReads > 64) {
+      throw new Error("Invalid office authority limits");
+    }
+  }
+
+  private validSubject(subject: string): boolean {
+    return typeof subject === "string" && subject.startsWith(this.prefix) && isCompanyId(subject);
+  }
+
+  private role(subject: string): Role | undefined {
+    try {
+      const role = this.roles.company(subject);
+      return role === "member" || role === "admin" || role === "superadmin" ? role : undefined;
+    } catch { return; }
+  }
+
+  private session(verified: VerifiedOfficeSession): Session | undefined {
+    const { sub, role, exp, officeRevision, officeLoginId } = verified;
+    const stamp = officeSessionStamp(sub, officeRevision, officeLoginId);
+    const expiresAt = exp * 1000;
+    const { wall, mono } = this.clock();
+    const expiresMono = mono + (expiresAt - wall);
+    if (!this.validSubject(sub) || (role !== "member" && role !== "admin" && role !== "superadmin") || !Number.isInteger(exp) || !Number.isSafeInteger(expiresAt) ||
+        expiresAt <= wall || !Number.isSafeInteger(expiresMono) || mono >= expiresMono ||
+        !stamp || this.role(sub) !== role) return;
+    return { subject: sub, ...stamp, role, expiresAt, expiresMono };
+  }
+
+  private checkRecord(access: OfficeAccess, subject: string): void {
+    if (access.subject !== subject || !authorityRevision(access.revision) || typeof access.enabled !== "boolean") {
+      throw new Error("Invalid authority record");
+    }
+  }
+
+  /** A health gap invalidates old provider receipts even if the next durable
+   * read succeeds. It need not invalidate a fresh in-flight DB read. */
+  private healthyAt(mono: number): boolean {
+    if (this.healthyUntil !== 0 && mono >= this.healthyUntil) {
+      this.healthyUntil = 0;
+      ++this.handoffEpoch;
+    }
+    return !this.closed && mono < this.healthyUntil;
+  }
+
+  /** This is a short authority health lease, not database schema readiness. */
+  get ready(): boolean { return this.healthyAt(this.clock().mono); }
+
+  /** Only after the provider verified this company identity. No enrollment,
+   * profile or JWT is created here. The initiating tab proof is still needed. */
+  captureVerifiedCompanyHandoff(subject: string, ttlMs: number): OfficeHandoffFence | null {
+    const { mono } = this.clock(), deadline = mono + ttlMs;
+    if (!this.validSubject(subject) || !Number.isSafeInteger(ttlMs) || ttlMs <= 0 || ttlMs > 30_000 ||
+        !Number.isSafeInteger(deadline) || this.changing || !this.healthyAt(mono)) return null;
+    const key = Object.freeze({}) as OfficeHandoffFence;
+    this.handoffs.set(key, { subject, deadline, epoch: this.handoffEpoch, started: false });
+    return key;
+  }
+
+  companyHandoffCurrent(key: OfficeHandoffFence, subject: string): boolean {
+    const state = this.handoffs.get(key), { mono } = this.clock();
+    return this.healthyAt(mono) && !this.changing && !!state && state.subject === subject &&
+      state.epoch === this.handoffEpoch && mono < state.deadline;
+  }
+
+  discardCompanyHandoff(key: OfficeHandoffFence): void { this.handoffs.delete(key); }
+
+  private current(lease: Tracked): boolean {
+    if (!lease.active) return false;
+    const s = lease.session, { wall: now, mono } = this.clock();
+    if (!this.closed && now < s.expiresAt && mono < lease.until &&
+        mono < this.healthyUntil && this.role(s.subject) === s.role) return true;
+    // Once observed stale, expired, or role-incompatible, the lease is
+    // irrevocably retired; a later read or callback cannot resurrect it.
+    this.retire(lease, true);
+    return false;
+  }
+
+  private retire(lease: Tracked, notify: boolean): void {
+    if (!lease.active) return;
+    lease.active = false;
+    this.leases.delete(lease);
+    // Retire state before notifying. A broken or reentrant room callback is
+    // never allowed to preserve authority or suppress another retirement.
+    if (notify) try { lease.onRetire?.(); } catch { /* caller owns transport cleanup */ }
+  }
+
+  prune(): void {
+    for (const lease of this.leases) this.current(lease);
+  }
+
+  private failClosed(): void {
+    ++this.epoch;
+    ++this.handoffEpoch;
+    this.healthyUntil = 0;
+    for (const lease of this.leases) this.retire(lease, true);
+  }
+
+  private startRead(): number | undefined {
+    if (this.closed || this.changing || !Number.isFinite(this.clock().mono) || this.readCount >= this.maxReads) return;
+    ++this.readCount;
+    return this.epoch;
+  }
+
+  private readCurrent(epoch: number): boolean {
+    return !this.closed && !this.changing && Number.isFinite(this.clock().mono) && epoch === this.epoch;
+  }
+
+  private renewedHealth(): void {
+    const { wall, mono } = this.clock(), until = mono + this.leaseMs;
+    this.healthyAt(mono);
+    if (!Number.isFinite(wall) || !Number.isSafeInteger(until)) {
+      this.failClosed();
+      throw new Error("Invalid authority health deadline");
+    }
+    this.healthyUntil = until;
+  }
+
+  /** Verified provider admission is still required on EVERY sign-in. Merely
+   * reading an enabled durable subject is never a new authentication. */
+  async prepareVerifiedCompanyAdmission(subject: string, handoff?: OfficeHandoffFence): Promise<OfficeAdmission> {
+    if (!this.validSubject(subject)) return { kind: "denied" };
+    if (handoff) {
+      const state = this.handoffs.get(handoff);
+      if (!state || state.started || !this.companyHandoffCurrent(handoff, subject)) return { kind: "unavailable" };
+      state.started = true;
+    }
+    const fence = this.startRead();
+    if (fence === undefined) return { kind: "unavailable" };
+    try {
+      const access = await this.repository.recordVerifiedAdmission(subject);
+      this.checkRecord(access, subject);
+      if (!this.readCurrent(fence)) return { kind: "unavailable" };
+      if (!this.reconcile(subject, access) || !this.readCurrent(fence)) return { kind: "unavailable" };
+      this.renewedHealth();
+      if (handoff && !this.companyHandoffCurrent(handoff, subject)) return { kind: "unavailable" };
+      const role = this.role(subject);
+      if (!access.enabled || !role) return { kind: "denied" };
+      return { kind: "admitted", stamp: Object.freeze({
+        subject, role, officeRevision: access.revision,
+        officeLoginId: randomBytes(32).toString("base64url"),
+      }) };
+    } catch {
+      if (this.readCurrent(fence)) this.failClosed();
+      return { kind: "unavailable" };
+    } finally { --this.readCount; }
+  }
+
+  /** A fresh durable read for each authenticated admission; use the returned
+   * bounded lease only on the initiating live operation/socket and release it
+   * on completion/close. Do not cache an authorization decision in a profile. */
+  async acquire(verified: VerifiedOfficeSession, onRetire?: () => void): Promise<OfficeAuthorization> {
+    const session = this.session(verified);
+    if (!session) return { kind: "denied" };
+    this.prune();
+    if (this.leases.size + this.readCount >= this.maxLeases) return { kind: "unavailable" };
+    const fence = this.startRead();
+    if (fence === undefined) return { kind: "unavailable" };
+    try {
+      const access = await this.repository.read(session.subject);
+      if (access) this.checkRecord(access, session.subject);
+      if (!this.readCurrent(fence)) return { kind: "unavailable" };
+      if (!this.reconcile(session.subject, access) || !this.readCurrent(fence)) return { kind: "unavailable" };
+      this.renewedHealth();
+      const { wall: now, mono } = this.clock();
+      if (!access?.enabled || access.revision !== session.officeRevision ||
+          now >= session.expiresAt || mono >= session.expiresMono ||
+          this.role(session.subject) !== session.role) return { kind: "denied" };
+      if (this.leases.size >= this.maxLeases || mono >= this.healthyUntil) return { kind: "unavailable" };
+      const tracked: Tracked = {
+        session, onRetire, active: true, expiresMono: session.expiresMono,
+        until: Math.min(this.healthyUntil, session.expiresMono),
+      };
+      this.leases.add(tracked);
+      return { kind: "authorized", lease: Object.freeze({
+        subject: session.subject, role: session.role, expiresAt: session.expiresAt,
+        officeRevision: session.officeRevision, officeLoginId: session.officeLoginId,
+        current: () => this.current(tracked),
+        release: () => this.retire(tracked, false),
+      }) };
+    } catch {
+      if (this.readCurrent(fence)) this.failClosed();
+      return { kind: "unavailable" };
+    } finally { --this.readCount; }
+  }
+
+  private reconcile(subject: string, row: OfficeAccess | null): boolean {
+    if (row) for (const tracked of this.leases) {
+      if (tracked.session.subject === subject && BigInt(tracked.session.officeRevision) > BigInt(row.revision)) {
+        return false;
+      }
+    }
+    for (const tracked of this.leases) {
+      if (tracked.session.subject !== subject) continue;
+      if (!row?.enabled || tracked.session.officeRevision !== row.revision ||
+          this.clock().wall >= tracked.session.expiresAt || this.role(subject) !== tracked.session.role) {
+        this.retire(tracked, true);
+      }
+    }
+    return true;
+  }
+
+  /** Called by one shared integration timer, not per socket. Refresh at most
+   * one bounded batch. A late refresh never renews a released or retired lease. */
+  async refresh(): Promise<boolean> {
+    this.prune();
+    if (this.refreshing) return false;
+    const fence = this.startRead();
+    if (fence === undefined) return false;
+    this.refreshing = true;
+    const snapshot = [...this.leases];
+    const requested = new Set(snapshot.map(lease => lease.session.subject));
+    const subjects = [...requested];
+    try {
+      // The empty batch also accesses the authority relation, proving it can
+      // answer reads without enrolling an identity or inventing a membership.
+      const records = await this.repository.readMany(subjects);
+      for (const [subject, access] of records) {
+        if (!requested.has(subject)) throw new Error("Unexpected authority record");
+        this.checkRecord(access, subject);
+      }
+      if (!this.readCurrent(fence)) return false;
+      this.renewedHealth();
+      for (const tracked of snapshot) {
+        if (!this.readCurrent(fence)) return false;
+        // A lease added after this read began may have a newer durable revision.
+        // Never invalidate/renew it with an older snapshot.
+        if (!tracked.active || !this.leases.has(tracked)) continue;
+        const s = tracked.session, row = records.get(s.subject);
+        const { wall: now, mono } = this.clock();
+        if (!row?.enabled || row.revision !== s.officeRevision || now >= s.expiresAt ||
+            mono >= tracked.until || this.role(s.subject) !== s.role) this.retire(tracked, true);
+        else tracked.until = Math.min(this.healthyUntil, tracked.expiresMono);
+      }
+      // A callback for the last snapshot entry can synchronously close this
+      // authority or start an owner change. Never confirm that stale refresh.
+      return this.readCurrent(fence) && this.ready;
+    } catch {
+      if (this.readCurrent(fence)) this.failClosed();
+      return false;
+    } finally { this.refreshing = false; --this.readCount; }
+  }
+
+  /** The storage transaction independently checks the current configured actor
+   * revision and exact deadline. One local change at a time fences pre-change
+   * reads. A changed target is retired BEFORE acknowledging the decision. */
+  async change(verified: VerifiedOfficeSession, target: string, expectedRevision: string | null,
+    enabled: boolean): Promise<OfficeChange> {
+    // A known local clock fault must block mutation before storage receives it.
+    if (this.closed || this.changing || !Number.isFinite(this.clock().mono)) return { kind: "unavailable" };
+    const actor = this.session(verified);
+    if (!actor || actor.role !== "superadmin" || !this.validSubject(target) || actor.subject === target ||
+        (expectedRevision !== null && !authorityRevision(expectedRevision)) || typeof enabled !== "boolean") {
+      return { kind: "denied" };
+    }
+    const time = this.clock();
+    if (!Number.isFinite(time.mono)) return { kind: "unavailable" };
+    if (time.wall >= actor.expiresAt || time.mono >= actor.expiresMono) return { kind: "denied" };
+    this.changing = true;
+    ++this.handoffEpoch;
+    const fence = ++this.epoch;
+    try {
+      const result = await this.repository.change({
+        actor: { subject: actor.subject, revision: actor.officeRevision, expiresAt: actor.expiresAt,
+          expiresMono: actor.expiresMono },
+        target, expectedRevision, enabled,
+      });
+      if (result.kind === "changed" || result.kind === "unchanged") {
+        this.checkRecord(result.access, target);
+        if (result.access.enabled !== enabled || (expectedRevision !== null &&
+          (result.kind === "changed" ? BigInt(result.access.revision) <= BigInt(expectedRevision) :
+            result.access.revision !== expectedRevision))) throw new Error("Unexpected authority result");
+        if (!this.reconcile(target, result.access)) {
+          this.failClosed();
+          return { kind: "unavailable" };
+        }
+      } else if (result.kind === "conflict") {
+        if (result.current) this.checkRecord(result.current, target);
+        if (!this.reconcile(target, result.current)) {
+          this.failClosed();
+          return { kind: "unavailable" };
+        }
+      } else if (result.kind === "forbidden") {
+        // A durable forbidden actor result may be observed before the next
+        // batch. Do not keep that same stale authority lease active.
+        for (const tracked of this.leases) {
+          const s = tracked.session;
+          if (s.subject === actor.subject && s.officeRevision === actor.officeRevision &&
+              (this.clock().wall < actor.expiresAt || s.officeLoginId === actor.officeLoginId)) this.retire(tracked, true);
+        }
+      } else throw new Error("Invalid authority change result");
+      // An independent failure while this transaction was pending must not be
+      // undone by its successful reply. A future fresh read restores health.
+      if (!this.closed && fence === this.epoch) this.renewedHealth();
+      return this.closed ? { kind: "unavailable" } : result;
+    } catch {
+      // Commit may have succeeded. Do not claim failure or retry the write;
+      // deny live leases until fresh durable reads reconcile current authority.
+      this.failClosed();
+      return { kind: "unavailable" };
+    } finally { this.changing = false; }
+  }
+
+  close(): void {
+    this.closed = true;
+    this.failClosed();
+  }
+}

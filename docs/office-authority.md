@@ -62,6 +62,68 @@ Keep the authority relation on rollback; ignoring it while admitting staff
 would silently resurrect access. Do not automatically destroy access decisions
 as a down migration.
 
+## Bounded application authority service (still unwired)
+
+The framework-independent service prepares a private revision and randomly
+minted login identifier only after verified company admission, and authorizes
+an exact verified token through a fresh durable read. A tracked authorization
+has a strict signed office deadline and a short authority freshness lease
+(default ten seconds, at most 30), measured independently of wall-clock
+time. An admitted lease also keeps an immutable monotonic ceiling derived
+from the signed deadline at operation entry, before any database await.
+Effective UTC also cannot run slower than process-local monotonic elapsed time,
+so a stalled clock cannot extend the signed lifetime on new requests. Both the number of tracked leases and
+outstanding reads are bounded. Release a lease on its initiating request or
+socket teardown. A shared integration timer must refresh current active
+subjects through one bounded batch before the deadline; a failed/late batch
+cannot renew retired leases. A successful later read enables a *new*
+authorization, but does not resurrect previously retired leases. A backwards
+or invalid server-clock observation disables the affected authority instance
+until clock correction and process restart: neither signed deadlines nor
+freshness leases may expand because a clock moved backwards.
+
+Local owner changes advance a mutation fence before accessing storage, so
+an admission or refresh dispatched against pre-change state cannot authorize
+or renew after the change started. The store rechecks the authenticated actor's
+signed wall and operation-entry monotonic deadlines after obtaining the transaction lock and immediately before
+mutation dispatch. Before acknowledging a committed change, the service
+retires incompatible target leases and invokes their cleanup callbacks.
+After an unknown commit or authority outage it fails closed, invalidates all
+tracked leases, and requires a fresh successful durable check. This does not
+withdraw an already accepted remote operation nor revoke already-issued
+external capabilities. Lease/current checks, timer scheduling, authenticated
+routes and readiness inspection are still required in the live wiring.
+
+## Optional stamped company handoff seam (still unwired)
+
+The JWT service accepts paired private authority revision/login claims on a
+canonical OIDC subject only. These are signed, not secrets: the token holder
+can decode its payload, but the claims never appear in separate public
+profile/roster DTOs or logs. Existing unstamped non-enterprise tokens still
+round-trip unchanged.
+
+An explicitly injected authority captures a short-lived private epoch at the
+verified provider callback but does not enroll a subject, write a profile,
+or sign a token before the initiating tab proves its one-use handoff.
+The receipt is refused after any local owner change or authority-health gap,
+even an unrelated change: repeat the verified sign-in. External database
+writers and multiple app processes are not supported by this local fence.
+After the tab proof, prepare admission before saving the profile and re-read
+exactly that prepared revision after the awaited save. The original handoff
+epoch must still be current after each await and at final delivery. The provisional signed token remains internal until
+that exact lease, handoff deadline, current role and admission policy are
+confirmed. Keep the provisional lease and one-use handoff through the
+actual HTTP serializer's synchronous delivery closure; it rechecks both
+immediately before JSON serialization, exposes no token in the pending result,
+and releases/discards exactly once on success, refusal, cancellation or timer
+expiry. No microtask boundary occurs between this last guard and res.json. A disabled or
+re-enabled subject cannot acquire a new revision from an old handoff.
+
+No caller in the application container injects this seam yet. The HTTP and
+room authorization gates, readiness, schema inspection and capability policy
+remain prerequisites; this is not permission to activate a partially enforced
+enterprise deployment.
+
 ## Remaining implementation and acceptance
 
 Wire durable reads into fresh certified OIDC admission before minting a signed
