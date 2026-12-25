@@ -1,0 +1,76 @@
+# Enterprise deployment preflight
+
+PixelOffice's local, zero-configuration office is a **demo**, not a company security
+configuration. An existing unprofiled office retains its previous authentication
+behavior for compatibility. To opt into the stricter organization profile set
+`OFFICE_DEPLOYMENT_PROFILE=enterprise` in the server environment. To explicitly
+select the local demo set `OFFICE_DEPLOYMENT_PROFILE=demo`. A typo is an error,
+not a fallback to guest entry.
+
+## Prepare the environment
+
+1. Keep the Node listener private. In a container/VM use a loopback-only host
+   mapping for port 2567 behind a trusted HTTPS proxy. The proxy must overwrite
+   forwarded headers, preserve the Host and set `X-Forwarded-Proto: https`.
+   Set `TRUST_PROXY=true` only in this topology. The server cannot verify the
+   firewall, proxy, certificate or DNS from the profile flag.
+2. Set `AUTH_REQUIRED=true` and configure **company OIDC** with a trusted issuer,
+   application registration, a signed assignment claim or exact subject
+   allowlist, and the matching public HTTPS origin. No provider requests are
+   made by health checks. Follow the [company sign-in configuration guide](company-sign-in.md). Do not copy sample credentials or point
+   test registrations at your organization.
+3. Generate a fresh signing secret with `openssl rand -hex 32` and inject it
+   privately as `JWT_SECRET` (64 hexadecimal characters). This is a format and
+   elementary placeholder check, not a measured entropy test. Never share a key
+   between different offices. For an existing office changing admission policy,
+   first plan the cutover: drain old room connections, rotate the secret and
+   restart the office together so tokens from the earlier policy are not accepted.
+4. Leave `OIDC_ALSO_ALLOW` unset and disable greytHR login in enterprise mode. This first certified configuration supports the
+   assignment/subject-bound company sign-in method only. Legacy Google,
+   Microsoft and greytHR offices remain compatible **outside** this profile,
+   with their existing limitations. Adding them as enterprise alternatives
+   requires independently verified organization membership at those entry
+   points. A verified email address or a configured HR company label alone
+   does not prove employer membership.
+5. Use durable, independently backed-up identity and layout storage for a
+   real office. Run the documented schema checks before admitting staff. The
+   enterprise profile does not provision a database, verify backups, certify
+   disaster recovery, or turn this application into a multi-organization service.
+
+## Startup and traffic gate
+
+The enterprise profile refuses to listen when authentication is not required,
+the signing secret is absent or malformed, the trusted-proxy setting is missing,
+or an unverified legacy sign-in path is exposed. Operator logs identify the
+configuration problem without printing the secret, provider details or account
+information.
+
+For already-authenticated offices, including legacy offices, a locally
+unavailable required sign-in method prevents readiness even when the layout
+store is available. A configured company method uses its own effective status
+(registration and active user repository capability), rather than a raw
+environment toggle. An enabled legacy method remains available to legacy offices
+when an independent optional company method is unavailable. No failure
+enables guest entry. If the feature is not configured, zero-config
+local demo mode remains ready.
+
+* `GET /api/health` is open, uncached process liveness. A running but unready
+  server still answers 200 with `{"ok":true,"ready":false}`.
+* `GET /api/ready` is open, uncached readiness. It combines the existing layout
+  storage gate and the effective admission gate. It answers 503 until both are
+  satisfied, or 200 with `{"ready":true}` when they are. The public response
+  reveals neither credentials nor provider details.
+* An invalid enterprise security preflight exits nonzero before the HTTP/WS
+  listener starts. A missing entry method in an otherwise locked office can
+  start for troubleshooting, but readiness stays 503.
+* The container health check already calls `/api/ready`. Configure a traffic
+  router or launch procedure to enforce readiness; do not use liveness as a
+  traffic gate.
+
+Check the public HTTPS endpoint and the private local probe. Verify two
+assigned administrators can sign in afresh, a normal assigned member cannot
+administer, an unassigned account is refused, and a guest cannot join. Check
+that your reverse proxy does not expose the Node port. Readiness does not
+prove external provider availability, live connectivity, TLS termination,
+correct IdP assignments, or end-to-end account enrollment. Those remain
+operator acceptance checks and must use a disposable test office first.

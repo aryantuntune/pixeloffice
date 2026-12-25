@@ -17,6 +17,7 @@ import { openFloors } from "./floor-dialog";
 import { WallSketch } from "./walls";
 import { wallControls, wallSummary } from "./wall-controls";
 import { openComparison } from "./comparison-dialog";
+import { LocalStudioArtwork } from "./local-artwork";
 import { LinkPlacement } from "./floor-link";
 import { readPlanFile, StudioDocument, UnsupportedPlanField } from "./document";
 import { button, element, inspect } from "./inspector";
@@ -53,7 +54,16 @@ export function mountWorkspace(parent: HTMLElement, options: MapStudioOptions): 
   const canvas = find<HTMLCanvasElement>("canvas");
   const position = part("position");
   const hint = find("#ms-hint");
-  const surface = new PlanSurface(canvas, options.texture, label => { part("zoom").textContent = label; });
+  let artFrame = 0;
+  const localArt = options.texture ? undefined : new LocalStudioArtwork(undefined, () => {
+    if (artFrame || !modal.open) return;
+    artFrame = requestAnimationFrame(() => {
+      artFrame = 0;
+      if (modal.open) surface.refreshArtwork();
+    });
+  });
+  const texture = options.texture ?? localArt!.texture;
+  const surface: PlanSurface = new PlanSurface(canvas, texture, label => { part("zoom").textContent = label; });
   const visible = new Set<Guide>(["rooms"]);
   const empty = part("empty");
 
@@ -787,7 +797,7 @@ export function mountWorkspace(parent: HTMLElement, options: MapStudioOptions): 
     guides.open = false;
     setMode("select");
     find("summary").focus();
-    const opened = review = openComparison(modal, source, floor.id, { texture: options.texture, storage }, selected => {
+    const opened = review = openComparison(modal, source, floor.id, { texture, storage }, selected => {
       if (doc?.plan !== source || !modal.open) return;
       goTo(selected);
       drawer(false);
@@ -957,6 +967,8 @@ export function mountWorkspace(parent: HTMLElement, options: MapStudioOptions): 
       pending?.abort();
       drafts.cancel();
       window.removeEventListener("beforeunload", leave);
+      cancelAnimationFrame(artFrame);
+      localArt?.destroy();
       surface.destroy();
       modal.remove();
     },
