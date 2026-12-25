@@ -1,6 +1,6 @@
 import type { Client } from "colyseus";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { S2C, type ActiveGame, type PongState } from "@pixeloffice/shared";
+import { deriveCollision, gameStation, parseBuildingDraft, S2C, type ActiveGame, type PongState } from "@pixeloffice/shared";
 import { container, initContainer } from "../container";
 import { OfficeRoom } from "./office.room";
 
@@ -29,9 +29,15 @@ async function person(sessionId: string) {
   room.clients.push(client);
   await room.onJoin(client, { name: sessionId, avatarId: "ruby", department: "Design" });
   room.clock.tick();
+  expect(room["welcomed"].has(sessionId)).toBe(true);
+  const snap = room["players"].get(sessionId)!;
   return {
     client, frames, send,
-    join: (id = gameId) => room["handleJoinGame"](client, { gameId: id }),
+    join: (id = gameId) => {
+      const table = room["layout"].findStation(id);
+      if (table) Object.assign(snap, { floorId: table.floorId, x: table.x - 1, y: table.y });
+      room["handleJoinGame"](client, { gameId: id });
+    },
     leave: (id = gameId) => room["handleLeaveGame"](client, { gameId: id }),
     control: (input: unknown, id = gameId, turnId?: number) =>
       room["handleGameInput"](client, { gameId: id, input, turnId }),
@@ -41,7 +47,16 @@ async function person(sessionId: string) {
 describe("room delivery for two-player tables", () => {
   it("keeps one interval for two active courts and sends frames only to their players", async () => {
     // A trusted test directory supplies another table, independently of the starter aliases.
-    const other = "second-court";
+    const source = container.layouts.active;
+    const building = structuredClone(source.building);
+    const ground = building.floors[0];
+    const copy = { ...building.floors[2].furniture.find(el => el.kind === "ping-pong-table")!, x: 38, y: 13 };
+    ground.furniture = ground.furniture.map(el => el.kind === "chess-table" ? copy : el);
+    ground.solid = deriveCollision(ground);
+    const other = gameStation(ground.id, copy)!.id;
+    const published = { ...source, building: parseBuildingDraft(building) };
+    vi.spyOn(container.layouts, "active", "get").mockReturnValue(published);
+    room["stageLayout"](published).apply();
     const lookup = container.tableGames.starter.bind(container.tableGames);
     vi.spyOn(container.tableGames, "starter").mockImplementation(id =>
       id === other ? { id: other, type: "ping-pong" } : lookup(id));
@@ -52,7 +67,7 @@ describe("room delivery for two-player tables", () => {
     a.join();
     c.join(other);
     expect(clock).not.toHaveBeenCalled();
-    expect(room["layoutDependencies"]().games).toEqual(["ping-pong", "ping-pong"]);
+    expect(room["layoutDependencies"]().games).toEqual([room["layout"].findStation(gameId), room["layout"].findStation(other)]);
     b.join();
     d.join(other);
     watcher.join();

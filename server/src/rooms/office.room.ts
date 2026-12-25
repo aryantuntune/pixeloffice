@@ -296,7 +296,8 @@ export class OfficeRoom extends Room {
     return {
       people,
       meetings: this.meetingSlots.destinations(),
-      games: [...this.games.values(), ...this.tables.occupied()].filter(g => g.player1 || g.player2).map(g => g.type),
+      games: [...this.games.values(), ...this.tables.occupied()].filter(g => g.player1 || g.player2)
+        .map(g => this.layout.findStation(g.id) ?? g.type),
       boards: container.boards.dependencies(this),
     };
   }
@@ -1649,9 +1650,13 @@ export class OfficeRoom extends Room {
     const gameId = payload?.gameId;
     const snap = this.players.get(client.sessionId);
     if (typeof gameId !== "string" || !snap || !this.welcomed.has(client.sessionId) || this.tables.seat(client.sessionId)) return;
+    const index = this.layout.interactions.get(snap.floorId ?? this.groundFloorId);
+    const station = index?.gameAt(gameId, snap);
     const game = this.games.get(gameId);
-    const station = container.tableGames.starter(gameId);
-    if (!game && !station) return;
+    const paired = container.tableGames.starter(gameId);
+    if (!station || station.type !== (game?.type ?? paired?.type)) {
+      return this.unavailable(client, "Walk up to an available game table and try again.");
+    }
     if (payload.turnId !== undefined && payload.turnId !== game?.turnId) return;
 
     // Only an in-place pool mode change can reuse the current seat.
@@ -1661,8 +1666,8 @@ export class OfficeRoom extends Room {
     }
     const player: GamePlayer = { sessionId: client.sessionId, name: snap.name, avatarId: snap.avatarId };
     if (game) return this.applyPoolLifecycle(game, joinPool(game, player, payload.mode));
-    if (!station || (payload.mode !== undefined && payload.mode !== "group")) return;
-    const change = this.tables.join(station, player, Date.now());
+    if (!paired || (payload.mode !== undefined && payload.mode !== "group")) return;
+    const change = this.tables.join(paired, player, Date.now());
     if (!change) return this.unavailable(client, "This table already has two players.");
     this.applyTableChange(change);
     this.syncCourtClock();

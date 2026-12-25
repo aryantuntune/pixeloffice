@@ -13,11 +13,11 @@
 
 import Phaser from "phaser";
 import { createFloorLayer, floorKeys, floorTiles } from "./floor-tiles";
+import { InteractionPrompts } from "../interactions";
 import type { DisplayFloor } from "../floor-display";
 import type { FloorFrame } from "../floor-view";
 import {
   EMOTE_EMOJI,
-  MAIN_OFFICE_FLOOR_ID,
   PresenceState,
   areaAt,
   buildOfficeMap,
@@ -128,8 +128,7 @@ export class OfficeScene extends Phaser.Scene {
   private selfId = "";
   private selfStart!: PlayerSnapshot;
   private cb!: SceneCallbacks;
-  /** The portal the local avatar is currently standing on / next to (hint). */
-  private currentPortalLabel: string | null = null;
+  private prompts?: InteractionPrompts;
 
   private cursors!: Phaser.Types.Input.Keyboard.CursorKeys;
   private wasd!: Record<"up" | "down" | "left" | "right", Phaser.Input.Keyboard.Key>;
@@ -150,9 +149,6 @@ export class OfficeScene extends Phaser.Scene {
   private readonly framing = new FloorFraming();
   private locating?: { x: number; y: number; sessionId?: string; resume: Phaser.Time.TimerEvent };
   private keyE!: Phaser.Input.Keyboard.Key;
-  private currentPromptGameId?: string;
-  /** Department whose white table the player is standing next to (for [E]). */
-  private currentPromptBoard?: string;
 
   constructor() {
     super({ key: "office" });
@@ -168,6 +164,7 @@ export class OfficeScene extends Phaser.Scene {
     this.floorId = data.floor?.id ?? data.self.floorId ?? "ground";
     if (!this.floorPending) {
       this.map = data.floor ?? buildOfficeMap();
+      this.prompts = new InteractionPrompts(this.map, this.cb.onInteractPrompt);
       this.portals = data.floor?.portals ?? [];
     }
   }
@@ -192,9 +189,9 @@ export class OfficeScene extends Phaser.Scene {
     this.refreshCameraBounds();
     this.events.on(Phaser.Scenes.Events.PRE_RENDER, this.refreshCameraBounds, this);
     // A game may be destroyed directly without a prior scene shutdown.
-    this.events.once(Phaser.Scenes.Events.DESTROY, this.releaseFloorLayer, this);
+    this.events.once(Phaser.Scenes.Events.DESTROY, this.dropFloor, this);
     this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => {
-      this.events.off(Phaser.Scenes.Events.DESTROY, this.releaseFloorLayer, this);
+      this.events.off(Phaser.Scenes.Events.DESTROY, this.dropFloor, this);
       this.events.off(Phaser.Scenes.Events.PRE_RENDER, this.refreshCameraBounds, this);
       this.framing.reset();
       this.locating = undefined;
@@ -226,12 +223,15 @@ export class OfficeScene extends Phaser.Scene {
   update(): void {
     if (this.inputLocked || this.floorPending) return;
 
-    if (Phaser.Input.Keyboard.JustDown(this.keyE)) {
-      this.triggerInteraction();
-    }
-
     const self = this.avatars.get(this.selfId);
+    const interact = Phaser.Input.Keyboard.JustDown(this.keyE);
     if (!self || self.walking) return;
+    if (interact) {
+      const action = this.prompts?.actionAt(self.snap);
+      if (action && "department" in action) this.game.events.emit("whiteboard-interact", action.department);
+      else if (action) this.game.events.emit("lounge-game-interact", action.gameId);
+      return;
+    }
 
     const dir = this.pollDirection();
     if (!dir) return;
@@ -254,29 +254,6 @@ export class OfficeScene extends Phaser.Scene {
     }
 
     this.stepLocal(self, nx, ny, dir);
-  }
-
-  private triggerInteraction(): void {
-    if (this.currentPromptBoard) {
-      this.game.events.emit("whiteboard-interact", this.currentPromptBoard);
-      return;
-    }
-    if (this.currentPromptGameId) {
-      this.game.events.emit("lounge-game-interact", this.currentPromptGameId);
-    }
-  }
-
-  /** Department of a `whiteboard` table within one tile of (x,y), else null. */
-  private whiteboardDeptNear(x: number, y: number): string | null {
-    for (const f of this.map.furniture) {
-      if (f.kind !== "whiteboard") continue;
-      // One-tile ring around the table's footprint (f.w × f.h tiles).
-      if (x < f.x - 1 || x > f.x + f.w) continue;
-      if (y < f.y - 1 || y > f.y + f.h) continue;
-      const area = areaAt(this.map, f.x, f.y);
-      if (area?.department) return area.department;
-    }
-    return null;
   }
 
   // -------------------------------------------------------------------------
@@ -563,6 +540,7 @@ export class OfficeScene extends Phaser.Scene {
   }
 
   private stepLocal(a: Avatar, nx: number, ny: number, dir: Direction): void {
+    this.prompts?.clear();
     a.snap.x = nx;
     a.snap.y = ny;
     a.snap.dir = dir;
@@ -613,89 +591,7 @@ export class OfficeScene extends Phaser.Scene {
       this.lastArea = name;
       this.cb.onAreaChange(name);
     }
-    // Elevator/portal hint takes priority over lounge-game prompts: if the player
-    // is on or next to a portal, advertise the destination. Stepping onto the
-    // portal tile is a NORMAL move — the SERVER performs the floor change and
-    // replies FLOOR_CHANGED (human agency: nothing auto-moves the avatar).
-    if (this.checkPortalProximity(a.snap.x, a.snap.y)) return;
-    this.checkGameProximity(a.snap.x, a.snap.y);
-  }
-
-  /** True if a portal hint was shown for (x,y). Hint shows when on/adjacent. */
-  private checkPortalProximity(x: number, y: number): boolean {
-    if (!this.cb.onInteractPrompt || this.portals.length === 0) return false;
-    const near = this.portals.find(
-      (p) => Math.abs(p.x - x) + Math.abs(p.y - y) <= 1,
-    );
-    if (!near) {
-      if (this.currentPortalLabel !== null) {
-        this.currentPortalLabel = null;
-        // Clearing here is handled by the lounge check that runs next; we just
-        // forget the label so re-entry re-announces it.
-      }
-      return false;
-    }
-    const onTile = near.x === x && near.y === y;
-    const label = near.label ?? (near.kind === "stairs" ? "Stairs" : "Elevator");
-    const text = onTile ? label : `${label} ↪ walk in`;
-    this.currentPortalLabel = label;
-    this.currentPromptBoard = undefined;
-    this.currentPromptGameId = undefined; // not an [E] interaction
-    this.cb.onInteractPrompt(text);
-    return true;
-  }
-
-  private checkGameProximity(x: number, y: number): void {
-    if (!this.cb.onInteractPrompt) return;
-
-    // Department white tables: press [E] to open that team's Excalidraw board.
-    // Checked before games (a table can sit on any department floor).
-    const board = this.whiteboardDeptNear(x, y);
-    if (board) {
-      this.currentPromptBoard = board;
-      this.currentPromptGameId = undefined;
-      this.cb.onInteractPrompt(`Press [E] to open the ${board} Whiteboard`);
-      return;
-    }
-    this.currentPromptBoard = undefined;
-
-    // Game stations live only on the rich main-office floor. Gate on its stable
-    // id (not the literal "ground") so the floor reorder can't silently hide the
-    // [E] prompts. On other floors these tiles are ordinary.
-    if (this.floorId === MAIN_OFFICE_FLOOR_ID) {
-      // Ping Pong: x: 38..40, y: 21..22
-      if (x >= 37 && x <= 41 && y >= 20 && y <= 23) {
-        this.currentPromptGameId = "lounge:ping-pong";
-        this.cb.onInteractPrompt("Press [E] to play Table Tennis", this.currentPromptGameId);
-        return;
-      }
-
-      // Pool table footprint x:43..45, y:21..22 → prompt on the surrounding ring.
-      if (x >= 42 && x <= 46 && y >= 20 && y <= 23) {
-        this.currentPromptGameId = "lounge:pool";
-        this.cb.onInteractPrompt("Press [E] to play Pool", this.currentPromptGameId);
-        return;
-      }
-
-      // Arcade Cabinet: x: 35, y: 15
-      if (Math.abs(x - 35) <= 1 && Math.abs(y - 15) <= 1) {
-        this.currentPromptGameId = "lounge:connect-four";
-        this.cb.onInteractPrompt("Press [E] to play Connect Four", this.currentPromptGameId);
-        return;
-      }
-
-      // Chess Table: x: 45, y: 15
-      if (Math.abs(x - 45) <= 1 && Math.abs(y - 15) <= 1) {
-        this.currentPromptGameId = "lounge:tic-tac-toe";
-        this.cb.onInteractPrompt("Press [E] to play Tic-Tac-Toe", this.currentPromptGameId);
-        return;
-      }
-    }
-
-    this.currentPromptGameId = undefined;
-    this.currentPromptBoard = undefined;
-    this.currentPortalLabel = null;
-    this.cb.onInteractPrompt(null);
+    this.prompts?.arrive(a.snap);
   }
 
   private tileOccupied(x: number, y: number): boolean {
@@ -715,11 +611,13 @@ export class OfficeScene extends Phaser.Scene {
   }
 
   setFloorPending(pending: boolean): void {
+    // Drop key presses from both sides of a fetch/fade, including E pressed
+    // while the next floor was still loading. Input may be absent at shutdown.
+    if (pending !== this.floorPending) this.input?.keyboard?.resetKeys();
     this.floorPending = pending;
     if (pending) {
       if (this.locating) this.cancelLocate();
-      this.currentPromptBoard = this.currentPromptGameId = undefined;
-      this.currentPortalLabel = null;
+      this.prompts?.clear();
     } else {
       const self = this.avatars.get(this.selfId);
       if (self) this.reportArea(self);
@@ -774,9 +672,7 @@ export class OfficeScene extends Phaser.Scene {
     this.floorId = floor.id;
     this.selfStart = self;
     this.lastArea = "__force__";
-    this.currentPortalLabel = null;
-    this.currentPromptGameId = undefined;
-    this.currentPromptBoard = undefined;
+    this.prompts = new InteractionPrompts(floor, this.cb.onInteractPrompt);
 
     // 4. Rebuild the world + camera bounds for the new floor.
     this.drawWorld();
@@ -799,9 +695,15 @@ export class OfficeScene extends Phaser.Scene {
     this.floorLayer = undefined;
   }
 
+  private dropFloor(): void {
+    this.prompts?.clear();
+    this.prompts = undefined;
+    this.releaseFloorLayer();
+  }
+
   /** Destroy everything drawWorld() created so the next floor starts clean. */
   private teardownWorld(): void {
-    this.releaseFloorLayer();
+    this.dropFloor();
     this.flickerTimer?.remove();
     this.flickerTimer = undefined;
     this.flickerPieces = [];

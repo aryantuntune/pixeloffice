@@ -20,6 +20,7 @@ beforeEach(async () => {
   for (const c of [a, b]) {
     room.clients.push(c);
     await room.onJoin(c, { name: c.sessionId, department: "Design", avatarId: "ruby" });
+    Object.assign(room["players"].get(c.sessionId)!, { x: c === a ? 43 : 44, y: 20 });
   }
   room.clock.tick();
   game = room["games"].get(gameId)!;
@@ -75,6 +76,10 @@ describe("pool transitions in the room", () => {
     expect(manual).not.toHaveBeenCalled();
     expect(updates).toHaveBeenCalledOnce();
     expect(updates).toHaveBeenCalledWith(S2C.GAME_UPDATE, { game });
+    // This tile reaches the second table, so the existing seat is the only veto.
+    Object.assign(room["players"].get(a.sessionId)!, { x: 38, y: 20 });
+    expect(room["layout"].interactions.get(room["players"].get(a.sessionId)!.floorId!)!
+      .gameAt("lounge:ping-pong", { x: 38, y: 20 })).toBeDefined();
     room["handleJoinGame"](a, { gameId: "lounge:ping-pong" });
     expect(room["tables"].seat(a.sessionId)).toBeUndefined();
   });
@@ -108,6 +113,7 @@ describe("pool transitions in the room", () => {
     const spectator = client("watcher");
     room.clients.push(spectator);
     await room.onJoin(spectator, { name: "Watcher", department: "Design", avatarId: "ruby" });
+    Object.assign(room["players"].get(spectator.sessionId)!, { x: 45, y: 20 });
     room.clock.tick();
     const initial = structuredClone(game);
     const send = vi.mocked(spectator.send);

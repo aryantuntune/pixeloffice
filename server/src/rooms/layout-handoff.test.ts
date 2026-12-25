@@ -357,9 +357,80 @@ describe("publication with real office rooms", () => {
     expect(snap.floorId).toBe(reading.floorId);
   });
 
+  it("refuses wrong-floor, distant, missing and stale joins without touching presence or a seat", async () => {
+    const room = create();
+    const { client, snap, send } = await join(room, "approach");
+    const gameId = "lounge:pool";
+    const joinTable = (id = gameId) => room["handleJoinGame"](client, { gameId: id });
+    const activity = vi.spyOn(container.presence, "activity");
+    const manual = vi.spyOn(container.presence, "setManual");
+    joinTable();
+    Object.assign(snap, { floorId: "ground", x: 43, y: 20 });
+    joinTable();
+    Object.assign(snap, { floorId: "floor-2", x: 43, y: 20 });
+    joinTable("station:v1:unknown");
+    joinTable("lounge:connect-four");
+    expect(send.mock.calls.filter(([t]) => t === S2C.TOAST)).toHaveLength(4);
+    expect(room["layoutDependencies"]().games).toEqual([]);
+    expect(activity).not.toHaveBeenCalled();
+    expect(manual).not.toHaveBeenCalled();
+    const main = plan.floors[2];
+    main.furniture = main.furniture.filter(f => f.kind !== "pool-table");
+    main.solid = deriveCollision(main);
+    await layouts.publish(await draft());
+    send.mockClear();
+    activity.mockClear();
+    joinTable();
+    expect(send).toHaveBeenCalledWith(S2C.TOAST, expect.objectContaining({ kind: "info" }));
+    expect(room["layoutDependencies"]().games).toEqual([]);
+    expect(activity).not.toHaveBeenCalled();
+    expect(manual).not.toHaveBeenCalled();
+  });
+
+  it("holds only the occupied chess table and keeps the same seats during an unrelated move", async () => {
+    const room = create(), a = await join(room, "one"), b = await join(room, "two");
+    const gameId = "lounge:tic-tac-toe";
+    Object.assign(a.snap, { x: 44, y: 15 });
+    Object.assign(b.snap, { x: 46, y: 15 });
+    room["handleJoinGame"](a.client, { gameId });
+    const game = [...room["tables"].occupied()].find(g => g.id === gameId)!;
+    expect(game.status).toBe("waiting");
+    const ground = plan.floors[0];
+    const other = ground.furniture.find(f => f.kind === "chess-table")!;
+    other.x = 40;
+    ground.solid = deriveCollision(ground);
+    await layouts.publish(await draft());
+    expect([...room["tables"].occupied()].find(g => g.id === gameId)).toBe(game);
+    expect(game.player1?.sessionId).toBe(a.client.sessionId);
+    room["handleJoinGame"](b.client, { gameId });
+    expect(game.status).toBe("playing");
+    const main = plan.floors[2];
+    const active = main.furniture.find(f => f.kind === "chess-table")!;
+    main.furniture.reverse();
+    main.name = "Renamed";
+    await layouts.publish(await draft());
+    expect([...room["tables"].occupied()].find(g => g.id === gameId)).toBe(game);
+    expect(game.player2?.sessionId).toBe(b.client.sessionId);
+    // Change the footprint without erasing the current origin.
+    active.h++;
+    main.solid = deriveCollision(main);
+    const resize = await draft();
+    await expect(layouts.publish(resize)).rejects.toMatchObject({ reason: "GAME", floorId: main.id });
+    Object.assign(a.snap, { x: 40, y: 15 });
+    room["handleLeaveGame"](a.client, { gameId });
+    expect(room["layoutDependencies"]().games).toHaveLength(1);
+    await expect(layouts.publish(resize)).rejects.toMatchObject({ reason: "GAME" });
+    room["handleLeaveGame"](b.client, { gameId });
+    await layouts.publish(resize);
+    expect(room["layout"].findStation(gameId)).toBeUndefined();
+    room["handleJoinGame"](b.client, { gameId });
+    expect(room["layoutDependencies"]().games).toEqual([]);
+  });
+
   it("holds the waiter's game and an open department board, then releases them independently", async () => {
     const room = create();
-    const { client } = await join(room, "wait");
+    const { client, snap } = await join(room, "wait");
+    Object.assign(snap, { x: 43, y: 20 });
     const gameId = "lounge:pool";
     room["handleJoinGame"](client, { gameId });
     expect(room["games"].get(gameId)?.status).toBe("waiting");
@@ -548,6 +619,7 @@ describe("publication with real office rooms", () => {
   it("allows existing pool actions while blocking new seats through commit", async () => {
     const room = create();
     const p = await join(room, "seated");
+    Object.assign(p.snap, { x: 43, y: 20 });
     const gameId = "lounge:pool";
     room["handleJoinGame"](p.client, { gameId, mode: "ai" });
     const game = room["games"].get(gameId)!;
@@ -590,6 +662,7 @@ describe("publication with real office rooms", () => {
       return event;
     });
     const gameId = "lounge:pool";
+    Object.assign(leaving.snap, { x: 43, y: 20 });
     const schedule = vi.spyOn(room.clock, "setTimeout");
     room["handleJoinGame"](leaving.client, { gameId, mode: mode === "ai" ? "ai" : "group" });
     const game = room["games"].get(gameId)!;
@@ -608,7 +681,9 @@ describe("publication with real office rooms", () => {
     const key = main.id + "\u0000" + area;
     for (const person of [leaving, broken, witness]) room["playerRoom"].set(person.client.sessionId, key);
     container.calls.startRoomCall(id, key, "audio", [id, "broken", "witness"]);
-    expect(room["layoutDependencies"]()).toMatchObject({ games: ["pool"], boards: ["Engineering"] });
+    expect(room["layoutDependencies"]()).toMatchObject({
+      games: [{ id: gameId, type: "pool", floorId: main.id, x: 43, y: 21 }], boards: ["Engineering"],
+    });
     expect(container.calls.roomCall(key)).toBeDefined();
     plan.name = "New campus";
     const action = await draft();
