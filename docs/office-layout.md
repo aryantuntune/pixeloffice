@@ -81,6 +81,26 @@ storage. Save a file before leaving the tab or changing accounts. Undo history
 is local, capped at 80 edits and an estimated 12 MiB of changes. A successful
 new edit after undo replaces the redo history.
 
+## How furniture fits a floor
+
+The game and Studio draw each item inside its authored rectangle. A vertical
+sofa turns to follow its longer side. Rugs and mats stay underneath people.
+A whiteboard stays above its wall and a coffee machine stays above its
+counter, even when the supporting surface extends farther into the room.
+Use **View → Blocked tiles** to see which cells actually prevent movement.
+Shadows, upholstery and other transparent edges can leave part of a cell visible.
+
+The renderer shares identical custom frames on a floor. Extra furniture
+textures are limited to 512 pixels per side, 96 frames and 1,048,576
+combined pixels per floor, including alternate light frames. That is up to
+4 MiB of raw RGBA data before browser or graphics driver copies. For an
+unsupported or over-budget size, the renderer draws a base covering the
+rectangle and centers the standard artwork within it. The saved dimensions,
+floor grid and interaction coordinates stay unchanged.
+
+**Reduced motion** holds the base light frame and stops steam. At most 24
+steam emitters run on a single floor. Studio uses still frames throughout.
+
 ## What happens when a destination is occupied
 
 - A new arrival uses the current entry floor. Desk-first tries free seats in

@@ -23,7 +23,6 @@ import {
   type Direction,
   type Emote,
   type Floor,
-  type FurnitureKind,
   type OfficeMap,
   type PlayerSnapshot,
   type Portal,
@@ -55,9 +54,10 @@ import {
   floorTextureForArea,
   floorVariantForTile,
   frameIndex,
-  furnitureFlickers,
+  installFurniture,
   type SheetDir,
 } from "./textures";
+import { furniturePlan } from "./furniture-plan";
 
 /** Direction -> (dx,dy) in tiles. */
 const DIR_VEC: Record<Direction, { dx: number; dy: number }> = {
@@ -139,7 +139,8 @@ export class OfficeScene extends Phaser.Scene {
   /** Timestamp of the last pointerdown on the self avatar (double-click detect). */
   private lastSelfClickAt = 0;
   /** Furniture pieces that flip between base/alt textures for a glow flicker. */
-  private flickerPieces: { img: Phaser.GameObjects.Image; kind: FurnitureKind }[] = [];
+  private flickerPieces: { img: Phaser.GameObjects.Image; base: string; alt: string }[] = [];
+  private releaseVariants?: () => void;
   private flickerOn = false;
   private steamEmitters: Phaser.GameObjects.Particles.ParticleEmitter[] = [];
   private reducedMotion = false;
@@ -181,6 +182,9 @@ export class OfficeScene extends Phaser.Scene {
     this.cameras.main.setBackgroundColor("#0e1116");
 
     this.drawWorld();
+    // Phaser tears down the display list on shutdown and owns every remaining
+    // texture on game destruction. Floor changes release their own variants.
+    this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => this.teardownWorld());
 
     // Local avatar (the game owns and controls it — contract rule).
     this.spawnAvatar(this.selfStart, true);
@@ -317,18 +321,22 @@ export class OfficeScene extends Phaser.Scene {
       this.track(this.add.image(w.x * TILE, w.y * TILE, tex).setOrigin(0, 0).setDepth(DEPTH_WALL));
     }
 
-    // Furniture (y-sorted so taller pieces overlap correctly).
-    for (const f of this.map.furniture) {
-      const img = this.add.image(f.x * TILE, f.y * TILE, TEX.furniture(f.kind)).setOrigin(0, 0);
-      if (f.kind === "rug") {
-        img.setDepth(DEPTH_RUG);
-      } else {
-        const footY = (f.y + f.h) * TILE;
-        img.setDepth(DEPTH_ENTITY_BASE + footY);
+    const { pieces, variants } = furniturePlan(this.map.furniture);
+    this.releaseVariants = installFurniture(this, variants);
+    for (const { frame, footprint, image, backing, ground, foot, steam } of pieces) {
+      const depth = ground ? DEPTH_RUG : DEPTH_ENTITY_BASE + foot;
+      if (backing !== undefined) {
+        const { x, y, w, h } = footprint;
+        const base = this.add.graphics().setDepth(depth);
+        base.fillStyle(0x232632).fillRect(x, y, w, h);
+        base.fillStyle(backing).fillRect(x + 2, y + 2, w - 4, h - 4);
+        this.track(base);
       }
-      if (furnitureFlickers(f.kind)) this.flickerPieces.push({ img, kind: f.kind });
-      if (f.kind === "coffee-machine") this.spawnSteam(f.x, f.y);
+      const img = this.add.image(image.x, image.y, frame.key).setOrigin(0, 0).setDepth(depth);
+      if (backing !== undefined) img.setDisplaySize(image.w, image.h);
       this.track(img);
+      if (frame.alt) this.flickerPieces.push({ img, base: frame.key, alt: frame.alt });
+      if (steam && this.steamEmitters.length < 24) this.spawnSteam(steam.x, steam.y, foot);
     }
 
     // Portals: a soft glowing pad on the floor under each elevator/stairs tile so
@@ -338,11 +346,14 @@ export class OfficeScene extends Phaser.Scene {
     this.drawPortalPads();
 
     // Drive the cheap 2-frame glow flicker on a slow shared timer.
-    this.flickerTimer = this.time.addEvent({
-      delay: 480,
-      loop: true,
-      callback: () => this.tickFlicker(),
-    });
+    if (this.flickerPieces.length) {
+      this.flickerTimer = this.time.addEvent({
+        delay: 480,
+        loop: true,
+        paused: this.reducedMotion,
+        callback: () => this.setFlicker(!this.flickerOn),
+      });
+    }
   }
 
   /** Draw a subtle glowing pad marker on each portal tile (under furniture). */
@@ -361,17 +372,14 @@ export class OfficeScene extends Phaser.Scene {
   }
 
   /** Toggle glowing-screen / LED furniture between its base + alt texture. */
-  private tickFlicker(): void {
-    this.flickerOn = !this.flickerOn;
-    for (const f of this.flickerPieces) {
-      f.img.setTexture(this.flickerOn ? TEX.furnitureAlt(f.kind) : TEX.furniture(f.kind));
-    }
+  private setFlicker(on: boolean): void {
+    if (this.flickerOn === on) return;
+    this.flickerOn = on;
+    for (const f of this.flickerPieces) f.img.setTexture(on ? f.alt : f.base);
   }
 
   /** Tiny capped steam wisps rising from a coffee machine tile. */
-  private spawnSteam(fx: number, fy: number): void {
-    const x = fx * TILE + TILE / 2;
-    const y = fy * TILE - 2;
+  private spawnSteam(x: number, y: number, foot: number): void {
     const emitter = this.add.particles(x, y, TEX.steam, {
       speedY: { min: -14, max: -8 },
       speedX: { min: -3, max: 3 },
@@ -381,7 +389,7 @@ export class OfficeScene extends Phaser.Scene {
       alpha: { start: 0.55, end: 0 },
       quantity: 1,
     });
-    emitter.setDepth(DEPTH_ENTITY_BASE + (fy + 1) * TILE + 2);
+    emitter.setDepth(DEPTH_ENTITY_BASE + foot + 2);
     this.steamEmitters.push(emitter);
     if (this.reducedMotion) emitter.stop();
   }
@@ -773,6 +781,8 @@ export class OfficeScene extends Phaser.Scene {
     this.steamEmitters = [];
     for (const obj of this.worldObjects) obj.destroy();
     this.worldObjects = [];
+    this.releaseVariants?.();
+    this.releaseVariants = undefined;
   }
 
   apiAddPlayer(snap: PlayerSnapshot): void {
@@ -951,8 +961,10 @@ export class OfficeScene extends Phaser.Scene {
 
   apiSetReducedMotion(on: boolean): void {
     this.reducedMotion = on;
+    if (this.flickerTimer) this.flickerTimer.paused = on;
+    if (on) this.setFlicker(false);
     for (const emitter of this.steamEmitters) {
-      if (on) emitter.stop();
+      if (on) emitter.stop(true);
       else emitter.start();
     }
   }

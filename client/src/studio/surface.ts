@@ -2,6 +2,8 @@ import {
   FloorNavigation, TILE, type Floor, type TilePos,
 } from "@pixeloffice/shared";
 import { TEX, floorTextureForArea, floorVariantForTile } from "../game/textures";
+import { paintFurniture } from "../game/furniture-art";
+import { furniturePlan, type FurniturePiece } from "../game/furniture-plan";
 import type { Box, Item } from "./items";
 
 export type Sprite = (key: string) => HTMLCanvasElement | null;
@@ -40,15 +42,44 @@ function renderFloor(canvas: HTMLCanvasElement, floor: Floor, sprite: Sprite) {
     const x = i % width, y = Math.floor(i / width);
     draw(floorVariantForTile(key, x, y), x, y);
   });
-  for (const f of floor.furniture) {
-    if (f.kind === "rug") draw(TEX.furniture(f.kind), f.x, f.y, f.w, f.h);
+  if (!images.size) return; // reconnect will refresh the whole raster
+  const { pieces, variants } = furniturePlan(floor.furniture);
+  const temporary: HTMLCanvasElement[] = [];
+  function place(piece: FurniturePiece) {
+    const { frame, footprint, image, backing } = piece;
+    if (backing !== undefined) {
+      const { x, y, w, h } = footprint;
+      const k = t / TILE;
+      ctx.fillStyle = "#232632";
+      ctx.fillRect(x * k, y * k, w * k, h * k);
+      ctx.fillStyle = "#" + backing.toString(16).padStart(6, "0");
+      ctx.fillRect((x + 2) * k, (y + 2) * k, (w - 4) * k, (h - 4) * k);
+    }
+    draw(frame.key, image.x / TILE, image.y / TILE, image.w / TILE, image.h / TILE);
   }
-  for (const { x, y } of floor.walls) {
-    const window = y === 0 && x > 1 && x < width - 2 && x * 7 % 3 === 0;
-    draw(window ? TEX.wallWindow : TEX.wall, x, y);
+  try {
+    // The active game already owns some of these. Produce missing draft-only
+    // sizes locally, with no GPU upload and no changes to the live scene.
+    for (const frame of variants) {
+      let art = sprite(frame.key);
+      if (!art) {
+        art = document.createElement("canvas");
+        temporary.push(art);
+        art.width = frame.w * TILE;
+        art.height = frame.h * TILE;
+        paintFurniture(art.getContext("2d")!, frame.kind, frame.w, frame.h);
+      }
+      images.set(frame.key, art);
+    }
+    for (const piece of pieces) if (piece.ground) place(piece);
+    for (const { x, y } of floor.walls) {
+      const window = y === 0 && x > 1 && x < width - 2 && x * 7 % 3 === 0;
+      draw(window ? TEX.wallWindow : TEX.wall, x, y);
+    }
+    for (const piece of pieces) if (!piece.ground) place(piece);
+  } finally {
+    for (const art of temporary) art.width = 0;
   }
-  const pieces = floor.furniture.filter(f => f.kind !== "rug").sort((a, b) => (a.y + a.h) - (b.y + b.h));
-  for (const f of pieces) draw(TEX.furniture(f.kind), f.x, f.y, f.w, f.h);
 }
 
 export class PlanSurface {
