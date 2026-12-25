@@ -26,10 +26,6 @@ async function fetchActive(base: string, token: string | null, signal: AbortSign
   return response.json();
 }
 
-export async function fetchLayout(base: string, token: string | null, signal: AbortSignal): Promise<unknown> {
-  return (await fetchActive(base, token, signal)).building;
-}
-
 export async function fetchBuilding(base: string, token: string | null, signal: AbortSignal): Promise<ActivePlan> {
   const { building, revision } = await fetchActive(base, token, signal);
   return { building: parseBuilding(building), revision };
