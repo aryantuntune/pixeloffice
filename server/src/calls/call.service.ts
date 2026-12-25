@@ -1,10 +1,13 @@
-import type { RtcCallKind, CallEndReason, CallAnswer } from "@pixeloffice/shared";
+import { randomUUID } from "node:crypto";
+import type {
+  CallAnswer, CallCommand, CallDecisionS2C, CallEndReason, CallPage, RtcCallKind, RtcSignalC2S, RtcSignalS2C,
+} from "@pixeloffice/shared";
 
 export interface CallSession {
   id: string;
   kind: RtcCallKind;
-  /** Joined members. */
-  participants: Set<string>;
+  /** Session to ephemeral membership. A new admission always gets a fresh ID. */
+  participants: Map<string, string>;
   /** invitee sessionId -> inviter sessionId (pending rings). */
   invites: Map<string, string>;
   /** `${floorId}\u0000${roomName}` when this is an open meeting-room call, else null. */
@@ -17,11 +20,21 @@ export interface CallEffect {
   /** callIds whose roster changed: push S2C.CALL_STATE to participants + pending. */
   updated: string[];
   /** Send S2C.CALL_ENDED. */
-  ended: Array<{ to: string; callId: string; reason: CallEndReason }>;
+  ended: Array<{ to: string; callId: string; reason: CallEndReason; membership?: string }>;
   /** Send S2C.TOAST (the room renders the text, resolving `about` to a name). */
   notice: Array<{ to: string; kind: "declined" | "full" | "unavailable"; about?: string }>;
   /** roomKeys whose bound call appeared/disappeared: refresh S2C.ROOM_CALL for occupants. */
   rooms: string[];
+}
+
+interface CallTransition {
+  effect: CallEffect;
+  admission?: CallPage;
+  decision?: CallDecisionS2C;
+}
+
+function positive(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value > 0;
 }
 
 export interface CallServiceDeps {
@@ -71,6 +84,44 @@ export class CallService {
     return undefined;
   }
 
+  /** Match a restored page's expectation before the action can alter any
+   * roster. Only an actual new admission may acknowledge permission to capture.
+   * Existing members adding someone to a call receive a decision instead. */
+  perform(session: string, input: CallCommand, action: () => CallEffect, answering?: string): CallTransition {
+    const { operationId, pageGeneration, expected } = input;
+    if (operationId === undefined) {
+      const prior = this.callOf(session)?.participants.get(session);
+      const effect = action();
+      const current = this.callOf(session)?.participants.get(session);
+      return { effect, admission: current && current !== prior && positive(pageGeneration) ? { pageGeneration } : undefined };
+    }
+    if (!positive(operationId) || !positive(pageGeneration)) return { effect: emptyEffect() };
+
+    const page = { operationId, pageGeneration };
+    const before = this.callOf(session);
+    const prior = before?.participants.get(session);
+    const matches = before ? expected?.callId === before.id && expected.kind === before.kind &&
+      expected.membership === prior : expected === null;
+    if (!matches) {
+      const destination = answering && this.calls.get(answering);
+      const from = destination && destination.invites.get(session);
+      const retry = destination && from && destination.participants.has(from)
+        ? { callId: destination.id, kind: destination.kind, from } : undefined;
+      return { effect: emptyEffect(), decision: {
+        ...(retry && { retry }),
+        ...page, outcome: "stale", ...(before && prior && { current: { callId: before.id, membership: prior } }),
+      } };
+    }
+    const effect = action();
+    const after = this.callOf(session);
+    const current = after?.participants.get(session);
+    if (current && current !== prior && after && effect.updated.includes(after.id)) {
+      return { effect, admission: page };
+    }
+    const unchanged = after && current === prior && effect.updated.includes(after.id);
+    return { effect, decision: { ...page, outcome: unchanged ? "unchanged" : "rejected" } };
+  }
+
   sharesCall(a: string, b: string): boolean {
     if (!a || !b || a === b) return false;
     for (const call of this.calls.values()) {
@@ -79,6 +130,20 @@ export class CallService {
       }
     }
     return false;
+  }
+
+  /** Legacy signaling can only prove current co-membership. A modern signal
+   * must match both admissions, including when a session rejoins the same call. */
+  relay(from: string, message: RtcSignalC2S): RtcSignalS2C | undefined {
+    if (!from || from === message.to || !message.to) return;
+    const call = this.callOf(from);
+    if (!call || (message.callId !== undefined && call.id !== message.callId)) return;
+    const sender = call.participants.get(from);
+    const receiver = call.participants.get(message.to);
+    if (!sender || !receiver) return;
+    if ((message.fromMembership !== undefined || message.toMembership !== undefined) &&
+        (message.fromMembership !== sender || message.toMembership !== receiver)) return;
+    return { from, data: message.data, callId: call.id, fromMembership: sender, toMembership: receiver };
   }
 
   /** Calls keep their room binding even when everyone walks away. Return
@@ -129,7 +194,7 @@ export class CallService {
     const newCall: CallSession = {
       id: this.newIdFn(),
       kind,
-      participants: new Set([from]),
+      participants: new Map([[from, randomUUID()]]),
       invites: new Map([[to, from]]),
       roomKey: null,
     };
@@ -170,7 +235,7 @@ export class CallService {
         effect = mergeEffects(effect, this.leave(session, currentCall.id));
       }
       call.invites.delete(session);
-      call.participants.add(session);
+      call.participants.set(session, randomUUID());
       return mergeEffects(effect, { ...emptyEffect(), updated: [callId] });
     }
 
@@ -179,7 +244,7 @@ export class CallService {
       if (!currentCall) {
         // Not in another call -> accept normally
         call.invites.delete(session);
-        call.participants.add(session);
+        call.participants.set(session, randomUUID());
         return { ...emptyEffect(), updated: [callId] };
       }
 
@@ -194,11 +259,12 @@ export class CallService {
 
       // Merge call into currentCall
       call.invites.delete(session);
-      for (const p of call.participants) {
-        currentCall.participants.add(p);
+      for (const p of call.participants.keys()) {
+        currentCall.invites.delete(p);
+        currentCall.participants.set(p, randomUUID());
       }
       for (const [inv, from] of call.invites) {
-        if (currentCall.participants.size + currentCall.invites.size < this.maxParticipants) {
+        if (!currentCall.participants.has(inv) && currentCall.participants.size + currentCall.invites.size < this.maxParticipants) {
           currentCall.invites.set(inv, from);
         }
       }
@@ -220,7 +286,7 @@ export class CallService {
     }
 
     call.invites.delete(session);
-    call.participants.add(session);
+    call.participants.set(session, randomUUID());
     return {
       ...emptyEffect(),
       updated: [callId],
@@ -233,6 +299,7 @@ export class CallService {
       return { ...emptyEffect(), notice: [{ to: session, kind: "unavailable" }] };
     }
 
+    if (call.participants.has(session)) return emptyEffect();
     if (call.participants.size >= this.maxParticipants) {
       return { ...emptyEffect(), notice: [{ to: session, kind: "full" }] };
     }
@@ -244,7 +311,7 @@ export class CallService {
     }
 
     call.invites.delete(session);
-    call.participants.add(session);
+    call.participants.set(session, randomUUID());
 
     return mergeEffects(effect, {
       ...emptyEffect(),
@@ -272,7 +339,7 @@ export class CallService {
     const newCall: CallSession = {
       id: this.newIdFn(),
       kind,
-      participants: new Set([session]),
+      participants: new Map([[session, randomUUID()]]),
       invites: new Map(),
       roomKey,
     };
@@ -294,20 +361,21 @@ export class CallService {
     return mergeEffects(effect, roomEffect);
   }
 
-  leave(session: string, callId: string): CallEffect {
+  leave(session: string, callId: string, membership?: string): CallEffect {
     const call = this.calls.get(callId);
     if (!call) return emptyEffect();
 
-    const wasParticipant = call.participants.has(session);
+    const current = call.participants.get(session);
+    if (membership !== undefined && current !== membership) return emptyEffect();
     const wasInvited = call.invites.has(session);
-    if (!wasParticipant && !wasInvited) return emptyEffect();
+    if (!current && !wasInvited) return emptyEffect();
 
     call.participants.delete(session);
     call.invites.delete(session);
 
     let effect: CallEffect = {
       ...emptyEffect(),
-      ended: [{ to: session, callId, reason: "left" }],
+      ended: [{ to: session, callId, reason: "left", membership: current }],
     };
 
     if (call.participants.size > 0 || call.invites.size > 0) {
@@ -366,8 +434,8 @@ export class CallService {
     if (call.participants.size === 0 || (call.participants.size === 1 && call.invites.size === 0)) {
       const effect = emptyEffect();
       if (call.participants.size === 1) {
-        const [lastParticipant] = call.participants;
-        effect.ended.push({ to: lastParticipant, callId: call.id, reason: "empty" });
+        const [[lastParticipant, membership]] = call.participants;
+        effect.ended.push({ to: lastParticipant, callId: call.id, membership, reason: "empty" });
       }
       for (const invitee of call.invites.keys()) {
         effect.ended.push({ to: invitee, callId: call.id, reason: "cancelled" });

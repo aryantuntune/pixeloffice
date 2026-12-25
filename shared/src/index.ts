@@ -1,6 +1,7 @@
 export * from "./types";
 export * from "./attendance";
 export * from "./protocol";
+export * from "./call-media";
 export * from "./map";
 export * from "./building";
 export * from "./layout-revisions";

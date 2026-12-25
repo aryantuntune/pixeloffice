@@ -173,6 +173,7 @@ export const S2C = {
   CALL_RING: "call-ring",
   /** The roster of the call you are in changed (see CallStateS2C). */
   CALL_STATE: "call-state",
+  CALL_DECISION: "call-decision",
   /** A call you were in / invited to is over for you (see CallEndedS2C). */
   CALL_ENDED: "call-ended",
   /** The meeting room you are standing in: who is here + any open room call. */
@@ -467,10 +468,36 @@ export type RtcCallKind = "audio" | "video";
 /** A participant as the UI needs it (name resolved server-side). */
 export interface CallParticipantInfo {
   sessionId: string;
+  /** Ephemeral identifier for this admission, renewed even on same-call reentry. */
+  membership?: string;
   name: string;
 }
 
-export interface CallInviteC2S {
+/** A local page lifecycle counter, echoed only to the requesting socket.
+ * Helps restored tabs reject admissions initiated before pagehide. No authority. */
+export interface CallPage {
+  pageGeneration?: number;
+  /** Unique within the initiating client session. Never shared with peers. */
+  operationId?: number;
+}
+
+export interface CallCommand extends CallPage {
+  /** Explicitly idle, or the exact active seat the requesting tab knows. */
+  expected?: { callId: string; kind: RtcCallKind; membership: string } | null;
+}
+
+/** Private completion when no new admission was granted. A stale membership
+ * is returned for exact retirement only. It never authorizes device access. */
+export interface CallDecisionS2C {
+  pageGeneration: number;
+  operationId: number;
+  outcome: "stale" | "unchanged" | "rejected";
+  current?: { callId: string; membership: string };
+  /** This same incoming offer is still pending after the rejected decision. */
+  retry?: Pick<CallRingS2C, "callId" | "from" | "kind">;
+}
+
+export interface CallInviteC2S extends CallCommand {
   /** Target player's sessionId (any floor, must be a human). */
   to: string;
   kind: RtcCallKind;
@@ -484,16 +511,16 @@ export interface CallInviteC2S {
  */
 export type CallAnswer = "accept" | "reject" | "switch" | "merge";
 
-export interface CallAnswerC2S {
+export interface CallAnswerC2S extends CallCommand {
   callId: string;
   answer: CallAnswer;
 }
 
-export interface CallJoinC2S {
+export interface CallJoinC2S extends CallCommand {
   callId: string;
 }
 
-export interface CallStartRoomC2S {
+export interface CallStartRoomC2S extends CallCommand {
   /** Meeting-room area name the sender is standing in. */
   roomName: string;
   kind: RtcCallKind;
@@ -501,6 +528,7 @@ export interface CallStartRoomC2S {
 
 export interface CallLeaveC2S {
   callId: string;
+  membership?: string;
 }
 
 export interface CallRingS2C {
@@ -512,8 +540,10 @@ export interface CallRingS2C {
   participants: CallParticipantInfo[];
 }
 
-export interface CallStateS2C {
+export interface CallStateS2C extends CallPage {
   callId: string;
+  /** Monotone within one receiving session, across calls and departures. */
+  sequence?: number;
   kind: RtcCallKind;
   /** Everyone who has joined, including the recipient. */
   participants: CallParticipantInfo[];
@@ -527,6 +557,8 @@ export type CallEndReason = "left" | "rejected" | "cancelled" | "empty";
 
 export interface CallEndedS2C {
   callId: string;
+  sequence?: number;
+  membership?: string;
   reason: CallEndReason;
 }
 
@@ -546,15 +578,22 @@ export interface RoomCallS2C {
   joined: boolean;
 }
 
+/** Bind signaling to two specific admissions. Optional for older clients. */
+export interface RtcMembership {
+  callId?: string;
+  fromMembership?: string;
+  toMembership?: string;
+}
+
 /** C2S: opaque WebRTC signaling blob relayed to a peer in the SAME call. */
-export interface RtcSignalC2S {
+export interface RtcSignalC2S extends RtcMembership {
   to: string;
   /** Opaque to the server: `{ sdp }` or `{ candidate }`. */
   data: unknown;
 }
 
 /** S2C: relayed WebRTC signaling blob, with the originator identified. */
-export interface RtcSignalS2C {
+export interface RtcSignalS2C extends RtcMembership {
   from: string;
   data: unknown;
 }

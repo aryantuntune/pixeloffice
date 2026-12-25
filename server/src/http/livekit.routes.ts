@@ -3,6 +3,7 @@
 // Framework-free router mounted at /api/livekit.
 // ---------------------------------------------------------------------------
 
+import { mediaServerUrl } from "@pixeloffice/shared";
 import { diagnostic } from "../logging/logger";
 import { Router, type Request, type Response } from "express";
 import { AccessToken } from "livekit-server-sdk";
@@ -15,7 +16,18 @@ export interface LiveKitConfig {
 
 export function createLiveKitRouter(config: LiveKitConfig = {}): Router {
   const router = Router();
-  const enabled = Boolean(config.url && config.apiKey && config.apiSecret);
+  const configured = !!(config.url || config.apiKey || config.apiSecret);
+  const enabled = !!(mediaServerUrl(config.url) && config.apiKey?.trim() && config.apiSecret?.trim());
+
+  router.use((_req, res, next) => {
+    res.set("Cache-Control", "no-store");
+    // An incomplete deployment is not permission to use a different route.
+    if (configured && !enabled) {
+      res.status(503).json({ error: "Call service configuration is incomplete." });
+      return;
+    }
+    next();
+  });
 
   router.get("/config", (_req: Request, res: Response) => {
     if (!enabled) {

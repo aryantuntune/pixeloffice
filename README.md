@@ -213,7 +213,7 @@ auth routes 404 and the dev card is shown.
 
 ### Assign office administrators
 
-Set `AUTH_REQUIRED=true` before admitting staff. With the development default, guests can use management tools regardless of the role lists. Use a stable server-side `JWT_SECRET`, configure a provider and limit who may sign in there. A role grant cannot bypass a sign-in restriction. The initial members of a new office have no automatic owner privilege.
+Set `AUTH_REQUIRED=true` before admitting staff. With the development default, guests can use management tools regardless of the role lists. Give every independent office a unique, strong, randomly generated `JWT_SECRET`. Store it on the server and share it only among replicas of that same office. Configure a provider and limit who may sign in there. A role grant cannot bypass a sign-in restriction. The initial members of a new office have no automatic owner privilege.
 
 | Sign-in | How to grant access |
 |---|---|
@@ -228,6 +228,34 @@ Set `AUTH_REQUIRED=true` before admitting staff. With the development default, g
 **Upgrade and rollback.** Source-defined owner grants are retired. Before upgrading, stage the new settings and test the two administrator accounts in an isolated office with the intended registration. Keep an independent verified admin during a Microsoft migration. Allow sign-ins in progress to finish or restart them after the change. Old login state lacks the new provider binding.
 
 Changing a grant affects the next sign-in. Existing signed roles remain valid until the token expires (12 hours by default), and a connected session keeps its permissions until it leaves. To end existing access immediately, drain connections and rotate the JWT signing key across all instances before reopening the office. This signs everyone out. If Calendar uses that key for stored Google tokens, plan for reconnection or a separate key migration first. To reverse a role change, restore the prior reviewed settings and restart with the same session precautions. No schema change is required.
+
+### Voice and video calls
+
+Start a call from a colleague's profile. A ringing invitation waits for an
+explicit answer. You can leave while the browser is asking for permissions.
+A late grant is released and does not reopen a closed call. If you start with
+the camera off, you can turn it on later. Mute and camera preferences stay
+in this browser. Hang up to release the devices. Browser capture requires
+HTTPS or localhost and device permissions.
+
+| Configuration | Behavior |
+|---|---|
+| All three LiveKit settings unset | Direct WebRTC calls for up to four people. Clients use a public STUN server for network discovery. Restrictive networks may prevent a connection. |
+| `LIVEKIT_URL`, `LIVEKIT_API_KEY` and `LIVEKIT_API_SECRET` set | The managed call path uses the configured service. Use a `wss://` URL without credentials, query or fragment. Plain WebSocket is for loopback development only. Keep both key and secret on the server. |
+| Partial configuration, invalid URL or unavailable service | Call setup fails visibly. Office access continues. No automatic switch to direct media. |
+
+Deploy the client and server together and drain old calls. New clients and
+servers identify each participant's particular admission, even on rejoining
+the same call. A legacy unlabeled signal can establish current co-membership
+only. It cannot establish which earlier visit produced the signal. The
+ephemeral labels are ordering checks, never media credentials.
+
+**Managed media rollout is pending.** Keep this option off for organization
+use until the membership-bound grant and provider-removal work in
+[#93](https://github.com/aryantuntune/pixeloffice/issues/93) is verified.
+Stopping local capture does not establish that a provider has removed
+another participant. Neither office sign-in nor calendar consent is a
+substitute for media authorization.
 
 ### Google Calendar (presence + Meet)
 
