@@ -456,6 +456,12 @@ npm run smoke        # in another — joins the room and exercises the wire prot
 The smoke test joins two clients and asserts the happy path: `WELCOME` with a walkable
 spawn → move echo → second-player propagation → set-status → presence change → create
 event via REST → join event → teleport + `BREAK` → schedule meeting → `MEETING_STARTED`.
+Run this command only against a disposable local office without a mounted Google
+Calendar integration; it checks that requirement before joining or writing.
+Each creation requires HTTP 201 and the returned authoritative office ID to
+match its own wire notification. Use the separate provider-stub Calendar smoke
+for the integration path; ordinary smoke never treats an external ID or a
+same-title notification as proof of local creation.
 
 ### Optional PostgreSQL repository tests
 
