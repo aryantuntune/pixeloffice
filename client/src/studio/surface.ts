@@ -1,5 +1,5 @@
 import {
-  FloorNavigation, TILE, type Floor, type TilePos,
+  FloorNavigation, TILE, type Floor, type Portal, type TilePos,
 } from "@pixeloffice/shared";
 import { floorKeys, floorTiles } from "../game/floor-tiles";
 import { TEX } from "../game/textures";
@@ -86,6 +86,39 @@ function renderFloor(canvas: HTMLCanvasElement, floor: Floor, sprite: Sprite) {
   }
 }
 
+/** Preview also needs to depict links with no associated furniture. */
+function walkLink(c: CanvasRenderingContext2D, link: Portal, tile: number) {
+  const x = link.x * tile, y = link.y * tile;
+  const stairs = link.kind === "stairs";
+  const color = stairs ? "#8ce2ff" : "#ffda78";
+  const unit = Math.min(5, Math.floor(tile / 12));
+  if (!unit) {
+    const inset = Math.floor(tile / 5);
+    const border = tile >= 5 ? 1 : 0;
+    c.fillStyle = "#102333";
+    c.fillRect(x + inset, y + inset, tile - 2 * inset, tile - 2 * inset);
+    c.fillStyle = color;
+    c.fillRect(x + inset + border, y + inset + border, tile - 2 * (inset + border), tile - 2 * (inset + border));
+    return;
+  }
+  const left = x + Math.floor(tile / 2) - 5 * unit;
+  const top = y + Math.floor(tile / 2) - 5 * unit;
+  const block = (x: number, y: number, w: number, h: number, ink: string) => {
+    c.fillStyle = ink;
+    c.fillRect(left + x * unit, top + y * unit, w * unit, h * unit);
+  };
+  block(0, 0, 10, 10, "#102333");
+  if (stairs) {
+    block(1, 7, 3, 2, color);
+    block(3, 4, 3, 3, color);
+    block(5, 1, 4, 3, color);
+  } else {
+    block(1, 3, 8, 6, color);
+    block(4, 4, 2, 5, "#102333");
+    block(3, 1, 4, 1, color);
+  }
+}
+
 export class PlanSurface {
   private readonly base = document.createElement("canvas");
   private readonly observer: ResizeObserver;
@@ -96,6 +129,7 @@ export class PlanSurface {
   private tile = TILE;
   private fitted = true;
   private frame = 0;
+  private followMarker = false;
   private overlay: Overlay = { guides: new Set() };
 
   constructor(
@@ -105,6 +139,7 @@ export class PlanSurface {
   ) {
     this.observer = new ResizeObserver(() => {
       if (!canvas.clientWidth || !canvas.clientHeight) return;
+      this.followMarker = true;
       if (this.fitted) this.fit();
       else this.pan(0, 0);
     });
@@ -149,11 +184,13 @@ export class PlanSurface {
     const spare = h - this.floor.height * this.tile;
     this.top = Math.round(Math.min(spare / 2, Math.max(2, spare - reserve)));
     this.fitted = true;
+    this.followMarker = true;
     this.refresh();
   }
 
   zoom(inward: boolean, x = this.canvas.clientWidth / 2, y = this.canvas.clientHeight / 2) {
     const t = this.tile;
+    this.followMarker = true;
     this.tile = Math.min(112, Math.max(1, inward ? Math.ceil(t * 1.3) : Math.floor(t / 1.3)));
     this.pan((x - this.left) * (1 - this.tile / t), (y - this.top) * (1 - this.tile / t));
   }
@@ -171,10 +208,38 @@ export class PlanSurface {
   }
 
   reveal(p: TilePos) {
+    if (this.overlay.marker) {
+      this.followMarker = true;
+      this.refresh();
+      return;
+    }
     const x = this.left + (p.x + .5) * this.tile, y = this.top + (p.y + .5) * this.tile;
     const { clientWidth: w, clientHeight: h } = this.canvas;
     const edge = Math.min(50, this.tile);
     if (x < edge || x > w - edge || y < edge || y > h - edge) this.pan(w / 2 - x, h / 2 - y);
+  }
+
+  /** On a walk, the controls cover real tiles. Centre a hidden marker in
+   * the available space. A deliberate drag still pans freely until the next
+   * step, zoom or resize. Leave edit-mode selection and Fit independent. */
+  private frameWalk(p: TilePos, w: number, h: number) {
+    const cx = (p.x + .5) * this.tile, cy = (p.y + .5) * this.tile;
+    const x = this.left + cx, y = this.top + cy;
+    const margin = Math.max(4, Math.ceil(this.tile / 2) + 2);
+    let obscured = x < margin || x > w - margin || y < margin || y > h - margin;
+    let height = h;
+    for (const control of Array.from(this.canvas.parentElement!.querySelectorAll<HTMLElement>(".ms-zoom, .ms-pad"))) {
+      if (control.hidden || !control.offsetWidth) continue;
+      const left = control.offsetLeft, right = left + control.offsetWidth;
+      const top = control.offsetTop;
+      const overlaps = (at: number) => at + margin > left && at - margin < right;
+      if (overlaps(x) && y + margin > top) obscured = true;
+      if (overlaps(w / 2)) height = Math.min(height, top);
+    }
+    if (obscured) {
+      this.left = Math.round(w / 2 - cx);
+      this.top = Math.round(height / 2 - cy);
+    }
   }
 
   tileAt(e: MouseEvent): TilePos {
@@ -186,6 +251,7 @@ export class PlanSurface {
   }
 
   refresh(overlay = this.overlay) {
+    if (overlay.marker !== this.overlay.marker) this.followMarker = true;
     this.overlay = overlay;
     if (!this.frame) this.frame = requestAnimationFrame(() => { this.frame = 0; this.paint(); });
   }
@@ -197,10 +263,13 @@ export class PlanSurface {
   }
 
   private paint() {
-    const { floor, canvas, tile: t, left, top } = this;
+    const { floor, canvas, tile: t } = this;
     const { clientWidth: w, clientHeight: h } = canvas;
     if (!floor || !w || !h) return;
     const { selected, cursor, ghost, blocked, marker, guides } = this.overlay;
+    if (this.followMarker && marker) this.frameWalk(marker, w, h);
+    this.followMarker = false;
+    const { left, top } = this;
     const dpr = Math.min(2, window.devicePixelRatio || 1, 4096 / Math.max(w, h));
     const W = Math.round(w * dpr), H = Math.round(h * dpr);
     if (canvas.width !== W || canvas.height !== H) { canvas.width = W; canvas.height = H; }
@@ -271,6 +340,8 @@ export class PlanSurface {
       for (const p of floor.collisionOnly ?? []) badge(p, "#ff6868", .55);
       badge(floor.spawn, "#45ffb3", .52);
       for (const p of floor.portals) badge(p, "#7edbff", .38);
+    } else {
+      for (const link of floor.portals) walkLink(c, link, t);
     }
     for (const p of this.overlay.placed ?? []) badge(p, "#ffb552", .56);
     if (selected) {
