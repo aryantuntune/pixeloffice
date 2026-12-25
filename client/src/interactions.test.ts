@@ -1,0 +1,53 @@
+import { describe, expect, it, vi } from "vitest";
+import { buildDefaultBuilding, buildOfficeMap } from "@pixeloffice/shared";
+import { InteractionPrompts } from "./interactions";
+
+describe("office interaction prompts", () => {
+  const main = buildDefaultBuilding().floors[2];
+  it.each([
+    [43, 20, "pool", "Pool"], [37, 20, "ping-pong", "Table Tennis"],
+    [34, 15, "connect-four", "Connect Four"], [44, 15, "tic-tac-toe", "Tic-Tac-Toe"],
+  ] as const)("retains the starter control at (%s,%s)", (x, y, type, name) => {
+    const show = vi.fn();
+    const prompts = new InteractionPrompts(main, show);
+    prompts.arrive({ x, y });
+    expect(show).toHaveBeenLastCalledWith("Press [E] to play " + name, "lounge:" + type);
+    expect(prompts.actionAt({ x, y })).toEqual({ gameId: "lounge:" + type });
+    expect(prompts.actionAt({ x: x + 1, y })).toBeUndefined();
+    prompts.clear();
+    expect(prompts.actionAt({ x, y })).toBeUndefined();
+    expect(show).toHaveBeenLastCalledWith(null);
+  });
+
+  it("does not retain a board or game on a portal or during a floor transition", () => {
+    const show = vi.fn(), prompts = new InteractionPrompts(main, show);
+    const board = { x: 13, y: 12 };
+    const portal = main.portals[0];
+    const near = { x: portal.x - 1, y: portal.y };
+    prompts.arrive(board);
+    expect(prompts.actionAt(board)).toEqual({ department: "Engineering" });
+    prompts.arrive(near);
+    expect(show).toHaveBeenLastCalledWith(expect.stringContaining("walk in"));
+    expect(prompts.actionAt(near)).toBeUndefined();
+    expect(prompts.actionAt(board)).toBeUndefined();
+    prompts.arrive({ x: 44, y: 20 });
+    prompts.arrive(portal);
+    expect(prompts.actionAt(portal)).toBeUndefined();
+    prompts.clear();
+    expect(show).toHaveBeenLastCalledWith(null);
+  });
+
+  it("hides missing or unsupported tables instead of showing the old prompt", () => {
+    const f = structuredClone(main), point = { x: 43, y: 20 };
+    f.furniture = f.furniture.filter(item => item.kind !== "pool-table");
+    const prompts = new InteractionPrompts(f);
+    prompts.arrive(point);
+    expect(prompts.actionAt(point)).toBeUndefined();
+    const lobby = new InteractionPrompts(buildDefaultBuilding().floors[0]);
+    lobby.arrive({ x: 38, y: 12 });
+    expect(lobby.actionAt({ x: 38, y: 12 })).toBeUndefined();
+    const legacy = new InteractionPrompts(buildOfficeMap());
+    legacy.arrive(point);
+    expect(legacy.actionAt(point)).toEqual({ gameId: "lounge:pool" });
+  });
+});

@@ -1,4 +1,5 @@
 import type { BuildingJSON } from "./layout-model";
+import { isLayoutId } from "./layout-codec";
 
 /** A draft revision belongs to one plan. A publication revision orders the
  * entire office, including switches between plans. Zero means a new draft. */
@@ -7,11 +8,14 @@ export interface LayoutDraft {
   draftRevision: number;
 }
 
-/** An editor can replace only the source document it actually received.
- * Identity is scoped to an HTTP router lifetime, never used for authentication. */
-export function isLayoutStoreId(value: unknown): value is string {
+/** Independent UUIDs identify the Studio store and each publish intent. */
+function studioUuid(value: unknown): value is string {
   return typeof value === "string" && /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(value);
 }
+
+/** An editor can replace only the source document it actually received.
+ * Identity is scoped to an HTTP router lifetime, never used for authentication. */
+export const isLayoutStoreId = studioUuid;
 
 export interface StudioDraft extends LayoutDraft {
   storeId: string;
@@ -49,6 +53,31 @@ export interface PublishLayout {
 
 export interface PublicationReceipt extends PublishLayout {
   revision: number;
+}
+
+/** Only a saved version can be published. An HTTP retry must carry all
+ * five original fields, including its original store and operation. */
+export interface StudioPublish extends PublishLayout {
+  storeId: string;
+}
+
+export interface StudioPublication {
+  storeId: string;
+  receipt: PublicationReceipt;
+  applied: boolean;
+}
+
+function positiveRevision(n: unknown): n is number {
+  return typeof n === "number" && Number.isSafeInteger(n) && n > 0 && n < Number.MAX_SAFE_INTEGER;
+}
+
+const publishFields = ["storeId", "operationId", "id", "expectedDraftRevision", "expectedActiveRevision"] as const;
+export function isStudioPublish(input: unknown): input is StudioPublish {
+  if (!input || typeof input !== "object" || Array.isArray(input) ||
+      Object.keys(input).length !== publishFields.length || !publishFields.every(k => Object.hasOwn(input, k))) return false;
+  const { storeId, operationId, id, expectedDraftRevision, expectedActiveRevision } = input as Record<string, unknown>;
+  return studioUuid(storeId) && studioUuid(operationId) && storeId !== operationId &&
+    isLayoutId(id) && positiveRevision(expectedDraftRevision) && positiveRevision(expectedActiveRevision);
 }
 
 export type LayoutStorageMode = "memory" | "postgres" | "degraded";

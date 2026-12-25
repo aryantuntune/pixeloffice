@@ -31,7 +31,8 @@ import type {
   RemoteAttendanceSnapshot,
 } from "./hr-adapter";
 
-export type AttendanceStatus = "NOT_CHECKED_IN" | "CHECKED_IN" | "CHECKED_OUT";
+import type { AttendanceStatus } from "@pixeloffice/shared";
+export type { AttendanceStatus } from "@pixeloffice/shared";
 
 export interface AttendanceState {
   userId: string;

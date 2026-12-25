@@ -1,5 +1,7 @@
 import type { Floor, TilePos } from "@pixeloffice/shared";
 import type { Item } from "./items";
+import { entryFor, isLooseKind } from "./furniture-catalog";
+import { spotsFor } from "./rooms";
 
 export function element<K extends keyof HTMLElementTagNameMap>(tag: K, text?: string) {
   const node = document.createElement(tag);
@@ -19,6 +21,10 @@ interface Actions {
   pick(item: Item): void;
   apply(point: TilePos | null): void;
   place(): void;
+  furniture(item: Item, edit?: boolean): void;
+  room(item: Item, spot?: boolean): void;
+  desk(item: Item, edit: boolean): void;
+  seatCount: number;
 }
 
 export function inspect(
@@ -28,7 +34,7 @@ export function inspect(
   if (!selected) {
     const summary = element("dl");
     for (const [label, count] of [
-      ["Desks", floor.desks.length], ["Rooms & areas", floor.areas.length],
+      ["Desks", floor.desks.length], ["Usable seats", actions.seatCount], ["Rooms & areas", floor.areas.length],
       ["Furniture", floor.furniture.length], ["Floor links", floor.portals.length],
     ] as const) {
       summary.append(element("dt", label), element("dd", String(count)));
@@ -44,7 +50,13 @@ export function inspect(
   const { layer, label, x, y, w, h, seat, index } = selected;
   const desc = selected.obstacle ? "Blocks movement" : layer === "area" ? "Room boundary" : "Walkable";
   panel.append(element("h2", label), element("p", w + " × " + h + " tiles · " + desc));
-  if (seat) panel.append(element("p", "Seat at " + seat.x + ", " + seat.y + " moves with this desk."));
+  if (seat) {
+    const desk = element("div");
+    desk.className = "ms-row ms-desk-actions";
+    desk.append(button("Edit desk", () => actions.desk(selected, true)),
+      button("Copy desks", () => actions.desk(selected, false)));
+    panel.append(element("p", "Seat at " + seat.x + ", " + seat.y + " moves with this desk."), desk);
+  }
   if (layer === "area") panel.append(element("p", "Moves the boundary and named spots. Furniture and walls stay in place."));
   if (layer === "portal") {
     const p = floor.portals[index];
@@ -81,6 +93,31 @@ export function inspect(
     row.append(remove);
   }
   panel.append(form, row);
+  if (layer === "furniture") {
+    const { kind } = floor.furniture[index];
+    if (isLooseKind(kind)) {
+      const entry = entryFor(kind);
+      const controls = element("div");
+      controls.className = "ms-row";
+      controls.append(button("Copy item", () => actions.furniture(selected)));
+      if (entry.resizable || kind === "beanbag") controls.append(button("Edit item", () => actions.furniture(selected, true)));
+      panel.append(controls);
+      if (entry.hint) panel.append(element("p", entry.hint));
+    }
+  }
+  if (layer === "area") {
+    const area = floor.areas[index];
+    const count = spotsFor(floor, area.name).length;
+    const controls = element("div");
+    controls.className = "ms-row";
+    controls.append(button("Edit area", () => actions.room(selected)));
+    if (area.type !== "DEPARTMENT") controls.append(button("Add spot", () => actions.room(selected, true)));
+    if (count || area.type !== "DEPARTMENT") {
+      panel.append(element("p", count + (count === 1 ? " spot" : " spots") +
+        (area.type === "MEETING_ROOM" ? " for scheduling." : " for arrivals.")));
+    }
+    panel.append(controls);
+  }
   if (layers.length > 1) {
     const list = element("div");
     list.className = "ms-layers";

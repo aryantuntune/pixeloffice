@@ -112,11 +112,22 @@ Everything below is **built and working today** in the zero-config dev experienc
 
 ### Meetings
 
-- **Meetings + the Join button (human-agency rule).** When a scheduled meeting starts,
-  invited users get a toast and a persistent **Join Meeting** button. Your avatar is
-  **never** teleported automatically — only clicking Join seats you in the assigned
-  room (≤4 → Room A, ≤8 → Room B, else Room C). With Google Calendar connected, **Open
-  Meet** opens the Google Meet video link in a new tab.
+- **Scheduling.** Open **Meetings** or, for administrators, **Admin → Meetings**.
+  Choose specific colleagues on your current floor, **Just me**, or confirm
+  **Everyone in the office**. The organizer is included. Each colleague is listed
+  once, even with several tabs open. Remove unavailable recipients or wait for
+  them to return. Admins can also choose from the online list in the registered
+  room. This is a view of connected people, not an organization directory.
+- **Meeting rooms.** Pick a room by floor or use approximate seat capacity to
+  select one automatically. Rooms are shared. An office without meeting rooms
+  supports calendar-only meetings. At the scheduled time, invitees see a toast
+  and a **Join Meeting** button. Only clicking Join seats you. **Open Meet** opens
+  the video link when available.
+- **Delivery.** Office-wide meetings include people who join later. When Google
+  Calendar is connected, external guest invitations for this choice use known
+  addresses of online colleagues. The result reports the calendar outcome and
+  any omitted guests. A created event does not confirm delivery. If a reply is
+  lost, check the office and calendar before submitting again.
 - **Google Calendar integration.** Connect your calendar from the HUD; real meetings
   drive your status to `IN_MEETING` (source `CALENDAR`) and surface a Join link.
   Optional title-privacy mode shows "Busy" instead of event names.
@@ -124,9 +135,12 @@ Everything below is **built and working today** in the zero-config dev experienc
 ### Lounge mini-games
 
 - **8-Ball Pool**, **Ping-Pong**, **Tic-Tac-Toe**, **Connect Four** — walk up to a
-  station in the Lounge and press **E** to play. All server-authoritative. Pool offers
-  **vs AI** ("Pool Bot") or **group** (two humans, plus spectators). Games are pure
-  fun: opt-in, explicit, never move your avatar, never affect presence or HR.
+  starter station in the Lounge and press **E** to play. Pool offers **vs AI**
+  ("Pool Bot") or **group** (two people). Only players receive pool shots. A full
+  table shows a notice. Taking a seat sets
+  manual Focus. Games never move your avatar or check you in for attendance.
+  See [table location and access rules](docs/office-interactions.md) before
+  changing the layout.
 
 ### Identity, attendance & ops
 
@@ -148,7 +162,7 @@ Everything below is **built and working today** in the zero-config dev experienc
   plan, make a separate copy or restore a published version for editing.
   [Check the storage mode](docs/layout-storage.md) and export temporary work
   before a restart. Drafts and previews leave the live office unchanged.
-- **Admin console.** The ⚙ Admin button opens a modal (plain REST) to create events,
+- **Admin console.** The **Admin** button opens a dialog for administrators and local development to create events,
   schedule meetings, send broadcasts, and view the live roster.
 - **Auto-reconnect.** If the server restarts, the client shows a "Reconnecting…"
   banner and re-joins automatically with your identity — no refresh needed.
@@ -218,8 +232,25 @@ PixelOffice. Register the extra redirect URI
 
 PixelOffice **never talks to greytHR cloud directly** — all greytHR traffic (sign-in,
 attendance, profile) flows through one self-hosted **greytHR ESS client proxy** at
-`GREYTHR_CLIENT_URL`. PixelOffice forwards the password once, server-to-server, and
-keeps only the JWT it mints.
+`GREYTHR_CLIENT_URL`. PixelOffice forwards a password once per explicit submission.
+The browser uses the office JWT for the session. The server holds the proxy's
+opaque session handle in memory for attendance. A local cancellation cannot undo
+an operation the proxy has already accepted.
+
+**Upgrading the client.** Office sign-in no longer saves or prefills an employee
+number or password. Enter both at sign-in or use your browser's password manager.
+Deploy the matching client and server together. Retire older cached builds on
+all supported origins. Opening the updated app or public pages, even with a
+restored session or HR disabled, and signing out each attempt to remove the two
+obsolete app entries on that origin. This cleanup needs writable storage and a
+visit in each browser profile. It cannot reach other origins, devices or password
+managers. Administrators should handle any remaining shared workstations privately.
+
+**After expiry or an uncertain result.** Reconnect signs in and reads your
+status. If the result is unavailable, use **Check status** to ask again. A
+cached fallback cannot confirm a pending action. Once status is confirmed,
+review it before starting a new check-in with the current location choices or
+confirming a new check-out. The office never resubmits a previous action.
 
 | Variable | Default | Purpose |
 |---|---|---|
@@ -244,6 +275,19 @@ DATABASE_URL=postgres://pixeloffice:pixeloffice@localhost:5432/pixeloffice \
 REDIS_URL=redis://localhost:6379 \
 npm run dev                       # persist user profiles and Google Calendar grants
 ```
+
+### Layout availability
+
+Use [the registration and recovery guide](docs/layout-storage.md#process-registration-and-shutdown)
+when upgrading a database-backed office. Drain older versions before enabling
+publication. Each running process has one durable registration. A lost database
+connection cannot release it. After an unclean shutdown, verify the old process
+has stopped before removing its exact registration.
+
+Use `GET /api/ready` to decide whether to route office traffic. A configured
+database fallback serves a separate temporary office with a 503 readiness
+response. `GET /api/health` reports liveness and includes a `ready` flag.
+An intentional zero-config launch remains ready.
 
 ### Presence lifetime and upgrades
 
@@ -310,7 +354,7 @@ See [floor sync setup and migration](docs/SSID-FLOOR-SYNC.md) and
 | Variable | Default | Purpose |
 |---|---|---|
 | `SERVE_CLIENT` | `false` | Serve `client/dist` from Express on the API port (single-container deploy; the Docker image sets `true`). |
-| `API_RATE_LIMIT` / `API_RATE_WINDOW_MS` | `60` / `60000` | Token-bucket rate limit on `/api` per client IP (`GET /api/health` never throttled). |
+| `API_RATE_LIMIT` / `API_RATE_WINDOW_MS` | `60` / `60000` | Token-bucket rate limit on `/api` per client IP (health and readiness probes are never throttled). |
 | `TRUST_PROXY` | `false` | Set `true` behind a reverse proxy to trust `X-Forwarded-For` client IPs. |
 | `CORS_ORIGINS` | `https://pixeloffice.app,https://www.pixeloffice.app,http://localhost:5173,http://localhost:4173` | Comma-separated allowed browser origins for `/api`. Never wildcard in production. |
 
@@ -369,7 +413,7 @@ docker compose up -d
 ```
 
 The image builds the client, serves it from Express (`SERVE_CLIENT=true`), runs as the
-unprivileged `node` user, exposes `2567`, and has a `HEALTHCHECK` on `/api/health`.
+unprivileged `node` user, exposes `2567`, and has a `HEALTHCHECK` on `/api/ready`.
 
 ### Google Cloud VM deploy
 

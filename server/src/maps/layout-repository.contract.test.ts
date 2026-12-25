@@ -267,6 +267,52 @@ function contract(make: () => Promise<LayoutFixture>) {
     expect(await fixture.store.active()).toBeNull();
   });
 
+  test("allows shared draft work and identical receipt replay but only one process can publish", async (first, fixture) => {
+    await first.initialize(plan());
+    const a = publish();
+    const { receipt } = await first.publish(a, () => []);
+    const second = new VersionedLayouts(fixture.store);
+    const later = await second.initialize(plan());
+    expect(later.revision).toBe(2);
+    const prepare = vi.fn(() => []);
+    expect(await second.publish(a, prepare)).toEqual({ receipt, applied: false });
+    expect(await first.reconcile(a)).toEqual({ receipt, active: later });
+    await expect(second.publish({ ...a, expectedDraftRevision: 2 }, prepare))
+      .rejects.toMatchObject({ code: "OPERATION_CONFLICT" });
+    await second.save(plan("New"), 1);
+    const next = publish(2, 2);
+    for (const process of [first, second]) {
+      await expect(process.publish(next, prepare)).rejects.toMatchObject({ code: "MULTIPLE_PROCESSES" });
+    }
+    expect(prepare).not.toHaveBeenCalled();
+    await expect(second.releaseProcess()).rejects.toBeInstanceOf(LayoutStorageError);
+    second.stopWrites();
+    await expect(second.save(plan(), 2)).rejects.toBeInstanceOf(LayoutStorageError);
+    await expect(second.restore("hq", 1, 2)).rejects.toBeInstanceOf(LayoutStorageError);
+    await second.releaseProcess();
+    expect((await first.publish(next, prepare)).receipt.revision).toBe(3);
+    expect(prepare).toHaveBeenCalledOnce();
+    await expect(second.initialize(plan())).rejects.toBeInstanceOf(LayoutStorageError);
+    await expect(second.publish(next, prepare)).rejects.toBeInstanceOf(LayoutStorageError);
+  });
+
+  test("never assumes it is the owner when only a different token survives", async (first, fixture) => {
+    await Promise.all([first.initialize(plan()), first.initialize(plan())]);
+    const tokens = await fixture.store.transaction(tx => tx.registeredProcesses());
+    expect(tokens).toHaveLength(1);
+    const second = new VersionedLayouts(fixture.store);
+    await second.initialize(plan());
+    await fixture.store.transaction(tx => tx.removeProcess(tokens[0]));
+    const prepare = vi.fn(() => []);
+    await expect(first.publish(publish(), prepare)).rejects.toBeInstanceOf(LayoutStorageError);
+    expect(first.accepting).toBe(false);
+    second.stopWrites();
+    await second.releaseProcess();
+    await expect(first.initialize(plan())).rejects.toBeInstanceOf(LayoutStorageError);
+    await expect(first.publish(publish(), prepare)).rejects.toBeInstanceOf(LayoutStorageError);
+    expect(prepare).not.toHaveBeenCalled();
+  });
+
   test("requires valid revision counters and an operation ID", async repo => {
     await repo.initialize(plan());
     for (const n of [-1, 1.5, NaN, Infinity, 2 ** 53]) {
@@ -346,6 +392,85 @@ function gate() {
   const wait = new Promise<void>(done => { release = done; });
   return { wait, release };
 }
+
+it.skipIf(!live)("takes its baseline after a concurrent COMMIT and waits for registration acknowledgement", async () => {
+  const commit = gate(), release = gate(), newLock = gate(), ack = gate(), confirm = gate();
+  let mode = "setup";
+  const fixture = await postgresFixture(live!, client => ({
+    on: (_, fn) => client.on("error", fn),
+    off: (_, fn) => client.off("error", fn),
+    release: discard => client.release(discard),
+    async query<R extends QueryResultRow>(sql: string, values?: unknown[]) {
+      if (mode === "joining" && sql.includes("pg_advisory_xact_lock")) newLock.release();
+      if (mode === "writing" && sql === "COMMIT") {
+        mode = "joining";
+        commit.release();
+        await release.wait;
+        return client.query<R>(sql, values);
+      }
+      if (mode === "joining" && sql === "COMMIT") {
+        const result = await client.query<R>(sql, values);
+        mode = "ack";
+        ack.release();
+        await confirm.wait;
+        return result;
+      }
+      return client.query<R>(sql, values);
+    },
+  }));
+  try {
+    const first = new VersionedLayouts(fixture.store), second = new VersionedLayouts(fixture.store);
+    await first.initialize(plan());
+    await first.save(plan("Candidate"), 1);
+    mode = "writing";
+    const writing = first.publish(publish(2), () => []);
+    await commit.wait;
+    const opening = second.initialize(plan());
+    await newLock.wait;
+    expect(second.accepting).toBe(false);
+    release.release();
+    expect((await writing).receipt.revision).toBe(2);
+    await ack.wait;
+    expect(second.accepting).toBe(false);
+    await expect(first.publish(publish(2, 2), () => [])).rejects.toMatchObject({ code: "MULTIPLE_PROCESSES" });
+    confirm.release();
+    expect(await opening).toMatchObject({ revision: 2, name: "Candidate" });
+    expect(second.accepting).toBe(true);
+  } finally {
+    release.release();
+    confirm.release();
+    await fixture.close();
+  }
+}, 15_000);
+
+it.skipIf(!live)("a lost registration reply leaves the token in place and never grants admission", async () => {
+  let lose = false;
+  const fixture = await postgresFixture(live!, client => ({
+    on: (_, fn) => client.on("error", fn),
+    off: (_, fn) => client.off("error", fn),
+    release: discard => client.release(discard),
+    async query<R extends QueryResultRow>(sql: string, values?: unknown[]) {
+      const result = await client.query<R>(sql, values);
+      if (sql === "COMMIT" && lose) {
+        lose = false;
+        throw new Error("Lost acknowledgement");
+      }
+      return result;
+    },
+  }));
+  try {
+    const first = new VersionedLayouts(fixture.store), second = new VersionedLayouts(fixture.store);
+    await first.initialize(plan());
+    lose = true;
+    await expect(second.initialize(plan())).rejects.toMatchObject({ uncertain: true });
+    expect(second.accepting).toBe(false);
+    await expect(second.initialize(plan())).rejects.toBeInstanceOf(LayoutStorageError);
+    second.stopWrites();
+    await expect(second.releaseProcess()).rejects.toBeInstanceOf(LayoutStorageError);
+    expect(await fixture.store.transaction(tx => tx.registeredProcesses())).toHaveLength(2);
+    await expect(first.publish(publish(), () => [])).rejects.toMatchObject({ code: "MULTIPLE_PROCESSES" });
+  } finally { await fixture.close(); }
+});
 
 it.skipIf(!live).each(["committed", "rolled back"])(
   "serializes recovery after a lost acknowledgement when the server %s", async outcome => {

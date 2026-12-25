@@ -1,11 +1,26 @@
 import { describe, expect, it } from "vitest";
-import { buildDefaultBuilding, PresenceState, type PlayerSnapshot } from "@pixeloffice/shared";
+import { buildDefaultBuilding, PresenceState, type ActiveGame, type PlayerSnapshot } from "@pixeloffice/shared";
 import { Store } from "./state";
 
 const self: PlayerSnapshot = {
   sessionId: "one", userId: "local", name: "Local", department: "Design", avatarId: "ruby",
   dir: "up", x: 3, y: 4, presence: PresenceState.AVAILABLE, source: "SYSTEM",
 };
+
+it("drops a vacated table and ignores game snapshots for unrelated seats", () => {
+  const store = new Store(self.sessionId);
+  const game = {
+    id: "lounge:pool", type: "pool" as const, status: "waiting" as const, score1: 0, score2: 0,
+    player1: self, player2: null, winnerSessionId: null, state: null,
+  };
+  const frames: (ActiveGame | null)[] = [];
+  store.subscribeGame(frame => frames.push(frame));
+  store.setGame(game);
+  store.setGame({ ...game, id: "another", player1: { ...self, sessionId: "other" } });
+  expect(frames).toEqual([null, game]);
+  store.setGame({ ...game, status: "idle", player1: null });
+  expect(frames).toEqual([null, game, null]);
+});
 
 describe("meeting seat confirmation", () => {
   it("preserves a confirmed seat through same-ID edits, including conversion to calendar only", () => {
@@ -165,5 +180,46 @@ describe("accepted floor snapshots", () => {
     store.welcome(welcome);
     expect(store.get().floor).toBeNull();
     expect(store.get().selfArea).toBeNull();
+  });
+});
+
+describe("game updates", () => {
+  const base: ActiveGame = {
+    id: "east", type: "ping-pong", player1: { sessionId: "one", name: "First", avatarId: "ruby" },
+    player2: { sessionId: "two", name: "Second", avatarId: "slate" }, score1: 0, score2: 0,
+    winnerSessionId: null, state: null, status: "playing",
+  };
+
+  it("delivers frames directly and drops the last local reference on departure", () => {
+    const store = new Store("one");
+    let general = 0, overlays = 0;
+    store.subscribe(() => general++);
+    const remove = store.subscribeGame(() => overlays++);
+    for (let i = 0; i < 500; i++) store.setGame({ ...base });
+    expect(overlays).toBe(501); // includes the initial empty view
+    expect(general).toBe(0);
+    store.setGame({ ...base, id: "other", player1: null });
+    expect(overlays).toBe(501);
+    remove();
+    const current: (ActiveGame | null)[] = [];
+    store.subscribeGame(game => current.push(game));
+    store.setGame({ ...base, player1: null, status: "waiting" });
+    expect(current).toEqual([base, null]);
+    expect(overlays).toBe(501);
+    expect(general).toBe(0);
+  });
+
+  it("ignores unrelated snapshots from earlier servers and retains the remaining seat", () => {
+    const store = new Store("two");
+    const current: (ActiveGame | null)[] = [];
+    store.subscribeGame(game => current.push(game));
+    for (let i = 0; i < 60; i++) {
+      store.setGame({ ...base, id: "table-" + i, status: "idle", player1: null, player2: null });
+    }
+    store.setGame(base);
+    const waiting: ActiveGame = { ...base, player1: base.player2, player2: null, status: "waiting" };
+    store.setGame(waiting);
+    store.setGame({ ...base, player1: null, player2: null, status: "idle" });
+    expect(current).toEqual([null, base, waiting, null]);
   });
 });

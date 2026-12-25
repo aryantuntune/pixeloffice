@@ -1,5 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { buildDefaultBuilding } from "@pixeloffice/shared";
+import { blankOffice } from "./floor-edits";
 import { PlanSurface } from "./surface";
 
 afterEach(() => { vi.unstubAllGlobals(); });
@@ -34,5 +35,82 @@ it("rebuilds the selected floor when game artwork returns without resetting the 
   view.refreshArtwork();
   expect(drawImage.mock.calls.length).toBe(ground.width * ground.height + ground.walls.length + ground.furniture.length);
   expect(view.tileAt(point)).toEqual(before);
+  view.destroy();
+});
+
+function walkSurface() {
+  let paint!: FrameRequestCallback;
+  let resize!: () => void;
+  const translate = vi.fn();
+  const tile = vi.fn();
+  const ctx = {
+    setTransform: vi.fn(), clearRect: vi.fn(), translate, drawImage: vi.fn(),
+    fillRect: vi.fn(), strokeRect: vi.fn(),
+  };
+  vi.stubGlobal("document", { createElement: () => ({ getContext: () => ctx }) });
+  vi.stubGlobal("window", { devicePixelRatio: 2 });
+  vi.stubGlobal("ResizeObserver", class {
+    constructor(callback: () => void) { resize = callback; }
+    observe() {}
+    disconnect() {}
+  });
+  vi.stubGlobal("requestAnimationFrame", (run: FrameRequestCallback) => { paint = run; return 1; });
+  vi.stubGlobal("cancelAnimationFrame", () => {});
+  const controls = [
+    { offsetLeft: 8, offsetTop: 350, offsetWidth: 116, offsetHeight: 42 },
+    { offsetLeft: 180, offsetTop: 302, offsetWidth: 132, offsetHeight: 90 },
+  ];
+  const canvas = {
+    clientWidth: 320, clientHeight: 400, getContext: () => ctx,
+    parentElement: { querySelectorAll: () => controls },
+  };
+  const view = new PlanSurface(canvas as unknown as HTMLCanvasElement, () => null, tile);
+  const floor = blankOffice("qa", "Office", { name: "Lobby", width: 35, height: 27 }).floors[0];
+  view.setFloor(floor);
+  function render(p: { x: number; y: number }) {
+    view.refresh({ guides: new Set(), marker: p });
+    paint(0);
+    const [left, top] = translate.mock.calls.at(-1)!;
+    const size = Math.round(parseFloat(tile.mock.calls.at(-1)![0]) * 32 / 100);
+    return { x: left + size * (p.x + .5), y: top + size * (p.y + .5) };
+  }
+  return { view, canvas, controls, render, resize: () => resize() };
+}
+
+it.each([12, 22])("keeps the marker clear of both bottom controls at column %i", x => {
+  const { view, render, controls } = walkSurface();
+  const point = { x, y: 22 };
+  for (let i = 0; i < 3; i++) view.zoom(true);
+  const center = render(point);
+  expect(center.y).toBeLessThan(controls[1].offsetTop);
+  for (let i = 0; i < 6; i++) {
+    view.zoom(true);
+    const { x, y } = render(point);
+    expect(x).toBeGreaterThan(0);
+    expect(x).toBeLessThan(320);
+    expect(y).toBeGreaterThan(0);
+    expect(y).toBeLessThan(controls[1].offsetTop);
+  }
+  view.destroy();
+});
+
+it("allows a manual pan and recovers a hidden marker after a resize, step or blocked move", () => {
+  const { view, render, canvas, resize } = walkSurface();
+  const point = { x: 17, y: 13 };
+  view.zoom(true);
+  render(point);
+  view.pan(310, 0);
+  expect(render(point).x).toBeGreaterThan(320);
+  view.reveal(point);
+  expect(Math.abs(render(point).x - 160)).toBeLessThanOrEqual(.5);
+  view.pan(-310, 0);
+  const next = { x: 18, y: 13 };
+  expect(Math.abs(render(next).x - 160)).toBeLessThanOrEqual(.5);
+  view.pan(0, 300);
+  canvas.clientHeight = 180;
+  resize();
+  const afterResize = render(next);
+  expect(afterResize.y).toBeGreaterThan(0);
+  expect(afterResize.y).toBeLessThan(180);
   view.destroy();
 });

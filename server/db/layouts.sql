@@ -32,3 +32,9 @@ CREATE TABLE IF NOT EXISTS office_layout_receipts (
   base_revision   bigint NOT NULL CHECK (base_revision > 0),
   revision        bigint UNIQUE NOT NULL CHECK (revision = base_revision + 1)
 );
+
+-- One random token per process that may still be serving this layout. No
+-- expiry. Release only after a verified drain or explicit offline cleanup.
+CREATE TABLE IF NOT EXISTS office_layout_processes (
+  token uuid PRIMARY KEY
+);

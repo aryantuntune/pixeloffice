@@ -15,11 +15,12 @@ const { unpack } = createRequire(local.resolve("@colyseus/core"))("msgpackr");
 const { decode } = local(join(dirname(local.resolve("colyseus.js/package.json")), "lib/msgpack/index.js"));
 const board = "Engineering";
 const base = { id: "a", version: 1 };
+const cursor = { attemptId: 0xffffffff, operationId: 0xfffffffe, epoch: 0xfffffffd, revision: 0xfffffffc };
 
 function fromBrowser(elements: WhiteboardElement[]) {
   let frame!: ArrayBuffer;
   const connection = { send: (buf: ArrayBuffer) => { frame = buf; } };
-  Room.prototype.send.call({ connection } as unknown as Room, C2S.WHITEBOARD_UPDATE, { board, elements });
+  Room.prototype.send.call({ connection } as unknown as Room, C2S.WHITEBOARD_UPDATE, { board, ...cursor, elements });
   expect(frame.byteLength).toBeLessThanOrEqual(BOARD_LIMITS.frameBytes);
   // ROOM_DATA + fixstr header + the ASCII type.
   return unpack(new Uint8Array(frame, 2 + C2S.WHITEBOARD_UPDATE.length));
@@ -66,6 +67,23 @@ describe("whiteboard transport boundary", () => {
     expect(() => localBoardChunks(Array(8_001).fill(base))).toThrow("capacity");
   });
 
+  it("fits receipts for both a full ID count and the largest allowed data frame with counters", () => {
+    const max = padded(BOARD_LIMITS.elementBytes);
+    const rest = padded(BOARD_LIMITS.frameBytes - BOARD_LIMITS.envelopeBytes - BOARD_LIMITS.elementBytes, "b");
+    const tiny = Array.from({ length: 2_000 }, (_, i) => ({ id: "shape-" + i, version: 1 }));
+    for (const batch of [tiny, [max, rest]]) {
+      const store = new WhiteboardService();
+      const request = fromBrowser(batch);
+      expect(request).toMatchObject(cursor);
+      const { canonical } = store.commit(board, request.elements, true);
+      const type = S2C.WHITEBOARD_ACK;
+      const ack = { ...cursor, board, action: "update", result: "applied", duplicate: true, elements: canonical };
+      const frame = getMessageBytes.raw(Protocol.ROOM_DATA, type, ack);
+      expect(frame.byteLength).toBeLessThanOrEqual(BOARD_LIMITS.frameBytes);
+      expect(decode(Uint8Array.from(frame).buffer, 2 + type.length)).toEqual({ ...ack, elements: batch });
+    }
+  });
+
   it("measures per-element and combined UTF-8 and MessagePack ceilings with the envelope", () => {
     const max = padded(BOARD_LIMITS.elementBytes);
     const rest = padded(BOARD_LIMITS.frameBytes - BOARD_LIMITS.envelopeBytes - BOARD_LIMITS.elementBytes, "b");
@@ -83,7 +101,7 @@ describe("whiteboard transport boundary", () => {
     expect(chunks.length).toBeLessThanOrEqual(MAX_BOARD_CHUNKS);
     const type = S2C.WHITEBOARD_STATE_CHUNK;
     for (const [chunkIndex, elements] of chunks.entries()) {
-      const frame = getMessageBytes.raw(Protocol.ROOM_DATA, type, { board, chunkIndex, totalChunks: chunks.length, elements });
+      const frame = getMessageBytes.raw(Protocol.ROOM_DATA, type, { board, ...cursor, chunkIndex, totalChunks: chunks.length, elements });
       expect(frame.byteLength).toBeLessThanOrEqual(BOARD_LIMITS.frameBytes);
       expect(decode(Uint8Array.from(frame).buffer, 2 + type.length).elements).toEqual([items[chunkIndex]]);
     }

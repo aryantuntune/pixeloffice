@@ -73,8 +73,54 @@ describe("gracefulShutdown", () => {
     await gracefulShutdown(deps);
 
     expect(httpClose).toHaveBeenCalledTimes(1);
+    expect(exit).toHaveBeenCalledWith(1);
+  });
+
+  it("gates admissions, confirms both drains and unregisters before the pool closes", async () => {
+    const order: string[] = [];
+    const { deps, exit } = makeDeps({
+      layouts: {
+        async beginDrain() { order.push("stop"); },
+        transportDrained() { order.push("confirm"); return true; },
+        async releaseAfterDrain() { order.push("release"); },
+      },
+      gameServer: { async gracefullyShutdown() { order.push("rooms"); } },
+      httpServer: { close(cb) {
+        order.push("http");
+        cb?.(Object.assign(new Error(), { code: "ERR_SERVER_NOT_RUNNING" }));
+      } },
+      closables: [{ end: () => order.push("pool") }],
+    });
+    await gracefulShutdown(deps);
+    expect(order).toEqual(["stop", "rooms", "confirm", "http", "release", "pool"]);
     expect(exit).toHaveBeenCalledWith(0);
   });
+
+  it.each(["settle", "throw", "missing callback", "http", "deadline", "release"])(
+    "leaves registration alone if the drain is uncertain at %s and closes resources", async fault => {
+      let deadline!: () => void;
+      const release = vi.fn(async () => { if (fault === "release") throw Error(); });
+      const end = vi.fn();
+      const { deps, exit } = makeDeps({
+        layouts: {
+          async beginDrain() { if (fault === "settle") throw Error(); },
+          transportDrained: () => fault !== "missing callback",
+          releaseAfterDrain: release,
+        },
+        gameServer: { async gracefullyShutdown() {
+          if (fault === "deadline") deadline();
+          if (fault === "throw") throw Error();
+        } },
+        setTimer: fn => { deadline = fn; return {}; },
+        httpServer: { close: cb => cb?.(fault === "http" ? new Error() : undefined) },
+        closables: [{ end }],
+      });
+      await gracefulShutdown(deps);
+      expect(release).toHaveBeenCalledTimes(fault === "release" ? 1 : 0);
+      expect(end).toHaveBeenCalledOnce();
+      expect(exit).toHaveBeenLastCalledWith(1);
+    },
+  );
 
   it("arms a failsafe timer that force-exits on the deadline", async () => {
     let fired: (() => void) | null = null;
