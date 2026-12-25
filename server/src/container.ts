@@ -72,7 +72,7 @@ import {
 } from "./location/ssid-floor";
 import { SessionFloorSync, type FloorSyncService } from "./location/floor-sync.service";
 import { OfficePoolGames, type PoolGames } from "./games/pool/pool-matches";
-import { TimedPoolOpponent, poolDifficulty } from "./games/pool/pool-opponent";
+import { FairPoolOpponent, poolDifficulty } from "./games/pool/pool-opponent";
 import { OfficeTableGames, type TableGames } from "./games/paired-tables";
 import type { OfficeRoom } from "./rooms/office.room";
 
@@ -132,7 +132,10 @@ const livekitEnabled = Boolean(
   process.env.LIVEKIT_URL && process.env.LIVEKIT_API_KEY && process.env.LIVEKIT_API_SECRET,
 );
 const calls = new CallService({ maxParticipants: livekitEnabled ? 12 : 4 });
-const poolOpponent = new TimedPoolOpponent(poolDifficulty(process.env.POOL_AI_DIFFICULTY));
+const poolOpponent = new FairPoolOpponent(run => {
+  const task = setImmediate(run);
+  return { clear: () => clearImmediate(task) };
+}, poolDifficulty(process.env.POOL_AI_DIFFICULTY));
 const poolGames: PoolGames = new OfficePoolGames(poolOpponent);
 
 // Boot resolves the optional database before a room or route reads geometry.

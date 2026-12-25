@@ -2,6 +2,9 @@ import type { Client } from "colyseus";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { POOL_AI_SESSION_ID, S2C, type ActiveGame, type PoolState } from "@pixeloffice/shared";
 import { container, initContainer } from "../container";
+import { FairPoolOpponent } from "../games/pool/pool-opponent";
+import { OfficePoolGames } from "../games/pool/pool-matches";
+import { manual } from "../games/pool/manual-queue.fixture";
 import { OfficeRoom } from "./office.room";
 
 const gameId = "lounge:pool";
@@ -10,9 +13,13 @@ const client = (sessionId: string) => ({ sessionId, send: vi.fn() }) as unknown 
 const a = client("alice"), b = client("bob");
 let room: OfficeRoom;
 let game: ActiveGame;
+let io: ReturnType<typeof manual>;
 
 beforeAll(() => initContainer({}));
 beforeEach(async () => {
+  io = manual();
+  const games = new OfficePoolGames(new FairPoolOpponent(io.defer, "medium"));
+  vi.spyOn(container.poolGames, "create").mockImplementation((wait, send) => games.create(wait, send));
   room = new OfficeRoom();
   room.setPatchRate(null);
   room.onCreate();
@@ -64,10 +71,33 @@ describe("pool transitions in the room", () => {
     expect(clear).not.toHaveBeenCalled();
     expect(room["pools"].seat(a.sessionId)).toBe(gameId);
     fire();
+    expect(game.turnId).toBe(turnId);
+    expect(io.flush()).toBeGreaterThan(1);
     expect(game.turnId).not.toBe(turnId);
     const after = game.state;
     fire();
+    expect(io.flush()).toBe(0);
     expect(game.state).toBe(after);
+  });
+
+  it("keeps a solo replay with the seated human and cancels work after the delay fires", () => {
+    const gameUpdate = ([type]: unknown[]) => type === S2C.GAME_UPDATE;
+    const stranger = vi.mocked(b.send);
+    const human = vi.mocked(a.send);
+    stranger.mockClear();
+    human.mockClear();
+    const { fire, clear } = solo();
+    expect(human.mock.calls.filter(gameUpdate)).toHaveLength(2);
+    expect(game.state).not.toHaveProperty("trajectory");
+    expect(stranger.mock.calls.filter(gameUpdate)).toHaveLength(0);
+    fire();
+    room["handleJoinGame"](b, { gameId });
+    const rack = game.state;
+    expect(io.flush()).toBe(0);
+    expect(clear).toHaveBeenCalledOnce();
+    expect(room["pools"].seat(b.sessionId)).toBe(gameId);
+    expect(game.state).toBe(rack);
+    expect(game.vsAi).toBe(false);
   });
 
   it("accepts a single in-place switch without transient leave, re-lock or second seat", () => {
@@ -204,6 +234,7 @@ describe("pool transitions in the room", () => {
     }
     const before = structuredClone(game);
     fire();
+    io.flush();
     expect(game).toEqual(before);
     expect([...room["pools"].occupied()]).toEqual(reason === "disposal" ? [] : [before]);
   });

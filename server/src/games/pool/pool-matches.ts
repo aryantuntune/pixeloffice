@@ -168,13 +168,14 @@ class RoomPools implements PoolMatches {
   private planTurn(table: Table, state: PoolState): void {
     const { game } = table;
     const turn = game.turnId;
-    table.seed = (table.seed + 0x9e3779b1) | 0;
-    const pending = this.opponent.plan(state, table.seed, this.wait, shot => {
+    const seed = (table.seed + 0x9e3779b1) | 0;
+    const pending = this.opponent.plan(state, seed, this.wait, shot => {
       if (this.disposed || this.tables.get(game.id) !== table || table.pending !== pending) return;
       table.pending = undefined;
       if (game.turnId !== turn || game.state !== state || game.status !== "playing" ||
           !game.vsAi || game.player2?.sessionId !== POOL_AI_SESSION_ID ||
           state.currentTurn !== POOL_AI_SESSION_ID) return;
+      table.seed = seed;
       this.shoot(table, POOL_AI_SESSION_ID, shot);
     });
     table.pending = pending;
