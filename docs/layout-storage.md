@@ -106,6 +106,15 @@ If the map is unavailable, select **Retry loading** to read the published plan a
 
 New clients include the accepted `floorId` and `layoutRevision` on `MOVE`. The server rejects a delayed step after a crossing or publication even when those coordinates are walkable. A correction marked `supersededBy` cannot rewind steps taken after receiving that server baseline. A normal correction or explicit seat change still takes effect. Older clients omitting the new fields retain their original walkability and distance checks. Refresh those tabs to pick up the extra protection.
 
+### Upgrading connected offices
+
+Roll out the client, HTTP maps API and WebSocket room as a matched release. If they are deployed separately, drain old room connections and update both server paths before serving the new client. Have users reconnect and refresh old tabs. Keep publication disabled during the switch. On rollback, restore the matching set and reconnect.
+
+- A versioned room and HTTP response must agree on plan ID and revision. A completely unversioned legacy pair can still load its original geometry.
+- The intermediate server that returned a revision from `GET /api/maps/active` but omitted it from `WELCOME.building` is **incompatible with the new client**. It is indistinguishable from a stale room paired with a newer map. Even a matching plan ID and floor list cannot prove that walls and seats match.
+- If **Map unavailable** persists after Retry, check the room and HTTP versions. Retry only rereads HTTP. It cannot supply a missing room revision. Finish the deployment and reconnect to receive a matching room snapshot.
+
+
 ## Write and recovery contract
 
 1. Load the current draft revision and active office revision.

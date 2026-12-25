@@ -538,6 +538,36 @@ describe("versioned floor handoff", () => {
     expect(store.self()?.floorId).toBe("floor-2");
   });
 
+  it("keeps the map unavailable when only HTTP knows the revision, including on retry", async () => {
+    const { store, view, loads, rebuild, scene, onUnavailable } = fixture(true);
+    // The intermediate release included the right plan ID and floors in
+    // WELCOME, but only /active carried a revision. A newer HTTP server
+    // paired with a lagging room looks exactly the same.
+    const { id, name, floors } = overview(3);
+    store.welcome({
+      building: { id, name, floors }, self: player("self"), players: [], events: [], meeting: null,
+    });
+    for (const reason of ["welcome", "retry"] as const) {
+      const request = view.show(reason);
+      loads.at(-1)!.resolve(office, 3);
+      await request;
+      expect(store.get().building?.revision).toBeUndefined();
+      expect(onUnavailable).toHaveBeenLastCalledWith(true);
+      expect(store.get().floor).toBeNull();
+      expect(localStep(store, move)).toBeNull();
+      expect(scene["floorPending"]).toBe(true);
+      expect(rebuild).not.toHaveBeenCalled();
+    }
+    expect(loads).toHaveLength(2);
+    // Only a new room baseline can establish which revision is safe.
+    expect(receivePublication(store, publish(3))).toBe(true);
+    const next = view.show("publication");
+    loads[2].resolve(office, 3);
+    await next;
+    expect(rebuild).toHaveBeenCalledOnce();
+    expect(localStep(store, move)).toMatchObject({ layoutRevision: 3 });
+  });
+
   it("still accepts an unversioned map change on a legacy connection", async () => {
     const { view, store, loads } = fixture(true);
     expect(receivePublication(store, { activeBuildingId: "other" })).toBe(true);
