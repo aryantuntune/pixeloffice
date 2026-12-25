@@ -18,6 +18,8 @@ const expectations = {
   "src/auth/calendar/owned-calendar-grants.postgres.test.ts": [
     "installs both reviewed migrations while preserving the unchanged exact authority schema attestation",
     "skips orphan candidates with a bounded cursor and never reattaches an old grant after fresh admission",
+    "proves exact unexpired owner intent without mutating the real durable grant row",
+    "invokes the real mutation fence only for matched changes and refuses a retired owner before any write",
     "atomically binds accepted grants to stable subject and latest owner-specific intent, denies stale disconnect",
     "atomically excludes disabled and superseded authority revisions from grants and paged index",
     "rolls back a real grant write when the initiating owner retires before commit dispatch",

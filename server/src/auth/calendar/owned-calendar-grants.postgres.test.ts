@@ -124,6 +124,7 @@ describe.skipIf(!configured)("disposable PostgreSQL owned Calendar grant contrac
     expect(await store.readGrant(first)).toBeNull();
     expect(await store.status(old)).toEqual({kind:"denied"});
     expect(await store.install(old,pending.id,token2)).toEqual({kind:"denied"});
+    expect(await store.intentCurrent(old,pending.id)).toBe(false);
     expect(await store.retireGrant(first,accepted!.version)).toBe(false);
     const orphan=await store.connectedSubjects(null,1);
     expect(orphan).toEqual({subjects:[],next:first});
@@ -134,6 +135,7 @@ describe.skipIf(!configured)("disposable PostgreSQL owned Calendar grant contrac
     expect(await store.readGrant(first)).toBeNull();
     expect(await store.status(old)).toEqual({kind:"denied"});
     expect(await store.install(old,pending.id,token2)).toEqual({kind:"denied"});
+    expect(await store.intentCurrent(old,pending.id)).toBe(false);
     expect(ok(await store.status(fresh))).toEqual({connected:false,version:null});
     const reconnect=intent();ok(await store.begin(fresh,null,reconnect));ok(await store.install(fresh,reconnect.id,token2));
     expect((await store.readGrant(first))?.refreshToken).toBe(token2.refreshToken);
@@ -141,22 +143,74 @@ describe.skipIf(!configured)("disposable PostgreSQL owned Calendar grant contrac
     expect(await store.retireGrant(first,accepted!.version)).toBe(false);
   }), 20000);
 
+  it("proves exact unexpired owner intent without mutating the real durable grant row", () => fixture(async (store, authority, pool, schema) => {
+    const access=await authority.recordVerifiedAdmission(member), a=owner(access), b=owner(access);
+    const old=intent(), started=ok(await store.begin(a,null,old));
+    const snapshot=async()=>(await pool.query('SELECT * FROM "'+schema+'".office_calendar_grants WHERE subject=$1',[member])).rows;
+    const before=await snapshot();
+    expect(await store.intentCurrent(a,old.id)).toBe(true);
+    expect(await store.intentCurrent(b,old.id)).toBe(false);
+    expect(await store.intentCurrent(a,newId())).toBe(false);
+    expect(await snapshot()).toEqual(before);
+    const newer=intent();ok(await store.begin(b,started.version,newer));
+    expect(await store.intentCurrent(a,old.id)).toBe(false);
+    expect(await store.intentCurrent(b,newer.id)).toBe(true);
+    // Synthetic fixture only, representing a persisted attempt whose wall
+    // expiry has elapsed. The subsequent proof must not mutate or revive it.
+    await pool.query('UPDATE "'+schema+'".office_calendar_grants SET intent_expires_ms=$2::bigint WHERE subject=$1',[member,now()-1]);
+    const expired=await snapshot();
+    expect(await store.intentCurrent(b,newer.id)).toBe(false);
+    expect(await snapshot()).toEqual(expired);
+  }),20000);
+
+  it("invokes the real mutation fence only for matched changes and refuses a retired owner before any write", () => fixture(async (store, authority, pool, schema) => {
+    const access=await authority.recordVerifiedAdmission(member), a=owner(access), b=owner(access);
+    const first=intent(), second=intent();
+    let matched=0;
+    const fence=()=>{matched++;return true;};
+    const empty=await store.disconnect(a,null,fence);
+    expect(ok(empty)).toEqual({connected:false,version:null});expect(matched).toBe(0);
+    const started=ok(await store.begin(a,null,first,fence));expect(matched).toBe(1);
+    expect((await store.begin(b,null,second,fence)).kind).toBe("conflict");expect(matched).toBe(1);
+    expect((await store.install(b,first.id,token1,fence)).kind).toBe("conflict");expect(matched).toBe(1);
+    const snapshot=async()=>(await pool.query('SELECT * FROM "'+schema+'".office_calendar_grants WHERE subject=$1',[member])).rows;
+    const pending=await snapshot();
+    expect(await store.install(a,first.id,token1,()=>false)).toEqual({kind:"denied"});
+    expect(await snapshot()).toEqual(pending);
+    const connected=ok(await store.install(a,first.id,token1,fence));expect(matched).toBe(2);
+    expect((await store.disconnect(b,started.version,fence)).kind).toBe("conflict");expect(matched).toBe(2);
+    let active=true;
+    const c=owner(access,()=>active);
+    const beforeDisconnect=await snapshot();
+    expect(await store.disconnect(c,connected.version,()=>{active=false;return true;})).toEqual({kind:"denied"});
+    expect(await snapshot()).toEqual(beforeDisconnect);
+    const removed=ok(await store.disconnect(b,connected.version,fence));expect(matched).toBe(3);
+    expect(removed.connected).toBe(false);
+    expect(ok(await store.disconnect(a,removed.version,fence))).toEqual(removed);expect(matched).toBe(3);
+  }),20000);
+
   it("atomically binds accepted grants to stable subject and latest owner-specific intent, denies stale disconnect", () => fixture(async (store, authority, pool, schema) => {
     const access = await authority.recordVerifiedAdmission(member);
     const a = owner(access), b = owner(access), other = owner(await authority.recordVerifiedAdmission(member2));
     expect(ok(await store.status(a))).toEqual({ connected: false, version: null });
     const first = intent(), firstStatus = ok(await store.begin(a, null, first));
     expect(firstStatus.connected).toBe(false);
+    expect(await store.intentCurrent(a,first.id)).toBe(true);
+    expect(await store.intentCurrent(b,first.id)).toBe(false);
     expect((await store.install(b, first.id, token1)).kind).toBe("conflict");
     const second = intent();
     expect((await store.begin(b, null, second)).kind).toBe("conflict");
     const secondStatus = ok(await store.begin(b, firstStatus.version, second));
     expect(secondStatus.version).not.toBe(firstStatus.version);
+    expect(await store.intentCurrent(a,first.id)).toBe(false);
+    expect(await store.intentCurrent(b,second.id)).toBe(true);
+    expect(await store.intentCurrent(other,second.id)).toBe(false);
     expect(await store.cancelIntent({ subject: member, revision: access.revision, loginId: a.officeLoginId,id:first.id })).toBe(false);
     expect((await store.install(a, first.id, token1)).kind).toBe("conflict");
     expect((await store.install(other, second.id, token1)).kind).toBe("conflict");
     const accepted = ok(await store.install(b, second.id, token1));
     expect(accepted.connected).toBe(true);
+    expect(await store.intentCurrent(b,second.id)).toBe(false);
     expect(ok(await store.status(a))).toEqual(accepted);
     expect((await store.install(b, second.id, token1)).kind).toBe("conflict");
     const original = await store.readGrant(member);
