@@ -8,6 +8,7 @@ export interface MediaTransport {
   addCamera(track: MediaStreamTrack): Promise<void>;
   sync?(track: MediaStreamTrack): Promise<void>;
   ready?(track: MediaStreamTrack): boolean;
+  failedPeer?(id: string): boolean;
   close(): void;
 }
 

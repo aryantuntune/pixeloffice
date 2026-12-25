@@ -23,10 +23,16 @@ it("relays only current call admissions and cannot leave a replacement membershi
       await room.onJoin(p, { name: p.sessionId, department: "Design", avatarId: "ruby" });
     }
     room.clock.tick();
-    room["handleCallInvite"](alice, { to: "bob", kind: "video" });
+    room["handleCallInvite"](alice, { to: "bob", kind: "video", pageGeneration: 2 });
     const { callId } = latest(a);
-    room["handleCallAnswer"](bob, { callId, answer: "accept" });
-    room["handleCallInvite"](alice, { to: "carol", kind: "video" });
+    expect(latest(a).pageGeneration).toBe(2);
+    expect(latest(b).pageGeneration).toBeUndefined();
+    room["handleCallAnswer"](bob, { callId, answer: "accept", pageGeneration: 7 });
+    expect(latest(a).pageGeneration).toBeUndefined();
+    expect(latest(b).pageGeneration).toBe(7);
+    room["handleCallInvite"](alice, { to: "carol", kind: "video", pageGeneration: -3 });
+    expect(latest(a).pageGeneration).toBeUndefined();
+    expect(latest(b).pageGeneration).toBeUndefined();
     const pair = latest(b);
     const fromMembership = pair.participants.find(p => p.sessionId === "alice")!.membership;
     const toMembership = pair.participants.find(p => p.sessionId === "bob")!.membership;

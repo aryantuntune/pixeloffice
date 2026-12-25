@@ -33,7 +33,7 @@ class FakeRoom {
 vi.mock("livekit-client", () => ({
   Room: FakeRoom,
   RoomEvent: {
-    Disconnected: "disconnected", ParticipantDisconnected: "departed",
+    Disconnected: "disconnected", ParticipantDisconnected: "departed", ParticipantConnected: "arrived",
     TrackPublished: "published", TrackSubscribed: "subscribed", TrackUnsubscribed: "unsubscribed",
   },
   Track: { Source: { Microphone: "microphone", Camera: "camera" } },
@@ -183,6 +183,42 @@ describe("configured call service", () => {
     expect(manager.currentCallId()).toBeNull();
     expect(room.events.size).toBe(0);
   });
+
+  it.each(["changed", "removed", "no-tracks", "departed"])(
+    "quarantines a provider participant after %s until a distinct instance arrives", async path => {
+      const { manager, events } = setupManager();
+      await manager.join("c", "audio", "self");
+      const room = FakeRoom.instances[0];
+      const roster = (membership: string) => [{ sessionId: "b", name: "Other", membership }];
+      const publication = () => ({
+        track: { mediaStreamTrack: new FakeTrack() }, isDesired: true, setSubscribed: vi.fn(),
+      });
+      const pub = publication();
+      const p = { identity: "b", trackPublications: new Map<string, typeof pub>() };
+      if (path !== "no-tracks") p.trackPublications.set("audio", pub);
+      manager.setPeers(roster("old"));
+      room.remoteParticipants.set("b", p);
+      room.events.get("arrived")!();
+      const count = path === "no-tracks" ? 0 : 1;
+      expect(events.onRemoteStream).toHaveBeenCalledTimes(count);
+      if (path === "removed") manager.setPeers([]);
+      if (path === "departed") room.events.get("departed")!(p);
+      manager.setPeers(roster("new"));
+      p.trackPublications.set("audio", pub);
+      room.events.get("subscribed")!();
+      expect(pub.setSubscribed).toHaveBeenCalledWith(false);
+      expect(events.onRemoteGone).toHaveBeenCalledTimes(count);
+      expect(events.onRemoteStream).toHaveBeenCalledTimes(count);
+      const current = publication();
+      room.remoteParticipants.set("b", { identity: "b", trackPublications: new Map([["audio", current]]) });
+      room.events.get("arrived")!();
+      room.events.get("departed")!(p);
+      expect(events.onRemoteGone).toHaveBeenCalledTimes(count);
+      expect(events.onRemoteStream).toHaveBeenCalledTimes(count + 1);
+      expect(events.onRemoteStream.mock.calls.at(-1)![1].getTracks()).toEqual([current.track.mediaStreamTrack]);
+      manager.leave();
+    },
+  );
 
   it("stops a timed-out toggle and disposes its late result", async () => {
     media.preferences.set("pixeloffice.mic.enabled", "false");

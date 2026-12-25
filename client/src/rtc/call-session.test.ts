@@ -17,6 +17,42 @@ function state(sequence?: number, membership?: string, callId = "room"): CallSta
 }
 
 describe("admitted calls", () => {
+  it("retires a late admission while hidden or restored and requires a matching fresh action", () => {
+    const { session, manager, events } = setup();
+    const send = vi.fn();
+    session.request(send);
+    session.suspend();
+    session.suspend();
+    session.request(send);
+    expect(send.mock.calls).toEqual([[{}]]);
+    session.state(state(1, "old"));
+    session.state(state(2, "old"));
+    session.restore();
+    session.state(state(3, "different"));
+    session.request(send);
+    expect(send).toHaveBeenLastCalledWith({ pageGeneration: 1 });
+    session.state(state(4, "late"));
+    expect(manager.join).not.toHaveBeenCalled();
+    expect(events.sendLeave.mock.calls).toEqual(["old", "different", "late"]
+      .map(membership => [{ callId: "room", membership }]));
+    session.state({ ...state(5, "new"), pageGeneration: 1 });
+    session.state(state(6, "new"));
+    expect(manager.join).toHaveBeenCalledOnce();
+    expect(manager.join).toHaveBeenCalledWith("room", "video", "new");
+    session.suspend();
+    expect(manager.leave).toHaveBeenCalledOnce();
+    session.restore();
+    session.request(send);
+    session.state({ ...state(7, "prior"), pageGeneration: 1 });
+    expect(manager.join).toHaveBeenCalledOnce();
+    session.state({ ...state(8, "current"), pageGeneration: 2 });
+    expect(manager.join).toHaveBeenCalledTimes(2);
+    session.destroy();
+    session.restore();
+    session.request(send);
+    expect(send).toHaveBeenCalledTimes(3);
+  });
+
   it("retains a pending invitation without starting or interrupting another call", () => {
     const { session, manager } = setup();
     const next = state(1, "one");

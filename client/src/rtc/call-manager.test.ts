@@ -335,6 +335,75 @@ describe("CallManager", () => {
     expect(pc.transceiver.sender.track?.readyState).toBe("ended");
   });
 
+  it.each(["retry", "cancel", "loss", "timeout"])(
+    "settles camera device loss during replacement without losing audio (%s)", async action => {
+      const { manager, events } = setupManager();
+      media.preferences.set("pixeloffice.camera.enabled", "false");
+      await manager.join("c", "video");
+      manager.setPeers(["b"]);
+      const pc = FakePeerConnection.instances[0];
+      pc.setState("connected");
+      const pending = delayed<void>();
+      pc.transceiver.sender.replaceTrack.mockImplementationOnce(() => pending.promise);
+      const first = new FakeTrack("video");
+      media.capture.mockResolvedValueOnce(new FakeMediaStream([first]));
+      manager.setCamEnabled(true);
+      await settle();
+      expect(pc.transceiver.sender.replaceTrack).toHaveBeenCalledOnce();
+      first.end();
+      expect(manager.wantsCamera()).toBe(false);
+      if (action !== "loss") manager.setCamEnabled(true);
+      if (action === "cancel") manager.setCamEnabled(false);
+      if (action === "timeout") await vi.advanceTimersByTimeAsync(46_000);
+      pending.resolve();
+      await settle();
+      const retry = action === "retry";
+      expect(media.capture).toHaveBeenCalledTimes(retry ? 3 : 2);
+      expect(manager.wantsCamera()).toBe(retry);
+      expect(manager.isCamEnabled()).toBe(retry);
+      expect(manager.isMicEnabled()).toBe(true);
+      expect(events.onFailure).not.toHaveBeenCalled();
+      if (!retry) {
+        manager.setCamEnabled(true);
+        await settle();
+        expect(manager.isCamEnabled()).toBe(true);
+      }
+      manager.leave();
+    },
+  );
+
+  it.each(["a", "z"])("keeps a healthy group connection and requires reentry for a failed pair (%s)", async self => {
+    const { manager, events } = setupManager(self);
+    await manager.join("c", "audio", "self");
+    const peer = (id: string, membership = id) => ({ sessionId: id, name: id, membership });
+    manager.setPeers([peer("b"), peer("c")]);
+    const [failed, healthy] = FakePeerConnection.instances;
+    failed.setState("connected");
+    healthy.setState("connected");
+    failed.setState("failed");
+    expect(failed.close).toHaveBeenCalledOnce();
+    expect(manager.failedPeer("b")).toBe(true);
+    expect(events.onError).toHaveBeenCalledWith(expect.stringContaining("rejoin"));
+    manager.setPeers([peer("b"), peer("c")]);
+    manager.setPeers([peer("c"), peer("b")]);
+    await settle();
+    expect(FakePeerConnection.instances).toHaveLength(2);
+    expect(healthy.close).not.toHaveBeenCalled();
+    expect(manager.isMicEnabled()).toBe(true);
+    manager.setPeers([peer("b", "returned"), peer("c")]);
+    const returned = FakePeerConnection.instances[2];
+    expect(manager.failedPeer("b")).toBe(false);
+    manager.handleSignal("b", { sdp: { type: self === "a" ? "answer" : "offer", sdp: "fresh" } }, {
+      callId: "c", fromMembership: "returned", toMembership: "self",
+    });
+    await settle();
+    expect(returned.setRemoteDescription).toHaveBeenCalledOnce();
+    expect(returned.setLocalDescription).toHaveBeenCalledOnce();
+    expect(healthy.close).not.toHaveBeenCalled();
+    expect(events.onFailure).not.toHaveBeenCalled();
+    manager.leave();
+  });
+
   it("reports failed camera activation without losing audio or presenting a live camera", async () => {
     const { manager, events } = setupManager();
     media.preferences.set("pixeloffice.camera.enabled", "false");

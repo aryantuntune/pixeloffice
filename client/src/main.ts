@@ -446,8 +446,8 @@ async function boot(conn: Connection, welcome: WelcomePayload, attendanceReview:
     onJoinGame: (gameId, mode, turnId) => conn.send(C2S.JOIN_GAME, { gameId, mode, turnId }),
     onLocate: (sessionId) => locate(sessionId),
     onOpenProfile: (sessionId) => openProfile(sessionId),
-    onStartRoomCall: (roomName, kind) => conn.send(C2S.CALL_START_ROOM, { roomName, kind }),
-    onJoinRoomCall: (callId) => conn.send(C2S.CALL_JOIN, { callId }),
+    onStartRoomCall: (roomName, kind) => calls.request(page => conn.send(C2S.CALL_START_ROOM, { roomName, kind, ...page })),
+    onJoinRoomCall: (callId) => calls.request(page => conn.send(C2S.CALL_JOIN, { callId, ...page })),
     onEditSelfProfile: () => openSelfProfileEditor(),
     isNpcHidden: () => readHideNpcs(),
     // Camera-only "Find the elevator": pan to the nearest portal on the current
@@ -525,7 +525,7 @@ async function boot(conn: Connection, welcome: WelcomePayload, attendanceReview:
   // A delayed teardown must never send media or Leave on a replacement socket.
   const ownsCall = () => store === localStore && conn === activeConn &&
     conn.connectionState === "online" && conn.sessionId === selfId;
-  callPanel = mountCallPanel(hudRoot, {
+  const calls = callPanel = mountCallPanel(hudRoot, {
     getSelfId: () => selfId,
     fetchBase: serverHttpBase(),
     sendInvite: (p) => { if (ownsCall()) conn.send(C2S.CALL_INVITE, p); },
@@ -561,7 +561,7 @@ async function boot(conn: Connection, welcome: WelcomePayload, attendanceReview:
   // Profile card (per session — its Wave button emotes from the live connection).
   profileCard = mountProfileCard(hudRoot, localStore, {
     onWave: () => conn.send(C2S.EMOTE, { emote: "WAVE" }),
-    onCall: (sid, kind) => conn.send(C2S.CALL_INVITE, { to: sid, kind }),
+    onCall: (sid, kind) => calls.request(page => conn.send(C2S.CALL_INVITE, { to: sid, kind, ...page })),
     isInCall: () => callPanel?.isInCall() ?? false,
     isNpcHidden: () => readHideNpcs(),
   });

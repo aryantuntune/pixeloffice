@@ -69,6 +69,7 @@ export class CallManager {
   constructor(private readonly deps: CallManagerDeps) {}
 
   currentCallId(): string | null { return this.active?.callId ?? null; }
+  failedPeer(id: string): boolean { return this.active?.transport?.failedPeer?.(id) ?? false; }
   wantsMic(): boolean { return !!this.active?.mic; }
   wantsCamera(): boolean { return !!this.active?.cam; }
   isMicEnabled(): boolean { return this.enabled(this.active?.local?.getAudioTracks()[0]); }
@@ -243,9 +244,18 @@ export class CallManager {
   private async acquireCamera(a: Attempt): Promise<void> {
     if (a !== this.active || !a.local || !a.transport || a.cameraTimeout) return;
     let camera: MediaStream | undefined;
+    const releaseCamera = () => {
+      if (!camera) return;
+      stopTracks(camera);
+      for (const track of camera.getTracks()) {
+        track.onended = null;
+        a.local?.removeTrack(track);
+      }
+      camera = undefined;
+    };
     const timeout = a.cameraTimeout = setTimeout(() => {
       if (this.active !== a || a.cameraTimeout !== timeout) return;
-      if (camera) return this.fail(a, "Camera setup timed out.");
+      releaseCamera();
       a.cameraTimeout = undefined;
       if (a.cam) {
         a.cam = false;
@@ -261,15 +271,9 @@ export class CallManager {
       this.own(a, track);
       a.local.addTrack(track);
       await a.transport.addCamera(track);
-      if (a === this.active) this.deps.events.onLocalStream(a.local, a.kind);
+      if (a === this.active && track.readyState === "live") this.deps.events.onLocalStream(a.local, a.kind);
     } catch {
-      if (camera) {
-        stopTracks(camera);
-        for (const track of camera.getTracks()) {
-          track.onended = null;
-          a.local.removeTrack(track);
-        }
-      }
+      releaseCamera();
       if (a === this.active && a.cameraTimeout === timeout && a.cam) {
         a.cam = false;
         this.deps.events.onError("Camera unavailable. Check permissions and try again.");
@@ -279,6 +283,11 @@ export class CallManager {
         clearTimeout(timeout);
         a.cameraTimeout = undefined;
         this.changed(a);
+        // Device loss clears cam and removes the track. Only a fresh click
+        // during the pending replacement can set cam again in this state.
+        if (this.active === a && a.cam && !a.local.getVideoTracks().length) {
+          void this.acquireCamera(a);
+        }
       }
     }
   }

@@ -11,7 +11,7 @@ type Sender = {
 interface Remote {
   participant: RemoteParticipant;
   membership?: string;
-  stream: MediaStream;
+  stream?: MediaStream;
 }
 
 /** Loaded only for configured calls. The SDK receives disposable copies of
@@ -21,6 +21,7 @@ export class ManagedMedia implements MediaTransport {
   // visibility observers and can otherwise keep the video paused forever.
   private readonly room = new Room({ adaptiveStream: false, dynacast: true });
   private readonly remote = new Map<string, Remote>();
+  private readonly retired = new WeakSet<RemoteParticipant>();
   private readonly senders = new Map<MediaStreamTrack, Sender>();
   private connected = false;
 
@@ -29,6 +30,7 @@ export class ManagedMedia implements MediaTransport {
   async start(url: string, token: string): Promise<void> {
     const { room, owner } = this;
     room.on(RoomEvent.Disconnected, this.disconnected);
+    room.on(RoomEvent.ParticipantConnected, this.refresh);
     room.on(RoomEvent.TrackPublished, this.refresh);
     room.on(RoomEvent.TrackSubscribed, this.refresh);
     room.on(RoomEvent.TrackUnsubscribed, this.refresh);
@@ -52,41 +54,54 @@ export class ManagedMedia implements MediaTransport {
     if (this.owner.current()) this.reconcile(this.owner.roster);
   };
   private departed = (participant: RemoteParticipant) => {
-    if (this.owner.current() && this.remote.get(participant.identity)?.participant === participant) {
-      this.drop(participant.identity);
-    }
+    if (!this.owner.current()) return;
+    this.retired.add(participant);
+    const active = this.remote.get(participant.identity);
+    if (active?.participant === participant) this.retire(participant.identity, active);
   };
 
-  private drop(id: string): void {
-    if (this.remote.delete(id)) this.owner.gone(id);
+  private retire(id: string, entry: Remote): void {
+    this.retired.add(entry.participant);
+    this.remote.delete(id);
+    if (entry.stream) this.owner.gone(id);
   }
 
   reconcile(roster: Roster): void {
-    if (!this.connected) return;
+    if (!this.owner.current()) return;
+    // A provider instance is bound even if no track has been published.
+    // Never reassign it to someone returning under the same office session.
     for (const [id, entry] of this.remote) {
       if (this.room.remoteParticipants.get(id) !== entry.participant ||
-          !roster.has(id) || roster.get(id) !== entry.membership) this.drop(id);
+          !roster.has(id) || roster.get(id) !== entry.membership) this.retire(id, entry);
     }
     for (const [id, participant] of this.room.remoteParticipants) {
+      let entry = this.remote.get(id);
+      if (!entry && roster.has(id) && !this.retired.has(participant)) {
+        entry = { participant, membership: roster.get(id) };
+        this.remote.set(id, entry);
+      }
+      if (!this.connected) continue;
       const tracks = new Set<MediaStreamTrack>();
       for (const pub of participant.trackPublications.values()) {
-        if (pub.isDesired !== roster.has(id)) pub.setSubscribed(roster.has(id));
+        if (pub.isDesired !== !!entry) pub.setSubscribed(!!entry);
         const track = pub.track?.mediaStreamTrack;
-        if (roster.has(id) && track && track.readyState !== "ended") tracks.add(track);
+        if (entry && track && track.readyState !== "ended") tracks.add(track);
       }
+      if (!entry) continue;
       if (!tracks.size) {
-        this.drop(id);
+        if (entry.stream) {
+          entry.stream = undefined;
+          this.owner.gone(id);
+        }
         continue;
       }
-      const entry = this.remote.get(id) ?? {
-        participant, membership: roster.get(id), stream: new MediaStream(),
-      };
-      const old = entry.stream.getTracks();
-      for (const t of old) if (!tracks.has(t)) entry.stream.removeTrack(t);
-      for (const t of tracks) if (!old.includes(t)) entry.stream.addTrack(t);
-      if (!this.remote.has(id)) {
-        this.remote.set(id, entry);
-        this.owner.remote(id, entry.stream);
+      const stream = entry.stream ?? new MediaStream();
+      const old = stream.getTracks();
+      for (const t of old) if (!tracks.has(t)) stream.removeTrack(t);
+      for (const t of tracks) if (!old.includes(t)) stream.addTrack(t);
+      if (!entry.stream) {
+        entry.stream = stream;
+        this.owner.remote(id, stream);
       }
     }
   }
@@ -159,6 +174,7 @@ export class ManagedMedia implements MediaTransport {
     this.connected = false;
     const { room } = this;
     room.off(RoomEvent.Disconnected, this.disconnected);
+    room.off(RoomEvent.ParticipantConnected, this.refresh);
     room.off(RoomEvent.TrackPublished, this.refresh);
     room.off(RoomEvent.TrackSubscribed, this.refresh);
     room.off(RoomEvent.TrackUnsubscribed, this.refresh);

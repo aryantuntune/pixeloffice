@@ -8,6 +8,7 @@
 
 import type {
   CallInviteC2S,
+  CallPage,
   CallAnswerC2S,
   CallLeaveC2S,
   RtcSignalC2S,
@@ -31,6 +32,7 @@ export interface CallPanelDeps {
 }
 
 export interface CallPanelHandle {
+  request(send: (page: CallPage) => void): void;
   handleRing(p: CallRingS2C): void;
   handleState(p: CallStateS2C): void;
   handleEnded(p: CallEndedS2C): void;
@@ -107,7 +109,7 @@ export function mountCallPanel(parent: HTMLElement, deps: CallPanelDeps): CallPa
     changed(next, joined) {
       if (!next) {
         releaseTiles();
-        if (!destroyed) playLeaveTone();
+        if (session.available()) playLeaveTone();
       } else {
         if (ring?.callId === next.callId) {
           ring = null;
@@ -138,10 +140,12 @@ export function mountCallPanel(parent: HTMLElement, deps: CallPanelDeps): CallPa
   function hide(): void {
     ring = null;
     stopRingtone();
-    session.leave();
+    session.suspend();
     render();
   }
+  const show = () => session.restore();
   globalThis.addEventListener?.("pagehide", hide);
+  globalThis.addEventListener?.("pageshow", show);
 
   function createPeerTile(peerId: string): PeerTile {
     const tile = document.createElement("div");
@@ -203,7 +207,7 @@ export function mountCallPanel(parent: HTMLElement, deps: CallPanelDeps): CallPa
           e.preventDefault();
           const r = ring;
           if (r === invitation && !destroyed) {
-            deps.sendAnswer({ callId: r.callId, answer: "accept" });
+            session.request(page => deps.sendAnswer({ callId: r.callId, answer: "accept", ...page }));
             ring = null;
             stopRingtone();
             render();
@@ -237,7 +241,7 @@ export function mountCallPanel(parent: HTMLElement, deps: CallPanelDeps): CallPa
           e.preventDefault();
           const r = ring;
           if (r === invitation && !destroyed) {
-            deps.sendAnswer({ callId: r.callId, answer: "switch" });
+            session.request(page => deps.sendAnswer({ callId: r.callId, answer: "switch", ...page }));
             ring = null;
             stopRingtone();
             render();
@@ -253,7 +257,7 @@ export function mountCallPanel(parent: HTMLElement, deps: CallPanelDeps): CallPa
           e.preventDefault();
           const r = ring;
           if (r === invitation && !destroyed) {
-            deps.sendAnswer({ callId: r.callId, answer: "merge" });
+            session.request(page => deps.sendAnswer({ callId: r.callId, answer: "merge", ...page }));
             ring = null;
             stopRingtone();
             render();
@@ -404,7 +408,7 @@ export function mountCallPanel(parent: HTMLElement, deps: CallPanelDeps): CallPa
           entry = createPeerTile(p.sessionId);
           tiles.set(p.sessionId, entry);
         }
-        entry.caption.textContent = p.name;
+        entry.caption.textContent = manager.failedPeer(p.sessionId) ? p.name + " · Disconnected" : p.name;
         grid.appendChild(entry.tile);
       }
 
@@ -518,8 +522,9 @@ export function mountCallPanel(parent: HTMLElement, deps: CallPanelDeps): CallPa
   }
 
   return {
+    request: send => session.request(send),
     handleRing(p: CallRingS2C): void {
-      if (destroyed) return;
+      if (!session.available()) return;
       ring = p;
       startRingtone();
       deps.toast?.(`${p.fromName} is ${p.kind === "video" ? "video " : ""}calling…`);
@@ -560,6 +565,7 @@ export function mountCallPanel(parent: HTMLElement, deps: CallPanelDeps): CallPa
       if (destroyed) return;
       destroyed = true;
       globalThis.removeEventListener?.("pagehide", hide);
+      globalThis.removeEventListener?.("pageshow", show);
       stopRingtone();
       session.destroy();
       releaseTiles();

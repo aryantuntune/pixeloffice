@@ -301,6 +301,44 @@ describe("CallPanel", () => {
     fetchBase: "https://office.example.test",
   });
 
+  it.each([true, false])("cannot start capture after pagehide before admission (restored first %s)", async restored => {
+    const lifecycle = new EventTarget();
+    vi.stubGlobal("addEventListener", lifecycle.addEventListener.bind(lifecycle));
+    vi.stubGlobal("removeEventListener", lifecycle.removeEventListener.bind(lifecycle));
+    const panel = mount();
+    const invite: CallRingS2C = {
+      callId: "same", from: "other", fromName: "Caller", kind: "audio", participants: [],
+    };
+    const accept = () => root.querySelector(".call-btn-accept")!.eventListeners.click[0]({ preventDefault() {} });
+    panel.handleRing(invite);
+    accept();
+    expect(sendAnswer).toHaveBeenCalledWith({ callId: "same", answer: "accept" });
+    lifecycle.dispatchEvent(new Event("pagehide"));
+    panel.handleRing(invite);
+    expect(root.querySelector(".call-btn-accept")).toBeNull();
+    if (restored) lifecycle.dispatchEvent(new Event("pageshow"));
+    panel.handleState(admitted(1, "prior"));
+    if (!restored) lifecycle.dispatchEvent(new Event("pageshow"));
+    panel.handleState(admitted(2, "prior"));
+    expect(panel.isInCall()).toBe(false);
+    expect(fetch).not.toHaveBeenCalled();
+    expect(navigator.mediaDevices.getUserMedia).not.toHaveBeenCalled();
+    expect(sendLeave.mock.calls).toEqual([[{ callId: "same", membership: "prior" }]]);
+    panel.handleRing(invite);
+    accept();
+    expect(sendAnswer).toHaveBeenLastCalledWith({ callId: "same", answer: "accept", pageGeneration: 1 });
+    panel.handleState({ ...admitted(3, "restored"), pageGeneration: 1 });
+    expect(panel.isInCall()).toBe(true);
+    lifecycle.dispatchEvent(new Event("pagehide"));
+    lifecycle.dispatchEvent(new Event("pageshow"));
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(navigator.mediaDevices.getUserMedia).not.toHaveBeenCalled();
+    expect(sendLeave).toHaveBeenCalledTimes(2);
+    expect(panel.isInCall()).toBe(false);
+    panel.destroy();
+  });
+
   it("dismisses once, ignores old controls and does not let a delayed roster reopen the panel", () => {
     const panel = mount();
     panel.handleState(admitted(1, "old"));

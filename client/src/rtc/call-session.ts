@@ -1,4 +1,4 @@
-import type { CallEndedS2C, CallLeaveC2S, CallStateS2C, RtcSignalS2C } from "@pixeloffice/shared";
+import type { CallEndedS2C, CallLeaveC2S, CallPage, CallStateS2C, RtcSignalS2C } from "@pixeloffice/shared";
 import type { CallManager } from "./call-manager";
 
 interface SessionEvents {
@@ -15,11 +15,36 @@ export class CallSession {
   private sequence = 0;
   private readonly leaving = new Map<string, string | undefined>();
   private destroyed = false;
+  private hidden = false;
+  private generation = 0;
+  private requested = false;
 
   constructor(
     private readonly manager: Pick<CallManager, "join" | "leave" | "setPeers" | "handleSignal">,
     private readonly events: SessionEvents,
   ) {}
+
+  suspend(): void {
+    if (this.destroyed || this.hidden) return;
+    this.hidden = true;
+    this.requested = false;
+    this.generation++;
+    this.leave();
+  }
+
+  restore(): void {
+    this.hidden = false; // No implicit rejoin, even if the socket survived.
+  }
+
+  available(): boolean {
+    return !this.destroyed && !this.hidden;
+  }
+
+  request(send: (page: CallPage) => void): void {
+    if (!this.available()) return;
+    this.requested = true;
+    send(this.generation ? { pageGeneration: this.generation } : {});
+  }
 
   private accept(sequence: number | undefined): boolean {
     if (this.destroyed) return false;
@@ -40,6 +65,14 @@ export class CallSession {
 
     const joined = this.active?.callId !== next.callId || self.membership !== this.membership;
     if (joined && this.active) this.clear();
+    // Leave the exact late admission even if the first roster arrived while
+    // frozen, on pageshow or after a different explicit request.
+    if (joined && (this.hidden || (this.generation > 0 &&
+        (!this.requested || next.pageGeneration !== this.generation)))) {
+      this.retire(next.callId, self.membership);
+      return;
+    }
+    if (joined) this.requested = false;
     this.active = next;
     this.membership = self.membership;
     if (joined) void this.manager.join(next.callId, next.kind, self.membership);
@@ -68,9 +101,13 @@ export class CallSession {
     if (!this.active || this.active !== expected) return;
     const { callId } = this.active;
     const membership = this.membership;
+    this.clear();
+    this.retire(callId, membership);
+  }
+
+  private retire(callId: string, membership?: string): void {
     this.leaving.set(callId, membership);
     if (this.leaving.size > 16) this.leaving.delete(this.leaving.keys().next().value!);
-    this.clear();
     this.events.sendLeave(membership ? { callId, membership } : { callId });
   }
 

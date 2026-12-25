@@ -470,7 +470,13 @@ export interface CallParticipantInfo {
   name: string;
 }
 
-export interface CallInviteC2S {
+/** A local page lifecycle counter, echoed only to the requesting socket.
+ * Helps restored tabs reject admissions initiated before pagehide. No authority. */
+export interface CallPage {
+  pageGeneration?: number;
+}
+
+export interface CallInviteC2S extends CallPage {
   /** Target player's sessionId (any floor, must be a human). */
   to: string;
   kind: RtcCallKind;
@@ -484,16 +490,16 @@ export interface CallInviteC2S {
  */
 export type CallAnswer = "accept" | "reject" | "switch" | "merge";
 
-export interface CallAnswerC2S {
+export interface CallAnswerC2S extends CallPage {
   callId: string;
   answer: CallAnswer;
 }
 
-export interface CallJoinC2S {
+export interface CallJoinC2S extends CallPage {
   callId: string;
 }
 
-export interface CallStartRoomC2S {
+export interface CallStartRoomC2S extends CallPage {
   /** Meeting-room area name the sender is standing in. */
   roomName: string;
   kind: RtcCallKind;
@@ -513,7 +519,7 @@ export interface CallRingS2C {
   participants: CallParticipantInfo[];
 }
 
-export interface CallStateS2C {
+export interface CallStateS2C extends CallPage {
   callId: string;
   /** Monotone within one receiving session, across calls and departures. */
   sequence?: number;

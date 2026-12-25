@@ -1379,7 +1379,7 @@ export class OfficeRoom extends Room {
     return value;
   }
 
-  private applyCallEffect(e: CallEffect): void {
+  private applyCallEffect(e: CallEffect, sender?: Client, pageGeneration?: number): void {
     // 1. Ring recipients
     for (const r of e.ring) {
       const call = container.calls.get(r.callId);
@@ -1411,7 +1411,12 @@ export class OfficeRoom extends Room {
       const recipients = new Set([...call.participants.keys(), ...call.invites.keys()]);
       for (const sessionId of recipients) {
         const client = this.clientFor(sessionId);
-        if (client) this.deliver(client, S2C.CALL_STATE, { ...payload, sequence: this.nextCallSequence(client) });
+        if (!client) continue;
+        const echo = client === sender && call.participants.has(sessionId) &&
+          typeof pageGeneration === "number" && Number.isSafeInteger(pageGeneration) && pageGeneration > 0;
+        this.deliver(client, S2C.CALL_STATE, {
+          ...payload, sequence: this.nextCallSequence(client), ...(echo ? { pageGeneration } : {}),
+        });
       }
     }
 
@@ -1460,7 +1465,7 @@ export class OfficeRoom extends Room {
     const them = this.players.get(to);
     if (!me || me.isNpc || !them || them.isNpc) return;
 
-    this.applyCallEffect(container.calls.invite(client.sessionId, to, kind));
+    this.applyCallEffect(container.calls.invite(client.sessionId, to, kind), client, payload.pageGeneration);
   }
 
   private handleCallAnswer(client: Client, payload: CallAnswerC2S): void {
@@ -1473,7 +1478,7 @@ export class OfficeRoom extends Room {
     const me = this.players.get(client.sessionId);
     if (!me || me.isNpc) return;
 
-    this.applyCallEffect(container.calls.answer(client.sessionId, callId, answer));
+    this.applyCallEffect(container.calls.answer(client.sessionId, callId, answer), client, payload.pageGeneration);
   }
 
   private handleCallJoin(client: Client, payload: CallJoinC2S): void {
@@ -1490,7 +1495,7 @@ export class OfficeRoom extends Room {
     const myRoom = this.playerRoom.get(client.sessionId);
     if (myRoom !== call.roomKey) return;
 
-    this.applyCallEffect(container.calls.join(client.sessionId, callId));
+    this.applyCallEffect(container.calls.join(client.sessionId, callId), client, payload.pageGeneration);
   }
 
   private handleCallStartRoom(client: Client, payload: CallStartRoomC2S): void {
@@ -1509,7 +1514,7 @@ export class OfficeRoom extends Room {
     if (keyRoom !== roomName) return;
 
     const occupants = this.roomOccupants(key).map((o) => o.sessionId);
-    this.applyCallEffect(container.calls.startRoomCall(client.sessionId, key, kind, occupants));
+    this.applyCallEffect(container.calls.startRoomCall(client.sessionId, key, kind, occupants), client, payload.pageGeneration);
   }
 
   private handleCallLeave(client: Client, payload: CallLeaveC2S): void {

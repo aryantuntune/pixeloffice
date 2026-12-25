@@ -24,6 +24,13 @@ interface Peer {
  * even when the call and the two office sessions have the same IDs. */
 export class Mesh implements MediaTransport {
   private readonly peers = new Map<string, Peer>();
+  // An established counterpart cannot answer a unilateral new offer. A
+  // failed pair stays closed until one side has a fresh admission.
+  private readonly unavailable = new Map<string, string | undefined>();
+
+  failedPeer(id: string): boolean {
+    return this.unavailable.has(id);
+  }
 
   constructor(private readonly owner: MediaOwner) {}
 
@@ -35,8 +42,11 @@ export class Mesh implements MediaTransport {
     for (const p of this.peers.values()) {
       if (!roster.has(p.id) || roster.get(p.id) !== p.membership) this.remove(p);
     }
+    for (const [id, membership] of this.unavailable) {
+      if (!roster.has(id) || roster.get(id) !== membership) this.unavailable.delete(id);
+    }
     for (const [id, membership] of roster) {
-      if (!this.peers.has(id)) this.open(id, membership);
+      if (!this.peers.has(id) && !this.unavailable.has(id)) this.open(id, membership);
     }
   }
 
@@ -180,8 +190,9 @@ export class Mesh implements MediaTransport {
 
   private failed(p: Peer): void {
     if (!this.current(p)) return;
+    this.unavailable.set(p.id, p.membership);
     this.remove(p);
-    if (this.peers.size) this.owner.error("A participant could not connect.");
+    if (this.peers.size) this.owner.error("One participant disconnected. Leave and rejoin to reconnect with them.");
     else this.owner.fail("Media connection lost. Please start a new call.");
   }
 
@@ -198,6 +209,7 @@ export class Mesh implements MediaTransport {
   }
 
   close(): void {
+    this.unavailable.clear();
     for (const p of this.peers.values()) this.remove(p);
   }
 }
