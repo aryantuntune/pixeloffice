@@ -6,6 +6,7 @@ import {
   type FloorLink,
 } from "./floor-edits";
 import type { LinkOptions } from "./floor-link";
+import { freshId } from "./document";
 import { button, element } from "./inspector";
 import { dimension, field, row } from "./form";
 
@@ -17,12 +18,6 @@ interface Actions {
 }
 
 type Page = "floor" | "links" | "office" | "new" | "add" | "copy";
-
-function freshId(prefix: string): string {
-  // Also available on a development LAN without a secure context.
-  const id = crypto.getRandomValues(new Uint32Array(3));
-  return prefix + "-" + Array.from(id, n => n.toString(36)).join("-");
-}
 
 function quantity(count: number, singular: string) {
   return count + " " + singular + (count === 1 ? "" : "s");
