@@ -25,6 +25,28 @@ const required = new Map([
     "serializes actual concurrent grant intent CAS through the durable authority subject lock",
     "fails closed when encrypted storage is corrupted, never accepting plaintext as a legacy migration",
   ]],
+  ["src/auth/calendar/owned-calendar-grant-schema.postgres.test.ts", [
+    "pins the actual running PostgreSQL 16 version in both catalog receipts",
+    "accepts the exact grant schema and unmodified authority schema without reading or changing private synthetic rows",
+    "rejects malformed grant catalog: missing grant relation",
+    "rejects malformed grant catalog: extra dropped column",
+    "rejects malformed grant catalog: wrong column type",
+    "rejects malformed grant catalog: nullable authority revision",
+    "rejects malformed grant catalog: unexpected column default",
+    "rejects malformed grant catalog: missing subject PK",
+    "rejects malformed grant catalog: weakened subject bound",
+    "rejects malformed grant catalog: unvalidated ciphertext bound",
+    "rejects malformed grant catalog: unexpected cross-table FK",
+    "rejects malformed grant catalog: missing connected index",
+    "rejects malformed grant catalog: broadened partial predicate",
+    "rejects malformed grant catalog: wrong index collation",
+    "rejects malformed grant catalog: extra index",
+    "rejects malformed grant catalog: row security",
+    "rejects malformed grant catalog: policy without current RLS",
+    "rejects malformed grant catalog: custom trigger",
+    "rejects malformed grant catalog: missing grant update privilege",
+    "rejects noncanonical search path and temporary shadows without reading the temporary relation",
+  ]],
   ["src/deployment/admission-gate.test.ts", ["blocks actual HTTP, matchmaking and raw websocket upgrades", "lingering open permit"]],
   ["src/deployment/startup-durable.postgres.test.ts", ["held migration startup", "held identity startup", "held layout startup"]],
 ]);
@@ -38,9 +60,13 @@ export function verifyPostgresReport(report) {
     const file = report.testResults.find(entry => String(entry.name).replaceAll("\\", "/").endsWith("/" + path));
     const cases = file?.assertionResults;
     const minimum = path.endsWith("/office-authority-schema.postgres.test.ts") ? 20 :
-      path.endsWith("/owned-calendar-grants.postgres.test.ts") ? 7 : 1;
+      path.endsWith("/owned-calendar-grants.postgres.test.ts") ? 7 :
+      path.endsWith("/owned-calendar-grant-schema.postgres.test.ts") ? 20 : 1;
+    const exact = path.endsWith("/owned-calendar-grant-schema.postgres.test.ts") || path.endsWith("/owned-calendar-grants.postgres.test.ts");
     if (!Array.isArray(cases) || cases.length < minimum || cases.some(result => result.status !== "passed") ||
-        markers.some(marker => !cases.some(result => String(result.fullName).includes(marker)))) {
+        (exact && (cases.length !== markers.length || new Set(cases.map(result=>String(result.fullName))).size!==cases.length)) ||
+        markers.some(marker => exact ? cases.filter(result=>String(result.fullName).includes(marker)).length!==1 :
+          !cases.some(result => String(result.fullName).includes(marker)))) {
       throw Error("Missing executed PostgreSQL coverage: " + path);
     }
     counts.push({ path, executed: cases.length });
