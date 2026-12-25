@@ -149,8 +149,8 @@ export class GreytHrEssAttendanceAdapter implements HrAdapter {
 
   /**
    * True when a greytHR session is held for this user. The session store is the
-   * single source of truth: login writes it; a 401 on any swipe/status read
-   * deletes it (the greytHR ESS API has no refresh endpoint). So "absent" means
+   * single source of truth: login writes it; a 401 on a current swipe/status read
+   * deletes that binding (the greytHR ESS API has no refresh endpoint). So "absent" means
    * the session expired, was logged out, or was wiped by a server restart — in
    * every case the user must reconnect with their password.
    */
@@ -173,8 +173,8 @@ export class GreytHrEssAttendanceAdapter implements HrAdapter {
    * Read-only. Returns null on any failure; a 401 drops the dead session.
    */
   async getStatus(userId: string): Promise<RemoteAttendanceSnapshot | null> {
-    const sessionId = this.sessions.get(userId);
-    if (!sessionId) return null;
+    const binding = this.sessions.get(userId);
+    if (!binding) return null;
 
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), this.timeoutMs);
@@ -184,7 +184,7 @@ export class GreytHrEssAttendanceAdapter implements HrAdapter {
         method: "GET",
         headers: {
           Accept: "application/json",
-          Authorization: `Bearer ${sessionId}`,
+          Authorization: `Bearer ${binding.sessionId}`,
         },
         signal: controller.signal,
       });
@@ -201,10 +201,12 @@ export class GreytHrEssAttendanceAdapter implements HrAdapter {
       envelope = null;
     }
 
+    // Reading the response body also yields. Never apply a late result to a replacement.
+    if (this.sessions.get(userId) !== binding) return null;
     if (!res.ok || !envelope || !envelope.success || !envelope.data) {
       const code = envelope?.error?.code;
       if (res.status === 401 || code === "UNAUTHORIZED" || code === "SESSION_EXPIRED") {
-        this.sessions.delete(userId); // drop the dead session; user re-signs in
+        this.sessions.deleteIfCurrent(userId, binding);
       }
       return null;
     }
@@ -231,8 +233,8 @@ export class GreytHrEssAttendanceAdapter implements HrAdapter {
     intended: "CHECKED_IN" | "CHECKED_OUT",
     options?: AttendanceMarkOptions,
   ): Promise<AttendanceResult> {
-    const sessionId = this.sessions.get(userId);
-    if (!sessionId) {
+    const binding = this.sessions.get(userId);
+    if (!binding) {
       return {
         ok: false,
         recordedAtMs: atMs,
@@ -258,7 +260,7 @@ export class GreytHrEssAttendanceAdapter implements HrAdapter {
         method: "POST",
         headers: {
           Accept: "application/json",
-          Authorization: `Bearer ${sessionId}`,
+          Authorization: `Bearer ${binding.sessionId}`,
           ...(hasBody ? { "Content-Type": "application/json" } : {}),
         },
         ...(hasBody ? { body: JSON.stringify(body) } : {}),
@@ -281,11 +283,15 @@ export class GreytHrEssAttendanceAdapter implements HrAdapter {
       envelope = null;
     }
 
+    if (this.sessions.get(userId) !== binding) {
+      // The provider might have accepted the swipe. Do not assume success or resubmit.
+      return { ok: false, recordedAtMs: atMs, status: intended, reason: "Review current attendance before continuing." };
+    }
     if (!res.ok || !envelope || !envelope.success || !envelope.data) {
       const code = envelope?.error?.code;
       let reason = "greytHR could not confirm attendance.";
       if (res.status === 401 || code === "UNAUTHORIZED" || code === "SESSION_EXPIRED") {
-        this.sessions.delete(userId);
+        this.sessions.deleteIfCurrent(userId, binding);
         reason = "greytHR session expired. Sign in again to record attendance.";
       }
       return { ok: false, recordedAtMs: atMs, status: intended, reason };

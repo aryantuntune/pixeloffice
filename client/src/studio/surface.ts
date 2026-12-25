@@ -6,6 +6,7 @@ import { TEX } from "../game/textures";
 import { canPaintVariant, paintFurniture } from "../game/furniture-art";
 import { availablePiece, furniturePlan, nativeFrame, type FurniturePiece } from "../game/furniture-plan";
 import { trappedTiles, type WallPreview } from "./walls";
+import { changedTiles, touchesTiles } from "./redraw";
 import type { Box, Item } from "./items";
 import type { PlacementPreview } from "./placement";
 
@@ -36,24 +37,63 @@ function makeArtwork({ kind, w, h }: Pick<Furniture, "kind" | "w" | "h">) {
 /** One static bitmap, refreshed only for changed floor geometry. Cap at
  * 2048 per side so opening a large floor does not allocate a 4k canvas. */
 export function renderFloor(canvas: HTMLCanvasElement, floor: Floor, sprite: Sprite, maxSide = 2048) {
+  return raster(canvas, floor, sprite, maxSide);
+}
+
+function raster(
+  canvas: HTMLCanvasElement, floor: Floor, sprite: Sprite, maxSide: number, tiles?: ReadonlySet<number>,
+): boolean {
+  if (tiles?.size === 0) return true;
   const { width, height } = floor;
   const t = Math.min(TILE, Math.floor(maxSide / Math.max(width, height)));
-  canvas.width = width * t;
-  canvas.height = height * t;
-  const ctx = canvas.getContext("2d")!;
+  if (!tiles) {
+    canvas.width = width * t;
+    canvas.height = height * t;
+  }
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return false;
   ctx.imageSmoothingEnabled = false;
+  if (!tiles) return paintBase(ctx, floor, sprite, t);
+
+  // Redraw the composite once within the union of old and new tile bounds.
+  // Clipping avoids blending a translucent neighbor twice outside the patch.
+  ctx.save();
+  try {
+    ctx.beginPath();
+    for (const cell of tiles) ctx.rect(cell % width * t, Math.floor(cell / width) * t, t, t);
+    ctx.clip();
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    return paintBase(ctx, floor, sprite, t, tiles);
+  } finally {
+    ctx.restore();
+  }
+}
+
+function paintBase(
+  ctx: CanvasRenderingContext2D, floor: Floor, sprite: Sprite, t: number, tiles?: ReadonlySet<number>,
+): boolean {
+  const { width } = floor;
+  let complete = true;
   const images = new Map<string, HTMLCanvasElement>();
   function draw(key: string, x: number, y: number, w = 1, h = 1) {
     const image = images.get(key) ?? sprite(key);
-    if (!image) return;
+    if (!image || image.width === 0 || image.height === 0) { complete = false; return; }
     images.set(key, image);
     ctx.drawImage(image, x * t, y * t, w * t, h * t);
   }
-  floorTiles(floor).forEach((row, y) => {
-    row.forEach((id, x) => draw(floorKeys[id], x, y));
-  });
-  if (!images.size) return; // reconnect will refresh the whole raster
-  const { pieces, variants } = furniturePlan(floor.furniture);
+  const ground = floorTiles(floor);
+  if (tiles) {
+    for (const cell of tiles) {
+      const x = cell % width, y = Math.floor(cell / width);
+      draw(floorKeys[ground[y][x]], x, y);
+    }
+  } else {
+    ground.forEach((row, y) => row.forEach((id, x) => draw(floorKeys[id], x, y)));
+  }
+  if (!images.size) return false;
+  const plan = furniturePlan(floor.furniture);
+  const pieces = tiles ? plan.pieces.filter(piece => touchesTiles(piece, tiles, width)) : plan.pieces;
+  const needed = tiles && new Set(pieces.map(piece => piece.frame.key));
   const temporary: HTMLCanvasElement[] = [];
   const unavailable = new Set<string>();
   function place(piece: FurniturePiece) {
@@ -71,13 +111,15 @@ export function renderFloor(canvas: HTMLCanvasElement, floor: Floor, sprite: Spr
   try {
     // The active game already owns some of these. Produce missing draft-only
     // sizes locally, with no GPU upload and no changes to the live scene.
-    for (const frame of variants) {
+    for (const frame of plan.variants) {
+      if (needed && !needed.has(frame.key)) continue;
       let art = sprite(frame.key);
       if (!art) {
         try {
           art = makeArtwork(frame);
           temporary.push(art);
         } catch {
+          complete = false;
           unavailable.add(frame.key);
           continue;
         }
@@ -86,10 +128,12 @@ export function renderFloor(canvas: HTMLCanvasElement, floor: Floor, sprite: Spr
     }
     for (const piece of pieces) if (piece.ground) place(piece);
     for (const { x, y } of floor.walls) {
+      if (tiles && !tiles.has(y * width + x)) continue;
       const window = y === 0 && x > 1 && x < width - 2 && x * 7 % 3 === 0;
       draw(window ? TEX.wallWindow : TEX.wall, x, y);
     }
     for (const piece of pieces) if (!piece.ground) place(piece);
+    return complete;
   } finally {
     for (const art of temporary) art.width = 0;
   }
@@ -132,6 +176,20 @@ export class PlanSurface {
   private readonly base = document.createElement("canvas");
   private readonly observer: ResizeObserver;
   private floor?: Floor;
+  private baseReady = false;
+  private baseLost = false;
+  private readonly onBaseLost = () => {
+    this.baseLost = true;
+    this.baseReady = false;
+  };
+  private readonly onBaseRestored = () => {
+    this.baseLost = false;
+    // Dimensions and texture identities survived, but the old pixels did not.
+    this.refreshArtwork();
+  };
+  // Only references to this bitmap's game-owned textures. A null entry is
+  // a draft-only variant generated temporarily by paintBase.
+  private readonly sources = new Map<string, HTMLCanvasElement | null>();
   private navigation?: FloorNavigation;
   private trapped?: TilePos[];
   private left = 0;
@@ -148,6 +206,8 @@ export class PlanSurface {
     private readonly texture: Sprite,
     private readonly reportScale: (label: string) => void,
   ) {
+    this.base.addEventListener("contextlost", this.onBaseLost);
+    this.base.addEventListener("contextrestored", this.onBaseRestored);
     this.observer = new ResizeObserver(() => {
       if (!canvas.clientWidth || !canvas.clientHeight) return;
       this.followMarker = true;
@@ -157,13 +217,42 @@ export class PlanSurface {
     this.observer.observe(canvas);
   }
 
+  private canReuse(): boolean {
+    if (!this.baseReady || !this.base.width || !this.base.height) return false;
+    for (const [key, source] of this.sources) {
+      if (this.texture(key) !== source || source?.width === 0 || source?.height === 0) return false;
+    }
+    return true;
+  }
+
+  private repaint(floor: Floor, tiles?: ReadonlySet<number>) {
+    // An interrupted patch cannot become the starting point of another.
+    this.baseReady = false;
+    if (this.baseLost) return;
+    const read: Sprite = key => {
+      const source = this.texture(key);
+      this.sources.set(key, source);
+      return source;
+    };
+    if (tiles) {
+      try {
+        this.baseReady = raster(this.base, floor, read, 2048, tiles);
+      } catch { /* Recover below with a clean bitmap. */ }
+      if (this.baseReady) return;
+    }
+    this.sources.clear();
+    this.baseReady = renderFloor(this.base, floor, read);
+  }
+
   setFloor(floor: Floor, force = false) {
-    if (this.floor === floor && !force) return;
+    const reuse = !force && this.canReuse();
+    if (this.floor === floor && reuse) return;
     const resize = floor.id !== this.floor?.id || floor.width !== this.floor.width || floor.height !== this.floor.height;
+    const patch = this.floor && reuse ? changedTiles(this.floor, floor) : undefined;
     this.floor = floor;
     this.navigation = undefined;
     this.trapped = undefined;
-    renderFloor(this.base, floor, this.texture);
+    this.repaint(floor, patch);
     if (resize || this.fitted) this.fit();
     this.refresh();
   }
@@ -172,7 +261,7 @@ export class PlanSurface {
    * may have rendered while that provider was empty. Preserve pan and zoom. */
   refreshArtwork() {
     if (!this.floor) return;
-    renderFloor(this.base, this.floor, this.texture);
+    this.repaint(this.floor);
     this.refresh();
   }
 
@@ -270,8 +359,13 @@ export class PlanSurface {
   }
 
   destroy() {
+    this.base.removeEventListener("contextlost", this.onBaseLost);
+    this.base.removeEventListener("contextrestored", this.onBaseRestored);
     this.observer.disconnect();
     cancelAnimationFrame(this.frame);
+    this.sources.clear();
+    this.baseReady = false;
+    this.variant = undefined;
     this.canvas.width = this.base.width = 0;
   }
 

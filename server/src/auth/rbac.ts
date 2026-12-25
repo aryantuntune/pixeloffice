@@ -1,3 +1,4 @@
+import { isCompanyId } from "./company/identity";
 import type { Role } from "./jwt.service";
 import type { OAuthIdentity, OAuthProviderId } from "./oauth-provider";
 
@@ -12,11 +13,13 @@ export function hasRole(role: Role, minimum: Role): boolean {
 export interface RolePolicy {
   oauth(provider: OAuthProviderId, identity: OAuthIdentity): { role: Role; accountIdEligible: boolean };
   greytHr(email: string, manager: boolean): Role;
+  company(id: string): Role;
 }
 
 type Setting = "OFFICE_OWNER_IDS" | "OFFICE_ADMIN_IDS";
 
 function subjectKey(value: string): boolean {
+  if (isCompanyId(value)) return true;
   const colon = value.indexOf(":");
   const provider = value.slice(0, colon);
   const subject = value.slice(colon + 1);
@@ -55,6 +58,10 @@ export function createRolePolicy(
         role = "admin";
       }
       return { role, accountIdEligible };
+    },
+    company(id) {
+      if (!isCompanyId(id)) return "member";
+      return owners.has(id) ? "superadmin" : admins.has(id) ? "admin" : "member";
     },
     greytHr(email, manager) {
       return manager || configuredEmail(email) ? "admin" : "member";

@@ -12,6 +12,7 @@
 
 import type { SignOptions } from "jsonwebtoken";
 import { DEPARTMENTS, type Department } from "@pixeloffice/shared";
+import { companyPolicy, type CompanyPolicy } from "./company/registration";
 import { JwtService } from "./jwt.service";
 import { createRolePolicy, type RolePolicy } from "./rbac";
 import { GoogleOAuthProvider } from "./google-oauth.provider";
@@ -133,19 +134,24 @@ function buildProviders(
 }
 
 /** Assemble the full auth config from the environment. */
-export function buildAuthConfig(env: NodeJS.ProcessEnv = process.env): AuthConfig {
+export function buildAuthConfig(
+  env: NodeJS.ProcessEnv = process.env,
+  company: CompanyPolicy = companyPolicy(env),
+): AuthConfig {
   const jwt = new JwtService({
     secret: env.JWT_SECRET,
     expiresIn: (env.JWT_EXPIRES_IN ?? "12h") as SignOptions["expiresIn"],
   });
 
+  const providers = buildProviders(env);
+  for (const id of providers.keys()) if (!company.allows(id)) providers.delete(id);
   return {
     jwt,
-    providers: buildProviders(env),
+    providers,
     roles: createRolePolicy(env),
     defaultDepartment: pickDepartment(env.DEFAULT_DEPARTMENT),
     clientAppUrl: defaultClientAppUrl(env),
-    authRequired: env.AUTH_REQUIRED === "true",
+    authRequired: env.AUTH_REQUIRED === "true" || env.GREYTHR_LOGIN_ENABLED === "true" || company.requested,
     stateSecret: jwt.secretForState(),
     allowedEmailDomains: parseAllowedDomains(env.ALLOWED_EMAIL_DOMAINS),
   };
