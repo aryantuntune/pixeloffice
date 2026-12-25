@@ -109,6 +109,8 @@ describe.skipIf(!hasFlock)("standalone release state machine (fake Docker and lo
     expect(s.trace.indexOf("stop:1")).toBeLessThan(s.trace.indexOf("launch"));
     expect(s.trace.indexOf("probe:candidate")).toBeLessThan(s.trace.indexOf("probe-gate"));
     expect(s.trace.indexOf("probe-gate")).toBeLessThan(s.trace.indexOf("restart:2:unless-stopped"));
+    expect(s.trace.indexOf("restart:2:unless-stopped")).toBeLessThan(s.trace.indexOf("probe-open"));
+    expect(s.trace.at(-1)).toBe("probe:candidate");
     expect(f.deploy().status).toBe(1); // retained predecessor never silently overwritten
   },65_000);
   it("refuses mutable tags and unconfirmed compatibility before touching the engine",()=>{
@@ -169,6 +171,33 @@ describe.skipIf(!hasFlock)("standalone release state machine (fake Docker and lo
     expect(f.state().containers[previous]).toMatchObject({id:"1".repeat(64),running:false});
     expect(f.gateOpen()).toBe(false);
   },65_000);
+  it.each(["stopAfterRestartUpdate","stuckClosedAfterPermit","badOpenResponse","unreadyAfterPermit"])(
+    "does not report deployment success after %s",flag=>{
+      const f=fixture({[flag]:true});
+      const child=f.deploy();
+      expect(child.status).toBe(1);
+      expect(child.stdout).not.toContain("Verified immutable release");
+      expect(f.gateOpen()).toBe(false);
+      expect(f.state().containers[active]).toMatchObject({id:"2".repeat(64),running:false,restart:"no"});
+      expect(f.state().containers[previous]).toMatchObject({id:"1".repeat(64),running:false,restart:"no"});
+      if (flag==="stopAfterRestartUpdate") expect(f.state().trace).not.toContain("probe-open");
+      else expect(f.state().trace).toContain("probe-open");
+    },65_000,
+  );
+  it.each(["stopAfterRestartUpdate","stuckClosedAfterPermit","badOpenResponse","unreadyAfterPermit"])(
+    "does not report explicit rollback success after %s",flag=>{
+      const f=fixture({launchFailBeforeCreate:true});
+      expect(f.deploy().status).toBe(1);
+      f.alter(s=>{s.flags[flag]=true;});
+      const child=f.rollback();
+      expect(child.status).toBe(1);
+      expect(child.stdout).not.toContain("Verified compatible rollback");
+      expect(f.gateOpen()).toBe(false);
+      expect(f.state().containers[active]).toMatchObject({id:"1".repeat(64),running:false,restart:"no"});
+      if (flag==="stopAfterRestartUpdate") expect(f.state().trace).not.toContain("probe-open");
+      else expect(f.state().trace).toContain("probe-open");
+    },65_000,
+  );
   it("retains the predecessor when launch fails before container creation",()=>{
     const f=fixture({launchFailBeforeCreate:true});
     expect(f.deploy().status).toBe(1);

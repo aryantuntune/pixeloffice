@@ -53,6 +53,14 @@ probe_gate_closed() {
     --write-out '%{http_code}' http://127.0.0.1:2567/api/auth/config)" || return 1
   [[ "$status" == 503 && "$(cat "$scratch/gate-response")" == '{"error":"Office temporarily unavailable.","code":"office_maintenance"}' ]]
 }
+# The final successful probe must be an actually admitted auth-config response,
+# not merely a live process or a still-closed maintenance marker.
+probe_gate_open() {
+  local status
+  status="$(curl --noproxy '*' --silent --max-time 2 --output "$scratch/gate-response" \
+    --write-out '%{http_code}' http://127.0.0.1:2567/api/auth/config)" || return 1
+  [[ "$status" == 200 ]] && grep -Fq '"authRequired":true' "$scratch/gate-response"
+}
 # A candidate must use the exact read-only mounted gate managed by this
 # operator, not a writable marker or a different deployment's permit.
 has_gate() {
@@ -142,6 +150,24 @@ stop_and_verify() {
     *) die "Unexpected container state." ;;
   esac
   [[ "$(container_field "$1" '{{.State.Running}}')" == false ]] || die "Previous container is not proven stopped."
+}
+# Recheck the exact running container after changing restart policy and after
+# opening its marker. A successful Docker update alone never proves liveness.
+exact_running() {
+  local id="$1" pinned_ref="$2" image="$3"
+  [[ "$(container_field "$id" '{{.State.Running}}')" == true &&
+     "$(container_field "$id" '{{.Config.Image}}')" == "$pinned_ref" &&
+     "$(container_field "$id" '{{.Image}}')" == "$image" ]] &&
+    exact_port "$id" && has_gate "$id"
+}
+publish_verified_gate() {
+  local id="$1" pinned_ref="$2" image="$3"
+  exact_running "$id" "$pinned_ref" "$image" && probe && probe_gate_closed &&
+    exact_running "$id" "$pinned_ref" "$image" ||
+    die "Candidate no longer proves readiness and closed admission before opening."
+  open_gate
+  probe_gate_open && probe && exact_running "$id" "$pinned_ref" "$image" ||
+    die "Candidate did not demonstrate live enterprise admission and readiness after opening."
 }
 wait_ready() {
   local id="$1" image="$2" i deadline=$((SECONDS+60))
@@ -306,7 +332,7 @@ if [[ "$action" == deploy ]]; then
     has_gate "$pending_id" || die "Candidate identity changed during admission verification."
   record_gate_capability "$pending_id" "$ref" "$candidate_image"
   docker update --restart=unless-stopped "$pending_id" >/dev/null || die "Could not enable restart policy."
-  open_gate
+  publish_verified_gate "$pending_id" "$ref" "$candidate_image"
   pending_id=""
   printf 'Verified immutable release %s is ready. Predecessor retained if present.\n' "$ref"
 else
@@ -347,7 +373,7 @@ else
   wait_ready "$previous_id" "$previous_image" || die "Explicit rollback failed readiness."
   probe_gate_closed || die "Restored predecessor did not demonstrate the closed admission gate."
   docker update --restart=unless-stopped "$previous_id" >/dev/null || die "Could not enable rollback restart policy."
-  open_gate
+  publish_verified_gate "$previous_id" "$previous_ref" "$previous_image"
   pending_id=""
   printf 'Verified compatible rollback to %s is ready. Failed candidate retained if present.\n' "$previous_ref"
 fi

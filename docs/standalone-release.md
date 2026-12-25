@@ -64,7 +64,13 @@ the launcher atomically records the capability, bound to the exact container
 ID, digest, image ID and admission-directory device/inode, in its private
 operator-owned state. Only after verification and preserving that record does it enable
 the candidate's automatic restart, atomically opens its operator-owned read-only
-mounted admission marker and returns success. The server denies ordinary HTTP,
+mounted admission marker. Before opening it, the launcher rechecks exact
+running/image/port identity, readiness and the closed admission response after
+the restart-policy update. After opening it, the launcher requires an actual
+HTTP 200 authenticated-office configuration response, readiness, and exact
+running container identity again. Any mismatch closes the marker and stops
+the exact candidate; a successful result describes the final checks, not a
+guarantee against later process failure. The server denies ordinary HTTP,
 matchmaking and new websocket connections while the gate is closed or internal
 readiness is false; only health/readiness probes remain available. A stale
 existing proxy route therefore cannot admit staff to the warming candidate.
@@ -111,7 +117,8 @@ attestation against a privileged host operator; do not change the retained
 container's executable or replace the state directory.
 The launcher then stops the existing candidate if present, retaining it as
 `pixeloffice-app.failed`; restores the predecessor and checks the readiness
-of the exact restored image before enabling its restart policy. If rollback
+of the exact restored image before enabling its restart policy, followed by
+the same pre-open and post-open checks. If rollback
 fails, it also exits nonzero and tries to stop that exact restored container.
 The procedure refuses automatic startup of an older mutable-tag, demo/legacy
 or ungated or unproven predecessor; coordinate manual compatible recovery for the first migration of

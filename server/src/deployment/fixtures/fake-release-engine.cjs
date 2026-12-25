@@ -21,13 +21,18 @@ const old = "1".repeat(64), fresh = "2".repeat(64), image = "sha256:"+"b".repeat
 if (tool === "curl") {
   const current = get("pixeloffice-app");
   if (args.at(-1).endsWith("/api/auth/config")) {
-    const closed=current?.running && current.gate && !fs.existsSync(s.gateDir+"/open") && !flag("gateIgnored");
-    fs.writeFileSync(dataFor("--output"),closed?'{"error":"Office temporarily unavailable.","code":"office_maintenance"}':'{"unexpected":true}');
-    s.trace.push("probe-gate");
-    say(closed?"503":"200");
+    const marker=fs.existsSync(s.gateDir+"/open");
+    const closed=current?.running && current.gate && (!marker || flag("stuckClosedAfterPermit")) && !flag("gateIgnored");
+    const normal=!!current?.running && !closed && !flag("badOpenResponse");
+    fs.writeFileSync(dataFor("--output"),closed?'{"error":"Office temporarily unavailable.","code":"office_maintenance"}':
+      normal?'{"authRequired":true,"company":{"enabled":true}}':'{"unexpected":true}');
+    s.trace.push(marker?"probe-open":"probe-gate");
+    say(closed?"503":current?.running?"200":"000");
   } else {
     s.trace.push("probe:"+(current?.id === old ? "old" : "candidate"));
-    say(current?.running && current.ready ? "200" : "503");
+    const stoppedAfterOpen=flag("unreadyAfterPermit") && fs.existsSync(s.gateDir+"/open") &&
+      s.trace.includes("probe-open");
+    say(current?.running && current.ready && !stoppedAfterOpen ? "200" : "503");
   }
 } else if (tool === "sleep") {
   save();
@@ -64,6 +69,7 @@ if (tool === "curl") {
     const c = get(args.at(-1));
     if (!c || (flag("restartEnableFail") && args[1]==="--restart=unless-stopped")) fail();
     c.restart = args[1].split("=")[1];
+    if (c.restart==="unless-stopped" && flag("stopAfterRestartUpdate")) c.running=false;
     s.trace.push("restart:"+c.id[0]+":"+c.restart); say();
   } else if (verb === "stop") {
     const c = get(args.at(-1));
