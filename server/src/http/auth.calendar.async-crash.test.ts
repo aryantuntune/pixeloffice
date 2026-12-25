@@ -13,6 +13,7 @@ import type { AddressInfo } from "node:net";
 import { requestErrorHandler } from "./request-error";
 import { createAuthRouter, type GoogleCalendarConnectDeps } from "./auth.routes";
 import type { AuthConfig } from "../auth/auth-config";
+import { createRolePolicy } from "../auth/rbac";
 import { JwtService } from "../auth/jwt.service";
 import { InMemoryUserRepository } from "../repositories/user.repository";
 import type { GoogleTokenStore } from "../auth/google-token.store";
@@ -22,7 +23,7 @@ function makeConfig(): AuthConfig {
   return {
     jwt,
     providers: new Map(),
-    adminEmails: new Set<string>(),
+    roles: createRolePolicy({}),
     defaultDepartment: "Engineering",
     clientAppUrl: "http://localhost:5173",
     authRequired: false,

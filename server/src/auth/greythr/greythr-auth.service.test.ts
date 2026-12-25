@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { JwtService } from "../jwt.service";
-import { parseAdminEmails } from "../rbac";
+import { createRolePolicy } from "../rbac";
 import { InMemoryUserRepository } from "../../repositories/user.repository";
 import {
   GreytHrEssError,
@@ -61,7 +61,7 @@ function makeService(
     client,
     jwt,
     users,
-    adminEmails: parseAdminEmails(over.adminEmails),
+    roles: createRolePolicy({ ADMIN_EMAILS: over.adminEmails }),
     defaultDepartment: "Engineering",
     allowedEmailDomains: over.allowedDomains,
   });

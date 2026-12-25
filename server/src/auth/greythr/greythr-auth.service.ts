@@ -5,7 +5,7 @@
 import { AVATAR_IDS, type AvatarId, type Department } from "@pixeloffice/shared";
 import type { JwtService, Role } from "../jwt.service";
 import type { StoredUser, UserRepository } from "../../repositories/user.repository";
-import { resolveRole } from "../rbac";
+import type { RolePolicy } from "../rbac";
 import { mapGreytHrDepartment } from "./department-map";
 import {
   GreytHrEssError,
@@ -46,8 +46,7 @@ export interface GreytHrAuthServiceOptions {
   client: GreytHrEssClient;
   jwt: JwtService;
   users: UserRepository;
-  /** Emails granted the `admin` role (RBAC). */
-  adminEmails: Set<string>;
+  roles: RolePolicy;
   /** Department used when the greytHR label does not map onto DEPARTMENTS. */
   defaultDepartment: Department;
   /** Lower-cased allowed email domains; empty = no restriction (parity with OAuth). */
@@ -187,11 +186,7 @@ export class GreytHrAuthService {
       throw new GreytHrAuthError("Sign-in superseded. Please try again.", 409);
     }
 
-    // Super admins (super-admins.ts) > greytHR managers > members.
-    const role: Role = resolveRole(email, {
-      isManager: account.isManager,
-      adminEmails: this.opts.adminEmails,
-    });
+    const role: Role = this.opts.roles.greytHr(email, account.isManager === true);
 
     // department is signed as the initial value; the client may override it.
     const token = this.opts.jwt.sign({

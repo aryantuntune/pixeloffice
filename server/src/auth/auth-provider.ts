@@ -25,6 +25,7 @@ export interface AuthenticatedUser {
   anonymousDev?: true;
   /** Private capability derived from verified claims or the open dev policy. */
   canManageOffice?: boolean;
+  accountIdEligible?: boolean;
   /** Verified account email when the IdP provides one. Server-side only. */
   email?: string;
 }

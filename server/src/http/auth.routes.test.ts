@@ -8,6 +8,7 @@ import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { createAuthRouter } from "./auth.routes";
 import type { AuthConfig } from "../auth/auth-config";
+import { createRolePolicy } from "../auth/rbac";
 import { JwtService } from "../auth/jwt.service";
 import { createState } from "../auth/oauth-state";
 import { InMemoryUserRepository } from "../repositories/user.repository";
@@ -30,7 +31,7 @@ function makeConfig(overrides: Partial<AuthConfig> = {}): AuthConfig {
   return {
     jwt,
     providers: new Map(),
-    adminEmails: new Set<string>(),
+    roles: createRolePolicy({}),
     defaultDepartment: "Engineering",
     clientAppUrl: "http://localhost:5173",
     authRequired: false,
@@ -58,7 +59,7 @@ describe("auth callback — domain allowlist", () => {
   async function callback(config: AuthConfig): Promise<Response> {
     let base: string;
     ({ server, base } = await boot(config));
-    const state = createState(config.stateSecret, { department: "Engineering" });
+    const state = createState(config.stateSecret, { provider: "google", department: "Engineering" });
     return fetch(`${base}/api/auth/google/callback?code=abc&state=${encodeURIComponent(state)}`, {
       redirect: "manual",
     });

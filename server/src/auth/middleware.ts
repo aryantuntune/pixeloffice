@@ -31,14 +31,14 @@ export function requireAuth(jwt: JwtService): RequestHandler {
     const token = bearerToken(req);
     if (!token) {
       res.status(401).json({
-        error: "You're not signed in. Please sign in with greytHR to continue.",
+        error: "Please sign in to your office to continue.",
       });
       return;
     }
     const session = jwt.tryVerify(token);
     if (!session) {
       res.status(401).json({
-        error: "Your session has expired. Please sign in with greytHR again.",
+        error: "Your session has expired. Please sign in again.",
       });
       return;
     }
@@ -56,8 +56,7 @@ export function requireRole(jwt: JwtService, role: Role): RequestHandler {
       if (!session || !hasRole(session.role, role)) {
         res.status(403).json({
           error:
-            "You don't have permission for this. It needs admin access — " +
-            "ask an office creator (super admin) or your manager in greytHR.",
+            "This action requires admin access. Contact your office administrator.",
         });
         return;
       }

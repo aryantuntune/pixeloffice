@@ -283,6 +283,8 @@ export interface BuildingSummary {
 export interface WelcomePayload {
   /** Sent only to this connection. Admin REST routes still authorize every request. */
   canManageOffice?: boolean;
+  /** Eligibility for copying one's own provider ID. Only in this user's welcome. */
+  accountIdEligible?: boolean;
   /** This server confirms explicit meeting seats after checking availability. */
   confirmsMeetingSeats?: boolean;
   self: PlayerSnapshot;

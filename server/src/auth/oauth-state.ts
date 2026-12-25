@@ -9,12 +9,16 @@
 
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 
+import type { OAuthProviderId } from "./oauth-provider";
+
 const DEFAULT_TTL_MS = 10 * 60 * 1000; // 10 minutes
 const SEP = ".";
 
 export interface StatePayload {
   /** Random nonce to make each state unique. */
   nonce: string;
+  /** Bound to the specific sign-in callback. Absent for Calendar consent. */
+  provider?: OAuthProviderId;
   /** Department the user picked on the login screen (carried through OAuth). */
   department?: string;
   /**
@@ -36,20 +40,32 @@ function sign(body: string, secret: string): string {
   return b64url(createHmac("sha256", secret).update(body).digest());
 }
 
-/** Create a signed state string. */
-export function createState(
-  secret: string,
-  opts: { department?: string; userId?: string; now?: number } = {},
-): string {
+interface StateOptions {
+  department?: string;
+  userId?: string;
+  provider?: OAuthProviderId;
+  now?: number;
+}
+
+function issueState(secret: string, opts: StateOptions) {
   const payload: StatePayload = {
-    nonce: randomBytes(12).toString("base64url"),
+    nonce: randomBytes(24).toString("base64url"),
+    provider: opts.provider,
     department: opts.department,
     userId: opts.userId,
     iat: opts.now ?? Date.now(),
   };
   const body = b64url(Buffer.from(JSON.stringify(payload), "utf8"));
   const sig = sign(body, secret);
-  return `${body}${SEP}${sig}`;
+  return { state: `${body}${SEP}${sig}`, nonce: payload.nonce };
+}
+
+export function createState(secret: string, opts: StateOptions = {}): string {
+  return issueState(secret, opts).state;
+}
+
+export function loginState(secret: string, provider: OAuthProviderId, department: string) {
+  return issueState(secret, { provider, department });
 }
 
 /**
@@ -78,7 +94,7 @@ export function verifyState(
   } catch {
     return null;
   }
-  if (typeof payload.iat !== "number") return null;
+  if (!payload || typeof payload.iat !== "number" || typeof payload.nonce !== "string" || !payload.nonce) return null;
 
   const ttl = opts.ttlMs ?? DEFAULT_TTL_MS;
   const now = opts.now ?? Date.now();

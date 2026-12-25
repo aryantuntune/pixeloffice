@@ -13,6 +13,8 @@
 export interface OAuthIdentity {
   /** Stable IdP subject (e.g. Google `sub`, Microsoft `oid`/`sub`). */
   subject: string;
+  /** Set only for an authenticated provider subject eligible for named grants. */
+  grantProvider?: OAuthProviderId;
   email: string;
   /** This provider can currently attest the mailbox for delivery. Never drives role or admission. */
   invitationVerified?: true;
@@ -31,9 +33,9 @@ export interface OAuthProvider {
   /** Human label for the client login button ("Google" / "Microsoft"). */
   readonly label: string;
   /** Build the provider consent URL to 302 the browser to. */
-  authorizationUrl(state: string): string;
+  authorizationUrl(state: string, nonce?: string): string;
   /** Exchange an authorization `code` for a normalized identity. */
-  exchangeCode(code: string): Promise<OAuthIdentity>;
+  exchangeCode(code: string, nonce?: string): Promise<OAuthIdentity>;
 }
 
 /** Shared config every provider needs. */
