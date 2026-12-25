@@ -91,7 +91,9 @@ even if the cleanup cannot access the database.
   or discard an otherwise healthy cached grant. Durable-change paths advance
   the shared epoch at the matched mutation fence before the SQL write; the
   storage rechecks current ownership again. Local irreversible proof retirement
-  may separately fence pending deliveries while exact cleanup runs. The future adapter still needs exact accepted-grant version
+  may separately fence pending deliveries while exact cleanup runs. A known
+  locked install-intent conflict only consumes the stale local proof: it does
+  not bump the shared epoch or issue redundant cleanup against a newer intent. The future adapter still needs exact accepted-grant version
   checks before/after provider operations and cache publication. It must
   never treat the legacy grant store or a missing lease as a certified empty
   calendar. No provider-side revocation, account ownership guarantee beyond

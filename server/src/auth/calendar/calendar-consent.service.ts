@@ -329,7 +329,10 @@ export class CalendarConsentService {
         return this.current(s);
       };
       const result=await this.deps.grants.begin(this.owner(handle,()=>this.current(s)),expectedVersion,{id:s.intent,expiresAt:s.untilWall},beforeChange);
-      if(result.kind!=="ok"){beginDispatched=false;return {kind:result.kind==="conflict"?"conflict":"denied"};}
+      if(result.kind!=="ok"){
+        if(result.kind==="conflict"&&s.startEpoch!==undefined)throw Error("Calendar consent unavailable");
+        beginDispatched=false;return {kind:result.kind==="conflict"?"conflict":"denied"};
+      }
       if(s.startEpoch===undefined||!publicStatus(result.status)?.version)throw Error("Calendar consent unavailable");
       if(s.order<work.committedOrder)return {kind:"unavailable"};
       work.committedOrder=s.order;
@@ -421,7 +424,7 @@ export class CalendarConsentService {
     const handle=await this.acquire(identity,()=>this.retire(slot));
     if(!handle||!secret||!this.active(slot)){handle?.release();this.retire(slot);return {kind:"unavailable"};}
     const work=slot.work;
-    let handedOff=false;
+    let handedOff=false,cleanup=true;
     try{
       let epoch=work.epoch,matched=false;
       const current=()=>this.active(slot)&&handle.current()&&slot.phase==="saving"&&work.epoch===epoch;
@@ -432,7 +435,17 @@ export class CalendarConsentService {
       };
       if(!current())return {kind:"unavailable"};
       const result=await this.deps.grants.install(this.owner(handle,current),slot.intent,secret,beforeChange);
-      if(result.kind!=="ok")return {kind:result.kind==="conflict"?"conflict":"denied"};
+      if(result.kind!=="ok"){
+        if(result.kind==="conflict"){
+          if(matched)throw Error("Calendar consent unavailable");
+          // The locked store proved this exact pending intent is no longer
+          // the one it could install. Consume the local proof, but do not
+          // invalidate a healthy sibling status or dispatch a stale cleanup.
+          cleanup=false;
+          return {kind:"conflict"};
+        }
+        return {kind:"denied"};
+      }
       const status=publicStatus(result.status);
       if(!matched||!status?.connected)throw Error("Calendar consent unavailable");
       // Quarantine again at confirmed durable grant change in case an old
@@ -443,7 +456,7 @@ export class CalendarConsentService {
       return this.delivery(status,()=>this.active(slot)&&handle.current()&&slot.phase==="delivering"&&work.epoch===epoch,done,done);
     }catch{
       this.quarantine(identity.subject);return {kind:"unavailable"};
-    }finally{if(!handedOff){handle.release();this.retire(slot);}}
+    }finally{if(!handedOff){handle.release();this.retire(slot,cleanup);}}
   }
 
   private async statusMutation(ctx:CalendarRequestContext,expectedVersion?:string|null):Promise<CalendarConsentResult<CalendarGrantStatus>>{
@@ -468,7 +481,10 @@ export class CalendarConsentService {
       const result:CalendarGrantMutation=disconnect
         ?await this.deps.grants.disconnect(this.owner(handle,current),expectedVersion!,beforeChange)
         :await this.deps.grants.status(this.owner(handle,current));
-      if(result.kind!=="ok")return {kind:result.kind==="conflict"?"conflict":"denied"};
+      if(result.kind!=="ok"){
+        if(result.kind==="conflict"&&matched)throw Error("Calendar consent unavailable");
+        return {kind:result.kind==="conflict"?"conflict":"denied"};
+      }
       const status=publicStatus(result.status);
       if(!status||(disconnect&&(status.connected||(matched?(status.version===null||status.version===expectedVersion):(status.version!==expectedVersion)))))throw Error("Calendar consent unavailable");
       if(disconnect&&matched){

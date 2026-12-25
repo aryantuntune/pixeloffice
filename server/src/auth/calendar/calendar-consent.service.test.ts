@@ -443,10 +443,15 @@ describe("enterprise Calendar consent lifecycle, actual authority leases + synth
     expect(before.deliver(()=>{})).toBe(false);
     const receipt=await f.callback(next);
     const row=f.rows.get(sub)!;row.intent={...row.intent!,id:id()};row.version=id();
-    const calls=f.quarantine.mock.calls.length;
+    const stillCurrent=await f.service.status(f.b);
+    const calls=f.quarantine.mock.calls.length,cancels=f.stats.cancel;
     expect(await f.service.finish(f.a,next.state,next.browserProof,next.tabProof,receipt.ticket)).toEqual({kind:"conflict"});
+    expect(delivered(stillCurrent)).toEqual({connected:true,version:row.version});
+    await Promise.resolve();
+    expect(f.stats.cancel).toBe(cancels); // exact known mismatch needs no cleanup SQL
     expect(f.quarantine).toHaveBeenCalledTimes(calls);
     expect(f.rows.get(sub)?.grant?.refreshToken).toBe(token);
+    expect(await f.service.finish(f.a,next.state,next.browserProof,next.tabProof,receipt.ticket)).toEqual({kind:"denied"});
   });
 
   it("bounds a hung provider exchange and ignores late results without installing a grant",async()=>{
