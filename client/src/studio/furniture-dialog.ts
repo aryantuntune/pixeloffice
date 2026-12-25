@@ -6,6 +6,7 @@ import {
   type FurnitureOptions, type LooseKind,
 } from "./furniture-catalog";
 import { adjustFurniture, FurnitureRow } from "./furnish";
+import { isCoveringKind } from "./floor-covering";
 import { button, element } from "./inspector";
 import type { Item } from "./items";
 import { openPlacementDialog, type PlacementActions } from "./placement-dialog";
@@ -103,12 +104,18 @@ export function openFurniture(
   source?: Item, edit = false,
 ) {
   const piece = source && floor.furniture[source.index];
+  const importedSolidCovering = !!(piece?.solid === true && isCoveringKind(piece.kind));
+  const preserveImportedSolid = edit && importedSolidCovering;
   let current = furnitureDefaults(piece?.kind ?? "chair", piece);
+  // A deliberate new catalog copy never duplicates invalid solid-covering
+  // metadata. An edit of the original begins with its exact collision flag.
+  if (!edit && importedSolidCovering) current = { ...current, solid: false };
   let fallback = false;
-  try { furnitureSize(current); } catch {
+  try { furnitureSize(current, preserveImportedSolid); } catch {
     // Fixed and over-budget imported variants remain movable in their
     // original shape. Only a deliberate new copy or resize uses native art.
     current = furnitureDefaults(current.kind);
+    if (preserveImportedSolid) current = { ...current, solid: true };
     fallback = true;
   }
   const sample = element("canvas");
@@ -125,10 +132,10 @@ export function openFurniture(
   const axis = selectField({ across: "Across", down: "Down" }, current.axis);
   const gap = dimension(0, 0);
   const behavior = selectField({ free: "Walkable", solid: "Blocks movement" }, current.solid ? "solid" : "free");
-  const movement = field("Beanbag behavior", behavior);
+  const movement = field(preserveImportedSolid ? "Imported covering collision" : "Beanbag behavior", behavior);
   const spacing = row(field("Direction", axis), field("Gap in tiles", gap));
   const rotate = button("Rotate", () => {
-    const next = turnFurniture(read());
+    const next = turnFurniture(read(), preserveImportedSolid);
     width.value = String(next.w);
     height.value = String(next.h);
     width.dispatchEvent(new Event("input", { bubbles: true }));
@@ -141,6 +148,9 @@ export function openFurniture(
   if (!source) fields.push(browse);
   if (fallback) fields.push(element("p",
     "This imported size uses fallback art. These settings start at the standard size. Cancel to keep it unchanged."));
+  if (importedSolidCovering) fields.push(element("p", preserveImportedSolid
+    ? "This imported covering is solid. Resizing keeps that flag unless you explicitly choose Walkable."
+    : "This imported covering is solid. New copies use walkable catalog collision; the original stays unchanged."));
   fields.push(hint, dimensions, movement);
   if (!edit) fields.push(field("Quantity", amount), spacing);
   if (edit) fields.push(element("p", "The top left stays in place."));
@@ -148,7 +158,7 @@ export function openFurniture(
   function read(): FurnitureOptions {
     return {
       kind: current.kind, w: width.valueAsNumber, h: height.valueAsNumber,
-      solid: current.kind === "beanbag" ? behavior.value === "solid" : current.solid,
+      solid: current.kind === "beanbag" || preserveImportedSolid ? behavior.value === "solid" : current.solid,
       count: amount.valueAsNumber, axis: axis.value as FurnitureOptions["axis"],
       gap: amount.valueAsNumber === 1 ? 0 : gap.valueAsNumber,
     };
@@ -175,16 +185,17 @@ export function openFurniture(
       const options = read();
       const entry = entryFor(options.kind);
       dimensions.hidden = width.disabled = height.disabled = !entry.resizable;
-      movement.hidden = behavior.disabled = options.kind !== "beanbag";
+      movement.hidden = behavior.disabled = options.kind !== "beanbag" && !preserveImportedSolid;
       spacing.hidden = axis.disabled = gap.disabled = options.count === 1;
       rotate.hidden = !entry.turns;
       rotate.disabled = true;
-      hint.hidden = !entry.hint;
-      hint.textContent = entry.hint;
+      const advice = preserveImportedSolid && options.solid ? "Blocks movement until explicitly corrected." : entry.hint;
+      hint.hidden = !advice;
+      hint.textContent = advice;
       name.textContent = entry.name;
       walk.textContent = options.solid ? "Blocks movement" : "Walkable";
       size.textContent = "Check size and quantity";
-      const total = furnitureSize(options);
+      const total = furnitureSize(options, preserveImportedSolid);
       rotate.disabled = !entry.turns || options.w === options.h;
       size.textContent = total.width + " × " + total.height +
         (total.width * total.height === 1 ? " tile" : " tiles") + (options.count > 1 ? " in total" : "");

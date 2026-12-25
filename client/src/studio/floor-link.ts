@@ -2,6 +2,7 @@ import { FloorNavigation, type BuildingJSON, type Floor, type Portal, type Porta
 import { replaceFloor } from "./document";
 import { FloorAccess, linksTo } from "./placement";
 import { hits, itemsFor } from "./items";
+import { isCoveringKind, isWalkableCovering } from "./floor-covering";
 
 const same = (a: TilePos, b: TilePos) => a.x === b.x && a.y === b.y;
 
@@ -60,11 +61,18 @@ export class LinkPlacement {
     const { floor, entrance } = this.step;
     const { from, to, kind, paired } = this.options;
     const access = new FloorAccess(this.plan, floor);
+    const items = itemsFor(floor);
+    // A legacy/imported grid might open this malformed solid covering.
+    // Protect its actual footprint at either end, without changing the
+    // existing rules for legitimate walkable underlays.
+    const solidCovering = items.find(i => i.layer === "furniture" && hits(i, point) &&
+      isCoveringKind(floor.furniture[i.index]?.kind) && !isWalkableCovering(floor.furniture[i.index]));
+    if (solidCovering) throw new Error("Keep " + solidCovering.label + " clear.");
     if (!access.before.canStand(x, y)) throw new Error("Choose a reachable tile away from other entrances.");
     if (this.points.some(p => same(p, point))) throw new Error("Use separate tiles for the entrance and landing.");
     if (entrance) {
-      const reserved = itemsFor(floor).find(i => hits(i, point) && (i.layer === "spawn" || i.layer === "anchor" ||
-        i.layer === "desk" || (i.layer === "furniture" && !["rug", "door-mat"].includes(floor.furniture[i.index].kind))));
+      const reserved = items.find(i => hits(i, point) && (i.layer === "spawn" || i.layer === "anchor" ||
+        i.layer === "desk" || (i.layer === "furniture" && !isWalkableCovering(floor.furniture[i.index]))));
       if (reserved) throw new Error("Keep " + reserved.label + " clear.");
       if (linksTo(this.plan, floor).some(({ portal: p }) => p.toX === x && p.toY === y)) {
         throw new Error("This tile is already a landing.");
