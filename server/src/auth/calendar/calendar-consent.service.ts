@@ -465,12 +465,11 @@ export class CalendarConsentService {
     const handle=await this.acquire(identity);
     if(!handle)return {kind:"unavailable"};
     const work=this.retain(identity.subject);
-    let handedOff=false,mutating=false;
+    let handedOff=false,mutating=false,epoch=work.epoch,matched=false;
     const done=()=>{handle.release();this.release(work);};
     try{
       if(disconnect&&(work.checking||work.mutations||work.active?.phase==="saving"))return {kind:"conflict"};
       if(disconnect){work.mutations++;mutating=true;}
-      let epoch=work.epoch,matched=false;
       const current=()=>handle.current()&&work.epoch===epoch;
       const beforeChange=()=>{
         if(matched||!current())return false;
@@ -483,6 +482,7 @@ export class CalendarConsentService {
         :await this.deps.grants.status(this.owner(handle,current));
       if(result.kind!=="ok"){
         if(result.kind==="conflict"&&matched)throw Error("Calendar consent unavailable");
+        if(disconnect&&matched)this.retireThrough(work,epoch);
         return {kind:result.kind==="conflict"?"conflict":"denied"};
       }
       const status=publicStatus(result.status);
@@ -494,7 +494,16 @@ export class CalendarConsentService {
       if(!current())return {kind:"unavailable"};
       handedOff=true;
       return this.delivery(status,current,done,done);
-    }catch{this.quarantine(identity.subject);return {kind:"unavailable"};}
+    }catch{
+      this.quarantine(identity.subject);
+      // An authorized matched disconnect is the one-use retirement boundary
+      // even when its durable outcome is unknown (including rollback). An
+      // older pending receipt must not silently restore the connection after
+      // that boundary. Exact cleanup can only cancel the earlier intent,
+      // never an accepted grant or a subsequent consent epoch.
+      if(disconnect&&matched)this.retireThrough(work,epoch);
+      return {kind:"unavailable"};
+    }
     finally{if(mutating)work.mutations--;if(!handedOff)done();}
   }
   status(ctx:CalendarRequestContext):Promise<CalendarConsentResult<CalendarGrantStatus>>{return this.request(()=>this.statusMutation(ctx));}

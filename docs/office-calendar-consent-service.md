@@ -100,7 +100,15 @@ even if the cleanup cannot access the database.
   explicit authorized consent, or multiprocess durability is claimed.
 - A lost COMMIT response is unknown outcome, not a failure to be automatically
   replayed. Retire the local proof, quarantine private cache and let an
-  authorized later status read reconcile durable state. Local logout cannot
+  authorized later status read reconcile durable state. An authorized disconnect
+  that matched the exact durable state retires earlier local consent proofs
+  even if its final result is denied or unknown (including rollback). A held
+  exchange is aborted and an old receipt cannot later install; best-effort
+  cleanup cancels only the exact earlier pending intent, never an accepted
+  grant or a later consent epoch. A stale or known no-op disconnect does not
+  cancel another valid proof. If a prior accepted grant survived rollback,
+  it remains connected until an explicitly authorized later disconnect.
+  Local logout cannot
   recall an external provider request or a valid accepted consent already
   committed.
 

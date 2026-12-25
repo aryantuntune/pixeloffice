@@ -42,10 +42,13 @@ function fixture(limits:{maxAttempts?:number;maxRequests?:number;maxRevocations?
   allAuthorities.push(authority);
   const rows=new Map<string,Row>();
   const hooks={
+    beforeBeginMatch:async()=>{},
     afterBegin:async()=>{},
     beforeProve:async()=>{},
     beforeInstall:async()=>{},
     afterInstall:async()=>{},
+    afterDisconnectFence:async()=>{},
+    afterDisconnect:async()=>{},
     beforeStatus:async()=>{},
     cancel:async()=>{},
     redeem:async(_code:string,_signal:AbortSignal)=>({refreshToken:token,scope:"calendar.readonly"}),
@@ -58,7 +61,7 @@ function fixture(limits:{maxAttempts?:number;maxRequests?:number;maxRevocations?
   const grants:OwnedCalendarGrants={
     status:async o=>{await hooks.beforeStatus();return current(o)?{kind:"ok",status:status(rowFor(o))}:denied();},
     begin:async(o,expected,i,beforeChange)=>{
-      stats.begin++;
+      stats.begin++;await hooks.beforeBeginMatch();
       if(!current(o))return denied();
       const old=rowFor(o);
       if(status(old).version!==expected)return {kind:"conflict",status:status(old)};
@@ -89,7 +92,10 @@ function fixture(limits:{maxAttempts?:number;maxRequests?:number;maxRevocations?
       if(status(old).version!==expected)return {kind:"conflict",status:status(old)};
       if(!old||(!old.intent&&!old.grant))return {kind:"ok",status:status(old)};
       if(beforeChange&&!beforeChange()||!current(o))return denied();
+      await hooks.afterDisconnectFence();
+      if(!current(o))return denied();
       const row={revision:o.officeRevision,version:id()};rows.set(o.subject,row);
+      await hooks.afterDisconnect();
       return {kind:"ok",status:status(row)};
     },
     cancelIntent:async i=>{
@@ -157,6 +163,66 @@ describe("enterprise Calendar consent lifecycle, actual authority leases + synth
     reply.resolve({refreshToken:token,scope:"calendar.readonly"});
     expect(await pending).toEqual({kind:"unavailable"});
     expect(f.stats.provider).toBe(1);expect(f.stats.install).toBe(0);expect(f.rows.get(sub)?.grant).toBeUndefined();
+  });
+
+  it.each(["rolled back","committed"] as const)("consumes every earlier local receipt when a matched disconnect has unknown %s outcome",async outcome=>{
+    const f=fixture(),existing=await f.start(f.b);
+    await f.finish(existing,await f.callback(existing),f.b);
+    const accepted=f.rows.get(sub)!.grant,attempt=await f.start(f.a),receipt=await f.callback(attempt);
+    const expected=delivered(await f.service.status(f.b)).version,installs=f.stats.install,cancels=f.stats.cancel;
+    if(outcome==="rolled back")f.hooks.afterDisconnectFence=async()=>{throw Error("synthetic rollback with lost response");};
+    else f.hooks.afterDisconnect=async()=>{throw Error("synthetic committed disconnect with lost response");};
+    expect(await f.service.disconnect(f.b,expected)).toEqual({kind:"unavailable"});
+    expect(await f.service.finish(f.a,attempt.state,attempt.browserProof,attempt.tabProof,receipt.ticket)).toEqual({kind:"denied"});
+    expect(f.stats.install).toBe(installs);expect(f.stats.disconnect).toBe(1);
+    expect(f.stats.cancel).toBe(cancels+1); // exact old intent cleanup only
+    expect(f.rows.get(sub)?.intent).toBeUndefined();
+    expect(f.rows.get(sub)?.grant).toBe(outcome==="rolled back"?accepted:undefined);
+    expect(delivered(await f.service.status(f.b)).connected).toBe(outcome==="rolled back");
+  });
+
+  it("retires earlier local proof on a matched disconnect whose caller is retired before commit",async()=>{
+    const f=fixture(),attempt=await f.start(f.a),receipt=await f.callback(attempt);
+    const expected=delivered(await f.service.status(f.b)).version;
+    f.hooks.afterDisconnectFence=async()=>{f.service.retireLogin(f.b.verified);};
+    expect(await f.service.disconnect(f.b,expected)).toEqual({kind:"denied"});
+    expect(await f.service.finish(f.a,attempt.state,attempt.browserProof,attempt.tabProof,receipt.ticket)).toEqual({kind:"denied"});
+    expect(f.stats.install).toBe(0);expect(f.stats.disconnect).toBe(1);
+    expect(f.rows.get(sub)?.intent).toBeUndefined();
+  });
+
+  it("aborts a held external exchange when disconnect matched but its rollback outcome is unknown",async()=>{
+    const f=fixture(),existing=await f.start(f.b);
+    await f.finish(existing,await f.callback(existing),f.b);
+    const accepted=f.rows.get(sub)!.grant,attempt=await f.start(f.a);
+    const entered=deferred<AbortSignal>(),reply=deferred<{refreshToken:string;scope:string}>(),installs=f.stats.install;
+    f.hooks.redeem=async(_code,signal)=>{entered.resolve(signal);return reply.promise;};
+    const pending=f.service.callback(attempt.state,attempt.browserProof,{code:"synthetic-code"});
+    const signal=await entered.promise;
+    const expected=delivered(await f.service.status(f.b)).version;
+    f.hooks.afterDisconnectFence=async()=>{throw Error("synthetic rollback with lost response");};
+    expect(await f.service.disconnect(f.b,expected)).toEqual({kind:"unavailable"});
+    expect(signal.aborted).toBe(true);
+    reply.resolve({refreshToken:token,scope:"calendar.readonly"});
+    expect(await pending).toEqual({kind:"unavailable"});
+    expect(f.stats.install).toBe(installs);expect(f.stats.disconnect).toBe(1);
+    expect(f.rows.get(sub)?.intent).toBeUndefined();expect(f.rows.get(sub)?.grant).toBe(accepted);
+  });
+
+  it("late unknown matched disconnect cannot retire a later proven consent whose begin was already in flight",async()=>{
+    const f=fixture(),old=await f.start(f.a),receipt=await f.callback(old);
+    const expected=delivered(await f.service.status(f.b)).version;
+    const beginEntered=deferred<void>(),beginLock=deferred<void>(),disconnectEntered=deferred<void>(),disconnectReply=deferred<void>();
+    f.hooks.beforeBeginMatch=async()=>{beginEntered.resolve();await beginLock.promise;};
+    const beginning=f.service.start(f.b,expected);await beginEntered.promise;
+    // The older disconnect matches under the lock, then rolls back; its
+    // response is delayed after the lock releases, allowing the queued begin.
+    f.hooks.afterDisconnectFence=async()=>{disconnectEntered.resolve();await disconnectReply.promise;throw Error("synthetic rollback response lost");};
+    const disconnect=f.service.disconnect(f.a,expected);await disconnectEntered.promise;
+    beginLock.resolve();const newer=delivered(await beginning);
+    disconnectReply.resolve();expect(await disconnect).toEqual({kind:"unavailable"});
+    expect(await f.service.finish(f.a,old.state,old.browserProof,old.tabProof,receipt.ticket)).toEqual({kind:"denied"});
+    expect((await f.finish(newer,await f.callback(newer),f.b)).connected).toBe(true);
   });
 
   it("stale start or disconnect cannot evict a valid pending attempt; newer successful intent supersedes older callback",async()=>{
