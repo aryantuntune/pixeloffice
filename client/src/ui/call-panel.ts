@@ -16,11 +16,13 @@ import type {
   CallEndedS2C,
   RtcSignalS2C,
 } from "@pixeloffice/shared";
+import { CallSession } from "../rtc/call-session";
 import { CallManager } from "../rtc/call-manager";
 import { startRingtone, stopRingtone, playJoinTone, playLeaveTone } from "../rtc/call-audio";
 
 export interface CallPanelDeps {
   getSelfId: () => string;
+  fetchBase?: string;
   sendInvite(p: CallInviteC2S): void;
   sendAnswer(p: CallAnswerC2S): void;
   sendLeave(p: CallLeaveC2S): void;
@@ -53,13 +55,17 @@ export function mountCallPanel(parent: HTMLElement, deps: CallPanelDeps): CallPa
   let call: CallStateS2C | null = null;
   const tiles = new Map<string, PeerTile>();
   let localStream: MediaStream | null = null;
+  let selfVideo: HTMLVideoElement | undefined;
+  let endGesture: (() => void) | undefined;
+  let destroyed = false;
   let isTheaterMode = false;
   let isSelfHidden = false;
   let panelPos: { x: number; y: number } | null = null;
   let customWidth: number | null = null;
   const manager = new CallManager({
     selfId: deps.getSelfId,
-    sendSignal: (to, data) => deps.sendSignal({ to, data }),
+    fetchBase: deps.fetchBase,
+    sendSignal: (to, data, stamp) => deps.sendSignal({ to, data, ...stamp }),
     events: {
       onRemoteStream(peerId, stream) {
         let entry = tiles.get(peerId);
@@ -90,11 +96,54 @@ export function mountCallPanel(parent: HTMLElement, deps: CallPanelDeps): CallPa
       onMediaState(_state) {
         render();
       },
+      onFailure() { session.leave(); },
       onError(message) {
         deps.toast?.(message);
       },
     },
   });
+
+  const session = new CallSession(manager, {
+    selfId: deps.getSelfId,
+    sendLeave: deps.sendLeave,
+    changed(next, joined) {
+      if (!next) {
+        releaseTiles();
+        if (!destroyed) playLeaveTone();
+      } else {
+        if (ring?.callId === next.callId) {
+          ring = null;
+          stopRingtone();
+        }
+        if (joined) playJoinTone();
+        for (const [id, entry] of tiles) {
+          if (next.participants.some(p => p.sessionId === id)) continue;
+          entry.video.srcObject = null;
+          entry.tile.remove();
+          tiles.delete(id);
+        }
+      }
+      call = next;
+      render();
+    },
+  });
+
+  function releaseTiles(): void {
+    endGesture?.();
+    if (selfVideo) selfVideo.srcObject = null;
+    selfVideo = undefined;
+    localStream = null;
+    for (const entry of tiles.values()) entry.video.srcObject = null;
+    tiles.clear();
+  }
+
+  function hide(): void {
+    ring = null;
+    stopRingtone();
+    session.leave();
+    render();
+  }
+  globalThis.addEventListener?.("pagehide", hide);
 
   function createPeerTile(peerId: string): PeerTile {
     const tile = document.createElement("div");
@@ -116,10 +165,15 @@ export function mountCallPanel(parent: HTMLElement, deps: CallPanelDeps): CallPa
   }
 
   function render(): void {
+    if (destroyed) return;
+    endGesture?.();
+    if (selfVideo) selfVideo.srcObject = null;
+    selfVideo = undefined;
     root.innerHTML = "";
 
     // 1. Inbound Ring Card
     if (ring) {
+      const invitation = ring;
       const ringCard = document.createElement("div");
       ringCard.className = "call-ring";
 
@@ -150,9 +204,10 @@ export function mountCallPanel(parent: HTMLElement, deps: CallPanelDeps): CallPa
         acceptBtn.addEventListener("click", (e) => {
           e.preventDefault();
           const r = ring;
-          if (r) {
+          if (r === invitation && !destroyed) {
             deps.sendAnswer({ callId: r.callId, answer: "accept" });
             ring = null;
+            stopRingtone();
             render();
           }
         });
@@ -164,9 +219,10 @@ export function mountCallPanel(parent: HTMLElement, deps: CallPanelDeps): CallPa
         rejectBtn.addEventListener("click", (e) => {
           e.preventDefault();
           const r = ring;
-          if (r) {
+          if (r === invitation && !destroyed) {
             deps.sendAnswer({ callId: r.callId, answer: "reject" });
             ring = null;
+            stopRingtone();
             render();
           }
         });
@@ -182,9 +238,10 @@ export function mountCallPanel(parent: HTMLElement, deps: CallPanelDeps): CallPa
         switchBtn.addEventListener("click", (e) => {
           e.preventDefault();
           const r = ring;
-          if (r) {
+          if (r === invitation && !destroyed) {
             deps.sendAnswer({ callId: r.callId, answer: "switch" });
             ring = null;
+            stopRingtone();
             render();
           }
         });
@@ -197,9 +254,10 @@ export function mountCallPanel(parent: HTMLElement, deps: CallPanelDeps): CallPa
         mergeBtn.addEventListener("click", (e) => {
           e.preventDefault();
           const r = ring;
-          if (r) {
+          if (r === invitation && !destroyed) {
             deps.sendAnswer({ callId: r.callId, answer: "merge" });
             ring = null;
+            stopRingtone();
             render();
           }
         });
@@ -211,9 +269,10 @@ export function mountCallPanel(parent: HTMLElement, deps: CallPanelDeps): CallPa
         rejectBtn.addEventListener("click", (e) => {
           e.preventDefault();
           const r = ring;
-          if (r) {
+          if (r === invitation && !destroyed) {
             deps.sendAnswer({ callId: r.callId, answer: "reject" });
             ring = null;
+            stopRingtone();
             render();
           }
         });
@@ -227,6 +286,7 @@ export function mountCallPanel(parent: HTMLElement, deps: CallPanelDeps): CallPa
 
     // 2. Active Call Panel
     if (call) {
+      const shown = call;
       const panel = document.createElement("div");
       panel.className = `call-panel ${isTheaterMode ? "is-theater" : ""}`;
       if (customWidth && !isTheaterMode) {
@@ -319,8 +379,13 @@ export function mountCallPanel(parent: HTMLElement, deps: CallPanelDeps): CallPa
         const onPointerUp = () => {
           window.removeEventListener("pointermove", onPointerMove);
           window.removeEventListener("pointerup", onPointerUp);
+          window.removeEventListener("pointercancel", onPointerUp);
+          endGesture = undefined;
         };
 
+        endGesture?.();
+        endGesture = onPointerUp;
+        window.addEventListener("pointercancel", onPointerUp);
         window.addEventListener("pointermove", onPointerMove);
         window.addEventListener("pointerup", onPointerUp);
       });
@@ -349,7 +414,7 @@ export function mountCallPanel(parent: HTMLElement, deps: CallPanelDeps): CallPa
       if (call.kind === "video" && !isSelfHidden) {
         const selfTile = document.createElement("div");
         selfTile.className = "call-tile call-tile-self";
-        const selfVid = document.createElement("video");
+        const selfVid = selfVideo = document.createElement("video");
         selfVid.muted = true;
         selfVid.autoplay = true;
         selfVid.playsInline = true;
@@ -373,11 +438,11 @@ export function mountCallPanel(parent: HTMLElement, deps: CallPanelDeps): CallPa
       const micBtn = document.createElement("button");
       micBtn.type = "button";
       micBtn.className = `call-btn call-btn-mic ${manager.isMicEnabled() ? "" : "is-muted"}`;
-      micBtn.textContent = manager.isMicEnabled() ? "🎤 Mute" : "🔇 Unmute";
+      micBtn.textContent = manager.wantsMic() ? "🎤 Mute" : "🔇 Unmute";
+      if (manager.wantsMic() && !manager.isMicEnabled()) micBtn.title = "Starting microphone. Click to mute.";
       micBtn.addEventListener("click", (e) => {
         e.preventDefault();
-        manager.setMicEnabled(!manager.isMicEnabled());
-        render();
+        if (call === shown) manager.setMicEnabled(!manager.wantsMic());
       });
       controls.appendChild(micBtn);
 
@@ -385,11 +450,11 @@ export function mountCallPanel(parent: HTMLElement, deps: CallPanelDeps): CallPa
         const camBtn = document.createElement("button");
         camBtn.type = "button";
         camBtn.className = `call-btn call-btn-cam ${manager.isCamEnabled() ? "" : "is-off"}`;
-        camBtn.textContent = manager.isCamEnabled() ? "📹 Camera off" : "📹 Camera on";
+        camBtn.textContent = manager.wantsCamera() ? "📹 Camera off" : "📹 Camera on";
+        if (manager.wantsCamera() && !manager.isCamEnabled()) camBtn.title = "Starting camera. Click to cancel.";
         camBtn.addEventListener("click", (e) => {
           e.preventDefault();
-          manager.setCamEnabled(!manager.isCamEnabled());
-          render();
+          if (call === shown) manager.setCamEnabled(!manager.wantsCamera());
         });
         controls.appendChild(camBtn);
       }
@@ -400,17 +465,7 @@ export function mountCallPanel(parent: HTMLElement, deps: CallPanelDeps): CallPa
       leaveBtn.textContent = isOutgoing ? "✖ Cancel" : "✖ Leave";
       leaveBtn.addEventListener("click", (e) => {
         e.preventDefault();
-        const cid = call?.callId;
-        if (cid) {
-          deps.sendLeave({ callId: cid });
-        }
-        stopRingtone();
-        playLeaveTone();
-        manager.leave();
-        call = null;
-        tiles.clear();
-        localStream = null;
-        render();
+        session.leave(shown);
       });
       controls.appendChild(leaveBtn);
 
@@ -438,8 +493,13 @@ export function mountCallPanel(parent: HTMLElement, deps: CallPanelDeps): CallPa
         const onPointerUp = () => {
           window.removeEventListener("pointermove", onPointerMove);
           window.removeEventListener("pointerup", onPointerUp);
+          window.removeEventListener("pointercancel", onPointerUp);
+          endGesture = undefined;
         };
 
+        endGesture?.();
+        endGesture = onPointerUp;
+        window.addEventListener("pointercancel", onPointerUp);
         window.addEventListener("pointermove", onPointerMove);
         window.addEventListener("pointerup", onPointerUp);
       });
@@ -459,6 +519,7 @@ export function mountCallPanel(parent: HTMLElement, deps: CallPanelDeps): CallPa
 
   return {
     handleRing(p: CallRingS2C): void {
+      if (destroyed) return;
       ring = p;
       startRingtone();
       deps.toast?.(`${p.fromName} is ${p.kind === "video" ? "video " : ""}calling…`);
@@ -471,82 +532,24 @@ export function mountCallPanel(parent: HTMLElement, deps: CallPanelDeps): CallPa
     },
 
     handleState(p: CallStateS2C): void {
-      const selfId = deps.getSelfId();
-      const isParticipant = p.participants.some((x) => x.sessionId === selfId);
-
-      if (!isParticipant) {
-        // If we are NOT in participants (e.g. pending invitee awaiting accept,
-        // or removed/left), we must not auto-join or clear ring cards.
-        if (call?.callId === p.callId) {
-          stopRingtone();
-          playLeaveTone();
-          manager.leave();
-          call = null;
-          tiles.clear();
-          localStream = null;
-          render();
-        }
-        return;
-      }
-
-      if (call?.callId !== p.callId) {
-        stopRingtone();
-        playJoinTone();
-        manager.leave();
-        void manager.join(p.callId, p.kind);
-      }
-
-      call = p;
-      if (ring?.callId === p.callId) {
-        ring = null;
-        stopRingtone();
-      }
-
-      const remotePeers = p.participants
-        .map((x) => x.sessionId)
-        .filter((id) => id !== selfId);
-
-      void manager.setPeers(remotePeers);
-
-      // Drop cached tiles for peers that left
-      const participantSet = new Set(remotePeers);
-      for (const [peerId, entry] of Array.from(tiles.entries())) {
-        if (!participantSet.has(peerId)) {
-          entry.video.srcObject = null;
-          entry.tile.remove();
-          tiles.delete(peerId);
-        }
-      }
-
-      render();
+      session.state(p);
     },
 
     handleEnded(p: CallEndedS2C): void {
-      stopRingtone();
-      if (call?.callId === p.callId) {
-        playLeaveTone();
-        manager.leave();
-        call = null;
-        tiles.clear();
-        localStream = null;
-      }
+      const wasActive = call?.callId === p.callId || ring?.callId === p.callId;
+      if (!session.ended(p) || !wasActive) return;
       if (ring?.callId === p.callId) {
         ring = null;
+        stopRingtone();
       }
-
-      if (p.reason === "rejected") {
-        deps.toast?.("Call declined.");
-      } else if (p.reason === "cancelled") {
-        deps.toast?.("Call cancelled.");
-      } else if (p.reason === "left" || p.reason === "empty") {
-        deps.toast?.("Call ended.");
-      }
-
+      if (p.reason === "rejected") deps.toast?.("Call declined.");
+      else if (p.reason === "cancelled") deps.toast?.("Call cancelled.");
+      else if (p.reason === "left" || p.reason === "empty") deps.toast?.("Call ended.");
       render();
     },
 
     handleSignal(p: RtcSignalS2C): void {
-      void manager.handleSignal(p.from, p.data);
+      session.signal(p);
     },
 
     isInCall(): boolean {
@@ -554,10 +557,12 @@ export function mountCallPanel(parent: HTMLElement, deps: CallPanelDeps): CallPa
     },
 
     destroy(): void {
+      if (destroyed) return;
+      destroyed = true;
+      globalThis.removeEventListener?.("pagehide", hide);
       stopRingtone();
-      manager.leave();
-      tiles.clear();
-      localStream = null;
+      session.destroy();
+      releaseTiles();
       ring = null;
       call = null;
       root.remove();

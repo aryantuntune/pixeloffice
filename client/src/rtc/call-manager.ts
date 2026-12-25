@@ -1,422 +1,300 @@
-// ---------------------------------------------------------------------------
-// Call Manager — browser-side media plumbing for conference/group calls.
-//
-// Topology:
-// - When LiveKit is configured, ONE Room is created per callId ("call-<id>").
-// - When LiveKit is unconfigured, a P2P WebRTC mesh is maintained with all peers
-//   in the authoritative roster (reconciled via setPeers).
-// ---------------------------------------------------------------------------
+import { mediaServerUrl, type CallParticipantInfo, RtcCallKind, RtcMembership } from "@pixeloffice/shared";
+import { Mesh } from "./mesh";
+import { stopTracks, type MediaOwner, type MediaTransport } from "./transport";
 
-import type { RtcCallKind } from "@pixeloffice/shared";
-import {
-  Room,
-  RoomEvent,
-  Track,
-  type RemoteTrackPublication,
-  type RemoteParticipant,
-} from "livekit-client";
-
-const ICE_SERVERS: RTCIceServer[] = [{ urls: "stun:stun.l.google.com:19302" }];
-const DISCONNECT_GRACE_MS = 5_000;
+const SETUP_LIMIT_MS = 45_000;
+const EARLY_LIMIT = 64;
 
 export interface CallManagerEvents {
-  /** A remote media stream arrived for a peer (attach to a <video>/<audio>). */
   onRemoteStream(peerId: string, stream: MediaStream): void;
-  /** A remote peer left the call or disconnected. */
   onRemoteGone(peerId: string): void;
-  /** The local media stream is ready (self-preview for video). */
   onLocalStream(stream: MediaStream, kind: RtcCallKind): void;
-  /** Media mute/camera state changed. */
   onMediaState(state: { mic: boolean; cam: boolean }): void;
-  /** Non-fatal error surfaced to the UI (e.g. getUserMedia denied). */
   onError(message: string): void;
+  /** The current admission failed. The session owns the single Leave. */
+  onFailure?(): void;
 }
 
 export interface CallManagerDeps {
-  selfId: () => string;
-  /** Relay an opaque signaling blob to a peer (main.ts -> conn.send RTC_SIGNAL). */
-  sendSignal(to: string, data: unknown): void;
+  selfId(): string;
+  fetchBase?: string;
+  sendSignal(to: string, data: unknown, stamp: RtcMembership): void;
   events: CallManagerEvents;
 }
 
-interface PeerConnectionState {
-  pc: RTCPeerConnection;
-  remoteStream: MediaStream;
-  pendingCandidates: RTCIceCandidateInit[];
-  haveRemoteDescription: boolean;
-  disconnectTimer: ReturnType<typeof setTimeout> | null;
+interface Signal {
+  from: string;
+  data: unknown;
+  stamp: RtcMembership;
 }
 
+interface Attempt {
+  callId: string;
+  self: string;
+  membership?: string;
+  kind: RtcCallKind;
+  controller: AbortController;
+  roster: Map<string, string | undefined>;
+  hasRoster: boolean;
+  early: Signal[];
+  transport?: MediaTransport;
+  local?: MediaStream;
+  timeout?: ReturnType<typeof setTimeout>;
+  cameraTimeout?: ReturnType<typeof setTimeout>;
+  ready: boolean;
+  mic: boolean;
+  cam: boolean;
+}
+
+function preference(key: "mic" | "camera"): boolean {
+  try { return localStorage.getItem("pixeloffice." + key + ".enabled") !== "false"; }
+  catch { return true; }
+}
+
+function remember(key: "mic" | "camera", value: boolean): void {
+  try { localStorage.setItem("pixeloffice." + key + ".enabled", String(value)); }
+  catch { /* private browsing */ }
+}
+
+function matches(a: Attempt, { from, stamp }: Signal): boolean {
+  if (stamp.callId !== undefined && stamp.callId !== a.callId) return false;
+  if (stamp.toMembership !== a.membership || !a.roster.has(from)) return false;
+  return stamp.fromMembership === a.roster.get(from);
+}
+
+/** Only this layer can acquire device tracks. Every continuation belongs to
+ * an attempt object. A reused call ID is never an ownership check. */
 export class CallManager {
-  private currentCallIdStr: string | null = null;
-  private localStream: MediaStream | null = null;
-  private readonly peers = new Map<string, PeerConnectionState>();
-
-  private livekitRoom: Room | null = null;
-  private readonly livekitStreams = new Map<string, MediaStream>();
-  private livekitConfig: { enabled: boolean; url?: string } | null = null;
-  private configPromise: Promise<{ enabled: boolean; url?: string }> | null = null;
-
-  private micEnabled = true;
-  private camEnabled = true;
-
+  private active?: Attempt;
   constructor(private readonly deps: CallManagerDeps) {}
 
-  currentCallId(): string | null {
-    return this.currentCallIdStr;
+  currentCallId(): string | null { return this.active?.callId ?? null; }
+  wantsMic(): boolean { return !!this.active?.mic; }
+  wantsCamera(): boolean { return !!this.active?.cam; }
+  isMicEnabled(): boolean { return this.enabled(this.active?.local?.getAudioTracks()[0]); }
+  isCamEnabled(): boolean { return this.enabled(this.active?.local?.getVideoTracks()[0]); }
+
+  private enabled(track?: MediaStreamTrack): boolean {
+    return !!(this.active?.ready && track?.enabled && track.readyState !== "ended" &&
+      (this.active.transport?.ready?.(track) ?? true));
   }
 
-  isMicEnabled(): boolean {
-    return this.micEnabled;
+  private changed(a: Attempt): void {
+    if (this.active === a) this.deps.events.onMediaState({ mic: this.isMicEnabled(), cam: this.isCamEnabled() });
   }
 
-  isCamEnabled(): boolean {
-    return this.camEnabled;
-  }
-
-  /** Acquire local media and arm the transport for this call. Idempotent per callId. */
-  async join(callId: string, kind: RtcCallKind): Promise<void> {
-    if (this.currentCallIdStr === callId) return;
-    if (this.currentCallIdStr !== null) {
-      this.leave();
-    }
-
-    this.currentCallIdStr = callId;
-    // Load initial media preferences
-    let micPref = true;
-    let camPref = true;
+  async join(callId: string, kind: RtcCallKind, membership?: string): Promise<void> {
+    if (this.active?.callId === callId && this.active.membership === membership) return;
+    this.leave();
+    const a: Attempt = {
+      callId, membership, kind, self: this.deps.selfId(), controller: new AbortController(),
+      roster: new Map(), hasRoster: false, early: [], ready: false,
+      mic: preference("mic"), cam: kind === "video" && preference("camera"),
+    };
+    this.active = a;
+    a.timeout = setTimeout(() => this.fail(a, "Call setup timed out. Please try again."), SETUP_LIMIT_MS);
     try {
-      const storedMic = localStorage.getItem("pixeloffice.mic.enabled");
-      if (storedMic !== null) {
-        micPref = storedMic === "true";
+      const config = await this.request(a, "/config");
+      if (a !== this.active) return;
+      const url = mediaServerUrl(config?.url);
+      if (!(config?.enabled === false && config.url === undefined) && !(config?.enabled === true && url)) {
+        throw new Error();
       }
-      const storedCam = localStorage.getItem("pixeloffice.camera.enabled");
-      if (storedCam !== null) {
-        camPref = storedCam === "true";
+      let auth: { token: string; url: string } | undefined;
+      if (url) {
+        const result = await this.request(a, "/token", { room: "call-" + callId, identity: a.self });
+        if (a !== this.active) return;
+        if (mediaServerUrl(result?.url) !== url || typeof result.token !== "string" || !result.token.trim()) throw new Error();
+        auth = { token: result.token, url };
       }
-    } catch {}
-
-    this.micEnabled = micPref;
-    this.camEnabled = kind === "video" && camPref;
-
-    try {
-      const lk = await this.getLiveKitConfig();
-      if (lk.enabled && lk.url) {
-        await this.joinLiveKit(callId, kind, lk.url);
+      if (!navigator.mediaDevices?.getUserMedia) {
+        this.fail(a, "Calls require microphone access over HTTPS or localhost.");
         return;
       }
-
-      if (!navigator.mediaDevices?.getUserMedia) {
-        throw new DOMException(
-          "Voice/video needs a secure connection (HTTPS or localhost).",
-          "SecurityContextError",
-        );
-      }
-
-      this.localStream = await navigator.mediaDevices.getUserMedia({
-        audio: {
-          echoCancellation: true,
-          noiseSuppression: true,
-          autoGainControl: true,
-        },
-        video: kind === "video" && camPref,
+      const local = await navigator.mediaDevices.getUserMedia({
+        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+        video: a.cam,
       });
-
-      for (const t of this.localStream.getAudioTracks()) t.enabled = this.micEnabled;
-      for (const t of this.localStream.getVideoTracks()) t.enabled = this.camEnabled;
-
-      this.deps.events.onLocalStream(this.localStream, kind);
-      this.deps.events.onMediaState({ mic: this.micEnabled, cam: this.camEnabled });
+      if (a !== this.active) return stopTracks(local);
+      a.local = local;
+      if (!local.getAudioTracks().length) throw new Error();
+      for (const track of local.getTracks()) this.own(a, track);
+      const owner = this.owner(a, local);
+      if (auth) {
+        const { ManagedMedia } = await import("./managed-media");
+        if (!owner.current()) return;
+        const transport = a.transport = new ManagedMedia(owner);
+        await transport.start(auth.url, auth.token);
+        if (!owner.current()) return;
+      } else {
+        a.transport = new Mesh(owner);
+        a.transport.reconcile(a.roster);
+      }
+      this.flush(a);
+      clearTimeout(a.timeout);
+      a.ready = true;
+      this.deps.events.onLocalStream(local, kind);
+      this.changed(a);
+      if (a.cam && !local.getVideoTracks().length) void this.acquireCamera(a);
     } catch (err) {
-      this.deps.events.onError(mediaError(err));
-      this.leave();
+      this.fail(a, mediaError(err));
     }
   }
 
-  /** Mesh only: reconcile peer connections against the authoritative roster. No-op on LiveKit. */
-  async setPeers(peers: string[]): Promise<void> {
-    if (this.livekitRoom) return; // LiveKit manages roster through SFU
-    if (!this.currentCallIdStr) return;
+  private owner(a: Attempt, local: MediaStream): MediaOwner {
+    const { events } = this.deps;
+    return {
+      self: a.self, callId: a.callId, membership: a.membership, kind: a.kind, local, roster: a.roster,
+      current: () => this.active === a,
+      send: (to, data, stamp) => this.deps.sendSignal(to, data, stamp),
+      remote: (id, stream) => events.onRemoteStream(id, stream),
+      gone: id => events.onRemoteGone(id),
+      error: message => events.onError(message),
+      fail: message => this.fail(a, message),
+    };
+  }
 
-    const targetSet = new Set(peers);
+  private async request(a: Attempt, path: string, body?: object): Promise<Record<string, unknown>> {
+    const response = await fetch((this.deps.fetchBase ?? "") + "/api/livekit" + path, {
+      signal: a.controller.signal, cache: "no-store",
+      ...(body && { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }),
+    });
+    if (!response.ok || a !== this.active) throw new Error();
+    return response.json();
+  }
 
-    // Remove departed peers
-    for (const [peerId, peer] of Array.from(this.peers.entries())) {
-      if (!targetSet.has(peerId)) {
-        if (peer.disconnectTimer) clearTimeout(peer.disconnectTimer);
-        peer.pc.close();
-        this.peers.delete(peerId);
-        this.deps.events.onRemoteGone(peerId);
-      }
-    }
-
-    // Add new peers
-    for (const peerId of targetSet) {
-      if (!this.peers.has(peerId)) {
-        const peer = this.createPeerConnection(peerId);
-        // Only impolite peer (lexicographically smaller sessionId) creates initial offer
-        if (this.deps.selfId() < peerId) {
-          try {
-            const offer = await peer.pc.createOffer();
-            await peer.pc.setLocalDescription(offer);
-            this.deps.sendSignal(peerId, { sdp: peer.pc.localDescription });
-          } catch (err) {
-            // Non-fatal negotiation error
-          }
-        }
-      }
+  private flush(a: Attempt): void {
+    if (!a.transport || !a.hasRoster) return;
+    for (const entry of a.early.splice(0)) {
+      if (matches(a, entry)) a.transport.receive?.(entry.from, entry.data);
     }
   }
 
-  async handleSignal(from: string, data: unknown): Promise<void> {
-    if (this.livekitRoom) return; // LiveKit manages own signaling
-    if (!this.currentCallIdStr) return;
-
-    const blob = data as {
-      sdp?: RTCSessionDescriptionInit;
-      candidate?: RTCIceCandidateInit;
-    } | null;
-    if (!blob) return;
-
-    let peer = this.peers.get(from);
-    if (!peer) {
-      peer = this.createPeerConnection(from);
+  setPeers(peers: readonly (string | CallParticipantInfo)[]): void {
+    const a = this.active;
+    if (!a) return;
+    a.roster.clear();
+    a.hasRoster = true;
+    for (const peer of peers) {
+      const id = typeof peer === "string" ? peer : peer.sessionId;
+      if (id && id !== a.self) a.roster.set(id, typeof peer === "string" ? undefined : peer.membership);
     }
-
+    a.early = a.early.filter(entry => matches(a, entry));
     try {
-      if (blob.sdp) {
-        await peer.pc.setRemoteDescription(blob.sdp);
-        peer.haveRemoteDescription = true;
-        for (const c of peer.pendingCandidates.splice(0)) {
-          try {
-            await peer.pc.addIceCandidate(c);
-          } catch {}
-        }
-        if (blob.sdp.type === "offer") {
-          const answer = await peer.pc.createAnswer();
-          await peer.pc.setLocalDescription(answer);
-          this.deps.sendSignal(from, { sdp: peer.pc.localDescription });
-        }
-      } else if (blob.candidate) {
-        if (peer.haveRemoteDescription) {
-          await peer.pc.addIceCandidate(blob.candidate);
-        } else {
-          peer.pendingCandidates.push(blob.candidate);
-        }
-      }
-    } catch (err) {
-      // Non-fatal signaling error
+      a.transport?.reconcile(a.roster);
+      this.flush(a);
     }
+    catch { this.fail(a, "Could not set up the media connection."); }
+  }
+
+  handleSignal(from: string, data: unknown, stamp: RtcMembership = {}): void {
+    const a = this.active;
+    if (!a || !from || from === a.self || !data || typeof data !== "object") return;
+    const entry = { from, data, stamp };
+    if (a.hasRoster && !matches(a, entry)) return;
+    if (!a.transport || !a.hasRoster) {
+      if (a.early.length < EARLY_LIMIT) a.early.push(entry);
+      return;
+    }
+    a.transport.receive?.(from, data);
+  }
+
+  private own(a: Attempt, track: MediaStreamTrack): void {
+    const audio = track.kind === "audio";
+    track.enabled = audio ? a.mic : a.cam;
+    track.onended = () => {
+      if (a !== this.active) return;
+      if (audio) return this.fail(a, "Microphone disconnected.");
+      a.cam = false;
+      track.enabled = false;
+      a.local?.removeTrack(track);
+      this.apply(a, track);
+      this.deps.events.onError("Camera disconnected.");
+    };
   }
 
   setMicEnabled(on: boolean): void {
-    this.micEnabled = on;
-    try {
-      localStorage.setItem("pixeloffice.mic.enabled", String(on));
-    } catch {}
-
-    if (this.livekitRoom) {
-      void this.livekitRoom.localParticipant.setMicrophoneEnabled(on);
-    }
-    if (this.localStream) {
-      for (const t of this.localStream.getAudioTracks()) t.enabled = on;
-    }
-    this.deps.events.onMediaState({ mic: this.micEnabled, cam: this.camEnabled });
+    const a = this.active;
+    if (!a) return;
+    remember("mic", a.mic = on);
+    this.apply(a, a.local?.getAudioTracks()[0]);
   }
 
   setCamEnabled(on: boolean): void {
-    this.camEnabled = on;
-    try {
-      localStorage.setItem("pixeloffice.camera.enabled", String(on));
-    } catch {}
+    const a = this.active;
+    if (!a || a.kind !== "video") return;
+    remember("camera", a.cam = on);
+    const track = a.local?.getVideoTracks()[0];
+    this.apply(a, track);
+    if (on && !track && a.ready) void this.acquireCamera(a);
+  }
 
-    if (this.livekitRoom) {
-      void this.livekitRoom.localParticipant.setCameraEnabled(on);
+  private apply(a: Attempt, track?: MediaStreamTrack): void {
+    if (track) {
+      track.enabled = track.kind === "audio" ? a.mic : a.cam;
+      if (a.transport?.sync) {
+        void a.transport.sync(track).then(() => this.changed(a), () => this.fail(a, "Could not update call media."));
+      }
     }
-    if (this.localStream) {
-      for (const t of this.localStream.getVideoTracks()) t.enabled = on;
+    this.changed(a);
+  }
+
+  private async acquireCamera(a: Attempt): Promise<void> {
+    if (a !== this.active || !a.local || !a.transport || a.cameraTimeout) return;
+    a.cameraTimeout = setTimeout(() => this.fail(a, "Camera setup timed out."), SETUP_LIMIT_MS);
+    let camera: MediaStream | undefined;
+    try {
+      camera = await navigator.mediaDevices.getUserMedia({ video: true });
+      if (a !== this.active || !a.cam) return stopTracks(camera);
+      const [track] = camera.getVideoTracks();
+      if (!track || track.readyState === "ended") throw new Error();
+      this.own(a, track);
+      a.local.addTrack(track);
+      await a.transport.addCamera(track);
+      if (a === this.active) this.deps.events.onLocalStream(a.local, a.kind);
+    } catch {
+      if (camera) {
+        stopTracks(camera);
+        for (const track of camera.getTracks()) a.local.removeTrack(track);
+      }
+      if (a === this.active && a.cam) {
+        a.cam = false;
+        this.deps.events.onError("Camera unavailable. Check permissions and try again.");
+      }
+    } finally {
+      clearTimeout(a.cameraTimeout);
+      a.cameraTimeout = undefined;
+      this.changed(a);
     }
-    this.deps.events.onMediaState({ mic: this.micEnabled, cam: this.camEnabled });
+  }
+
+  private fail(a: Attempt, message: string): void {
+    if (a !== this.active) return;
+    this.leave();
+    this.deps.events.onFailure?.();
+    this.deps.events.onError(message);
   }
 
   leave(): void {
-    this.currentCallIdStr = null;
-    if (this.localStream) {
-      for (const t of this.localStream.getTracks()) t.stop();
-      this.localStream = null;
+    const a = this.active;
+    if (!a) return;
+    this.active = undefined;
+    clearTimeout(a.timeout);
+    clearTimeout(a.cameraTimeout);
+    a.controller.abort();
+    a.early.length = 0;
+    a.roster.clear();
+    if (a.local) {
+      for (const track of a.local.getTracks()) track.onended = null;
+      stopTracks(a.local);
     }
-
-    for (const peer of this.peers.values()) {
-      if (peer.disconnectTimer) clearTimeout(peer.disconnectTimer);
-      peer.pc.close();
-    }
-    this.peers.clear();
-
-    if (this.livekitRoom) {
-      void this.livekitRoom.disconnect();
-      this.livekitRoom = null;
-    }
-    this.livekitStreams.clear();
-  }
-
-  private createPeerConnection(peerId: string): PeerConnectionState {
-    const pc = new RTCPeerConnection({ iceServers: ICE_SERVERS });
-    const remoteStream = new MediaStream();
-    const peer: PeerConnectionState = {
-      pc,
-      remoteStream,
-      pendingCandidates: [],
-      haveRemoteDescription: false,
-      disconnectTimer: null,
-    };
-    this.peers.set(peerId, peer);
-
-    if (this.localStream) {
-      for (const track of this.localStream.getTracks()) {
-        pc.addTrack(track, this.localStream);
-      }
-    }
-
-    pc.onicecandidate = (e) => {
-      if (e.candidate) {
-        const candidate =
-          typeof e.candidate.toJSON === "function"
-            ? e.candidate.toJSON()
-            : JSON.parse(JSON.stringify(e.candidate));
-        this.deps.sendSignal(peerId, { candidate });
-      }
-    };
-
-    pc.ontrack = (e) => {
-      for (const track of e.streams[0]?.getTracks() ?? [e.track]) {
-        remoteStream.addTrack(track);
-      }
-      this.deps.events.onRemoteStream(peerId, remoteStream);
-    };
-
-    pc.onconnectionstatechange = () => {
-      const s = pc.connectionState;
-      if (s === "connected") {
-        if (peer.disconnectTimer) {
-          clearTimeout(peer.disconnectTimer);
-          peer.disconnectTimer = null;
-        }
-        return;
-      }
-      if (s === "disconnected") {
-        if (peer.disconnectTimer) return;
-        peer.disconnectTimer = setTimeout(() => {
-          if (this.peers.get(peerId) === peer && pc.connectionState === "disconnected") {
-            peer.pc.close();
-            this.peers.delete(peerId);
-            this.deps.events.onRemoteGone(peerId);
-          }
-        }, DISCONNECT_GRACE_MS);
-        return;
-      }
-      if (s === "failed" || s === "closed") {
-        if (this.peers.has(peerId)) {
-          peer.pc.close();
-          this.peers.delete(peerId);
-          this.deps.events.onRemoteGone(peerId);
-        }
-      }
-    };
-
-    return peer;
-  }
-
-  private async getLiveKitConfig(): Promise<{ enabled: boolean; url?: string }> {
-    if (this.livekitConfig) return this.livekitConfig;
-    if (!this.configPromise) {
-      this.configPromise = fetch("/api/livekit/config")
-        .then((res) => (res.ok ? res.json() : { enabled: false }))
-        .catch(() => ({ enabled: false }));
-    }
-    this.livekitConfig = await this.configPromise;
-    return this.livekitConfig;
-  }
-
-  private async joinLiveKit(callId: string, kind: RtcCallKind, lkUrl: string): Promise<void> {
-    const selfId = this.deps.selfId();
-    const roomName = `call-${callId}`;
-
-    const res = await fetch("/api/livekit/token", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ room: roomName, identity: selfId }),
-    });
-
-    if (!res.ok) throw new Error("Could not acquire LiveKit room token.");
-    const { token, url } = (await res.json()) as { token: string; url: string };
-
-    const room = new Room({
-      adaptiveStream: true,
-      dynacast: true,
-    });
-    this.livekitRoom = room;
-
-    room.on(
-      RoomEvent.TrackSubscribed,
-      (track, _pub: RemoteTrackPublication, participant: RemoteParticipant) => {
-        const pid = participant.identity;
-        let stream = this.livekitStreams.get(pid);
-        if (!stream) {
-          stream = new MediaStream();
-          this.livekitStreams.set(pid, stream);
-        }
-        if (track.mediaStreamTrack) {
-          stream.addTrack(track.mediaStreamTrack);
-          this.deps.events.onRemoteStream(pid, stream);
-        }
-      },
-    );
-
-    room.on(RoomEvent.TrackUnsubscribed, (track, _pub, participant) => {
-      const pid = participant.identity;
-      const stream = this.livekitStreams.get(pid);
-      if (stream && track.mediaStreamTrack) {
-        stream.removeTrack(track.mediaStreamTrack);
-      }
-    });
-
-    room.on(RoomEvent.ParticipantDisconnected, (participant) => {
-      const pid = participant.identity;
-      this.livekitStreams.delete(pid);
-      this.deps.events.onRemoteGone(pid);
-    });
-
-    room.on(RoomEvent.Disconnected, () => {
-      this.leave();
-    });
-
-    await room.connect(url || lkUrl, token);
-
-    await room.localParticipant.setMicrophoneEnabled(this.micEnabled);
-    if (kind === "video" && this.camEnabled) {
-      await room.localParticipant.setCameraEnabled(true);
-      const localVideoTrack = room.localParticipant.getTrackPublication(Track.Source.Camera)
-        ?.track?.mediaStreamTrack;
-      if (localVideoTrack) {
-        const localStream = new MediaStream([localVideoTrack]);
-        this.deps.events.onLocalStream(localStream, kind);
-      }
-    }
-
-    this.deps.events.onMediaState({ mic: this.micEnabled, cam: this.camEnabled });
+    a.transport?.close();
   }
 }
 
 function mediaError(err: unknown): string {
   const name = (err as { name?: string } | null)?.name;
-  if (name === "SecurityContextError") {
-    return "Voice/video needs HTTPS (or localhost). Open the office over an https:// URL to enable calls.";
-  }
-  if (name === "NotAllowedError" || name === "SecurityError") {
-    return "Microphone/camera permission denied.";
-  }
-  if (name === "NotFoundError" || name === "OverconstrainedError") {
-    return "No microphone/camera found.";
-  }
-  return err instanceof Error ? err.message : "Call failed.";
+  if (name === "NotAllowedError" || name === "SecurityError") return "Microphone or camera permission denied.";
+  if (name === "NotFoundError" || name === "OverconstrainedError") return "No microphone or camera found.";
+  return "Could not start the call. Please try again.";
 }

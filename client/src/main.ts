@@ -253,6 +253,8 @@ async function start(opts: JoinSubmission): Promise<void> {
     if (conn !== activeConn) return;
     banner.setState(state);
     if (state === "reconnecting") {
+      callPanel?.destroy();
+      callPanel = null;
       attendance?.destroy();
       attendance = null;
     }
@@ -391,6 +393,8 @@ async function boot(conn: Connection, welcome: WelcomePayload, attendanceReview:
       onLogout: () => {
         if (activeConn !== conn || store !== localStore) return;
         if (studio.current?.dirty && !confirm("Signing out discards your local map edits. Sign out anyway?")) return;
+        callPanel?.destroy();
+        callPanel = null;
         forgetLegacyHrLogin();
         attendance?.destroy();
         attendance = null;
@@ -518,16 +522,16 @@ async function boot(conn: Connection, welcome: WelcomePayload, attendanceReview:
     onEmote: (emote: Emote) => conn.send(C2S.EMOTE, { emote }),
   });
 
-  // Proximity voice/video (per session). Subscribes to the store internally to
-  // detect who is within 2 tiles, surfaces the Speak/Video buttons, and drives
-  // the WebRTC calls. C2S goes over the live connection; the S2C relay messages
-  // are routed in here from the bridge below.
+  // A delayed teardown must never send media or Leave on a replacement socket.
+  const ownsCall = () => store === localStore && conn === activeConn &&
+    conn.connectionState === "online" && conn.sessionId === selfId;
   callPanel = mountCallPanel(hudRoot, {
     getSelfId: () => selfId,
-    sendInvite: (p) => conn.send(C2S.CALL_INVITE, p),
-    sendAnswer: (p) => conn.send(C2S.CALL_ANSWER, p),
-    sendLeave: (p) => conn.send(C2S.CALL_LEAVE, p),
-    sendSignal: (p) => conn.send(C2S.RTC_SIGNAL, p),
+    fetchBase: serverHttpBase(),
+    sendInvite: (p) => { if (ownsCall()) conn.send(C2S.CALL_INVITE, p); },
+    sendAnswer: (p) => { if (ownsCall()) conn.send(C2S.CALL_ANSWER, p); },
+    sendLeave: (p) => { if (ownsCall()) conn.send(C2S.CALL_LEAVE, p); },
+    sendSignal: (p) => { if (ownsCall()) conn.send(C2S.RTC_SIGNAL, p); },
     toast: (m) => toasts.show(m, "info"),
   });
 
@@ -779,16 +783,16 @@ function registerBridge(conn: Connection): void {
 
   // Call session & WebRTC signaling bridge
   conn.on<CallRingS2C>(S2C.CALL_RING, (payload) => {
-    callPanel?.handleRing(payload);
+    if (activeConn === conn) callPanel?.handleRing(payload);
   });
   conn.on<CallStateS2C>(S2C.CALL_STATE, (payload) => {
-    callPanel?.handleState(payload);
+    if (activeConn === conn) callPanel?.handleState(payload);
   });
   conn.on<CallEndedS2C>(S2C.CALL_ENDED, (payload) => {
-    callPanel?.handleEnded(payload);
+    if (activeConn === conn) callPanel?.handleEnded(payload);
   });
   conn.on<RtcSignalS2C>(S2C.RTC_SIGNAL, (payload) => {
-    callPanel?.handleSignal(payload);
+    if (activeConn === conn) callPanel?.handleSignal(payload);
   });
   conn.on<RoomCallS2C>(S2C.ROOM_CALL, (payload) => {
     if (activeConn === conn) store?.setRoomCall(payload);
