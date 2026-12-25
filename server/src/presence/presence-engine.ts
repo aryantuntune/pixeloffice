@@ -13,7 +13,8 @@
 //   5. manual BREAK             -> BREAK       (MANUAL)
 //   6. manual AWAY              -> AWAY        (MANUAL)
 //   7. inactive >= timeout      -> AWAY        (AUTO)
-//   8. otherwise                -> AVAILABLE   (SYSTEM)
+//   8. unavailable calendar     -> UNKNOWN     (SYSTEM; no provider details)
+//   9. otherwise                -> AVAILABLE   (SYSTEM)
 // ---------------------------------------------------------------------------
 
 import { PresenceState, type PresenceSource } from "@pixeloffice/shared";
@@ -27,6 +28,8 @@ export interface PresenceInput {
   manualStatus: ManualStatus;
   /** Does the calendar adapter report an active meeting right now? */
   inMeeting: boolean;
+  /** A connected asynchronous calendar has no complete current snapshot. */
+  calendarUnknown?: boolean;
   /** Has the user joined a currently-active social event? */
   inBreakEvent: boolean;
   /** Epoch ms of the last activity (any C2S message). */
@@ -78,6 +81,9 @@ export function resolvePresence(input: PresenceInput): PresenceResult {
     return { state: PresenceState.AWAY, source: "AUTO" };
   }
 
-  // 8. Default.
+  // No positive availability assertion from a failed/partial provider read.
+  if (input.calendarUnknown) return { state: PresenceState.UNKNOWN, source: "SYSTEM" };
+
+  // 9. Default.
   return { state: PresenceState.AVAILABLE, source: "SYSTEM" };
 }

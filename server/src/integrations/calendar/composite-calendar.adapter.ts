@@ -12,7 +12,7 @@
 // ---------------------------------------------------------------------------
 
 import type { MeetingInfo } from "@pixeloffice/shared";
-import type { CalendarAdapter } from "./calendar-adapter";
+import { readCurrentCalendar, readUpcomingCalendar, type CalendarAdapter, type CurrentCalendar, type UpcomingCalendar } from "./calendar-adapter";
 
 export class CompositeCalendarAdapter implements CalendarAdapter {
   constructor(
@@ -20,18 +20,30 @@ export class CompositeCalendarAdapter implements CalendarAdapter {
     private readonly secondary: CalendarAdapter,
   ) {}
 
+  readCurrentMeeting(userId: string, nowMs: number): CurrentCalendar {
+    const primary = readCurrentCalendar(this.primary, userId, nowMs);
+    if (primary.meeting) return primary;
+    const secondary = readCurrentCalendar(this.secondary, userId, nowMs);
+    const freshness = primary.freshness === "unknown" || secondary.freshness === "unknown" ? "unknown"
+      : primary.freshness === "fresh" || secondary.freshness === "fresh" ? "fresh" : "unconnected";
+    // A verified local invitation is usable even while the external calendar
+    // is unknown. An absence from an incomplete provider sweep is not evidence.
+    return { meeting: secondary.meeting, freshness };
+  }
+
   getCurrentMeeting(userId: string, nowMs: number): MeetingInfo | null {
-    return (
-      this.primary.getCurrentMeeting(userId, nowMs) ??
-      this.secondary.getCurrentMeeting(userId, nowMs)
-    );
+    return this.readCurrentMeeting(userId, nowMs).meeting;
+  }
+
+  readUpcomingMeetings(userId: string, nowMs: number): UpcomingCalendar {
+    const primary = readUpcomingCalendar(this.primary, userId, nowMs);
+    const secondary = readUpcomingCalendar(this.secondary, userId, nowMs);
+    const freshness = primary.freshness === "unknown" || secondary.freshness === "unknown" ? "unknown"
+      : primary.freshness === "fresh" || secondary.freshness === "fresh" ? "fresh" : "unconnected";
+    return { meetings: [...primary.meetings, ...secondary.meetings].sort((a, b) => a.startTime - b.startTime), freshness };
   }
 
   getUpcomingMeetings(userId: string, nowMs: number): MeetingInfo[] {
-    const merged = [
-      ...this.primary.getUpcomingMeetings(userId, nowMs),
-      ...this.secondary.getUpcomingMeetings(userId, nowMs),
-    ];
-    return merged.sort((a, b) => a.startTime - b.startTime);
+    return this.readUpcomingMeetings(userId, nowMs).meetings;
   }
 }

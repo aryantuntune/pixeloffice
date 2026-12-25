@@ -31,6 +31,7 @@ const GROUP_ORDER: PresenceState[] = [
   PresenceState.FOCUS,
   PresenceState.BREAK,
   PresenceState.AWAY,
+  PresenceState.UNKNOWN,
   PresenceState.OFFLINE,
 ];
 
@@ -40,6 +41,7 @@ const GROUP_LABEL: Record<PresenceState, string> = {
   [PresenceState.FOCUS]: "Focus",
   [PresenceState.BREAK]: "Break",
   [PresenceState.AWAY]: "Away",
+  [PresenceState.UNKNOWN]: "Status unavailable",
   [PresenceState.OFFLINE]: "Offline",
 };
 
@@ -435,7 +437,10 @@ export function createHud(parent: HTMLElement, store: Store, cb: HudCallbacks): 
     caret.className = "hud-caret";
     caret.textContent = "▾";
     statusPill.append(dot, label, caret);
-    if (self?.source === "CALENDAR") {
+    if (state === PresenceState.UNKNOWN) {
+      statusNote.hidden = false;
+      statusNote.textContent = "Calendar status is unavailable. No active meeting has been confirmed.";
+    } else if (self?.source === "CALENDAR") {
       statusNote.hidden = false;
       statusNote.textContent = "Calendar meeting is controlling your status. Manual choices apply after it ends.";
     } else if (self?.source === "EVENT") {
@@ -452,7 +457,7 @@ export function createHud(parent: HTMLElement, store: Store, cb: HudCallbacks): 
     if (!m) {
       const empty = document.createElement("div");
       empty.className = "hud-empty";
-      empty.textContent = "No active meeting.";
+      empty.textContent = "No confirmed active meeting.";
       meetingsBody.appendChild(empty);
       return;
     }

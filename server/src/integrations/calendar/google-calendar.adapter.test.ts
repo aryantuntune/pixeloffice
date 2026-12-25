@@ -557,3 +557,298 @@ describe("GoogleCalendarAdapter — refreshAll prunes disconnected users", () =>
     expect(a.getCurrentMeeting(USER, NOW)).toBeNull();
   });
 });
+
+describe("GoogleCalendarAdapter — complete bounded pagination", () => {
+  const live = { id: "active", summary: "Known", status: "confirmed",
+    start: { dateTime: iso(NOW - 60_000) }, end: { dateTime: iso(NOW + 600_000) } };
+  const upcoming = { ...live, id: "future", start: { dateTime: iso(NOW + 5000) },
+    end: { dateTime: iso(NOW + 50_000) } };
+  const page = (items: unknown[], nextPageToken?: unknown) => resp({
+    ok: true, status: 200, body: { items, ...(nextPageToken !== undefined && { nextPageToken }) },
+  });
+  const minted = (access_token = "AT") => resp({ ok: true, status: 200, body: { access_token, expires_in: 3600 } });
+
+  it("follows a filtered first page, freezes the window, deduplicates exact IDs and keeps time-coincident occurrences separate", async () => {
+    let wall = NOW;
+    const urls: URL[] = [], token = vi.fn();
+    const calendar = adapter(async url => {
+      if (url.includes("/token")) { token(); wall += 200; return minted(); }
+      urls.push(new URL(url));
+      wall += 500;
+      if (urls.length === 1) return page([{ ...live, id: "ignored", transparency: "transparent" }], "opaque+/=1");
+      if (urls.length === 2) return page([live, upcoming], "opaque+/=2");
+      return page([upcoming, { ...upcoming, id: "another-occurrence" }]);
+    }, connectedStore(), { now: () => wall });
+    await calendar.refreshUser(USER);
+    expect(urls).toHaveLength(3);
+    expect(token).toHaveBeenCalledOnce();
+    expect(urls.map(url => url.searchParams.get("timeMin"))).toEqual([iso(NOW), iso(NOW), iso(NOW)]);
+    expect(new Set(urls.map(url => url.searchParams.get("timeMax"))).size).toBe(1);
+    expect(urls.map(url => url.searchParams.get("pageToken"))).toEqual([null, "opaque+/=1", "opaque+/=2"]);
+    expect(calendar.readCurrentMeeting(USER, NOW)).toMatchObject({ freshness: "fresh", meeting: { id: live.id } });
+    expect(calendar.getUpcomingMeetings(USER, NOW).map(m => m.id)).toEqual(["future", "another-occurrence"]);
+  });
+
+  it("never commits a partial first page or treats a later failure as a complete empty calendar", async () => {
+    let calls = 0, release!: (value: ReturnType<typeof resp>) => void, entered!: () => void;
+    const waiting = new Promise<void>(resolve => { entered = resolve; });
+    const held = new Promise<ReturnType<typeof resp>>(resolve => { release = resolve; });
+    const calendar = adapter(async url => {
+      if (url.includes("/token")) return minted();
+      if (++calls === 1) return page([live], "p2");
+      entered(); return held;
+    }, connectedStore(), { meetingRooms: new OfficeMeetingRooms(() => buildDefaultBuilding()) });
+    const pending = calendar.refreshUser(USER);
+    await waiting;
+    expect(calendar.readCurrentMeeting(USER, NOW)).toEqual({ meeting: null, freshness: "unknown" });
+    release(resp({ ok: false, status: 503, body: {} }));
+    await pending;
+    expect(calendar.readCurrentMeeting(USER, NOW)).toEqual({ meeting: null, freshness: "unknown" });
+    expect(calendar.getUpcomingMeetings(USER, NOW)).toEqual([]);
+    expect(calendar.readUpcomingMeetings(USER, NOW)).toEqual({ meetings: [], freshness: "unknown" });
+  });
+
+  it("withdraws stale actionable Join and neutralizes false available until a complete empty sweep succeeds", async () => {
+    let calls = 0;
+    const calendar = adapter(async url => {
+      if (url.includes("/token")) return minted();
+      switch (++calls) {
+        case 1: return page([live]);
+        case 2: return page([{ ...upcoming, transparency: "transparent" }], "p2");
+        case 3: return resp({ ok: false, status: 503, body: {} });
+        default: return page([]);
+      }
+    }, connectedStore(), { meetingRooms: new OfficeMeetingRooms(() => buildDefaultBuilding()) });
+    const presence = new PresenceService(calendar, new EventService());
+    presence.track("s", USER, NOW);
+    await calendar.refreshUser(USER);
+    presence.tick(NOW);
+    expect(presence.getPresence("s")).toEqual({ state: "IN_MEETING", source: "CALENDAR" });
+    expect(presence.meetingForJoin("s", { meetingId: live.id }, NOW)?.id).toBe(live.id);
+    await calendar.refreshUser(USER);
+    expect(calendar.readCurrentMeeting(USER, NOW)).toEqual({ meeting: null, freshness: "unknown" });
+    expect(presence.meetingForJoin("s", { meetingId: live.id }, NOW)).toBeNull();
+    presence.tick(NOW);
+    expect(presence.getPresence("s")).toEqual({ state: "UNKNOWN", source: "SYSTEM" });
+    presence.setManual("s", "FOCUS");
+    presence.tick(NOW);
+    expect(presence.getPresence("s")).toEqual({ state: "FOCUS", source: "MANUAL" });
+    presence.setManual("s", "AVAILABLE");
+    await calendar.refreshUser(USER);
+    presence.tick(NOW);
+    expect(calendar.readCurrentMeeting(USER, NOW)).toEqual({ meeting: null, freshness: "fresh" });
+    expect(presence.getPresence("s")).toEqual({ state: "AVAILABLE", source: "SYSTEM" });
+  });
+
+  it("keeps a valid local invitation when external provider freshness is unknown", async () => {
+    const { CompositeCalendarAdapter } = await import("./composite-calendar.adapter");
+    const google = adapter(async url => url.includes("/token") ? minted() : resp({ ok: false, status: 503, body: {} }),
+      connectedStore());
+    await google.refreshUser(USER);
+    const local: import("./calendar-adapter").CalendarAdapter = {
+      getCurrentMeeting: () => ({ id: "local", title: "Office meeting", startTime: NOW - 1,
+        endTime: NOW + 1000, participantIds: [USER], roomName: "A" }),
+      getUpcomingMeetings: () => [{ id: "local-upcoming", title: "Office meeting", startTime: NOW + 1,
+        endTime: NOW + 1000, participantIds: [USER], roomName: "A" }],
+    };
+    const cal = new CompositeCalendarAdapter(google, local), presence = new PresenceService(cal, new EventService());
+    presence.track("s", USER, NOW);
+    presence.tick(NOW);
+    expect(cal.readCurrentMeeting(USER, NOW)).toMatchObject({ freshness: "unknown", meeting: { id: "local" } });
+    expect(cal.readUpcomingMeetings(USER, NOW)).toMatchObject({ freshness: "unknown", meetings: [{ id: "local-upcoming" }] });
+    expect(presence.getPresence("s")).toEqual({ state: "IN_MEETING", source: "CALENDAR" });
+    expect(presence.meetingForJoin("s", { meetingId: "local" }, NOW)?.id).toBe("local");
+  });
+
+  it.each([
+    { token: null }, { token: "" }, { token: "space token" }, { token: "a".repeat(2049) },
+    { token: 7 }, { token: {} },
+  ])("rejects malformed nextPageToken without publishing first-page meetings", async ({ token }) => {
+    let events = 0;
+    const calendar = adapter(async url => {
+      if (url.includes("/token")) return minted();
+      events++; return page([live], token);
+    }, connectedStore());
+    await calendar.refreshUser(USER);
+    expect(events).toBe(1);
+    expect(calendar.readCurrentMeeting(USER, NOW)).toEqual({ meeting: null, freshness: "unknown" });
+  });
+
+  it.each(["repeat", "cap"] as const)("bounds %s pagination and does not retain first-page readiness", async kind => {
+    let events = 0;
+    const calendar = adapter(async url => {
+      if (url.includes("/token")) return minted();
+      events++;
+      return page([live], kind === "repeat" ? "same" : "token" + events);
+    }, connectedStore());
+    await calendar.refreshUser(USER);
+    expect(events).toBe(kind === "repeat" ? 2 : 10);
+    expect(calendar.readCurrentMeeting(USER, NOW)).toEqual({ meeting: null, freshness: "unknown" });
+  });
+
+  it.each([
+    {}, { items: null }, { items: { length: 0 } }, { items: [null] },
+    { items: [{ ...live, id: undefined }] },
+    { items: Array.from({ length: 51 }, () => live) },
+  ])("rejects malformed/oversized events pages rather than certifying empty results", async body => {
+    const calendar = adapter(async url => url.includes("/token") ? minted() :
+      resp({ ok: true, status: 200, body }), connectedStore());
+    await calendar.refreshUser(USER);
+    expect(calendar.readCurrentMeeting(USER, NOW)).toEqual({ meeting: null, freshness: "unknown" });
+  });
+
+  it("rejects conflicting duplicate occurrence state instead of selecting a potentially stale destination", async () => {
+    let requests = 0;
+    const calendar = adapter(async url => url.includes("/token") ? minted() :
+      ++requests === 1 ? page([live], "second") : page([{ ...live, transparency: "transparent" }]), connectedStore());
+    await calendar.refreshUser(USER);
+    expect(calendar.readCurrentMeeting(USER, NOW)).toEqual({ meeting: null, freshness: "unknown" });
+  });
+
+  it("refreshes credentials once on a later 401 and retries only that exact page", async () => {
+    let tokens = 0;
+    const list: Array<{ token: string | null; auth: unknown }> = [];
+    const calendar = adapter(async (url, init) => {
+      if (url.includes("/token")) return minted("AT" + ++tokens);
+      const params = new URL(url).searchParams;
+      list.push({ token: params.get("pageToken"), auth: init?.headers?.Authorization });
+      if (list.length === 1) return page([], "p2");
+      if (list.length === 2) return resp({ ok: false, status: 401, body: {} });
+      return page([live]);
+    }, connectedStore());
+    await calendar.refreshUser(USER);
+    expect(tokens).toBe(2);
+    expect(list).toEqual([{ token: null, auth: "Bearer AT1" },
+      { token: "p2", auth: "Bearer AT1" }, { token: "p2", auth: "Bearer AT2" }]);
+    expect(calendar.readCurrentMeeting(USER, NOW)).toMatchObject({ freshness: "fresh", meeting: { id: "active" } });
+  });
+
+  it("does not refresh a second time or falsely certify partial results after repeated 401", async () => {
+    let tokens = 0, events = 0;
+    const calendar = adapter(async url => {
+      if (url.includes("/token")) return minted("AT" + ++tokens);
+      if (++events === 1) return page([live], "p2");
+      return resp({ ok: false, status: 401, body: {} });
+    }, connectedStore());
+    await calendar.refreshUser(USER);
+    expect({ tokens, events }).toEqual({ tokens: 2, events: 3 });
+    expect(calendar.readCurrentMeeting(USER, NOW)).toEqual({ meeting: null, freshness: "unknown" });
+  });
+
+  it("times out a hanging JSON body, aborts the request, and never commits its late result", async () => {
+    vi.useFakeTimers();
+    try {
+      let events = 0, signal: AbortSignal | undefined;
+      let entered!: () => void, release!: (value: unknown) => void;
+      const reading = new Promise<void>(resolve => { entered = resolve; });
+      const held = new Promise<unknown>(resolve => { release = resolve; });
+      const calendar = adapter(async (url, init) => {
+        if (url.includes("/token")) return minted();
+        if (++events === 1) return page([live], "p2");
+        signal = (init as { signal?: AbortSignal } | undefined)?.signal;
+        return { ...page([]), json: () => { entered(); return held; } };
+      }, connectedStore());
+      const pending = calendar.refreshUser(USER);
+      await reading;
+      await vi.advanceTimersByTimeAsync(5000);
+      await pending;
+      expect(signal?.aborted).toBe(true);
+      expect(calendar.readCurrentMeeting(USER, NOW)).toEqual({ meeting: null, freshness: "unknown" });
+      release({ items: [live] });
+      await Promise.resolve();
+      expect(calendar.readCurrentMeeting(USER, NOW)).toEqual({ meeting: null, freshness: "unknown" });
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("uses a total sweep deadline even if every individual network operation stays below its timeout", async () => {
+    vi.useFakeTimers();
+    try {
+      let events = 0;
+      const calendar = adapter(async url => {
+        if (url.includes("/token")) return minted();
+        const index = ++events;
+        return { ...page([live]), json: async () => {
+          await new Promise<void>(resolve => setTimeout(resolve, 4000));
+          return { items: [live], nextPageToken: "p" + index };
+        } };
+      }, connectedStore());
+      const pending = calendar.refreshUser(USER);
+      await vi.advanceTimersByTimeAsync(15_001);
+      await pending;
+      expect(events).toBe(4);
+      expect(calendar.readCurrentMeeting(USER, NOW)).toEqual({ meeting: null, freshness: "unknown" });
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("coalesces overlapping polls and cancels late body completion on stop without a stale commit", async () => {
+    let events = 0, entered!: () => void, release!: (value: unknown) => void;
+    const reading = new Promise<void>(resolve => { entered = resolve; });
+    const held = new Promise<unknown>(resolve => { release = resolve; });
+    const calendar = adapter(async url => {
+      if (url.includes("/token")) return minted();
+      if (++events === 1) return { ...page([live]), json: () => { entered(); return held; } };
+      return page([]);
+    }, connectedStore());
+    const first = calendar.refreshAll();
+    expect(calendar.refreshAll()).toBe(first);
+    await reading;
+    const user = calendar.refreshUser(USER);
+    expect(calendar.refreshUser(USER)).toBe(user);
+    calendar.stop();
+    await first;
+    await user;
+    expect(calendar.readCurrentMeeting(USER, NOW)).toEqual({ meeting: null, freshness: "unknown" });
+    await calendar.refreshUser(USER);
+    release({ items: [live] });
+    await Promise.resolve();
+    expect(calendar.readCurrentMeeting(USER, NOW)).toEqual({ meeting: null, freshness: "fresh" });
+    expect(events).toBe(2);
+  });
+
+  it("never fetches a later page with a visibly replaced grant and uses the new grant on the next sweep", async () => {
+    const store = connectedStore();
+    let events = 0;
+    const refreshTokens: string[] = [];
+    const calendar = adapter(async (url, init) => {
+      if (url.includes("/token")) {
+        refreshTokens.push(new URLSearchParams(init?.body).get("refresh_token")!);
+        return minted("AT" + refreshTokens.length);
+      }
+      if (++events === 1) {
+        await store.save(USER, { refreshToken: "RT-new", connectedAtMs: NOW + 1 });
+        return page([live], "p2");
+      }
+      return page([]);
+    }, store);
+    await calendar.refreshUser(USER);
+    expect(events).toBe(1);
+    expect(calendar.readCurrentMeeting(USER, NOW)).toEqual({ meeting: null, freshness: "unknown" });
+    await calendar.refreshUser(USER);
+    expect(refreshTokens).toEqual(["RT", "RT-new"]);
+    expect(calendar.readCurrentMeeting(USER, NOW)).toEqual({ meeting: null, freshness: "fresh" });
+  });
+
+  it("does not delete a replacement grant when the older credential reports invalid_grant", async () => {
+    const store = connectedStore();
+    const calendar = adapter(async () => {
+      await store.save(USER, { refreshToken: "RT-new", connectedAtMs: NOW + 1 });
+      return resp({ ok: false, status: 400, body: { error: "invalid_grant" } });
+    }, store);
+    await calendar.refreshUser(USER);
+    expect((await store.get(USER))?.refreshToken).toBe("RT-new");
+    expect(calendar.readCurrentMeeting(USER, NOW)).toEqual({ meeting: null, freshness: "unknown" });
+  });
+
+  it("expires a complete snapshot without mislabeling stale absence, and leaves unconnected users unchanged", async () => {
+    const calendar = adapter(async url => url.includes("/token") ? minted() : page([live]), connectedStore(),
+      { pollIntervalMs: 45_000 });
+    await calendar.refreshUser(USER);
+    expect(calendar.readCurrentMeeting(USER, NOW).freshness).toBe("fresh");
+    expect(calendar.readCurrentMeeting(USER, NOW + 90_000)).toEqual({ meeting: null, freshness: "unknown" });
+    expect(calendar.readCurrentMeeting("unconnected", NOW)).toEqual({ meeting: null, freshness: "unconnected" });
+    const presence = new PresenceService(calendar, new EventService());
+    presence.track("other", "unconnected", NOW);
+    presence.tick(NOW);
+    expect(presence.getPresence("other")).toEqual({ state: "AVAILABLE", source: "SYSTEM" });
+  });
+});

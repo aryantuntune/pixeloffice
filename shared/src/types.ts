@@ -9,6 +9,8 @@ export enum PresenceState {
   BREAK = "BREAK",
   AWAY = "AWAY",
   OFFLINE = "OFFLINE",
+  /** No confirmed presence signal; does not disclose a private provider. */
+  UNKNOWN = "UNKNOWN",
 }
 
 /** Where a presence state came from. Used for transparency in the UI. */
@@ -153,6 +155,7 @@ export const PRESENCE_META: Record<PresenceState, { label: string; color: string
   [PresenceState.BREAK]: { label: "Break", color: "#e8a13c", emoji: "☕" },
   [PresenceState.AWAY]: { label: "Away", color: "#9aa3ad", emoji: "💤" },
   [PresenceState.OFFLINE]: { label: "Offline", color: "#5b6470", emoji: "" },
+  [PresenceState.UNKNOWN]: { label: "Status unavailable", color: "#949ca8", emoji: "" },
 };
 
 // ---------------------------------------------------------------------------

@@ -19,7 +19,7 @@ import {
   type PresenceSource,
 } from "@pixeloffice/shared";
 import { resolvePresence, type ManualStatus } from "./presence-engine";
-import type { CalendarAdapter } from "../integrations/calendar/calendar-adapter";
+import { readCurrentCalendar, type CalendarAdapter, type CurrentCalendar } from "../integrations/calendar/calendar-adapter";
 import type { EventService } from "../events/event.service";
 
 interface SessionRecord {
@@ -137,12 +137,16 @@ export class PresenceService extends EventEmitter {
     return { state: rec.lastState, source: rec.lastSource };
   }
 
-  private readMeeting(rec: SessionRecord, nowMs: number): MeetingInfo | null {
+  private readCalendar(rec: SessionRecord, nowMs: number): CurrentCalendar {
     try {
-      return this.calendar.getCurrentMeeting(rec.userId, nowMs);
+      return readCurrentCalendar(this.calendar, rec.userId, nowMs);
     } catch {
-      return null;
+      return { meeting: null, freshness: this.calendar.readCurrentMeeting ? "unknown" : "unconnected" };
     }
+  }
+
+  private readMeeting(rec: SessionRecord, nowMs: number): MeetingInfo | null {
+    return this.readCalendar(rec, nowMs).meeting;
   }
 
   private offer(rec: SessionRecord, meeting: MeetingInfo | null, notify: boolean) {
@@ -200,7 +204,7 @@ export class PresenceService extends EventEmitter {
    */
   tick(nowMs: number): void {
     for (const rec of this.records.values()) {
-      const meeting = this.readMeeting(rec, nowMs);
+      const { meeting, freshness } = this.readCalendar(rec, nowMs);
       const applies = !!meeting && this.meetingApplies(rec, meeting);
 
       let inBreakEvent = false;
@@ -214,6 +218,7 @@ export class PresenceService extends EventEmitter {
         connected: true,
         manualStatus: rec.manualStatus,
         inMeeting: applies,
+        calendarUnknown: freshness === "unknown",
         inBreakEvent,
         lastActivityAt: rec.lastActivityAt,
         now: nowMs,

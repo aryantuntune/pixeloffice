@@ -109,6 +109,7 @@ const BADGE_FOR: Record<PresenceState, string> = {
   [PresenceState.BREAK]: "☕",
   [PresenceState.AWAY]: "💤",
   [PresenceState.OFFLINE]: "",
+  [PresenceState.UNKNOWN]: "",
 };
 
 export class OfficeScene extends Phaser.Scene {
