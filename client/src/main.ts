@@ -681,7 +681,8 @@ function registerBridge(conn: Connection): void {
   conn.on<MeetingStartedPayload>(S2C.MEETING_STARTED, ({ meeting }) => {
     // Agency rule: show the Join button, NEVER auto-teleport.
     store?.setMeeting(meeting);
-    toasts.show(`Meeting starting: ${meeting.title}. Click Join when ready.`, "meeting");
+    const action = meeting.roomName ? " Click Join when ready." : "";
+    toasts.show(`Meeting starting: ${meeting.title}.${action}`, "meeting");
   });
   conn.on<MeetingSeatPayload>(S2C.MEETING_SEAT, ({ meetingId, joined }) => {
     store?.setMeetingSeat(meetingId, joined);

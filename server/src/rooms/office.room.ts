@@ -291,7 +291,7 @@ export class OfficeRoom extends Room {
     this.wireServiceListeners();
     this.registerMessageHandlers();
 
-    // Spawn ambient NPCs so the office never feels empty — now PER FLOOR. They
+    // Spawn ambient NPCs at spare desks on each floor. They
     // are inserted into the authoritative player map BEFORE any client joins, so
     // WELCOME naturally includes the joiner's-floor NPCs (carrying isNpc=true).
     // They are server-driven ambience: never join meetings, never touch HR,
@@ -1093,10 +1093,8 @@ export class OfficeRoom extends Room {
     if (!meeting || meeting.id !== meetingId) return;
 
     const snap = this.players.get(client.sessionId);
-    if (!snap) return;
-    const floor = container.arrivals.areaFloor(
-      this.building, meeting.roomName, snap.floorId ?? this.groundFloorId,
-    );
+    if (!snap || !meeting.roomName) return;
+    const floor = container.arrivals.meetingFloor(this.building, meeting, snap.floorId ?? this.groundFloorId);
     const index = this.meetingSlots.preview(meeting.id, client.sessionId);
     const seat = floor && container.arrivals.seat(
       floor, meeting.roomName, index, this.occupancy(client.sessionId),

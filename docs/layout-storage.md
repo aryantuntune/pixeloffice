@@ -2,6 +2,14 @@
 
 Rooms and the active-map endpoint use the same validated snapshot. Drafts, including changes to the active plan, stay separate until explicit publication. Use the local Studio export to keep a copy before restarting a server that uses memory.
 
+## Rooms and arrivals
+
+Only spare desks host ambient characters. The entrance and first two desk seats per department stay available at startup. A floor without spare desks starts without ambient characters.
+
+Members can fetch `GET /api/meetings/rooms` for the current office. Send a listed `roomName` and `roomFloorId` to `POST /api/meetings`. Older name-only selections must be unique. An automatic choice uses the smallest room with enough anchor seats, or the largest for everyone or overflow. The room list reports capacity, not a reservation. Join checks the actual floor, room type and available seats again. In an office with no rooms, meetings still affect calendar presence and can carry a video link. An empty `roomName` means there is no avatar seating.
+
+With Google Calendar enabled, the invitation location names the virtual room. Its [shared event properties](https://developers.google.com/workspace/calendar/api/guides/extended-properties) include the room’s virtual floor ID so polling invitees can resolve duplicate names. No physical location or attendee position is involved. A missing or ambiguous office destination on an imported PixelOffice invitation stays calendar-only. A resource address in `GOOGLE_MEETING_ROOM_EMAILS` is used only for an explicit, unique room name.
+
 ## Draft API
 
 The public health endpoint remains at `GET /api/health`. In authenticated offices, send the session token in the Authorization header as a bearer token. Members can read the live layout. Admins and superadmins can also work with drafts and revision history. Zero-config local development needs no token. Responses are private and must not be cached.
@@ -14,7 +22,7 @@ All routes below start with `/api/maps`. Use JSON request bodies. Send exact, un
 | `GET /` | Plan summaries, `activeId`, `activeRevision`, `storageMode` and `publicationEnabled`. |
 | `GET /draft?id=…` | Editable `building` and `draftRevision`. |
 | `PUT /draft` | Send `building` with `expectedDraftRevision`. A new ID requires 0 and returns 201. An update returns 200. Both return the saved document and its new draft revision. |
-| `GET /history?id=…` | A `history` array of retained publication metadata, newest first. |
+| `GET /history?id=…` | A `history` array of retained publication metadata, newest first. An unpublished draft returns an empty array. A missing plan returns 404. |
 | `POST /restore` | Send `id`, publication `revision` and `expectedDraftRevision`. The response is the new draft. People in the office stay on the current publication. |
 
 The document limit is 4 MiB of compact UTF-8 JSON. The upload endpoint allows another 1 KiB for the request envelope. Use compact JSON. The larger parser runs only after authorization. Invalid documents return 400 with validation details, oversized bodies return 413 and missing plans or versions return 404. On a 409 draft conflict, keep a local copy, inspect `currentRevision`, and reload or save under a fresh ID. For a 503 storage failure, keep the local document and re-read the draft before trying another write. An interrupted response may have followed a successful commit.

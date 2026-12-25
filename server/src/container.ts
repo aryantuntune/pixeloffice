@@ -57,6 +57,7 @@ import type { Floor } from "@pixeloffice/shared";
 import { NpcService, mulberry32, npcConfigFromEnv } from "./npcs/npc.service";
 import { ReachableArrivals, type ArrivalService } from "./maps/arrival.service";
 import { diagnostic } from "./logging/logger";
+import { OfficeMeetingRooms, type MeetingRooms } from "./maps/meeting-rooms";
 import { openLayouts } from "./maps/open-layouts";
 import { LiveLayoutService, type LiveLayouts } from "./maps/live-layout.service";
 import {
@@ -71,6 +72,7 @@ import { SessionFloorSync, type FloorSyncService } from "./location/floor-sync.s
 import type { OfficeRoom } from "./rooms/office.room";
 
 // --- Synchronous, framework-free services (shared by REST + room) ----------
+const meetingRooms: MeetingRooms = new OfficeMeetingRooms(() => layouts.active.building);
 const mockCalendar = new MockCalendarAdapter();
 
 // --- Google Calendar: real adapter only when OAuth creds are present --------
@@ -103,6 +105,7 @@ const googleCalendar: GoogleCalendarAdapter | null = googleCalConfigured
         pollIntervalMs: Number(process.env.GOOGLE_CAL_POLL_MS) || undefined,
         // GOOGLE_CAL_TITLES=false => read busy/free only, display "Busy".
         includeTitles: process.env.GOOGLE_CAL_TITLES !== "false",
+      meetingRooms,
       },
       googleTokenStore,
     )
@@ -219,6 +222,7 @@ const registry: RoomRegistry = { room: null };
 
 export const container = {
   /** Concrete mock adapter — admin REST needs `createMeeting`. */
+  meetingRooms,
   mockCalendar,
   /** Interface view of the calendar (what services depend on). */
   calendar,

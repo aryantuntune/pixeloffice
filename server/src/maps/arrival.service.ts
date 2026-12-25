@@ -1,6 +1,6 @@
 import {
   FloorNavigation, entryFloor, floorById,
-  type Building, type Floor, type PlayerSnapshot, type TilePos,
+  type Building, type Floor, type MeetingInfo, type PlayerSnapshot, type TilePos,
 } from "@pixeloffice/shared";
 
 export interface Arrival extends TilePos {
@@ -20,6 +20,7 @@ export interface ArrivalService {
   land(floor: Floor, target: TilePos, room: Occupancy): Arrival | null;
   returnHome(building: Building, home: Arrival, room: Occupancy): Arrival | null;
   areaFloor(building: Building, name: string, preferred: string): Floor | null;
+  meetingFloor(building: Building, meeting: MeetingInfo, preferred: string): Floor | null;
   seat(floor: Floor, name: string, index: number, room: Occupancy): Arrival | null;
 }
 
@@ -73,6 +74,16 @@ export class ReachableArrivals implements ArrivalService {
     // floor, even when the entrance has moved since the session began.
     const origin = this.navigation(floor).canStand(home.x, home.y) ? home : floor.spawn;
     return this.land(floor, origin, room);
+  }
+
+  meetingFloor(building: Building, meeting: MeetingInfo, preferred: string): Floor | null {
+    const { roomName, roomFloorId } = meeting;
+    if (!roomName) return null;
+    // Keep the older name-only resolution for legacy invitations. A qualified
+    // invitation must never transport a person to a namesake on another floor.
+    const floor = roomFloorId === undefined
+      ? this.areaFloor(building, roomName, preferred) : floorById(building, roomFloorId);
+    return floor?.areas.some(a => a.type === "MEETING_ROOM" && a.name === roomName) ? floor : null;
   }
 
   areaFloor(building: Building, name: string, preferred: string): Floor | null {

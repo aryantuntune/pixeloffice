@@ -80,9 +80,11 @@ class Reader {
 
   async history(id: string) {
     const { rows } = await this.query(`
-      SELECT id, name, revision, draft_revision FROM office_layout_publications
-      WHERE id = $1 ORDER BY revision DESC LIMIT $2`, [id, RETAIN_PUBLICATIONS]);
-    return rows.map(metadata);
+      SELECT p.id, p.name, p.revision, p.draft_revision
+      FROM office_layout_drafts d LEFT JOIN office_layout_publications p ON p.id = d.id
+      WHERE d.id = $1 ORDER BY p.revision DESC LIMIT $2`, [id, RETAIN_PUBLICATIONS]);
+    if (!rows.length) return null;
+    return rows[0].revision === null ? [] : rows.map(metadata);
   }
 }
 

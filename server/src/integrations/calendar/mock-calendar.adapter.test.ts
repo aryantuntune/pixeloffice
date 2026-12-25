@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { MockCalendarAdapter, assignMeetingRoom } from "./mock-calendar.adapter";
+import { MockCalendarAdapter } from "./mock-calendar.adapter";
 
 const NOW = 1_000_000;
 const MIN = 60_000;
@@ -74,13 +74,12 @@ describe("MockCalendarAdapter — createMeeting validation + room assignment", (
     expect(() => cal.createMeeting({ title: "z", startsInMinutes: -1, durationMinutes: 5 }, NOW)).toThrow();
   });
 
-  it("assigns rooms by invitee count at the boundaries", () => {
-    expect(assignMeetingRoom(0)).toBe("Meeting Room C"); // everyone
-    expect(assignMeetingRoom(1)).toBe("Meeting Room A");
-    expect(assignMeetingRoom(4)).toBe("Meeting Room A");
-    expect(assignMeetingRoom(5)).toBe("Meeting Room B");
-    expect(assignMeetingRoom(8)).toBe("Meeting Room B");
-    expect(assignMeetingRoom(9)).toBe("Meeting Room C");
+  it("supports a calendar-only meeting without inventing a physical destination", () => {
+    const cal = new MockCalendarAdapter();
+    const meeting = cal.createMeeting({ title: "Remote", startsInMinutes: 0, durationMinutes: 10 }, NOW);
+    expect(meeting.roomName).toBe("");
+    expect(meeting.roomFloorId).toBeUndefined();
+    expect(cal.getCurrentMeeting("guest", NOW)).toEqual(meeting);
   });
 
   it("honors an explicit admin-scheduled room override", () => {
@@ -90,11 +89,11 @@ describe("MockCalendarAdapter — createMeeting validation + room assignment", (
         title: "Room override",
         startsInMinutes: 0,
         durationMinutes: 5,
-        roomName: "Meeting Room A",
+        roomName: "Meeting Room A", roomFloorId: "east",
       },
       NOW,
     );
 
-    expect(meeting.roomName).toBe("Meeting Room A");
+    expect(meeting).toMatchObject({ roomName: "Meeting Room A", roomFloorId: "east" });
   });
 });

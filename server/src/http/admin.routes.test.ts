@@ -52,6 +52,21 @@ describe("admin/user meeting routes", () => {
     } finally { hold.release(); }
   });
 
+  it("protects the current floor-qualified room list with the same member guard as scheduling", async () => {
+    container.authConfig.authRequired = true;
+    let base: string;
+    ({ server, base } = await boot());
+    const path = base + "/api/meetings/rooms";
+    expect((await fetch(path)).status).toBe(401);
+    const token = container.authConfig.jwt.sign({ sub: "test", role: "member", name: "Member", email: "" });
+    const response = await fetch(path, { headers: { Authorization: "Bearer " + token } });
+    expect(response.status).toBe(200);
+    expect(response.headers.get("Cache-Control")).toContain("no-store");
+    expect((await response.json()).rooms).toContainEqual({
+      roomName: "Cabin SE", roomFloorId: "floor-1", floorName: "Floor 1", floorIndex: 1, seats: 6,
+    });
+  });
+
   it("lets a signed-in member create a Google Meet-backed calendar meeting", async () => {
     container.authConfig.authRequired = true;
     const token = container.authConfig.jwt.sign({
@@ -119,7 +134,7 @@ describe("admin/user meeting routes", () => {
       expect.objectContaining({
         organizerUserId: "google:organizer",
         title: "Design Review",
-        roomName: "Meeting Room A",
+        roomName: "Meeting Room A", roomFloorId: "floor-2",
         attendeeEmails: ["invitee@example.com"],
       }),
     );

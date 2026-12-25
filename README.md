@@ -160,7 +160,7 @@ office keeps working. Copy `.env.example` to `.env` and uncomment only what you 
 | `PORT` | `2567` | Server port (REST + Colyseus ws). |
 | `AWAY_TIMEOUT_MS` | `90000` | Idle ms before a session auto-flips to `AWAY`; any C2S message clears it. |
 | `LOG_LEVEL` | `info` | Log verbosity: `debug` / `info` / `warn` / `error` (operational events only). |
-| `NPC_COUNT` | `8` | Ambient NPCs to spawn (`0` to disable, max 16). |
+| `NPC_COUNT` | `8` | Ambient NPC cap per floor (`0` to disable, max 16). The current roster has eight characters. Only spare desks are used, keeping the entrance and the first two seats per department free for people. |
 | `NPC_SEED` | `42` | PRNG seed for deterministic NPC behavior. |
 
 ### Auth, OAuth & RBAC

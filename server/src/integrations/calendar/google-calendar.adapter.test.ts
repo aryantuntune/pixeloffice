@@ -4,6 +4,8 @@
 // ---------------------------------------------------------------------------
 
 import { describe, expect, it, beforeEach } from "vitest";
+import { buildDefaultBuilding } from "@pixeloffice/shared";
+import { OfficeMeetingRooms } from "../../maps/meeting-rooms";
 import { GoogleCalendarAdapter } from "./google-calendar.adapter";
 import {
   InMemoryGoogleTokenStore,
@@ -113,7 +115,23 @@ describe("GoogleCalendarAdapter — filtering", () => {
     expect(cur?.id).toBe("ev1");
     expect(cur?.title).toBe("Standup");
     expect(cur?.participantIds).toEqual([USER]);
-    expect(cur?.roomName).toBe("Meeting Room A");
+    expect(cur?.roomName).toBe(""); // No office was supplied to this adapter.
+  });
+
+  it("honors a selected virtual floor after a poll and never substitutes another for a stale destination", async () => {
+    const plan = buildDefaultBuilding();
+    const meetingRooms = new OfficeMeetingRooms(() => plan);
+    const event = { ...live, location: "PixelOffice - Cabin NW" };
+    for (const [floor, name] of [["floor-1", "Cabin NW"], ["floor-2", ""], ["absent", ""]]) {
+      const a = await refreshWith([{
+        ...event, extendedProperties: { shared: { pixelOfficeFloorId: floor } },
+      }], { meetingRooms });
+      const current = a.getCurrentMeeting(USER, NOW);
+      expect(current?.roomName).toBe(name);
+      expect(current?.roomFloorId).toBe(name ? floor : undefined);
+    }
+    const imported = await refreshWith([live], { meetingRooms });
+    expect(imported.getCurrentMeeting(USER, NOW)).toMatchObject({ roomName: "Cabin NW", roomFloorId: "floor-1" });
   });
 
   it("drops status=cancelled", async () => {
@@ -356,6 +374,7 @@ describe("GoogleCalendarAdapter — create Google Meet-backed events", () => {
       startTime: NOW + 60_000,
       endTime: NOW + 31 * 60_000,
       roomName: "Meeting Room B",
+      roomFloorId: "floor-2",
       attendeeEmails: ["a@example.com", "b@example.com", " A@example.com ", "room@example.com"],
       roomEmail: " Room@Example.com ",
     });
@@ -367,6 +386,7 @@ describe("GoogleCalendarAdapter — create Google Meet-backed events", () => {
       endTime: NOW + 31 * 60_000,
       participantIds: [USER],
       roomName: "Meeting Room B",
+      roomFloorId: "floor-2",
       meetLink: "https://meet.google.com/new-link",
     });
 
@@ -379,6 +399,7 @@ describe("GoogleCalendarAdapter — create Google Meet-backed events", () => {
     expect(body).toMatchObject({
       summary: "Design Review",
       location: "PixelOffice - Meeting Room B",
+      extendedProperties: { shared: { pixelOfficeFloorId: "floor-2" } },
       start: { dateTime: iso(NOW + 60_000) },
       end: { dateTime: iso(NOW + 31 * 60_000) },
       attendees: [

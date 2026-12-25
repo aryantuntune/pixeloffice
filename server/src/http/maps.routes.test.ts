@@ -118,6 +118,7 @@ describe("active geometry and draft administration", () => {
       building.floors[0].portals = [];
       const saved = await request("/draft", admin, "PUT", { building, expectedDraftRevision: 0 });
       expect(saved.status).toBe(201);
+      expect(await request("/history?id=" + encodeURIComponent(id))).toMatchObject({ status: 200, data: { history: [] } });
       expect((await request("/draft?id=" + encodeURIComponent(id))).data).toEqual({ building, draftRevision: 1 });
     }
     expect((await request("/active", member)).data.revision).toBe(1);
@@ -129,6 +130,7 @@ describe("active geometry and draft administration", () => {
     expect((await request("/draft?id=missing")).status).toBe(404);
     expect((await request("/draft?id=a&id=b")).status).toBe(400);
     expect((await request("/history")).status).toBe(400);
+    expect(await request("/history?id=missing")).toMatchObject({ status: 404, data: { code: "NOT_FOUND" } });
     const put = (doc: unknown) => request("/draft", "", "PUT", doc);
     for (const revision of [undefined, "1", -1, 1.5, null, true]) {
       expect((await put({ building: active.building, expectedDraftRevision: revision })).status).toBe(400);

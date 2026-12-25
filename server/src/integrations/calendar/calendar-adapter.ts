@@ -37,6 +37,7 @@ export interface CreateMeetingInput {
   durationMinutes: number;
   /** Optional office meeting room override for admin-scheduled mock meetings. */
   roomName?: string;
+  roomFloorId?: string;
   /**
    * Stable user identities (identity.userId) invited. Empty/omitted = everyone
    * in the office.

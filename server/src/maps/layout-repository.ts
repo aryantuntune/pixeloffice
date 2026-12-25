@@ -161,7 +161,9 @@ export class VersionedLayouts implements LayoutRepository {
   }
 
   async history(id: string) {
-    return this.store.history(id);
+    const history = await this.store.history(id);
+    if (!history) throw new LayoutRequestError("NOT_FOUND");
+    return history;
   }
 
   async restore(id: string, publication: number, expectedDraftRevision: number) {

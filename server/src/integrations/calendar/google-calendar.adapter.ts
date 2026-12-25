@@ -29,7 +29,7 @@
 import { randomUUID } from "node:crypto";
 import type { MeetingInfo } from "@pixeloffice/shared";
 import type { CalendarAdapter } from "./calendar-adapter";
-import { assignMeetingRoom } from "./mock-calendar.adapter";
+import type { MeetingRooms } from "../../maps/meeting-rooms";
 import type {
   GoogleTokenRecord,
   GoogleTokenStore,
@@ -55,6 +55,7 @@ const TOKEN_SKEW_MS = 60_000;
 export interface GoogleCalendarConfig {
   clientId: string;
   clientSecret: string;
+  meetingRooms?: Pick<MeetingRooms, "choose">;
   /** Override https://oauth2.googleapis.com (refresh-token mint). */
   tokenBase?: string;
   /** Override https://www.googleapis.com (events.list). */
@@ -93,6 +94,8 @@ interface GEventEntryPoint {
   uri?: string;
 }
 interface GEvent {
+  location?: string;
+  extendedProperties?: { shared?: { pixelOfficeFloorId?: string } };
   id?: string;
   status?: string; // "cancelled" | "confirmed" | ...
   summary?: string;
@@ -113,6 +116,7 @@ export interface GoogleCreateMeetingInput {
   startTime: number;
   endTime: number;
   roomName: string;
+  roomFloorId?: string;
   attendeeEmails?: string[];
   roomEmail?: string;
 }
@@ -195,7 +199,10 @@ export class GoogleCalendarAdapter implements CalendarAdapter {
         },
         body: JSON.stringify({
           summary: input.title,
-          location: `PixelOffice - ${input.roomName}`,
+          location: input.roomName ? `PixelOffice - ${input.roomName}` : "PixelOffice",
+          ...(input.roomFloorId ? {
+            extendedProperties: { shared: { pixelOfficeFloorId: input.roomFloorId } },
+          } : {}),
           start: { dateTime: new Date(input.startTime).toISOString() },
           end: { dateTime: new Date(input.endTime).toISOString() },
           ...(attendees.length > 0 ? { attendees } : {}),
@@ -221,6 +228,7 @@ export class GoogleCalendarAdapter implements CalendarAdapter {
       endTime: Number.isFinite(endTime) ? endTime : input.endTime,
       participantIds: [input.organizerUserId],
       roomName: input.roomName,
+      ...(input.roomFloorId ? { roomFloorId: input.roomFloorId } : {}),
       ...(extractMeetLink(ev) ? { meetLink: extractMeetLink(ev)! } : {}),
     };
     const cached = this.cache.get(input.organizerUserId) ?? [];
@@ -382,6 +390,21 @@ export class GoogleCalendarAdapter implements CalendarAdapter {
 
   // --- Filtering + mapping (the API does NOT filter — we do, in code) -------
 
+  // Calendar metadata is editable by invitees. Only a destination that
+  // still exists in this office can turn into a Join action.
+  private destination(event: GEvent) {
+    const rooms = this.config.meetingRooms;
+    const prefix = "PixelOffice - ";
+    const calendarOnly = { roomName: "" };
+    if (!rooms || event.location === "PixelOffice") return calendarOnly;
+    if (typeof event.location === "string" && event.location.startsWith(prefix)) {
+      const name = event.location.slice(prefix.length);
+      const floorId = event.extendedProperties?.shared?.pixelOfficeFloorId;
+      return (name && rooms.choose(name, floorId, 1)) || calendarOnly;
+    }
+    return rooms.choose(undefined, undefined, 1) ?? calendarOnly;
+  }
+
   private mapEvents(userId: string, events: GEvent[]): MeetingInfo[] {
     const out: MeetingInfo[] = [];
     for (const ev of events) {
@@ -396,9 +419,7 @@ export class GoogleCalendarAdapter implements CalendarAdapter {
         endTime,
         // A real calendar event maps to the connected user's own identity.
         participantIds: [userId],
-        // Size-based room assignment, reusing the mock adapter's helper. A
-        // single-user Google meeting -> "Meeting Room A" (1-2 -> A).
-        roomName: assignMeetingRoom(1),
+        ...this.destination(ev),
         ...(extractMeetLink(ev) ? { meetLink: extractMeetLink(ev)! } : {}),
       });
     }

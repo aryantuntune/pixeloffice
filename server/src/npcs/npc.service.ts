@@ -182,6 +182,7 @@ export class NpcService {
     roster.forEach((entry, i) => {
       const sessionId = `npc-${i + 1}`;
       const seat = seats[i];
+      if (!seat) return;
       // First desk flip is the AVAILABLE/FOCUS schedule; start AVAILABLE.
       const npc: NpcRecord = {
         sessionId,
@@ -418,37 +419,17 @@ export class NpcService {
   // Seating
   // -------------------------------------------------------------------------
 
-  /**
-   * Assign each roster entry the LAST free desk seats in its department
-   * (iterate desks in reverse), leaving at least the FIRST 2 seats per
-   * department free for humans. Falls back to the home spawn area if a
-   * department somehow lacks enough reserved seats.
-   */
-  private assignSeats(roster: RosterEntry[]): Array<{ x: number; y: number }> {
+  /** Use spare desks on this floor only. The first two seats per team and
+   * the entrance always belong to people, even in a one-tile office. */
+  private assignSeats(roster: RosterEntry[]) {
     const byDept = new Map<Department, Array<{ x: number; y: number }>>();
-    for (const dept of new Set(roster.map((r) => r.department))) {
-      const deptDesks = this.map.desks.filter((d) => d.department === dept);
-      // Reserve the first 2 seats per department for humans; NPCs take from the
-      // end of the remaining pool.
-      const reserveCount = Math.min(2, deptDesks.length);
-      const pool = deptDesks.slice(reserveCount);
-      // Walkable seats, taken from the LAST desk backward.
-      const seats = pool
-        .map((d) => ({ x: d.seatX, y: d.seatY }))
-        .filter((s) => isWalkable(this.map, s.x, s.y))
-        .reverse();
+    for (const dept of new Set(roster.map(r => r.department))) {
+      const seats = this.map.desks.filter(d => d.department === dept).slice(2)
+        .map(d => ({ x: d.seatX, y: d.seatY }))
+        .filter(({ x, y }) => (x !== this.map.spawn.x || y !== this.map.spawn.y) && isWalkable(this.map, x, y));
       byDept.set(dept, seats);
     }
-
-    const cursor = new Map<Department, number>();
-    return roster.map((entry) => {
-      const seats = byDept.get(entry.department) ?? [];
-      const i = cursor.get(entry.department) ?? 0;
-      cursor.set(entry.department, i + 1);
-      if (i < seats.length) return seats[i];
-      // Overflow fallback: the office spawn (never a reserved human seat).
-      return { x: this.map.spawn.x, y: this.map.spawn.y };
-    });
+    return roster.map(entry => byDept.get(entry.department)?.pop());
   }
 
   // -------------------------------------------------------------------------
@@ -597,7 +578,7 @@ function clampCount(count: number): number {
 
 /** Walkable anchor tiles for an area, falling back to scanning the area rect. */
 function walkableAnchorsOrArea(map: OfficeMap, areaName: string): Array<{ x: number; y: number }> {
-  const anchors = (map.anchors[areaName] ?? []).filter((a) => isWalkable(map, a.x, a.y));
+  const anchors = (Object.hasOwn(map.anchors, areaName) ? map.anchors[areaName] : []).filter((a) => isWalkable(map, a.x, a.y));
   if (anchors.length > 0) return anchors.map((a) => ({ x: a.x, y: a.y }));
   const area = map.areas.find((a) => a.name === areaName);
   const out: Array<{ x: number; y: number }> = [];

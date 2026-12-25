@@ -460,7 +460,8 @@ export function createHud(parent: HTMLElement, store: Store, cb: HudCallbacks): 
     details.append(
       detailRow("Start", timeLabel(m.startTime)),
       detailRow("Duration", durationLabel(m.startTime, m.endTime)),
-      detailRow("Room", m.roomName),
+      detailRow("Room", m.roomName || "Calendar only"),
+      ...(m.roomFloorId ? [detailRow("Floor", floorNameFor(store.get(), m.roomFloorId))] : []),
       detailRow("Invitees", m.participantIds.length === 0 ? "Everyone" : `${m.participantIds.length}`),
     );
     card.append(title, details);
@@ -509,8 +510,12 @@ export function createHud(parent: HTMLElement, store: Store, cb: HudCallbacks): 
       meetLinkAnchor.removeAttribute("href");
       meetLinkAnchor.hidden = true;
     }
-    meetingBtn.hidden = false;
-    dismissMeetingBtn.hidden = false;
+    meetingBtn.hidden = !m.roomName;
+    dismissMeetingBtn.hidden = !m.roomName && !meetLink;
+    if (!m.roomName) {
+      meetingBtn.onclick = null;
+      return;
+    }
     if (state.joinedMeeting) {
       meetingBtn.classList.remove("pulse");
       meetingBtn.classList.add("joined");
@@ -924,7 +929,8 @@ export function createHud(parent: HTMLElement, store: Store, cb: HudCallbacks): 
     }
     const meeting = state.myMeeting;
     const meetLink = (meeting as { meetLink?: string } | null)?.meetLink;
-    if (meeting && meetLink && state.selfArea === meeting.roomName) {
+    if (meeting?.roomName && meetLink && state.selfArea === meeting.roomName &&
+        (meeting.roomFloorId === undefined || meeting.roomFloorId === store.selfFloorId())) {
       const anchor = document.createElement("a");
       anchor.className = "hud-room-meet-link";
       anchor.href = meetLink;

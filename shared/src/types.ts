@@ -100,6 +100,15 @@ export const EVENT_AREA: Record<SocialEventType, string> = {
   TOWN_HALL: "Reception",
 };
 
+/** A bookable destination from the current office. Names are local to a floor. */
+export interface MeetingRoomOption {
+  roomName: string;
+  roomFloorId: string;
+  floorName: string;
+  floorIndex: number;
+  seats: number;
+}
+
 export interface MeetingInfo {
   id: string;
   title: string;
@@ -107,8 +116,10 @@ export interface MeetingInfo {
   endTime: number; // epoch ms
   /** Stable user identities (identity.userId) invited. Empty array = everyone in the office. */
   participantIds: string[];
-  /** "Meeting Room A" | "Meeting Room B" | "Meeting Room C" */
+  /** Empty for calendar-only meetings. No avatar seating is offered in that case. */
   roomName: string;
+  /** Older meetings carry a name only. Never substitute a different floor when set. */
+  roomFloorId?: string;
   /**
    * Video-call join link (e.g. a Google Meet URL) for this meeting, when the
    * source calendar event carries one. OPTIONAL and backward-compatible: absent

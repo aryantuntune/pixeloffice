@@ -224,6 +224,19 @@ describe("office admission, crossings and explicit seating", () => {
     expect(send).not.toHaveBeenCalledWith(S2C.FLOOR_CHANGED, expect.anything());
   });
 
+  it.each([
+    ["Cabin NW", "floor-2"], ["Cabin NW", "removed"], ["Coffee Area", "floor-2"],
+  ])("never seats an invitation for %s on the wrong floor or in another kind of area (%s)", async (name, roomFloorId) => {
+    const { client, snap, send } = await join();
+    const current = { ...meeting(name), roomFloorId };
+    vi.spyOn(container.calendar, "getCurrentMeeting").mockReturnValue(current);
+    const before = { ...snap };
+    room["handleJoinMeeting"](client, { meetingId: current.id });
+    expect(snap).toEqual(before);
+    expect(room["meetingSlots"].spaceFor(client.sessionId)).toBeUndefined();
+    expect(send.mock.calls.map(([type]) => type)).toEqual([S2C.TOAST]);
+  });
+
   it.each(["Meeting Room A", "removed room"])("does not join an unavailable meeting in %s", async name => {
     const { client, snap, send } = await join();
     const current = meeting(name);
