@@ -11,7 +11,7 @@
 // `npm run dev` with no env vars never touches the filesystem here.
 // ---------------------------------------------------------------------------
 
-import { existsSync } from "node:fs";
+import { closeSync, constants, existsSync, fstatSync, openSync, readSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import express, { type Express, type NextFunction, type Request, type Response } from "express";
@@ -19,6 +19,8 @@ import express, { type Express, type NextFunction, type Request, type Response }
 export interface StaticClientOptions {
   /** Absolute path to the built client (client/dist). Auto-detected if omitted. */
   distDir?: string;
+  /** Enterprise startup requires an actually readable, nonempty regular entry. */
+  requireReadableEntry?: boolean;
   /** Logger for startup status and warnings. Default: console. */
   logger?: Pick<Console, "log" | "warn">;
 }
@@ -37,10 +39,43 @@ export function defaultDistDir(): string {
   return path.resolve(here, "../../../client/dist");
 }
 
+/** The same opt-in predicate used by standalone and actual runtime startup. */
+export function requiresEnterpriseStaticClient(env: NodeJS.ProcessEnv = process.env): boolean {
+  return env.OFFICE_DEPLOYMENT_PROFILE === "enterprise" && shouldServeClient(env);
+}
+
+export const ENTERPRISE_STATIC_CLIENT_ERROR =
+  "Enterprise mode requires a readable, nonempty regular client/dist/index.html when SERVE_CLIENT is enabled. Verify the requested client build or explicitly select API-only deployment.";
+
+/** Verify the exact opened file, not merely a path or permission bit. Do not
+ * block opening a FIFO, read a nonregular entry, or read an unbounded file. */
+function readableEntry(indexHtml: string): boolean {
+  try {
+    const fd = openSync(indexHtml, constants.O_RDONLY | constants.O_NONBLOCK);
+    try {
+      return fstatSync(fd).isFile() && readSync(fd, Buffer.alloc(1), 0, 1, 0) === 1;
+    } finally {
+      closeSync(fd);
+    }
+  } catch {
+    return false;
+  }
+}
+
+/** No filesystem check for demo/legacy or deliberately API-only enterprise. */
+export function enterpriseStaticClientError(
+  env: NodeJS.ProcessEnv = process.env, distDir = defaultDistDir(),
+): string | undefined {
+  if (requiresEnterpriseStaticClient(env) && !readableEntry(path.join(distDir, "index.html"))) {
+    return ENTERPRISE_STATIC_CLIENT_ERROR;
+  }
+}
+
 /**
  * Mount static client serving on the given Express app. Call AFTER the /api
  * router so API routes always win. Returns true if mounted, false if the dist
- * directory was missing (the office still boots; only static serving is off).
+ * entry was unavailable. Legacy/demo retains its warning and fallback;
+ * enterprise must treat a failed requested mount as a startup failure.
  *
  * IMPORTANT: register this last — the SPA fallback matches all remaining GETs.
  */
@@ -49,7 +84,11 @@ export function mountStaticClient(app: Express, options: StaticClientOptions = {
   const distDir = options.distDir ?? defaultDistDir();
   const indexHtml = path.join(distDir, "index.html");
 
-  if (!existsSync(indexHtml)) {
+  if (options.requireReadableEntry) {
+    // Recheck after asynchronous storage initialization. A previous preflight
+    // receipt is not proof that the same entry remains available at startup.
+    if (!readableEntry(indexHtml)) return false;
+  } else if (!existsSync(indexHtml)) {
     log.warn("[static-client] build missing. Run npm run build -w client before serving.");
     return false;
   }

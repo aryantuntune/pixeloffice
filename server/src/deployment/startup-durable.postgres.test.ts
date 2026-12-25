@@ -3,7 +3,7 @@
 // services, credentials, real people, external providers, or production data.
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdtempSync, mkdirSync, rmSync } from "node:fs";
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { createServer, type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -17,6 +17,8 @@ import { PostgresLayoutStore } from "../maps/postgres-layout-store";
 import { VersionedLayouts } from "../maps/layout-repository";
 import { verifiedEnterpriseFixture } from "./enterprise-postgres.fixture";
 import { runWithoutRedis } from "./disabled-calendar-redis.fixture";
+import { ENTERPRISE_STATIC_CLIENT_ERROR } from "../http/static-client";
+import { relocatedStaticFixture, type RelocatedStaticChild } from "./static-client.fixture";
 
 const url = process.env.TEST_ENTERPRISE_STARTUP_DATABASE_URL;
 const loader = createRequire(import.meta.url).resolve("tsx/cjs");
@@ -277,4 +279,193 @@ describe.skipIf(!url)("actual durable enterprise startup without a Calendar cons
       expect(await registrations()).toBe(0);
     } finally { await inspector.end().catch(() => {}); }
   }, 55_000);
+});
+
+
+// Actual local artifact removed while a real startup waits on the dedicated
+// PostgreSQL migration lock. Unlike the early preflight cases this process has
+// initialized durable storage by the time its final static mount fails.
+function staticEnterpriseEnv(port: number, issuerPort: number, serve: string): NodeJS.ProcessEnv {
+  return {
+    OFFICE_DEPLOYMENT_PROFILE: "enterprise", DATABASE_URL: url!, AUTO_MIGRATE: "true",
+    AUTH_REQUIRED: "true", TRUST_PROXY: "true", JWT_SECRET: secret, SERVE_CLIENT: serve,
+    PORT: String(port), OIDC_ENABLED: "true", OIDC_ISSUER: `https://127.0.0.1:${issuerPort}/realm`,
+    OIDC_CLIENT_ID: "fixture-static-company", OIDC_CLIENT_SECRET: "fixture-static-entry-only",
+    OIDC_REQUIRED_ASSIGNMENT: "staff", OAUTH_REDIRECT_BASE: "https://office.example.invalid",
+  };
+}
+
+async function closeStaticGuard(server: ReturnType<typeof createServer>) {
+  await new Promise<void>(resolve => server.close(() => resolve()));
+}
+
+describe.skipIf(!url)("actual durable enterprise requested static entry", () => {
+  it("refuses a static entry removed during held migration, retires only its own registration before any bind", async () => {
+    const config = await verifiedEnterpriseFixture(url!, "startup");
+    const db = Database.fromEnv({ OFFICE_DEPLOYMENT_PROFILE: "enterprise", DATABASE_URL: url!, AUTO_MIGRATE: "true" })!;
+    const inspector = new Client(config);
+    inspector.on("error", () => {});
+    const fixture = relocatedStaticFixture();
+    let peers = 0;
+    const guard = createServer(socket => { peers++; socket.destroy(); });
+    let lockHeld = false;
+    let ownSentinel: VersionedLayouts | undefined, running: RelocatedStaticChild | undefined;
+    try {
+      await db.migrate();
+      const store = new PostgresLayoutStore(db);
+      await store.migrate();
+      await inspector.connect();
+      const tokens = async () => (await inspector.query<{ token: string }>(
+        "SELECT token FROM office_layout_processes ORDER BY token")).rows.map(row => row.token);
+      expect(await tokens()).toEqual([]);
+      const sentinel = new VersionedLayouts(store);
+      await sentinel.initialize(buildDefaultBuilding());
+      ownSentinel = sentinel;
+      const before = await tokens();
+      expect(before).toHaveLength(1);
+      // Only the held application's actual release can delete a registration
+      // before the independent sentinel is intentionally retired in finally.
+      // PostgreSQL statistics supply an independent actual DELETE receipt.
+      const deletes = async () => {
+        await inspector.query("SELECT pg_stat_clear_snapshot()");
+        const receipt = await inspector.query<{ n: number }>(
+          "SELECT n_tup_del::int AS n FROM pg_stat_user_tables WHERE schemaname=current_user AND relname='office_layout_processes'");
+        expect(receipt.rows).toHaveLength(1);
+        return receipt.rows[0]!.n;
+      };
+      const beforeDeletes = await deletes();
+      writeFileSync(fixture.index, "<!doctype html><p>Owned startup fixture entry</p>");
+      await inspector.query("SELECT pg_catalog.pg_advisory_lock($1)", [MIGRATION_LOCK_KEY]);
+      lockHeld = true;
+      await new Promise<void>((resolve, reject) => guard.listen(0, "127.0.0.1", resolve).once("error", reject));
+      const port = (guard.address() as AddressInfo).port;
+      running = fixture.start("app", staticEnterpriseEnv(port, port, "true"));
+      // A real ungranted advisory lock proves the actual child passed the
+      // initial filesystem preflight and reached database initialization.
+      const until = Date.now() + 25_000;
+      for (;;) {
+        if (running.child.exitCode !== null || running.child.signalCode !== null) throw Error("Startup exited before held migration");
+        const blocked = await inspector.query<{ n: number }>(`
+          SELECT count(*)::int AS n FROM pg_locks l JOIN pg_stat_activity a ON a.pid=l.pid
+          WHERE a.datname=current_database() AND a.usename=current_user
+            AND l.locktype='advisory' AND l.classid=0 AND l.objid=$1::oid
+            AND l.objsubid=1 AND NOT l.granted AND l.pid<>pg_backend_pid()`, [MIGRATION_LOCK_KEY]);
+        if (blocked.rows[0]?.n === 1) break;
+        if (Date.now() >= until) throw Error("Never observed the actual held fixture migration");
+        await new Promise(resolve => setTimeout(resolve, 25));
+      }
+      expect(await tokens()).toEqual(before);
+      rmSync(fixture.index);
+      expect((await inspector.query<{ released: boolean }>(
+        "SELECT pg_catalog.pg_advisory_unlock($1) AS released", [MIGRATION_LOCK_KEY])).rows[0]?.released).toBe(true);
+      lockHeld = false;
+      expect(await running.wait(35_000)).toEqual({ code: 1, signal: null });
+      const { stdout, stderr } = running.logs();
+      expect(stdout).toContain("using PostgreSQL user storage");
+      expect(stderr).toContain(ENTERPRISE_STATIC_CLIENT_ERROR);
+      expect(stdout).not.toContain("[static-client] serving client build");
+      expect(stdout).not.toContain("listening on all interfaces");
+      expect(stderr).not.toContain("Server could not bind its listener");
+      expect(stdout).toContain("clean shutdown complete");
+      expect(stderr).not.toContain("incomplete drain");
+      expect(guard.listening).toBe(true);
+      expect(peers).toBe(0);
+      expect(await tokens()).toEqual(before);
+      const statsDeadline = Date.now() + 5_000;
+      let afterDeletes = await deletes();
+      while (afterDeletes === beforeDeletes && Date.now() < statsDeadline) {
+        await new Promise(resolve => setTimeout(resolve, 50));
+        afterDeletes = await deletes();
+      }
+      expect(afterDeletes).toBe(beforeDeletes + 1);
+      for (const value of [fixture.root, url!, config.password as string, secret, "fixture-static-entry-only"]) {
+        expect(stdout + stderr).not.toContain(value);
+      }
+    } finally {
+      try {
+        if (lockHeld) await inspector.query("SELECT pg_catalog.pg_advisory_unlock($1)", [MIGRATION_LOCK_KEY]).catch(() => {});
+        await running?.cleanup();
+        if (ownSentinel) {
+          ownSentinel.stopWrites();
+          await ownSentinel.releaseProcess();
+        }
+      } finally {
+        await closeStaticGuard(guard);
+        await inspector.end().catch(() => {});
+        await db.end();
+        fixture.remove();
+      }
+    }
+  }, 75_000);
+
+  it("serves the exact readable static entry and preserves API routing and explicit API-only startup", async () => {
+    const config = await verifiedEnterpriseFixture(url!, "startup");
+    const inspector = new Client(config);
+    inspector.on("error", () => {});
+    const fixture = relocatedStaticFixture();
+    const html = "<!doctype html><title>Owned static fixture</title><p>Example entry only</p>";
+    let peers = 0, running: RelocatedStaticChild | undefined;
+    const issuer = createServer(socket => { peers++; socket.destroy(); });
+    try {
+      await inspector.connect();
+      const registrations = async () => (await inspector.query<{ n: number }>(
+        "SELECT count(*)::int AS n FROM office_layout_processes")).rows[0]?.n;
+      expect(await registrations()).toBe(0);
+      await new Promise<void>((resolve, reject) => issuer.listen(0, "127.0.0.1", resolve).once("error", reject));
+      const issuerPort = (issuer.address() as AddressInfo).port;
+      for (const serve of ["true", "false"]) {
+        if (serve === "true") {
+          writeFileSync(fixture.index, html);
+          writeFileSync(join(fixture.distDir, "fixture.js"), "/* synthetic static asset */");
+        } else rmSync(fixture.index);
+        const guard = createServer();
+        await new Promise<void>((resolve, reject) => guard.listen(0, "127.0.0.1", resolve).once("error", reject));
+        const port = (guard.address() as AddressInfo).port;
+        await closeStaticGuard(guard);
+        running = fixture.start("app", staticEnterpriseEnv(port, issuerPort, serve));
+        const base = `http://127.0.0.1:${port}`;
+        const deadline = Date.now() + 30_000;
+        for (;;) {
+          if (running.child.exitCode !== null || running.child.signalCode !== null) throw Error("Static control exited before ready");
+          if (running.logs().stdout.includes(`listening on all interfaces, port ${port} `)) {
+            const response = await fetch(base + "/api/ready", { signal: AbortSignal.timeout(1500) }).catch(() => null);
+            if (response?.status === 200) {
+              expect(await response.json()).toEqual({ ready: true });
+              break;
+            }
+          }
+          if (Date.now() >= deadline) throw Error("Static control did not become ready");
+          await new Promise(resolve => setTimeout(resolve, 50));
+        }
+        expect(await registrations()).toBe(1);
+        expect((await fetch(base + "/api/auth/config")).status).toBe(200);
+        const api = await fetch(base + "/api/no-such-route");
+        expect(api.status).toBe(404);
+        expect(await api.json()).toEqual({ error: "Not found" });
+        const app = await fetch(base + "/app");
+        if (serve === "true") {
+          expect(app.status).toBe(200);
+          expect(await app.text()).toBe(html);
+          expect(await (await fetch(base + "/")).text()).toBe(html);
+          expect(await (await fetch(base + "/fixture.js")).text()).toBe("/* synthetic static asset */");
+          expect((await fetch(base + "/app", { method: "POST" })).status).toBe(404);
+          expect(running.logs().stdout).toContain("[static-client] serving client build");
+        } else {
+          expect(app.status).toBe(404);
+          expect(running.logs().stdout).not.toContain("[static-client] serving client build");
+        }
+        running.child.kill("SIGTERM");
+        expect(await running.wait(12_000)).toEqual({ code: 0, signal: null });
+        expect(await registrations()).toBe(0);
+      }
+      expect(peers).toBe(0);
+    } finally {
+      try { await running?.cleanup(); }
+      finally {
+        await closeStaticGuard(issuer);
+        await inspector.end().catch(() => {});
+        fixture.remove();
+      }
+    }
+  }, 100_000);
 });

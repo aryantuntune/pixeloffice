@@ -38,7 +38,7 @@ import { createHrRouter, type SessionUser } from "./http/hr.routes";
 import { createLiveKitRouter } from "./http/livekit.routes";
 import { requestErrorHandler } from "./http/request-error";
 import { createOfficeRateLimiter } from "./http/rate-limit";
-import { mountStaticClient, shouldServeClient } from "./http/static-client";
+import { enterpriseStaticClientError, ENTERPRISE_STATIC_CLIENT_ERROR, mountStaticClient, requiresEnterpriseStaticClient, shouldServeClient } from "./http/static-client";
 import { installShutdown } from "./lifecycle/shutdown";
 import { StartupBind } from "./lifecycle/startup-bind";
 import { emailForName } from "./integrations/hr/mock-greythr.adapter";
@@ -51,8 +51,11 @@ const PORT = readPort();
 
 async function main(): Promise<void> {
   const deployment = createDeploymentReadiness(process.env, container);
-  if (deployment.preflightErrors.length) {
-    for (const message of deployment.preflightErrors) console.error("[PixelOffice] " + message);
+  const staticPreflightError = enterpriseStaticClientError();
+  const errors = [...deployment.preflightErrors];
+  if (staticPreflightError) errors.push(staticPreflightError);
+  if (errors.length) {
+    for (const message of errors) console.error("[PixelOffice] " + message);
     process.exitCode = 1;
     return;
   }
@@ -244,9 +247,8 @@ async function main(): Promise<void> {
 
   // Static client (single-container production image). Registered LAST so the
   // SPA fallback never swallows /api routes. Off unless SERVE_CLIENT=true.
-  if (shouldServeClient()) {
-    mountStaticClient(app);
-  }
+  const requiresStatic = requiresEnterpriseStaticClient();
+  const staticMounted = shouldServeClient() && mountStaticClient(app, { requireReadableEntry: requiresStatic });
 
   app.use(requestErrorHandler);
 
@@ -289,6 +291,16 @@ async function main(): Promise<void> {
     getRoom: () => container.registry.room,
     closables: container.shutdownResources,
   });
+
+  // A requested enterprise mount can fail after successful initial preflight,
+  // while durable initialization was awaiting storage. Refuse to bind and
+  // use the same real, bounded drain owner to retire only confirmed ownership.
+  if (requiresStatic && !staticMounted) {
+    binding.cancelBeforeListen();
+    console.error("[PixelOffice] " + ENTERPRISE_STATIC_CLIENT_ERROR);
+    await shutdown.startupFailure();
+    return;
+  }
 
   // Register the drain owner before listen and await the actual Node outcome.
   // The shared transport can consume an emitted bind error without rejecting
