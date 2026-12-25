@@ -36,7 +36,9 @@ WITH target AS (
      AND NOT t.relispartition AND NOT t.relrowsecurity
      AND NOT EXISTS (SELECT FROM pg_catalog.pg_inherits h WHERE t.oid IN (h.inhrelid, h.inhparent))
 ), cols AS (
-  SELECT a.* FROM pg_catalog.pg_attribute a JOIN target t ON a.attrelid = t.oid
+  SELECT a.*, pg_catalog.pg_get_expr(d.adbin, d.adrelid) AS default_value
+    FROM pg_catalog.pg_attribute a JOIN target t ON a.attrelid = t.oid
+    LEFT JOIN pg_catalog.pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum
    WHERE a.attnum > 0 AND NOT a.attisdropped
 ), indexes AS (
   SELECT c.relname, c.oid, i.indisunique, i.indisprimary, i.indisexclusion, a.attname,
@@ -72,14 +74,22 @@ SELECT pg_catalog.current_database() AS database, t.nspname AS schema, current_u
        t.relnamespace::text AS namespace, pk.oid::text AS primary,
        old.oid::text AS legacy, fresh.oid::text AS replacement, seq.oid::text AS sequence,
        (NOT EXISTS (
-         SELECT FROM (VALUES ('id', 'text', true), ('email', 'text', false), ('display_name', 'text', true),
-            ('avatar_id', 'text', true), ('department', 'text', true), ('role', 'text', true),
-            ('created_at', 'timestamptz', true), ('updated_at', 'timestamptz', true)) AS expected(col, typ, required)
+         SELECT FROM (VALUES ('id', 'text', true, NULL), ('email', 'text', false, NULL),
+            ('display_name', 'text', true, NULL), ('avatar_id', 'text', true, NULL),
+            ('department', 'text', true, NULL), ('role', 'text', true, '''member''::text'),
+            ('created_at', 'timestamptz', true, 'now()'), ('updated_at', 'timestamptz', true, 'now()')
+           ) AS expected(col, typ, required, default_value)
           WHERE NOT EXISTS (SELECT FROM cols a WHERE a.attname = expected.col
             AND a.atttypid = ('pg_catalog.' || expected.typ)::pg_catalog.regtype
             AND a.attnotnull = expected.required AND a.attgenerated = '' AND a.attidentity = ''
-            AND (a.attname <> 'email' OR NOT a.atthasdef))
-        ) AND NOT EXISTS (SELECT FROM indexes i WHERE (i.indisunique OR i.indisexclusion)
+            AND a.default_value IS NOT DISTINCT FROM expected.default_value
+            AND (expected.typ <> 'text' OR a.attcollation = 'pg_catalog.default'::pg_catalog.regcollation))
+        ) AND (SELECT count(*) FROM cols WHERE attname <> 'invitation_revision') = 8
+          AND NOT EXISTS (SELECT FROM pg_catalog.pg_rewrite r WHERE r.ev_class = t.oid)
+          AND NOT EXISTS (SELECT FROM pg_catalog.pg_trigger g WHERE g.tgrelid = t.oid AND NOT g.tgisinternal)
+          AND NOT EXISTS (SELECT FROM pg_catalog.pg_constraint k WHERE k.conrelid = t.oid
+                            AND k.contype NOT IN ('p', 'n'))
+          AND NOT EXISTS (SELECT FROM indexes i WHERE (i.indisunique OR i.indisexclusion)
             AND NOT i.indisprimary AND i.relname <> 'users_email_key')
           AND pg_catalog.has_table_privilege(t.oid, 'SELECT')
           AND pg_catalog.has_table_privilege(t.oid, 'INSERT')
@@ -93,13 +103,15 @@ SELECT pg_catalog.current_database() AS database, t.nspname AS schema, current_u
            JOIN cols a ON a.attnum = d.refobjsubid
           WHERE seq.oid = s.seqrelid AND seq.relkind = 'S' AND seq.relpersistence = 'p'
             AND seq.relowner = t.relowner AND s.seqtypid = 'pg_catalog.int8'::pg_catalog.regtype
-            AND s.seqincrement = 1 AND s.seqmin = 1 AND s.seqcache = 1 AND NOT s.seqcycle
+            AND s.seqstart = 1 AND s.seqmin = 1 AND s.seqmax = 9223372036854775807
+            AND s.seqincrement = 1 AND s.seqcache = 1 AND NOT s.seqcycle
             AND a.attname = 'invitation_revision' AND a.atttypid = 'pg_catalog.int8'::pg_catalog.regtype
             AND NOT a.attnotnull AND NOT a.atthasdef AND a.attgenerated = '' AND a.attidentity = ''
             AND d.deptype = 'a' AND d.refobjid = t.oid
             AND d.classid = 'pg_catalog.pg_class'::pg_catalog.regclass AND d.refclassid = d.classid
             AND pg_catalog.to_regclass('users_invitation_revision_seq') = seq.oid
             AND pg_catalog.has_sequence_privilege(seq.oid, 'USAGE')
+            AND pg_catalog.has_sequence_privilege(seq.oid, 'SELECT')
        ) AS sequence_ok
   FROM target t
   JOIN indexes pk ON pk.indisprimary AND pk.indisunique AND pk.exact_key AND pk.attname = 'id'
@@ -108,7 +120,21 @@ SELECT pg_catalog.current_database() AS database, t.nspname AS schema, current_u
   LEFT JOIN pg_catalog.pg_class fresh ON fresh.relnamespace = t.relnamespace AND fresh.relname = 'users_invitation_email_idx'
   LEFT JOIN pg_catalog.pg_class seq ON seq.relnamespace = t.relnamespace AND seq.relname = 'users_invitation_revision_seq'`;
 
-/** One catalog snapshot. An unknown shape is never a successful readiness check. */
+// Only read sequence state after the catalog has verified its type and grants.
+// Reconfirm relation identities on this connection. A fresh or restarted
+// sequence returns last_value itself on the first nextval when is_called=false.
+// Compare without addition so even an exhausted bigint fails closed.
+const PROGRESSION = `
+SELECT s.last_value >= 1 AND s.last_value < 9223372036854775807
+       AND (r.lowest IS NULL OR r.lowest > 0)
+       AND (r.highest IS NULL OR r.highest < s.last_value
+            OR (s.is_called AND r.highest = s.last_value)) AS ready
+  FROM users_invitation_revision_seq s
+ CROSS JOIN (SELECT min(invitation_revision) AS lowest, max(invitation_revision) AS highest FROM users) r
+ WHERE pg_catalog.to_regclass('users')::oid = $1::oid
+   AND pg_catalog.to_regclass('users_invitation_revision_seq')::oid = $2::oid`;
+
+/** An unknown shape or unverified counter is never a successful readiness check. */
 export async function inspectUserSchema(db: UserQueries): Promise<UserSchemaSnapshot | null> {
   const { rows } = await db.query<CatalogRow>(CATALOG);
   if (rows.length !== 1) return null;
@@ -118,5 +144,7 @@ export async function inspectUserSchema(db: UserQueries): Promise<UserSchemaSnap
     return { ...snapshot, state: "legacy" };
   }
   if (!replacement_ok || !sequence_ok || !attested) return null;
+  const progress = await db.query<{ ready: boolean }>(PROGRESSION, [snapshot.relation, snapshot.sequence]);
+  if (progress.rows.length !== 1 || progress.rows[0].ready !== true) return null;
   return { ...snapshot, state: snapshot.legacy ? "restricted" : "ready" };
 }

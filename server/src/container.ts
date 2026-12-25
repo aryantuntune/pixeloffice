@@ -181,6 +181,7 @@ const usersProxy: UserRepository = {
   beginSignIn: () => container.users.beginSignIn(),
   saveIdentity: (u, address) => container.users.saveIdentity(u, address),
   save: (u) => container.users.save(u),
+  invitationAddresses: (ids) => container.users.invitationAddresses(ids),
   findById: (id) => container.users.findById(id),
   all: () => container.users.all(),
 };

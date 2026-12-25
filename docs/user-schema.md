@@ -18,8 +18,12 @@ an in-office invitation by ID without having a delivery address.
   current mailbox ownership. These sign-ins still work and retire any prior
   address for that specific identity. See Microsoft's
   [claim reference](https://learn.microsoft.com/en-us/entra/identity-platform/id-token-claims-reference).
-- The scheduler resolves selected IDs and the organizer's current contact
-  from the repository. It compares lowercased delivery addresses once per
+- The scheduler fixes the intended IDs at scheduling time. Once Google
+  credentials are ready, it reads the organizer and all selected contacts
+  in one repository snapshot immediately before dispatch. A committed change
+  before that snapshot counts. A later change cannot recall a request already
+  sent for delivery. A failed read skips the external request and leaves the
+  in-office meeting intact. It compares lowercased delivery addresses once per
   mailbox and excludes the organizer and mapped room. With no trusted
   organizer address, it omits external people. A configured room resource
   may still be reserved. The original local recipient list stays unchanged.
@@ -49,6 +53,24 @@ after database changes. Do not change schemas, sequence state or search paths
 under running instances. A provider failure or a conflicting write cannot
 trigger an automatic account merge.
 
+### Readiness after an upgrade or restore
+
+The check recognizes the original eight profile columns and, after migration,
+the optional revision column. It requires the original insert defaults
+(`member` for role and `now()` for each timestamp). Extra columns, rewritten
+inserts, user-defined triggers, additional checks or foreign keys on this
+table require separate operator review. The check never modifies them.
+
+Use an ascending bigint sequence starting at 1 with minimum 1, maximum
+9223372036854775807, increment and cache 1, and no cycling. The readiness
+check reads the sequence state and scans current revisions once at startup.
+The next issued value must exceed every stored revision, including clears.
+The check reads `is_called` to distinguish an unused value from an issued one.
+It rejects exhausted or out-of-range counters and never consumes or resets
+a number. After a partial restore, keep writers stopped until an operator
+has verified a consistent backup of the profiles and counter, then run
+`check` with the service role before restarting.
+
 ## Fresh installation
 
 Use `server/db/init.sql` in an empty application schema. The default bootstrap
@@ -57,7 +79,7 @@ plus a bigint sequence owned by the nullable `invitation_revision` column.
 The bootstrap skips an existing users table. With automatic migration off,
 install the reviewed schema explicitly and check with the application role.
 A separate service role needs schema usage, SELECT, INSERT and UPDATE on users
-and USAGE on `users_invitation_revision_seq`.
+and both USAGE and SELECT on `users_invitation_revision_seq`.
 
 ## Upgrade an existing office
 
@@ -94,7 +116,7 @@ and USAGE on `users_invitation_revision_seq`.
    Lock waits are limited to one second, statements to 30 seconds and idle
    transactions to 10 seconds. Errors roll back the transaction. After a lost
    connection or uncertain commit, run check again before deciding to retry.
-5. Confirm `ready` using the actual application role, granting sequence USAGE
+5. Confirm `ready` using the actual application role, granting sequence USAGE and SELECT
    first if needed. Start the compatible release and verify independent test
    profiles, fresh sign-in, profile edits, reconnect and invited recipients.
    Never use real delivery destinations in a rehearsal.

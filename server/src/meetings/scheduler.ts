@@ -23,7 +23,7 @@ interface ExternalCalendar {
 
 interface SchedulingServices {
   rooms: MeetingRooms;
-  users: Pick<UserRepository, "findById">;
+  users: Pick<UserRepository, "invitationAddresses">;
   online(): readonly Pick<PlayerSnapshot, "isNpc" | "userId">[];
   office: OfficeCalendar;
   calendar(): ExternalCalendar | null;
@@ -101,11 +101,21 @@ export class OfficeMeetingScheduler implements MeetingScheduler {
       const roomEmail = body.roomName && rooms.choose(room.roomName, undefined, 0)
         ? resourceEmail(this.services.resourceEmails(), room.roomName) : undefined;
       try {
-        const { addresses, omitted } = await this.attendees(participantIds, organizer, roomEmail);
+        // Freeze who was selected now. Resolve where to invite them only once
+        // the provider is ready to send, including for the everyone shortcut.
+        const people = participantIds.length ? participantIds :
+          this.services.online().filter(p => !p.isNpc).map(p => p.userId);
+        const targets = [...new Set(people)].filter(id => id !== organizer.sub);
+        let requestedAddresses = 0;
         external = await provider.createMeeting({
-          organizerUserId: organizer.sub, title, startTime, endTime, ...room, attendeeEmails: addresses, roomEmail,
+          organizerUserId: organizer.sub, title, startTime, endTime, ...room, roomEmail,
+          resolveAttendeeEmails: async () => {
+            const addresses = await this.attendees(targets, organizer.sub, roomEmail);
+            requestedAddresses = addresses.length;
+            return addresses;
+          },
         });
-        result = { status: "created", requestedAddresses: addresses.length, omitted };
+        result = { status: "created", requestedAddresses, omitted: targets.length - requestedAddresses };
       } catch {
         // A lost response does not tell us whether the provider created the event.
         // Never retry the external write or claim an email invitation was sent.
@@ -125,27 +135,16 @@ export class OfficeMeetingScheduler implements MeetingScheduler {
     };
   }
 
-  private async attendees(ids: string[], organizer: Organizer, roomEmail?: string) {
-    const people = ids.length ? ids : this.services.online().filter(p => !p.isNpc).map(p => p.userId);
-    const targets = [...new Set(people)].filter(id => id !== organizer.sub);
+  private async attendees(targets: string[], organizerId: string, roomEmail?: string): Promise<string[]> {
+    if (!targets.length) return [];
+    const current = await this.services.users.invitationAddresses([organizerId, ...targets]);
+    const own = invitationEmail(current.get(organizerId))?.toLowerCase();
+    if (!own) return [];
     const addresses = new Set<string>();
-    // The session's address may have changed since this token was issued.
-    // Never guess which mailbox to exclude from external fan-out.
-    const own = invitationEmail((await this.services.users.findById(organizer.sub))?.email)?.toLowerCase();
-    if (!own) return { addresses: [], omitted: targets.length };
-    // Bound simultaneous lookups for large groups. Completion order must not
-    // change the invitation order or turn a missing address into a wider group.
-    for (let i = 0; i < targets.length; i += 8) {
-      const batch = await Promise.all(targets.slice(i, i + 8).map(async id => {
-        try {
-          const user = await this.services.users.findById(id);
-          return invitationEmail(user?.email)?.toLowerCase();
-        } catch { return undefined; }
-      }));
-      for (const email of batch) {
-        if (email && email !== own && email !== roomEmail) addresses.add(email);
-      }
+    for (const id of targets) {
+      const email = invitationEmail(current.get(id))?.toLowerCase();
+      if (email && email !== own && email !== roomEmail) addresses.add(email);
     }
-    return { addresses: [...addresses], omitted: targets.length - addresses.size };
+    return [...addresses];
   }
 }

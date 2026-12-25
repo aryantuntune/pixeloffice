@@ -74,6 +74,21 @@ export class PostgresUserRepository implements UserRepository {
     return rows[0] ? rowToUser(rows[0]) : null;
   }
 
+  async invitationAddresses(ids: readonly string[]): Promise<ReadonlyMap<string, string>> {
+    const addresses = new Map<string, string>();
+    if (!this.supportsIndependentIdentities || !ids.length) return addresses;
+    // One SELECT, one MVCC snapshot, including the organizer.
+    const { rows } = await this.db.query<{ id: string; email: string }>(
+      `SELECT id, email FROM users
+        WHERE id = ANY($1::text[]) AND invitation_revision > 0 AND email IS NOT NULL`, [ids],
+    );
+    for (const row of rows) {
+      const email = invitationEmail(row.email);
+      if (email) addresses.set(row.id, email);
+    }
+    return addresses;
+  }
+
   async findById(id: string): Promise<StoredUser | null> {
     const { rows } = await this.db.query<UserRow>(
       `SELECT ${this.columns} FROM users WHERE id = $1`, [id],

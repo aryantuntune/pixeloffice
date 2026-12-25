@@ -134,6 +134,79 @@ describe.skipIf(!url)("isolated user schema maintenance", () => {
       expect((await db.query("SELECT * FROM users")).rows).toEqual(before.rows);
     }));
 
+  it.each([
+    ["missing default role", "ALTER TABLE users ALTER COLUMN role DROP DEFAULT"],
+    ["different role", "ALTER TABLE users ALTER COLUMN role SET DEFAULT 'admin'"],
+    ["missing creation time", "ALTER TABLE users ALTER COLUMN created_at DROP DEFAULT"],
+    ["missing update time", "ALTER TABLE users ALTER COLUMN updated_at DROP DEFAULT"],
+    ["unexpected required input", "ALTER TABLE users ADD COLUMN required text NOT NULL"],
+    ["unexpected check", "ALTER TABLE users ADD CHECK (department <> 'Design')"],
+    ["rewrite", "CREATE RULE skip_insert AS ON INSERT TO users DO INSTEAD NOTHING"],
+    ["insert trigger", "CREATE FUNCTION skip_insert() RETURNS trigger LANGUAGE plpgsql AS " +
+      "'BEGIN RETURN NULL; END'; CREATE TRIGGER skip BEFORE INSERT ON users FOR EACH ROW EXECUTE FUNCTION skip_insert()"],
+    ["restricted maximum", "ALTER SEQUENCE users_invitation_revision_seq MAXVALUE 20"],
+    ["unexpected start", "ALTER SEQUENCE users_invitation_revision_seq START WITH 4"],
+    ["exhausted counter", "SELECT setval('users_invitation_revision_seq', 9223372036854775807, true)"],
+  ])("withholds readiness for %s and makes no implicit repair", (_, ddl) =>
+    isolated(async ({ db, target, bootstrap }) => {
+      await db.query(bootstrap);
+      await db.query(ddl);
+      expect(await inspectUserSchema(db)).toBeNull();
+      for (const action of ["check", "apply"] as const) {
+        await expect(maintainUserSchema(db, { ...target, action })).rejects.toThrow(/verify/);
+      }
+      expect(await inspectUserSchema(db)).toBeNull();
+    }));
+
+  it("refuses to migrate an incompatible legacy insert contract", () => isolated(async ({ db, target }) => {
+    await db.query(legacy);
+    await db.query("ALTER TABLE users ALTER COLUMN created_at DROP DEFAULT");
+    await expect(maintainUserSchema(db, target)).rejects.toThrow(/verify/);
+    expect((await db.query("SELECT to_regclass('users_invitation_revision_seq') AS seq")).rows).toEqual([{ seq: null }]);
+  }));
+
+  it("checks the next issued number against committed clears without allocating one", () =>
+    isolated(async ({ db, target, bootstrap }) => {
+      await db.query(bootstrap);
+      const repo = new PostgresUserRepository(db, true);
+      const check = { ...target, action: "check" as const };
+      const state = async () => (await db.query("SELECT last_value, is_called FROM users_invitation_revision_seq")).rows;
+      expect(await maintainUserSchema(db, check)).toBe("ready");
+      expect(await state()).toEqual([{ last_value: "1", is_called: false }]);
+      await repo.saveIdentity(profile, { revision: await repo.beginSignIn(), email: address });
+      await repo.saveIdentity(profile, { revision: await repo.beginSignIn(), email: null });
+      expect(await maintainUserSchema(db, check)).toBe("ready");
+      expect(await state()).toEqual([{ last_value: "2", is_called: true }]);
+      for (const [value, called] of [[1, false], [1, true], [2, false]] as const) {
+        await db.query("SELECT setval('users_invitation_revision_seq', $1, $2)", [value, called]);
+        await expect(maintainUserSchema(db, check)).rejects.toThrow(/verify/);
+        expect(await state()).toEqual([{ last_value: String(value), is_called: called }]);
+      }
+      await db.query("ALTER SEQUENCE users_invitation_revision_seq RESTART WITH 3");
+      expect(await maintainUserSchema(db, check)).toBe("ready");
+      expect(await repo.beginSignIn()).toBe(3n);
+    }));
+
+  it("reads only selected, currently attested addresses in one statement", () =>
+    isolated(async ({ db, open, bootstrap }) => {
+      await db.query(bootstrap);
+      const other = { ...profile, id: "different" };
+      const more = { ...profile, id: "different-again" };
+      const writer = new PostgresUserRepository(await open(), true);
+      const reader = new PostgresUserRepository(db, true);
+      for (const p of [profile, other, more]) {
+        await writer.saveIdentity(p, { revision: await writer.beginSignIn(), email: address });
+      }
+      const ids = [profile.id, "missing", other.id];
+      const first = await reader.invitationAddresses(ids);
+      expect(first).toEqual(new Map([[profile.id, address], [other.id, address]]));
+      await writer.saveIdentity(profile, { revision: await writer.beginSignIn(), email: null });
+      await db.query("UPDATE users SET invitation_revision = NULL WHERE id = $1", [other.id]);
+      expect(await reader.invitationAddresses(ids)).toEqual(new Map());
+      expect(first.get(profile.id)).toBe(address);
+      expect(await new PostgresUserRepository(db, false).invitationAddresses([more.id])).toEqual(new Map());
+    }));
+
   it("handles racing writes and late clears on separate connections", () =>
     isolated(async ({ db, open, bootstrap }) => {
       await db.query(bootstrap);

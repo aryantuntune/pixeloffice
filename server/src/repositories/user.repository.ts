@@ -27,6 +27,8 @@ export interface UserRepository {
   beginSignIn(): Promise<bigint | null>;
   /** Finalize a successful provider exchange. Null rejects a superseded callback. */
   saveIdentity(profile: UserProfile, address: SignInAddress): Promise<StoredUser | null>;
+  /** One committed view for all IDs. Never stitch together per-user reads. */
+  invitationAddresses(ids: readonly string[]): Promise<ReadonlyMap<string, string>>;
   findById(id: string): Promise<StoredUser | null>;
   all(): Promise<StoredUser[]>;
 }
@@ -77,6 +79,16 @@ export class InMemoryUserRepository implements UserRepository {
     this.users.set(profile.id, user);
     this.revisions.set(profile.id, address.revision);
     return { ...user };
+  }
+
+  async invitationAddresses(ids: readonly string[]): Promise<ReadonlyMap<string, string>> {
+    const addresses = new Map<string, string>();
+    // No yields between reads. Only saveIdentity can populate an address.
+    for (const id of ids) {
+      const email = this.users.get(id)?.email;
+      if (email) addresses.set(id, email);
+    }
+    return addresses;
   }
 
   async findById(id: string): Promise<StoredUser | null> {
