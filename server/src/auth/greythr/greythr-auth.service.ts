@@ -1,7 +1,9 @@
 // Orchestrates a greytHR sign-in: authenticate via the ESS client, map the
 // department, upsert the user, and mint a PixelOffice JWT. Tracks the greytHR
-// sessionId per user so logout can end the real session.
+// connection privately for one signed-in office session.
 
+import { randomBytes } from "node:crypto";
+import { greytHrTenant } from "./greythr-auth.config";
 import { AVATAR_IDS, type AvatarId, type Department } from "@pixeloffice/shared";
 import type { JwtService, Role } from "../jwt.service";
 import type { StoredUser, UserRepository } from "../../repositories/user.repository";
@@ -14,7 +16,7 @@ import {
   type GreytHrLoginInput,
 } from "../../integrations/greythr/greythr-ess.client";
 import {
-  InMemoryGreytHrSessionStore,
+  InMemoryGreytHrSessionStore, greytHrOwner, type GreytHrOwner, type Attempt,
   type GreytHrSessionStore,
 } from "./greythr-session.store";
 
@@ -51,7 +53,7 @@ export interface GreytHrAuthServiceOptions {
   defaultDepartment: Department;
   /** Lower-cased allowed email domains; empty = no restriction (parity with OAuth). */
   allowedEmailDomains?: Set<string>;
-  /** Per-user greytHR session store (shared with the attendance adapter). */
+  /** Per-login greytHR session store (shared with the attendance adapter). */
   sessions?: GreytHrSessionStore;
 }
 
@@ -89,40 +91,45 @@ export class GreytHrAuthService {
     this.sessions = opts.sessions ?? new InMemoryGreytHrSessionStore();
   }
 
-  /** Sign in with greytHR credentials (employee no + password). */
-  async loginWithCredentials(input: GreytHrLoginInput): Promise<GreytHrLoginOutput> {
-    const revision = await this.opts.users.beginSignIn();
-    const { sessionId, account } = await this.guard(() => this.opts.client.login(input));
-    return this.finalizeAndTrack(account, sessionId, revision);
-  }
-
-  /** Sign in with an EXISTING greytHR sessionId (password-free hand-off). */
-  async loginWithSession(sessionId: string): Promise<GreytHrLoginOutput> {
-    const revision = await this.opts.users.beginSignIn();
-    const account = await this.guard(() => this.opts.client.getAccount(sessionId));
-    return this.finalizeAndTrack(account, sessionId, revision);
-  }
-
-  /** A refresh is not an identity write. Check the active subject before binding. */
-  async reconnect(userId: string, input: GreytHrLoginInput): Promise<void> {
-    const { sessionId, account } = await this.guard(() => this.opts.client.login(input));
-    const { employeeNo } = this.accountIdentity(account);
-    if (userId !== `greythr:${employeeNo}`) {
-      throw new GreytHrAuthError("Those credentials belong to a different greytHR account.", 403);
-    }
-    this.sessions.set(userId, sessionId);
-  }
-
-  /** End this user's greytHR session and drop the mapping. Best-effort. */
-  async logout(userId: string): Promise<void> {
-    const binding = this.sessions.get(userId);
-    if (!binding) return;
-    this.sessions.deleteIfCurrent(userId, binding);
+  async loginWithCredentials(input: GreytHrLoginInput, signal?: AbortSignal): Promise<GreytHrLoginOutput> {
+    const tenant = greytHrTenant(input.subdomain);
+    if (!tenant) throw new GreytHrAuthError("greytHR tenant is not configured.", 503);
+    const attempt = this.sessions.reserveLogin();
+    if (!attempt) throw new GreytHrAuthError("greytHR sign-in is busy. Please try again.", 503);
     try {
-      await this.opts.client.logout(binding.sessionId);
-    } catch {
-      /* best-effort: the greytHR session will expire on its own */
-    }
+      const revision = await this.opts.users.beginSignIn();
+      this.active(signal);
+      const { sessionId, account } = await this.guard(() => this.opts.client.login({ ...input, subdomain: tenant }));
+      this.active(signal);
+      return await this.finalizeAndTrack(account, sessionId, revision, tenant, attempt, signal);
+    } finally { this.sessions.finish(attempt); }
+  }
+
+  /** A refresh is not an identity write. Install only for the live initiating owner. */
+  async reconnect(owner: GreytHrOwner, input: GreytHrLoginInput, signal?: AbortSignal): Promise<void> {
+    if (owner.tenant !== input.subdomain) throw new GreytHrAuthError("Sign in again to reconnect.", 403);
+    const attempt = this.sessions.beginReconnect(owner);
+    if (!attempt) throw new GreytHrAuthError("Cannot reconnect this sign-in. Sign in again or retry later.", 409);
+    try {
+      this.active(signal);
+      const { sessionId, account } = await this.guard(() => this.opts.client.login(input));
+      this.active(signal);
+      const { employeeNo } = this.accountIdentity(account);
+      if (owner.userId !== `greythr:${employeeNo}`) {
+        throw new GreytHrAuthError("Those credentials belong to a different greytHR account.", 403);
+      }
+      if (!this.sessions.completeReconnect(owner, attempt, sessionId)) {
+        throw new GreytHrAuthError("Reconnect superseded. Please sign in again or retry.", 409);
+      }
+    } finally { this.sessions.finish(attempt); }
+  }
+
+  /** Retire locally. The proxy does not guarantee unique revocation handles:
+   * never revoke a possibly shared provider session. */
+  logout(owner: GreytHrOwner): void { this.sessions.retire(owner); }
+
+  private active(signal?: AbortSignal): void {
+    if (signal?.aborted) throw new GreytHrAuthError("Sign-in interrupted. Please try again.", 409);
   }
 
   /** Run a greytHR call and translate its typed errors into auth errors. */
@@ -141,10 +148,14 @@ export class GreytHrAuthService {
   private async finalizeAndTrack(
     account: GreytHrAccount,
     sessionId: string,
-    revision: bigint | null,
+    revision: bigint | null, tenant: string, attempt: Attempt, signal?: AbortSignal,
   ): Promise<GreytHrLoginOutput> {
-    const out = await this.finalize(account, revision);
-    this.sessions.set(out.profile.userId, sessionId);
+    const out = await this.finalize(account, revision, tenant);
+    this.active(signal);
+    const owner = greytHrOwner(this.opts.jwt.verify(out.token), tenant);
+    if (!owner || !this.sessions.installLogin(owner, attempt, sessionId)) {
+      throw new GreytHrAuthError("Sign-in unavailable. Please try again.", 503);
+    }
     return out;
   }
 
@@ -167,7 +178,7 @@ export class GreytHrAuthService {
     return { employeeNo, name, email };
   }
 
-  private async finalize(account: GreytHrAccount, revision: bigint | null): Promise<GreytHrLoginOutput> {
+  private async finalize(account: GreytHrAccount, revision: bigint | null, tenant: string): Promise<GreytHrLoginOutput> {
     const { employeeNo, name, email } = this.accountIdentity(account);
     const mapped = mapGreytHrDepartment(account.department);
     const department: Department = mapped ?? this.opts.defaultDepartment;
@@ -195,6 +206,7 @@ export class GreytHrAuthService {
       name: user.name,
       role,
       department,
+      hrTenant: tenant, hrLoginId: randomBytes(32).toString("base64url"),
     });
 
     return {

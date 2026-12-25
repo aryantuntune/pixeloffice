@@ -189,7 +189,8 @@ export class HttpGreytHrEssClient implements GreytHrEssClient {
         signal: controller.signal,
       });
     } catch (err) {
-      if (err instanceof Error && err.name === "AbortError") {
+      clearTimeout(timer);
+      if (controller.signal.aborted || (err instanceof Error && err.name === "AbortError")) {
         throw new GreytHrEssError(
           `greytHR request timed out after ${this.timeoutMs}ms`,
           "timeout",
@@ -199,8 +200,6 @@ export class HttpGreytHrEssClient implements GreytHrEssClient {
         `greytHR network error: ${err instanceof Error ? err.message : String(err)}`,
         "network",
       );
-    } finally {
-      clearTimeout(timer);
     }
 
     let envelope: GreytHrEnvelope<T> | null = null;
@@ -208,7 +207,10 @@ export class HttpGreytHrEssClient implements GreytHrEssClient {
       envelope = (await res.json()) as GreytHrEnvelope<T>;
     } catch {
       envelope = null;
+    } finally {
+      clearTimeout(timer);
     }
+    if (controller.signal.aborted) throw new GreytHrEssError("greytHR request timed out", "timeout");
 
     if (!res.ok || !envelope || !envelope.success || envelope.data == null) {
       const code = envelope?.error?.code;
