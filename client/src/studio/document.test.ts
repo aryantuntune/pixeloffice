@@ -154,6 +154,38 @@ describe("Map Studio document", () => {
     expect(doc.canUndo).toBe(false);
   });
 
+  it.each(["door-mat", "rug"] as const)("picks a wall over a %s and preserves its exposed half", kind => {
+    const source = custom();
+    const floor = source.floors[0];
+    floor.furniture = [
+      { kind: "chair", x: 1, y: 7, w: 1, h: 1, solid: false },
+      { kind, x: 5, y: 2, w: 2, h: 1, solid: false },
+    ];
+    floor.desks = [];
+    floor.areas = [];
+    floor.anchors = {};
+    floor.walls = [{ x: 2, y: 8 }, { x: 5, y: 2 }];
+    floor.solid = deriveCollision(floor);
+    const doc = new StudioDocument(source);
+    expect(doc.validate()).toEqual([]);
+    const before = doc.export();
+    const all = itemsFor(doc.plan.floors[0]);
+    const over = all.filter(i => hits(i, { x: 5, y: 2 }));
+    const exposed = all.filter(i => hits(i, { x: 6, y: 2 }));
+    expect(over.map(i => [i.layer, i.index])).toEqual([["wall", 1], ["furniture", 1]]);
+    expect(exposed).toEqual([over[1]]);
+    doc.apply(editItem(doc.plan, over[0], null));
+    expect(doc.plan.floors[0].walls).toEqual([floor.walls[0]]);
+    expect(doc.plan.floors[0].furniture).toEqual(floor.furniture);
+    doc.undo();
+    expect(doc.export()).toEqual(before);
+    doc.apply(editItem(doc.plan, exposed[0], null));
+    expect(doc.plan.floors[0].walls).toEqual(floor.walls);
+    expect(doc.plan.floors[0].furniture).toEqual([floor.furniture[0]]);
+    doc.undo();
+    expect(doc.export()).toEqual(before);
+  });
+
   it("keeps a counter or wall solid after removing its fixture", () => {
     const doc = new StudioDocument(custom());
     for (const [kind, x, y] of [["coffee-machine", 10, 2], ["whiteboard", 0, 3]] as const) {

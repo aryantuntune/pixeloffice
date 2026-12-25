@@ -73,15 +73,23 @@ export function itemsFor(floor: Floor): Item[] {
     add("portal", i, p.label || (p.kind === "elevator" ? "Elevator" : "Stairs"), p, { artwork });
   });
   add("spawn", 0, "Arrival point", floor.spawn);
-  for (const { index: i } of furnitureOrder(floor.furniture).reverse()) {
-    if (taken.has(i)) continue;
-    const f = floor.furniture[i];
-    add("furniture", i, furnitureName(f.kind), f, { obstacle: f.solid ? f.kind : undefined, artwork: [i] });
+  // Reverse the surface's ground -> walls -> fixtures paint passes while
+  // preserving exact source indices and the explicit metadata controls.
+  const frontToBack = furnitureOrder(floor.furniture).reverse();
+  function addFurniture(ground: boolean) {
+    for (const piece of frontToBack) {
+      const i = piece.index;
+      if (piece.ground !== ground || taken.has(i)) continue;
+      const f = floor.furniture[i];
+      add("furniture", i, furnitureName(f.kind), f, { obstacle: f.solid ? f.kind : undefined, artwork: [i] });
+    }
   }
+  addFurniture(false);
   for (const [room, points] of Object.entries(floor.anchors)) {
     points.forEach((p, i) => add("anchor", i, room + " · spot " + (i + 1), p, { room }));
   }
   floor.walls.forEach((p, i) => add("wall", i, "Wall", p, { obstacle: "wall" }));
+  addFurniture(true);
   floor.collisionOnly?.forEach((p, i) => add("collision", i, "Collision only", p, { obstacle: "legacy" }));
   floor.areas.forEach((a, i) => add("area", i, a.name, a, { room: a.name }));
   return items;
