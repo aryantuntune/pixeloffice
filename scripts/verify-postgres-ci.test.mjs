@@ -2,10 +2,25 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { verifyPostgresReport } from "./verify-postgres-ci.mjs";
 
+const liveLayoutCases = [
+  "round-trips valid own prototype-like anchor groups through draft and publication",
+  "rejects unsupported submitted layout fields before replacing any draft",
+  "refuses to read or replace incompatible stored drafts and preserves CAS precedence",
+  "does not replace or expose an explicitly unsupported stored schema version",
+  "refuses incompatible historical restore without projecting or overwriting its document",
+  "refuses incompatible active startup without registering a process",
+  "refuses a null active document as unreadable rather than serving a replacement seed",
+  "checks current stored active before new publication and reconciliation while keeping receipt replay metadata-only",
+  "refuses a corrupt published envelope without admitting or adding a process registration",
+  "checks canonical legacy defaults against metadata rather than discarding legacy document data",
+];
+const exactLayoutCases = liveLayoutCases
+  .map(name => "layout repository on a disposable PostgreSQL database " + name);
+
 const expectations = {
   "src/repositories/postgres-user.live.test.ts": ["no database CREATE privilege", "concurrent contracts"],
   "src/repositories/user-repository.contract.test.ts": ["PostgresUserRepository"],
-  "src/maps/layout-repository.contract.test.ts": ["disposable PostgreSQL database", "concurrent COMMIT"],
+  "src/maps/layout-repository.contract.test.ts": ["disposable PostgreSQL database", "concurrent COMMIT", ...exactLayoutCases],
   "src/maps/layout-processes.test.ts": ["connection loss in postgres"],
   "src/persistence/maintain-users.live.test.ts": ["isolated user schema maintenance", "restores uniqueness"],
   "src/auth/authority/office-authority.postgres.test.ts": ["disposable local PostgreSQL office authority contract"],
@@ -112,4 +127,34 @@ test("accepts only a report which includes all named real PostgreSQL cases", () 
   assert.throws(() => verifyPostgresReport(disabledRedisMissing), /Missing executed/);
   const omitted = fixture(); omitted.testResults.pop();
   assert.throws(() => verifyPostgresReport(omitted), /Missing executed/);
+});
+
+const layoutCases = report => report.testResults.find(file => file.name.endsWith("layout-repository.contract.test.ts")).assertionResults;
+const layoutCoverageError = /Missing executed PostgreSQL coverage: src\/maps\/layout-repository\.contract\.test\.ts/;
+
+test("requires each exact live layout compatibility case, not its in-memory twin", () => {
+  for (const name of exactLayoutCases) {
+    const omitted = fixture();
+    const cases = layoutCases(omitted);
+    const index = cases.findIndex(result => result.fullName === name);
+    assert.notEqual(index, -1);
+    cases.splice(index, 1);
+    assert.throws(() => verifyPostgresReport(omitted), layoutCoverageError, "missing " + name);
+
+    const memoryOnly = fixture();
+    layoutCases(memoryOnly)[index].fullName = name.replace("on a disposable PostgreSQL database", "in memory");
+    assert.throws(() => verifyPostgresReport(memoryOnly), layoutCoverageError, "memory replacement " + name);
+
+    const renamed = fixture();
+    layoutCases(renamed)[index].fullName = name + " (not the reviewed contract)";
+    assert.throws(() => verifyPostgresReport(renamed), layoutCoverageError, "prefix-only match " + name);
+
+    const repeated = fixture();
+    layoutCases(repeated).push({ ...layoutCases(repeated)[index] });
+    assert.throws(() => verifyPostgresReport(repeated), layoutCoverageError, "duplicate " + name);
+  }
+  const expanded = fixture();
+  layoutCases(expanded).push({ status: "passed", fullName: "another independent layout repository case" });
+  assert.equal(verifyPostgresReport(expanded).find(file => file.path.endsWith("layout-repository.contract.test.ts")).executed,
+    exactLayoutCases.length + 3);
 });
