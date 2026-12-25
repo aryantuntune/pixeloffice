@@ -8,11 +8,12 @@ import { performance } from "node:perf_hooks";
 import type { PoolClient, QueryResultRow } from "pg";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { Database, enterpriseAuthorityCheckout } from "../../persistence/database";
-import { buildDefaultBuilding } from "@pixeloffice/shared";
+import { buildDefaultBuilding, parseBuilding } from "@pixeloffice/shared";
 import { VersionedLayouts } from "../../maps/layout-repository";
 import { MemoryLayoutStore } from "../../maps/memory-layout-store";
 import { PostgresLayoutStore, LAYOUT_TRANSACTION_LOCK } from "../../maps/postgres-layout-store";
 import { prepareObservedOwnRegistration } from "./office-registration-observation";
+import { prepareStrictOfficeRegistration, type StrictOfficeRegistration } from "./strict-office-registration";
 import { testPostgresConfig } from "../../persistence/postgres-test-config";
 import { companyId } from "../company/identity";
 import { prepareBoundOfficeAuthorityStorage } from "./bound-office-authority-storage";
@@ -806,5 +807,305 @@ describe.skipIf(!url)("dedicated real PostgreSQL 16 bound office authority stora
       }
       expect(await countRegistrations()).toBe(0);
     }, 20000);
+
+    describe("strict original registration (no runtime exposure)", () => {
+      const own = (source = database) => new VersionedLayouts(new PostgresLayoutStore(source));
+      const strict = (binding: Awaited<ReturnType<typeof prepareBoundOfficeAuthorityStorage>>, layout: VersionedLayouts, seed = buildDefaultBuilding()) =>
+        prepareStrictOfficeRegistration(binding, layout, seed);
+      const tokens = async () => (await database.query<{ token: string }>("SELECT token::text AS token FROM office_layout_processes LIMIT 3")).rows.map(row => row.token);
+      async function cleanupExact(token: string) {
+        // Only the disposable, known-never-exposed synthetic registration.
+        // Production never does this following an unknown receipt/replacement.
+        await withClient(database, async client => {
+          await checkScope(client); await client.query("BEGIN");
+          const removed = await client.query("DELETE FROM office_layout_processes WHERE token=$1::uuid", [token]);
+          if (removed.rowCount !== 1) throw Error("Expected exact synthetic orphan");
+          await client.query("COMMIT");
+        });
+      }
+      async function resetGeometry() {
+        expect(await countRegistrations()).toBe(0);
+        await registryDdl("TRUNCATE TABLE office_layout_active, office_layout_receipts, office_layout_publications, office_layout_drafts");
+      }
+      async function geometryCounts() {
+        return (await database.query("SELECT (SELECT count(*)::integer FROM office_layout_drafts) AS drafts, (SELECT count(*)::integer FROM office_layout_publications) AS pubs, (SELECT count(*)::integer FROM office_layout_active) AS active")).rows[0];
+      }
+      async function settledOrphan() {
+        const rows = await tokens();
+        if (rows.length > 1) throw Error("Refuse cleanup of an ambiguous disposable registration");
+        if (rows.length === 1) await cleanupExact(rows[0]);
+      }
+
+      it("strictly seeds exact canonical active and draft in the same real original registration transaction", async () => {
+        await resetGeometry();
+        const binding = await prepareBoundOfficeAuthorityStorage(database, expected), layout = own();
+        let registration: StrictOfficeRegistration | undefined, seen: Awaited<ReturnType<typeof watchNextCheckout>> | undefined;
+        try {
+          seen = await watchNextCheckout();
+          registration = await strict(binding, layout);
+          const statements = seen.statements.slice(); seen.restore();
+          expect(registration.state).toBe("owned"); expect(layout.accepting).toBe(false);
+          expect(statements[0]).toBe("BEGIN ISOLATION LEVEL READ COMMITTED");
+          expect(statements.filter(registryCatalog)).toHaveLength(3);
+          expect(statements.filter(statement => statement.includes("server_version_num"))).toHaveLength(2);
+          expect(statements.some(statement => statement.includes("SHARE ROW EXCLUSIVE MODE NOWAIT"))).toBe(true);
+          expect(statements.findIndex(statement => statement.includes("SELECT draft_revision, document"))).toBeLessThan(statements.findIndex(statement => statement.includes("INSERT INTO") && statement.includes(".office_layout_processes")));
+          expect(statements.at(-1)).toBe("COMMIT");
+          const canonical = parseBuilding(buildDefaultBuilding(), { rejectUnknownFields: true });
+          expect(registration.snapshot).toEqual({ id: canonical.id, name: canonical.name, building: canonical, revision: 1, draftRevision: 1 });
+          expect((await database.query("SELECT document FROM office_layout_drafts")).rows).toEqual([{ document: canonical }]);
+          expect((await database.query("SELECT document FROM office_layout_publications")).rows).toEqual([{ document: canonical }]);
+          expect(await geometryCounts()).toEqual({ drafts: 1, pubs: 1, active: 1 });
+          expect(await registration.witness.observe()).toBe("sole");
+          await expect(layout.initialize(buildDefaultBuilding())).rejects.toThrow();
+          await expect(layout.releaseProcess()).rejects.toThrow();
+          expect(await countRegistrations()).toBe(1);
+        } finally { seen?.restore(); try { if (registration) await registration.releaseNeverExposed(); } finally { binding.close(); } }
+        expect(await countRegistrations()).toBe(0);
+      }, 20000);
+
+      it("allows only one cooperating actual strict initializer and a fresh owner after exact release", async () => {
+        const second = clientFor(url!);
+        const a = await prepareBoundOfficeAuthorityStorage(database, expected), b = await prepareBoundOfficeAuthorityStorage(second, expected);
+        const first = own(), other = own(second);
+        let winners: StrictOfficeRegistration[] = [];
+        try {
+          expect(await countRegistrations()).toBe(0);
+          const results = await Promise.allSettled([strict(a, first), strict(b, other)]);
+          winners = results.flatMap(entry => entry.status === "fulfilled" ? [entry.value] : []);
+          expect(winners).toHaveLength(1); expect(results.filter(entry => entry.status === "rejected")).toHaveLength(1);
+          expect(first.accepting).toBe(false); expect(other.accepting).toBe(false);
+          expect(await countRegistrations()).toBe(1);
+          expect(await geometryCounts()).toEqual({ drafts: 1, pubs: 1, active: 1 });
+        } finally {
+          try { for (const registration of winners) await registration.releaseNeverExposed(); }
+          finally { a.close(); b.close(); await second.end(); }
+        }
+        expect(await countRegistrations()).toBe(0);
+        const fresh = await prepareBoundOfficeAuthorityStorage(database, expected);
+        let registration: StrictOfficeRegistration | undefined;
+        try { registration = await strict(fresh, own()); expect(registration.state).toBe("owned"); }
+        finally { try { await registration?.releaseNeverExposed(); } finally { fresh.close(); } }
+        expect(await countRegistrations()).toBe(0);
+      }, 20000);
+
+      it("refuses existing actual ordinary registration before seed or mutation and never removes it", async () => {
+        const ordinary = await layouts(), original = await tokens();
+        const binding = await prepareBoundOfficeAuthorityStorage(database, expected), layout = own();
+        const seen = await watchNextCheckout();
+        try {
+          await expect(strict(binding, layout)).rejects.toThrow(generic);
+          expect(seen.statements.some(statement => /\b(INSERT INTO|DELETE FROM|UPDATE office_)/i.test(statement))).toBe(false);
+          seen.restore(); expect(await tokens()).toEqual(original); expect(layout.accepting).toBe(false);
+          await expect(layout.initialize(buildDefaultBuilding())).rejects.toThrow();
+        } finally { seen.restore(); binding.close(); await drain(ordinary); }
+        expect(await countRegistrations()).toBe(0);
+      }, 20000);
+
+      it.each(["advisory", "relation"] as const)("refuses actual strict %s lock contention without registered or seeded mutation", async kind => {
+        const binding = await prepareBoundOfficeAuthorityStorage(database, expected), layout = own();
+        const holder = await database.connect();
+        let seen: Awaited<ReturnType<typeof watchNextCheckout>> | undefined;
+        try {
+          await holder.query("BEGIN");
+          await holder.query(kind === "advisory" ? "SELECT pg_advisory_xact_lock($1)" : "LOCK TABLE office_layout_processes IN SHARE ROW EXCLUSIVE MODE", kind === "advisory" ? [LAYOUT_TRANSACTION_LOCK] : []);
+          seen = await watchNextCheckout();
+          await expect(strict(binding, layout)).rejects.toThrow(generic);
+          expect(seen.statements.some(statement => /\b(INSERT INTO|DELETE FROM|UPDATE office_)/i.test(statement))).toBe(false);
+          expect(seen.statements).not.toContain("COMMIT");
+          if (kind === "advisory") expect(seen.statements.some(registryCatalog)).toBe(false);
+          else expect(seen.statements.some(statement => statement.includes("SHARE ROW EXCLUSIVE MODE NOWAIT"))).toBe(true);
+          await holder.query("ROLLBACK");
+        } finally { holder.release(true); seen?.restore(); binding.close(); }
+        expect(await countRegistrations()).toBe(0);
+      }, 20000);
+
+      it("refuses actual strict registry write privilege loss before reading membership or mutating", async () => {
+        const binding = await prepareBoundOfficeAuthorityStorage(database, expected), layout = own();
+        let revoked = false, seen: Awaited<ReturnType<typeof watchNextCheckout>> | undefined;
+        try {
+          await registryDdl("REVOKE DELETE ON office_layout_processes FROM " + ident(expected.role)); revoked = true;
+          expect((await database.query("SELECT has_table_privilege('office_layout_processes','DELETE') AS permitted")).rows).toEqual([{ permitted: false }]);
+          seen = await watchNextCheckout();
+          await expect(strict(binding, layout)).rejects.toThrow(generic);
+          expect(seen.statements.some(statement => statement.includes("SELECT NOT EXISTS") || /\b(INSERT INTO|DELETE FROM)/i.test(statement))).toBe(false);
+        } finally {
+          seen?.restore(); binding.close();
+          if (revoked) await registryDdl("GRANT DELETE ON office_layout_processes TO " + ident(expected.role));
+        }
+        expect(await countRegistrations()).toBe(0);
+      }, 20000);
+
+      it("rolls back actual strict seed whose canonical readback was altered by a fixture-only trigger", async () => {
+        await resetGeometry();
+        const binding = await prepareBoundOfficeAuthorityStorage(database, expected);
+        let installed = false;
+        try {
+          await registryDdl("CREATE FUNCTION strict_seed_drift() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN NEW.document := jsonb_set(NEW.document::jsonb, '{name}', '\"changed\"'::jsonb)::json; RETURN NEW; END $$; CREATE TRIGGER strict_seed_drift BEFORE INSERT ON office_layout_drafts FOR EACH ROW EXECUTE FUNCTION strict_seed_drift()");
+          installed = true;
+          await expect(strict(binding, own())).rejects.toThrow(generic);
+          expect(await countRegistrations()).toBe(0); expect(await geometryCounts()).toEqual({ drafts: 0, pubs: 0, active: 0 });
+        } finally {
+          binding.close();
+          if (installed) await registryDdl("DROP TRIGGER strict_seed_drift ON office_layout_drafts; DROP FUNCTION strict_seed_drift()");
+        }
+        // Explicit fresh strict attempt after restoring the fixture, not an
+        // automatic retry or a rewrite of a committed unsupported document.
+        const fresh = await prepareBoundOfficeAuthorityStorage(database, expected);
+        let registration: StrictOfficeRegistration | undefined;
+        try { registration = await strict(fresh, own()); expect(registration.snapshot.revision).toBe(1); }
+        finally { try { await registration?.releaseNeverExposed(); } finally { fresh.close(); } }
+        expect(await countRegistrations()).toBe(0);
+      }, 20000);
+
+      it("refuses actual incompatible active geometry without registering or projecting it", async () => {
+        const original = (await database.query("SELECT document FROM office_layout_publications WHERE revision=1")).rows[0].document;
+        const unsupported = { ...original, unexpected: { fixture: true } };
+        const binding = await prepareBoundOfficeAuthorityStorage(database, expected);
+        try {
+          await database.query("UPDATE office_layout_publications SET document=$1::json WHERE revision=1", [JSON.stringify(unsupported)]);
+          await expect(strict(binding, own())).rejects.toThrow(generic);
+          expect(await countRegistrations()).toBe(0);
+          expect((await database.query("SELECT document FROM office_layout_publications WHERE revision=1")).rows[0].document).toEqual(unsupported);
+        } finally { binding.close(); await database.query("UPDATE office_layout_publications SET document=$1::json WHERE revision=1", [JSON.stringify(original)]); }
+      }, 20000);
+
+      it.each(["T", "E"] as const)("rejects actual strict dirty %s checkout before any SQL or prior-borrower commit", async status => {
+        const binding = await prepareBoundOfficeAuthorityStorage(database, expected);
+        let seen: ReturnType<typeof watchCheckout> | undefined;
+        const id = "strict-poison-" + status;
+        try {
+          const dirty = await poisonReleasedTransaction(actualCheckout(), id, status);
+          seen = watchCheckout(dirty);
+          await expect(strict(binding, own())).rejects.toThrow(generic);
+          expect(seen.statements).toEqual([]); seen.restore();
+          await expectSentinelAbsent(id); await expectNewIdleSocket(actualCheckout(), dirty);
+          expect(await countRegistrations()).toBe(0);
+        } finally { seen?.restore(); binding.close(); }
+      }, 20000);
+
+      it("refuses actual strict original registry replacement before first observation and never deletes the copied token", async () => {
+        const binding = await prepareBoundOfficeAuthorityStorage(database, expected);
+        let registration: StrictOfficeRegistration | undefined, token: string | undefined;
+        try {
+          registration = await strict(binding, own());
+          [token] = await tokens(); expect(token).toBeTruthy();
+          await replaceRegistryCopyingOwnToken();
+          expect(await registration.witness.observe()).toBe("lost");
+          await expect(registration.releaseNeverExposed()).rejects.toThrow(generic);
+          expect(registration.state).toBe("lost"); expect(await tokens()).toEqual([token]);
+        } finally {
+          binding.close();
+          if (token && (await tokens()).includes(token)) await cleanupExact(token);
+          else if (registration?.state === "owned") throw Error("Disposable ownership cleanup lacks exact token");
+        }
+        expect(await countRegistrations()).toBe(0);
+      }, 20000);
+
+      it("cancels strict startup before actual COMMIT dispatch and rolls back registration", async () => {
+        const binding = await prepareBoundOfficeAuthorityStorage(database, expected), layout = own();
+        const reached = deferred<void>(), response = deferred<void>();
+        let identities = 0, pending: Promise<StrictOfficeRegistration> | undefined;
+        const seen = await watchNextCheckout(async sql => {
+          if (sql.includes("server_version_num") && ++identities === 2) { reached.resolve(); await response.promise; }
+        });
+        try {
+          pending = strict(binding, layout);
+          await Promise.race([reached.promise, pending.then(() => { throw Error("Strict final identity not held"); })]);
+          layout.stopWrites(); response.resolve(); await expect(pending).rejects.toThrow(generic);
+          expect(seen.statements.some(sql => sql.includes("INSERT INTO") && sql.includes(".office_layout_processes"))).toBe(true);
+          expect(seen.statements).not.toContain("COMMIT");
+          seen.restore(); expect(await countRegistrations()).toBe(0); expect(layout.accepting).toBe(false);
+        } finally { response.resolve(); try { await pending?.catch(() => {}); } finally { seen.restore(); binding.close(); } }
+      }, 20000);
+
+      it("retains only stopping exact ownership after local cancellation during a held actual committed receipt", async () => {
+        const binding = await prepareBoundOfficeAuthorityStorage(database, expected), layout = own();
+        const reached = deferred<void>(), response = deferred<void>();
+        let pending: Promise<StrictOfficeRegistration> | undefined, registration: StrictOfficeRegistration | undefined;
+        const seen = await watchNextCheckout(async sql => { if (sql === "COMMIT") { reached.resolve(); await response.promise; } });
+        try {
+          pending = strict(binding, layout);
+          await Promise.race([reached.promise, pending.then(() => { throw Error("Strict COMMIT not held"); })]);
+          layout.stopWrites(); response.resolve(); registration = await pending;
+          expect(seen.statements.filter(sql => sql === "COMMIT")).toHaveLength(1);
+          seen.restore(); expect(registration.state).toBe("stopping"); expect(layout.accepting).toBe(false);
+          expect(await registration.witness.observe()).toBe("lost");
+          expect(await countRegistrations()).toBe(1);
+        } finally {
+          response.resolve();
+          try { registration ??= await pending?.catch(() => undefined); seen.restore(); await registration?.releaseNeverExposed(); }
+          finally { seen.restore(); binding.close(); }
+        }
+        expect(await countRegistrations()).toBe(0);
+      }, 20000);
+
+      it("does not adopt or automatically remove a real strict committed registration whose receipt is late", async () => {
+        let mono = 1000;
+        const binding = await prepareBoundOfficeAuthorityStorage(database, { ...expected, monotonicNow: () => mono }), layout = own();
+        const reached = deferred<void>(), response = deferred<void>();
+        let pending: Promise<StrictOfficeRegistration> | undefined;
+        const seen = await watchNextCheckout(async sql => { if (sql === "COMMIT") { reached.resolve(); await response.promise; } });
+        try {
+          expect(await countRegistrations()).toBe(0);
+          pending = strict(binding, layout);
+          await Promise.race([reached.promise, pending.then(() => { throw Error("Strict COMMIT not held"); })]);
+          mono += 8000; response.resolve(); await expect(pending).rejects.toThrow(generic);
+          expect(seen.statements.filter(sql => sql === "COMMIT")).toHaveLength(1);
+          expect(seen.statements.some(sql => sql.startsWith("DELETE"))).toBe(false);
+          seen.restore(); expect(await countRegistrations()).toBe(1); expect(layout.accepting).toBe(false);
+          await expect(layout.initialize(buildDefaultBuilding())).rejects.toThrow(); await expect(layout.releaseProcess()).rejects.toThrow();
+        } finally {
+          response.resolve();
+          try { await pending?.catch(() => {}); }
+          finally { seen.restore(); binding.close(); await settledOrphan(); } // explicit disposable fixture-only cleanup
+        }
+        expect(await countRegistrations()).toBe(0);
+      }, 20000);
+
+      it("strict exact never-exposed release preserves unrelated actual registration and refuses missing own token", async () => {
+        for (const missing of [false, true]) {
+          const binding = await prepareBoundOfficeAuthorityStorage(database, expected);
+          let registration: StrictOfficeRegistration | undefined, ordinary: VersionedLayouts | undefined;
+          try {
+            registration = await strict(binding, own());
+            const [token] = await tokens(); expect(token).toBeTruthy();
+            ordinary = await layouts(); // mixed legacy runtime is explicitly unsupported, tested only to prove release specificity
+            const other = (await tokens()).filter(row => row !== token);
+            expect(other).toHaveLength(1);
+            if (missing) await cleanupExact(token);
+            const release = registration.releaseNeverExposed();
+            if (missing) await expect(release).rejects.toThrow(generic); else await release;
+            expect(registration.releaseNeverExposed()).toBe(release);
+            expect(await tokens()).toEqual(other);
+          } finally { try { if (registration?.state === "owned") await registration.releaseNeverExposed(); } finally { binding.close(); if (ordinary) await drain(ordinary); } }
+          expect(await countRegistrations()).toBe(0);
+        }
+      }, 20000);
+
+      it("never repeats a real exact strict removal after its committed receipt crosses the deadline", async () => {
+        let mono = 1000;
+        const binding = await prepareBoundOfficeAuthorityStorage(database, { ...expected, monotonicNow: () => mono });
+        const reached = deferred<void>(), response = deferred<void>();
+        let registration: StrictOfficeRegistration | undefined, ordinary: VersionedLayouts | undefined;
+        let seen: Awaited<ReturnType<typeof watchNextCheckout>> | undefined, pending: Promise<void> | undefined;
+        try {
+          registration = await strict(binding, own()); const [token] = await tokens();
+          ordinary = await layouts(); const other = (await tokens()).filter(row => row !== token); expect(other).toHaveLength(1);
+          seen = await watchNextCheckout(async sql => { if (sql === "COMMIT") { reached.resolve(); await response.promise; } });
+          pending = registration.releaseNeverExposed();
+          await Promise.race([reached.promise, pending.then(() => { throw Error("Strict removal COMMIT not held"); })]);
+          mono += 8000; response.resolve(); await expect(pending).rejects.toThrow(generic);
+          expect(registration.state).toBe("lost"); expect(registration.releaseNeverExposed()).toBe(pending);
+          expect(seen.statements.filter(sql => sql.startsWith("DELETE FROM"))).toHaveLength(1);
+          seen.restore(); expect(await tokens()).toEqual(other);
+        } finally {
+          response.resolve();
+          try { await pending?.catch(() => {}); seen?.restore(); if (registration?.state === "owned") await registration.releaseNeverExposed(); }
+          finally { seen?.restore(); binding.close(); if (ordinary) await drain(ordinary); }
+        }
+        expect(await countRegistrations()).toBe(0);
+      }, 20000);
+    });
   });
 });

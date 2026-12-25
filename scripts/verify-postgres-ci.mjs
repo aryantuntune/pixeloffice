@@ -70,6 +70,22 @@ const required = new Map([
     "fails terminally on an actual NOWAIT relation lock conflict instead of waiting or reading data",
     "local drain during a held actual COMMIT receipt refuses sole and still releases the exact own registration",
     "does not report sole from a real committed read whose receipt crosses its bounded deadline",
+    "strictly seeds exact canonical active and draft in the same real original registration transaction",
+    "allows only one cooperating actual strict initializer and a fresh owner after exact release",
+    "refuses existing actual ordinary registration before seed or mutation and never removes it",
+    "refuses actual strict advisory lock contention without registered or seeded mutation",
+    "refuses actual strict relation lock contention without registered or seeded mutation",
+    "refuses actual strict registry write privilege loss before reading membership or mutating",
+    "rolls back actual strict seed whose canonical readback was altered by a fixture-only trigger",
+    "refuses actual incompatible active geometry without registering or projecting it",
+    "rejects actual strict dirty T checkout before any SQL or prior-borrower commit",
+    "rejects actual strict dirty E checkout before any SQL or prior-borrower commit",
+    "refuses actual strict original registry replacement before first observation and never deletes the copied token",
+    "cancels strict startup before actual COMMIT dispatch and rolls back registration",
+    "retains only stopping exact ownership after local cancellation during a held actual committed receipt",
+    "does not adopt or automatically remove a real strict committed registration whose receipt is late",
+    "strict exact never-exposed release preserves unrelated actual registration and refuses missing own token",
+    "never repeats a real exact strict removal after its committed receipt crosses the deadline",
   ]],
   ["src/auth/calendar/owned-calendar-grants.postgres.test.ts", [
     "installs both reviewed migrations while preserving the unchanged exact authority schema attestation",
@@ -123,7 +139,7 @@ export function verifyPostgresReport(report) {
     const minimum = path.endsWith("/office-authority-schema.postgres.test.ts") ? 20 :
       path.endsWith("/owned-calendar-grants.postgres.test.ts") ? 9 :
       path.endsWith("/owned-calendar-grant-schema.postgres.test.ts") ? 20 :
-      path.endsWith("/bound-office-authority-storage.postgres.test.ts") ? 31 : 1;
+      path.endsWith("/bound-office-authority-storage.postgres.test.ts") ? 47 : 1;
     const exact = path.endsWith("/owned-calendar-grant-schema.postgres.test.ts") || path.endsWith("/owned-calendar-grants.postgres.test.ts") ||
       path.endsWith("/bound-office-authority-storage.postgres.test.ts");
     if (!Array.isArray(cases) || cases.length < minimum || cases.some(result => result.status !== "passed") ||
