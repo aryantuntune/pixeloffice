@@ -483,12 +483,12 @@ async function boot(
         }
       },
     }),
-    attendance: () => mountAttendance(bottomLeftStack, {
+    attendance: onOpenChange => mountAttendance(bottomLeftStack, {
       fetchBase: serverHttpBase(), userId: welcome.self.userId, sessionId: welcome.self.sessionId,
       token, review: attendanceReview, offered: policy.attendance, hrSignInOffered: policy.hrSignIn,
-      isCurrent: ownsIntegrations, onOpenChange: open => inputLocks.set("attendance", open),
+      isCurrent: ownsIntegrations, onOpenChange,
     }),
-  });
+  }, open => inputLocks.set("attendance", open));
 
   // --- Round features: emote bar, profile card, minimap, settings, tour -----
 

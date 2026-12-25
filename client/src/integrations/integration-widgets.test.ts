@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mountAttendance } from "../ui/attendance";
 import { mountCalendarConnect } from "../ui/calendar-connect";
 import { OfficeIntegrationWidgets } from "./office-integrations";
+import { OfficeInputLocks } from "../input-locks";
 
 const base = "https://office.example.invalid";
 const status = (connected = false) => Response.json({ connected });
@@ -115,6 +116,82 @@ describe("real DOM optional integration widget lifecycle", () => {
     owner.clearAttendanceConfirmation();
     expect(vi.getTimerCount()).toBe(0);
   });
+  it.each(["location", "reconnect"] as const)("retiring a %s overlay releases its exact lock and detached handlers cannot unlock the next owner", async retiredKind => {
+    const owner = new OfficeIntegrationWidgets();
+    keep({ destroy: () => owner.dispose() });
+    const locks = new OfficeInputLocks();
+    const observe = vi.fn();
+    locks.attach({ setInputLocked: observe });
+    const lockSink = (open: boolean) => locks.set("attendance", open);
+    const disabledCalendar = () => { throw Error("Calendar disabled"); };
+    const policy = { attendance: true, googleCalendar: false };
+    const workLocations = { allowLocationSelection: true, locations: [{ id: 7, description: "Fixture office" }] };
+    let oldCurrent = true;
+    const oldFetch = vi.fn<typeof fetch>().mockResolvedValueOnce(attendanceStatus("employee", retiredKind === "location"
+      ? workLocations : { greythrConnected: false }));
+    let retired!: ReturnType<typeof mountAttendance>;
+    owner.replace(policy, {
+      calendar: disabledCalendar,
+      attendance: onOpenChange => retired = mountAttendance(parent, {
+        fetchBase: base, sessionId: "old", token: "old", userId: "employee",
+        offered: true, isCurrent: () => oldCurrent, review: { required: false },
+        onOpenChange, fetchFn: oldFetch,
+      }),
+    }, lockSink);
+    await settle();
+    parent.querySelector<HTMLButtonElement>(retiredKind === "location"
+      ? ".attendance-check-in" : ".attendance-reconnect-banner-btn")!.click();
+    expect(locks.locked).toBe(true);
+    const retiredLocation = parent.querySelector<HTMLElement>(".attendance-modal-overlay:not(.attendance-reconnect-overlay)")!;
+    const retiredReconnect = parent.querySelector<HTMLElement>(".attendance-reconnect-overlay")!;
+    const cancel = retiredLocation.querySelector<HTMLButtonElement>(".attendance-modal-cancel")!;
+    const reconnectCancel = retiredReconnect.querySelector<HTMLButtonElement>(".attendance-reconnect-cancel")!;
+    const staleOption = retiredLocation.querySelector<HTMLButtonElement>(".attendance-loc-option");
+    const staleForm = retiredReconnect.querySelector<HTMLFormElement>("form")!;
+    const staleInput = staleForm.querySelector<HTMLInputElement>("input")!;
+
+    // A room may retire before the old widget is destroyed. Its handlers must
+    // already be inert, and the controller must release only its registration.
+    oldCurrent = false;
+    cancel.click(); reconnectCancel.click();
+    expect(locks.locked).toBe(true);
+    const nextFetch = vi.fn<typeof fetch>().mockResolvedValueOnce(attendanceStatus("next", workLocations));
+    owner.replace(policy, {
+      calendar: disabledCalendar,
+      attendance: onOpenChange => mountAttendance(parent, {
+        fetchBase: base, sessionId: "new", token: "new", userId: "next",
+        offered: true, isCurrent: () => true, review: { required: false },
+        onOpenChange, fetchFn: nextFetch,
+      }),
+    }, lockSink);
+    expect(locks.locked).toBe(false);
+    expect(retiredLocation.isConnected).toBe(false);
+    await settle();
+    parent.querySelector<HTMLButtonElement>(".attendance-check-in")!.click();
+    expect(locks.locked).toBe(true);
+    const nextOverlay = parent.querySelector<HTMLElement>(".attendance-modal-overlay:not(.attendance-reconnect-overlay)")!;
+    expect(nextOverlay.hidden).toBe(false);
+
+    cancel.click(); reconnectCancel.click(); retiredLocation.click(); retiredReconnect.click();
+    staleOption?.click();
+    // A retained form must not send or display an error in the new session.
+    staleInput.value = "synthetic";
+    staleForm.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    retired.destroy(); retired.clearConfirmation(); await retired.refresh();
+    await settle();
+    expect(locks.locked).toBe(true);
+    expect(nextOverlay.hidden).toBe(false);
+    expect(oldFetch).toHaveBeenCalledOnce();
+    expect(nextFetch).toHaveBeenCalledOnce();
+    expect(observe.mock.calls.map(([locked]) => locked)).toEqual([false, true, false, true]);
+
+    nextOverlay.querySelector<HTMLButtonElement>(".attendance-modal-cancel")!.click();
+    expect(locks.locked).toBe(false);
+    expect(observe.mock.calls.map(([locked]) => locked)).toEqual([false, true, false, true, false]);
+    owner.dispose();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it("does not offer reconnect against an explicitly absent HR login endpoint", async () => {
     const fetchFn = vi.fn<typeof fetch>().mockResolvedValueOnce(attendanceStatus("employee", { greythrConnected: false }));
     attendance(fetchFn, { offered: true, hrSignInOffered: false });

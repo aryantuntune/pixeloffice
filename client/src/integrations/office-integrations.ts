@@ -30,21 +30,41 @@ type AttendanceHandle = Handle & { clearConfirmation?(): void };
 export class OfficeIntegrationWidgets {
   private handles: Handle[] = [];
   private attendance?: AttendanceHandle;
+  private attendanceLock?: { open: boolean; notify(open: boolean): void };
   clearAttendanceConfirmation() { this.attendance?.clearConfirmation?.(); }
-  replace(policy: OfficeIntegrationCapabilities, factories: { calendar(): Handle; attendance(): AttendanceHandle }) {
+  replace(
+    policy: OfficeIntegrationCapabilities,
+    factories: { calendar(): Handle; attendance(onOpenChange: (open: boolean) => void): AttendanceHandle },
+    onAttendanceOpenChange: (open: boolean) => void = () => {},
+  ) {
     this.dispose();
     try {
       if (policy.googleCalendar !== false) this.handles.push(factories.calendar());
       if (policy.attendance !== false) {
-        this.attendance = factories.attendance();
+        // This exact registration owns the attendance input lock even if the
+        // connection has just become stale. Its teardown releases before a
+        // replacement may acquire; detached closures can never clear a new lock.
+        const lock = { open: false, notify: onAttendanceOpenChange };
+        this.attendanceLock = lock;
+        this.attendance = factories.attendance(open => {
+          if (this.attendanceLock !== lock || lock.open === open) return;
+          lock.open = open;
+          lock.notify(open);
+        });
         this.handles.push(this.attendance);
       }
     } catch (error) { this.dispose(); throw error; }
   }
   dispose() {
     const retired = this.handles;
+    const lock = this.attendanceLock;
     this.handles = [];
     this.attendance = undefined;
+    this.attendanceLock = undefined;
+    if (lock?.open) {
+      lock.open = false;
+      lock.notify(false);
+    }
     for (const handle of retired.reverse()) handle.destroy();
   }
 }

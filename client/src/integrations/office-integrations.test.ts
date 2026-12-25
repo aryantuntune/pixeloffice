@@ -42,4 +42,28 @@ describe("WELCOME optional integration policy", () => {
       "calendar:legacy", "attendance:legacy", "destroy attendance:legacy", "destroy calendar:legacy",
     ]);
   });
+  it("invalidates the exact attendance lock generation before disposal or disable", () => {
+    const owner = new OfficeIntegrationWidgets();
+    const sink = vi.fn();
+    const notify: ((open: boolean) => void)[] = [];
+    const destroy = vi.fn();
+    const factories = {
+      calendar: () => { throw Error("Disabled"); },
+      attendance: (onOpenChange: (open: boolean) => void) => {
+        notify.push(onOpenChange);
+        return { destroy: () => { destroy(); onOpenChange(false); } };
+      },
+    };
+    owner.replace({ attendance: true, googleCalendar: false }, factories, sink);
+    notify[0](true); notify[0](true);
+    owner.replace({ attendance: true, googleCalendar: false }, factories, sink);
+    notify[1](true);
+    notify[0](false); notify[0](true);
+    expect(sink.mock.calls).toEqual([[true], [false], [true]]);
+    owner.replace({ attendance: false, googleCalendar: false }, factories, sink);
+    notify[1](true); owner.dispose();
+    expect(sink.mock.calls).toEqual([[true], [false], [true], [false]]);
+    expect(destroy).toHaveBeenCalledTimes(2);
+  });
+
 });
