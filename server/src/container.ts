@@ -41,7 +41,7 @@ import {
 import { EventService } from "./events/event.service";
 import { WhiteboardHub } from "./whiteboard/whiteboard-hub";
 import { WhiteboardService } from "./whiteboard/whiteboard.service";
-import { CallService } from "./calls/call.service";
+import { OfficeCalls } from "./calls/office-calls";
 import { PresenceService } from "./presence/presence.service";
 import type { HrAdapter } from "./integrations/hr/hr-adapter";
 import { GreytHrEssAttendanceAdapter } from "./integrations/hr/greythr-ess-attendance.adapter";
@@ -134,7 +134,7 @@ const boards = new WhiteboardHub(whiteboard);
 const livekitEnabled = Boolean(
   process.env.LIVEKIT_URL && process.env.LIVEKIT_API_KEY && process.env.LIVEKIT_API_SECRET,
 );
-const calls = new CallService({ maxParticipants: livekitEnabled ? 12 : 4 });
+const calls = new OfficeCalls({ maxParticipants: livekitEnabled ? 12 : 4 });
 const poolOpponent = new FairPoolOpponent(run => {
   const task = setImmediate(run);
   return { clear: () => clearImmediate(task) };
