@@ -7,6 +7,7 @@
 // ---------------------------------------------------------------------------
 
 import "../load-env";
+import { runSmokeCli, type SmokeSteps } from "./smoke-runner";
 import { JwtService } from "../auth/jwt.service";
 
 import { Client, type Room } from "colyseus.js";
@@ -34,16 +35,10 @@ import {
 
 const ENDPOINT = `ws://localhost:${DEFAULT_SERVER_PORT}`;
 const HTTP = `http://localhost:${DEFAULT_SERVER_PORT}`;
-const HARD_TIMEOUT_MS = 30_000;
-
-let failures = 0;
-
-function pass(step: string): void {
-  console.log(`PASS  ${step}`);
-}
-function fail(step: string, detail?: string): void {
-  failures++;
-  console.log(`FAIL  ${step}${detail ? ` — ${detail}` : ""}`);
+class StepTimeout extends Error {}
+// Only local timeout descriptions are safe to print; transport errors may contain URLs or tokens.
+function failureDetail(error: unknown): string {
+  return error instanceof StepTimeout ? error.message : "request or assertion failed";
 }
 
 /** Resolve when `predicate` returns truthy, else reject after `timeoutMs`. */
@@ -55,13 +50,14 @@ function waitFor<T>(
   return new Promise((resolve, reject) => {
     const start = Date.now();
     const tick = () => {
-      const v = poll();
+      let v: T | undefined;
+      try { v = poll(); } catch (error) { reject(error); return; }
       if (v !== undefined && v !== null && v !== false) {
         resolve(v as T);
         return;
       }
       if (Date.now() - start > timeoutMs) {
-        reject(new Error(`timeout waiting for ${describe}`));
+        reject(new StepTimeout(`timeout waiting for ${describe}`));
         return;
       }
       setTimeout(tick, 50);
@@ -77,7 +73,7 @@ function collector<T>(room: Room, type: string): T[] {
   return bucket;
 }
 
-async function main(): Promise<void> {
+async function main({ track, pass, fail }: SmokeSteps): Promise<void> {
   const map = buildOfficeMap();
   const client = new Client(ENDPOINT);
 
@@ -93,7 +89,7 @@ async function main(): Promise<void> {
       })
     : undefined;
   const optsA: JoinOptions = { name: "Smoke", department: "Engineering", avatarId: "emerald", ...(token ? { token } : {}) };
-  const roomA: Room = await client.joinOrCreate(ROOM_NAME, optsA);
+  const roomA: Room = track(await client.joinOrCreate(ROOM_NAME, optsA));
 
   // Set up collectors before sending anything.
   const welcomesA = collector<WelcomePayload>(roomA, S2C.WELCOME);
@@ -116,7 +112,7 @@ async function main(): Promise<void> {
   ) {
     pass(`WELCOME self spawn at (${welcome.self.x},${welcome.self.y})`);
   } else {
-    fail("WELCOME self spawn at walkable tile", JSON.stringify(welcome.self));
+    fail("WELCOME self spawn at walkable tile");
   }
 
   const self = welcome.self;
@@ -138,7 +134,7 @@ async function main(): Promise<void> {
     );
     pass("EMOTE echoed to sender");
   } catch (e) {
-    fail("EMOTE echoed to sender", (e as Error).message);
+    fail("EMOTE echoed to sender", failureDetail(e));
   }
 
   // 3. Second client joins; roomA must receive PLAYER_JOINED, then PLAYER_MOVED
@@ -157,7 +153,7 @@ async function main(): Promise<void> {
       })
     : undefined;
   const optsB: JoinOptions = { name: "Buddy", department: "Product", avatarId: "ruby", ...(tokenB ? { token: tokenB } : {}) };
-  const roomB: Room = await clientB.joinOrCreate(ROOM_NAME, optsB);
+  const roomB: Room = track(await clientB.joinOrCreate(ROOM_NAME, optsB));
 
   const movedB = collector<PlayerMovedPayload>(roomB, S2C.PLAYER_MOVED);
 
@@ -167,7 +163,7 @@ async function main(): Promise<void> {
     );
     pass("PLAYER_JOINED received by A");
   } catch (e) {
-    fail("PLAYER_JOINED received by A", (e as Error).message);
+    fail("PLAYER_JOINED received by A", failureDetail(e));
   }
 
   // A moves again -> B should receive PLAYER_MOVED.
@@ -181,7 +177,7 @@ async function main(): Promise<void> {
       );
       pass("PLAYER_MOVED received by B");
     } catch (e) {
-      fail("PLAYER_MOVED received by B", (e as Error).message);
+      fail("PLAYER_MOVED received by B", failureDetail(e));
     }
   } else {
     fail("find a second walkable step for A");
@@ -204,7 +200,7 @@ async function main(): Promise<void> {
     );
     pass("PRESENCE FOCUS/MANUAL after SET_STATUS");
   } catch (e) {
-    fail("PRESENCE FOCUS/MANUAL after SET_STATUS", (e as Error).message);
+    fail("PRESENCE FOCUS/MANUAL after SET_STATUS", failureDetail(e));
   }
 
   // Reset to AVAILABLE so the event-break can take effect cleanly.
@@ -226,7 +222,7 @@ async function main(): Promise<void> {
     createdEventId = json.event?.id ?? seen.event.id;
     pass("EVENT_CREATED received after POST /api/events");
   } catch (e) {
-    fail("EVENT_CREATED received after POST /api/events", (e as Error).message);
+    fail("EVENT_CREATED received after POST /api/events", failureDetail(e));
   }
 
   // 6. JOIN_EVENT -> PLAYER_TELEPORTED to a Coffee Area anchor + PRESENCE BREAK/EVENT.
@@ -246,7 +242,7 @@ async function main(): Promise<void> {
       );
       pass("PLAYER_TELEPORTED to a Coffee Area anchor");
     } catch (e) {
-      fail("PLAYER_TELEPORTED to a Coffee Area anchor", (e as Error).message);
+      fail("PLAYER_TELEPORTED to a Coffee Area anchor", failureDetail(e));
     }
     try {
       await waitFor(
@@ -262,7 +258,7 @@ async function main(): Promise<void> {
       );
       pass("PRESENCE BREAK/EVENT after JOIN_EVENT");
     } catch (e) {
-      fail("PRESENCE BREAK/EVENT after JOIN_EVENT", (e as Error).message);
+      fail("PRESENCE BREAK/EVENT after JOIN_EVENT", failureDetail(e));
     }
   } else {
     fail("JOIN_EVENT (no event id from previous step)");
@@ -270,7 +266,7 @@ async function main(): Promise<void> {
 
   // 7. POST /api/meetings -> MEETING_STARTED within 7s (tick is ~3s).
   try {
-    const mResp = await fetch(`${HTTP}/api/meetings`, {
+    await fetch(`${HTTP}/api/meetings`, {
       method: "POST",
       headers: {
         "content-type": "application/json",
@@ -285,7 +281,7 @@ async function main(): Promise<void> {
     );
     pass("MEETING_STARTED received after POST /api/meetings");
   } catch (e) {
-    fail("MEETING_STARTED received after POST /api/meetings", (e as Error).message);
+    fail("MEETING_STARTED received after POST /api/meetings", failureDetail(e));
   }
 
   // 8. MULTI-FLOOR: a fresh client walks onto the elevator portal on its OWN
@@ -307,7 +303,7 @@ async function main(): Promise<void> {
         })
       : undefined;
     const optsC: JoinOptions = { name: "Lift", department: "HR", avatarId: "violet", ...(tokenC ? { token: tokenC } : {}) };
-    const roomC: Room = await clientC.joinOrCreate(ROOM_NAME, optsC);
+    const roomC: Room = track(await clientC.joinOrCreate(ROOM_NAME, optsC));
     const welcomesC = collector<WelcomePayload>(roomC, S2C.WELCOME);
     const floorChangesC = collector<FloorChangedPayload>(roomC, S2C.FLOOR_CHANGED);
     const teleportsC = collector<PlayerTeleportedPayload>(roomC, S2C.PLAYER_TELEPORTED);
@@ -331,7 +327,7 @@ async function main(): Promise<void> {
         `WELCOME carries building summary (${welcomeC.building.floors.length} floors) + spawns on main office (${spawnFloorId})`,
       );
     } else {
-      fail("WELCOME carries building summary + spawns on main office", JSON.stringify(welcomeC.building));
+      fail("WELCOME carries building summary + spawns on main office");
     }
 
     // BFS a path from spawn to the portal tile, then step it one tile per MOVE.
@@ -355,7 +351,7 @@ async function main(): Promise<void> {
       if (fc.selfFloorId === portal.toFloorId) {
         pass(`FLOOR_CHANGED to ${fc.selfFloorId} after stepping onto the elevator`);
       } else {
-        fail("FLOOR_CHANGED to the portal target floor", JSON.stringify(fc));
+        fail("FLOOR_CHANGED to the portal target floor");
       }
       // The mover lands on a walkable, NON-portal tile beside the return elevator
       // (lift lobby — must not re-trigger a crossing).
@@ -371,14 +367,9 @@ async function main(): Promise<void> {
       // own portal step (no auto-teleport on the old floor).
       void teleportsC;
     }
-
-    await roomC.leave();
   } catch (e) {
-    fail("multi-floor elevator floor change", (e as Error).message);
+    fail("multi-floor elevator floor change", failureDetail(e));
   }
-
-  await roomA.leave();
-  await roomB.leave();
 }
 
 /** Sleep helper for pacing MOVE sends within the rate budget. */
@@ -461,24 +452,4 @@ function pickWalkableStep(
   return null;
 }
 
-const hardTimeout = setTimeout(() => {
-  console.log("FAIL  hard timeout (30s) — server unresponsive");
-  process.exit(1);
-}, HARD_TIMEOUT_MS);
-hardTimeout.unref?.();
-
-main()
-  .then(() => {
-    clearTimeout(hardTimeout);
-    if (failures > 0) {
-      console.log(`\n${failures} step(s) FAILED`);
-      process.exit(1);
-    }
-    console.log("\nALL SMOKE STEPS PASSED");
-    process.exit(0);
-  })
-  .catch((err) => {
-    clearTimeout(hardTimeout);
-    console.log(`FAIL  unexpected error — ${(err as Error).message}`);
-    process.exit(1);
-  });
+runSmokeCli(main);
