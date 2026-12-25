@@ -5,6 +5,7 @@ type Sender = {
   copy?: MediaStreamTrack;
   published?: MediaStreamTrack;
   pending?: Promise<void>;
+  timeout?: ReturnType<typeof setTimeout>;
 };
 
 interface Remote {
@@ -16,7 +17,9 @@ interface Remote {
 /** Loaded only for configured calls. The SDK receives disposable copies of
  * already-authorized media, never permission to capture on our behalf. */
 export class ManagedMedia implements MediaTransport {
-  private readonly room = new Room({ adaptiveStream: true, dynacast: true });
+  // Tiles use MediaStream.srcObject. Adaptive mode requires SDK attach()
+  // visibility observers and can otherwise keep the video paused forever.
+  private readonly room = new Room({ adaptiveStream: false, dynacast: true });
   private readonly remote = new Map<string, Remote>();
   private readonly senders = new Map<MediaStreamTrack, Sender>();
   private connected = false;
@@ -108,7 +111,14 @@ export class ManagedMedia implements MediaTransport {
       sender.copy = undefined;
     }
     if (sender.pending) return sender.pending;
-    sender.pending = Promise.resolve().then(() => this.update(track, sender)).finally(() => { sender.pending = undefined; });
+    sender.timeout = setTimeout(() => {
+      if (this.owner.current()) this.owner.fail("The call service did not confirm a media change.");
+    }, 15_000);
+    sender.pending = Promise.resolve().then(() => this.update(track, sender)).finally(() => {
+      clearTimeout(sender.timeout);
+      sender.pending = undefined;
+      if (track.readyState === "ended" && !sender.copy) this.senders.delete(track);
+    });
     return sender.pending;
   }
 
@@ -153,7 +163,10 @@ export class ManagedMedia implements MediaTransport {
     room.off(RoomEvent.TrackSubscribed, this.refresh);
     room.off(RoomEvent.TrackUnsubscribed, this.refresh);
     room.off(RoomEvent.ParticipantDisconnected, this.departed);
-    for (const sender of this.senders.values()) sender.copy?.stop();
+    for (const sender of this.senders.values()) {
+      clearTimeout(sender.timeout);
+      sender.copy?.stop();
+    }
     this.senders.clear();
     this.remote.clear();
     this.disconnect();

@@ -10,6 +10,7 @@ interface Peer {
   membership?: string;
   pc: RTCPeerConnection;
   stream: MediaStream;
+  waiting: Set<MediaStreamTrack>;
   video?: RTCRtpSender;
   remote: boolean;
   ice: RTCIceCandidateInit[];
@@ -42,7 +43,7 @@ export class Mesh implements MediaTransport {
   private open(id: string, membership?: string): void {
     const pc = new RTCPeerConnection({ iceServers: ICE_SERVERS });
     const p: Peer = {
-      id, membership, pc, stream: new MediaStream(), remote: false, ice: [],
+      id, membership, pc, stream: new MediaStream(), waiting: new Set(), remote: false, ice: [],
       work: Promise.resolve(), queued: 0,
     };
     this.peers.set(id, p);
@@ -52,8 +53,20 @@ export class Mesh implements MediaTransport {
     };
     pc.ontrack = event => {
       if (!this.current(p)) return;
-      p.stream.addTrack(event.track);
-      this.owner.remote(id, p.stream);
+      // A negotiated but unused camera can stay muted indefinitely. Adding it
+      // to srcObject now stalls playback of the working microphone in Chrome.
+      const track = event.track;
+      const attach = () => {
+        p.waiting.delete(track);
+        track.onunmute = null;
+        if (!this.current(p) || track.readyState === "ended") return;
+        p.stream.addTrack(track);
+        this.owner.remote(id, p.stream);
+      };
+      if (track.muted) {
+        p.waiting.add(track);
+        track.onunmute = attach;
+      } else attach();
     };
     pc.onconnectionstatechange = () => {
       if (!this.current(p)) return;
@@ -177,6 +190,8 @@ export class Mesh implements MediaTransport {
     clearTimeout(p.setup);
     clearTimeout(p.grace);
     p.ice.length = 0;
+    for (const track of p.waiting) track.onunmute = null;
+    p.waiting.clear();
     p.pc.ontrack = p.pc.onicecandidate = p.pc.onconnectionstatechange = null;
     p.pc.close();
     if (this.owner.current()) this.owner.gone(p.id);

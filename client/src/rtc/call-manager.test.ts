@@ -373,4 +373,54 @@ describe("CallManager", () => {
     expect(cam.stop).toHaveBeenCalledOnce();
     manager.leave();
   });
+
+  it("starts audio without a muted video track and detaches an unstarted camera when a peer leaves", async () => {
+    const { manager, events } = setupManager();
+    await manager.join("c", "video");
+    manager.setPeers(["b"]);
+    const [pc] = FakePeerConnection.instances;
+    const receive = (track: FakeTrack) => pc.ontrack!.call(
+      pc as unknown as RTCPeerConnection, { track } as unknown as RTCTrackEvent,
+    );
+    const microphone = new FakeTrack();
+    const camera = Object.assign(new FakeTrack("video"), { muted: true, onunmute: null as (() => void) | null });
+    receive(camera);
+    expect(events.onRemoteStream).not.toHaveBeenCalled();
+    receive(microphone);
+    const attached = events.onRemoteStream.mock.calls[0][1] as FakeMediaStream;
+    expect(attached.getTracks()).toEqual([microphone]);
+    camera.onunmute!();
+    expect(attached.getTracks()).toEqual([microphone, camera]);
+    expect(camera.onunmute).toBeNull();
+    const late = Object.assign(new FakeTrack("video"), { muted: true, onunmute: null as (() => void) | null });
+    receive(late);
+    const wake = late.onunmute!;
+    manager.setPeers([]);
+    expect(late.onunmute).toBeNull();
+    wake();
+    expect(events.onRemoteStream).toHaveBeenCalledTimes(2);
+    manager.leave();
+  });
+
+  it("allows a camera-only permission prompt to expire without silencing an existing conversation", async () => {
+    const { manager, events } = setupManager();
+    media.preferences.set("pixeloffice.camera.enabled", "false");
+    await manager.join("c", "video");
+    const pending = delayed<FakeMediaStream>();
+    media.capture.mockReturnValueOnce(pending.promise);
+    manager.setCamEnabled(true);
+    await vi.advanceTimersByTimeAsync(46_000);
+    expect(manager.isMicEnabled()).toBe(true);
+    expect(manager.wantsCamera()).toBe(false);
+    expect(events.onFailure).not.toHaveBeenCalled();
+    manager.setCamEnabled(true);
+    await settle();
+    expect(manager.isCamEnabled()).toBe(true);
+    const old = new FakeTrack("video");
+    pending.resolve(new FakeMediaStream([old]));
+    await settle();
+    expect(old.stop).toHaveBeenCalledOnce();
+    expect(manager.isCamEnabled()).toBe(true);
+    manager.leave();
+  });
 });

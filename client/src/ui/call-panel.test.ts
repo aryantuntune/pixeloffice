@@ -291,4 +291,50 @@ describe("CallPanel", () => {
 
     handle.destroy();
   });
+
+  const admitted = (sequence: number, membership: string): CallStateS2C => ({
+    callId: "same", sequence, kind: "audio", pending: [],
+    participants: [{ sessionId: "self", membership, name: "You" }],
+  });
+  const mount = () => mountCallPanel(root as unknown as HTMLElement, {
+    getSelfId: () => "self", sendInvite, sendAnswer, sendLeave, sendSignal, toast,
+    fetchBase: "https://office.example.test",
+  });
+
+  it("dismisses once, ignores old controls and does not let a delayed roster reopen the panel", () => {
+    const panel = mount();
+    panel.handleState(admitted(1, "old"));
+    const leave = root.querySelector(".call-btn-hangup")!.eventListeners.click[0];
+    leave({ preventDefault() {} });
+    leave({ preventDefault() {} });
+    panel.handleState(admitted(2, "old"));
+    expect(panel.isInCall()).toBe(false);
+    expect(root.querySelector(".call-panel")).toBeNull();
+    expect(sendLeave.mock.calls).toEqual([[{ callId: "same", membership: "old" }]]);
+    panel.handleState(admitted(3, "next"));
+    panel.handleEnded({ callId: "same", sequence: 4, membership: "old", reason: "left" });
+    leave({ preventDefault() {} });
+    expect(panel.isInCall()).toBe(true);
+    expect(sendLeave).toHaveBeenCalledOnce();
+    panel.destroy();
+    panel.destroy();
+    panel.handleState(admitted(5, "late"));
+    expect(sendLeave).toHaveBeenCalledTimes(2);
+    expect(panel.isInCall()).toBe(false);
+  });
+
+  it("releases the server membership when permission is denied and never displays raw provider failures", async () => {
+    vi.mocked(navigator.mediaDevices.getUserMedia).mockRejectedValueOnce(
+      Object.assign(new Error("private detail"), { name: "NotAllowedError" }),
+    );
+    const panel = mount();
+    panel.handleState(admitted(1, "m"));
+    expect(fetch).toHaveBeenCalledWith("https://office.example.test/api/livekit/config", expect.anything());
+    await vi.waitFor(() => expect(panel.isInCall()).toBe(false));
+    panel.handleState(admitted(2, "m"));
+    expect(sendLeave.mock.calls).toEqual([[{ callId: "same", membership: "m" }]]);
+    expect(toast.mock.calls).toEqual([["Microphone or camera permission denied."]]);
+    expect(root.querySelector(".call-panel")).toBeNull();
+    panel.destroy();
+  });
 });

@@ -44,7 +44,6 @@ interface PeerTile {
   tile: HTMLElement;
   video: HTMLVideoElement;
   caption: HTMLElement;
-  stream: MediaStream | null;
 }
 
 export function mountCallPanel(parent: HTMLElement, deps: CallPanelDeps): CallPanelHandle {
@@ -73,7 +72,6 @@ export function mountCallPanel(parent: HTMLElement, deps: CallPanelDeps): CallPa
           entry = createPeerTile(peerId);
           tiles.set(peerId, entry);
         }
-        entry.stream = stream;
         if (entry.video.srcObject !== stream) {
           entry.video.srcObject = stream;
           void entry.video.play().catch(() => {});
@@ -155,7 +153,7 @@ export function mountCallPanel(parent: HTMLElement, deps: CallPanelDeps): CallPa
     caption.className = "call-tile-name";
     caption.textContent = getPeerName(peerId);
     tile.append(video, caption);
-    return { tile, video, caption, stream: null };
+    return { tile, video, caption };
   }
 
   function getPeerName(peerId: string): string {
@@ -438,8 +436,9 @@ export function mountCallPanel(parent: HTMLElement, deps: CallPanelDeps): CallPa
       const micBtn = document.createElement("button");
       micBtn.type = "button";
       micBtn.className = `call-btn call-btn-mic ${manager.isMicEnabled() ? "" : "is-muted"}`;
-      micBtn.textContent = manager.wantsMic() ? "🎤 Mute" : "🔇 Unmute";
-      if (manager.wantsMic() && !manager.isMicEnabled()) micBtn.title = "Starting microphone. Click to mute.";
+      const startingMic = manager.wantsMic() && !manager.isMicEnabled();
+      micBtn.textContent = startingMic ? "Cancel mic" : manager.isMicEnabled() ? "🎤 Mute" : "🔇 Unmute";
+      if (startingMic) micBtn.title = "Starting microphone. Click to mute.";
       micBtn.addEventListener("click", (e) => {
         e.preventDefault();
         if (call === shown) manager.setMicEnabled(!manager.wantsMic());
@@ -450,8 +449,9 @@ export function mountCallPanel(parent: HTMLElement, deps: CallPanelDeps): CallPa
         const camBtn = document.createElement("button");
         camBtn.type = "button";
         camBtn.className = `call-btn call-btn-cam ${manager.isCamEnabled() ? "" : "is-off"}`;
-        camBtn.textContent = manager.wantsCamera() ? "📹 Camera off" : "📹 Camera on";
-        if (manager.wantsCamera() && !manager.isCamEnabled()) camBtn.title = "Starting camera. Click to cancel.";
+        const startingCam = manager.wantsCamera() && !manager.isCamEnabled();
+        camBtn.textContent = startingCam ? "Cancel video" : manager.isCamEnabled() ? "📹 Camera off" : "📹 Camera on";
+        if (startingCam) camBtn.title = "Starting camera. Click to cancel.";
         camBtn.addEventListener("click", (e) => {
           e.preventDefault();
           if (call === shown) manager.setCamEnabled(!manager.wantsCamera());

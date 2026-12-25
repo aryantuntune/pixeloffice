@@ -72,7 +72,9 @@ export class CallManager {
   wantsMic(): boolean { return !!this.active?.mic; }
   wantsCamera(): boolean { return !!this.active?.cam; }
   isMicEnabled(): boolean { return this.enabled(this.active?.local?.getAudioTracks()[0]); }
-  isCamEnabled(): boolean { return this.enabled(this.active?.local?.getVideoTracks()[0]); }
+  isCamEnabled(): boolean {
+    return !this.active?.cameraTimeout && this.enabled(this.active?.local?.getVideoTracks()[0]);
+  }
 
   private enabled(track?: MediaStreamTrack): boolean {
     return !!(this.active?.ready && track?.enabled && track.readyState !== "ended" &&
@@ -117,7 +119,7 @@ export class CallManager {
       });
       if (a !== this.active) return stopTracks(local);
       a.local = local;
-      if (!local.getAudioTracks().length) throw new Error();
+      if (!local.getAudioTracks().some(t => t.readyState !== "ended")) throw new Error();
       for (const track of local.getTracks()) this.own(a, track);
       const owner = this.owner(a, local);
       if (auth) {
@@ -183,8 +185,7 @@ export class CallManager {
     try {
       a.transport?.reconcile(a.roster);
       this.flush(a);
-    }
-    catch { this.fail(a, "Could not set up the media connection."); }
+    } catch { this.fail(a, "Could not set up the media connection."); }
   }
 
   handleSignal(from: string, data: unknown, stamp: RtcMembership = {}): void {
@@ -241,11 +242,20 @@ export class CallManager {
 
   private async acquireCamera(a: Attempt): Promise<void> {
     if (a !== this.active || !a.local || !a.transport || a.cameraTimeout) return;
-    a.cameraTimeout = setTimeout(() => this.fail(a, "Camera setup timed out."), SETUP_LIMIT_MS);
     let camera: MediaStream | undefined;
+    const timeout = a.cameraTimeout = setTimeout(() => {
+      if (this.active !== a || a.cameraTimeout !== timeout) return;
+      if (camera) return this.fail(a, "Camera setup timed out.");
+      a.cameraTimeout = undefined;
+      if (a.cam) {
+        a.cam = false;
+        this.deps.events.onError("Camera access timed out. You can keep talking.");
+        this.changed(a);
+      }
+    }, SETUP_LIMIT_MS);
     try {
       camera = await navigator.mediaDevices.getUserMedia({ video: true });
-      if (a !== this.active || !a.cam) return stopTracks(camera);
+      if (a !== this.active || a.cameraTimeout !== timeout || !a.cam) return stopTracks(camera);
       const [track] = camera.getVideoTracks();
       if (!track || track.readyState === "ended") throw new Error();
       this.own(a, track);
@@ -255,16 +265,21 @@ export class CallManager {
     } catch {
       if (camera) {
         stopTracks(camera);
-        for (const track of camera.getTracks()) a.local.removeTrack(track);
+        for (const track of camera.getTracks()) {
+          track.onended = null;
+          a.local.removeTrack(track);
+        }
       }
-      if (a === this.active && a.cam) {
+      if (a === this.active && a.cameraTimeout === timeout && a.cam) {
         a.cam = false;
         this.deps.events.onError("Camera unavailable. Check permissions and try again.");
       }
     } finally {
-      clearTimeout(a.cameraTimeout);
-      a.cameraTimeout = undefined;
-      this.changed(a);
+      if (a.cameraTimeout === timeout) {
+        clearTimeout(timeout);
+        a.cameraTimeout = undefined;
+        this.changed(a);
+      }
     }
   }
 
