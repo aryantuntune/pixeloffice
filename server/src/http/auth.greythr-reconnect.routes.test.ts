@@ -15,7 +15,7 @@ import type { AddressInfo } from "node:net";
 import { createAuthRouter } from "./auth.routes";
 import { createHrRouter } from "./hr.routes";
 import { AttendanceService } from "../integrations/hr/attendance.service";
-import { InMemoryGreytHrSessionStore } from "../auth/greythr/greythr-session.store";
+import { InMemoryGreytHrSessionStore, type GreytHrOwner } from "../auth/greythr/greythr-session.store";
 import { GreytHrEssAttendanceAdapter } from "../integrations/hr/greythr-ess-attendance.adapter";
 import type { AuthConfig } from "../auth/auth-config";
 import { createRolePolicy } from "../auth/rbac";
@@ -56,16 +56,16 @@ function fakeService(opts: {
   const logins: GreytHrLoginInput[] = [];
   const loggedOut: string[] = [];
   const service = {
-    async reconnect(expected: string, input: GreytHrLoginInput) {
+    async reconnect(expected: GreytHrOwner, input: GreytHrLoginInput) {
       logins.push(input);
       if (opts.throwErr) throw opts.throwErr;
       const userId = opts.resolvedUserId
         ? opts.resolvedUserId(input)
         : `greythr:${input.loginId}`;
-      if (userId !== expected) throw new GreytHrAuthError("Wrong account", 403);
+      if (userId !== expected.userId) throw new GreytHrAuthError("Wrong account", 403);
     },
-    async logout(userId: string) {
-      loggedOut.push(userId);
+    logout(owner: GreytHrOwner) {
+      loggedOut.push(owner.userId);
     },
   } as unknown as GreytHrAuthService;
   return { service, logins, loggedOut };
@@ -83,7 +83,7 @@ async function boot(config: AuthConfig, svc: GreytHrAuthService, hr?: GreytHrEss
     }),
   );
   if (hr) app.use("/api/hr", createHrRouter({
-    hr, attendance: new AttendanceService(hr), resolveSession: () => null, auth: { required: true, jwt: config.jwt },
+    hr, attendance: new AttendanceService(hr), greytHrTenant: "kalvium", resolveSession: () => null, auth: { required: false, jwt: config.jwt },
   }));
   const server = createServer(app);
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -96,7 +96,7 @@ describe("POST /api/auth/greythr/reconnect", () => {
   afterEach(() => server?.close());
 
   function tokenFor(config: AuthConfig, sub: string): string {
-    return config.jwt.sign({ sub, email: "e@kalvium.com", name: "Emp", role: "member" });
+    return config.jwt.sign({ sub, email: "e@kalvium.com", name: "Emp", role: "member", hrLoginId: "a".repeat(43), hrTenant: "kalvium" });
   }
 
   it("keeps a new connection after an earlier status request returns 401, without replaying attendance", async () => {

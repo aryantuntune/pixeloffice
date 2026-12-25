@@ -38,7 +38,7 @@ async function office(tenant?: string) {
   server = createServer(app);
   await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
   const root = "http://127.0.0.1:" + (server.address() as AddressInfo).port + "/api/auth/";
-  const token = config.jwt.sign({ sub: "greythr:member", role: "member", name: "Fixture", email: "" });
+  const token = config.jwt.sign({ sub: "greythr:member", role: "member", name: "Fixture", email: "", hrLoginId: "a".repeat(43), hrTenant: "example-team" });
   const submit = (path: string, fields: object = {}) => fetch(root + "greythr/" + path, {
     method: "POST", headers: { "content-type": "application/json", authorization: "Bearer " + token },
     body: JSON.stringify({ loginId: "member", password: "synthetic", ...fields }),

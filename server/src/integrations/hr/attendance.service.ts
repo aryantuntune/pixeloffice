@@ -23,6 +23,7 @@
 // a reason and DO NOT mutate the user's local state — the office is unaffected.
 // ---------------------------------------------------------------------------
 
+import type { GreytHrOwner } from "../../auth/greythr/greythr-session.store";
 import { EventEmitter } from "node:events";
 import type {
   AttendanceMarkOptions,
@@ -99,7 +100,7 @@ export class AttendanceService extends EventEmitter {
    * adapter exposes one. Read-only: performs no swipe and emits no event.
    * Degrades to local state on any failure.
    */
-  async describeStatus(userId: string, email?: string): Promise<AttendanceView> {
+  async describeStatus(userId: string, email?: string, owner?: GreytHrOwner): Promise<AttendanceView> {
     const local = this.getState(userId);
     if (!this.hr.getStatus) return { ...local, remote: null };
 
@@ -108,7 +109,7 @@ export class AttendanceService extends EventEmitter {
 
     let remote: RemoteAttendanceSnapshot | null = null;
     try {
-      remote = await this.hr.getStatus(employeeId);
+      remote = await this.hr.getStatus(employeeId, owner);
     } catch {
       remote = null;
     }
@@ -136,10 +137,11 @@ export class AttendanceService extends EventEmitter {
     atMs: number,
     email?: string,
     options?: AttendanceMarkOptions,
+    owner?: GreytHrOwner,
   ): Promise<AttendanceResult> {
     const employeeId = await this.resolveEmployeeId(userId, email, atMs);
     if (typeof employeeId !== "string") return employeeId; // resolution failed
-    const result = await this.safe(() => this.hr.checkIn(employeeId, atMs, options), atMs, "CHECKED_IN");
+    const result = await this.safe(() => this.hr.checkIn(employeeId, atMs, options, owner), atMs, "CHECKED_IN");
     if (result.ok) this.commit(userId, "CHECKED_IN", result.recordedAtMs);
     return result;
   }
@@ -153,12 +155,13 @@ export class AttendanceService extends EventEmitter {
     atMs: number,
     email?: string,
     options?: AttendanceMarkOptions,
+    owner?: GreytHrOwner,
   ): Promise<AttendanceResult> {
     // Guard: checking out when not checked in is a no-op state-wise, but we
     // still honor the explicit action by delegating; the adapter decides.
     const employeeId = await this.resolveEmployeeId(userId, email, atMs);
     if (typeof employeeId !== "string") return employeeId; // resolution failed
-    const result = await this.safe(() => this.hr.checkOut(employeeId, atMs, options), atMs, "CHECKED_OUT");
+    const result = await this.safe(() => this.hr.checkOut(employeeId, atMs, options, owner), atMs, "CHECKED_OUT");
     if (result.ok) this.commit(userId, "CHECKED_OUT", result.recordedAtMs);
     return result;
   }

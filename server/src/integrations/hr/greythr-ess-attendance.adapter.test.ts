@@ -12,9 +12,12 @@ function jsonResponse(body: unknown, status = 200): Response {
 }
 
 /** A session store pre-seeded with one user -> session id. */
+const expiresAt = Date.now() + 300_000;
+const owner = (userId: string) => ({ userId, loginId: "fixture:" + userId, tenant: "example", expiresAt });
 function storeWith(userId: string, sessionId: string): InMemoryGreytHrSessionStore {
   const s = new InMemoryGreytHrSessionStore();
-  s.set(userId, sessionId);
+  const attempt = s.reserveLogin()!;
+  expect(s.installLogin(owner(userId), attempt, sessionId)).toBe(true);
   return s;
 }
 
@@ -45,7 +48,7 @@ describe("GreytHrEssAttendanceAdapter — check-in / check-out", () => {
     }) as unknown as typeof fetch;
 
     const a = new GreytHrEssAttendanceAdapter({ baseUrl: `${BASE}/`, sessions, fetchFn });
-    const result = await a.checkIn("greythr:KCC001", 999);
+    const result = await a.checkIn("greythr:KCC001", 999, undefined, owner("greythr:KCC001"));
 
     expect(result.ok).toBe(true);
     expect(result.status).toBe("CHECKED_IN");
@@ -71,7 +74,7 @@ describe("GreytHrEssAttendanceAdapter — check-in / check-out", () => {
     ) as unknown as typeof fetch;
 
     const a = new GreytHrEssAttendanceAdapter({ baseUrl: BASE, sessions, fetchFn });
-    const result = await a.checkIn("greythr:KCC001", 12_345);
+    const result = await a.checkIn("greythr:KCC001", 12_345, undefined, owner("greythr:KCC001"));
     expect(result.ok).toBe(true);
     expect(result.status).toBe("CHECKED_IN");
     // No epoch in greytHR's payload -> fall back to the caller's clock.
@@ -90,7 +93,7 @@ describe("GreytHrEssAttendanceAdapter — check-in / check-out", () => {
     }) as unknown as typeof fetch;
 
     const a = new GreytHrEssAttendanceAdapter({ baseUrl: BASE, sessions, fetchFn });
-    const result = await a.checkOut("u1", 7);
+    const result = await a.checkOut("u1", 7, undefined, owner("u1"));
     expect(result.ok).toBe(true);
     expect(result.status).toBe("CHECKED_OUT");
     expect(result.recordedAtMs).toBe(42);
@@ -121,12 +124,12 @@ describe("GreytHrEssAttendanceAdapter — check-in / check-out", () => {
     ) as unknown as typeof fetch;
 
     const a = new GreytHrEssAttendanceAdapter({ baseUrl: BASE, sessions, fetchFn });
-    const result = await a.checkIn("u1", 5);
+    const result = await a.checkIn("u1", 5, undefined, owner("u1"));
 
     expect(result.ok).toBe(false);
     expect(result.reason).toMatch(/expired/i);
     // The dead session is removed so the user is prompted to sign in again.
-    expect(sessions.get("u1")).toBeNull();
+    expect(sessions.get(owner("u1"))).toBeNull();
   });
 
   it("degrades gracefully on a network error (returns ok:false, does not throw)", async () => {
@@ -136,7 +139,7 @@ describe("GreytHrEssAttendanceAdapter — check-in / check-out", () => {
     }) as unknown as typeof fetch;
 
     const a = new GreytHrEssAttendanceAdapter({ baseUrl: BASE, sessions, fetchFn });
-    const result = await a.checkOut("u1", 5);
+    const result = await a.checkOut("u1", 5, undefined, owner("u1"));
     expect(result.ok).toBe(false);
     expect(result.status).toBe("CHECKED_OUT");
     expect(result.reason).toMatch(/network/i);
@@ -168,7 +171,7 @@ describe("GreytHrEssAttendanceAdapter — check-in / check-out", () => {
     }) as unknown as typeof fetch;
 
     const a = new GreytHrEssAttendanceAdapter({ baseUrl: BASE, sessions, fetchFn });
-    const snap = await a.getStatus("greythr:KCC001");
+    const snap = await a.getStatus("greythr:KCC001", owner("greythr:KCC001"));
     expect(snap?.status).toBe("CHECKED_IN");
     // "2026-06-08T04:15:28.352487" is naive UTC -> 09:45:28 IST. Assert the
     // exact UTC epoch so the test is timezone-independent.
@@ -201,7 +204,7 @@ describe("GreytHrEssAttendanceAdapter — check-in / check-out", () => {
       }),
     ) as unknown as typeof fetch;
     const a = new GreytHrEssAttendanceAdapter({ baseUrl: BASE, sessions, fetchFn });
-    const snap = await a.getStatus("u1");
+    const snap = await a.getStatus("u1", owner("u1"));
     expect(snap?.status).toBe("CHECKED_OUT");
     expect(snap?.lastOutMs).toBe(Date.parse("2026-06-08T14:34:00Z"));
     expect(snap?.workLocation).toBeNull();
@@ -222,7 +225,7 @@ describe("GreytHrEssAttendanceAdapter — check-in / check-out", () => {
       });
     }) as unknown as typeof fetch;
     const a = new GreytHrEssAttendanceAdapter({ baseUrl: BASE, sessions, fetchFn });
-    const result = await a.checkIn("u1", 123, { attLocation: 80 });
+    const result = await a.checkIn("u1", 123, { attLocation: 80 }, owner("u1"));
     expect(result.ok).toBe(true);
     expect(result.status).toBe("CHECKED_IN");
   });
@@ -238,7 +241,7 @@ describe("GreytHrEssAttendanceAdapter — check-in / check-out", () => {
       });
     }) as unknown as typeof fetch;
     const a = new GreytHrEssAttendanceAdapter({ baseUrl: BASE, sessions, fetchFn });
-    const result = await a.checkOut("u1", 123);
+    const result = await a.checkOut("u1", 123, undefined, owner("u1"));
     expect(result.ok).toBe(true);
     expect(result.status).toBe("CHECKED_OUT");
   });
@@ -264,7 +267,7 @@ describe("GreytHrEssAttendanceAdapter — check-in / check-out", () => {
     const sessions = storeWith("u1", "fixture");
     const fetchFn = vi.fn(async () => jsonResponse({ success: true, data }));
     const adapter = new GreytHrEssAttendanceAdapter({ baseUrl: BASE, sessions, fetchFn });
-    expect(await adapter.checkIn("u1", 123)).toMatchObject({ ok: false });
+    expect(await adapter.checkIn("u1", 123, undefined, owner("u1"))).toMatchObject({ ok: false });
     expect(fetchFn).toHaveBeenCalledOnce();
   });
 
@@ -280,8 +283,8 @@ describe("GreytHrEssAttendanceAdapter — check-in / check-out", () => {
       const adapter = new GreytHrEssAttendanceAdapter({
         baseUrl: BASE, sessions, fetchFn: async () => jsonResponse({ success: true, data }),
       });
-      expect(await adapter.getStatus("u1")).toBeNull();
-      expect(adapter.isConnected("u1")).toBe(true);
+      expect(await adapter.getStatus("u1", owner("u1"))).toBeNull();
+      expect(adapter.isConnected("u1", owner("u1"))).toBe(true);
     },
   );
 
@@ -296,7 +299,7 @@ describe("GreytHrEssAttendanceAdapter — check-in / check-out", () => {
         return new Response(overflow ? text.replace('"overflow"', "1e999") : text);
       });
       const a = new GreytHrEssAttendanceAdapter({ baseUrl: BASE, sessions, fetchFn });
-      return { fetchFn, mark: () => signedIn ? a.checkIn("member", 123) : a.checkOut("member", 123) };
+      return { fetchFn, mark: () => signedIn ? a.checkIn("member", 123, undefined, owner("member")) : a.checkOut("member", 123, undefined, owner("member")) };
     }
 
     it("rejects a next action inconsistent with the reported state", async () => {
@@ -334,17 +337,19 @@ describe("GreytHrEssAttendanceAdapter — check-in / check-out", () => {
       vi.spyOn(response, "json").mockImplementationOnce(async () => { parsing(); await gate; return json(); });
       const transport = vi.fn(async () => response);
       const adapter = new GreytHrEssAttendanceAdapter({ baseUrl: BASE, sessions, fetchFn: transport });
-      const pending = operation === "status" ? adapter.getStatus("member") : adapter[operation]("member", 100);
+      const pending = operation === "status" ? adapter.getStatus("member", owner("member")) : adapter[operation]("member", 100, undefined, owner("member"));
       await reading;
       // Provider IDs may repeat across reconnects. These must still be different bindings.
-      sessions.set("member", "synthetic-id");
-      const current = sessions.get("member");
+      const attempt = sessions.beginReconnect(owner("member"))!;
+      expect(sessions.completeReconnect(owner("member"), attempt, "synthetic-id")).toBe(true);
+      sessions.finish(attempt);
+      const current = sessions.get(owner("member"));
       release();
       const result = await pending;
       if (operation === "status") expect(result).toBeNull();
       else expect(result).toMatchObject({ ok: false, reason: "Review current attendance before continuing." });
-      expect(sessions.get("member")).toBe(current);
-      expect(adapter.isConnected("member")).toBe(true);
+      expect(sessions.get(owner("member"))).toBe(current);
+      expect(adapter.isConnected("member", owner("member"))).toBe(true);
       expect(transport).toHaveBeenCalledOnce();
     });
   });
@@ -355,8 +360,8 @@ describe("GreytHrEssAttendanceAdapter — check-in / check-out", () => {
       jsonResponse({ success: false, data: null, error: { code: "UNAUTHORIZED" } }, 401),
     ) as unknown as typeof fetch;
     const a = new GreytHrEssAttendanceAdapter({ baseUrl: BASE, sessions, fetchFn });
-    expect(await a.getStatus("u1")).toBeNull();
-    expect(sessions.get("u1")).toBeNull();
+    expect(await a.getStatus("u1", owner("u1"))).toBeNull();
+    expect(sessions.get(owner("u1"))).toBeNull();
   });
 
   it("getStatus degrades to null on a network error (never throws)", async () => {
@@ -365,7 +370,7 @@ describe("GreytHrEssAttendanceAdapter — check-in / check-out", () => {
       throw new Error("ECONNREFUSED");
     }) as unknown as typeof fetch;
     const a = new GreytHrEssAttendanceAdapter({ baseUrl: BASE, sessions, fetchFn });
-    await expect(a.getStatus("u1")).resolves.toBeNull();
+    await expect(a.getStatus("u1", owner("u1"))).resolves.toBeNull();
   });
 
   it("lookupEmployee/syncDepartments degrade to null/[] (not part of the swipe path)", async () => {

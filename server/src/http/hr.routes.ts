@@ -24,6 +24,7 @@
 // gate) rather than importing the container directly. See notes/NOTES-hr.md.
 // ---------------------------------------------------------------------------
 
+import { greytHrOwner, type GreytHrOwner } from "../auth/greythr/greythr-session.store";
 import { Router, type Request, type Response } from "express";
 import type { AttendanceService, AttendanceStatus } from "../integrations/hr/attendance.service";
 import type { AttendanceMarkOptions, HrAdapter } from "../integrations/hr/hr-adapter";
@@ -37,6 +38,7 @@ export interface SessionUser {
   name: string;
   /** Best-effort email for HR lookup (dev convention if no real OAuth email). */
   email: string;
+  hrOwner?: GreytHrOwner;
 }
 
 export interface HrRouterDeps {
@@ -76,12 +78,14 @@ export interface HrRouterDeps {
    * link. Built by the integrator from GREYTHR_PORTAL_URL.
    */
   portalUrl?: string;
+  /** Configured real greytHR tenant: always requires a private login owner. */
+  greytHrTenant?: string;
 }
 
 export function createHrRouter(deps: HrRouterDeps): Router {
   const router = Router();
   const now = deps.now ?? (() => Date.now());
-  const authRequired = deps.auth?.required === true;
+  const authRequired = deps.auth?.required === true || deps.greytHrTenant !== undefined;
 
   // When auth is required, every attendance route must carry a valid JWT. The
   // requireAuth middleware attaches the verified session to res.locals.session;
@@ -98,7 +102,7 @@ export function createHrRouter(deps: HrRouterDeps): Router {
     const user = resolveActingUser(req, res, deps, authRequired);
     if (!user) return;
     const email = deps.resolveEmployeeByEmail ? user.email : undefined;
-    const result = await deps.attendance.checkIn(user.userId, now(), email, readMarkOptions(req));
+    const result = await deps.attendance.checkIn(user.userId, now(), email, readMarkOptions(req), user.hrOwner);
     res.status(result.ok ? 200 : 502).json({
       ok: result.ok,
       status: result.status,
@@ -112,7 +116,7 @@ export function createHrRouter(deps: HrRouterDeps): Router {
     const user = resolveActingUser(req, res, deps, authRequired);
     if (!user) return;
     const email = deps.resolveEmployeeByEmail ? user.email : undefined;
-    const result = await deps.attendance.checkOut(user.userId, now(), email, readMarkOptions(req));
+    const result = await deps.attendance.checkOut(user.userId, now(), email, readMarkOptions(req), user.hrOwner);
     res.status(result.ok ? 200 : 502).json({
       ok: result.ok,
       status: result.status,
@@ -126,7 +130,7 @@ export function createHrRouter(deps: HrRouterDeps): Router {
     const user = resolveActingUser(req, res, deps, authRequired);
     if (!user) return;
     const email = deps.resolveEmployeeByEmail ? user.email : undefined;
-    const view = await deps.attendance.describeStatus(user.userId, email);
+    const view = await deps.attendance.describeStatus(user.userId, email, user.hrOwner);
     const status: AttendanceStatus = view.status;
     // greytHR connection signal: computed AFTER describeStatus, because that read
     // is what detects an expired session (a 401 there drops the dead session).
@@ -134,7 +138,7 @@ export function createHrRouter(deps: HrRouterDeps): Router {
     // for OAuth/dev users so the client never shows a useless reconnect prompt.
     const greytHrCapable = user.userId.startsWith("greythr:");
     const connected =
-      greytHrCapable && deps.hr.isConnected ? deps.hr.isConnected(user.userId) : undefined;
+      greytHrCapable && deps.hr.isConnected ? deps.hr.isConnected(user.userId, user.hrOwner) : undefined;
     res.json({
       userId: user.userId,
       status,
@@ -215,10 +219,16 @@ function resolveActingUser(
       res.status(401).json({ error: "Authentication required" });
       return null;
     }
+    const owner = deps.greytHrTenant === undefined ? undefined : greytHrOwner(session, deps.greytHrTenant);
+    if (deps.greytHrTenant !== undefined && !owner) {
+      res.status(403).json({ error: "Sign in again to use greytHR attendance." });
+      return null;
+    }
     const tokenUser: SessionUser = {
       userId: session.sub,
       name: session.name,
       email: session.email,
+      hrOwner: owner,
     };
     // If the client also supplied a sessionId, it MUST belong to the same user
     // as the token — reject impersonation attempts outright.

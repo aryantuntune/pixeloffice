@@ -183,6 +183,7 @@ async function main(): Promise<void> {
       attendance: container.attendance,
       hr: container.hr,
       portalUrl: container.hrPortalUrl,
+      greytHrTenant: container.greytHrLoginConfig!.subdomain,
       // greytHR derives the employee from the session, so never resolve by email.
       resolveEmployeeByEmail: false,
       // Wire the auth gate so AUTH_REQUIRED actually enforces JWT identity on the

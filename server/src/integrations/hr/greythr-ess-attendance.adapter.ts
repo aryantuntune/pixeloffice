@@ -3,7 +3,7 @@
 // session captured at login. Failures are returned, never thrown.
 
 import { isAttendanceTime } from "@pixeloffice/shared";
-import type { GreytHrSessionStore } from "../../auth/greythr/greythr-session.store";
+import type { GreytHrSessionStore, GreytHrOwner } from "../../auth/greythr/greythr-session.store";
 import type {
   AttendanceLocation,
   AttendanceMarkOptions,
@@ -154,27 +154,27 @@ export class GreytHrEssAttendanceAdapter implements HrAdapter {
    * the session expired, was logged out, or was wiped by a server restart — in
    * every case the user must reconnect with their password.
    */
-  isConnected(userId: string): boolean {
-    return this.sessions.get(userId) != null;
+  isConnected(userId: string, owner?: GreytHrOwner): boolean {
+    return !!owner && owner.userId === userId && this.sessions.get(owner) != null;
   }
 
   /** Record an explicit check-in for the user (with the chosen work location). */
-  async checkIn(userId: string, atMs: number, options?: AttendanceMarkOptions): Promise<AttendanceResult> {
-    return this.swipe(userId, atMs, "sign-in", "CHECKED_IN", options);
+  async checkIn(userId: string, atMs: number, options?: AttendanceMarkOptions, owner?: GreytHrOwner): Promise<AttendanceResult> {
+    return this.swipe(userId, atMs, "sign-in", "CHECKED_IN", options, owner);
   }
 
   /** Record an explicit check-out for the user. */
-  async checkOut(userId: string, atMs: number, options?: AttendanceMarkOptions): Promise<AttendanceResult> {
-    return this.swipe(userId, atMs, "sign-out", "CHECKED_OUT", options);
+  async checkOut(userId: string, atMs: number, options?: AttendanceMarkOptions, owner?: GreytHrOwner): Promise<AttendanceResult> {
+    return this.swipe(userId, atMs, "sign-out", "CHECKED_OUT", options, owner);
   }
 
   /**
    * Fetch the user's current attendance from greytHR (GET /api/attendance/status).
    * Read-only. Returns null on any failure; a 401 drops the dead session.
    */
-  async getStatus(userId: string): Promise<RemoteAttendanceSnapshot | null> {
-    const binding = this.sessions.get(userId);
-    if (!binding) return null;
+  async getStatus(userId: string, owner?: GreytHrOwner): Promise<RemoteAttendanceSnapshot | null> {
+    const binding = owner?.userId === userId ? this.sessions.get(owner) : null;
+    if (!owner || !binding) return null;
 
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), this.timeoutMs);
@@ -202,11 +202,11 @@ export class GreytHrEssAttendanceAdapter implements HrAdapter {
     }
 
     // Reading the response body also yields. Never apply a late result to a replacement.
-    if (this.sessions.get(userId) !== binding) return null;
+    if (this.sessions.get(owner) !== binding) return null;
     if (!res.ok || !envelope || !envelope.success || !envelope.data) {
       const code = envelope?.error?.code;
       if (res.status === 401 || code === "UNAUTHORIZED" || code === "SESSION_EXPIRED") {
-        this.sessions.deleteIfCurrent(userId, binding);
+        this.sessions.deleteIfCurrent(owner, binding);
       }
       return null;
     }
@@ -232,9 +232,10 @@ export class GreytHrEssAttendanceAdapter implements HrAdapter {
     action: "sign-in" | "sign-out",
     intended: "CHECKED_IN" | "CHECKED_OUT",
     options?: AttendanceMarkOptions,
+    owner?: GreytHrOwner,
   ): Promise<AttendanceResult> {
-    const binding = this.sessions.get(userId);
-    if (!binding) {
+    const binding = owner?.userId === userId ? this.sessions.get(owner) : null;
+    if (!owner || !binding) {
       return {
         ok: false,
         recordedAtMs: atMs,
@@ -283,7 +284,7 @@ export class GreytHrEssAttendanceAdapter implements HrAdapter {
       envelope = null;
     }
 
-    if (this.sessions.get(userId) !== binding) {
+    if (this.sessions.get(owner) !== binding) {
       // The provider might have accepted the swipe. Do not assume success or resubmit.
       return { ok: false, recordedAtMs: atMs, status: intended, reason: "Review current attendance before continuing." };
     }
@@ -291,7 +292,7 @@ export class GreytHrEssAttendanceAdapter implements HrAdapter {
       const code = envelope?.error?.code;
       let reason = "greytHR could not confirm attendance.";
       if (res.status === 401 || code === "UNAUTHORIZED" || code === "SESSION_EXPIRED") {
-        this.sessions.deleteIfCurrent(userId, binding);
+        this.sessions.deleteIfCurrent(owner, binding);
         reason = "greytHR session expired. Sign in again to record attendance.";
       }
       return { ok: false, recordedAtMs: atMs, status: intended, reason };
