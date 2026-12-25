@@ -65,7 +65,7 @@ import {
   clearStoredToken,
   type JoinSubmission,
 } from "./ui/login";
-import { openProfileModal } from "./ui/profile";
+import { ProfileEditor } from "./ui/profile";
 import { createHud, type HudHandle } from "./ui/hud";
 import { Toasts } from "./ui/toasts";
 import { createAdmin } from "./ui/admin";
@@ -179,6 +179,10 @@ retryMap.addEventListener("click", () => void floorView?.show("retry"));
 hudRoot.appendChild(retryMap);
 
 const inputLocks = new OfficeInputLocks();
+const profileEditor = new ProfileEditor(
+  open => inputLocks.set("profile", open),
+  () => toasts.show("Your session ended. Unsaved profile edits were discarded."),
+);
 
 // A camera pan lasts until it times out, is cancelled or loses its target.
 const followChip = document.createElement("div");
@@ -259,6 +263,7 @@ async function start(opts: JoinSubmission): Promise<void> {
   // login screen here — that is driven by the "offline" state above.
   conn.onLeave(() => {
     if (conn !== activeConn) return;
+    profileEditor.endSession();
     floorSync.disconnected();
     floorView?.dispose();
     retryMap.hidden = true;
@@ -340,8 +345,9 @@ async function boot(conn: Connection, welcome: WelcomePayload, token?: string): 
   // identity is discoverable, not solely behind the easy-to-miss double-click.
   function openSelfProfileEditor(): void {
     const self = localStore.self();
-    if (!self) return;
-    openProfileModal({
+    if (!self || activeConn !== conn || store !== localStore ||
+        conn.connectionState !== "online" || conn.sessionId !== self.sessionId) return;
+    profileEditor.open({
       parent: hudRoot,
       current: { name: self.name, department: self.department, avatarId: self.avatarId },
       onSave: (draft) => {
@@ -739,7 +745,7 @@ function registerBridge(conn: Connection): void {
     callPanel?.handleSignal(payload);
   });
   conn.on<RoomCallS2C>(S2C.ROOM_CALL, (payload) => {
-    store?.setRoomCall(payload);
+    if (activeConn === conn) store?.setRoomCall(payload);
   });
 
   // Whiteboard sync (department-scoped). The controller owns the canvas state.
@@ -769,6 +775,7 @@ function registerBridge(conn: Connection): void {
 /** Tear down the per-session game/HUD/store (used on reconnect + on offline). */
 function teardownSession(): void {
   inputLocks.detach();
+  profileEditor.endSession();
   floorView?.dispose();
   floorView = null;
   retryMap.hidden = true;

@@ -207,11 +207,11 @@ export class Store {
     for (const p of players) if (p.sessionId !== self.sessionId) roster.set(p.sessionId, { ...p });
     this.state.players = roster;
     this.state.events = new Map(events.map(e => [e.id, e]));
-    this.state.roomCall = null;
     this.clearGeometry();
   }
 
   welcome(payload: WelcomePayload): void {
+    this.state.roomCall = null;
     this.replaceFloor(payload.self, payload.players, payload.events);
     this.state.myMeeting = payload.meeting;
     this.state.joinedMeeting = false;
@@ -224,6 +224,9 @@ export class Store {
     const self = this.self();
     if (!self) return;
     const { selfFloorId: floorId, x, y, dir, players, events } = payload;
+    // The server may refresh the destination room before FLOOR_CHANGED.
+    // Keep only that invitation. The HUD waits for accepted geometry to show it.
+    if (this.state.roomCall?.floorId !== floorId) this.state.roomCall = null;
     this.replaceFloor({ ...self, floorId, x, y, dir }, players, events);
     this.emit();
   }
@@ -248,7 +251,7 @@ export class Store {
   }
 
   setRoomCall(p: RoomCallS2C | null): void {
-    this.state.roomCall = p;
+    this.state.roomCall = p?.roomName ? p : null;
     this.emit();
   }
 

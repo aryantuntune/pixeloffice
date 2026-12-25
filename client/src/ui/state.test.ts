@@ -101,6 +101,44 @@ describe("accepted floor snapshots", () => {
     expect(store.get()).toMatchObject({ floor: null, selfArea: null, building: { name: "Revised" } });
   });
 
+  const room = {
+    roomName: "Cabin NW", floorId: atrium.id, callId: "live-call", joined: false,
+    occupants: [{ sessionId: "one", name: "Local" }, { sessionId: "two", name: "Rowan" }],
+  };
+  const clear = { roomName: null, floorId: null, occupants: [], callId: null, joined: false };
+  const arrival = { selfFloorId: atrium.id, dir: "down" as const, x: 2, y: 4, players: [], events: [] };
+
+  it.each(["before", "after"])("retains a destination invitation received %s FLOOR_CHANGED", order => {
+    const store = new Store(self.sessionId);
+    store.welcome(welcome);
+    store.acceptFloor(garden);
+    store.setRoomCall({ ...room, floorId: garden.id });
+    if (order === "before") store.setRoomCall(room);
+    store.changeFloor(arrival);
+    if (order === "after") {
+      expect(store.get().roomCall).toBeNull();
+      store.setRoomCall(room);
+    }
+    store.acceptFloor(garden);
+    expect(store.get()).toMatchObject({ floor: null, roomCall: room });
+    store.acceptFloor(atrium);
+    expect(store.get()).toMatchObject({ selfArea: "Cabin NW", roomCall: room });
+    store.welcome({ ...welcome, self: { ...current, floorId: atrium.id } });
+    expect(store.get().roomCall).toBeNull();
+  });
+
+  it.each(["before", "after"])("respects a room clear received %s FLOOR_CHANGED", order => {
+    const store = new Store(self.sessionId);
+    store.welcome(welcome);
+    store.acceptFloor(garden);
+    store.setRoomCall(room);
+    if (order === "before") store.setRoomCall(clear);
+    store.changeFloor(arrival);
+    if (order === "after") store.setRoomCall(clear);
+    store.acceptFloor(atrium);
+    expect(store.get().roomCall).toBeNull();
+  });
+
   it("patches profile fields onto the current player and drops edits for an old session", () => {
     const store = new Store(self.sessionId);
     store.welcome(welcome);
