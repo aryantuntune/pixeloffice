@@ -124,6 +124,7 @@ describe.skipIf(!configured)("disposable PostgreSQL owned Calendar grant contrac
     expect(await store.readGrant(first)).toBeNull();
     expect(await store.status(old)).toEqual({kind:"denied"});
     expect(await store.install(old,pending.id,token2)).toEqual({kind:"denied"});
+    expect(await store.intentCurrent(old,pending.id)).toBe(false);
     expect(await store.retireGrant(first,accepted!.version)).toBe(false);
     const orphan=await store.connectedSubjects(null,1);
     expect(orphan).toEqual({subjects:[],next:first});
@@ -134,6 +135,7 @@ describe.skipIf(!configured)("disposable PostgreSQL owned Calendar grant contrac
     expect(await store.readGrant(first)).toBeNull();
     expect(await store.status(old)).toEqual({kind:"denied"});
     expect(await store.install(old,pending.id,token2)).toEqual({kind:"denied"});
+    expect(await store.intentCurrent(old,pending.id)).toBe(false);
     expect(ok(await store.status(fresh))).toEqual({connected:false,version:null});
     const reconnect=intent();ok(await store.begin(fresh,null,reconnect));ok(await store.install(fresh,reconnect.id,token2));
     expect((await store.readGrant(first))?.refreshToken).toBe(token2.refreshToken);
@@ -147,16 +149,22 @@ describe.skipIf(!configured)("disposable PostgreSQL owned Calendar grant contrac
     expect(ok(await store.status(a))).toEqual({ connected: false, version: null });
     const first = intent(), firstStatus = ok(await store.begin(a, null, first));
     expect(firstStatus.connected).toBe(false);
+    expect(await store.intentCurrent(a,first.id)).toBe(true);
+    expect(await store.intentCurrent(b,first.id)).toBe(false);
     expect((await store.install(b, first.id, token1)).kind).toBe("conflict");
     const second = intent();
     expect((await store.begin(b, null, second)).kind).toBe("conflict");
     const secondStatus = ok(await store.begin(b, firstStatus.version, second));
     expect(secondStatus.version).not.toBe(firstStatus.version);
+    expect(await store.intentCurrent(a,first.id)).toBe(false);
+    expect(await store.intentCurrent(b,second.id)).toBe(true);
+    expect(await store.intentCurrent(other,second.id)).toBe(false);
     expect(await store.cancelIntent({ subject: member, revision: access.revision, loginId: a.officeLoginId,id:first.id })).toBe(false);
     expect((await store.install(a, first.id, token1)).kind).toBe("conflict");
     expect((await store.install(other, second.id, token1)).kind).toBe("conflict");
     const accepted = ok(await store.install(b, second.id, token1));
     expect(accepted.connected).toBe(true);
+    expect(await store.intentCurrent(b,second.id)).toBe(false);
     expect(ok(await store.status(a))).toEqual(accepted);
     expect((await store.install(b, second.id, token1)).kind).toBe("conflict");
     const original = await store.readGrant(member);

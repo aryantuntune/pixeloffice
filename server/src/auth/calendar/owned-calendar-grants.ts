@@ -39,6 +39,7 @@ export interface RetiringCalendarIntent {
 export interface OwnedCalendarGrants {
   status(owner: CalendarGrantOwner): Promise<CalendarGrantMutation>;
   begin(owner: CalendarGrantOwner, expectedVersion: string | null, intent: CalendarConsentIntent): Promise<CalendarGrantMutation>;
+  intentCurrent(owner: CalendarGrantOwner, intentId: string): Promise<boolean>;
   install(owner: CalendarGrantOwner, intentId: string, secret: Pick<CalendarGrantSecret, "refreshToken" | "scope">): Promise<CalendarGrantMutation>;
   disconnect(owner: CalendarGrantOwner, expectedVersion: string | null): Promise<CalendarGrantMutation>;
   /** Trusted server retirement of *only* the exact pending owner/intent. */
@@ -243,6 +244,18 @@ export class PostgresOwnedCalendarGrants implements OwnedCalendarGrants {
       guard();
       return { kind: "ok", status: this.statusOf(await this.write(db, old, next)) };
     }, () => this.clock() < expiresAt);
+  }
+  /** Private, read-only exact intent proof before provider exchange and
+   * after its response. No grant material or identity leaves this boundary. */
+  async intentCurrent(owner: CalendarGrantOwner, intentId: string): Promise<boolean> {
+    if (!officeLoginId(intentId)) return false;
+    let deadline=Infinity;
+    const result=await this.owned(owner,async (_db,_old,row,guard,_revision,login)=>{
+      if(!row||row.intentId!==intentId||row.intentOwner!==login||row.intentExpiresAt===null)return {kind:"denied"};
+      deadline=row.intentExpiresAt;guard();
+      return {kind:"ok",status:noGrant()};
+    },()=>this.clock()<deadline);
+    return result.kind==="ok";
   }
   install(owner: CalendarGrantOwner, intentId: string, secret: Pick<CalendarGrantSecret, "refreshToken" | "scope">): Promise<CalendarGrantMutation> {
     if (!officeLoginId(intentId)) return Promise.resolve({ kind: "denied" });

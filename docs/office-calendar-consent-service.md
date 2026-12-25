@@ -1,0 +1,112 @@
+# Enterprise Calendar consent service boundary (#120)
+
+This is a framework-independent **unwired** coordinator atop the reviewed
+subject-owned grant repository and private office authority lease. No runtime
+HTTP routes, Google network implementation, client changes, office admission
+mode, adapter polling, migration, provider configuration or production
+capability has been enabled. The separate verified schema/privilege,
+authority refresh, login retirement, route/browser proof and versioned
+adapter-consumption gates must all be satisfied before activation.
+
+## Identity, consent and delivery
+
+The trusted future HTTP boundary supplies the **actual** verified signed
+company-office session (issuer-qualified subject, revision, login owner, role
+and expiry) and observed same-origin HTTPS request context, not any client
+chosen subject, email or room ID. The service acquires the existing
+`OfficeAuthority` lease and validates its exact private identity, keeping
+only necessary verified fields. Runtime must refresh current leases through
+the existing bounded authority refresh mechanism; an expired/retired lease is
+not silently re-created for an earlier consent receipt. Socket leave is not
+logout and does not revoke a subject grant.
+
+- An authenticated start requires an exact durable status version (fresh CAS).
+  It produces random browser cookie proof, initiating tab proof, public
+  provider state and private durable intent. The provider URL must contain the
+  exact opaque state and no bearer/code/client secret. The future route must
+  put the browser proof **only** in a secure HttpOnly cookie and return the
+  tab proof/state separately to the initiating tab. No refresh token, owner
+  stamp, profile email or private grant is present in outward payloads.
+- An exact state+browser cookie enters the provider callback once, consuming
+  the phase before any awaited work. A short read-only `intentCurrent`
+  transaction verifies the current enabled durable authority revision, exact
+  initiating owner and unexpired pending intent before provider dispatch,
+  and again after the asynchronous result. A local dispatch gate prevents an
+  observed start/disconnect mutation from crossing the final check and provider
+  invocation. If such a mutation is in progress, refuse with conflict without
+  consuming an otherwise valid callback; the future tab can retry explicitly.
+  No external network request can be made atomic with a DB transaction:
+  an already dispatched request may finish, but a stale or late response must
+  not install a grant.
+- Provider response grant material is transient, server-only pending
+  single-use tab proof. A receipt contains only an opaque state/ticket.
+  Finish requires same exact verified owner, cookie, tab proof and ticket,
+  consumes the receipt before acquiring another current lease, and installs
+  only the exact latest pending intent through the durable CAS. A private
+  current lease/attempt predicate is checked by the store after its row-lock
+  wait and immediately before COMMIT dispatch. Superseded, expired, canceled,
+  denied or malformed attempts do not install a grant.
+- Status, begin, callback receipt, accepted-install and disconnect results have
+  one-use **synchronous delivery closures**, not pre-authorized DTOs. The
+  future route must immediately serialize via that closure and abandon it if
+  the response is closed. Recheck current local lease, slot, expiry and relevant
+  mutation epoch before serialization. Only explicit status/version fields
+  may leave storage. A newer mutation or logout can suppress a stale success
+  receipt; caller must re-read status if delivery was uncertain.
+
+The latest *successful authorized durable CAS* orders starts. Concurrent
+starts from one old status version conflict rather than silently overwrite;
+a delayed older successful or uncertain response cannot evict a later proven
+valid intent. Short synchronous dispatch/commit phases may refuse overlapping
+operations with conflict/retry. Wrong browser proof, wrong initiating login,
+ineligible authority or stale CAS is never an instruction to retire another
+valid attempt. Conditional cancellation affects only the exact pending
+identity/intent and is best effort: local proof retirement is irreversible
+even if the cleanup cannot access the database.
+
+## Bounded lifecycle and uncertainty
+
+- Consent lifetime: 180 seconds maximum, also bounded by the signed session
+  expiry; receipt: at most 30 seconds; serialization handoff: 2 seconds.
+  Guarded wall and independently monotonic deadlines deny rollback/stall
+  revival. Provider exchange has a 5-second abort/observation deadline;
+  separate bounded storage transactions may finish after cancellation, but
+  cannot authorize later provider dispatch or grant installation.
+- At most 256 pending attempts (config ceiling 512), two concurrent starts per
+  subject, 64 active requests, 64 outstanding delivery receipts and bounded
+  exact cleanup calls (config may lower these limits). Capacity refuses new
+  work; no eviction of another user's current proof.
+- Explicit verified login retirement invalidates only that login's pending
+  owner proof and holds a bounded local tombstone through signed expiry.
+  Overflow fails closed for this isolated Calendar service (not the office).
+  Ordinary logout does **not** revoke an already accepted subject-wide grant.
+  A restarted service cannot resume old pending consent. This is not a
+  durable per-login JWT logout guarantee across process restart; any runtime
+  enterprise policy must account for that separately.
+- Before grant-change dispatch and on uncertain grant/authority results,
+  the injected synchronous private adapter quarantine hook must retire stale
+  bearers/events. The future adapter still needs exact accepted-grant version
+  checks before/after provider operations and cache publication. It must
+  never treat the legacy grant store or a missing lease as a certified empty
+  calendar. No provider-side revocation, account ownership guarantee beyond
+  explicit authorized consent, or multiprocess durability is claimed.
+- A lost COMMIT response is unknown outcome, not a failure to be automatically
+  replayed. Retire the local proof, quarantine private cache and let an
+  authorized later status read reconcile durable state. Local logout cannot
+  recall an external provider request or a valid accepted consent already
+  committed.
+
+## Verification
+
+Framework-free tests exercise actual `OfficeAuthority` lease reconciliation,
+monotonic expiry and retirement against synthetic store and provider seams:
+wrong user/session/browser/tab, one-use callback and receipt, stale/uncertain
+start ordering, exact durable intent check before and after provider exchange,
+held pre-dispatch gate, offboard/logout while exchange or install is awaiting,
+synchronous response delivery, stale disconnect, restart, bounded capacity and
+timeout, secret-bearing URL and malformed status rejection. The merged
+PostgreSQL grant contract remains mandatory; its real test now asserts the
+private `intentCurrent` read with old/new/wrong owner and offboarded attempts.
+No actual HTTP/browser/provider exchange is asserted by this unwired slice;
+separate route integration tests must establish the exact host/origin/cookie,
+popup/tab proof and synchronous delivery contract.
