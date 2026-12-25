@@ -15,7 +15,6 @@
 // live state; the login screen only returns when we are truly offline.
 // ---------------------------------------------------------------------------
 
-import "./styles.css";
 import { forgetLegacyHrLogin } from "./hr/credentials";
 import {
   C2S,
@@ -87,10 +86,8 @@ import { createMapStudio } from "./ui/map-studio";
 import { StudioSession } from "./studio/session";
 import { mountCallPanel, type CallPanelHandle } from "./ui/call-panel";
 import { mountWhiteboard, type WhiteboardHandle } from "./ui/whiteboard";
-import { appRedirectForPublicHash, routeForPath } from "./public-routes";
-import { renderPublicPage } from "./public-pages";
 
-function bootOffice(): void {
+export function bootOffice(): void {
   if (typeof Notification !== "undefined" && Notification.permission === "default") {
     void Notification.requestPermission();
   }
@@ -846,19 +843,4 @@ function teardown(): void {
   studio.disconnect(() => confirm("The office disconnected. Download your local map before returning to login?"));
   teardownSession();
 }
-}
-
-// Run on public pages too, before a redirect or session restore can skip the form.
-forgetLegacyHrLogin();
-const redirect = appRedirectForPublicHash(location.pathname, location.hash);
-if (redirect) {
-  location.replace(redirect);
-} else {
-  const route = routeForPath(location.pathname);
-  if (route === "app") {
-    bootOffice();
-  } else {
-    const publicRoot = document.getElementById("public-root")!;
-    renderPublicPage(route, publicRoot);
-  }
 }

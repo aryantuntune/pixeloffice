@@ -144,3 +144,48 @@ describe("sign-in discovery and restore", () => {
     expect(await prior.json()).toMatchObject({ department: "Product" });
   });
 });
+
+describe("standalone Studio OAuth destination", () => {
+  let server: Server;
+  afterEach(() => server?.close());
+  async function fixture() {
+    const providers = new Map<OAuthProviderId, OAuthProvider>([
+      ["google", stubProvider("google", { subject: "manager", email: "manager@example.invalid", name: "Manager" })],
+    ]);
+    const config = makeConfig({ providers, clientAppUrl: "https://office.example.invalid/app" });
+    let base: string;
+    ({ server, base } = await boot(config));
+    const endpoint = base + "/api/auth/google/";
+    const start = async (query = "") => fetch(endpoint + "login" + query, { redirect: "manual" });
+    const complete = async (state: string, query = "code=fixture") =>
+      fetch(endpoint + "callback?" + new URLSearchParams({ state }) + "&" + query, { redirect: "manual" });
+    return { config, start, complete };
+  }
+  it("binds a fixed Studio path and attempted tab to the signed successful/error response", async () => {
+    const { start, complete } = await fixture();
+    const nonce = "1".repeat(64);
+    const response = await start("?destination=studio&studioAttempt=" + nonce);
+    const state = new URL(response.headers.get("location")!).searchParams.get("state")!;
+    for (const result of [await complete(state), await complete(state, "error=access_denied")]) {
+      const url = new URL(result.headers.get("location")!);
+      expect(url.origin + url.pathname).toBe("https://office.example.invalid/studio");
+      const fragment = new URLSearchParams(url.hash.slice(1));
+      expect(fragment.get("studioAttempt")).toBe(nonce);
+      expect(fragment.has("token") || fragment.get("error") === "oauth_cancelled").toBe(true);
+    }
+  });
+  it("rejects arbitrary destinations, unbound attempts, and tampered error callbacks", async () => {
+    const { start, complete } = await fixture();
+    for (const query of ["?destination=https://outside.invalid", "?destination=studio",
+      "?studioAttempt=" + "1".repeat(64), "?destination=studio&studioAttempt=bad"]) {
+      expect((await start(query)).status).toBe(400);
+    }
+    expect((await complete("invalid", "error=access_denied&destination=studio")).status).toBe(400);
+    const office = await start();
+    const state = new URL(office.headers.get("location")!).searchParams.get("state")!;
+    const result = await complete(state, "code=fixture&destination=studio");
+    const url = new URL(result.headers.get("location")!);
+    expect(url.pathname).toBe("/app/");
+    expect(url.hash).not.toContain("studioAttempt");
+  });
+});

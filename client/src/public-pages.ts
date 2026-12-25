@@ -102,6 +102,7 @@ function landing(): string {
           </p>
           <div class="public-actions">
             <a class="public-primary" href="/app">Enter office</a>
+            <a class="public-secondary" href="/studio">Open Map Studio</a>
           </div>
           <div class="public-signal-row" aria-label="Presence signals">
             <span><b></b>Available</span>
