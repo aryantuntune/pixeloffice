@@ -243,7 +243,7 @@
 .ms-shell.ms-connecting main { grid-template-columns: minmax(0, 1fr); }
 .ms-shell [data-id="trip"] { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .ms-shell [data-id="trip-step"] { color: var(--mint); font-weight: 600; overflow-wrap: anywhere; max-height: 64px; overflow: auto; }
-.ms-shell .ms-floors {
+.ms-shell :is(.ms-floors, .ms-drafts) {
   margin: auto;
   width: min(440px, calc(100vw - 24px));
   max-width: none;
@@ -259,7 +259,7 @@
   overflow-wrap: anywhere;
   font: inherit;
 }
-.ms-floors::backdrop { background: #060912a6; }
+:is(.ms-floors, .ms-drafts)::backdrop { background: #060912a6; }
 .ms-floors .ms-floor-row, .ms-floors .ms-floor-nav {
   display: flex;
   align-items: center;
@@ -288,7 +288,7 @@
   .ms-shell [data-tool="floors"] span { display: none; }
 }
 @media (max-width: 560px) {
-  .ms-shell .ms-floors { padding: 16px; }
+  .ms-shell :is(.ms-floors, .ms-drafts) { padding: 16px; }
   .ms-shell [data-id="trip"] { gap: 4px; font-size: 12px; }
   .ms-shell .ms-tools [data-id="trip"] button { padding-inline: 6px; }
   .ms-shell.ms-connecting .ms-tools details { display: none; }
@@ -345,4 +345,39 @@
 }
 @media (max-width: 560px) {
   .ms-shell #ms-hint { max-height: 46px; }
+}
+
+/* Drafts stay in the same workspace as the inspector. */
+.ms-shell .ms-drafts { width: min(500px, calc(100vw - 24px)); }
+.ms-drafts .ms-draft-row {
+  display: flex; gap: 8px; flex-wrap: wrap; align-items: flex-end;
+  min-width: 0; padding-top: 14px;
+}
+.ms-drafts > .ms-draft-row:first-child { padding: 0; align-items: center; justify-content: space-between; }
+.ms-drafts > .ms-draft-row button { color: var(--secondary); background: transparent; }
+.ms-drafts > .ms-draft-row:last-child { border-top: 1px solid var(--line); margin-top: 18px; justify-content: space-between; }
+.ms-shell .ms-drafts h2 { font-size: 18px; }
+.ms-shell .ms-drafts h3 { color: var(--ink); margin-top: 18px; font-size: 16px; }
+.ms-shell .ms-drafts p { color: var(--secondary); margin-top: 7px; line-height: 1.45; font-size: 13px; }
+.ms-shell .ms-drafts .ms-temporary { margin: 16px 0 12px; padding: 10px 12px; border-radius: 7px; background: #392f20; color: #ffd59f; }
+.ms-shell .ms-drafts .ms-primary { color: #0c2b22; background: var(--mint); font-weight: 650; }
+.ms-shell .ms-drafts .ms-primary:enabled:hover { background: #98eacf; }
+.ms-shell .ms-drafts .ms-plan-id { font-size: 12px; user-select: text; white-space: pre-wrap; }
+.ms-draft-row label { min-width: min(100%, 150px); flex: 1; }
+.ms-shell .ms-drafts label { color: var(--secondary); font: inherit; font-size: 13px; }
+.ms-drafts label select { display: block; margin-top: 6px; width: 100%; }
+.ms-shell .ms-drafts form { display: block; margin-bottom: 0; }
+.ms-drafts form h3 { margin-bottom: 12px; }
+.ms-drafts p:empty { display: none; }
+.ms-shell .ms-drafts [role="alert"] { color: #ffb89c; }
+.ms-shell .ms-drafts [role="status"] { color: var(--mint); }
+.ms-shell.ms-preview button[data-tool="drafts"] { display: none; }
+@media (max-width: 560px) {
+  .ms-drafts .ms-draft-row label { flex-basis: 100%; }
+  .ms-drafts .ms-draft-row label + button { width: 100%; }
+}
+@media (max-width: 375px) {
+  .ms-shell .ms-brand svg { display: none; }
+  .ms-shell .ms-brand { white-space: nowrap; }
+  .ms-shell .ms-actions button { min-width: 38px; padding-inline: 6px; }
 }

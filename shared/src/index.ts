@@ -3,3 +3,4 @@ export * from "./protocol";
 export * from "./map";
 export * from "./building";
 export * from "./layout-revisions";
+export * from "./whiteboard-wire";

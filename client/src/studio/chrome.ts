@@ -8,6 +8,7 @@ const paths = {
   floors: "M3 21h18M5 21V5h14v16M9 5V2h6v3M9 9h2m2 0h2M9 13h2m2 0h2M10 21v-4h4v4",
   walls: "M3 5h18v14H3zM3 12h18M9 5v7m7-7v7m-4 0v7",
   layers: "m3 8 9-5 9 5-9 5zM3 12l9 5 9-5M3 16l9 5 9-5",
+  drafts: "M3 6V4h7l3 3h8v3M3 6v14h16l3-10H6L3 20",
   import: "M4 14v6h16v-6M12 3v13M6 9l6-6 6 6",
   export: "M4 14v6h16v-6M12 3v13M6 10l6 6 6-6",
   preview: "M2 12Q12-3 22 12 12 27 2 12ZM15 12a3 3 0 1 1-6 0 3 3 0 1 1 6 0Z",
@@ -42,6 +43,7 @@ export const shell = `
     <div class="ms-document"><strong data-id="name">Office layout</strong><span data-id="state">Local copy</span></div>
     <div class="ms-actions">
       <input hidden type="file" data-id="file" accept=".json,application/json">
+      ${tool("drafts", "Drafts", true)}
       ${tool("import", "Import JSON", true)}
       ${tool("export", "Export JSON", true)}
       ${tool("preview", "Preview", true)}
