@@ -220,6 +220,13 @@ export function createLogin(opts: LoginOptions): LoginHandle {
     }
     const actions = document.createElement("div");
     actions.className = "login-form";
+    if (view.kind === "company") {
+      subtitle.textContent = "Finish signing in using the new window. If you closed it, cancel here to try again.";
+      const cancel = button("Cancel sign-in", () => flow.cancelCompany(view), "login-secondary");
+      content.append(cancel);
+      cancel.focus({ preventScroll: true });
+      return;
+    }
     if (view.kind === "problem") {
       subtitle.textContent = view.message;
       const retry = button("Try again", () => flow.retry(view));
@@ -238,9 +245,18 @@ export function createLogin(opts: LoginOptions): LoginHandle {
       return;
     }
 
-    const { providers, guest } = methods;
+    const { providers, guest, company } = methods;
     subtitle.textContent = note ?? (providers.length ? "Sign in with your work account" : "Step into the office");
-    if (providers.length) {
+    if (company) {
+      if (company === "unavailable") {
+        subtitle.textContent = note ?? "Company sign-in is unavailable. You can still use another sign-in method.";
+      } else {
+        subtitle.textContent = note ?? "Your company’s sign-in page will open in a new window.";
+        actions.append(button(company === "email" ? "Continue with email" : "Continue with company SSO",
+          () => { void flow.company(view); }));
+      }
+    }
+    if (providers.length || company) {
       for (const provider of providers) {
         actions.append(button("Sign in with " + provider.label, () => flow.authorize(view, provider),
           "login-provider login-" + provider.id));

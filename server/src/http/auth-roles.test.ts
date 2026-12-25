@@ -5,6 +5,9 @@ import express from "express";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { S2C, type WelcomePayload } from "@pixeloffice/shared";
 import { buildAuthConfig, type AuthConfig } from "../auth/auth-config";
+import { companyId } from "../auth/company/identity";
+import { companyPolicy } from "../auth/company/registration";
+import { CompanySignIn } from "../auth/company/sign-in.service";
 import { DevAuthProvider } from "../auth/auth-provider";
 import { GreytHrAuthService } from "../auth/greythr/greythr-auth.service";
 import { JwtAuthProvider } from "../auth/jwt-auth.provider";
@@ -65,7 +68,10 @@ describe("deployment role grants across sign-in, protected HTTP and room welcome
     });
     const app = express();
     app.use(express.json());
-    app.use("/api/auth", createAuthRouter({ config, users, greytHrLogin: { service, subdomain: "example" } }));
+    // The two deployments share the test JWT verifier and role settings.
+    // Only the HR deployment mounts the exclusive employee sign-in mode.
+    app.use("/api/auth", createAuthRouter({ config, users }));
+    app.use("/hr-office", createAuthRouter({ config, users, greytHrLogin: { service, subdomain: "example" } }));
     app.get("/manage", createAdminGuard(config.jwt, config.authRequired), (_req, res) => { res.sendStatus(204); });
     server = createServer(app);
     await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
@@ -135,6 +141,45 @@ describe("deployment role grants across sign-in, protected HTTP and room welcome
     expect(body).not.toMatch(/google:Exact|microsoft:Admin|shared@|OFFICE_OWNER_IDS/);
   });
 
+  it("prevents ordinary OAuth entry when HR-only routes are enabled", async () => {
+    const info = await (await fetch(base + "/hr-office/config")).json();
+    expect(info.providers).toEqual([]);
+    expect(info.greythr.enabled).toBe(true);
+    for (const id of ["google", "microsoft"]) for (const action of ["login", "callback"]) {
+      const response = await fetch(base + "/hr-office/" + id + "/" + action, { redirect: "manual" });
+      expect(response.status).toBe(404);
+    }
+    expect(exchange).not.toHaveBeenCalled();
+  });
+
+  it("uses the exact company identity across protected HTTP, profile and welcome", async () => {
+    const issuer = "https://id.example.test";
+    config.roles = createRolePolicy({
+      ADMIN_EMAILS: email, OFFICE_OWNER_IDS: companyId(issuer, "Owner"), OFFICE_ADMIN_IDS: companyId(issuer, "Admin"),
+    });
+    for (const [source, subject, role] of [
+      [issuer, "Owner", "superadmin"], [issuer, "Admin", "admin"], [issuer, "owner", "member"],
+      ["https://different.example.test", "Owner", "member"],
+    ] as const) {
+      const registration = companyPolicy({
+        OIDC_ENABLED: "true", OIDC_ISSUER: source, OIDC_CLIENT_ID: "office", OIDC_CLIENT_SECRET: "fixture",
+        OIDC_ALLOWED_SUBJECTS: JSON.stringify([subject]), OAUTH_REDIRECT_BASE: "https://office.example.test",
+      }).registration!;
+      const service = new CompanySignIn({
+        auth: config, users, registration,
+        provider: { offer: async () => ({
+          authorizationUrl: source, redeem: async () => ({ id: companyId(source, subject), name: "Member", email }),
+        }) },
+      });
+      const { state, browser, proof } = (await service.start())!;
+      const response = await service.callback(state, browser, { code: "fixture" });
+      if (!response || !("ticket" in response)) throw new Error("Missing handoff");
+      const session = await service.finish(state, browser, proof, response.ticket);
+      await check(session!.token, role, true);
+    }
+    expect(await users.all()).toHaveLength(4);
+  });
+
   it("retains the legacy Microsoft profile without granting on a fallback ID or email", async () => {
     exchange.mockResolvedValueOnce({ name: "Example", email, subject: "Eligible" });
     await check(await login("microsoft", "Eligible"), "member", false);
@@ -173,7 +218,7 @@ describe("deployment role grants across sign-in, protected HTTP and room welcome
   ] as const)("preserves HR policy for %s with manager %s", async (address, manager, role) => {
     account.email = address;
     account.isManager = manager;
-    const response = await fetch(base + "/api/auth/greythr/login", {
+    const response = await fetch(base + "/hr-office/greythr/login", {
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ loginId: "Exact", password: "fixture", role: "superadmin" }),
     });
