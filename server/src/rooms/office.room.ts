@@ -575,12 +575,7 @@ export class OfficeRoom extends Room {
       // received before bootstrap can't repair an earlier captured roster.
       const at = Date.now();
       const floorId = snapshot.floorId ?? this.groundFloorId;
-      let meeting: MeetingInfo | null = null;
-      try {
-        meeting = container.calendar.getCurrentMeeting(snapshot.userId, at);
-      } catch {
-        // The optional calendar must not block delivery of the office.
-      }
+      const meeting = container.presence.welcomeMeeting(client.sessionId, at);
       const welcome: WelcomePayload = {
         self: { ...snapshot },
         confirmsMeetingSeats: true,
@@ -1081,19 +1076,13 @@ export class OfficeRoom extends Room {
     const now = Date.now();
     container.presence.activity(client.sessionId, now);
 
-    const userId = this.sessionUser.get(client.sessionId)?.userId;
-    if (!userId) return;
-    let meeting: MeetingInfo | null = null;
-    try {
-      // The meeting must currently apply to this user (stable id) and be active.
-      meeting = container.calendar.getCurrentMeeting(userId, now);
-    } catch {
-      meeting = null;
-    }
-    if (!meeting || meeting.id !== meetingId) return;
-
     const snap = this.players.get(client.sessionId);
-    if (!snap || !meeting.roomName) return;
+    if (!snap || this.joining.has(client.sessionId) || this.meetingSlots.spaceFor(client.sessionId) === meetingId) return;
+    const meeting = container.presence.meetingForJoin(client.sessionId, payload, now);
+    if (!meeting) {
+      this.unavailable(client, "This invitation changed or ended. Check the meeting details before joining.");
+      return;
+    }
     const floor = container.arrivals.meetingFloor(this.building, meeting, snap.floorId ?? this.groundFloorId);
     const index = this.meetingSlots.preview(meeting.id, client.sessionId);
     const seat = floor && container.arrivals.seat(

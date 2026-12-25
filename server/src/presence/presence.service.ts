@@ -14,6 +14,7 @@
 import { EventEmitter } from "node:events";
 import {
   PresenceState,
+  type JoinMeetingPayload,
   type MeetingInfo,
   type PresenceSource,
 } from "@pixeloffice/shared";
@@ -30,7 +31,8 @@ interface SessionRecord {
   trackedAt: number;
   lastState: PresenceState;
   lastSource: PresenceSource;
-  currentMeetingId: string | null;
+  /** Only the current offer, copied so an adapter cannot mutate it in place. */
+  offer?: Pick<MeetingInfo, "id" | "roomName" | "roomFloorId"> & { changed: boolean };
   /** Meeting ids the user EXPLICITLY clicked Join on (human agency). */
   joinedMeetingIds: Set<string>;
 }
@@ -46,7 +48,7 @@ export interface PresenceChange {
 /**
  * Emits:
  *   "change"          ({ sessionId, state, source })  — only on actual change
- *   "meeting-started" ({ sessionId, meeting })        — calendar meeting begins
+ *   "meeting-started" ({ sessionId, meeting })        — new or revised invitation
  *   "meeting-ended"   ({ sessionId, meetingId })      — calendar meeting ends
  */
 export class PresenceService extends EventEmitter {
@@ -72,7 +74,6 @@ export class PresenceService extends EventEmitter {
       trackedAt: nowMs,
       lastState: PresenceState.OFFLINE,
       lastSource: "SYSTEM",
-      currentMeetingId: null,
       joinedMeetingIds: new Set<string>(),
     });
   }
@@ -127,6 +128,51 @@ export class PresenceService extends EventEmitter {
     return { state: rec.lastState, source: rec.lastSource };
   }
 
+  private readMeeting(rec: SessionRecord, nowMs: number): MeetingInfo | null {
+    try {
+      return this.calendar.getCurrentMeeting(rec.userId, nowMs);
+    } catch {
+      return null;
+    }
+  }
+
+  private offer(rec: SessionRecord, meeting: MeetingInfo | null, notify: boolean) {
+    const previous = rec.offer;
+    if (!meeting) {
+      rec.offer = undefined;
+      if (notify && previous) this.emit("meeting-ended", { sessionId: rec.sessionId, meetingId: previous.id });
+      return;
+    }
+    const { id, roomName, roomFloorId } = meeting;
+    if (previous?.id === id && previous.roomName === roomName && previous.roomFloorId === roomFloorId) return;
+    rec.offer = { id, roomName, roomFloorId, changed: previous?.id === id };
+    if (notify) this.emit("meeting-started", { sessionId: rec.sessionId, meeting });
+  }
+
+  /** WELCOME can offer a running all-hands without changing the newcomer's status. */
+  welcomeMeeting(sessionId: string, nowMs: number): MeetingInfo | null {
+    const rec = this.records.get(sessionId);
+    if (!rec) return null;
+    const meeting = this.readMeeting(rec, nowMs);
+    this.offer(rec, meeting, false);
+    return meeting;
+  }
+
+  /** Recheck the adapter at click time, including changes between presence
+   * ticks. A refresh is never itself permission to use the new destination. */
+  meetingForJoin(sessionId: string, request: JoinMeetingPayload, nowMs: number): MeetingInfo | null {
+    const rec = this.records.get(sessionId);
+    const seen = rec?.offer;
+    if (!rec || !seen || seen.id !== request.meetingId) return null;
+    const current = this.readMeeting(rec, nowMs);
+    if (!current || current.id !== seen.id) return null;
+    this.offer(rec, current, true);
+    if (rec.offer !== seen || !current.roomName) return null;
+    const legacy = request.roomName === undefined && request.roomFloorId === undefined;
+    if (legacy) return seen.changed ? null : current;
+    return request.roomName === seen.roomName && request.roomFloorId === seen.roomFloorId ? current : null;
+  }
+
   /**
    * Resolve presence for every tracked session. Emits "change" on change and
    * meeting start/end transitions. The calendar call is wrapped in try/catch:
@@ -134,21 +180,8 @@ export class PresenceService extends EventEmitter {
    */
   tick(nowMs: number): void {
     for (const rec of this.records.values()) {
-      let meeting: MeetingInfo | null = null;
-      try {
-        // Meetings target the STABLE user identity (not the ephemeral
-        // sessionId) so a real calendar adapter is a drop-in replacement.
-        meeting = this.calendar.getCurrentMeeting(rec.userId, nowMs);
-      } catch {
-        meeting = null; // degrade gracefully
-      }
-
-      // An "everyone" meeting already in progress when a user joins does not
-      // silently flip their presence to IN_MEETING (human agency) — ignore it
-      // until they explicitly Join. A specific invite always applies.
-      if (meeting && !this.meetingApplies(rec, meeting)) {
-        meeting = null;
-      }
+      const meeting = this.readMeeting(rec, nowMs);
+      const applies = !!meeting && this.meetingApplies(rec, meeting);
 
       let inBreakEvent = false;
       try {
@@ -160,24 +193,16 @@ export class PresenceService extends EventEmitter {
       const result = resolvePresence({
         connected: true,
         manualStatus: rec.manualStatus,
-        inMeeting: meeting !== null,
+        inMeeting: applies,
         inBreakEvent,
         lastActivityAt: rec.lastActivityAt,
         now: nowMs,
         awayTimeoutMs: this.awayTimeoutMs,
       });
 
-      // Meeting start/end detection per session.
-      const newMeetingId = meeting ? meeting.id : null;
-      if (newMeetingId !== rec.currentMeetingId) {
-        const previous = rec.currentMeetingId;
-        rec.currentMeetingId = newMeetingId;
-        if (newMeetingId && meeting) {
-          this.emit("meeting-started", { sessionId: rec.sessionId, meeting });
-        } else if (previous) {
-          this.emit("meeting-ended", { sessionId: rec.sessionId, meetingId: previous });
-        }
-      }
+      // Keep an already advertised all-hands current even when the newcomer
+      // has not explicitly joined and it does not drive their presence.
+      this.offer(rec, applies || meeting?.id === rec.offer?.id ? meeting : null, true);
 
       if (result.state !== rec.lastState || result.source !== rec.lastSource) {
         rec.lastState = result.state;

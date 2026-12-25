@@ -134,6 +134,37 @@ describe("GoogleCalendarAdapter — filtering", () => {
     expect(imported.getCurrentMeeting(USER, NOW)).toMatchObject({ roomName: "Cabin NW", roomFloorId: "floor-1" });
   });
 
+  it("never treats an edited or malformed office marker as a generic invitation", async () => {
+    const plan = buildDefaultBuilding();
+    const meetingRooms = new OfficeMeetingRooms(() => plan);
+    const floorId = "floor-2";
+    const location = "PixelOffice - Meeting Room C";
+    const marker = (pixelOfficeFloorId: unknown) => ({ shared: { pixelOfficeFloorId } });
+    const marked = { ...live, extendedProperties: marker(floorId) };
+    let current: unknown = { ...marked, location };
+    const a = adapter(makeFetch({ events: () => eventsBody([current]) }).fetchImpl, tokens, { meetingRooms });
+    const poll = async (event: unknown) => {
+      current = event;
+      await a.refreshUser(USER);
+      return a.getCurrentMeeting(USER, NOW);
+    };
+    const exact = { roomName: "Meeting Room C", roomFloorId: floorId };
+    expect(await poll(current)).toMatchObject(exact);
+    for (const event of [
+      marked, { ...marked, location: "Home" }, { ...marked, location: "PixelOffice - " },
+      ...[null, undefined, "", 1, ["floor-2"], "absent"].map(value => ({
+        ...live, location, extendedProperties: marker(value),
+      })),
+    ]) {
+      const meeting = await poll(event);
+      expect(meeting?.roomName).toBe("");
+      expect(meeting?.roomFloorId).toBeUndefined();
+    }
+    expect(await poll({ ...marked, location })).toMatchObject(exact);
+    expect(await poll({ ...live, location })).toMatchObject(exact); // legacy, unique name
+    expect(await poll({ ...live, location: "Home" })).toMatchObject({ roomName: "Cabin NW", roomFloorId: "floor-1" });
+  });
+
   it("drops status=cancelled", async () => {
     const a = await refreshWith([{ ...live, status: "cancelled" }]);
     expect(a.getCurrentMeeting(USER, NOW)).toBeNull();

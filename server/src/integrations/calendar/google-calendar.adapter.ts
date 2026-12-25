@@ -397,11 +397,15 @@ export class GoogleCalendarAdapter implements CalendarAdapter {
     const prefix = "PixelOffice - ";
     const calendarOnly = { roomName: "" };
     if (!rooms || event.location === "PixelOffice") return calendarOnly;
+    const shared = event.extendedProperties?.shared;
+    const marked = shared != null && Object.hasOwn(shared, "pixelOfficeFloorId");
+    const floorId = shared?.pixelOfficeFloorId;
+    if (marked && (typeof floorId !== "string" || !floorId.trim())) return calendarOnly;
     if (typeof event.location === "string" && event.location.startsWith(prefix)) {
       const name = event.location.slice(prefix.length);
-      const floorId = event.extendedProperties?.shared?.pixelOfficeFloorId;
       return (name && rooms.choose(name, floorId, 1)) || calendarOnly;
     }
+    if (marked) return calendarOnly;
     return rooms.choose(undefined, undefined, 1) ?? calendarOnly;
   }
 

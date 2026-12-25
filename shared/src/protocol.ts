@@ -103,6 +103,10 @@ export interface JoinEventPayload {
 
 export interface JoinMeetingPayload {
   meetingId: string;
+  /** Echo the rendered destination. Legacy ID-only joins are safe only while
+   * the advertised destination for this meeting has never changed. */
+  roomName?: string;
+  roomFloorId?: string;
 }
 
 /** Edit the sender's own profile; each field optional, only valid ones apply. */

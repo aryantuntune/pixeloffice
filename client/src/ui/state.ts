@@ -156,8 +156,10 @@ export class Store {
   }
 
   setMeeting(meeting: MeetingInfo | null): void {
+    // Calendar edits for the same ID update the offer only. Leave still
+    // refers to the seat the server previously confirmed.
+    if (!meeting || this.state.myMeeting?.id !== meeting.id) this.state.joinedMeeting = false;
     this.state.myMeeting = meeting;
-    this.state.joinedMeeting = false;
     this.emit();
   }
 

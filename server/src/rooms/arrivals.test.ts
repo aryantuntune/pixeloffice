@@ -168,10 +168,10 @@ describe("office admission, crossings and explicit seating", () => {
 
   it("keeps the original home floor, rechecks a claimed seat and ignores a stale Leave", async () => {
     activate(plan);
-    const { client, snap, send } = await join();
-    const original = { x: snap.x, y: snap.y };
     const current = meeting("Cabin NW");
     vi.spyOn(container.calendar, "getCurrentMeeting").mockReturnValue(current);
+    const { client, snap, send } = await join();
+    const original = { x: snap.x, y: snap.y };
     room["handleJoinMeeting"](client, { meetingId: current.id });
     expect(snap.floorId).toBe(middle.id);
     expect(send).toHaveBeenCalledWith(S2C.MEETING_SEAT, { meetingId: current.id, joined: true });
@@ -187,13 +187,70 @@ describe("office admission, crossings and explicit seating", () => {
     expect(room["homeSeat"].get(client.sessionId)).toEqual({ floorId: main.id, ...original });
   });
 
-  it("retires A on a direct A to B calendar transition and ignores delayed Leave(A)", async () => {
+  it("rejects delayed Join across same-ID floor changes and keeps a confirmed seat until Leave", async () => {
+    const roomName = "Atlas";
+    for (const [floor, old] of [[middle, "Cabin NW"], [main, "Meeting Room A"]] as const) {
+      floor.areas.find(a => a.name === old)!.name = roomName;
+      floor.anchors[roomName] = floor.anchors[old];
+      delete floor.anchors[old];
+    }
+    activate(plan);
+    let current: MeetingInfo = { ...meeting(roomName), roomFloorId: middle.id };
+    vi.spyOn(container.calendar, "getCurrentMeeting").mockImplementation(() => current);
     const { client, snap, send } = await join();
+    const original = { ...snap };
+    const meetingId = current.id;
+    const before = { meetingId, roomName, roomFloorId: middle.id };
+    const after = { ...before, roomFloorId: main.id };
+    const mark = vi.spyOn(container.presence, "markMeetingJoined");
+
+    // The old location was offered at WELCOME. The adapter changed just
+    // before the click, while the next presence tick is still pending.
+    current = { ...current, roomFloorId: main.id };
+    room["handleJoinMeeting"](client, before);
+    expect(send).toHaveBeenCalledWith(S2C.MEETING_STARTED, { meeting: current });
+    expect(send).toHaveBeenCalledWith(S2C.TOAST, expect.anything());
+    container.presence.tick(Date.now());
+    for (const stale of [before, { meetingId }, { meetingId, roomName }, { ...after, roomName: "Old" }]) {
+      room["handleJoinMeeting"](client, stale);
+    }
+    expect(send.mock.calls.filter(([type]) => type === S2C.MEETING_STARTED)).toHaveLength(1);
+    expect(send).not.toHaveBeenCalledWith(S2C.MEETING_SEAT, expect.anything());
+    expect(send).not.toHaveBeenCalledWith(S2C.PLAYER_TELEPORTED, expect.anything());
+    expect(snap).toEqual(original);
+    expect(snap.presence).toBe(PresenceState.AVAILABLE);
+    expect(mark).not.toHaveBeenCalled();
+    expect(room["meetingSlots"].spaceFor(client.sessionId)).toBeUndefined();
+
+    room["handleJoinMeeting"](client, after);
+    expect(mark).toHaveBeenCalledOnce();
+    expect(send).toHaveBeenCalledWith(S2C.MEETING_SEAT, { meetingId, joined: true });
+    expect(snap).toMatchObject({ floorId: main.id, ...main.anchors[roomName][0] });
+    const seated = { ...snap };
+    send.mockClear();
+    current = { ...current, roomFloorId: middle.id };
+    container.presence.tick(Date.now());
+    room["handleJoinMeeting"](client, before); // duplicate, already seated
+    expect(send.mock.calls).toEqual([[S2C.MEETING_STARTED, { meeting: current }]]);
+    send.mockClear();
+    current = { ...current, roomName: "", roomFloorId: undefined };
+    container.presence.tick(Date.now());
+    expect(send.mock.calls).toEqual([[S2C.MEETING_STARTED, { meeting: current }]]);
+    expect(room["meetingSlots"].spaceFor(client.sessionId)).toBe(meetingId);
+    expect(snap).toEqual(seated);
+    room["handleLeaveMeeting"](client, meetingId);
+    expect(room["meetingSlots"].spaceFor(client.sessionId)).toBeUndefined();
+    expect(send).toHaveBeenCalledWith(S2C.MEETING_SEAT, { meetingId, joined: false });
+    expect(snap).toMatchObject({ floorId: main.id, x: original.x, y: original.y });
+  });
+
+  it("retires A on a direct A to B calendar transition and ignores delayed Leave(A)", async () => {
     const a = meeting("Cabin NW");
     const b = { ...meeting("Meeting Room A"), id: "next", startTime: a.endTime, endTime: a.endTime + 60_000 };
     vi.spyOn(container.calendar, "getCurrentMeeting").mockImplementation((_user, now) =>
       now < b.startTime ? a : b,
     );
+    const { client, snap, send } = await join();
     room["handleJoinMeeting"](client, { meetingId: a.id });
     expect(room["meetingSlots"].spaceFor(client.sessionId)).toBe(a.id);
     expect(snap.floorId).toBe(middle.id);
@@ -210,9 +267,9 @@ describe("office admission, crossings and explicit seating", () => {
   });
 
   it("releases a meeting seat even if the former home floor has gone", async () => {
-    const { client, snap, send } = await join();
     const current = meeting("Cabin NW");
     vi.spyOn(container.calendar, "getCurrentMeeting").mockReturnValue(current);
+    const { client, snap, send } = await join();
     room["handleJoinMeeting"](client, { meetingId: current.id });
     activate({ ...plan, floors: [lobby, middle], entryFloorId: lobby.id });
     const before = { ...snap };
@@ -227,9 +284,9 @@ describe("office admission, crossings and explicit seating", () => {
   it.each([
     ["Cabin NW", "floor-2"], ["Cabin NW", "removed"], ["Coffee Area", "floor-2"],
   ])("never seats an invitation for %s on the wrong floor or in another kind of area (%s)", async (name, roomFloorId) => {
-    const { client, snap, send } = await join();
     const current = { ...meeting(name), roomFloorId };
     vi.spyOn(container.calendar, "getCurrentMeeting").mockReturnValue(current);
+    const { client, snap, send } = await join();
     const before = { ...snap };
     room["handleJoinMeeting"](client, { meetingId: current.id });
     expect(snap).toEqual(before);
@@ -238,9 +295,9 @@ describe("office admission, crossings and explicit seating", () => {
   });
 
   it.each(["Meeting Room A", "removed room"])("does not join an unavailable meeting in %s", async name => {
-    const { client, snap, send } = await join();
     const current = meeting(name);
     vi.spyOn(container.calendar, "getCurrentMeeting").mockReturnValue(current);
+    const { client, snap, send } = await join();
     const mark = vi.spyOn(container.presence, "markMeetingJoined");
     main.anchors["Meeting Room A"].forEach((p, i) => occupy(main, p, "chair" + i));
     const before = { ...snap };

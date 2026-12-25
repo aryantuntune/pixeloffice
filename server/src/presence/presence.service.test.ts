@@ -101,6 +101,64 @@ describe("PresenceService — meeting start/end detection", () => {
   });
 });
 
+describe("PresenceService — current invitation", () => {
+  it("requires an advertised offer, refreshes edited rooms once and never joins calendar-only offers", () => {
+    const { cal, svc, started, ended } = setup();
+    svc.track("s1", "u1", NOW);
+    const request = { meetingId: "m1" };
+    const first = meeting(request.meetingId);
+    cal.current = first;
+    const join = (roomName?: string) => svc.meetingForJoin("s1", { ...request, roomName }, NOW);
+    expect(join()).toBeNull(); // nothing advertised
+    svc.tick(NOW);
+    expect(join()).toBe(first); // legacy clients can act on an unchanged offer
+    const old = first.roomName;
+    first.roomName = "Renamed"; // adapter mutates the same object
+    svc.tick(NOW);
+    svc.tick(NOW);
+    expect(started).toHaveLength(2);
+    expect(join(old)).toBeNull();
+    expect(join()).toBeNull();
+    expect(join(first.roomName)).toBe(first);
+    cal.current = { ...first, roomName: "" };
+    svc.tick(NOW);
+    expect(started).toHaveLength(3);
+    expect(join(first.roomName)).toBeNull();
+    expect(join("")).toBeNull();
+    expect(ended).toEqual([]);
+    cal.current = first;
+    svc.tick(NOW);
+    expect(started).toHaveLength(4);
+    expect(join()).toBeNull();
+    expect(join(first.roomName)).toBe(first);
+    cal.throwIt = true;
+    expect(join(first.roomName)).toBeNull();
+    svc.tick(NOW);
+    expect(ended).toEqual([{ sessionId: "s1", meetingId: "m1" }]);
+    svc.untrack("s1");
+    expect(svc.welcomeMeeting("s1", NOW)).toBeNull();
+    expect(join(first.roomName)).toBeNull();
+  });
+
+  it("refreshes a running all-hands sent in WELCOME only for sessions offered it", () => {
+    const { cal, svc, started, ended } = setup();
+    cal.current = { ...meeting("live"), startTime: NOW - 5000, roomFloorId: "a" };
+    svc.track("s1", "u1", NOW);
+    svc.track("s2", "u2", NOW);
+    expect(svc.welcomeMeeting("s1", NOW)).toEqual(cal.current);
+    svc.tick(NOW);
+    expect(started).toEqual([]);
+    cal.current = { ...cal.current, roomFloorId: "b" };
+    svc.tick(NOW);
+    expect(started).toEqual([{ sessionId: "s1", meeting: cal.current }]);
+    expect(svc.getPresence("s1")?.state).toBe(PresenceState.AVAILABLE);
+    expect(svc.getPresence("s2")?.state).toBe(PresenceState.AVAILABLE);
+    cal.current = null;
+    svc.tick(NOW);
+    expect(ended).toEqual([{ sessionId: "s1", meetingId: "live" }]);
+  });
+});
+
 describe("PresenceService — 'everyone' meeting does not auto-catch a newcomer (human agency)", () => {
   function everyoneMeeting(id: string, startTime: number): MeetingInfo {
     return { id, title: id, startTime, endTime: startTime + 60_000, participantIds: [], roomName: "Meeting Room C" };
