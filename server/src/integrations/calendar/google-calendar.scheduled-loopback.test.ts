@@ -88,7 +88,7 @@ async function redisPeer() {
   };
 }
 
-async function providerPeer() {
+async function providerPeer(onEvent: () => void) {
   const sockets = new Set<Socket>();
   let token = 0, events = 0, unexpected = 0;
   const server = createHttpPeer((req, res) => {
@@ -102,6 +102,10 @@ async function providerPeer() {
       });
     } else if (req.method === "GET" && pathname === "/calendar/v3/calendars/primary/events") {
       events++;
+      // Stop at the actual owned request receipt, before replying, so a
+      // busy test runner cannot admit an unrelated next timer tick while
+      // the assertion loop is waiting to observe an already-finished round.
+      onEvent();
       res.writeHead(200, { "Content-Type": "application/json" });
       res.end('{"items":[]}');
     } else {
@@ -132,7 +136,7 @@ it("one actual scheduled grant census survives many ticks/stop/restart; stale re
   let calendar: GoogleCalendarAdapter | undefined;
   let externalAttempts = 0;
   try {
-    provider = await providerPeer();
+    provider = await providerPeer(() => calendar?.stop());
     const origin = provider.origin;
     store = await createGrantConnection({ REDIS_URL: redis.url });
     expect(store).not.toBeNull();
