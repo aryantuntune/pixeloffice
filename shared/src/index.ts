@@ -4,3 +4,4 @@ export * from "./map";
 export * from "./building";
 export * from "./layout-revisions";
 export * from "./meeting-recipients";
+export * from "./whiteboard-wire";
