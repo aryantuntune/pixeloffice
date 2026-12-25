@@ -64,6 +64,16 @@ const RedisWithLifecycleOptions = Redis as unknown as new (
   lifecycle: RedisOptions, url: string, defaults: RedisOptions,
 ) => Redis;
 
+// ioredis 5.11.1's optional socketTimeout uses an application timer which
+// disconnect()/close() do not cancel. There is no public cancellation API.
+// Fence only that retired owner's watchdog method and timer, including
+// late partial replies whose driver data callback would otherwise rearm it.
+// Active options and command queue/reconnect behavior remain untouched.
+type IoredisSocketWatchdog = {
+  socketTimeoutTimer?: NodeJS.Timeout;
+  setSocketTimeout(): void;
+};
+
 /**
  * Owns one connection and its startup selection/terminal close. Construct via
  * fromEnv(); callers fall back only before selecting a grant backend.
@@ -131,6 +141,18 @@ export class RedisStore {
     return this.startup;
   }
 
+  private retireSocketWatchdog(): void {
+    const driver = this.client as unknown as IoredisSocketWatchdog;
+    // The pinned driver's once-data callback may call this method again
+    // after disconnect, especially if a half-open peer sends a partial reply.
+    // Install an instance-only terminal fence before canceling its timer.
+    driver.setSocketTimeout = () => {};
+    if (driver.socketTimeoutTimer !== undefined) {
+      clearTimeout(driver.socketTimeoutTimer);
+      driver.socketTimeoutTimer = undefined;
+    }
+  }
+
   /**
    * Terminal ownership retirement; failed, unselected candidates have never
    * been given to a grant consumer, so no polite QUIT is necessary. Disable
@@ -138,8 +160,11 @@ export class RedisStore {
    * finite, but physical closure is not synchronous.
    */
   discard(): void {
-    if (this.state === "retired") return;
+    const alreadyRetired = this.state === "retired";
     this.state = "retired";
+    // Even a driver already reporting "end" can retain a referenced timer.
+    this.retireSocketWatchdog();
+    if (alreadyRetired) return;
     this.cancelStartup?.();
     if (this.client.status === "end") return;
     try {

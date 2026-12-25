@@ -168,6 +168,23 @@ describe("startup probe and terminal close ownership", () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
+  it("also clears the exact lingering driver watchdog when the raw client already reports end", () => {
+    const h = held();
+    const driver = h.driver as unknown as { socketTimeoutTimer?: NodeJS.Timeout; setSocketTimeout(): void };
+    const original = driver.setSocketTimeout;
+    driver.socketTimeoutTimer = setTimeout(() => {}, 600_000);
+    h.driver.status = "end";
+    h.store.discard();
+    expect(h.disconnect).not.toHaveBeenCalled();
+    expect(driver.socketTimeoutTimer).toBeUndefined();
+    expect(driver.setSocketTimeout).not.toBe(original);
+    // A late data callback would normally call the raw method again.
+    driver.setSocketTimeout();
+    expect(vi.getTimerCount()).toBe(0);
+    h.store.discard();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it("an unready selected connection retires without waiting for a reconnect or QUIT", async () => {
     const h = held();
     const selection = h.store.health();
@@ -190,7 +207,7 @@ describe("locked ioredis lifecycle option precedence", () => {
     "rediss://fixture-user:fixture-password@[::1]:6381/4?connectionName=fixture&family=6",
     "/run/fixture-local.sock?db=5&connectionName=fixture",
   ])("pins lifecycle options without changing other driver URL settings", url => {
-    const attempted = url + "&disconnectTimeout=600000&retryStrategy=none&lazyConnect=0&enableOfflineQueue=false&autoResendUnfulfilledCommands=false&maxRetriesPerRequest=9";
+    const attempted = url + "&disconnectTimeout=600000&retryStrategy=none&lazyConnect=0&enableOfflineQueue=false&autoResendUnfulfilledCommands=false&maxRetriesPerRequest=9&socketTimeout=600000";
     const legacy = new Redis(attempted, { lazyConnect: true, enableReadyCheck: false, maxRetriesPerRequest: 1, retryStrategy: redisRetryStrategy });
     const store = new RedisStore({ url: attempted });
     try {
