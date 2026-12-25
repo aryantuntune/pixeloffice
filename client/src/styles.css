@@ -2120,6 +2120,38 @@ body:not(.office-route) #login-root {
   animation: card-rise 0.5s var(--ease) both;
 }
 
+#login-root .login-card {
+  max-height: calc(100vh - 24px);
+  max-height: calc(100dvh - 24px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
+#login-root .login-subtitle { line-height: 1.55; margin: 10px 0 20px; }
+#login-root .login-submit { min-height: 44px; }
+#login-root .login-secondary, #login-root .login-provider {
+  border: 1px solid var(--border);
+  background: var(--panel-2);
+  color: var(--text);
+  box-shadow: none;
+  letter-spacing: 0;
+  margin: 0;
+}
+#login-root .login-google { background: #e8eef5; color: #152030; }
+#login-root .login-microsoft { background: #293950; color: #fff; }
+#login-root :focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+#login-root .login-swatches { gap: 6px; }
+@media (max-height: 600px), (max-width: 380px) {
+  #login-root .login-card { padding: 20px 16px; }
+  #login-root .login-form { gap: 10px; }
+  #login-root .login-title { font-size: 25px; }
+  #login-root .login-subtitle { margin: 6px 0 14px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  #login-root::before, #login-root::after, #login-root .login-card,
+  #login-root .login-swatch.selected { animation: none; }
+}
+
 @keyframes card-rise {
   from { opacity: 0; transform: translateY(16px) scale(0.98); }
   to   { opacity: 1; transform: translateY(0) scale(1); }

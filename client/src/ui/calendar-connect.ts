@@ -14,17 +14,9 @@
 // and the office keeps working unchanged. Integrations are optional.
 // ---------------------------------------------------------------------------
 
-import { readStoredToken } from "./login";
-
-/** Attach the OAuth bearer token when one exists so status/disconnect work under
- *  AUTH_REQUIRED (requireAuth rejects token-less requests). On the dev path no
- *  token exists and the header is omitted. Mirrors attendance.ts / admin.ts. */
-function authHeaders(base: Record<string, string> = {}): Record<string, string> {
-  const token = readStoredToken();
-  return token ? { ...base, Authorization: `Bearer ${token}` } : { ...base };
-}
-
 export interface MountCalendarConnectOptions {
+  /** Capture the owning room's token once. Never read another tab identity. */
+  token?: string;
   /** Base URL of the server REST API, e.g. "http://localhost:2567". */
   fetchBase: string;
   /** Returns the live Colyseus sessionId (resolved server-side to the user). */
@@ -51,6 +43,8 @@ export function mountCalendarConnect(
   opts: MountCalendarConnectOptions,
 ): CalendarConnectHandle {
   const fetchFn = opts.fetchFn ?? ((...a: Parameters<typeof fetch>) => fetch(...a));
+  const authHeaders = (headers: Record<string, string> = {}) =>
+    opts.token ? { ...headers, Authorization: "Bearer " + opts.token } : headers;
   const base = opts.fetchBase.replace(/\/+$/, "");
 
   // Root starts hidden; revealed only after a successful (non-404) status fetch.

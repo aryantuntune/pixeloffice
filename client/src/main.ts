@@ -57,7 +57,8 @@ import {
   type Department,
 } from "@pixeloffice/shared";
 import { FloorSyncController, networkCheck } from "./floor-sync";
-import { Connection, serverHttpBase } from "./net/connection";
+import type { ExitReason } from "./auth/sign-in";
+import { Connection, isRejectedJoin, serverHttpBase } from "./net/connection";
 import { createOfficeGame, type OfficeGameHandle } from "./game";
 import { Store } from "./ui/state";
 import { onFloor } from "./floor-display";
@@ -66,8 +67,6 @@ import { FloorView, fetchBuilding } from "./floor-view";
 import {
   createLogin,
   persistLoginProfile,
-  readStoredToken,
-  clearStoredToken,
   type JoinSubmission,
 } from "./ui/login";
 import { ProfileEditor } from "./ui/profile";
@@ -115,12 +114,7 @@ hudRoot.appendChild(bottomLeftStack);
 const toasts = new Toasts(hudRoot);
 const banner = mountConnectionBanner(hudRoot);
 
-// Returning from the Google Calendar OAuth flow lands here with
-// `#calendar=connected` in the URL fragment (mirrors login.ts's #token handling,
-// but kept here so login.ts stays untouched). Strip the fragment immediately so
-// it never lingers in the address bar/history, then toast once the HUD exists.
-// Note: login.ts's consumeAuthFragment only acts on #token=/#error= and leaves
-// an unrelated #calendar= fragment intact, so this read is not racy.
+// Strip Calendar consent separately from the sign-in return before mounting the card.
 function consumeCalendarFragment(): boolean {
   const hash = location.hash.startsWith("#") ? location.hash.slice(1) : location.hash;
   if (!hash) return false;
@@ -243,23 +237,31 @@ async function start(opts: JoinSubmission): Promise<void> {
   // A relogin (after going offline) builds a fresh Connection; close the old one
   // so its retained handlers/room/client do not linger across cycles.
   floorSync.reset();
-  activeConn?.close();
+  const previous = activeConn;
+  activeConn = null;
+  previous?.close();
   const conn = new Connection();
   const attendanceReview = { required: false };
   activeConn = conn;
 
-  // Banner reflects every state change; login only returns when truly offline.
-  conn.onState((state) => {
+  // Detach this owner before close() can synchronously notify listeners.
+  function finish(reason: ExitReason, linkedHr = false) {
+    if (activeConn !== conn) return;
+    activeConn = null;
+    conn.close();
+    banner.setState("connecting");
+    floorSync.reset(false);
+    teardown();
+    login.recover(reason, opts.token, linkedHr);
+  }
+
+  conn.onState(state => {
     if (conn !== activeConn) return;
+    if (state === "offline") return finish(conn.authRejected ? "rejected" : "interrupted");
     banner.setState(state);
     if (state === "reconnecting") {
       attendance?.destroy();
       attendance = null;
-    }
-    if (state === "offline") {
-      floorSync.reset(false);
-      teardown();
-      login.show();
     }
   });
 
@@ -268,16 +270,15 @@ async function start(opts: JoinSubmission): Promise<void> {
   let bootAttempt = 0;
   conn.on<WelcomePayload>(S2C.WELCOME, (welcome) => {
     const attempt = ++bootAttempt;
-    void boot(conn, welcome, attendanceReview, opts.token).catch((err) => {
+    void boot(conn, welcome, attendanceReview, () => finish("logout", welcome.self.userId.startsWith("greythr:")), opts.token).catch(() => {
       if (attempt !== bootAttempt || conn !== activeConn || conn.connectionState !== "online" ||
         conn.sessionId !== welcome.self.sessionId) return;
-      conn.close();
-      login.showError(serverDownMessage(err));
+      finish("interrupted");
     });
   });
 
-  conn.onError((code, message) => {
-    toasts.show(`Connection error (${code})${message ? `: ${message}` : ""}`, "broadcast");
+  conn.onError(() => {
+    if (conn === activeConn && conn.connectionState === "online") toasts.show("Office connection interrupted.", "broadcast");
   });
   // Transient drops are handled by the banner (Reconnecting…). Do NOT show the
   // login screen here — that is driven by the "offline" state above.
@@ -304,11 +305,11 @@ async function start(opts: JoinSubmission): Promise<void> {
   try {
     await conn.connect(opts, opts.token);
   } catch (err) {
-    login.showError(serverDownMessage(err));
+    finish(isRejectedJoin(err) ? "rejected" : "interrupted");
   }
 }
 
-async function boot(conn: Connection, welcome: WelcomePayload, attendanceReview: { required: boolean }, token?: string): Promise<void> {
+async function boot(conn: Connection, welcome: WelcomePayload, attendanceReview: { required: boolean }, logout: () => void, token?: string): Promise<void> {
   if (conn !== activeConn) return;
   // On a reconnect welcome the sessionId changed: tear down the old game/HUD
   // and rebuild from the authoritative welcome (rare path — clarity over micro-
@@ -384,7 +385,7 @@ async function boot(conn: Connection, welcome: WelcomePayload, attendanceReview:
         conn.send(C2S.UPDATE_PROFILE, draft);
         // Keep reconnects + the next session in sync with the edit.
         conn.updateJoinProfile(draft);
-        persistLoginProfile(draft);
+        persistLoginProfile(draft, !!token);
         // Optimistic local apply; the server also broadcasts PLAYER_UPDATED.
         if (localStore.get().floor) localGame.updatePlayer(self.sessionId, draft);
       },
@@ -392,26 +393,9 @@ async function boot(conn: Connection, welcome: WelcomePayload, attendanceReview:
         if (activeConn !== conn || store !== localStore) return;
         if (studio.current?.dirty && !confirm("Signing out discards your local map edits. Sign out anyway?")) return;
         forgetLegacyHrLogin();
-        attendance?.destroy();
-        attendance = null;
         studio.clear();
-        disposeAdmin();
         floorSync.reset();
-        void (async () => {
-          // End the real greytHR session server-side (best-effort), then drop
-          // the local token and return to the sign-in screen.
-          const token = readStoredToken();
-          try {
-            await fetch(`${serverHttpBase()}/api/auth/greythr/logout`, {
-              method: "POST",
-              headers: token ? { Authorization: `Bearer ${token}` } : {},
-            });
-          } catch {
-            /* best-effort: still sign out locally */
-          }
-          clearStoredToken();
-          conn.close(); // "offline" -> teardown + login screen
-        })();
+        logout();
       },
     });
   }
@@ -494,6 +478,7 @@ async function boot(conn: Connection, welcome: WelcomePayload, attendanceReview:
     calendarConnect = mountCalendarConnect(bottomLeftStack, {
       fetchBase: serverHttpBase(),
       getSessionId: liveSessionId,
+      token,
     });
   } else {
     void calendarConnect.refresh();
@@ -848,13 +833,7 @@ function teardown(): void {
   teardownSession();
 }
 
-function serverDownMessage(err: unknown): string {
-  const msg = err instanceof Error ? err.message : String(err);
-  if (/refused|failed|network|ECONNREFUSED|WebSocket/i.test(msg)) {
-    return "Could not reach the office server. Is it running on :2567?";
-  }
-  return msg || "Could not join the office.";
-}
+
 }
 
 // Run on public pages too, before a redirect or session restore can skip the form.

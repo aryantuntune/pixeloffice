@@ -1,0 +1,105 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ErrorCode } from "colyseus.js";
+import { Connection, isRejectedJoin } from "./connection";
+
+const join = vi.hoisted(() => vi.fn());
+vi.mock("colyseus.js", async importOriginal => ({
+  ...await importOriginal<typeof import("colyseus.js")>(),
+  Client: class { joinOrCreate = join; },
+}));
+
+const profile = { name: "Person", department: "Design", avatarId: "ruby" } as const;
+
+function room(sessionId: string) {
+  let drop!: (code: number) => void;
+  let error!: (code: number) => void;
+  return {
+    sessionId, leave: vi.fn(), onMessage: vi.fn(),
+    onLeave(callback: typeof drop) { drop = callback; },
+    onError(callback: typeof error) { error = callback; },
+    disconnect: () => drop(1006), fail: () => error(123),
+  };
+}
+
+beforeEach(() => {
+  join.mockReset();
+  vi.useFakeTimers();
+  vi.stubGlobal("location", new URL("https://office.invalid"));
+  vi.stubGlobal("document", Object.assign(new EventTarget(), { visibilityState: "visible" }));
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.useRealTimers();
+});
+
+describe("connection recovery", () => {
+  it("identifies only a numeric Colyseus auth refusal at initial join", () => {
+    expect(isRejectedJoin({ code: ErrorCode.AUTH_FAILED })).toBe(true);
+    expect(isRejectedJoin({ code: ErrorCode.MATCHMAKE_EXPIRED })).toBe(false);
+    expect(isRejectedJoin(new Error("AUTH_FAILED"))).toBe(false);
+    expect(isRejectedJoin(null)).toBe(false);
+  });
+
+  it("stops automatic retries and detaches the visibility listener on definitive refusal", async () => {
+    const first = room("first");
+    join.mockResolvedValueOnce(first).mockRejectedValueOnce({ code: ErrorCode.AUTH_FAILED });
+    const removed = vi.spyOn(document, "removeEventListener");
+    const conn = new Connection({ baseDelayMs: 10 });
+    const state = vi.fn();
+    conn.onState(state);
+    await conn.connect(profile, "token");
+    first.disconnect();
+    await vi.advanceTimersByTimeAsync(120_000);
+    document.dispatchEvent(new Event("visibilitychange"));
+    expect(conn.authRejected).toBe(true);
+    expect(conn.connectionState).toBe("offline");
+    expect(removed).toHaveBeenCalledWith("visibilitychange", expect.any(Function));
+    expect(join).toHaveBeenCalledTimes(2);
+    expect(state.mock.calls.flat()).toEqual(["connecting", "online", "reconnecting", "offline"]);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("continues transient retries, resends the current profile and ignores obsolete room errors", async () => {
+    const first = room("first"), second = room("second");
+    join.mockResolvedValueOnce(first).mockRejectedValueOnce(new Error("network"))
+      .mockRejectedValueOnce({ code: ErrorCode.MATCHMAKE_EXPIRED }).mockResolvedValueOnce(second);
+    const conn = new Connection({ baseDelayMs: 10 });
+    const error = vi.fn();
+    conn.onError(error);
+    await conn.connect(profile, "original");
+    conn.updateJoinProfile({ name: "Changed" });
+    first.disconnect();
+    await vi.advanceTimersByTimeAsync(500);
+    first.fail();
+    expect(error).toHaveBeenCalledTimes(2);
+    expect(conn.authRejected).toBe(false);
+    expect(conn.connectionState).toBe("online");
+    expect(join).toHaveBeenLastCalledWith("office", { ...profile, name: "Changed", token: "original" });
+    conn.close();
+    expect(second.leave).toHaveBeenCalledOnce();
+  });
+
+  it.each(["success", "auth", "network"])("coalesces visibility events and ignores late %s after close", async outcome => {
+    const first = room("first"), late = room("late");
+    let resolve!: (result: typeof late) => void;
+    let reject!: (reason: unknown) => void;
+    join.mockResolvedValueOnce(first).mockReturnValueOnce(new Promise((yes, no) => { resolve = yes; reject = no; }));
+    const conn = new Connection();
+    const error = vi.fn();
+    conn.onError(error);
+    await conn.connect(profile, "old");
+    first.disconnect();
+    for (let i = 0; i < 4; i++) document.dispatchEvent(new Event("visibilitychange"));
+    expect(join).toHaveBeenCalledTimes(2);
+    conn.close();
+    if (outcome === "success") resolve(late);
+    else reject(outcome === "auth" ? { code: ErrorCode.AUTH_FAILED } : new Error("network"));
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(conn.connectionState).toBe("offline");
+    expect(conn.authRejected).toBe(false);
+    expect(error).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+    expect(late.leave).toHaveBeenCalledTimes(outcome === "success" ? 1 : 0);
+  });
+});

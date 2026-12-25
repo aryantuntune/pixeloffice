@@ -15,7 +15,7 @@
 // send, onLeave, onError) keep their signatures; everything below is additive.
 // ---------------------------------------------------------------------------
 
-import { Client, Room } from "colyseus.js";
+import { Client, ErrorCode, Room } from "colyseus.js";
 import {
   DEFAULT_SERVER_PORT,
   ROOM_NAME,
@@ -110,6 +110,10 @@ function describeJoinError(err: unknown): { code: number; message: string } {
   return { code: 0, message: err instanceof Error ? err.message : String(err) };
 }
 
+export function isRejectedJoin(error: unknown): boolean {
+  return describeJoinError(error).code === ErrorCode.AUTH_FAILED;
+}
+
 export class Connection {
   private client: Client;
   private room: Room | null = null;
@@ -132,6 +136,16 @@ export class Connection {
   private attempt = 0;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private closedByUser = false;
+  private retrying = false;
+  private rejected = false;
+
+  private readonly visible = () => {
+    if (document.visibilityState !== "visible" || this.state !== "reconnecting" || this.retrying) return;
+    this.clearReconnectTimer();
+    void this.tryReconnect();
+  };
+
+  get authRejected(): boolean { return this.rejected; }
 
   constructor(reconnect: ConnectionReconnectOptions = {}) {
     this.client = new Client(serverWsEndpoint());
@@ -141,16 +155,7 @@ export class Connection {
       maxDelayMs: reconnect.maxDelayMs ?? DEFAULT_MAX_DELAY_MS,
       maxAttempts: reconnect.maxAttempts ?? Number.POSITIVE_INFINITY,
     };
-    if (typeof document !== "undefined") {
-      document.addEventListener("visibilitychange", () => {
-        if (document.visibilityState === "visible") {
-          if (this.state === "reconnecting") {
-            this.clearReconnectTimer();
-            void this.tryReconnect();
-          }
-        }
-      });
-    }
+    if (typeof document !== "undefined") document.addEventListener("visibilitychange", this.visible);
   }
 
   /** Join the office room with the dev auth profile. Resolves once joined.
@@ -159,6 +164,7 @@ export class Connection {
     this.joinOptions = opts;
     this.authToken = authToken;
     this.closedByUser = false;
+    this.rejected = false;
     this.setState("connecting");
     const room = await this.client.joinOrCreate(ROOM_NAME, this.joinPayload());
     // close() may have been called while the join was in flight; honour it
@@ -231,17 +237,16 @@ export class Connection {
 
   /** Permanently close the connection and stop any reconnect attempts. */
   close(): void {
+    if (this.closedByUser) return;
     this.closedByUser = true;
+    if (typeof document !== "undefined") document.removeEventListener("visibilitychange", this.visible);
     this.clearReconnectTimer();
+    const room = this.room;
+    this.room = null;
+    this.joinOptions = null;
+    this.authToken = undefined;
+    try { void room?.leave(true); } catch { /* already gone */ }
     this.setState("offline");
-    if (this.room) {
-      try {
-        this.room.leave(true);
-      } catch {
-        /* already gone */
-      }
-      this.room = null;
-    }
   }
 
   // -------------------------------------------------------------------------
@@ -260,7 +265,7 @@ export class Connection {
     }
 
     room.onError((code: number, message?: string) => {
-      this.errorHandler?.(code, message);
+      if (room === this.room && !this.closedByUser) this.errorHandler?.(code, message);
     });
 
     room.onLeave((code: number) => {
@@ -290,7 +295,7 @@ export class Connection {
   }
 
   private scheduleReconnect(): void {
-    if (this.reconnectTimer) return;
+    if (this.closedByUser || this.reconnectTimer) return;
     if (this.attempt >= this.reconnectOpts.maxAttempts) {
       this.setState("offline");
       return;
@@ -305,7 +310,8 @@ export class Connection {
   }
 
   private async tryReconnect(): Promise<void> {
-    if (this.closedByUser || !this.joinOptions) return;
+    if (this.closedByUser || this.retrying || this.room || !this.joinOptions) return;
+    this.retrying = true;
     try {
       const room = await this.client.joinOrCreate(ROOM_NAME, this.joinPayload());
       // close() may have fired while the join awaited — do not resurrect it.
@@ -322,12 +328,17 @@ export class Connection {
       this.attachRoomLifecycle(this.room);
       this.setState("online");
     } catch (err) {
-      // Surface the failure (e.g. an expired/invalid auth token rejected by the
-      // server) so the UI can react instead of looping silently forever, then
-      // schedule the next attempt (state stays "reconnecting").
+      if (this.closedByUser) return;
       const { code, message } = describeJoinError(err);
+      if (code === ErrorCode.AUTH_FAILED) {
+        this.rejected = true;
+        this.close();
+        return;
+      }
       this.errorHandler?.(code, message);
       this.scheduleReconnect();
+    } finally {
+      this.retrying = false;
     }
   }
 
