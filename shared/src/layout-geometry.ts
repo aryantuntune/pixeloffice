@@ -43,11 +43,11 @@ export function legacyObstacles(building: Building): Map<string, TilePos[]> {
 
 type Report = (path: string, code: string, message: string, tile?: TilePos) => void;
 
-function isDesk(kind: FurnitureKind): boolean {
+export function isDeskBody(kind: FurnitureKind): boolean {
   return kind === "desk" || (kind.startsWith("desk-") && kind !== "desk-lamp");
 }
 
-function compatible(a: string, b: string): boolean {
+export function canLayerObstacles(a: string, b: string): boolean {
   return (a === "wall" && b === "whiteboard") || (a === "whiteboard" && b === "wall")
     || (a === "counter" && b === "coffee-machine") || (a === "coffee-machine" && b === "counter");
 }
@@ -59,7 +59,7 @@ function checkLayers(floor: Floor, nav: FloorNavigation, report: Report): void {
   function occupy(x: number, y: number, kind: string, path: string) {
     const cell = key(x, y);
     const prior = occupied.get(cell);
-    if (prior && !compatible(prior, kind)) {
+    if (prior && !canLayerObstacles(prior, kind)) {
       report(path, "OBSTACLE_OVERLAP", "These solid objects cannot share a tile", { x, y });
     }
     // A mounted pair already occupies both layers. A third object always conflicts.
@@ -70,7 +70,7 @@ function checkLayers(floor: Floor, nav: FloorNavigation, report: Report): void {
   floor.furniture.forEach((item, i) => {
     const path = "furniture[" + i + "]";
     const { x, y, kind } = item;
-    if (isDesk(kind)) bodies.set(key(x, y), item);
+    if (isDeskBody(kind)) bodies.set(key(x, y), item);
     const walkable = kind === "rug" || kind === "door-mat" || kind === "elevator"
       || kind === "chair" || kind.startsWith("chair-");
     // Older beanbags can either be seats or obstacles.
@@ -154,15 +154,50 @@ function connected(graph: Graph, start: string): Set<string> {
   return seen;
 }
 
+interface FloorChecks {
+  nav: FloorNavigation;
+  issues: Parameters<Report>[];
+}
+
+function inspectFloor(floor: Floor): FloorChecks {
+  const nav = new FloorNavigation(floor);
+  const issues: Parameters<Report>[] = [];
+  const capture: Report = (...args) => {
+    if (issues.length < LAYOUT_LIMITS.errors) issues.push(args);
+  };
+  checkLayers(floor, nav, capture);
+  checkAreas(floor, nav, capture);
+  return { nav, issues };
+}
+
+/** Studio structurally shares deep-frozen floor snapshots. Keep their local
+ * results per document while rechecking links, order and routes every time.
+ * Ordinary mutable maps and server-side parsing always get fresh results. */
+export function immutableLayoutValidator() {
+  const cache = new WeakMap<Floor, FloorChecks>();
+  return (building: Building) => validateFloors(building, floor => {
+    if (!Object.isFrozen(floor)) return inspectFloor(floor);
+    const known = cache.get(floor);
+    if (known) return known;
+    const result = inspectFloor(floor);
+    cache.set(floor, result);
+    return result;
+  });
+}
+
 /** Run after structural decoding. Paths refer to the submitted array order,
  *  even when the eventual runtime order differs. */
 export function validateLayout(building: Building): BuildingValidationError[] {
+  return validateFloors(building, inspectFloor);
+}
+
+function validateFloors(building: Building, check: (floor: Floor) => FloorChecks): BuildingValidationError[] {
   const errors: BuildingValidationError[] = [];
   const entry = entryFloor(building);
   if (!entry) {
     errors.push({ path: "entryFloorId", code: "BAD_ENTRY", message: "Choose an existing entrance floor", severity: "error" });
   }
-  const navigation = new Map(building.floors.map((f) => [f.id, new FloorNavigation(f)]));
+  const navigation = new Map(building.floors.map((f) => [f.id, check(f)]));
   const outward: Graph = new Map(building.floors.map((f) => [f.id, new Set()]));
   const inward: Graph = new Map(building.floors.map((f) => [f.id, new Set()]));
   const indices = new Set<number>();
@@ -176,7 +211,7 @@ export function validateLayout(building: Building): BuildingValidationError[] {
 
   building.floors.forEach((floor, index) => {
     const report = reporter(floor, index);
-    const nav = navigation.get(floor.id)!;
+    const { nav, issues } = navigation.get(floor.id)!;
     if (indices.has(floor.index)) report("index", "DUP_INDEX", "Two floors have the same order");
     indices.add(floor.index);
     if (!nav.canStand(floor.spawn.x, floor.spawn.y)) {
@@ -190,7 +225,7 @@ export function validateLayout(building: Building): BuildingValidationError[] {
         report(path, "BAD_PORTAL_TILE", "Each portal needs a unique, walkable entrance with a clear approach", { x, y });
       }
       origins.add(cell);
-      const target = navigation.get(toFloorId);
+      const target = navigation.get(toFloorId)?.nav;
       if (!target) {
         report(path, "PORTAL_TARGET_MISSING", "Portal targets an unknown floor", { x, y });
       } else if (!target.canStand(toX, toY)) {
@@ -202,8 +237,7 @@ export function validateLayout(building: Building): BuildingValidationError[] {
         inward.get(toFloorId)!.add(floor.id);
       }
     });
-    checkLayers(floor, nav, report);
-    checkAreas(floor, nav, report);
+    for (const issue of issues) report(...issue);
   });
 
   if (entry) {

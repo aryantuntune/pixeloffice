@@ -1,0 +1,188 @@
+import {
+  canLayerObstacles, isDeskBody,
+  type BuildingJSON, type Floor, type FurnitureKind, type TilePos,
+} from "@pixeloffice/shared";
+import { replaceFloor, withCollision } from "./document";
+
+export type Layer = "desk" | "furniture" | "wall" | "collision" | "spawn" | "portal" | "area" | "anchor";
+export interface Box extends TilePos { w: number; h: number }
+
+export interface Item extends Box {
+  floor: Floor;
+  layer: Layer;
+  index: number;
+  label: string;
+  artwork: number[];
+  obstacle?: string;
+  seat?: TilePos;
+  room?: string;
+}
+
+const same = (a: TilePos, b: TilePos) => a.x === b.x && a.y === b.y;
+const cellKey = (p: TilePos) => p.x + "," + p.y;
+export const contains = (box: Box, p: TilePos) =>
+  p.x >= box.x && p.y >= box.y && p.x < box.x + box.w && p.y < box.y + box.h;
+const intersects = (a: Box, b: Box) =>
+  a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
+export const hits = (item: Item, p: TilePos) => contains(item, p) || !!(item.seat && same(item.seat, p));
+export const itemKey = (i: Item) => JSON.stringify([i.layer, i.index, i.room]);
+
+export function furnitureName(kind: FurnitureKind): string {
+  const name = kind.replaceAll("-", " ");
+  return name[0].toUpperCase() + name.slice(1);
+}
+
+/** Front-to-back hit list. Association is by exact recorded coordinates,
+ * never by a computed seat offset or a neighboring chair's color. */
+export function itemsFor(floor: Floor): Item[] {
+  const items: Item[] = [];
+  function add(layer: Layer, index: number, label: string, p: TilePos & Partial<Box>, extra: Partial<Item> = {}) {
+    items.push({
+      floor, layer, index, label, x: p.x, y: p.y, w: p.w ?? 1, h: p.h ?? 1, artwork: [], ...extra,
+    });
+  }
+
+  const pieces = new Map<string, number[]>();
+  const taken = new Set<number>();
+  floor.furniture.forEach((f, i) => {
+    const key = cellKey(f);
+    const list = pieces.get(key) ?? [];
+    list.push(i);
+    pieces.set(key, list);
+  });
+  // Ambiguous decorations remain selectable in their own right.
+  function take(p: TilePos, match: (kind: FurnitureKind, w: number, h: number) => boolean): number[] {
+    const list = pieces.get(cellKey(p))?.filter(i => {
+      const f = floor.furniture[i];
+      return !taken.has(i) && match(f.kind, f.w, f.h);
+    });
+    if (list?.length !== 1) return [];
+    taken.add(list[0]);
+    return list;
+  }
+  floor.desks.forEach((d, i) => {
+    const seat = { x: d.seatX, y: d.seatY };
+    const body = take(d, (kind, w, h) => isDeskBody(kind) && w === 2 && h === 1);
+    const chair = take(seat, (kind, w, h) =>
+      w === 1 && h === 1 && (kind === "chair" || kind === "chair-" + d.department.toLowerCase()));
+    add("desk", i, d.department + " desk", d, { w: 2, seat, obstacle: "desk", artwork: [...body, ...chair] });
+  });
+  floor.portals.forEach((p, i) => {
+    const artwork = take(p, (kind, w, h) => kind === "elevator" && w === 1 && h === 1);
+    add("portal", i, p.label || (p.kind === "elevator" ? "Elevator" : "Stairs"), p, { artwork });
+  });
+  add("spawn", 0, "Arrival point", floor.spawn);
+  for (let i = floor.furniture.length - 1; i >= 0; i--) {
+    if (taken.has(i)) continue;
+    const f = floor.furniture[i];
+    add("furniture", i, furnitureName(f.kind), f, { obstacle: f.solid ? f.kind : undefined, artwork: [i] });
+  }
+  for (const [room, points] of Object.entries(floor.anchors)) {
+    points.forEach((p, i) => add("anchor", i, room + " · spot " + (i + 1), p, { room }));
+  }
+  floor.walls.forEach((p, i) => add("wall", i, "Wall", p, { obstacle: "wall" }));
+  floor.collisionOnly?.forEach((p, i) => add("collision", i, "Collision only", p, { obstacle: "legacy" }));
+  floor.areas.forEach((a, i) => add("area", i, a.name, a, { room: a.name }));
+  return items;
+}
+
+function places(item: Item): TilePos[] {
+  if (item.seat) return [item.seat];
+  return item.layer === "portal" || item.layer === "anchor" || item.layer === "spawn" ? [item] : [];
+}
+
+function moved<T extends TilePos>(p: T, dx: number, dy: number): T {
+  return { ...p, x: p.x + dx, y: p.y + dy };
+}
+
+export function shifted(item: Item, target: TilePos): Item {
+  const dx = target.x - item.x, dy = target.y - item.y;
+  return { ...moved(item, dx, dy), seat: item.seat && moved(item.seat, dx, dy) };
+}
+
+/** Cheap footprint checks for the drag ghost. Connectivity is reported by
+ * full draft validation on commit. Never replace a conflicting layer. */
+export function blockedBy(item: Item, items: Item[], original?: Item): string | null {
+  const { x, y, w, h, floor, seat } = item;
+  const bounds = { x: 0, y: 0, w: floor.width, h: floor.height };
+  if (!Number.isInteger(x) || !Number.isInteger(y) || !contains(bounds, item) ||
+      x + w > floor.width || y + h > floor.height) return "Keep the whole item on this floor.";
+  if (seat && !contains(bounds, seat)) return "Keep the seat on this floor.";
+  if (item.layer === "anchor") {
+    const area = floor.areas.find(a => a.name === item.room);
+    if (area && !contains(area, item)) return "Choose a spot inside " + area.name + ".";
+  }
+  const points = places(item);
+  for (const other of items) {
+    if (other === original) continue;
+    if (item.layer === "area" && other.layer === "area" && intersects(item, other)) {
+      return "Overlaps " + other.label + ".";
+    }
+    if (item.obstacle && other.obstacle && intersects(item, other) &&
+        !canLayerObstacles(item.obstacle, other.obstacle)) return "Blocked by " + other.label + ".";
+    if (other.obstacle && points.some(p => contains(other, p))) return "Choose a clear tile away from " + other.label + ".";
+    if (!item.obstacle && !points.length) continue;
+    for (const p of places(other)) {
+      if (item.obstacle && contains(item, p)) return "Keep " + other.label + " clear.";
+      // A seat, standing point and spawn may share a walkable tile.
+      if (points.some(t => same(t, p)) &&
+          (other.layer === item.layer || other.layer === "portal" || item.layer === "portal")) {
+        return "Already used by " + other.label + ".";
+      }
+    }
+  }
+  return null;
+}
+
+/** A move changes only the selected records. Deleting a logical area also
+ * removes its own named spots, leaving the physical furnishings in place. */
+export function editItem(plan: BuildingJSON, item: Item, target: TilePos | null): BuildingJSON {
+  const { floor, index, layer, artwork } = item;
+  if (!plan.floors.includes(floor)) throw new Error("Select this item again.");
+  if (target && same(item, target)) return plan;
+  if (!target && layer === "spawn") throw new Error("Move the arrival point instead.");
+  if (target) {
+    const all = itemsFor(floor);
+    const original = all.find(i => itemKey(i) === itemKey(item));
+    const problem = blockedBy(shifted(item, target), all, original);
+    if (problem) throw new Error(problem);
+  }
+  const dx = target ? target.x - item.x : 0, dy = target ? target.y - item.y : 0;
+  function edit<T extends TilePos>(list: T[], indices = [index]): T[] {
+    if (!target) return list.filter((_, i) => !indices.includes(i));
+    const result = list.slice();
+    for (const i of indices) result[i] = moved(list[i], dx, dy);
+    return result;
+  }
+  const next = { ...floor };
+  if (artwork.length) next.furniture = edit(floor.furniture, artwork);
+  switch (layer) {
+    case "desk":
+      next.desks = edit(floor.desks);
+      if (target) {
+        next.desks[index].seatX += dx;
+        next.desks[index].seatY += dy;
+      }
+      break;
+    case "wall": next.walls = edit(floor.walls); break;
+    case "collision": next.collisionOnly = edit(floor.collisionOnly!); break;
+    case "spawn": next.spawn = moved(floor.spawn, dx, dy); break;
+    case "portal": next.portals = edit(floor.portals); break;
+    case "anchor":
+      next.anchors = { ...floor.anchors, [item.room!]: edit(floor.anchors[item.room!]) };
+      break;
+    case "area": {
+      next.areas = edit(floor.areas);
+      const name = floor.areas[index].name;
+      if (Object.hasOwn(floor.anchors, name)) {
+        next.anchors = { ...floor.anchors };
+        if (target) next.anchors[name] = floor.anchors[name].map(p => moved(p, dx, dy));
+        else delete next.anchors[name];
+      }
+      break;
+    }
+  }
+  // A walkable logical item can own solid artwork in a repairable draft.
+  // Rebuild from the remaining footprints and share every unchanged row.
+  return replaceFloor(plan, floor, withCollision(next));
+}

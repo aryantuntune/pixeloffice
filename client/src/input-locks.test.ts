@@ -1,0 +1,48 @@
+import { describe, expect, it, vi } from "vitest";
+import { OfficeInputLocks } from "./input-locks";
+
+describe("office keyboard capture", () => {
+  it.each(["chat", "whiteboard", "game"] as const)("restores %s when Studio closes first", reason => {
+    const input = { setInputLocked: vi.fn() };
+    const locks = new OfficeInputLocks();
+    locks.attach(input);
+    locks.set(reason, true);
+    locks.set("studio", true);
+    locks.set("studio", false);
+    expect(input.setInputLocked.mock.calls).toEqual([[false], [true]]);
+    locks.set(reason, false);
+    expect(input.setInputLocked).toHaveBeenLastCalledWith(false);
+  });
+
+  it("allows concurrent chat, board and game capture without a spurious unlock", () => {
+    const locks = new OfficeInputLocks();
+    locks.set("chat", true);
+    locks.set("game", true);
+    locks.set("whiteboard", true);
+    locks.set("chat", false);
+    locks.set("whiteboard", false);
+    locks.set("whiteboard", false);
+    expect(locks.locked).toBe(true);
+    locks.set("game", false);
+    expect(locks.locked).toBe(false);
+  });
+
+  it("applies only persistent Studio state to a replacement scene", () => {
+    const previous = { setInputLocked: vi.fn() }, next = { setInputLocked: vi.fn() };
+    const locks = new OfficeInputLocks();
+    locks.attach(previous);
+    locks.set("whiteboard", true);
+    locks.set("studio", true);
+    locks.detach();
+    locks.attach(next);
+    expect(next.setInputLocked).toHaveBeenCalledWith(true);
+    locks.set("studio", false);
+    expect(next.setInputLocked).toHaveBeenLastCalledWith(false);
+    expect(previous.setInputLocked.mock.calls).toEqual([[false], [true]]);
+    locks.detach();
+    locks.set("studio", true);
+    locks.set("studio", false);
+    locks.attach(previous);
+    expect(previous.setInputLocked).toHaveBeenLastCalledWith(false);
+  });
+});

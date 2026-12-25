@@ -57,7 +57,7 @@ import { FloorSyncController, networkCheck } from "./floor-sync";
 import { Connection, serverHttpBase } from "./net/connection";
 import { createOfficeGame, type OfficeGameHandle } from "./game";
 import { Store } from "./ui/state";
-import { FloorView, fetchBuilding } from "./floor-view";
+import { FloorView, fetchBuilding, fetchLayout } from "./floor-view";
 import {
   createLogin,
   persistLoginProfile,
@@ -77,6 +77,7 @@ import { mountProfileCard, type ProfileCardHandle } from "./ui/profile-card";
 import { mountMinimap, type MinimapHandle } from "./ui/minimap";
 import { mountSettings, readHideNpcs, type SettingsHandle } from "./ui/settings";
 import { mountOnboarding, type OnboardingHandle } from "./ui/onboarding";
+import { OfficeInputLocks } from "./input-locks";
 import { createMapStudio, type MapStudioHandle } from "./ui/map-studio";
 import { mountCallPanel, type CallPanelHandle } from "./ui/call-panel";
 import { mountWhiteboard, type WhiteboardHandle } from "./ui/whiteboard";
@@ -157,9 +158,7 @@ const floorSync = new FloorSyncController({
   render: view => settings?.renderFloorSync(view),
 });
 let onboarding: OnboardingHandle | null = null;
-// Map Studio (admin building authoring) mounts ONCE and persists across
-// reconnects (like admin/settings). It is self-contained: it fetches/saves
-// buildings through /api/maps and never touches the live game or avatars.
+// Keep a local editing session across a reconnect. Logout discards it.
 let mapStudio: MapStudioHandle | null = null;
 // Call sessions (voice/video conferences and 1:1 calls). Rebuilt per session
 // (binds to the live connection). C2S goes over the live connection; the S2C
@@ -179,10 +178,7 @@ retryMap.hidden = true;
 retryMap.addEventListener("click", () => void floorView?.show("retry"));
 hudRoot.appendChild(retryMap);
 
-// Chat-focus flag for the global keys-1-4 emote handler (we must NOT fire an
-// emote while the user is typing a chat message). Updated from the HUD's
-// onChatFocus callback below.
-let chatFocused = false;
+const inputLocks = new OfficeInputLocks();
 
 // "Following → name" chip (locate): shown after a roster/minimap locate; cleared
 // on the user's next local movement (so it never lingers stale).
@@ -205,7 +201,7 @@ function clearFollowChip(): void {
 
 /** True when a modal/popover/typed field would swallow a 1-4 keypress. */
 function emoteKeysBlocked(): boolean {
-  if (chatFocused) return true;
+  if (inputLocks.locked) return true;
   const ae = document.activeElement as HTMLElement | null;
   if (ae && (ae.tagName === "INPUT" || ae.tagName === "TEXTAREA" || ae.isContentEditable)) {
     return true;
@@ -341,6 +337,8 @@ async function boot(conn: Connection, welcome: WelcomePayload, token?: string): 
     return;
   }
   game = localGame;
+  inputLocks.attach(localGame);
+  mapStudio?.refreshArtwork();
 
   // Open the LOCAL user's profile editor. Shared by the scene's double-click
   // gesture and the HUD status menu's "Edit profile" item so editing your
@@ -362,6 +360,9 @@ async function boot(conn: Connection, welcome: WelcomePayload, token?: string): 
       },
       onLogout: () => {
         if (activeConn !== conn || store !== localStore) return;
+        if (mapStudio?.dirty && !confirm("Signing out discards your local map edits. Sign out anyway?")) return;
+        mapStudio?.destroy();
+        mapStudio = null;
         floorSync.reset();
         void (async () => {
           // End the real greytHR session server-side (best-effort), then drop
@@ -399,7 +400,8 @@ async function boot(conn: Connection, welcome: WelcomePayload, token?: string): 
       if (!welcome.confirmsMeetingSeats) localStore.setMeetingSeat(meetingId, false);
     },
     onSendChat: (text) => conn.send(C2S.CHAT, { text }),
-    onChatFocus: (focused) => localGame.setInputLocked(focused),
+    onChatFocus: focused => inputLocks.set("chat", focused),
+    onGameOpenChange: open => inputLocks.set("game", open),
     onLeaveGame: (gameId) => conn.send(C2S.LEAVE_GAME, { gameId }),
     onGameInput: (gameId, input) => conn.send(C2S.GAME_INPUT, { gameId, input }),
     onJoinGame: (gameId, mode) => conn.send(C2S.JOIN_GAME, { gameId, mode }),
@@ -494,7 +496,7 @@ async function boot(conn: Connection, welcome: WelcomePayload, token?: string): 
     close: (b) => conn.send(C2S.WHITEBOARD_CLOSE, { board: b }),
     update: (b, elements) => conn.send(C2S.WHITEBOARD_UPDATE, { board: b, elements }),
     clear: (b) => conn.send(C2S.WHITEBOARD_CLEAR, { board: b }),
-    onOpenChange: (isOpen) => game?.setInputLocked(isOpen),
+    onOpenChange: open => inputLocks.set("whiteboard", open),
   });
 
   // Profile card (per session — its Wave button emotes from the live connection).
@@ -544,12 +546,12 @@ async function boot(conn: Connection, welcome: WelcomePayload, token?: string): 
   if (!onboarding) {
     onboarding = mountOnboarding(hudRoot);
   }
-  // Map Studio (admin building authoring) mounts once and auto-adds its own
-  // floating trigger button. Self-contained: it talks to /api/maps only and
-  // never touches the live game/avatars (changes apply to NEW joins). Persists
-  // across reconnects like admin/settings.
   if (!mapStudio) {
-    mapStudio = createMapStudio(hudRoot);
+    mapStudio = createMapStudio(hudRoot, {
+      load: signal => fetchLayout(serverHttpBase(), readStoredToken(), signal),
+      texture: key => game?.texture(key) ?? null,
+      onOpenChange: open => inputLocks.set("studio", open),
+    });
   }
   // Re-apply persisted settings to the freshly-built game handle every boot
   // (the game is recreated on each WELCOME, so zoom/motion/NPC must be re-pushed).
@@ -796,6 +798,7 @@ function registerBridge(conn: Connection): void {
 
 /** Tear down the per-session game/HUD/store (used on reconnect + on offline). */
 function teardownSession(): void {
+  inputLocks.detach();
   floorView?.dispose();
   floorView = null;
   retryMap.hidden = true;
@@ -829,6 +832,11 @@ function teardownSession(): void {
 
 /** Full teardown when the connection is gone for good (return to login). */
 function teardown(): void {
+  if (mapStudio?.dirty && confirm("The office disconnected. Download your local map before returning to login?")) {
+    mapStudio.exportCopy();
+  }
+  mapStudio?.destroy();
+  mapStudio = null;
   teardownSession();
 }
 

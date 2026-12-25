@@ -43,9 +43,43 @@ The entrance is a required floor ID for publishing version 1. If omitted,
 versionless offices prefer `floor-2`, then
 the lowest index. Missing explicit references fail validation. The arrival
 preference is `desk-first` by default or `reception-first` for a lobby entrance.
-These fields apply when joining the office. The legacy Save action can still
-change a live office. Check layout validates locally. Versioned publication
-and the new Studio controls are separate changes.
+These fields apply when joining the office. Older API clients can still change
+the active office through the legacy save endpoint. Avoid that endpoint when
+trying out a draft.
+
+## Working in Map Studio
+
+Open **Map Studio** from the office. It loads a local copy of the active
+building the first time. Switch floors with the menu at the top. Each floor
+keeps its original ID and position in the file. Closing and reopening the
+editor retains the document during the same session.
+
+- Select an object or choose it in the inspector. **Layers here** selects items
+  sharing a tile. The inspector folds into the bottom of a narrow screen.
+- Drag an object, use **Move on map** then tap a tile, or enter exact zero-based
+  coordinates and use **Apply**. The position refers to the top left. A desk
+  moves with its recorded seat and matching chair. Moving a room boundary
+  moves its named spots. Its walls and contents stay in place.
+- **View** shows blocked or reachable tiles, room labels, a grid and spots.
+  Yellow marks seats, white marks standing spots, blue marks floor links and
+  green marks the arrival point. Explicit collision-only cells have a red marker.
+- Focus the canvas and use arrow keys to move the cursor. Enter selects,
+  M begins a move, Enter places, and Escape cancels. Delete removes a selection.
+  Use Ctrl or Command with Z to undo, adding Shift to redo. Plus and minus
+  zoom. Zero fits the floor. Use Pan or drag the background to move the view.
+- **Preview** checks the whole plan and lets you walk with a private marker
+  using the arrows, directional controls or a tap on the neighboring tile.
+  Stepping onto an elevator follows its configured destination. This checks
+  static access only. Live occupants and meeting reservations are excluded.
+- **Export JSON** downloads the whole draft, including unfinished links and
+  unsaved changes. **Import JSON** accepts files up to 4 MiB and checks them
+  before replacement. Unrecognized fields are reported so an import cannot
+  silently remove them. Keep your source file until you have reviewed any edits.
+
+The editor does not send map writes or persist private layouts in browser
+storage. Save a file before leaving the tab or changing accounts. Undo history
+is local, capped at 80 edits and an estimated 12 MiB of changes. A successful
+new edit after undo replaces the redo history.
 
 ## What happens when a destination is occupied
 
@@ -108,6 +142,6 @@ Check those tiles against local edits before applying the same changes.
 
 The decoder allows 24 floors, 128 tiles per side, 150,000 tiles per office
 and 4,000 objects per floor including walls, anchor groups and individual
-points. Combined area and furniture footprints can cover up to eight times
+points. Compact UTF-8 JSON must fit in 4 MiB. Combined area and furniture footprints can cover up to eight times
 the floor area. These are validation budgets. Rendering, concurrent users
 and HTTP upload limits have separate constraints.

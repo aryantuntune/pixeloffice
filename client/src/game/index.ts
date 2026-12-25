@@ -46,6 +46,8 @@ export interface OfficeGameHandle extends FloorRenderer {
   setReducedMotion(on: boolean): void;
   /** The floor id currently being rendered (for a minimap / floor readout). */
   currentFloorId(): string;
+  /** Read a generated sprite for a local plan view. */
+  texture(key: string): HTMLCanvasElement | null;
   destroy(): void;
 }
 
@@ -168,6 +170,10 @@ function makeHandle(game: Phaser.Game, scene: OfficeScene): OfficeGameHandle {
     },
     setActiveFloor(read) {
       scene.apiLoadFloor(read);
+    },
+    texture(key) {
+      const image = game.textures.exists(key) ? game.textures.get(key).getSourceImage() : null;
+      return image instanceof HTMLCanvasElement ? image : null;
     },
     currentFloorId() {
       return scene.apiCurrentFloorId();

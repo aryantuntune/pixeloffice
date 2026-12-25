@@ -115,6 +115,7 @@ export interface HudCallbacks {
   onSendChat(text: string): void;
   /** Notify wiring that the chat input focus changed (to gate game input). */
   onChatFocus?(focused: boolean): void;
+  onGameOpenChange?(open: boolean): void;
   onLeaveGame(gameId: string): void;
   onGameInput(gameId: string, input: any): void;
   /**
@@ -881,7 +882,7 @@ export function createHud(parent: HTMLElement, store: Store, cb: HudCallbacks): 
       if (gameOverlay) {
         gameOverlay.destroy();
         gameOverlay = null;
-        cb.onChatFocus?.(false);
+        cb.onGameOpenChange?.(false);
       }
       return;
     }
@@ -890,7 +891,7 @@ export function createHud(parent: HTMLElement, store: Store, cb: HudCallbacks): 
     if (!game) return;
 
     if (!gameOverlay) {
-      cb.onChatFocus?.(true);
+      cb.onGameOpenChange?.(true);
       gameOverlay = mountGameOverlay(gameOverlayContainer, store, cb);
     }
     gameOverlay.render(game);

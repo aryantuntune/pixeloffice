@@ -1,0 +1,254 @@
+import {
+  FloorNavigation, TILE, type Floor, type TilePos,
+} from "@pixeloffice/shared";
+import { TEX, floorTextureForArea, floorVariantForTile } from "../game/textures";
+import type { Box, Item } from "./items";
+
+export type Sprite = (key: string) => HTMLCanvasElement | null;
+export type Guide = "grid" | "rooms" | "collision" | "seats" | "access";
+export interface Overlay {
+  selected?: Item;
+  cursor?: TilePos;
+  ghost?: Item;
+  blocked?: boolean;
+  marker?: TilePos;
+  guides: Set<Guide>;
+}
+
+/** One static bitmap, refreshed only for changed floor geometry. Cap at
+ * 2048 per side so opening a large floor does not allocate a 4k canvas. */
+function renderFloor(canvas: HTMLCanvasElement, floor: Floor, sprite: Sprite) {
+  const { width, height } = floor;
+  const t = Math.min(TILE, Math.floor(2048 / Math.max(width, height)));
+  canvas.width = width * t;
+  canvas.height = height * t;
+  const ctx = canvas.getContext("2d")!;
+  ctx.imageSmoothingEnabled = false;
+  const images = new Map<string, HTMLCanvasElement>();
+  function draw(key: string, x: number, y: number, w = 1, h = 1) {
+    const image = images.get(key) ?? sprite(key);
+    if (!image) return;
+    images.set(key, image);
+    ctx.drawImage(image, x * t, y * t, w * t, h * t);
+  }
+  const tiles = Array<string>(width * height).fill(TEX.hallwayFloor);
+  for (const a of floor.areas) {
+    const key = floorTextureForArea(a.type, a.department);
+    for (let y = a.y; y < a.y + a.h; y++) tiles.fill(key, y * width + a.x, y * width + a.x + a.w);
+  }
+  tiles.forEach((key, i) => {
+    const x = i % width, y = Math.floor(i / width);
+    draw(floorVariantForTile(key, x, y), x, y);
+  });
+  for (const f of floor.furniture) {
+    if (f.kind === "rug") draw(TEX.furniture(f.kind), f.x, f.y, f.w, f.h);
+  }
+  for (const { x, y } of floor.walls) {
+    const window = y === 0 && x > 1 && x < width - 2 && x * 7 % 3 === 0;
+    draw(window ? TEX.wallWindow : TEX.wall, x, y);
+  }
+  const pieces = floor.furniture.filter(f => f.kind !== "rug").sort((a, b) => (a.y + a.h) - (b.y + b.h));
+  for (const f of pieces) draw(TEX.furniture(f.kind), f.x, f.y, f.w, f.h);
+}
+
+export class PlanSurface {
+  private readonly base = document.createElement("canvas");
+  private readonly observer: ResizeObserver;
+  private floor?: Floor;
+  private navigation?: FloorNavigation;
+  private left = 0;
+  private top = 0;
+  private tile = TILE;
+  private fitted = true;
+  private frame = 0;
+  private overlay: Overlay = { guides: new Set() };
+
+  constructor(
+    readonly canvas: HTMLCanvasElement,
+    private readonly texture: Sprite,
+    private readonly reportScale: (label: string) => void,
+  ) {
+    this.observer = new ResizeObserver(() => {
+      if (!canvas.clientWidth || !canvas.clientHeight) return;
+      if (this.fitted) this.fit();
+      else this.pan(0, 0);
+    });
+    this.observer.observe(canvas);
+  }
+
+  setFloor(floor: Floor, force = false) {
+    if (this.floor === floor && !force) return;
+    const resize = floor.id !== this.floor?.id || floor.width !== this.floor.width || floor.height !== this.floor.height;
+    this.floor = floor;
+    this.navigation = undefined;
+    renderFloor(this.base, floor, this.texture);
+    if (resize || this.fitted) this.fit();
+    this.refresh();
+  }
+
+  /** Game textures are session-scoped. A floor selected during reconnection
+   * may have rendered while that provider was empty. Preserve pan and zoom. */
+  refreshArtwork() {
+    if (!this.floor) return;
+    renderFloor(this.base, this.floor, this.texture);
+    this.refresh();
+  }
+
+  fit() {
+    if (!this.floor) return;
+    const { clientWidth: w, clientHeight: h } = this.canvas;
+    this.tile = Math.max(1, Math.min(64, Math.floor(Math.min(
+      (w - Math.min(60, w * .07)) / this.floor.width,
+      (h - Math.min(60, h * .07)) / this.floor.height,
+    ))));
+    // Preserve access to both lower corners at Fit, even when the phone
+    // inspector is expanded and the direction pad is showing.
+    const controls = this.canvas.parentElement!.querySelectorAll<HTMLElement>(".ms-zoom, .ms-pad");
+    let reserve = 0;
+    for (const control of Array.from(controls)) {
+      if (control.hidden || (w - this.floor.width * this.tile) / 2 > control.offsetWidth + 20) continue;
+      reserve = Math.max(reserve, control.offsetHeight + 18);
+    }
+    this.tile = Math.max(1, Math.min(this.tile, Math.floor((h - reserve - 8) / this.floor.height)));
+    this.left = Math.round((w - this.floor.width * this.tile) / 2);
+    const spare = h - this.floor.height * this.tile;
+    this.top = Math.round(Math.min(spare / 2, Math.max(2, spare - reserve)));
+    this.fitted = true;
+    this.refresh();
+  }
+
+  zoom(inward: boolean, x = this.canvas.clientWidth / 2, y = this.canvas.clientHeight / 2) {
+    const t = this.tile;
+    this.tile = Math.min(112, Math.max(1, inward ? Math.ceil(t * 1.3) : Math.floor(t / 1.3)));
+    this.pan((x - this.left) * (1 - this.tile / t), (y - this.top) * (1 - this.tile / t));
+  }
+
+  pan(dx: number, dy: number) {
+    if (!this.floor) return;
+    function limit(x: number, size: number, viewport: number) {
+      const inset = Math.min(60, size, viewport / 2);
+      return Math.round(Math.max(inset - size, Math.min(viewport - inset, x)));
+    }
+    this.left = limit(this.left + dx, this.floor.width * this.tile, this.canvas.clientWidth);
+    this.top = limit(this.top + dy, this.floor.height * this.tile, this.canvas.clientHeight);
+    this.fitted = false;
+    this.refresh();
+  }
+
+  reveal(p: TilePos) {
+    const x = this.left + (p.x + .5) * this.tile, y = this.top + (p.y + .5) * this.tile;
+    const { clientWidth: w, clientHeight: h } = this.canvas;
+    const edge = Math.min(50, this.tile);
+    if (x < edge || x > w - edge || y < edge || y > h - edge) this.pan(w / 2 - x, h / 2 - y);
+  }
+
+  tileAt(e: MouseEvent): TilePos {
+    const rect = this.canvas.getBoundingClientRect();
+    return {
+      x: Math.floor((e.clientX - rect.left - this.left) / this.tile),
+      y: Math.floor((e.clientY - rect.top - this.top) / this.tile),
+    };
+  }
+
+  refresh(overlay = this.overlay) {
+    this.overlay = overlay;
+    if (!this.frame) this.frame = requestAnimationFrame(() => { this.frame = 0; this.paint(); });
+  }
+
+  destroy() {
+    this.observer.disconnect();
+    cancelAnimationFrame(this.frame);
+    this.canvas.width = this.base.width = 0;
+  }
+
+  private paint() {
+    const { floor, canvas, tile: t, left, top } = this;
+    const { clientWidth: w, clientHeight: h } = canvas;
+    if (!floor || !w || !h) return;
+    const { selected, cursor, ghost, blocked, marker, guides } = this.overlay;
+    const dpr = Math.min(2, window.devicePixelRatio || 1, 4096 / Math.max(w, h));
+    const W = Math.round(w * dpr), H = Math.round(h * dpr);
+    if (canvas.width !== W || canvas.height !== H) { canvas.width = W; canvas.height = H; }
+    const c = canvas.getContext("2d")!;
+    c.setTransform(dpr, 0, 0, dpr, 0, 0);
+    c.clearRect(0, 0, w, h);
+    c.imageSmoothingEnabled = false;
+    c.translate(left, top);
+    this.reportScale(Math.round(t * 100 / TILE) + "%");
+    const pw = floor.width * t, ph = floor.height * t;
+    c.fillStyle = "#06090c";
+    c.fillRect(-2, -2, pw + 4, ph + 4);
+    c.drawImage(this.base, 0, 0, pw, ph);
+    const badge = ({ x, y }: TilePos, color: string, size: number) => {
+      const s = Math.max(3, Math.min(t * size, 14));
+      c.fillStyle = "#15202a";
+      c.fillRect((x + .5) * t - s/2 - 1, (y + .5) * t - s/2 - 1, s + 2, s + 2);
+      c.fillStyle = color;
+      c.fillRect((x + .5) * t - s/2, (y + .5) * t - s/2, s, s);
+    };
+    function outline(box: Box, color: string, fill = false) {
+      c.strokeStyle = "#14151a";
+      c.lineWidth = 4;
+      c.strokeRect(box.x * t, box.y * t, box.w * t, box.h * t);
+      c.strokeStyle = color;
+      c.lineWidth = 2;
+      c.strokeRect(box.x * t, box.y * t, box.w * t, box.h * t);
+      if (fill) {
+        c.fillStyle = color + "60";
+        c.fillRect(box.x * t, box.y * t, box.w * t, box.h * t);
+      }
+    }
+    if (guides.has("grid") && t >= 8) {
+      c.fillStyle = "#16202b31";
+      for (let x = t; x < pw; x += t) c.fillRect(x, 0, 1, ph);
+      for (let y = t; y < ph; y += t) c.fillRect(0, y, pw, 1);
+    }
+    if (guides.has("collision") || guides.has("access")) {
+      const nav = guides.has("access") ? (this.navigation ??= new FloorNavigation(floor)) : null;
+      const solids = guides.has("collision");
+      floor.solid.forEach((row, y) => row.forEach((solid, x) => {
+        if (solid && solids) c.fillStyle = "#d41d4185";
+        else if (nav?.canStand(x, y)) c.fillStyle = "#12d6964b";
+        else return;
+        c.fillRect(x * t, y * t, t, t);
+      }));
+    }
+    if (guides.has("rooms") && t >= 8) {
+      c.textAlign = "center";
+      c.font = "600 " + Math.min(14, Math.max(10, t * .52)) + "px system-ui";
+      for (const area of floor.areas) {
+        const x = (area.x + area.w / 2) * t, y = (area.y + .5) * t;
+        const limit = area.w * t - 6;
+        if (limit < 35) continue;
+        c.lineWidth = 4;
+        c.lineJoin = "round";
+        c.strokeStyle = "#151a21ed";
+        c.fillStyle = "#fff9ee";
+        c.strokeText(area.name, x, y + 3, limit);
+        c.fillText(area.name, x, y + 3, limit);
+      }
+    }
+    if (guides.has("seats")) {
+      for (const desk of floor.desks) badge({ x: desk.seatX, y: desk.seatY }, "#ffe77d", .32);
+      for (const points of Object.values(floor.anchors)) for (const p of points) badge(p, "#fceeff", .23);
+    }
+    if (!marker) {
+      for (const p of floor.collisionOnly ?? []) badge(p, "#ff6868", .55);
+      badge(floor.spawn, "#45ffb3", .52);
+      for (const p of floor.portals) badge(p, "#7edbff", .38);
+    }
+    if (selected) {
+      outline(selected, "#fff286");
+      if (selected.seat) outline({ ...selected.seat, w: 1, h: 1 }, "#fff286");
+    }
+    if (ghost) {
+      const color = blocked ? "#ff776a" : "#77ffcf";
+      outline(ghost, color, true);
+      if (ghost.seat) outline({ ...ghost.seat, w: 1, h: 1 }, color, true);
+    } else if (cursor && !selected) outline({ ...cursor, w: 1, h: 1 }, "#ffffff");
+    if (marker) {
+      outline({ ...marker, w: 1, h: 1 }, "#ffffff");
+      badge(marker, "#19ffc0", .7);
+    }
+  }
+}
