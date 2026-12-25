@@ -151,10 +151,14 @@ const WB_MAX_ELEMENTS_PER_MSG = 2000; // cap a single update batch
 const WB_MAX_ELEMENT_BYTES = 131072; // 128KB — fits long freedraw strokes (points + pressures)
 const WB_DEPARTMENTS = new Set<string>(DEPARTMENTS);
 
+function indexPublication({ building, revision }: PublishedLayout) {
+  return { ...indexFloors(building), revision };
+}
+
 export class OfficeRoom extends Room {
   maxClients = 120;
 
-  private layout = indexFloors(container.layouts.active.building);
+  private layout = indexPublication(container.layouts.active);
   private get building() { return this.layout.building; }
   private get floors() { return this.layout.floors; }
   private get groundFloorId() { return this.layout.groundFloorId; }
@@ -164,6 +168,7 @@ export class OfficeRoom extends Room {
   private detachLayout?: () => void;
   /** Only notify sockets that already received a baseline roster. */
   private readonly welcomed = new Set<string>();
+  private readonly deferredWelcomes = new Set<Client>();
   /** Event IDs resolve to one floor for the lifetime of this layout. */
   private readonly eventFloor = new Map<string, string>();
   /** Live snapshots keyed by sessionId. The room is the source of truth. */
@@ -243,6 +248,11 @@ export class OfficeRoom extends Room {
     this.detachLayout = container.layouts.register({
       dependencies: () => this.layoutDependencies(),
       stage: next => this.stageLayout(next),
+      resume: () => {
+        const waiting = [...this.deferredWelcomes];
+        this.deferredWelcomes.clear();
+        for (const client of waiting) this.sendWelcome(client);
+      },
     });
     container.registry.room = this;
 
@@ -337,7 +347,7 @@ export class OfficeRoom extends Room {
   }
 
   private stageLayout(next: PublishedLayout): LayoutInstall {
-    const layout = indexFloors(next.building);
+    const layout = indexPublication(next);
     const population = container.population.stage(
       layout, this.layout, this.npcByFloor, this.players, this.homeSeat.values(), Date.now(),
     );
@@ -472,7 +482,7 @@ export class OfficeRoom extends Room {
       // A meeting already active at join time is delivered via WELCOME.meeting;
       // skip the redundant (and out-of-order) MEETING_STARTED before WELCOME.
       if (this.joining.has(sessionId)) return;
-      client.send(S2C.MEETING_STARTED, { meeting });
+      this.deliver(client, S2C.MEETING_STARTED, { meeting });
     };
     presence.on("meeting-started", this.onMeetingStarted);
 
@@ -480,7 +490,7 @@ export class OfficeRoom extends Room {
       const client = this.clientFor(sessionId);
       if (!client) return; // not our session
       this.meetingSlots.release(meetingId, sessionId);
-      client.send(S2C.MEETING_ENDED, { meetingId });
+      this.deliver(client, S2C.MEETING_ENDED, { meetingId });
     };
     presence.on("meeting-ended", this.onMeetingEnded);
 
@@ -630,31 +640,7 @@ export class OfficeRoom extends Room {
     // has a concrete Room instance to bind retained onMessage handlers to. Send
     // the first room messages on the next tick so the browser cannot miss the
     // bootstrap packet and get stuck after a successful websocket join.
-    this.clock.setTimeout(() => {
-      if (!this.owns(client) || this.players.get(client.sessionId) !== snapshot) return;
-      // A player may arrive, leave or change floors before this tick. Deltas
-      // received before bootstrap can't repair an earlier captured roster.
-      const at = Date.now();
-      const floorId = snapshot.floorId ?? this.groundFloorId;
-      const meeting = container.presence.welcomeMeeting(client.sessionId, at);
-      const welcome: WelcomePayload = {
-        self: { ...snapshot },
-        confirmsMeetingSeats: true,
-        players: this.othersOnFloor(client.sessionId, floorId),
-        events: this.activeEventsOnFloor(floorId, at),
-        meeting,
-        building: this.buildingSummary(),
-      };
-      client.send(S2C.WELCOME, welcome);
-      if (!this.owns(client)) return;
-      this.welcomed.add(client.sessionId);
-
-      // Push the state of all active games to the newly joined player.
-      for (const game of this.games.values()) {
-        if (!this.owns(client)) return;
-        client.send(S2C.GAME_UPDATE, { game });
-      }
-    }, 0);
+    this.clock.setTimeout(() => this.sendWelcome(client), 0);
 
     // Tell everyone ELSE ON THIS FLOOR the player joined (carries presence).
     const joined: PlayerJoinedPayload = { player: { ...snapshot } };
@@ -667,35 +653,54 @@ export class OfficeRoom extends Room {
     return true;
   }
 
+  private sendWelcome(client: Client): void {
+    const id = client.sessionId;
+    if (this.clientFor(id) !== client || this.welcomed.has(id)) return;
+    const { active, paused } = container.layouts;
+    if (paused || active.revision !== this.layout.revision || active.building !== this.building) {
+      this.deferredWelcomes.add(client);
+      return;
+    }
+    // Read roster, coordinates, meeting and events at delivery, never preflight.
+    const self = this.players.get(id)!;
+    const at = Date.now();
+    const floorId = self.floorId ?? this.groundFloorId;
+    const welcome: WelcomePayload = {
+      self: { ...self },
+      confirmsMeetingSeats: true,
+      players: this.othersOnFloor(id, floorId),
+      events: this.activeEventsOnFloor(floorId, at),
+      meeting: container.presence.welcomeMeeting(id, at),
+      building: this.buildingSummary(),
+    };
+    if (!this.deliver(client, S2C.WELCOME, welcome)) {
+      this.onLeave(client);
+      try { client.leave(4011); } catch { /* already disconnected */ }
+      return;
+    }
+    if (!this.owns(client)) return;
+    this.welcomed.add(id);
+    for (const game of this.games.values()) {
+      if (!this.owns(client)) return;
+      this.deliver(client, S2C.GAME_UPDATE, { game });
+    }
+  }
+
   onLeave(client: Client): void {
     const sessionId = client.sessionId;
     if (this.sessionClients.get(sessionId) !== client) return;
     this.sessionClients.delete(sessionId);
     this.welcomed.delete(sessionId);
+    this.deferredWelcomes.delete(client);
     this.revokeFloorSync(sessionId);
     const leaving = this.players.get(sessionId);
     if (!leaving || leaving.isNpc) return;
     const wasAnnounced = !this.joining.has(sessionId);
     const leavingFloorId = leaving.floorId ?? this.groundFloorId;
-    container.presence.untrack(sessionId);
-    container.events.removeParticipant(sessionId);
-    
-    const calls = container.calls.disconnect(sessionId);
-    if (!this.disposed) {
-      for (const game of this.games.values()) {
-        if (game.player1?.sessionId === sessionId || game.player2?.sessionId === sessionId) {
-          this.leaveGame(game, sessionId);
-        }
-      }
-      this.applyCallEffect(calls);
-    }
     const vacatedKey = this.playerRoom.get(sessionId);
+    // First retire the local membership. Shared services emit synchronously
+    // and a peer may already have a broken socket when a notification fires.
     this.playerRoom.delete(sessionId);
-    if (vacatedKey && !this.disposed) {
-      for (const occupant of this.roomOccupants(vacatedKey)) {
-        this.sendRoomCall(occupant.sessionId);
-      }
-    }
     this.players.delete(sessionId);
     this.sessionUser.delete(sessionId);
     this.homeSeat.delete(sessionId);
@@ -710,7 +715,21 @@ export class OfficeRoom extends Room {
     for (const subs of this.wbSubs.values()) subs.delete(sessionId);
     this.joining.delete(sessionId);
 
-    if (!wasAnnounced || this.disposed) return;
+    container.presence.untrack(sessionId);
+    const calls = container.calls.disconnect(sessionId);
+    container.events.removeParticipant(sessionId);
+    if (this.disposed) return;
+    for (const game of this.games.values()) {
+      if (game.player1?.sessionId === sessionId || game.player2?.sessionId === sessionId) {
+        this.leaveGame(game, sessionId);
+      }
+    }
+    this.applyCallEffect(calls);
+    if (vacatedKey && !calls.rooms.includes(vacatedKey)) {
+      for (const occupant of this.roomOccupants(vacatedKey)) this.sendRoomCall(occupant.sessionId);
+    }
+
+    if (!wasAnnounced) return;
     const left: PlayerLeftPayload = { sessionId };
     // Floor-scoped: only co-located players need to forget this avatar.
     this.broadcastToFloor(leavingFloorId, S2C.PLAYER_LEFT, left);
@@ -1277,11 +1296,23 @@ export class OfficeRoom extends Room {
 
   private buildingSummary(): BuildingSummary {
     return {
-      revision: container.layouts.active.revision,
+      revision: this.layout.revision,
       id: this.building.id,
       name: this.building.name,
       floors: this.building.floors.map((f) => ({ id: f.id, name: f.name, index: f.index })),
     };
+  }
+
+  // A transport failure is local to its recipient. Never log payloads or
+  // socket details and never allow a broken peer to interrupt room cleanup.
+  private deliver(client: Client | undefined, type: string, message: unknown): boolean {
+    if (!client) return false;
+    try {
+      client.send(type, message);
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   private clientFor(sessionId: string): Client | undefined {
@@ -1299,7 +1330,7 @@ export class OfficeRoom extends Room {
   /** Send a message only to HUMAN clients currently on `floorId`. */
   private broadcastToFloor(floorId: string, type: string, message: unknown): void {
     for (const c of this.clients) {
-      if (this.floorIdOfClient(c) === floorId) c.send(type, message);
+      if (this.floorIdOfClient(c) === floorId) this.deliver(c, type, message);
     }
   }
 
@@ -1312,7 +1343,7 @@ export class OfficeRoom extends Room {
   ): void {
     for (const c of this.clients) {
       if (c === except) continue;
-      if (this.floorIdOfClient(c) === floorId) c.send(type, message);
+      if (this.floorIdOfClient(c) === floorId) this.deliver(c, type, message);
     }
   }
 
@@ -1366,7 +1397,7 @@ export class OfficeRoom extends Room {
         callId: null,
         joined: false,
       };
-      this.clientFor(sessionId)?.send(S2C.ROOM_CALL, payload);
+      this.deliver(this.clientFor(sessionId), S2C.ROOM_CALL, payload);
       return;
     }
 
@@ -1383,7 +1414,7 @@ export class OfficeRoom extends Room {
       kind: call?.kind,
       joined,
     };
-    this.clientFor(sessionId)?.send(S2C.ROOM_CALL, payload);
+    this.deliver(this.clientFor(sessionId), S2C.ROOM_CALL, payload);
   }
 
   private refreshRoom(sessionId: string): void {
@@ -1427,7 +1458,7 @@ export class OfficeRoom extends Room {
         kind: call.kind,
         participants: this.infos(call.participants),
       };
-      this.clientFor(r.to)?.send(S2C.CALL_RING, payload);
+      this.deliver(this.clientFor(r.to), S2C.CALL_RING, payload);
     }
 
     // 2. Updated call rosters
@@ -1444,7 +1475,7 @@ export class OfficeRoom extends Room {
       };
       const recipients = new Set([...call.participants, ...call.invites.keys()]);
       for (const sessionId of recipients) {
-        this.clientFor(sessionId)?.send(S2C.CALL_STATE, payload);
+        this.deliver(this.clientFor(sessionId), S2C.CALL_STATE, payload);
       }
     }
 
@@ -1454,7 +1485,7 @@ export class OfficeRoom extends Room {
         callId: end.callId,
         reason: end.reason,
       };
-      this.clientFor(end.to)?.send(S2C.CALL_ENDED, payload);
+      this.deliver(this.clientFor(end.to), S2C.CALL_ENDED, payload);
     }
 
     // 4. Notices / Toasts
@@ -1468,7 +1499,7 @@ export class OfficeRoom extends Room {
         message = "That call is not available.";
       }
       const toast: ToastPayload = { message, kind: "info" };
-      this.clientFor(n.to)?.send(S2C.TOAST, toast);
+      this.deliver(this.clientFor(n.to), S2C.TOAST, toast);
     }
 
     // 5. Room updates
@@ -1738,7 +1769,8 @@ export class OfficeRoom extends Room {
       const c = this.clientFor(result.spectator);
       if (c) c.send(S2C.GAME_UPDATE, { game });
     }
-    if (result.broadcast) this.broadcast(S2C.GAME_UPDATE, { game });
+    if (result.unlock.length) this.notifyGameDeparture(game);
+    else if (result.broadcast) this.broadcast(S2C.GAME_UPDATE, { game });
   }
 
   /** Set a human to FOCUS for the duration of a game (locks ambient walking UI). */
@@ -1785,6 +1817,15 @@ export class OfficeRoom extends Room {
     const game = this.games.get(gameId);
     if (!game) return;
     this.leaveGame(game, client.sessionId);
+  }
+
+  /** Only departures take the per-peer path. Keep high-rate ticks batched. */
+  private notifyGameDeparture(game: ActiveGame): void {
+    for (const client of this.sessionClients.values()) {
+      if (this.welcomed.has(client.sessionId) && this.owns(client)) {
+        this.deliver(client, S2C.GAME_UPDATE, { game });
+      }
+    }
   }
 
   private leaveGame(game: ActiveGame, sessionId: string): void {
@@ -1836,7 +1877,7 @@ export class OfficeRoom extends Room {
         this.pongSim = null;
       }
 
-      this.broadcast(S2C.GAME_UPDATE, { game });
+      this.notifyGameDeparture(game);
     }
   }
 

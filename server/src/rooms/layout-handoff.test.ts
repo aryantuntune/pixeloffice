@@ -418,4 +418,159 @@ describe("publication with real office rooms", () => {
     expect((await layouts.publish(action)).applied).toBe(false);
     expect(peer.updates()).toHaveLength(1);
   });
+
+  it("holds a scheduled welcome across a partial install until recovery admits one complete baseline", async () => {
+    const room = create();
+    const peer = await join(room, "peer");
+    const pending = socket(room, "pending"), gone = socket(room, "gone");
+    await room.onJoin(pending.client, profile);
+    await room.onJoin(gone.client, profile);
+    let fail = true;
+    const detach = layouts.register({
+      dependencies: () => ({ people: [], games: [], meetings: [], boards: [] }),
+      stage: () => ({
+        apply: () => {
+          if (fail) throw new Error("second room not installed");
+        },
+        notify: () => {},
+      }),
+    });
+    const old = layouts.active;
+    plan.floors[2].name = "New top";
+    plan.name = "New name";
+    const action = await draft();
+    try {
+      await expect(layouts.publish(action)).rejects.toMatchObject({ uncertain: true });
+      expect(layouts.active).toBe(old);
+      expect(layouts.paused).toBe(true);
+      expect(room["building"].name).toBe(plan.name);
+      room.clock.tick();
+      room.onLeave(gone.client);
+      expect(pending.send).not.toHaveBeenCalledWith(S2C.WELCOME, expect.anything());
+      expect(peer.updates()).toHaveLength(0);
+      expect(room["buildingSummary"]()).toMatchObject({ revision: 2, name: plan.name });
+    } finally {
+      fail = false;
+      await layouts.recover();
+      detach();
+    }
+    await layouts.recover();
+    room.clock.tick();
+    expect(peer.updates()).toHaveLength(1);
+    expect(gone.send).not.toHaveBeenCalledWith(S2C.WELCOME, expect.anything());
+    const welcomes = pending.send.mock.calls.filter(([t]) => t === S2C.WELCOME);
+    expect(welcomes).toHaveLength(1);
+    expect(welcomes[0][1].building).toEqual(peer.updates()[0].building);
+    expect(welcomes[0][1].building.floors[2].name).toBe("New top");
+    expect(welcomes[0][1].players.some((p: { sessionId: string }) => p.sessionId === "gone")).toBe(false);
+    expect(pending.send).not.toHaveBeenCalledWith(S2C.BUILDING_UPDATED, expect.anything());
+  });
+
+  it("resumes a scheduled welcome at the original revision after rollback", async () => {
+    const room = create();
+    const pending = socket(room, "before");
+    await room.onJoin(pending.client, profile);
+    plan.name = "Discarded";
+    const action = await draft();
+    const delay = store.delay(true);
+    const result = layouts.publish(action);
+    await delay.entered;
+    room.clock.tick();
+    delay.finish();
+    const during = pending.send.mock.calls.filter(([t]) => t === S2C.WELCOME);
+    await expect(result).rejects.toBeInstanceOf(LayoutStorageError);
+    expect(during).toHaveLength(0);
+    const messages = pending.send.mock.calls.filter(([t]) => t === S2C.WELCOME);
+    expect(messages).toHaveLength(1);
+    expect(messages[0][1].building).toMatchObject({ revision: 1, name: layouts.active.building.name });
+  });
+
+  it.each(["before", "after"])("retires a failed deferred welcome queued %s its peer", async order => {
+    const room = create();
+    const bad = socket(room, "closed"), next = socket(room, "next");
+    for (const socket of order === "before" ? [bad, next] : [next, bad]) {
+      await room.onJoin(socket.client, profile);
+    }
+    const close = vi.fn(() => { throw new Error("socket already gone"); });
+    bad.client.leave = close;
+    bad.send.mockImplementation(() => { throw new Error("socket closed"); });
+    const action = await draft();
+    const delay = store.delay();
+    const result = layouts.publish(action);
+    await delay.entered;
+    room.clock.tick();
+    delay.finish();
+    await result;
+    expect(close).toHaveBeenCalledOnce();
+    expect(room["clientFor"]("closed")).toBeUndefined();
+    expect(room["deferredWelcomes"].size).toBe(0);
+    const sent = next.send.mock.calls.filter(([type]) => type === S2C.WELCOME);
+    expect(sent).toHaveLength(1);
+    expect(sent[0][1].building.revision).toBe(2);
+    // Timers may run in either order. A peer welcomed first must receive
+    // PLAYER_LEFT afterwards. A later baseline must already omit the bad socket.
+    const roster = new Set<string>();
+    for (const [kind, payload] of next.send.mock.calls) {
+      if (kind === S2C.WELCOME) for (const player of payload.players) roster.add(player.sessionId);
+      if (kind === S2C.PLAYER_LEFT) roster.delete(payload.sessionId);
+    }
+    expect(roster.has("closed")).toBe(false);
+  });
+
+  it("clears all dependencies on disconnect despite a broken peer during commit", async () => {
+    const room = create();
+    const leaving = await join(room, "leaving");
+    const broken = await join(room, "broken");
+    const witness = await join(room, "witness");
+    const main = plan.floors[2];
+    const id = leaving.client.sessionId;
+    const events = ["First", "Second"].map(title => {
+      const event = container.events.createEvent("COFFEE_BREAK", title, 1, Date.now());
+      container.events.join(event.id, id, Date.now());
+      return event;
+    });
+    room["handleJoinGame"](leaving.client, { gameId: "lounge:pool" });
+    room["handleWhiteboardOpen"](leaving.client, { board: "Engineering" });
+    const area = "Meeting Room A";
+    room["meetingSlots"].assign("reserved", id, main.id, area);
+    const key = main.id + "\u0000" + area;
+    for (const person of [leaving, broken, witness]) room["playerRoom"].set(person.client.sessionId, key);
+    container.calls.startRoomCall(id, key, "audio", [id, "broken", "witness"]);
+    expect(room["layoutDependencies"]()).toMatchObject({ games: ["pool"], boards: ["Engineering"] });
+    expect(container.calls.roomCall(key)).toBeDefined();
+    const action = await draft();
+    const delay = store.delay();
+    const result = layouts.publish(action);
+    await delay.entered;
+    broken.send.mockImplementation(() => { throw new Error("broken transport"); });
+    vi.mocked(room.broadcast).mockImplementation(() => { throw new Error("broken broadcast"); });
+    witness.send.mockClear();
+    try {
+      room.onLeave(leaving.client);
+      room.onLeave(leaving.client);
+    } finally {
+      delay.finish();
+      await result;
+    }
+    const delivered = witness.send.mock.calls.map(([type]) => type);
+    expect(delivered.filter(t => t === S2C.EVENT_UPDATED)).toHaveLength(2);
+    expect(delivered.filter(t => t === S2C.PLAYER_LEFT)).toHaveLength(1);
+    expect(delivered).toContain(S2C.ROOM_CALL);
+    expect(delivered).toContain(S2C.GAME_UPDATE);
+    expect(delivered).toContain(S2C.CALL_ENDED);
+    expect(events.map(e => e.participantIds)).toEqual([[], []]);
+    expect(container.calls.roomCall(key)).toBeUndefined();
+    expect(container.presence.getPresence(id)).toBeNull();
+    for (const map of ["players", "sessionClients", "homeSeat", "playerRoom", "sessionUser", "actionBuckets"] as const) {
+      expect(room[map].has(id)).toBe(false);
+    }
+    expect(room["layoutDependencies"]()).toEqual({ people: expect.any(Array), meetings: [], games: [], boards: [] });
+    expect(room["layoutDependencies"]().people).toHaveLength(2);
+    expect(witness.updates()[0].floor!.players.some(p => p.sessionId === id)).toBe(false);
+    main.furniture = main.furniture.filter(f => f.kind !== "pool-table" &&
+      !(f.kind === "whiteboard" && f.x === 13 && f.y === 11));
+    main.solid = deriveCollision(main);
+    main.anchors[area].reverse();
+    await expect(layouts.publish(await draft())).resolves.toMatchObject({ applied: true });
+  });
 });
