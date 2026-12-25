@@ -81,9 +81,9 @@ function supportEdges(items: readonly Furniture[]) {
 
 function material(kind: FurnitureKind) {
   switch (kind) {
-    case "rug": return 0x71588c;
+    case "rug": return 0x7c917b;
     case "door-mat": return 0x43594e;
-    case "sofa": return 0x556887;
+    case "sofa": return 0x405c4f;
     case "whiteboard": return 0xd1dce0;
     case "coffee-machine": case "vending-machine": case "water-cooler": return 0x48525e;
     default: return 0x74553c;

@@ -13,6 +13,7 @@
 
 import Phaser from "phaser";
 import { createFloorLayer, floorKeys, floorTiles } from "./floor-tiles";
+import { wallFinish } from "./wall-faces";
 import { InteractionPrompts } from "../interactions";
 import type { DisplayFloor } from "../floor-display";
 import type { FloorFrame } from "../floor-view";
@@ -285,23 +286,19 @@ export class OfficeScene extends Phaser.Scene {
         {
           fontFamily: "monospace",
           fontSize: "12px",
-          color: "#eef2f6",
-          stroke: "#11151b",
-          strokeThickness: 3,
+          color: "#24332e",
+          backgroundColor: "#e9e4ce",
+          padding: { x: 5, y: 2 },
         },
       );
-      label.setLetterSpacing?.(2);
-      label.setOrigin(0.5, 0.5).setAlpha(0.62).setDepth(DEPTH_AREA_LABEL);
+      label.setLetterSpacing?.(0.8);
+      label.setOrigin(0.5, 0.5).setDepth(DEPTH_AREA_LABEL);
       this.track(label);
     }
 
-    // Walls. Outer north wall tiles (y === 0, excluding corners) deterministically
-    // become windows showing the sky — a few, not all, to keep it charming.
-    const lastX = this.map.width - 1;
+    const finish = wallFinish(this.map);
     for (const w of this.map.walls) {
-      const northOuter = w.y === 0 && w.x > 1 && w.x < lastX - 1;
-      const isWindow = northOuter && (w.x * 7 + w.y * 13) % 3 === 0;
-      const tex = isWindow ? TEX.wallWindow : TEX.wall;
+      const tex = finish(w.x, w.y);
       this.track(this.add.image(w.x * TILE, w.y * TILE, tex).setOrigin(0, 0).setDepth(DEPTH_WALL));
     }
 

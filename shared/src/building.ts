@@ -342,6 +342,20 @@ function buildGroundFloor(): Floor {
     },
   ];
 
+  // Timber reception lane through the lobby, with two furnished niches that
+  // do not obstruct the elevator, reception desk or standing anchors.
+  furniture.push(
+    { kind: "rug", x: 23, y: 20, w: 3, h: 6, solid: false },
+    { kind: "rug", x: 12, y: 20, w: 6, h: 4, solid: false },
+    { kind: "sofa", x: 12, y: 20, w: 3, h: 1, solid: true },
+    { kind: "table", x: 15, y: 22, w: 2, h: 1, solid: true },
+    { kind: "bookshelf", x: 12, y: 24, w: 3, h: 1, solid: true },
+    { kind: "plant", x: 17, y: 20, w: 1, h: 1, solid: true },
+    { kind: "plant", x: 27, y: 20, w: 1, h: 1, solid: true },
+    { kind: "sofa", x: 30, y: 21, w: 3, h: 1, solid: true },
+    { kind: "table", x: 33, y: 23, w: 1, h: 1, solid: true },
+    { kind: "plant", x: 35, y: 21, w: 1, h: 1, solid: true },
+  );
   // Collision grid.
   const solid: boolean[][] = Array.from({ length: height }, () => Array<boolean>(width).fill(false));
   for (const w of walls) solid[w.y][w.x] = true;
@@ -484,7 +498,7 @@ function buildUpperFloor(spec: UpperFloorSpec): Floor {
     h: 12,
   };
   areas.push(deptArea);
-  const deskXs = [17, 21, 25, 29];
+  const deskXs = [17, 19, 26, 28];
   const deskYs = [13, 18];
   for (let r = 0; r < deskYs.length; r++) {
     for (let ci = 0; ci < deskXs.length; ci++) {
@@ -557,6 +571,19 @@ function buildUpperFloor(spec: UpperFloorSpec): Floor {
   furniture.push({ kind: "plant", x: 31, y: 24, w: 1, h: 1, solid: true });
 
   // --- Collision grid ------------------------------------------------------
+  // A quieter reading nook between the cabins, and an arrival bench set
+  // back from the working lift pads. Existing department capacity is unchanged.
+  furniture.push(
+    { kind: "rug", x: 8, y: 13, w: 5, h: 5, solid: false },
+    { kind: "sofa", x: 8, y: 13, w: 3, h: 1, solid: true },
+    { kind: "table", x: 10, y: 15, w: 1, h: 1, solid: true },
+    { kind: "bookshelf", x: 8, y: 17, w: 3, h: 1, solid: true },
+    { kind: "plant", x: 12, y: 13, w: 1, h: 1, solid: true },
+    { kind: "plant", x: 24, y: 13, w: 1, h: 1, solid: true },
+    { kind: "rug", x: 18, y: 25, w: 3, h: 2, solid: false },
+    { kind: "sofa", x: 17, y: 25, w: 2, h: 1, solid: true },
+    { kind: "bookshelf", x: 33, y: 24, w: 2, h: 1, solid: true },
+  );
   const solid: boolean[][] = Array.from({ length: height }, () => Array<boolean>(width).fill(false));
   for (const w of walls) solid[w.y][w.x] = true;
   for (const f of furniture) {

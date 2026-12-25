@@ -195,52 +195,28 @@ export interface FloorStyle {
   accent: string;
 }
 
+// Desaturated surfaces stay behind the characters. Oak is the shared spine;
+// tinted textiles give each neighborhood a quieter, recognizable identity.
 export const HALLWAY_FLOOR: FloorStyle = {
-  kind: "checker",
-  light: "#c9c2b2",
-  dark: "#bdb6a6",
-  fleck: "#d3ccbc",
-  accent: "#aaa493",
+  kind: "wood", light: "#cab08e", dark: "#bda383", fleck: "#dbc19c", accent: "#ac9477",
 };
-
 export const RECEPTION_FLOOR: FloorStyle = {
-  kind: "wood",
-  light: "#caa472",
-  dark: "#b88e5b",
-  fleck: "#d9b885",
-  accent: "#8f6a40",
+  kind: "tile", light: "#d9cbb0", dark: "#d1c2a5", fleck: "#e7dabf", accent: "#bbab91",
 };
-
 export const MEETING_FLOOR: FloorStyle = {
-  kind: "tile",
-  light: "#bcc6d4",
-  dark: "#aeb8c7",
-  fleck: "#cdd5e1",
-  accent: "#94a0b2",
+  kind: "wood", light: "#b99b76", dark: "#aa8e6c", fleck: "#ceb38e", accent: "#988066",
 };
-
 export const COFFEE_FLOOR: FloorStyle = {
-  kind: "wood",
-  light: "#c3a07e",
-  dark: "#b08a66",
-  fleck: "#d2b393",
-  accent: "#86603c",
+  kind: "tile", light: "#c19a7e", dark: "#bc967d", fleck: "#d0ae91", accent: "#a9846b",
 };
-
 export const LOUNGE_FLOOR: FloorStyle = {
-  kind: "carpet",
-  light: "#b8a7c4",
-  dark: "#a896b6",
-  fleck: "#c7b8d2",
-  accent: "#cdb6e0",
+  kind: "carpet", light: "#91a193", dark: "#8c9b8f", fleck: "#a3af9c", accent: "#879886",
 };
-
-/** Department carpet tints (used for DEPARTMENT areas). */
 export const DEPARTMENT_FLOOR: Record<Department, FloorStyle> = {
-  Engineering: { kind: "carpet", light: "#9fb6c9", dark: "#8fa8bd", fleck: "#b0c4d4", accent: "#bcd6ea" },
-  Product: { kind: "carpet", light: "#c2a9b8", dark: "#b298a8", fleck: "#d0bac8", accent: "#e6c2d8" },
-  Design: { kind: "carpet", light: "#aecaa6", dark: "#9cba94", fleck: "#bdd6b6", accent: "#cdeac0" },
-  HR: { kind: "carpet", light: "#cabf9c", dark: "#bbb08c", fleck: "#d6ccae", accent: "#ead9a8" },
+  Engineering: { kind: "carpet", light: "#a6b3a4", dark: "#a0ad9e", fleck: "#b5bfae", accent: "#98a995" },
+  Product: { kind: "carpet", light: "#c5af99", dark: "#bfa992", fleck: "#d2bba2", accent: "#b8a28b" },
+  Design: { kind: "carpet", light: "#b3bba0", dark: "#abb398", fleck: "#c1c7ae", accent: "#a4ad91" },
+  HR: { kind: "carpet", light: "#b7adb5", dark: "#b1a7af", fleck: "#c5bcc2", accent: "#a49da4" },
 };
 
 /** Number of deterministic variation tiles generated per floor type. */
