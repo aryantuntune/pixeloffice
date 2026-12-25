@@ -87,18 +87,23 @@ export function createCompanyRouter(service: CompanySignIn): Router {
   router.post("/finish", async (req, res) => {
     const { state, proof, ticket } = req.body ?? {};
     if (!validHandle(state) || !validHandle(proof) || !validHandle(ticket)) return unavailable(res);
-    const session = await service.finish(state, browser(req, state), proof, ticket);
-    if (!session) return unavailable(res);
+    const result = await service.finish(state, browser(req, state), proof, ticket);
+    if (!result.consumed) return unavailable(res);
     res.clearCookie(prefix + state, attributes);
-    res.json(session);
+    if (!result.session) return unavailable(res);
+    res.json(result.session);
   });
 
   router.post("/cancel", (req, res) => {
     const { state, proof } = req.body ?? {};
-    if (!validHandle(state) || !validHandle(proof) || !service.cancel(state, browser(req, state), proof)) {
-      return unavailable(res);
-    }
+    if (!validHandle(state) || !validHandle(proof)) return unavailable(res);
+    const outcome = service.cancel(state, browser(req, state), proof);
+    if (outcome === "unavailable") return unavailable(res);
     res.clearCookie(prefix + state, attributes);
+    if (outcome === "finalizing") {
+      res.status(409).json({ error: "company_sign_in_finalizing" });
+      return;
+    }
     res.sendStatus(204);
   });
   router.use((_req, res) => unavailable(res, 404));

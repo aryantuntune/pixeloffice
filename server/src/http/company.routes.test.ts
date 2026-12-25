@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import express from "express";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -97,6 +97,103 @@ describe("company routes", () => {
     expect(finish.headers.get("set-cookie")).toContain("Expires=");
     expect((await post("finish", { proof, state, ticket }, { cookie })).status).toBe(400);
     expect(await users.all()).toHaveLength(1);
+  });
+
+  it("retires only consumed cookies across storage failures and preserves another tab's pending login", async () => {
+    const { post, callback, users } = await setup();
+    const jar = new Map<string, string>();
+    const headers = () => ({ cookie: [...jar.values()].join("; ") });
+    const startTab = async () => {
+      const response = await post("start", {}, headers());
+      expect(response.status).toBe(200);
+      const { state, proof } = await response.json();
+      const name = "__Host-po-" + state;
+      const cookie = response.headers.get("set-cookie")!.split(";")[0];
+      expect(cookie.startsWith(name + "=")).toBe(true);
+      jar.set(name, cookie);
+      return { name, state, proof };
+    };
+    const receipt = async (state: string) => {
+      const reply = await callback(headers().cookie, state);
+      return (await reply.text()).match(/"ticket":"([a-zA-Z0-9_-]{43})"/)![1];
+    };
+    const other = await startTab();
+    const save = vi.spyOn(users, "saveIdentity");
+    for (let i = 0; i < 5; i++) {
+      const tab = await startTab(), ticket = await receipt(tab.state);
+      for (const [proof, candidate, cookie] of [
+        [other.proof, ticket, headers().cookie], [tab.proof, other.state, headers().cookie],
+        [tab.proof, ticket, jar.get(other.name)!],
+      ]) {
+        const invalid = await post("finish", { state: tab.state, proof, ticket: candidate }, { cookie });
+        expect(invalid.status).toBe(400);
+        expect(invalid.headers.get("set-cookie")).toBeNull();
+      }
+      expect(save).toHaveBeenCalledTimes(i);
+      if (i % 2) save.mockResolvedValueOnce(null); // an obsolete revision
+      else save.mockRejectedValueOnce(new Error("synthetic storage failure"));
+      const failed = await post("finish", { state: tab.state, proof: tab.proof, ticket }, headers());
+      expect(failed.status).toBe(400);
+      expect(await failed.json()).toEqual({ error: "company_sign_in_unavailable" });
+      const expired = failed.headers.getSetCookie();
+      expect(expired).toHaveLength(1);
+      expect(expired[0].split(";")[0]).toBe(tab.name + "=");
+      expect(expired[0]).toMatch(/Expires=Thu, 01 Jan 1970/i);
+      jar.delete(tab.name);
+      const cleanup = await post("cancel", { state: tab.state, proof: tab.proof }, headers());
+      expect(cleanup.status).toBe(400);
+      expect(cleanup.headers.get("set-cookie")).toBeNull();
+    }
+    expect(await users.all()).toHaveLength(0);
+    const success = await post("finish", { state: other.state, proof: other.proof, ticket: await receipt(other.state) }, headers());
+    expect(success.status).toBe(200);
+    expect((await success.json()).token).toBeTruthy();
+    expect(await users.all()).toHaveLength(1);
+  });
+
+  it("distinguishes a canceled attempt from a finalizing write without issuing a late session", async () => {
+    const { post, callback, users, config } = await setup();
+    const sign = vi.spyOn(config.jwt, "sign");
+    const start = async () => {
+      const response = await post("start", {});
+      const { state, proof } = await response.json();
+      const cookie = response.headers.get("set-cookie")!.split(";")[0];
+      const html = await (await callback(cookie, state)).text();
+      const ticket = html.match(/"ticket":"([a-zA-Z0-9_-]{43})"/)![1];
+      return { body: { state, proof, ticket }, headers: { cookie } };
+    };
+    const a = await start();
+    expect((await post("cancel", a.body, a.headers)).status).toBe(204);
+    expect((await post("finish", a.body, a.headers)).status).toBe(400);
+    expect(await users.all()).toEqual([]);
+
+    const b = await start(), persist = users.saveIdentity.bind(users);
+    let started!: () => void, resume!: () => void;
+    const writing = new Promise<void>(resolve => { started = resolve; });
+    const gate = new Promise<void>(resolve => { resume = resolve; });
+    vi.spyOn(users, "saveIdentity").mockImplementationOnce(async (profile, address) => {
+      started();
+      await gate;
+      return persist(profile, address);
+    });
+    const pending = post("finish", b.body, b.headers);
+    await writing;
+    try {
+      const duplicate = await post("finish", b.body, b.headers);
+      expect(duplicate.status).toBe(400);
+      expect(duplicate.headers.get("set-cookie")).toBeNull();
+      const canceled = await post("cancel", b.body, b.headers);
+      expect(canceled.status).toBe(409);
+      expect(await canceled.json()).toEqual({ error: "company_sign_in_finalizing" });
+      expect(canceled.headers.get("set-cookie")).toContain("__Host-po-" + b.body.state + "=;");
+    } finally {
+      resume();
+    }
+    const result = await pending;
+    expect(result.status).toBe(400);
+    expect(await result.json()).toEqual({ error: "company_sign_in_unavailable" });
+    expect(await users.findById(member.id)).toMatchObject({ email: member.email });
+    expect(sign).not.toHaveBeenCalled();
   });
 
   it.each([{}, { OIDC_CLIENT_SECRET: "" }, { GREYTHR_LOGIN_ENABLED: "true" }])(

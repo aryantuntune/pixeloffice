@@ -43,21 +43,22 @@ describe("one-use company transactions", () => {
     const [a, b] = await Promise.all([f.start(), f.start()]);
     expect(new Set([a.proof, a.state, a.browser, b.proof, b.state, b.browser]).size).toBe(6);
     expect(await f.service.callback(a.state, b.browser, "denied")).toBeNull();
-    expect(f.service.cancel(a.state, a.browser, b.proof)).toBe(false);
+    expect(f.service.cancel(a.state, a.browser, b.proof)).toBe("unavailable");
     expect(f.redeem).not.toHaveBeenCalled();
     const [ticket, duplicate] = await Promise.all([a.exchange(), a.callback()]);
     expect(duplicate).toBeNull();
     const second = await b.exchange();
-    expect(await f.service.finish(a.state, b.browser, a.proof, ticket)).toBeNull();
-    expect(await f.service.finish(a.state, a.browser, b.proof, ticket)).toBeNull();
-    expect(await a.finish(second)).toBeNull();
+    expect(await f.service.finish(a.state, b.browser, a.proof, ticket)).toEqual({ consumed: false });
+    expect(await f.service.finish(a.state, a.browser, b.proof, ticket)).toEqual({ consumed: false });
+    expect(await a.finish(second)).toEqual({ consumed: false });
     expect(await f.users.all()).toEqual([]);
     const [ok, replay] = await Promise.all([a.finish(ticket), a.finish(ticket)]);
-    expect(replay).toBeNull();
-    expect(ok).toMatchObject({ name: member.name, department: "Engineering" });
-    expect(f.auth.jwt.verify(ok!.token)).toMatchObject({ sub: member.id, role: "member", accountIdEligible: true });
-    expect(await a.finish(ticket)).toBeNull();
-    expect(await b.finish(second)).not.toBeNull();
+    expect(replay).toEqual({ consumed: false });
+    expect(ok).toMatchObject({ consumed: true, session: { name: member.name, department: "Engineering" } });
+    if (!ok.consumed || !ok.session) throw new Error("missing session");
+    expect(f.auth.jwt.verify(ok.session.token)).toMatchObject({ sub: member.id, role: "member", accountIdEligible: true });
+    expect(await a.finish(ticket)).toEqual({ consumed: false });
+    expect(await b.finish(second)).toMatchObject({ consumed: true, session: { name: member.name } });
     expect(await f.users.all()).toHaveLength(1);
     expect(f.redeem).toHaveBeenCalledTimes(2);
   });
@@ -67,8 +68,8 @@ describe("one-use company transactions", () => {
     const a = await f.start(), b = await f.start();
     const older = await a.exchange();
     f.redeem.mockResolvedValueOnce({ ...member, email: null });
-    expect(await b.finish(await b.exchange())).toBeTruthy();
-    expect(await a.finish(older)).toBeNull();
+    expect(await b.finish(await b.exchange())).toMatchObject({ consumed: true, session: { name: member.name } });
+    expect(await a.finish(older)).toEqual({ consumed: true, session: null });
     expect((await f.users.findById(member.id))?.email).toBeUndefined();
   });
 
@@ -85,9 +86,9 @@ describe("one-use company transactions", () => {
     expect(await a.callback()).toBeNull();
     const b = await f.start();
     const ticket = await b.exchange();
-    expect(await fixture().service.finish(b.state, b.browser, b.proof, ticket)).toBeNull();
+    expect(await fixture().service.finish(b.state, b.browser, b.proof, ticket)).toEqual({ consumed: false });
     f.advance(30_000);
-    expect(await b.finish(ticket)).toBeNull();
+    expect(await b.finish(ticket)).toEqual({ consumed: false });
     expect(await f.users.all()).toEqual([]);
     expect(await f.service.start()).toBeTruthy();
   });
@@ -105,7 +106,7 @@ describe("one-use company transactions", () => {
     const a = await f.start();
     f.redeem.mockImplementationOnce(async () => {
       if (reason === "expire") f.advance(companyLifetime);
-      if (reason === "cancel") expect(a.cancel()).toBe(true);
+      if (reason === "cancel") expect(a.cancel()).toBe("canceled");
       if (reason === "disabled") f.auth.authRequired = false;
       return member;
     });
@@ -114,20 +115,46 @@ describe("one-use company transactions", () => {
     expect(await f.users.all()).toEqual([]);
   });
 
-  it("checks admission again when finishing and honors cancellation while saving", async () => {
+  it("prevents identity writes before an authorized finish, including after cancellation or admission loss", async () => {
     const f = fixture();
-    const sign = vi.spyOn(f.auth.jwt, "sign");
     const a = await f.start(), b = await f.start();
-    const ticket = await a.exchange();
+    const [ticket, second] = await Promise.all([a.exchange(), b.exchange()]);
+    expect(b.cancel()).toBe("canceled");
+    expect(await b.finish(second)).toEqual({ consumed: false });
     f.auth.authRequired = false;
-    expect(await a.finish(ticket)).toBeNull();
-    f.auth.authRequired = true;
-    vi.spyOn(f.users, "saveIdentity").mockImplementationOnce(async profile => {
-      b.cancel();
-      return profile;
+    expect(await a.finish(ticket)).toEqual({ consumed: false });
+    expect(await f.users.all()).toEqual([]);
+  });
+
+  it.each([
+    ["cancel", true], ["expire", true], ["cancel", false], ["expire", false],
+  ] as const)("reports the handoff honestly and suppresses the session on %s (write commits: %s)", async (action, commits) => {
+    const f = fixture(1);
+    // Seed an existing invitation destination; this login explicitly retires it.
+    const first = await f.start();
+    expect(await first.finish(await first.exchange())).toMatchObject({ consumed: true, session: { name: member.name } });
+    const sign = vi.spyOn(f.auth.jwt, "sign");
+    f.redeem.mockResolvedValueOnce({ ...member, email: null });
+    const a = await f.start(), ticket = await a.exchange();
+    const persist = f.users.saveIdentity.bind(f.users);
+    let resume!: () => void;
+    const gate = new Promise<void>(resolve => { resume = resolve; });
+    const save = vi.spyOn(f.users, "saveIdentity").mockImplementationOnce(async (profile, address) => {
+      await gate;
+      if (!commits) throw new Error("synthetic storage failure");
+      return persist(profile, address);
     });
-    expect(await b.finish(await b.exchange())).toBeNull();
+    const finishing = a.finish(ticket);
+    expect(save).toHaveBeenCalledOnce();
+    if (action === "cancel") expect(a.cancel()).toBe("finalizing");
+    else f.advance(30_000);
+    const fresh = await f.start(); // a blocked storage operation no longer reserves a slot
+    expect(await a.finish(ticket)).toEqual({ consumed: false });
+    resume();
+    expect(await finishing).toEqual({ consumed: true, session: null });
+    expect((await f.users.findById(member.id))?.email).toBe(commits ? undefined : member.email);
     expect(sign).not.toHaveBeenCalled();
+    expect(fresh.cancel()).toBe("canceled");
   });
 
   it("fails closed for a legacy store, an invalid member and unavailable identity storage", async () => {

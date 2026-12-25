@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import type { UserRepository } from "../../repositories/user.repository";
+import type { StoredUser, UserRepository } from "../../repositories/user.repository";
 import type { AuthConfig } from "../auth-config";
 import { avatarForSubject } from "../avatar";
 import { isCompanyId } from "./identity";
@@ -33,6 +33,10 @@ interface Dependencies {
 }
 
 export type CompanyResult = { ticket: string } | { error: "denied" | "unavailable" };
+type Session = { token: string; name: string; department: StoredUser["department"] };
+// Only a consumed handoff owns its cookie, even when it cannot produce a session.
+type Finish = { consumed: false } | { consumed: true; session: Session | null };
+type Cancellation = "canceled" | "finalizing" | "unavailable";
 export type CompanyStatus = { enabled: true; label: CompanyLabel } | { enabled: false };
 
 /** A single-process, bounded rendezvous. The provider sees only state,
@@ -124,33 +128,38 @@ export class CompanySignIn {
     }
   }
 
-  async finish(state: string, browser: string, proof: string, ticket: string) {
+  async finish(state: string, browser: string, proof: string, ticket: string): Promise<Finish> {
     const slot = this.owned(state, browser);
-    if (!slot || slot.proof !== proof || slot.phase.step !== "ready" || slot.phase.ticket !== ticket) return null;
+    if (!slot || slot.proof !== proof || slot.phase.step !== "ready" || slot.phase.ticket !== ticket) {
+      return { consumed: false };
+    }
     const { member, revision } = slot.phase;
+    // A verified finish hands persistence to the repository. Losing the slot
+    // after this point suppresses a session; it cannot roll back this write.
     slot.phase = { step: "saving" };
     try {
       const { auth, users } = this.deps;
       const saved = await users.saveIdentity({
         id: member.id, name: member.name, department: auth.defaultDepartment, avatarId: avatarForSubject(member.id),
       }, { revision, email: member.email });
-      if (!saved || saved.id !== member.id || !this.current(slot)) return null;
+      if (!saved || saved.id !== member.id || !this.current(slot)) return { consumed: true, session: null };
       const token = auth.jwt.sign({
         sub: member.id, email: member.email ?? "", name: saved.name, department: saved.department,
         role: auth.roles.company(member.id), accountIdEligible: true,
       });
-      return { token, name: saved.name, department: saved.department };
+      return { consumed: true, session: { token, name: saved.name, department: saved.department } };
     } catch {
-      return null;
+      return { consumed: true, session: null };
     } finally {
       this.release(slot);
     }
   }
 
-  cancel(state: string, browser: string, proof: string): boolean {
+  cancel(state: string, browser: string, proof: string): Cancellation {
     const slot = this.owned(state, browser);
-    if (!slot || slot.proof !== proof) return false;
+    if (!slot || slot.proof !== proof) return "unavailable";
+    const outcome = slot.phase.step === "saving" ? "finalizing" : "canceled";
     this.release(slot);
-    return true;
+    return outcome;
   }
 }

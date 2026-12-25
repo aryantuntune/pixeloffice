@@ -174,8 +174,9 @@ describe("deployment role grants across sign-in, protected HTTP and room welcome
       const { state, browser, proof } = (await service.start())!;
       const response = await service.callback(state, browser, { code: "fixture" });
       if (!response || !("ticket" in response)) throw new Error("Missing handoff");
-      const session = await service.finish(state, browser, proof, response.ticket);
-      await check(session!.token, role, true);
+      const result = await service.finish(state, browser, proof, response.ticket);
+      if (!result.consumed || !result.session) throw new Error("Missing session");
+      await check(result.session.token, role, true);
     }
     expect(await users.all()).toHaveLength(4);
   });
