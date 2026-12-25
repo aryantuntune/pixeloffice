@@ -1,11 +1,12 @@
 import { BuildingParseError, type Floor, type TilePos } from "@pixeloffice/shared";
 import { dimension, field, row, selectField } from "./form";
 import { button, element } from "./inspector";
+import type { Box } from "./items";
 import type { Placement, PlacementEdit } from "./placement";
 
 export interface PlacementActions {
   accept(edit: PlacementEdit): void;
-  aim(placement: Placement, back: (at: TilePos) => void): void;
+  aim(placement: Placement, back: (at: TilePos, drawn?: Box) => void): void;
 }
 
 interface Configuration {
@@ -14,6 +15,7 @@ interface Configuration {
   origin: TilePos;
   fields: HTMLElement[];
   update(): void;
+  resize?(box: Box): void;
   place?(): Placement;
   edit?(): PlacementEdit;
 }
@@ -68,7 +70,11 @@ export function openPlacementDialog(
         if (method.value === "exact") actions.accept(placement.place({ x: x.valueAsNumber, y: y.valueAsNumber }));
         else {
           dialog.close();
-          actions.aim(placement, at => {
+          actions.aim(placement, (at, drawn) => {
+            if (drawn && config.resize) {
+              config.resize(drawn);
+              method.value = "exact";
+            }
             x.value = String(at.x);
             y.value = String(at.y);
             refresh();

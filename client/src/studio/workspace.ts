@@ -6,7 +6,8 @@ import type { MapStudioHandle, MapStudioOptions } from "../ui/map-studio";
 import { shell } from "./chrome";
 import { usableSeats } from "./desks";
 import { openDesks } from "./desk-dialog";
-import type { Placement, PlacementEdit, PlacementPreview } from "./placement";
+import { openRooms } from "./room-dialog";
+import { rectangle, type Placement, type PlacementEdit, type PlacementPreview } from "./placement";
 import { DraftSession } from "./drafts";
 import { StudioPublisher } from "./publication";
 import { HttpDraftStore } from "./draft-http";
@@ -16,7 +17,7 @@ import { openComparison } from "./comparison-dialog";
 import { LinkPlacement } from "./floor-link";
 import { readPlanFile, StudioDocument, UnsupportedPlanField } from "./document";
 import { button, element, inspect } from "./inspector";
-import { blockedBy, editItem, hits, itemKey, itemsFor, shifted, type Item } from "./items";
+import { blockedBy, editItem, hits, itemKey, itemsFor, shifted, type Box, type Item } from "./items";
 import { ObjectPicker } from "./object-picker";
 import { bindPointer } from "./pointer";
 import { PreviewWalk } from "./preview";
@@ -60,7 +61,7 @@ export function mountWorkspace(parent: HTMLElement, options: MapStudioOptions): 
   let placementPanel: HTMLDialogElement | undefined;
   let aiming: {
     placement: Placement;
-    back(point: TilePos): void;
+    back(point: TilePos, drawn?: Box): void;
     point?: TilePos;
     preview?: PlacementPreview;
   } | undefined;
@@ -85,7 +86,7 @@ export function mountWorkspace(parent: HTMLElement, options: MapStudioOptions): 
 
   function message(text: string, error = false) {
     hint.textContent = text;
-    if (preview) hint.scrollTop = 0;
+    if (preview || picking()) hint.scrollTop = 0;
     hint.classList.toggle("ms-alert", error);
   }
 
@@ -134,7 +135,8 @@ export function mountWorkspace(parent: HTMLElement, options: MapStudioOptions): 
     part("drawer-title").textContent = selected?.label ?? "Inspector";
     const layers = cursor ? items.filter(i => hits(i, cursor!)) : [];
     inspect(part("inspector"), floor, layers, selected, {
-      desk: configureDesk, seatCount,
+      desk: (item, edit) => configure(openDesks, item, edit), seatCount,
+      room: (item, spot) => configure(openRooms, item, spot),
       destinationName: id => floorById(doc!.plan, id)?.name ?? "Missing floor",
       pick: item => select(item, cursor),
       apply: point => { if (selected) change(selected, point); },
@@ -265,6 +267,8 @@ export function mountWorkspace(parent: HTMLElement, options: MapStudioOptions): 
     const active = picking();
     modal.classList.toggle("ms-connecting", active);
     part("trip").hidden = !active;
+    if (active) hint.tabIndex = 0;
+    else hint.removeAttribute("tabindex");
     compare.disabled = active;
     checks.disabled = active || !problems.length;
     for (const id of ["drafts", "import", "export", "preview", "add"]) tool(id).disabled = active;
@@ -283,18 +287,20 @@ export function mountWorkspace(parent: HTMLElement, options: MapStudioOptions): 
     aiming.point = point;
     aiming.preview = aiming.placement.preview(point);
     const { problem } = aiming.preview;
-    message(problem ?? "Tap or press Enter to place. Drag to pan.", !!problem);
+    const hint = aiming.placement.resize ? "Tap or press Enter to place. Drag to draw a rectangle." :
+      "Tap or press Enter to place. Drag to pan.";
+    message(problem ?? hint, !!problem);
     draw();
   }
 
-  function stopAiming(back = false) {
+  function stopAiming(back = false, drawn?: Box) {
     if (!aiming) return;
     const prior = aiming;
     aiming = undefined;
     cancelGesture();
     updatePicking();
     setMode("select");
-    if (back) prior.back(prior.point ?? floor.spawn);
+    if (back) prior.back(drawn ?? prior.point ?? floor.spawn, drawn);
     else {
       message("Placement canceled. The draft is unchanged.");
       canvas.focus();
@@ -311,7 +317,7 @@ export function mountWorkspace(parent: HTMLElement, options: MapStudioOptions): 
     canvas.focus();
   }
 
-  function configureDesk(source?: Item, edit = false) {
+  function configure(open: typeof openDesks, source?: Item, edit = false) {
     if (!doc || editorBusy()) return;
     if (doc.collision) {
       message("Review the imported collision grid before editing.", true);
@@ -323,7 +329,7 @@ export function mountWorkspace(parent: HTMLElement, options: MapStudioOptions): 
     setMode("select");
     const plan = doc.plan;
     const start = cursor ?? floor.spawn;
-    placementPanel = openDesks(modal, plan, floor, start, {
+    placementPanel = open(modal, plan, floor, start, {
       accept(change) {
         if (doc?.plan !== plan) throw new Error("The plan changed. Open the tool again.");
         acceptPlacement(change);
@@ -335,12 +341,46 @@ export function mountWorkspace(parent: HTMLElement, options: MapStudioOptions): 
         part("trip-step").textContent = placement.label;
         part("trip-step").title = placement.label;
         part<HTMLButtonElement>("trip-back").disabled = false;
-        aimAt(cursor ?? placement.start);
+        aimAt(open === openRooms && edit ? placement.start : cursor ?? placement.start);
         canvas.focus();
       },
     }, source, edit);
   }
-  tool("add").onclick = () => configureDesk();
+  tool("add").onclick = () => {
+    if (!doc || editorBusy()) return;
+    generation++;
+    cancelGesture();
+    guides.open = false;
+    const dialog = placementPanel = element("dialog");
+    dialog.className = "ms-floors ms-add-menu";
+    dialog.setAttribute("aria-labelledby", "ms-add-heading");
+    const header = element("div");
+    header.className = "ms-floor-row";
+    const heading = element("h2", "Add to floor");
+    heading.id = "ms-add-heading";
+    header.append(heading, button("Cancel", () => dialog.close()));
+    dialog.append(header);
+    for (const [label, note, open] of [
+      ["Room or area", "Meeting rooms, cabins and shared spaces", openRooms],
+      ["Desks", "A seat or a row of team desks", openDesks],
+    ] as const) {
+      const item = button("", () => {
+        if (!dialog.open || placementPanel !== dialog) return;
+        dialog.close();
+        configure(open);
+      });
+      item.append(element("strong", label), element("span", note));
+      dialog.append(item);
+    }
+    dialog.onkeydown = event => event.stopPropagation();
+    dialog.oncancel = event => event.stopPropagation();
+    dialog.onclose = () => {
+      if (placementPanel === dialog) placementPanel = undefined;
+      dialog.remove();
+    };
+    modal.append(dialog);
+    dialog.showModal();
+  };
   tool("add").setAttribute("aria-haspopup", "dialog");
 
   function showStep(at?: TilePos) {
@@ -459,7 +499,23 @@ export function mountWorkspace(parent: HTMLElement, options: MapStudioOptions): 
   }
 
   const cancelGesture = bindPointer(surface, {
-    mode: () => preview || picking() ? "preview" : mode,
+    mode: () => aiming?.placement.resize ? "draw" : preview || picking() ? "preview" : mode,
+    rectangle(origin, end, done) {
+      if (!aiming?.placement.resize) return;
+      const box = rectangle(origin, end);
+      const inside = box.x >= 0 && box.y >= 0 && box.x + box.w <= floor.width && box.y + box.h <= floor.height;
+      if (done && inside) return stopAiming(true, box);
+      aiming.point = undefined;
+      if (done) {
+        aimAt(origin);
+        message("Draw both corners on this floor.", true);
+        return;
+      }
+      aiming.preview = aiming.placement.resize(box);
+      const { problem } = aiming.preview;
+      message(box.w + " × " + box.h + " · " + (problem ?? "Release to review."), !!problem);
+      draw();
+    },
     hit(point) {
       if (mode === "place") return selected;
       const top = items.find(i => hits(i, point));
@@ -480,7 +536,12 @@ export function mountWorkspace(parent: HTMLElement, options: MapStudioOptions): 
     },
     select: pickAt,
     drop: change,
-    cancel: () => setMode("select"),
+    cancel: () => {
+      if (aiming) {
+        aiming.point = undefined;
+        aimAt(aiming.placement.start);
+      } else setMode("select");
+    },
   });
 
   function togglePreview() {
@@ -730,7 +791,7 @@ export function mountWorkspace(parent: HTMLElement, options: MapStudioOptions): 
     if (picking()) {
       if (e.target === canvas && e.key === "Enter" && !e.repeat) {
         e.preventDefault();
-        pickAt(aiming?.point ?? cursor ?? floor.spawn);
+        if (!aiming || aiming.point) pickAt(aiming?.point ?? cursor ?? floor.spawn);
       }
       return;
     }
