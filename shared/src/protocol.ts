@@ -465,6 +465,8 @@ export type RtcCallKind = "audio" | "video";
 /** A participant as the UI needs it (name resolved server-side). */
 export interface CallParticipantInfo {
   sessionId: string;
+  /** Ephemeral identifier for this admission, renewed even on same-call reentry. */
+  membership?: string;
   name: string;
 }
 
@@ -499,6 +501,7 @@ export interface CallStartRoomC2S {
 
 export interface CallLeaveC2S {
   callId: string;
+  membership?: string;
 }
 
 export interface CallRingS2C {
@@ -512,6 +515,8 @@ export interface CallRingS2C {
 
 export interface CallStateS2C {
   callId: string;
+  /** Monotone within one receiving session, across calls and departures. */
+  sequence?: number;
   kind: RtcCallKind;
   /** Everyone who has joined, including the recipient. */
   participants: CallParticipantInfo[];
@@ -525,6 +530,8 @@ export type CallEndReason = "left" | "rejected" | "cancelled" | "empty";
 
 export interface CallEndedS2C {
   callId: string;
+  sequence?: number;
+  membership?: string;
   reason: CallEndReason;
 }
 
@@ -544,15 +551,22 @@ export interface RoomCallS2C {
   joined: boolean;
 }
 
+/** Bind signaling to two specific admissions. Optional for older clients. */
+export interface RtcMembership {
+  callId?: string;
+  fromMembership?: string;
+  toMembership?: string;
+}
+
 /** C2S: opaque WebRTC signaling blob relayed to a peer in the SAME call. */
-export interface RtcSignalC2S {
+export interface RtcSignalC2S extends RtcMembership {
   to: string;
   /** Opaque to the server: `{ sdp }` or `{ candidate }`. */
   data: unknown;
 }
 
 /** S2C: relayed WebRTC signaling blob, with the originator identified. */
-export interface RtcSignalS2C {
+export interface RtcSignalS2C extends RtcMembership {
   from: string;
   data: unknown;
 }
