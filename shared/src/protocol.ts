@@ -59,8 +59,10 @@ export const C2S = {
    * touches it (P2P mesh). Relayed as S2C.RTC_SIGNAL. See RtcSignalC2S.
    */
   RTC_SIGNAL: "rtc-signal",
-  /** Subscribe to a department whiteboard (server replies S2C.WHITEBOARD_STATE). */
+  /** Open a department whiteboard and request a full baseline. */
   WHITEBOARD_OPEN: "wb-open",
+  /** Confirm a completed baseline or renew an established subscription. */
+  WHITEBOARD_CONFIRM: "wb-confirm",
   /** Unsubscribe from a department whiteboard. */
   WHITEBOARD_CLOSE: "wb-close",
   /** Push changed Excalidraw elements to a department whiteboard (broadcast). */
@@ -181,6 +183,8 @@ export const S2C = {
   WHITEBOARD_STATE: "wb-state",
   /** Private refusal. No drawing data or identity is included. */
   WHITEBOARD_REJECTED: "wb-rejected",
+  WHITEBOARD_READY: "wb-ready",
+  WHITEBOARD_ACK: "wb-ack",
   /** A chunk of the full whiteboard state (for large boards). */
   WHITEBOARD_STATE_CHUNK: "wb-state-chunk",
   /** Changed elements another viewer made on a whiteboard. */
@@ -199,13 +203,44 @@ export interface BuildingUpdatedPayload {
   floor?: FloorChangedPayload;
 }
 
-export interface WhiteboardRejectedS2C {
-  board: string;
-  action: "open" | "update" | "clear";
-  reason: import("./whiteboard-wire").BoardDataIssue | "busy" | "rate" | "closed" | "delivery";
+/** The attempt belongs to one socket. Epoch and revision belong to the board.
+ * Only older, unacknowledged clients omit this metadata. */
+export interface WhiteboardCursor {
+  attemptId: number;
+  epoch: number;
+  revision: number;
 }
 
-export interface WhiteboardStateChunkS2C {
+export interface WhiteboardConfirmC2S extends WhiteboardCursor {
+  board: string;
+  renew?: boolean;
+}
+
+export interface WhiteboardReadyS2C extends WhiteboardCursor {
+  board: string;
+}
+
+export interface WhiteboardOperation extends WhiteboardCursor {
+  operationId: number;
+}
+
+export type WhiteboardAckS2C = WhiteboardOperation & {
+  board: string;
+  action: "update" | "clear";
+  duplicate?: boolean;
+} & (
+  | { result: "applied" | "noop"; elements: WhiteboardElement[] }
+  | { result: "rejected"; reason: WhiteboardRejectedS2C["reason"] }
+);
+
+export interface WhiteboardRejectedS2C {
+  board: string;
+  attemptId?: number;
+  action: "open" | "update" | "clear";
+  reason: import("./whiteboard-wire").BoardDataIssue | "busy" | "rate" | "closed" | "delivery" | "cleared" | "resync";
+}
+
+export interface WhiteboardStateChunkS2C extends Partial<WhiteboardCursor> {
   board: string;
   chunkIndex: number;
   totalChunks: number;
@@ -407,7 +442,7 @@ export interface LeaveGamePayload {
 
 export interface GameInputPayload {
   gameId: string;
-  /** The pool turn shown when the player took this action. */
+  /** Echo the displayed turn or match so delayed controls can be discarded. */
   turnId?: number;
   input: any;
 }
@@ -531,35 +566,37 @@ export interface RtcSignalS2C {
 /** C2S: open (subscribe to) / close a department board. */
 export interface WhiteboardOpenC2S {
   board: string;
+  attemptId?: number;
 }
 export interface WhiteboardCloseC2S {
   board: string;
+  attemptId?: number;
 }
 
 /** C2S: push the elements that changed locally (added/edited/deleted). */
-export interface WhiteboardUpdateC2S {
+export interface WhiteboardUpdateC2S extends Partial<WhiteboardOperation> {
   board: string;
   elements: WhiteboardElement[];
 }
 
 /** C2S: clear a board. */
-export interface WhiteboardClearC2S {
+export interface WhiteboardClearC2S extends Partial<WhiteboardOperation> {
   board: string;
 }
 
 /** S2C: the full current element set of a board (sent to the opener). */
-export interface WhiteboardStateS2C {
+export interface WhiteboardStateS2C extends Partial<WhiteboardCursor> {
   board: string;
   elements: WhiteboardElement[];
 }
 
 /** S2C: elements another viewer changed (added/edited/deleted). */
-export interface WhiteboardUpdateS2C {
+export interface WhiteboardUpdateS2C extends Partial<WhiteboardCursor> {
   board: string;
   elements: WhiteboardElement[];
 }
 
 /** S2C: a board was cleared. */
-export interface WhiteboardClearS2C {
+export interface WhiteboardClearS2C extends Partial<WhiteboardCursor> {
   board: string;
 }

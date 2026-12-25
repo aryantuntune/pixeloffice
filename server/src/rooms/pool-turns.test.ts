@@ -76,7 +76,7 @@ describe("pool transitions in the room", () => {
     expect(updates).toHaveBeenCalledOnce();
     expect(updates).toHaveBeenCalledWith(S2C.GAME_UPDATE, { game });
     room["handleJoinGame"](a, { gameId: "lounge:ping-pong" });
-    expect(room["games"].get("lounge:ping-pong")?.player1).toBeNull();
+    expect(room["tables"].seat(a.sessionId)).toBeUndefined();
   });
 
   it("honors a friend who joined first and drops delayed solo choices, shots and rematches", () => {

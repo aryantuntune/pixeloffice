@@ -51,6 +51,9 @@ describe("isHealthCheck", () => {
   it("matches GET /health (mounted under /api)", () => {
     expect(isHealthCheck({ method: "GET", path: "/health" } as Request)).toBe(true);
     expect(isHealthCheck({ method: "GET", path: "/api/health" } as Request)).toBe(true);
+    expect(isHealthCheck({ method: "GET", path: "/api/ready" } as Request)).toBe(true);
+    expect(isHealthCheck({ method: "GET", path: "/ready" } as Request)).toBe(true);
+    expect(isHealthCheck({ method: "POST", path: "/ready" } as Request)).toBe(false);
   });
   it("does not match POSTs or other paths", () => {
     expect(isHealthCheck({ method: "POST", path: "/health" } as Request)).toBe(false);

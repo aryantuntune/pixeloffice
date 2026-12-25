@@ -35,6 +35,19 @@ describe("admin/user meeting routes", () => {
     vi.restoreAllMocks();
   });
 
+  it.each([true, false])("distinguishes liveness from deployment readiness when ready is %s", async ready => {
+    vi.spyOn(container.layouts, "ready", "get").mockReturnValue(ready);
+    let base: string;
+    ({ server, base } = await boot());
+    const liveness = await fetch(base + "/api/health");
+    expect(liveness.status).toBe(200);
+    expect(await liveness.json()).toEqual({ ok: true, ready });
+    const readiness = await fetch(base + "/api/ready");
+    expect(readiness.status).toBe(ready ? 200 : 503);
+    expect(readiness.headers.get("cache-control")).toBe("no-store");
+    expect(await readiness.json()).toEqual({ ready });
+  });
+
   it("returns retry guidance without creating events during a layout decision", async () => {
     container.authConfig.authRequired = false;
     let base: string;
@@ -65,6 +78,45 @@ describe("admin/user meeting routes", () => {
     expect((await response.json()).rooms).toContainEqual({
       roomName: "Cabin SE", roomFloorId: "floor-1", floorName: "Floor 1", floorIndex: 1, seats: 6,
     });
+  });
+
+  it("never broadens malformed recipients and uses the verified organizer for a named meeting", async () => {
+    container.authConfig.authRequired = true;
+    const token = container.authConfig.jwt.sign({
+      sub: "scheduler", email: "scheduler@example.invalid", name: "Organizer", role: "member",
+    });
+    (container as unknown as { googleCalendar: unknown }).googleCalendar = null;
+    const schedule = vi.spyOn(container.mockCalendar, "createMeeting");
+    const choose = vi.spyOn(container.meetingRooms, "choose");
+    let base: string;
+    ({ server, base } = await boot());
+    const send = (body: unknown) => fetch(base + "/api/meetings", {
+      method: "POST", headers: { "Content-Type": "application/json", Authorization: "Bearer " + token },
+      body: JSON.stringify(body),
+    });
+
+    for (const data of [
+      { participantIds: null }, { participantIds: "person" }, { participantIds: [123] },
+      { participantIds: ["person", " "] }, { recipientMode: "selected", participantIds: [] },
+      { recipientMode: "selected" }, { recipientMode: null }, { recipientMode: "everyone", participantIds: ["person"] },
+    ]) expect((await send({ title: "Design", ...data })).status).toBe(400);
+    expect(schedule).not.toHaveBeenCalled();
+    expect(choose).not.toHaveBeenCalled();
+    const named = await send({
+      title: "Design", recipientMode: "selected", participantIds: ["person", "person"], organizerUserId: "ignored",
+    });
+    expect(named.status).toBe(201);
+    expect(named.headers.get("cache-control")).toContain("no-store");
+    expect(await named.json()).toMatchObject({
+      meeting: { participantIds: ["person", "scheduler"] }, source: "mock", calendar: { status: "office-only" },
+    });
+    expect(choose).toHaveBeenCalledWith(undefined, undefined, 2);
+    expect(schedule).toHaveBeenCalledOnce();
+    const legacy = await send({ title: "Legacy office meeting" });
+    expect(legacy.status).toBe(201);
+    const reply = await legacy.json();
+    expect(reply.meeting.participantIds).toEqual([]);
+    expect(reply).not.toHaveProperty("calendar");
   });
 
   it("lets a signed-in member create a Google Meet-backed calendar meeting", async () => {

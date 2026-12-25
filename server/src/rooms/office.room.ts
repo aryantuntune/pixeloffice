@@ -72,29 +72,23 @@ import {
   type RtcSignalC2S,
   type RtcSignalS2C,
   type WhiteboardOpenC2S,
+  type WhiteboardConfirmC2S,
   type WhiteboardCloseC2S,
   type WhiteboardUpdateC2S,
   type WhiteboardClearC2S,
   type WhiteboardRejectedS2C,
-  BOARD_LIMITS,
+  BOARD_LIMITS, boardId,
   areaAt,
   type SocialEvent,
   type ToastPayload,
   type WelcomePayload,
   POOL_AI_SESSION_ID,
   type ActiveGame,
-  type GameType,
   type GamePlayer,
-  type PongState,
-  PONG_COURT_W,
-  PONG_COURT_H,
-  PONG_WIN_SCORE,
-  type TicTacToeState,
-  type ConnectFourState,
   type PoolState,
   type PoolShotInput,
 } from "@pixeloffice/shared";
-import { freshPongSim, stepPong, type PongSim } from "../games/pong/pong-engine";
+import type { TableChange } from "../games/paired-tables";
 import type { CallEffect } from "../calls/call.service";
 import {
   applyShot,
@@ -136,6 +130,7 @@ const CHAT_RATE = 5; // messages/sec
 const CHAT_WINDOW_MS = 1000;
 const ACTION_RATE = 10; // status/join/leave actions per window
 const ACTION_WINDOW_MS = 1000;
+const CONTROL_RATE = 48; // paddle and board input, independent of Leave
 // WebRTC signaling (SDP/ICE) is bursty during negotiation — ICE alone can emit
 // dozens of candidates in under a second. A generous bucket keeps the relay
 // flowing while still capping a flood. Call CONTROL reuses the action bucket.
@@ -196,6 +191,7 @@ export class OfficeRoom extends Room {
   /** Per-session message rate-limit buckets (created lazily on join). */
   private readonly moveBuckets = new Map<string, TokenBucket>();
   private readonly chatBuckets = new Map<string, TokenBucket>();
+  private readonly controlBuckets = new Map<string, TokenBucket>();
   private readonly actionBuckets = new Map<string, TokenBucket>();
   /** Per-session WebRTC signaling bucket (bursty ICE; created on join). */
   private readonly rtcBuckets = new Map<string, TokenBucket>();
@@ -206,15 +202,10 @@ export class OfficeRoom extends Room {
   /** sessionId -> `${floorId}\0${areaName}` of the MEETING_ROOM they stand in, or null. */
   private readonly playerRoom = new Map<string, string | null>();
 
-  /** Active multiplayer games in the lounge. */
+  private readonly tables = container.tableGames.create();
+  private pongInterval?: { clear(): void };
+  /** Pool owns a separate lifecycle, including a possible AI seat. */
   private readonly games = new Map<string, ActiveGame>();
-  private pongInterval?: { clear: () => void };
-  private pongSim: PongSim | null = null;
-  private pongLastMs = 0;
-  private pongSinceBroadcastMs = 0;
-  private pongSeed = 0x2545f491;
-  private paddle1Dir = 0;
-  private paddle2Dir = 0;
   /** Per-pool-game AI turn timers (so a leave can cancel a pending AI shot). */
   private readonly poolAiTimers = new Map<string, { clear(): void }>();
   // Unique even when the last player leaves and a table ID is reused in this room.
@@ -240,6 +231,7 @@ export class OfficeRoom extends Room {
   private onEventEnded?: (eventId: string) => void;
 
   onCreate(): void {
+    if (!container.layouts.admitting) throw this.unavailableJoin();
     this.autoDispose = false;
 
     // Construction and onCreate can straddle a publication. Admit nobody
@@ -255,43 +247,6 @@ export class OfficeRoom extends Room {
       },
     });
     container.registry.room = this;
-
-    // Initialize active lounge games.
-    this.games.set("lounge:ping-pong", {
-      id: "lounge:ping-pong",
-      type: "ping-pong",
-      player1: null,
-      player2: null,
-      score1: 0,
-      score2: 0,
-      winnerSessionId: null,
-      state: { ballX: PONG_COURT_W / 2, ballY: PONG_COURT_H / 2, paddle1Y: 160, paddle2Y: 160 },
-      status: "idle",
-    });
-
-    this.games.set("lounge:tic-tac-toe", {
-      id: "lounge:tic-tac-toe",
-      type: "tic-tac-toe",
-      player1: null,
-      player2: null,
-      score1: 0,
-      score2: 0,
-      winnerSessionId: null,
-      state: { board: Array(9).fill(""), turn: "" },
-      status: "idle",
-    });
-
-    this.games.set("lounge:connect-four", {
-      id: "lounge:connect-four",
-      type: "connect-four",
-      player1: null,
-      player2: null,
-      score1: 0,
-      score2: 0,
-      winnerSessionId: null,
-      state: { board: Array(6).fill(null).map(() => Array(7).fill("")), turn: "" },
-      status: "idle",
-    });
 
     this.games.set("lounge:pool", {
       id: "lounge:pool",
@@ -341,7 +296,7 @@ export class OfficeRoom extends Room {
     return {
       people,
       meetings: this.meetingSlots.destinations(),
-      games: Array.from(this.games.values()).filter(g => g.player1 || g.player2).map(g => g.type),
+      games: [...this.games.values(), ...this.tables.occupied()].filter(g => g.player1 || g.player2).map(g => g.type),
       boards: container.boards.dependencies(this),
     };
   }
@@ -540,6 +495,7 @@ export class OfficeRoom extends Room {
     if (this.disposed || this.sessionClients.has(id) || client.state === ClientState.LEAVING) {
       throw cancelled();
     }
+    if (!container.layouts.admitting) throw this.unavailableJoin();
     if (container.layouts.paused) throw this.updatingOffice();
     this.sessionClients.set(id, client);
     try {
@@ -566,6 +522,7 @@ export class OfficeRoom extends Room {
       if (!this.owns(client)) throw cancelled();
       // Recheck after the last await. A crossing or arrival must not enter
       // the gap between the occupancy read and durable installation.
+      if (!container.layouts.admitting) throw this.unavailableJoin();
       if (container.layouts.paused) throw this.updatingOffice();
       try {
         if (this.registerPlayer(client, identity)) return;
@@ -602,6 +559,7 @@ export class OfficeRoom extends Room {
     const now = Date.now();
     this.moveBuckets.set(client.sessionId, new TokenBucket(MOVE_RATE, MOVE_WINDOW_MS, now));
     this.chatBuckets.set(client.sessionId, new TokenBucket(CHAT_RATE, CHAT_WINDOW_MS, now));
+    this.controlBuckets.set(client.sessionId, new TokenBucket(CONTROL_RATE, 1000, now));
     this.actionBuckets.set(client.sessionId, new TokenBucket(ACTION_RATE, ACTION_WINDOW_MS, now));
     this.rtcBuckets.set(client.sessionId, new TokenBucket(RTC_SIGNAL_RATE, RTC_SIGNAL_WINDOW_MS, now));
     this.wbBuckets.set(client.sessionId, new TokenBucket(WB_RATE, WB_WINDOW_MS, now));
@@ -659,7 +617,12 @@ export class OfficeRoom extends Room {
   private sendWelcome(client: Client): void {
     const id = client.sessionId;
     if (this.clientFor(id) !== client || this.welcomed.has(id)) return;
-    const { active, paused } = container.layouts;
+    const { active, paused, admitting } = container.layouts;
+    if (!admitting) {
+      this.onLeave(client);
+      try { client.leave(4011); } catch { /* Already detached. */ }
+      return;
+    }
     if (paused || active.revision !== this.layout.revision || active.building !== this.building) {
       this.deferredWelcomes.add(client);
       return;
@@ -686,7 +649,7 @@ export class OfficeRoom extends Room {
     this.welcomed.add(id);
     for (const game of this.games.values()) {
       if (!this.owns(client)) return;
-      this.deliver(client, S2C.GAME_UPDATE, { game });
+      if (game.status !== "idle") this.deliver(client, S2C.GAME_UPDATE, { game });
     }
   }
 
@@ -711,6 +674,7 @@ export class OfficeRoom extends Room {
     this.meetingSlots.releaseEverywhere(sessionId);
     this.moveBuckets.delete(sessionId);
     this.chatBuckets.delete(sessionId);
+    this.controlBuckets.delete(sessionId);
     this.actionBuckets.delete(sessionId);
     this.rtcBuckets.delete(sessionId);
     this.wbBuckets.delete(sessionId);
@@ -723,9 +687,11 @@ export class OfficeRoom extends Room {
     const calls = container.calls.disconnect(sessionId);
     container.events.removeParticipant(sessionId);
     if (this.disposed) return;
+    const seat = this.tables.seat(sessionId);
+    if (seat) this.leaveTable(sessionId, seat);
     for (const game of this.games.values()) {
       if (game.player1?.sessionId === sessionId || game.player2?.sessionId === sessionId) {
-        this.leaveGame(game, sessionId);
+        this.applyPoolLifecycle(game, leavePool(game, sessionId));
       }
     }
     this.applyCallEffect(calls);
@@ -742,6 +708,8 @@ export class OfficeRoom extends Room {
   onDispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    this.syncCourtClock();
+    this.tables.clear();
     container.boards.disposeRoom(this);
     this.detachLayout?.();
     this.detachLayout = undefined;
@@ -816,6 +784,9 @@ export class OfficeRoom extends Room {
     );
     this.onMessage(C2S.WHITEBOARD_OPEN, (client, payload: WhiteboardOpenC2S) =>
       this.handleWhiteboardOpen(client, payload),
+    );
+    this.onMessage(C2S.WHITEBOARD_CONFIRM, (client, payload: WhiteboardConfirmC2S) =>
+      this.handleWhiteboardConfirm(client, payload),
     );
     this.onMessage(C2S.WHITEBOARD_CLOSE, (client, payload: WhiteboardCloseC2S) =>
       this.handleWhiteboardClose(client, payload),
@@ -1601,27 +1572,23 @@ export class OfficeRoom extends Room {
   // -------------------------------------------------------------------------
 
   private rejectBoard(client: Client, board: Department, action: WhiteboardRejectedS2C["action"],
-    reason: WhiteboardRejectedS2C["reason"]): void {
+    reason: WhiteboardRejectedS2C["reason"], attemptId?: number): void {
     if (!this.allow(this.wbNotices, client)) return;
     const out: WhiteboardRejectedS2C = { board, action, reason };
+    if (boardId(attemptId)) out.attemptId = attemptId;
     this.deliver(client, S2C.WHITEBOARD_REJECTED, out);
   }
 
   private handleWhiteboardOpen(client: Client, payload: WhiteboardOpenC2S): void {
     const board = payload?.board;
     if (!knownBoard(board) || this.clientFor(client.sessionId) !== client) return;
-    container.boards.close(client);
-    if (!this.allow(this.actionBuckets, client) || !this.allow(this.wbOpens, client)) {
-      return this.rejectBoard(client, board, "open", "rate");
-    }
-    if (this.layoutBusy(client)) return this.rejectBoard(client, board, "open", "busy");
 
-    // A new snapshot must not queue behind another large drawing. ws.send
+    // A snapshot must not queue behind another large drawing. ws.send
     // silently skips closed transports, so check readiness before each chunk.
     const socket = client.ref as { readyState?: number; bufferedAmount?: number } | undefined;
-    if ((socket?.bufferedAmount ?? 0) > BOARD_LIMITS.frameBytes) {
-      return this.rejectBoard(client, board, "open", "delivery");
-    }
+    const refused = !this.allow(this.actionBuckets, client) || !this.allow(this.wbOpens, client) ? "rate"
+      : this.layoutBusy(client) ? "busy"
+      : (socket?.bufferedAmount ?? 0) > BOARD_LIMITS.frameBytes ? "delivery" : undefined;
     const failure = container.boards.open({
       room: this, key: client,
       deliver: (type, message) => {
@@ -1631,29 +1598,38 @@ export class OfficeRoom extends Room {
           : BOARD_LIMITS.boardBytes;
         return (socket?.bufferedAmount ?? 0) <= limit && this.deliver(client, type, message);
       },
-    }, board);
-    if (failure) this.rejectBoard(client, board, "open", failure);
+    }, board, payload.attemptId, this.layout.revision, refused);
+    if (failure) this.rejectBoard(client, board, "open", failure, payload.attemptId);
+  }
+
+  private handleWhiteboardConfirm(client: Client, payload: WhiteboardConfirmC2S): void {
+    const board = payload?.board;
+    if (!knownBoard(board) || this.clientFor(client.sessionId) !== client) return;
+    // Renewing the drawing subscription is transport upkeep, never user activity.
+    const failure = this.allow(this.wbBuckets, client)
+      ? container.boards.confirm(client, payload, this.layout.revision, container.layouts.paused) : "rate";
+    if (failure) this.rejectBoard(client, board, "open", failure, payload.attemptId);
   }
 
   private handleWhiteboardClose(client: Client, payload: WhiteboardCloseC2S): void {
     if (this.clientFor(client.sessionId) !== client || !knownBoard(payload?.board)) return;
-    container.boards.close(client, payload.board);
+    container.boards.close(client, payload.board, payload.attemptId);
   }
 
   private handleWhiteboardUpdate(client: Client, payload: WhiteboardUpdateC2S): void {
     const board = payload?.board;
     if (!knownBoard(board)) return;
-    if (!this.allow(this.wbBuckets, client)) return this.rejectBoard(client, board, "update", "rate");
-    const failure = container.boards.update(client, board, payload.elements);
-    if (failure) this.rejectBoard(client, board, "update", failure);
+    const failure = this.allow(this.wbBuckets, client)
+      ? container.boards.update(client, board, payload.elements, payload) : "rate";
+    if (failure) this.rejectBoard(client, board, "update", failure, payload.attemptId);
   }
 
   private handleWhiteboardClear(client: Client, payload: WhiteboardClearC2S): void {
     const board = payload?.board;
     if (!knownBoard(board)) return;
-    if (!this.allow(this.actionBuckets, client)) return this.rejectBoard(client, board, "clear", "rate");
-    const failure = container.boards.clear(client, board);
-    if (failure) this.rejectBoard(client, board, "clear", failure);
+    const failure = this.allow(this.actionBuckets, client)
+      ? container.boards.clear(client, board, payload) : "rate";
+    if (failure) this.rejectBoard(client, board, "clear", failure, payload.attemptId);
   }
 
   // -------------------------------------------------------------------------
@@ -1661,51 +1637,60 @@ export class OfficeRoom extends Room {
   // -------------------------------------------------------------------------
 
   private handleJoinGame(client: Client, payload: JoinGamePayload): void {
-    if (!this.allow(this.actionBuckets, client)) return;
-    if (this.layoutBusy(client)) return;
+    if (!this.allow(this.actionBuckets, client) || this.layoutBusy(client)) return;
     const gameId = payload?.gameId;
-    if (typeof gameId !== "string") return;
-    const game = this.games.get(gameId);
-    if (!game) return;
-
     const snap = this.players.get(client.sessionId);
-    if (!snap) return;
+    if (typeof gameId !== "string" || !snap || !this.welcomed.has(client.sessionId) || this.tables.seat(client.sessionId)) return;
+    const game = this.games.get(gameId);
+    const station = container.tableGames.starter(gameId);
+    if (!game && !station) return;
+    if (payload.turnId !== undefined && payload.turnId !== game?.turnId) return;
 
     // Only an in-place pool mode change can reuse the current seat.
-    if (payload.turnId !== undefined && payload.turnId !== game.turnId) return;
     for (const g of this.games.values()) {
-      if (g === game && game.type === "pool" && payload.mode === "ai") continue;
+      if (g === game && payload.mode === "ai") continue;
       if (g.player1?.sessionId === client.sessionId || g.player2?.sessionId === client.sessionId) return;
     }
+    const player: GamePlayer = { sessionId: client.sessionId, name: snap.name, avatarId: snap.avatarId };
+    if (game) return this.applyPoolLifecycle(game, joinPool(game, player, payload.mode));
+    if (!station || (payload.mode !== undefined && payload.mode !== "group")) return;
+    const change = this.tables.join(station, player, Date.now());
+    if (!change) return this.unavailable(client, "This table already has two players.");
+    this.applyTableChange(change);
+    this.syncCourtClock();
+  }
 
-    const gamePlayer: GamePlayer = {
-      sessionId: client.sessionId,
-      name: snap.name,
-      avatarId: snap.avatarId,
-    };
-
-    if (game.type === "pool") {
-      this.applyPoolLifecycle(game, joinPool(game, gamePlayer, payload.mode));
-      return;
+  private applyTableChange({ game, entered, left }: TableChange) {
+    if (entered) this.lockForGame(entered);
+    if (left && this.players.has(left)) {
+      container.presence.setManual(left, "AVAILABLE");
+      container.presence.tick(Date.now());
     }
-
-    if (!game.player1) {
-      game.player1 = gamePlayer;
-      game.status = "waiting";
-    } else if (!game.player2) {
-      game.player2 = gamePlayer;
-      game.status = "playing";
-      this.resetGameState(game);
-    } else {
-      return; // game is full
+    // A leaving client also needs a final snapshot to dismiss its dialog.
+    for (const id of [game.player1?.sessionId, game.player2?.sessionId, left]) {
+      if (id && this.welcomed.has(id)) this.deliver(this.clientFor(id), S2C.GAME_UPDATE, { game });
     }
+  }
 
-    // Lock player's walking: set presence to FOCUS
-    container.presence.activity(client.sessionId, Date.now());
-    container.presence.setManual(client.sessionId, "FOCUS");
-    container.presence.tick(Date.now());
+  private syncCourtClock() {
+    if (this.disposed || !this.tables.playingPong()) {
+      const timer = this.pongInterval;
+      this.pongInterval = undefined;
+      timer?.clear();
+    } else if (!this.pongInterval) {
+      const timer = this.clock.setInterval(() => {
+        if (this.disposed || timer !== this.pongInterval) return;
+        for (const change of this.tables.tick(Date.now())) this.applyTableChange(change);
+        this.syncCourtClock();
+      }, 16);
+      this.pongInterval = timer;
+    }
+  }
 
-    this.broadcast(S2C.GAME_UPDATE, { game });
+  private leaveTable(sessionId: string, id: string) {
+    const change = this.tables.leave(sessionId, id);
+    if (change) this.applyTableChange(change);
+    this.syncCourtClock();
   }
 
   /** Apply a framework-free pool lifecycle decision: presence locks + broadcast. */
@@ -1732,41 +1717,16 @@ export class OfficeRoom extends Room {
     container.presence.tick(Date.now());
   }
 
-  private resetGameState(game: ActiveGame): void {
-    game.winnerSessionId = null;
-    if (game.type === "ping-pong") {
-      game.score1 = 0;
-      game.score2 = 0;
-      this.pongSim = freshPongSim(makePrng(this.pongSeed++), 1);
-      game.state = this.projectPong(this.pongSim);
-      this.pongLastMs = Date.now();
-      this.pongSinceBroadcastMs = 0;
-      if (!this.pongInterval) {
-        this.pongInterval = this.clock.setInterval(() => this.tickPong(), 16);
-      }
-    } else if (game.type === "tic-tac-toe") {
-      game.state = {
-        board: Array(9).fill(""),
-        turn: game.player1!.sessionId,
-      } as TicTacToeState;
-    } else if (game.type === "connect-four") {
-      game.state = {
-        board: Array(6).fill(null).map(() => Array(7).fill("")),
-        turn: game.player1!.sessionId,
-      } as ConnectFourState;
-    }
-  }
-
   private handleLeaveGame(client: Client, payload: { gameId: string }): void {
     if (!this.allow(this.actionBuckets, client)) return;
     const gameId = payload?.gameId;
     if (typeof gameId !== "string") return;
     const game = this.games.get(gameId);
-    if (!game) return;
-    this.leaveGame(game, client.sessionId);
+    if (game) this.applyPoolLifecycle(game, leavePool(game, client.sessionId));
+    else this.leaveTable(client.sessionId, gameId);
   }
 
-  /** Isolate each recipient on seat changes. Keep high-rate ticks batched. */
+  /** Isolate each recipient on pool seat changes. */
   private notifyGameTransition(game: ActiveGame): void {
     for (const client of this.sessionClients.values()) {
       if (this.welcomed.has(client.sessionId) && this.owns(client)) {
@@ -1775,222 +1735,26 @@ export class OfficeRoom extends Room {
     }
   }
 
-  private leaveGame(game: ActiveGame, sessionId: string): void {
-    // Pool has its own lifecycle (AI seat + forfeit + AI timer cleanup).
-    if (game.type === "pool") {
-      this.applyPoolLifecycle(game, leavePool(game, sessionId));
-      return;
-    }
-
-    let removed = false;
-    if (game.player1?.sessionId === sessionId) {
-      game.player1 = null;
-      removed = true;
-    } else if (game.player2?.sessionId === sessionId) {
-      game.player2 = null;
-      removed = true;
-    }
-
-    if (removed) {
-      container.presence.setManual(sessionId, "AVAILABLE");
-      container.presence.tick(Date.now());
-
-      if (game.status === "playing") {
-        if (game.player1) {
-          game.status = "waiting";
-        } else if (game.player2) {
-          game.status = "waiting";
-        } else {
-          game.status = "idle";
-        }
-      } else if (game.status === "waiting" || game.status === "gameover") {
-        if (!game.player1 && !game.player2) {
-          game.status = "idle";
-        } else {
-          game.status = "waiting";
-        }
-      }
-
-      // If no active ping-pong game is running, stop interval
-      let anyPongRunning = false;
-      for (const g of this.games.values()) {
-        if (g.type === "ping-pong" && g.status === "playing") {
-          anyPongRunning = true;
-        }
-      }
-      if (!anyPongRunning && this.pongInterval) {
-        this.pongInterval.clear();
-        this.pongInterval = undefined;
-        this.pongSim = null;
-      }
-
-      this.notifyGameTransition(game);
-    }
-  }
-
-  private projectPong(sim: PongSim): PongState {
-    return {
-      ballX: Math.round(sim.ballX * 100) / 100,
-      ballY: Math.round(sim.ballY * 100) / 100,
-      paddle1Y: Math.round(sim.paddle1Y * 100) / 100,
-      paddle2Y: Math.round(sim.paddle2Y * 100) / 100,
-      ballVelX: Math.round(sim.velX * 100) / 100,
-      ballVelY: Math.round(sim.velY * 100) / 100,
-      serveIn: Math.round(sim.serveIn),
-    };
-  }
-
-  private tickPong(): void {
-    const game = this.games.get("lounge:ping-pong");
-    if (!game || game.status !== "playing" || !this.pongSim) return;
-
-    const now = Date.now();
-    const dt = Math.min(now - this.pongLastMs, 100);
-    this.pongLastMs = now;
-
-    const { scored } = stepPong(
-      this.pongSim,
-      this.paddle1Dir as -1 | 0 | 1,
-      this.paddle2Dir as -1 | 0 | 1,
-      dt,
-      makePrng(this.pongSeed++),
-    );
-
-    if (scored === 1) {
-      game.score1++;
-    } else if (scored === 2) {
-      game.score2++;
-    }
-
-    if (game.score1 >= PONG_WIN_SCORE) {
-      game.winnerSessionId = game.player1!.sessionId;
-      game.status = "gameover";
-      if (this.pongInterval) {
-        this.pongInterval.clear();
-        this.pongInterval = undefined;
-      }
-      game.state = this.projectPong(this.pongSim);
-      this.pongSim = null;
-      this.broadcast(S2C.GAME_UPDATE, { game });
-      return;
-    } else if (game.score2 >= PONG_WIN_SCORE) {
-      game.winnerSessionId = game.player2!.sessionId;
-      game.status = "gameover";
-      if (this.pongInterval) {
-        this.pongInterval.clear();
-        this.pongInterval = undefined;
-      }
-      game.state = this.projectPong(this.pongSim);
-      this.pongSim = null;
-      this.broadcast(S2C.GAME_UPDATE, { game });
-      return;
-    }
-
-    this.pongSinceBroadcastMs += dt;
-    if (this.pongSinceBroadcastMs >= 32 || scored !== null) {
-      this.pongSinceBroadcastMs = 0;
-      game.state = this.projectPong(this.pongSim);
-      this.broadcast(S2C.GAME_UPDATE, { game });
-    }
-  }
-
   private handleGameInput(client: Client, payload: GameInputPayload): void {
-    if (!this.allow(this.actionBuckets, client)) return;
     const gameId = payload?.gameId;
     if (typeof gameId !== "string") return;
     const game = this.games.get(gameId);
-    if (!game) return;
-
-    const input = payload?.input;
+    if (!game) {
+      if (this.clientFor(client.sessionId) !== client) return;
+      const controls = this.controlBuckets.get(client.sessionId);
+      if (!controls) return;
+      const budget = controls.tryRemove(Date.now()) ? "control" : "release";
+      const result = this.tables.input(client.sessionId, payload, budget);
+      if (result?.update) this.applyTableChange(result.update);
+      return;
+    }
+    if (!this.allow(this.actionBuckets, client)) return;
+    const input = payload.input;
     if (!input || (payload.turnId !== undefined && payload.turnId !== game.turnId)) return;
-
-    // Rematch / "Play again": valid AFTER a pool game is over. Handled before the
-    // "must be playing" gate so a finished table is never left locked. A seated
-    // player resets the rack with the SAME seats and re-breaks.
-    if (game.type === "pool" && input.rematch === true) {
+    if (input.rematch === true) {
       this.applyPoolLifecycle(game, rematchPool(game, client.sessionId));
-      return;
-    }
-
-    if (game.status !== "playing") return;
-
-    if (game.type === "pool") {
+    } else if (game.status === "playing") {
       this.handlePoolShot(client.sessionId, game, input);
-      return;
-    }
-
-    if (game.type === "ping-pong") {
-      const isPlayer1 = game.player1?.sessionId === client.sessionId;
-      const isPlayer2 = game.player2?.sessionId === client.sessionId;
-      if (!isPlayer1 && !isPlayer2) return;
-
-      const dir = input.dir; // "up" | "down" | "stop"
-      const val = dir === "up" ? -1 : dir === "down" ? 1 : 0;
-      if (isPlayer1) {
-        this.paddle1Dir = val;
-      } else {
-        this.paddle2Dir = val;
-      }
-    } else if (game.type === "tic-tac-toe") {
-      const state = game.state as TicTacToeState;
-      if (state.turn !== client.sessionId) return;
-
-      const cellIndex = input.cellIndex;
-      if (typeof cellIndex !== "number" || cellIndex < 0 || cellIndex > 8) return;
-      if (state.board[cellIndex] !== "") return;
-
-      const symbol = client.sessionId === game.player1!.sessionId ? "X" : "O";
-      state.board[cellIndex] = symbol;
-
-      if (this.checkTicTacToeWin(state.board, symbol)) {
-        game.winnerSessionId = client.sessionId;
-        // Credit the winner so the scoreboard / "Final Score" reflect the round
-        // (mirrors ping-pong, which already increments score1/score2).
-        if (client.sessionId === game.player1!.sessionId) game.score1++;
-        else game.score2++;
-        game.status = "gameover";
-      } else if (state.board.every((c) => c !== "")) {
-        game.winnerSessionId = null; // draw
-        game.status = "gameover";
-      } else {
-        state.turn = client.sessionId === game.player1!.sessionId ? game.player2!.sessionId : game.player1!.sessionId;
-      }
-
-      this.broadcast(S2C.GAME_UPDATE, { game });
-    } else if (game.type === "connect-four") {
-      const state = game.state as ConnectFourState;
-      if (state.turn !== client.sessionId) return;
-
-      const colIndex = input.colIndex;
-      if (typeof colIndex !== "number" || colIndex < 0 || colIndex > 6) return;
-
-      let droppedRow = -1;
-      for (let r = 5; r >= 0; r--) {
-        if (state.board[r][colIndex] === "") {
-          droppedRow = r;
-          break;
-        }
-      }
-      if (droppedRow === -1) return;
-
-      const token = client.sessionId === game.player1!.sessionId ? "R" : "Y";
-      state.board[droppedRow][colIndex] = token;
-
-      if (this.checkConnectFourWin(state.board, token)) {
-        game.winnerSessionId = client.sessionId;
-        // Credit the winner so the scoreboard / "Final Score" reflect the round
-        // (mirrors ping-pong, which already increments score1/score2).
-        if (client.sessionId === game.player1!.sessionId) game.score1++;
-        else game.score2++;
-        game.status = "gameover";
-      } else if (state.board.every((row) => row.every((c) => c !== ""))) {
-        game.winnerSessionId = null; // draw
-        game.status = "gameover";
-      } else {
-        state.turn = client.sessionId === game.player1!.sessionId ? game.player2!.sessionId : game.player1!.sessionId;
-      }
-
-      this.broadcast(S2C.GAME_UPDATE, { game });
     }
   }
 
@@ -2119,38 +1883,6 @@ export class OfficeRoom extends Room {
     this.poolAiTimers.set(game.id, timer);
   }
 
-  private checkTicTacToeWin(board: string[], symbol: string): boolean {
-    const lines = [
-      [0, 1, 2], [3, 4, 5], [6, 7, 8],
-      [0, 3, 6], [1, 4, 7], [2, 5, 8],
-      [0, 4, 8], [2, 4, 6]
-    ];
-    return lines.some((line) => line.every((idx) => board[idx] === symbol));
-  }
-
-  private checkConnectFourWin(board: string[][], token: string): boolean {
-    for (let r = 0; r < 6; r++) {
-      for (let c = 0; c < 4; c++) {
-        if (board[r][c] === token && board[r][c+1] === token && board[r][c+2] === token && board[r][c+3] === token) return true;
-      }
-    }
-    for (let r = 0; r < 3; r++) {
-      for (let c = 0; c < 7; c++) {
-        if (board[r][c] === token && board[r+1][c] === token && board[r+2][c] === token && board[r+3][c] === token) return true;
-      }
-    }
-    for (let r = 0; r < 3; r++) {
-      for (let c = 0; c < 4; c++) {
-        if (board[r][c] === token && board[r+1][c+1] === token && board[r+2][c+2] === token && board[r+3][c+3] === token) return true;
-      }
-    }
-    for (let r = 3; r < 6; r++) {
-      for (let c = 0; c < 4; c++) {
-        if (board[r][c] === token && board[r-1][c+1] === token && board[r-2][c+2] === token && board[r-3][c+3] === token) return true;
-      }
-    }
-    return false;
-  }
 }
 
 const EMOTE_SET: ReadonlySet<string> = new Set(EMOTES);

@@ -121,6 +121,33 @@ function meeting(): MeetingInfo {
 }
 
 describe("publication with real office rooms", () => {
+  it("blocks new and in-flight joins throughout drain and requires every room to detach", async () => {
+    const room = create(), other = create();
+    await join(room, "here");
+    const pending = socket(room, "waiting");
+    const entered = signal(), go = signal();
+    vi.spyOn(container.users, "save").mockImplementationOnce(async user => {
+      entered.release();
+      await go.wait;
+      return user;
+    });
+    const joining = room.onJoin(pending.client, profile);
+    await entered.wait;
+    const stopping = layouts.beginDrain();
+    expect(layouts.admitting).toBe(false);
+    expect(layouts.paused).toBe(false);
+    go.release();
+    await expect(joining).rejects.toThrow();
+    await stopping;
+    room.clock.tick();
+    expect(pending.send).not.toHaveBeenCalledWith(S2C.WELCOME, expect.anything());
+    await expect(other.onJoin(socket(other, "next").client, profile)).rejects.toThrow();
+    other.onDispose();
+    await expect(layouts.releaseAfterDrain()).rejects.toBeInstanceOf(LayoutStorageError);
+    room.onDispose();
+    await layouts.releaseAfterDrain();
+  });
+
   it("checks even the oldest room and detaches it on disposal", async () => {
     const first = create();
     const person = await join(first, "first");
@@ -530,6 +557,7 @@ describe("publication with real office rooms", () => {
     const close = vi.fn(() => { throw new Error("socket already gone"); });
     bad.client.leave = close;
     bad.send.mockImplementation(() => { throw new Error("socket closed"); });
+    plan.name = "Opening day";
     const action = await draft();
     const delay = store.delay();
     const result = layouts.publish(action);
@@ -560,6 +588,7 @@ describe("publication with real office rooms", () => {
     room["handleJoinGame"](p.client, { gameId, mode: "ai" });
     const game = room["games"].get(gameId)!;
     game.status = "gameover";
+    plan.name = "Tournament";
     const action = await draft();
     const delay = store.delay();
     const result = layouts.publish(action);
@@ -617,6 +646,7 @@ describe("publication with real office rooms", () => {
     container.calls.startRoomCall(id, key, "audio", [id, "broken", "witness"]);
     expect(room["layoutDependencies"]()).toMatchObject({ games: ["pool"], boards: ["Engineering"] });
     expect(container.calls.roomCall(key)).toBeDefined();
+    plan.name = "New campus";
     const action = await draft();
     const delay = store.delay();
     const result = layouts.publish(action);
