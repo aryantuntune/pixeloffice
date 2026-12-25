@@ -380,15 +380,11 @@ export interface ToastPayload {
 
 export interface JoinGamePayload {
   gameId: string;
-  /**
-   * Pool only: how to start the game when the sender is the FIRST to join an idle
-   * pool table. OPTIONAL and backward-compatible:
-   *   - "ai"   => start immediately as SOLO vs the server AI (the AI takes seat 2).
-   *   - "group" (or absent) => wait for a second human, exactly like the other
-   *     lounge games. A later joiner takes seat 2; further joiners spectate.
-   * Ignored by non-pool games and by joiners who are not seat 1.
-   */
+  /** Pool defaults to a group. The sole waiting player or forfeit winner
+   * can also request "ai" in place without vacating their seat. */
   mode?: "ai" | "group";
+  /** Echo the table shown for an in-place switch. Absent on initial join. */
+  turnId?: number;
 }
 
 export interface LeaveGamePayload {
@@ -397,6 +393,8 @@ export interface LeaveGamePayload {
 
 export interface GameInputPayload {
   gameId: string;
+  /** The pool turn shown when the player took this action. */
+  turnId?: number;
   input: any;
 }
 

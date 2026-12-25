@@ -517,7 +517,38 @@ describe("publication with real office rooms", () => {
     expect(roster.has("closed")).toBe(false);
   });
 
-  it("clears all dependencies on disconnect despite a broken peer during commit", async () => {
+  it("allows existing pool actions while blocking new seats through commit", async () => {
+    const room = create();
+    const p = await join(room, "seated");
+    const gameId = "lounge:pool";
+    room["handleJoinGame"](p.client, { gameId, mode: "ai" });
+    const game = room["games"].get(gameId)!;
+    game.status = "gameover";
+    const action = await draft();
+    const delay = store.delay();
+    const result = layouts.publish(action);
+    await delay.entered;
+    try {
+      const before = game.turnId;
+      room["handleGameInput"](p.client, { gameId, turnId: before, input: { rematch: true } });
+      expect(game.status).toBe("playing");
+      expect(game.turnId).not.toBe(before);
+      room["handleGameInput"](p.client, {
+        gameId, turnId: game.turnId, input: { angleRad: Math.PI / 2, power: 0.04 },
+      });
+      expect(room["poolAiTimers"].has(gameId)).toBe(true);
+      room["handleLeaveGame"](p.client, { gameId });
+      expect(room["poolAiTimers"].size).toBe(0);
+      room["handleJoinGame"](p.client, { gameId });
+      expect(game.status).toBe("idle");
+    } finally {
+      delay.finish();
+      await result;
+    }
+    expect(room["layoutDependencies"]().games).toEqual([]);
+  });
+
+  it.each(["waiting", "ai"])("cleans up a %s seat despite a broken peer during commit", async mode => {
     const room = create();
     const leaving = await join(room, "leaving");
     const broken = await join(room, "broken");
@@ -529,7 +560,19 @@ describe("publication with real office rooms", () => {
       container.events.join(event.id, id, Date.now());
       return event;
     });
-    room["handleJoinGame"](leaving.client, { gameId: "lounge:pool" });
+    const gameId = "lounge:pool";
+    const schedule = vi.spyOn(room.clock, "setTimeout");
+    room["handleJoinGame"](leaving.client, { gameId, mode: mode === "ai" ? "ai" : "group" });
+    const game = room["games"].get(gameId)!;
+    if (mode === "ai") {
+      room["handleGameInput"](leaving.client, {
+        gameId, turnId: game.turnId, input: { angleRad: Math.PI / 2, power: 0.04 },
+      });
+    }
+    const turnId = game.turnId;
+    const timer = room["poolAiTimers"].get(gameId);
+    const cleared = timer && vi.spyOn(timer, "clear");
+    expect(!!timer).toBe(mode === "ai");
     room["handleWhiteboardOpen"](leaving.client, { board: "Engineering" });
     const area = "Meeting Room A";
     room["meetingSlots"].assign("reserved", id, main.id, area);
@@ -546,8 +589,19 @@ describe("publication with real office rooms", () => {
     vi.mocked(room.broadcast).mockImplementation(() => { throw new Error("broken broadcast"); });
     witness.send.mockClear();
     try {
+      room["handleJoinGame"](witness.client, { gameId });
+      room["handleJoinGame"](leaving.client, { gameId, mode: "ai", turnId });
+      expect(game.turnId).toBe(turnId);
+      expect(room["poolAiTimers"].get(gameId)).toBe(timer);
       room.onLeave(leaving.client);
       room.onLeave(leaving.client);
+      expect(game.turnId).not.toBe(turnId);
+      if (timer) {
+        expect(cleared).toHaveBeenCalledOnce();
+        schedule.mock.calls.at(-1)![0]();
+      }
+      expect(room["poolAiTimers"].size).toBe(0);
+      expect(game.status).toBe("idle");
     } finally {
       delay.finish();
       await result;
@@ -556,8 +610,8 @@ describe("publication with real office rooms", () => {
     expect(delivered.filter(t => t === S2C.EVENT_UPDATED)).toHaveLength(2);
     expect(delivered.filter(t => t === S2C.PLAYER_LEFT)).toHaveLength(1);
     expect(delivered).toContain(S2C.ROOM_CALL);
-    expect(delivered).toContain(S2C.GAME_UPDATE);
-    expect(delivered).toContain(S2C.CALL_ENDED);
+    expect(delivered.filter(t => t === S2C.GAME_UPDATE)).toHaveLength(1);
+    expect(delivered.filter(t => t === S2C.CALL_ENDED)).toHaveLength(1);
     expect(events.map(e => e.participantIds)).toEqual([[], []]);
     expect(container.calls.roomCall(key)).toBeUndefined();
     expect(container.presence.getPresence(id)).toBeNull();
