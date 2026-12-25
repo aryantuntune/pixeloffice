@@ -68,7 +68,11 @@ A checked-out read-only initial transaction verifies the original
 connection's database/current and session role, PostgreSQL 16 version,
 namespace/search path and absence of even an existing temporary namespace.
 It inspects the real ready user schema and the unmodified authority catalog
-shape on that same transaction, verifies both table/owned-sequence identities
+shape on that same transaction. Both inspections require actual typed
+catalog evidence (not coerced text/numeric booleans or malformed OIDs),
+with state-consistent physical identity for legacy/restricted/ready user
+schemas and exact positive sequence progression. The binding needs ready
+users, verifies both table/owned-sequence identities
 and confirms a second exact compact receipt before acknowledging startup.
 The original boolean attestation API remains unchanged. OIDs and role/schema
 identifiers remain internal, rather than a public readiness response.
@@ -92,7 +96,17 @@ a delayed timer cannot turn a stale receipt into success. The existing
 short PostgreSQL lock/statement bounds are retained. At most 64 outstanding
 reservations include driver promises or callbacks which have timed out
 locally but not actually settled; capacity fails closed, never evicts a
-pending one. A late checkout is destroyed once without issuing SQL; a
+pending one. The locked pg 8.21 JavaScript driver must prove an idle ReadyForQuery
+status byte `I` and actual `readyForQuery === true` when checked out, before
+any SQL. The byte reports the last ReadyForQuery only; the version-pinned
+JS property additionally rejects a previous borrower who returned a socket
+with a query still in flight. Require `T` and readiness after BEGIN and
+before/after every in-transaction query, and `I` after confirmed COMMIT,
+before returning a receipt or recycling. Missing/invalid/dirty evidence
+destroys the exact checkout without BEGIN/ROLLBACK/COMMIT on a previously
+dirty socket. This is a check against accidental prior-borrower leakage,
+not a guarantee against arbitrary malicious use of a stale in-process
+client reference. A late checkout is destroyed once without issuing SQL; a
 failed, uncertain, or timed-out checked-out transaction is destroyed
 without queuing rollback/extra queries or recycling a possibly unfinished
 transaction. Only an explicit driver `COMMIT` command response within the
@@ -107,6 +121,7 @@ The additional mandatory PostgreSQL 16 hosted suite uses a dedicated
 fixture database and roles with private schema and original role-level
 search-path settings. It verifies the real strict Database pool, both
 reviewed migrations, no allocations on startup attestation, role/path/temp
-and object substitutions, actual committed-write receipt loss and late
-checkout cleanup. Synthetic fixtures inject delayed callbacks/driver
+and object substitutions, prior dirty and in-flight borrower transactions
+whose unrelated sentinel must never commit, actual committed-write receipt
+loss and late checkout cleanup. Synthetic fixtures inject delayed callbacks/driver
 responses and malformed evidence without real provider or production data.

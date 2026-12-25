@@ -17,6 +17,10 @@ export interface AuthorityBoundClient {
   on(event: "error", listener: () => void): unknown;
   off(event: "error", listener: () => void): unknown;
   release(destroy?: boolean): void;
+  // pg8.21's JS ReadyForQuery status byte and readiness property are not
+  // declared by the current @types/pg. Missing evidence never passes.
+  getTransactionStatus?: () => unknown;
+  readonly readyForQuery?: unknown;
 }
 export type AuthorityCheckout = () => Promise<AuthorityBoundClient>;
 
@@ -151,22 +155,38 @@ export class BoundedTransactions {
       const result = await Promise.race([invoke(task), stopped]);
       guard(); return result;
     };
+    // An idle status byte alone is insufficient: it describes the LAST
+    // ReadyForQuery, not an in-flight borrower's query. Both pieces of the
+    // pinned JS driver's evidence must agree before adopting/reusing a socket.
+    type Status = "I" | "T";
+    const guardStatus = (exact: AuthorityBoundClient, expected: Status) => {
+      guard();
+      if (typeof exact.getTransactionStatus !== "function" || exact.getTransactionStatus() !== expected ||
+          exact.readyForQuery !== true) { stop(); throw unavailable(); }
+      guard();
+    };
     const lateRelease = (late: AuthorityBoundClient) => { try { late.release(true); } catch { /* never recycle/retry */ } };
-    const query = async <R extends QueryResultRow = QueryResultRow>(statement: string, params: readonly unknown[] = []): Promise<Result<R>> => {
+    const query = async <R extends QueryResultRow = QueryResultRow>(
+      statement: string, params: readonly unknown[] = [], before: Status = "T", after: Status = "T",
+    ): Promise<Result<R>> => {
       guard();
       if (!client || queryRunning) { stop(); throw unavailable(); }
       const exact = client;
       queryRunning = true;
       try {
-        const result = await within(() => exact.query<R>(statement, [...params]));
+        const result = await within(() => {
+          guardStatus(exact, before);
+          return exact.query<R>(statement, [...params]);
+        });
+        guardStatus(exact, after);
         if (!isRecord(result) || !Array.isArray(result.rows) || typeof result.command !== "string") throw unavailable();
         return result;
       } catch {
         stop(); throw unavailable();
       } finally { queryRunning = false; }
     };
-    const command = async (statement: string, expected: string) => {
-      if ((await query(statement)).command !== expected) { stop(); throw unavailable(); }
+    const command = async (statement: string, expected: string, before: Status = "T", after: Status = "T") => {
+      if ((await query(statement, [], before, after)).command !== expected) { stop(); throw unavailable(); }
       guard();
     };
     try {
@@ -183,8 +203,8 @@ export class BoundedTransactions {
         throw unavailable();
       }
       client.on("error", stop); listening = true;
-      guard();
-      await command(readOnly ? "BEGIN ISOLATION LEVEL READ COMMITTED READ ONLY" : "BEGIN ISOLATION LEVEL READ COMMITTED", "BEGIN");
+      guardStatus(client, "I");
+      await command(readOnly ? "BEGIN ISOLATION LEVEL READ COMMITTED READ ONLY" : "BEGIN ISOLATION LEVEL READ COMMITTED", "BEGIN", "I", "T");
       await command("SET LOCAL statement_timeout = '5000ms'", "SET");
       await command("SET LOCAL lock_timeout = '2000ms'", "SET");
       await command("SET LOCAL idle_in_transaction_session_timeout = '10000ms'", "SET");
@@ -193,8 +213,8 @@ export class BoundedTransactions {
       // A driver can answer COMMIT with ROLLBACK; an unknown COMMIT response
       // is also never confirmation. Any failure destroys rather than queues
       // ROLLBACK or releases a potentially unfinished transaction to the pool.
-      await command("COMMIT", "COMMIT");
-      guard(); successful = true;
+      await command("COMMIT", "COMMIT", "T", "I");
+      guardStatus(client, "I"); successful = true;
       return result;
     } catch {
       stop(); throw unavailable();

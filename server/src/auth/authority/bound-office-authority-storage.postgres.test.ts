@@ -63,6 +63,8 @@ async function fixtureSetup() {
         rows[0].schema !== expected.schema || rows[0].owner !== expected.role || rows[0].rolsuper || rows[0].rolcreatedb || rows[0].rolcreaterole ||
         !/^16[0-9]{4}$/.test(rows[0].version) || rows[0].exact_schema !== true || rows[0].exact_path !== true || rows[0].empty !== true) throw Error("Dedicated empty pinned fixture not attested");
     await client.query("BEGIN"); await client.query(usersSql); await client.query(authoritySql);
+    // A fixture-only, unrelated transaction sentinel; never a runtime table.
+    await client.query("CREATE TABLE bound_transaction_sentinel (id text PRIMARY KEY)");
     await grantAlternate(client); await client.query("COMMIT");
   });
 }
@@ -80,6 +82,8 @@ function observed(raw: AuthorityBoundClient, commands: string[], releases: boole
     query: async <R extends QueryResultRow>(sql: string, params?: unknown[]) => {
       commands.push(sql); const result = await raw.query<R>(sql, params); await hold?.(sql); return result;
     },
+    get readyForQuery() { return raw.readyForQuery; },
+    getTransactionStatus: () => raw.getTransactionStatus?.(),
     on: (event, listener) => raw.on(event, listener), off: (event, listener) => raw.off(event, listener),
     release: discard => { releases.push(discard === true); raw.release(discard); },
   };
@@ -109,6 +113,32 @@ async function rejectPoisonedRuntime(sql: string) {
       expect(releases).toEqual([false, true, false]);
     } finally { binding.close(); }
   } finally { await separate.end(); }
+}
+
+async function poisonReleasedTransaction(checkout: AuthorityCheckout, id: string, status: "T" | "E") {
+  const raw = await checkout();
+  try {
+    expect(raw.getTransactionStatus?.()).toBe("I"); expect(raw.readyForQuery).toBe(true);
+    await raw.query("BEGIN");
+    await raw.query("INSERT INTO bound_transaction_sentinel (id) VALUES ($1)", [id]);
+    if (status === "E") await expect(raw.query("SELECT 1/0")).rejects.toThrow();
+    expect(raw.getTransactionStatus?.()).toBe(status); expect(raw.readyForQuery).toBe(true);
+  } catch (error) { raw.release(true); throw error; }
+  // Deliberately model a previous failed borrower returning a dirty socket
+  // normally. The next owner must not BEGIN/ROLLBACK/COMMIT that transaction.
+  raw.release(false);
+  return raw;
+}
+
+async function expectSentinelAbsent(id: string) {
+  expect((await database.query("SELECT id FROM bound_transaction_sentinel WHERE id=$1", [id])).rows).toEqual([]);
+}
+
+async function expectNewIdleSocket(checkout: AuthorityCheckout, dirty: AuthorityBoundClient) {
+  const clean = await checkout();
+  try {
+    expect(clean).not.toBe(dirty); expect(clean.getTransactionStatus?.()).toBe("I"); expect(clean.readyForQuery).toBe(true);
+  } finally { clean.release(false); }
 }
 
 async function replaceFixtureObjects(kind: "authority" | "users") {
@@ -210,6 +240,86 @@ describe.skipIf(!url)("dedicated real PostgreSQL 16 bound office authority stora
       expect(statements.some(s => s.includes("WITH target AS"))).toBe(false); expect(releases).toEqual([true]);
     } finally { await separate.end(); }
     await rejectPoisonedRuntime("CREATE TEMP TABLE office_subject_authority (shadow text)");
+  }, 20000);
+
+  it("rejects an already-open or failed actual prior transaction before startup SQL and never commits its sentinel", async () => {
+    for (const state of ["T", "E"] as const) {
+      const separate = clientFor(url!), checkout = actualCheckout(separate), id = "startup-" + state;
+      try {
+        const dirty = await poisonReleasedTransaction(checkout, id, state);
+        const query = vi.spyOn(dirty, "query");
+        // Production-facing composer must consult the genuine original pool,
+        // not trust a "BEGIN" command tag from an already-open transaction.
+        try {
+          await expect(prepareBoundOfficeAuthorityStorage(separate, expected)).rejects.toThrow(generic);
+          expect(query).not.toHaveBeenCalled();
+        } finally { query.mockRestore(); }
+        await expectSentinelAbsent(id);
+        await expectNewIdleSocket(checkout, dirty);
+        const fresh = await prepareBoundOfficeAuthorityStorage(separate, expected);
+        fresh.close();
+      } finally { await separate.end(); }
+    }
+  }, 20000);
+
+  it("rejects an already-open or failed actual prior transaction before runtime SQL and destroys only that socket", async () => {
+    const separate = clientFor(url!), checkout = actualCheckout(separate);
+    const statements: string[] = [], releases: boolean[] = [];
+    let returned: AuthorityBoundClient | undefined;
+    try {
+      const binding = await bindAuthorityStorage(async () => {
+        returned = await checkout(); return observed(returned, statements, releases);
+      }, expected);
+      try {
+        for (const state of ["T", "E"] as const) {
+          const id = "runtime-" + state, dirty = await poisonReleasedTransaction(checkout, id, state);
+          statements.length = 0; releases.length = 0;
+          await expect(binding.repository.read(member)).rejects.toThrow(generic);
+          expect(returned).toBe(dirty); expect(statements).toEqual([]); expect(releases).toEqual([true]);
+          await expectSentinelAbsent(id); await expectNewIdleSocket(checkout, dirty);
+          const actual = await database.query("SELECT revision::text AS revision, enabled FROM office_subject_authority WHERE subject=$1", [member]);
+          expect(await binding.repository.read(member)).toEqual(actual.rows.length ? { subject: member, ...actual.rows[0] } : null);
+          expect(releases).toEqual([true, false]);
+        }
+      } finally { binding.close(); }
+    } finally { await separate.end(); }
+  }, 20000);
+
+  it("rejects a released actual in-flight query even while its last transaction status byte is idle", async () => {
+    const separate = clientFor(url!), checkout = actualCheckout(separate), holder = await database.connect();
+    const statements: string[] = [], releases: boolean[] = [];
+    let returned: AuthorityBoundClient | undefined;
+    // Separate fixture connection holds a private advisory lock so the
+    // previous borrower's multi-statement command cannot become ready.
+    const lock = 1347371349, id = "runtime-inflight";
+    try {
+      await holder.query("SELECT pg_advisory_lock($1)", [lock]);
+      const binding = await bindAuthorityStorage(async () => {
+        returned = await checkout(); return observed(returned, statements, releases);
+      }, expected);
+      try {
+        const dirty = await checkout();
+        let outstanding: ReturnType<AuthorityBoundClient["query"]> | undefined;
+        try {
+          expect(dirty.getTransactionStatus?.()).toBe("I"); expect(dirty.readyForQuery).toBe(true);
+          outstanding = dirty.query("BEGIN; INSERT INTO bound_transaction_sentinel (id) VALUES ('runtime-inflight'); SELECT pg_advisory_xact_lock(1347371349)");
+          void outstanding.catch(() => {});
+          expect(dirty.getTransactionStatus?.()).toBe("I");
+          expect(dirty.readyForQuery).toBe(false);
+        } catch (error) { dirty.release(true); throw error; }
+        dirty.release(false);
+        statements.length = 0; releases.length = 0;
+        await expect(binding.repository.read(member)).rejects.toThrow(generic);
+        expect(returned).toBe(dirty); expect(statements).toEqual([]); expect(releases).toEqual([true]);
+        await expect(outstanding).rejects.toThrow();
+        await expectSentinelAbsent(id); await expectNewIdleSocket(checkout, dirty);
+        const actual = await database.query("SELECT revision::text AS revision, enabled FROM office_subject_authority WHERE subject=$1", [member]);
+        expect(await binding.repository.read(member)).toEqual(actual.rows.length ? { subject: member, ...actual.rows[0] } : null);
+        expect(releases).toEqual([true, false]);
+      } finally { binding.close(); }
+    } finally {
+      try { await holder.query("SELECT pg_advisory_unlock($1)", [lock]); } finally { holder.release(true); await separate.end(); }
+    }
   }, 20000);
 
   it("rejects a replaced actual authority relation and sequence even with the reviewed catalog shape", async () => {

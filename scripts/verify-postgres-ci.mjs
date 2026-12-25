@@ -22,6 +22,9 @@ const required = new Map([
     "rejects a real session_user and current_user mismatch before private queries",
     "rejects an actual alternate base search path or expected schema without repinning the checkout",
     "rejects a real temporary relation shadow even when the pinned base path is unchanged",
+    "rejects an already-open or failed actual prior transaction before startup SQL and never commits its sentinel",
+    "rejects an already-open or failed actual prior transaction before runtime SQL and destroys only that socket",
+    "rejects a released actual in-flight query even while its last transaction status byte is idle",
     "rejects a replaced actual authority relation and sequence even with the reviewed catalog shape",
     "rejects a replaced actual users relation and invitation sequence rather than accepting a stale identity receipt",
     "does not acknowledge or replay a real committed authority write whose driver receipt crosses the deadline",
@@ -75,7 +78,7 @@ export function verifyPostgresReport(report) {
     const minimum = path.endsWith("/office-authority-schema.postgres.test.ts") ? 20 :
       path.endsWith("/owned-calendar-grants.postgres.test.ts") ? 9 :
       path.endsWith("/owned-calendar-grant-schema.postgres.test.ts") ? 20 :
-      path.endsWith("/bound-office-authority-storage.postgres.test.ts") ? 9 : 1;
+      path.endsWith("/bound-office-authority-storage.postgres.test.ts") ? 12 : 1;
     const exact = path.endsWith("/owned-calendar-grant-schema.postgres.test.ts") || path.endsWith("/owned-calendar-grants.postgres.test.ts") ||
       path.endsWith("/bound-office-authority-storage.postgres.test.ts");
     if (!Array.isArray(cases) || cases.length < minimum || cases.some(result => result.status !== "passed") ||

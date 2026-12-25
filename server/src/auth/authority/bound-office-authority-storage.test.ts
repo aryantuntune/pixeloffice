@@ -2,6 +2,8 @@ import { EventEmitter } from "node:events";
 import type { QueryResultRow } from "pg";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Database } from "../../persistence/database";
+import { inspectUserSchema } from "../../persistence/user-schema";
+import type { UserQueries } from "../../repositories/postgres-user.repository";
 import { companyId } from "../company/identity";
 import { prepareBoundOfficeAuthorityStorage } from "./bound-office-authority-storage";
 import { bindAuthorityStorage, BoundedTransactions, type AuthorityBoundClient, type AuthorityBindingOptions, type BoundOfficeAuthorityStorage } from "./bound-authority-storage.internal";
@@ -19,9 +21,20 @@ function deferred<T>() { let resolve!: (value: T) => void; const promise = new P
 class FakeClient extends EventEmitter implements AuthorityBoundClient {
   readonly statements: string[] = [];
   readonly releases: boolean[] = [];
+  status: unknown = "I";
+  readyForQuery: unknown = true;
+  afterQuery?: (sql: string) => void;
+  getTransactionStatus() { return this.status; }
   constructor(private readonly answer: (sql: string) => Promise<unknown>) { super(); }
   async query<R extends QueryResultRow>(sql: string): Promise<{ rows: R[]; command: string }> {
-    this.statements.push(sql); return await this.answer(sql) as { rows: R[]; command: string };
+    this.statements.push(sql);
+    this.readyForQuery = false;
+    const result = await this.answer(sql) as { rows: R[]; command: string };
+    if (result.command === "BEGIN") this.status = "T";
+    else if (result.command === "COMMIT" || result.command === "ROLLBACK") this.status = "I";
+    this.readyForQuery = true;
+    this.afterQuery?.(sql);
+    return result;
   }
   release(discard = false) { this.releases.push(discard); }
 }
@@ -32,6 +45,7 @@ function fixture(limits: { budgetMs?: number; maxPending?: number } = {}) {
   const hooks = {
     compact: async () => qresult([base] as unknown[]),
     users: async () => qresult([users] as unknown[]),
+    progression: async () => qresult([{ ready: true }]),
     authority: async () => qresult([authority] as unknown[]),
     commit: async () => qresult([], "COMMIT"),
     read: async () => qresult([{ subject: member, revision: "1", enabled: true }]),
@@ -42,7 +56,7 @@ function fixture(limits: { budgetMs?: number; maxPending?: number } = {}) {
     if (sql === "COMMIT") return hooks.commit();
     if (sql.includes("server_version_num")) return hooks.compact();
     if (sql.includes("users_invitation_email_idx")) return hooks.users();
-    if (sql.includes("users_invitation_revision_seq") && sql.includes("s.last_value")) return qresult([{ ready: true }]);
+    if (sql.includes("users_invitation_revision_seq") && sql.includes("s.last_value")) return hooks.progression();
     if (sql.includes("WITH target AS") && sql.includes("office_subject_authority")) return hooks.authority();
     if (sql.includes("ORDER BY a.revision DESC")) return qresult([]);
     if (sql === "SELECT last_value::text AS last_value, is_called FROM office_authority_revision_seq") return qresult([{ last_value: "1", is_called: false }]);
@@ -134,6 +148,33 @@ describe("unwired exact PostgreSQL office authority binding", () => {
       await expect(f.bind()).rejects.toThrow(generic); expect(f.clients[0].releases).toEqual([true]);
     });
 
+  it.each([
+    { compatible: "false" }, { sequence_ok: "false" }, { replacement_ok: 1 }, { attested: "false" },
+    { primary: null }, { replacement: null }, { owner: null },
+    { primary: "0" }, { primary: "01" }, { primary: "4294967296" }, { primary: 18 },
+    { primary: users.relation }, { replacement: users.primary }, { sequence: users.replacement },
+    { owner: "" }, { owner: "\0" }, { owner: "é".repeat(32) },
+    { legacy: "21", legacy_ok: false }, { legacy: null, legacy_ok: true },
+    { legacy: undefined }, { legacy_ok: "false" }, { attested: null },
+    { replacement: "19", replacement_ok: false }, { sequence: "17", sequence_ok: false },
+    { database: 42 }, { role: null }, { namespace: "0" }, { relation: "01" },
+    { unexpected: true },
+  ])("rejects malformed actual user catalog evidence before any authority query", async patch => {
+    const f = fixture(); f.hooks.users = async () => qresult([{ ...users, ...patch }]);
+    await expect(f.bind()).rejects.toThrow(generic);
+    expect(f.clients[0].statements.filter(s => s.includes("WITH target AS"))).toHaveLength(1);
+    expect(f.clients[0].statements).not.toContain("COMMIT");
+    expect(f.clients[0].releases).toEqual([true]);
+  });
+
+  it.each([null, {}, [], [null], [{ ready: "true" }], [{ ready: 1 }], [{ ready: true, extra: true }], [{ ready: true }, { ready: true }]])(
+    "requires one exact boolean user sequence progression receipt", async rows => {
+      const f = fixture(); f.hooks.progression = async () => ({ rows, command: "SELECT" }) as ReturnType<typeof qresult>;
+      await expect(f.bind()).rejects.toThrow(generic);
+      expect(f.clients[0].statements.filter(s => s.includes("WITH target AS"))).toHaveLength(1);
+      expect(f.clients[0].releases).toEqual([true]);
+    });
+
   it.each(["database_oid", "role_oid", "schema_oid", "authority_oid", "sequence_oid"] as const)("requires the actual authority catalog receipt to match %s", async key => {
     const f = fixture(); f.hooks.authority = async () => qresult([{ ...authority, [key]: "90" }]);
     await expect(f.bind()).rejects.toThrow(generic); expect(f.clients[0].releases).toEqual([true]);
@@ -166,6 +207,89 @@ describe("unwired exact PostgreSQL office authority binding", () => {
 });
 
 describe("bounded original-pool checkout and transaction ownership", () => {
+  it.each(["T", "E", null, undefined, "unknown", 73])("rejects a dirty or unknown prior checkout status %s before any SQL", async status => {
+    const f = fixture();
+    const dirty = f.makeClient(); dirty.status = status;
+    f.checkout.mockResolvedValueOnce(dirty);
+    await expect(f.bind()).rejects.toThrow(generic);
+    expect(dirty.statements).toEqual([]); expect(dirty.releases).toEqual([true]);
+  });
+
+  it.each(["missing getter", "throwing getter", "unready idle", "missing readiness"] as const)(
+    "fails closed on unavailable or active pinned-driver readiness: %s", async kind => {
+      const f = fixture(), binding = await f.bind(), dirty = f.makeClient();
+      if (kind === "missing getter") Object.defineProperty(dirty, "getTransactionStatus", { value: undefined });
+      if (kind === "throwing getter") Object.defineProperty(dirty, "getTransactionStatus", { value: () => { throw Error("private driver detail"); } });
+      if (kind === "unready idle") dirty.readyForQuery = false;
+      if (kind === "missing readiness") dirty.readyForQuery = undefined;
+      f.checkout.mockResolvedValueOnce(dirty);
+      await expect(binding.repository.read(member)).rejects.toThrow(generic);
+      expect(dirty.statements).toEqual([]); expect(dirty.releases).toEqual([true]);
+      expect(await binding.repository.read(member)).toMatchObject({ subject: member });
+    });
+
+  it.each([
+    ["BEGIN", "I", true], ["SET LOCAL", "E", true], ["private SELECT", "I", true],
+    ["COMMIT", "T", true], ["COMMIT", "I", false], ["BEGIN", "T", false],
+  ] as const)("refuses wrong ReadyForQuery evidence after %s despite a successful command reply", async (target, status, ready) => {
+    const f = fixture(), binding = await f.bind(), client = f.makeClient();
+    client.afterQuery = sql => {
+      if ((target === "private SELECT" && isPrivateRead(sql)) ||
+          (target !== "private SELECT" && sql.startsWith(target))) {
+        client.status = status; client.readyForQuery = ready;
+      }
+    };
+    f.checkout.mockResolvedValueOnce(client);
+    await expect(binding.repository.read(member)).rejects.toThrow(generic);
+    expect(client.releases).toEqual([true]); expect(client.statements).not.toContain("ROLLBACK");
+    if (target !== "COMMIT") expect(client.statements).not.toContain("COMMIT");
+    else expect(client.statements.at(-1)).toBe("COMMIT");
+    if (target === "BEGIN" || target === "SET LOCAL") expect(client.statements.some(isPrivateRead)).toBe(false);
+  });
+
+  it("rejects a getter fault after a successful BEGIN without any further statements", async () => {
+    const f = fixture();
+    const broken = f.makeClient();
+    broken.afterQuery = sql => {
+      if (sql.startsWith("BEGIN")) Object.defineProperty(broken, "getTransactionStatus", {
+        value: () => { throw Error("private getter failure"); },
+      });
+    };
+    f.checkout.mockResolvedValueOnce(broken);
+    await expect(f.bind()).rejects.toThrow(generic);
+    expect(broken.statements).toEqual(["BEGIN ISOLATION LEVEL READ COMMITTED READ ONLY"]);
+    expect(broken.releases).toEqual([true]);
+  });
+
+  it("cannot confirm an idle COMMIT receipt if its final readiness check crosses the monotonic deadline", async () => {
+    const f = fixture({ budgetMs: 100 }), binding = await f.bind(), client = f.makeClient();
+    client.afterQuery = sql => {
+      if (sql === "COMMIT") Object.defineProperty(client, "getTransactionStatus", {
+        value: () => { f.advance(100); return "I"; },
+      });
+    };
+    f.checkout.mockResolvedValueOnce(client);
+    await expect(binding.repository.read(member)).rejects.toThrow(generic);
+    expect(client.statements.at(-1)).toBe("COMMIT");
+    expect(client.releases).toEqual([true]);
+  });
+
+  it("checks the last ReadyForQuery evidence immediately before actual SQL dispatch", async () => {
+    const f = fixture(), driver = new BoundedTransactions(f.checkout);
+    const pending = driver.run(false, async db => {
+      const waiting = db.query("SELECT forbidden_late");
+      // Queue a prior-borrower-like readiness change before the guarded
+      // dispatch microtask. No new statement may be queued on that client.
+      f.clients[0].readyForQuery = false;
+      return waiting;
+    });
+    await expect(pending).rejects.toThrow(generic);
+    expect(f.clients[0].statements).not.toContain("SELECT forbidden_late");
+    expect(f.clients[0].statements).not.toContain("COMMIT");
+    expect(f.clients[0].releases).toEqual([true]);
+    driver.close();
+  });
+
   it("retains a timed-out checkout reservation until actual late release; no use or double release", async () => {
     vi.useFakeTimers(); const f = fixture({ budgetMs: 100, maxPending: 1 }), binding = await f.bind();
     const entered = deferred<void>(), held = deferred<FakeClient>();
@@ -240,5 +364,38 @@ describe("bounded original-pool checkout and transaction ownership", () => {
     expect(f.clients[0].releases).toEqual([true]); held.resolve(); await Promise.resolve();
     expect(f.clients[0].statements).not.toContain("SELECT forbidden_late"); expect(f.clients[0].releases).toEqual([true]);
     await expect(driver.run(false, async () => true)).rejects.toThrow(generic); expect(f.checkout).toHaveBeenCalledTimes(1);
+  });
+});
+
+
+describe("strict shared user catalog parser preserves valid legacy, restricted and ready receipts", () => {
+  function actualEvidence(row: unknown, progress: unknown = { rows: [{ ready: true }] }) {
+    const query = vi.fn().mockResolvedValueOnce({ rows: [row] }).mockResolvedValueOnce(progress);
+    return { db: { query } as UserQueries, query };
+  }
+
+  it.each([
+    ["legacy", { legacy: "20", legacy_ok: true, attested: false, replacement: null, replacement_ok: false, sequence: null, sequence_ok: false }, 1],
+    ["restricted", { legacy: "20", legacy_ok: true }, 2],
+    ["ready", { owner: " Quoted · 名 " }, 2],
+  ] as const)("returns %s only for the exact typed state-specific catalog evidence", async (state, patch, queries) => {
+    const evidence = actualEvidence({ ...users, ...patch });
+    const result = await inspectUserSchema(evidence.db);
+    expect(result).toMatchObject({ state, owner: "owner" in patch ? patch.owner : users.owner });
+    expect(evidence.query).toHaveBeenCalledTimes(queries);
+    if (queries === 2) expect(evidence.query.mock.calls[1][1]).toEqual([users.relation, users.sequence]);
+  });
+
+  it.each([null, {}, { 0: users, length: 1 }, [null], [users, users]])(
+    "rejects malformed catalog row arrays without querying sequence evidence", async rows => {
+      const query = vi.fn().mockResolvedValueOnce({ rows });
+      expect(await inspectUserSchema({ query } as UserQueries)).toBeNull();
+      expect(query).toHaveBeenCalledTimes(1);
+    });
+
+  it("rejects a legacy-like receipt whose future sequence is present but not attested", async () => {
+    const evidence = actualEvidence({ ...users, legacy: "20", legacy_ok: true, attested: false, replacement: null, replacement_ok: false, sequence_ok: false });
+    expect(await inspectUserSchema(evidence.db)).toBeNull();
+    expect(evidence.query).toHaveBeenCalledTimes(1);
   });
 });
