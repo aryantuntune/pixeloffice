@@ -63,6 +63,25 @@ function fixture(maxLeases = 10, maxReads = 10) {
 }
 
 describe("single-process durable-authority admission and leases", () => {
+  it("uses an opaque one-use, subject-bound handoff with bounded lifetime and no enrollment on capture", async () => {
+    const f = fixture();
+    expect(await f.authority.refresh()).toBe(true);
+    const handoff = f.authority.captureVerifiedCompanyHandoff(member, 500)!;
+    expect(handoff).toBeTruthy();
+    expect(f.repository.recordVerifiedAdmission).not.toHaveBeenCalled();
+    expect(f.authority.captureVerifiedCompanyHandoff(foreign, 500)).toBeNull();
+    expect(f.authority.captureVerifiedCompanyHandoff(member, 30_001)).toBeNull();
+    expect(await f.authority.prepareVerifiedCompanyAdmission(peer, handoff)).toEqual({ kind: "unavailable" });
+    expect((await f.authority.prepareVerifiedCompanyAdmission(member, handoff)).kind).toBe("admitted");
+    expect(await f.authority.prepareVerifiedCompanyAdmission(member, handoff)).toEqual({ kind: "unavailable" });
+    f.authority.discardCompanyHandoff(handoff);
+    expect(f.authority.companyHandoffCurrent(handoff, member)).toBe(false);
+    const expiring = f.authority.captureVerifiedCompanyHandoff(member, 500)!;
+    f.setTime(1500);
+    expect(f.authority.companyHandoffCurrent(expiring, member)).toBe(false);
+    expect(await f.authority.prepareVerifiedCompanyAdmission(member, expiring)).toEqual({ kind: "unavailable" });
+  });
+
   it("accepts only fresh exact verified issuer, role, revision, private owner and deadline", async () => {
     const f = fixture();
     expect(f.authority.ready).toBe(false);

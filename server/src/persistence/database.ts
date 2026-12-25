@@ -16,11 +16,14 @@
 
 import { diagnostic } from "../logging/logger";
 import { readFile } from "node:fs/promises";
+import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
-import { Pool, type PoolClient, type QueryResult, type QueryResultRow } from "pg";
+import type { Pool, PoolClient, QueryResult, QueryResultRow } from "pg";
+import { EnterpriseDatabaseConfigurationError, enterprisePostgresConfig } from "./enterprise-database-config";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
+const requirePg = createRequire(import.meta.url);
 
 /** Absolute path to the bootstrap schema (server/db/init.sql). */
 export const INIT_SQL_PATH = resolve(__dirname, "../../db/init.sql");
@@ -35,9 +38,8 @@ export interface DatabaseConfig {
   autoMigrate?: boolean;
   /**
    * SSL override. When omitted it is derived from the connection string's
-   * `sslmode` and the DATABASE_SSL / PGSSLMODE env (see sslOption). Most managed
-   * providers (RDS/Heroku/Supabase/Neon/Render) REQUIRE TLS, so without this the
-   * pool would throw and the factory would silently degrade to in-memory.
+   * `sslmode` and the DATABASE_SSL / PGSSLMODE env (see sslOption) in legacy
+   * mode. Enterprise mode uses an explicit verified TLS pool configuration.
    */
   ssl?: boolean | { rejectUnauthorized: boolean };
 }
@@ -87,33 +89,68 @@ function sslModeFromUrl(connectionString: string): string | null {
 
 /**
  * Owns a single pg Pool. Construct via `Database.fromEnv()` (returns null when
- * DATABASE_URL is absent) so callers can fall back to in-memory storage.
+ * DATABASE_URL is absent in legacy/demo); enterprise requires durable storage.
  */
 export class Database {
   private readonly pool: Pool;
   private readonly autoMigrate: boolean;
+  private readonly enterprise: boolean;
+  private readonly failedClients = new WeakSet<PoolClient>();
   private migrated = false;
 
-  constructor(config: DatabaseConfig) {
-    this.pool = new Pool({
-      connectionString: config.connectionString,
-      ...sslOption(config.connectionString, config.ssl),
-    });
+  constructor(config: DatabaseConfig, env: NodeJS.ProcessEnv = process.env) {
+    this.enterprise = env.OFFICE_DEPLOYMENT_PROFILE === "enterprise";
+    if (this.enterprise) {
+      // Validate before loading pg itself: its package evaluates the forced
+      // native flag at import time, and can throw if pg-native is missing.
+      // Also reject ambient process flags even when a caller supplies an
+      // explicit environment object.
+      if (config.ssl !== undefined) throw new Error("Enterprise PostgreSQL requires the documented TLS policy.");
+      const strict = enterprisePostgresConfig({
+        ...env, DATABASE_URL: config.connectionString,
+        NODE_PG_FORCE_NATIVE: process.env.NODE_PG_FORCE_NATIVE || env.NODE_PG_FORCE_NATIVE,
+        NODE_TLS_REJECT_UNAUTHORIZED: process.env.NODE_TLS_REJECT_UNAUTHORIZED === "0" ? "0" : env.NODE_TLS_REJECT_UNAUTHORIZED,
+      });
+      try {
+        const pg: typeof import("pg") = requirePg("pg");
+        // The locked package exports its JavaScript client at this path.
+        // Guard against a previously cached native driver, never silently
+        // assume a helper's TLS object is the effective transport policy.
+        if (pg.Client !== requirePg("pg/lib/client")) throw Error();
+        this.pool = new pg.Pool(strict);
+      } catch { throw new EnterpriseDatabaseConfigurationError("environment"); }
+    } else {
+      const pg: typeof import("pg") = requirePg("pg");
+      this.pool = new pg.Pool({
+        connectionString: config.connectionString,
+        ...sslOption(config.connectionString, config.ssl, env),
+      });
+    }
     this.autoMigrate = config.autoMigrate ?? true;
     // A pool-level error handler prevents an idle client error from crashing
     // the process (plan: recover from service restarts / graceful degradation).
     this.pool.on("error", () => diagnostic("postgres.client_failed"));
+    // pg-pool removes its idle error listener while a client is checked out.
+    // Attach from the connect event, before the first acquire, so a transport
+    // close during a migration/transaction cannot become an uncaught EventEmitter
+    // error with raw driver detail. Query failures still propagate to callers.
+    this.pool.on("connect", client => {
+      client.on("error", () => { this.failedClients.add(client); });
+    });
   }
 
   /**
-   * Build from env. Returns null when DATABASE_URL is unset so the integrator
-   * can choose the in-memory path. AUTO_MIGRATE=false disables schema bootstrap.
+   * Build from env. Returns null when DATABASE_URL is unset outside enterprise.
+   * AUTO_MIGRATE=false disables schema bootstrap.
    */
   static fromEnv(env: NodeJS.ProcessEnv = process.env): Database | null {
     const connectionString = env.DATABASE_URL?.trim();
-    if (!connectionString) return null;
+    if (!connectionString) {
+      if (env.OFFICE_DEPLOYMENT_PROFILE === "enterprise") enterprisePostgresConfig(env);
+      return null;
+    }
     const autoMigrate = env.AUTO_MIGRATE ? env.AUTO_MIGRATE !== "false" : true;
-    return new Database({ connectionString, autoMigrate });
+    return new Database({ connectionString, autoMigrate }, env);
   }
 
   /** Run a parameterised query. */
@@ -135,7 +172,10 @@ export class Database {
    */
   async health(): Promise<boolean> {
     try {
-      await this.pool.query("SELECT 1");
+      // Bound an enterprise startup probe even if the TLS-connected backend
+      // stalls without replying. pg-pool discards a client on query error.
+      const probe = { text: "SELECT 1", query_timeout: 5000 };
+      await this.pool.query(this.enterprise ? probe : "SELECT 1");
       return true;
     } catch {
       diagnostic("postgres.health_failed");
@@ -156,15 +196,34 @@ export class Database {
     // transient duplicate/"tuple concurrently updated" errors and wrongly demote
     // a replica to in-memory). Always release before returning the connection.
     const client = await this.pool.connect();
+    let broken = false;
+    const requireLive = () => {
+      if (this.failedClients.has(client)) throw Error("PostgreSQL migration connection failed");
+    };
     try {
+      requireLive();
       await client.query("SELECT pg_advisory_lock($1)", [MIGRATION_LOCK_KEY]);
-      try {
+      if (this.enterprise) {
+        // A failed or timed-out operation may have acquired a session lock.
+        // Do not queue another operation or recycle the uncertain client.
+        // Destroying this exact connection releases its advisory lock.
+        requireLive();
         await client.query(sql);
-      } finally {
-        await client.query("SELECT pg_advisory_unlock($1)", [MIGRATION_LOCK_KEY]);
+        requireLive();
+        const { rows } = await client.query<{ pg_advisory_unlock: boolean }>(
+          "SELECT pg_advisory_unlock($1)", [MIGRATION_LOCK_KEY],
+        );
+        if (rows[0]?.pg_advisory_unlock !== true) throw Error("PostgreSQL migration lock was not confirmed released");
+        requireLive();
+      } else {
+        try { await client.query(sql); }
+        finally { await client.query("SELECT pg_advisory_unlock($1)", [MIGRATION_LOCK_KEY]); }
       }
+    } catch (error) {
+      broken = true;
+      throw error;
     } finally {
-      client.release();
+      client.release(broken || this.failedClients.has(client));
     }
     this.migrated = true;
   }

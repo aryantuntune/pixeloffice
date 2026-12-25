@@ -1,0 +1,49 @@
+// Vitest intentionally skips live suites in the normal zero-config unit job.
+// This separate job is only green when every promised PostgreSQL suite really
+// ran, including no-CREATE, durability and contention cases.
+import { readFileSync } from "node:fs";
+import { pathToFileURL } from "node:url";
+
+const required = new Map([
+  ["src/repositories/postgres-user.live.test.ts", ["no database CREATE privilege", "concurrent contracts"]],
+  ["src/repositories/user-repository.contract.test.ts", ["PostgresUserRepository"]],
+  ["src/maps/layout-repository.contract.test.ts", ["disposable PostgreSQL database", "concurrent COMMIT"]],
+  ["src/maps/layout-processes.test.ts", ["connection loss in postgres"]],
+  ["src/persistence/maintain-users.live.test.ts", ["isolated user schema maintenance", "restores uniqueness"]],
+  ["src/auth/authority/office-authority.postgres.test.ts", ["disposable local PostgreSQL office authority contract"]],
+  ["src/auth/authority/office-authority-schema.postgres.test.ts", [
+    "accepts the exact reviewed migration and preserves fresh and allocated sequence state",
+    "orders actual bigint revisions numerically across digit boundaries and refuses a colliding sequence rewind",
+  ]],
+  ["src/auth/authority/office-authority-contention.postgres.test.ts", ["real concurrent owner changes", "rolled-back authority write"]],
+  ["src/deployment/admission-gate.test.ts", ["blocks actual HTTP, matchmaking and raw websocket upgrades", "lingering open permit"]],
+  ["src/deployment/startup-durable.postgres.test.ts", ["held migration startup", "held identity startup", "held layout startup"]],
+]);
+export function verifyPostgresReport(report) {
+  if (report?.success !== true || !Array.isArray(report.testResults) || report.numTotalTests < 1 ||
+      report.numPendingTests !== 0 || report.numTodoTests !== 0 || report.numFailedTests !== 0) {
+    throw Error("Disposable PostgreSQL run failed or skipped at least one expected test");
+  }
+  const counts = [];
+  for (const [path, markers] of required) {
+    const file = report.testResults.find(entry => String(entry.name).replaceAll("\\", "/").endsWith("/" + path));
+    const cases = file?.assertionResults;
+    const minimum = path.endsWith("/office-authority-schema.postgres.test.ts") ? 20 : 1;
+    if (!Array.isArray(cases) || cases.length < minimum || cases.some(result => result.status !== "passed") ||
+        markers.some(marker => !cases.some(result => String(result.fullName).includes(marker)))) {
+      throw Error("Missing executed PostgreSQL coverage: " + path);
+    }
+    counts.push({ path, executed: cases.length });
+  }
+  return counts;
+}
+
+if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
+  try {
+    const result = verifyPostgresReport(JSON.parse(readFileSync(process.argv[2], "utf8")));
+    for (const { path, executed } of result) console.log(`${path}: ${executed} passed (zero skipped)`);
+  } catch (error) {
+    console.error("Disposable PostgreSQL verification failed:", error instanceof Error ? error.message : "invalid report");
+    process.exitCode = 1;
+  }
+}
