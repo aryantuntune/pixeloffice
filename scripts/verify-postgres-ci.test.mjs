@@ -16,11 +16,16 @@ const liveLayoutCases = [
 ];
 const exactLayoutCases = liveLayoutCases
   .map(name => "layout repository on a disposable PostgreSQL database " + name);
+const layoutOwnershipCases = [
+  "rejects real T layout checkout before read or transaction SQL and discards only that socket",
+  "rejects real E layout checkout before read or transaction SQL and discards only that socket",
+  "rejects real in-flight I layout checkout before read or transaction SQL and discards only that socket",
+];
 
 const expectations = {
   "src/repositories/postgres-user.live.test.ts": ["no database CREATE privilege", "concurrent contracts"],
   "src/repositories/user-repository.contract.test.ts": ["PostgresUserRepository"],
-  "src/maps/layout-repository.contract.test.ts": ["disposable PostgreSQL database", "concurrent COMMIT", ...exactLayoutCases],
+  "src/maps/layout-repository.contract.test.ts": ["disposable PostgreSQL database", "concurrent COMMIT", ...exactLayoutCases, ...layoutOwnershipCases],
   "src/maps/layout-processes.test.ts": ["connection loss in postgres"],
   "src/persistence/maintain-users.live.test.ts": ["isolated user schema maintenance", "restores uniqueness"],
   "src/auth/authority/office-authority.postgres.test.ts": ["disposable local PostgreSQL office authority contract"],
@@ -43,6 +48,25 @@ const expectations = {
     "rejects a replaced actual users relation and invitation sequence rather than accepting a stale identity receipt",
     "does not acknowledge or replay a real committed authority write whose driver receipt crosses the deadline",
     "retains a real late checkout reservation until exact client destruction and permits a later fresh checkout",
+    "observes one actual current own registration on the same strict Database without changing it",
+    "denies a different genuine Database object with the same DSN and memory/legacy layouts before observation",
+    "retires on a confirmed actual not-sole registry and never revives after the other process drains",
+    "returns actual advisory try-lock busy without registry queries and re-observes only after release",
+    "admits a same-shape copied token before first proof but terminally refuses replacement after the first pin",
+    "pins actual primary-key identity independently of the same registry table",
+    "refuses actual concurrent in-place index DDL after the locked catalog receipt before membership can confirm sole",
+    "refuses actual registry catalog mutation without a data SELECT: extra column",
+    "refuses actual registry catalog mutation without a data SELECT: dropped column",
+    "refuses actual registry catalog mutation without a data SELECT: extra index",
+    "refuses actual registry catalog mutation without a data SELECT: row security",
+    "refuses actual registry catalog mutation without a data SELECT: policy without RLS",
+    "refuses actual registry catalog mutation without a data SELECT: same-name view",
+    "rejects a genuine temporary namespace shadow before any registry observation",
+    "rejects a genuine wrong base search path before any registry observation",
+    "rejects a genuine wrong current role before any registry observation",
+    "fails terminally on an actual NOWAIT relation lock conflict instead of waiting or reading data",
+    "local drain during a held actual COMMIT receipt refuses sole and still releases the exact own registration",
+    "does not report sole from a real committed read whose receipt crosses its bounded deadline",
   ],
   "src/auth/calendar/owned-calendar-grants.postgres.test.ts": [
     "installs both reviewed migrations while preserving the unchanged exact authority schema attestation",
@@ -156,5 +180,21 @@ test("requires each exact live layout compatibility case, not its in-memory twin
   const expanded = fixture();
   layoutCases(expanded).push({ status: "passed", fullName: "another independent layout repository case" });
   assert.equal(verifyPostgresReport(expanded).find(file => file.path.endsWith("layout-repository.contract.test.ts")).executed,
-    exactLayoutCases.length + 3);
+    exactLayoutCases.length + layoutOwnershipCases.length + 3);
+});
+
+test("requires each exact live layout transaction ownership regression", () => {
+  for (const name of layoutOwnershipCases) {
+    const missing = fixture();
+    const index = layoutCases(missing).findIndex(result => result.fullName === name);
+    assert.notEqual(index, -1);
+    layoutCases(missing).splice(index, 1);
+    assert.throws(() => verifyPostgresReport(missing), layoutCoverageError, "missing " + name);
+    const renamed = fixture();
+    layoutCases(renamed)[index].fullName = name + " (different contract)";
+    assert.throws(() => verifyPostgresReport(renamed), layoutCoverageError, "renamed " + name);
+    const duplicate = fixture();
+    layoutCases(duplicate).push({ ...layoutCases(duplicate)[index] });
+    assert.throws(() => verifyPostgresReport(duplicate), layoutCoverageError, "duplicate " + name);
+  }
 });

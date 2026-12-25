@@ -13,8 +13,11 @@ url.password = randomBytes(18).toString("hex");
 function recorder() {
   const commands: string[] = [];
   const fault = { at: "" };
+  let phase = "I";
   const client: LayoutConnection = {
     on: vi.fn(), off: vi.fn(), release: vi.fn(),
+    getTransactionStatus: () => phase,
+    readyForQuery: true,
     async query<R extends QueryResultRow>(sql: string, values?: unknown[]) {
       commands.push(sql);
       let rows: unknown[] = [];
@@ -27,6 +30,8 @@ function recorder() {
         rows = names.map((name, i) => ({ name, id: String(i + (fault.at === "replacement" ? 102 : 100)) }));
         if (fault.at === "missing") rows.pop();
       }
+      if (sql === "BEGIN") phase = "T";
+      else if (sql === "COMMIT" || sql === "ROLLBACK") phase = "I";
       return { command: sql, rows } as unknown as QueryResult<R>;
     },
   };

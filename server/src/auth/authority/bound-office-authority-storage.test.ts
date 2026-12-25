@@ -2,6 +2,8 @@ import { EventEmitter } from "node:events";
 import type { QueryResultRow } from "pg";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Database } from "../../persistence/database";
+import { prepareObservedOwnRegistration } from "./office-registration-observation";
+import { VersionedLayouts } from "../../maps/layout-repository";
 import { inspectUserSchema } from "../../persistence/user-schema";
 import type { UserQueries } from "../../repositories/postgres-user.repository";
 import { companyId } from "../company/identity";
@@ -86,6 +88,23 @@ describe("unwired exact PostgreSQL office authority binding", () => {
       await expect(prepareBoundOfficeAuthorityStorage(legacy, expected)).rejects.toThrow(generic);
       expect(spy).not.toHaveBeenCalled();
     } finally { await legacy.end(); }
+  });
+
+  it("an injectable storage test binding cannot mint an observed registration capability", async () => {
+    const f = fixture(), binding = await f.bind();
+    expect(() => prepareObservedOwnRegistration(binding, { accepting: true } as VersionedLayouts)).toThrow(generic);
+    expect(f.checkout).toHaveBeenCalledOnce();
+  });
+
+  it("rejects a caller-substituted checkout even with an actual strict Database object", async () => {
+    const database = new Database({
+      connectionString: "postgresql://synthetic:synthetic@127.0.0.1:5432/fixture_database?sslmode=disable", autoMigrate: false,
+    }, { OFFICE_DEPLOYMENT_PROFILE: "enterprise" });
+    const f = fixture();
+    try {
+      await expect(bindAuthorityStorage(f.checkout, expected, {}, database)).rejects.toThrow(generic);
+      expect(f.checkout).not.toHaveBeenCalled();
+    } finally { await database.end(); }
   });
 
   it("attests actual user and authority catalogs in one read-only checkout; runtime uses one compact check and verifies COMMIT", async () => {

@@ -5,6 +5,8 @@ import {
   type PublishedLayout, type PublishLayout, type TilePos,
 } from "@pixeloffice/shared";
 import { LayoutStorageError, type LayoutStore, type LayoutTransaction } from "./layout-store";
+import type { Database } from "../persistence/database";
+import { sameStrictLayoutDatabase } from "./postgres-layout-store";
 
 export class LayoutConflict extends Error {
   constructor(readonly code: LayoutConflictCode, readonly currentRevision: number) { super(code); }
@@ -160,6 +162,53 @@ async function stage(
   return structuredClone(draft);
 }
 
+// This is a one-time internal *current local registration* claim, not
+// a durable sole-owner receipt. Keep the exact UUID in this module/its
+// private query closure; never return it in a caller-visible object.
+interface LocalRegistration {
+  readonly store: LayoutStore;
+  readonly token: string;
+  readonly accepting: () => boolean;
+  claimed: boolean;
+}
+const localRegistrations = new WeakMap<VersionedLayouts, LocalRegistration>();
+export interface LayoutRegistrationClaim {
+  locallyOwned(): boolean;
+  readSole(db: { query(sql: string, values?: readonly unknown[]): Promise<{ rows: unknown[] }> }): Promise<boolean>;
+}
+
+/** Only an active concrete layout coordinator on the exact original strict
+ * Database can supply a claim. One per registration, even across bindings.
+ * Its registration lifetime/drain remains the layout coordinator's own. */
+export function claimLayoutRegistration(
+  owner: VersionedLayouts, database: Database, schema: string,
+): LayoutRegistrationClaim | null {
+  const local = localRegistrations.get(owner);
+  if (!local || local.claimed || !local.accepting() || !sameStrictLayoutDatabase(local.store, database) ||
+      !/^[a-z_][a-z0-9_]{0,62}$/.test(schema) || schema.startsWith("pg_") || schema === "public" || schema === "information_schema") return null;
+  local.claimed = true;
+  // The verifier on the same bound RO transaction attests and locks this
+  // exact qualified relation BEFORE calling readSole. No other process UUID
+  // leaves SQL. A false result means "not sole", not a missing-token claim.
+  const table = '"' + schema + '".office_layout_processes';
+  return Object.freeze({
+    locallyOwned: local.accepting,
+    async readSole(db: Parameters<LayoutRegistrationClaim["readSole"]>[0]) {
+      if (!local.accepting()) throw new LayoutStorageError();
+      const result: unknown = await db.query(
+        `SELECT count(*) = 1 AND COALESCE(bool_and(token = $1::pg_catalog.uuid), false) AS sole
+          FROM (SELECT token FROM ONLY ${table} LIMIT 2) AS bounded_registry`, [local.token],
+      );
+      if (!result || typeof result !== "object" || !("command" in result) || result.command !== "SELECT" ||
+          !("rows" in result) || !Array.isArray(result.rows) || result.rows.length !== 1) throw new LayoutStorageError();
+      const row = result.rows[0];
+      if (!row || typeof row !== "object" || Array.isArray(row) || Object.keys(row).length !== 1 ||
+          !Object.hasOwn(row, "sole") || typeof row.sole !== "boolean" || !local.accepting()) throw new LayoutStorageError();
+      return row.sole;
+    },
+  });
+}
+
 export class VersionedLayouts implements LayoutRepository {
   readonly mode: LayoutStorageMode;
   private readonly token = randomUUID();
@@ -169,6 +218,9 @@ export class VersionedLayouts implements LayoutRepository {
   constructor(private readonly store: LayoutStore, degraded = false) {
     if (degraded && store.kind !== "memory") throw new LayoutStorageError();
     this.mode = degraded ? "degraded" : store.kind;
+    localRegistrations.set(this, {
+      store, token: this.token, accepting: () => this.status === "active", claimed: false,
+    });
   }
 
   get accepting() { return this.status === "active"; }
