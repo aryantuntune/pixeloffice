@@ -3,7 +3,7 @@ import {
 } from "@pixeloffice/shared";
 import { TEX, floorTextureForArea, floorVariantForTile } from "../game/textures";
 import { paintFurniture } from "../game/furniture-art";
-import { furniturePlan, type FurniturePiece } from "../game/furniture-plan";
+import { availablePiece, furniturePlan, type FurniturePiece } from "../game/furniture-plan";
 import type { Box, Item } from "./items";
 
 export type Sprite = (key: string) => HTMLCanvasElement | null;
@@ -45,8 +45,9 @@ function renderFloor(canvas: HTMLCanvasElement, floor: Floor, sprite: Sprite) {
   if (!images.size) return; // reconnect will refresh the whole raster
   const { pieces, variants } = furniturePlan(floor.furniture);
   const temporary: HTMLCanvasElement[] = [];
+  const unavailable = new Set<string>();
   function place(piece: FurniturePiece) {
-    const { frame, footprint, image, backing } = piece;
+    const { frame, footprint, image, backing } = availablePiece(piece, unavailable);
     if (backing !== undefined) {
       const { x, y, w, h } = footprint;
       const k = t / TILE;
@@ -63,11 +64,18 @@ function renderFloor(canvas: HTMLCanvasElement, floor: Floor, sprite: Sprite) {
     for (const frame of variants) {
       let art = sprite(frame.key);
       if (!art) {
-        art = document.createElement("canvas");
-        temporary.push(art);
-        art.width = frame.w * TILE;
-        art.height = frame.h * TILE;
-        paintFurniture(art.getContext("2d")!, frame.kind, frame.w, frame.h);
+        try {
+          art = document.createElement("canvas");
+          temporary.push(art);
+          art.width = frame.w * TILE;
+          art.height = frame.h * TILE;
+          const context = art.getContext("2d");
+          if (!context) throw new Error("No variant drawing context");
+          paintFurniture(context, frame.kind, frame.w, frame.h);
+        } catch {
+          unavailable.add(frame.key);
+          continue;
+        }
       }
       images.set(frame.key, art);
     }

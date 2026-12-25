@@ -54,10 +54,10 @@ import {
   floorTextureForArea,
   floorVariantForTile,
   frameIndex,
-  installFurniture,
+  installVariants,
   type SheetDir,
 } from "./textures";
-import { furniturePlan } from "./furniture-plan";
+import { availablePiece, furniturePlan } from "./furniture-plan";
 
 /** Direction -> (dx,dy) in tiles. */
 const DIR_VEC: Record<Direction, { dx: number; dy: number }> = {
@@ -322,8 +322,10 @@ export class OfficeScene extends Phaser.Scene {
     }
 
     const { pieces, variants } = furniturePlan(this.map.furniture);
-    this.releaseVariants = installFurniture(this, variants);
-    for (const { frame, footprint, image, backing, ground, foot, steam } of pieces) {
+    const { release, unavailable } = installVariants(this, variants);
+    this.releaseVariants = release;
+    for (const piece of pieces) {
+      const { frame, footprint, image, backing, ground, foot, steam } = availablePiece(piece, unavailable);
       const depth = ground ? DEPTH_RUG : DEPTH_ENTITY_BASE + foot;
       if (backing !== undefined) {
         const { x, y, w, h } = footprint;

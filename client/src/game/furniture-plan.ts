@@ -32,27 +32,35 @@ export function nativeFrame(kind: FurnitureKind): FurnitureFrame {
   return { kind, w, h, key, alt: flicker ? key + "#alt" : undefined };
 }
 
-/** The base frame is always available. Budget exhaustion never changes
- * geometry and cannot leave a glow image without its companion. */
-function frameCache() {
+function variantKey(kind: FurnitureKind, w: number, h: number) {
+  return "furn:" + kind + "@" + w + "x" + h;
+}
+
+/** Fit frequently reused art first, then cheaper frames. Break ties by key
+ * so changing file order does not change which pieces fit the budget. */
+function chooseVariants(items: readonly Furniture[]) {
+  const candidates = new Map<string, { frame: FurnitureFrame; uses: number; pixels: number; frames: number }>();
+  for (const { kind, w, h } of items) {
+    const spec = FURNITURE_SPECS[kind];
+    if ((spec.w === w && spec.h === h) || !canPaintVariant(kind, w, h)) continue;
+    const key = variantKey(kind, w, h);
+    const prior = candidates.get(key);
+    if (prior) { prior.uses++; continue; }
+    const frames = spec.flicker ? 2 : 1;
+    const frame = { kind, w, h, key, alt: spec.flicker ? key + "#alt" : undefined };
+    candidates.set(key, { frame, uses: 1, pixels: w * h * TILE * TILE * frames, frames });
+  }
+  const sorted = [...candidates.values()].sort((a, b) =>
+    b.uses - a.uses || a.pixels - b.pixels || (a.frame.key < b.frame.key ? -1 : a.frame.key > b.frame.key ? 1 : 0));
   const variants = new Map<string, FurnitureFrame>();
   let pixels = 0, frames = 0;
-  function resolve({ kind, w, h }: Furniture): FurnitureFrame {
-    const base = nativeFrame(kind);
-    if ((base.w === w && base.h === h) || !canPaintVariant(kind, w, h)) return base;
-    const key = base.key + "@" + w + "x" + h;
-    const prior = variants.get(key);
-    if (prior) return prior;
-    const count = base.alt ? 2 : 1;
-    const cost = w * h * TILE * TILE * count;
-    if (pixels + cost > VARIANT_LIMITS.pixels || frames + count > VARIANT_LIMITS.frames) return base;
-    const frame = { kind, w, h, key, alt: base.alt ? key + "#alt" : undefined };
-    pixels += cost;
-    frames += count;
-    variants.set(key, frame);
-    return frame;
+  for (const candidate of sorted) {
+    if (pixels + candidate.pixels > VARIANT_LIMITS.pixels || frames + candidate.frames > VARIANT_LIMITS.frames) continue;
+    pixels += candidate.pixels;
+    frames += candidate.frames;
+    variants.set(candidate.frame.key, candidate.frame);
   }
-  return { variants, resolve };
+  return variants;
 }
 
 function cells(f: Furniture, visit: (index: number) => void) {
@@ -82,13 +90,41 @@ function material(kind: FurnitureKind) {
   }
 }
 
+function place(frame: FurnitureFrame, footprint: Rect, foot: number, ground: boolean): FurniturePiece {
+  const { x, y, w, h } = footprint;
+  const piece: FurniturePiece = { frame, footprint, image: footprint, foot, ground };
+  if (frame.w * TILE !== w || frame.h * TILE !== h) {
+    // Never allocate a floor-sized texture. Use a precise base and center
+    // the original pixel art at native size or fit it proportionally inside.
+    const scale = Math.min(1, w / (TILE * frame.w), h / (TILE * frame.h));
+    const width = Math.floor(frame.w * TILE * scale), height = Math.floor(frame.h * TILE * scale);
+    piece.backing = material(frame.kind);
+    piece.image = {
+      x: x + Math.floor((w - width) / 2), y: y + Math.floor((h - height) / 2), w: width, h: height,
+    };
+  }
+  if (frame.kind === "coffee-machine") {
+    const art = piece.image;
+    piece.steam = { x: art.x + art.w / 2, y: art.y - 2 };
+  }
+  return piece;
+}
+
+/** A failed optional texture uses the same backing, scaling and steam
+ * position as a variant which exceeded the budget. */
+export function availablePiece(piece: FurniturePiece, unavailable: ReadonlySet<string>): FurniturePiece {
+  return unavailable.has(piece.frame.key)
+    ? place(nativeFrame(piece.frame.kind), piece.footprint, piece.foot, piece.ground)
+    : piece;
+}
+
 /** Shared placement and painter order for the game and editor. Neither the
  * submitted arrays nor their coordinate records are sorted in place. */
 export function furniturePlan(items: readonly Furniture[]) {
-  const cache = frameCache();
+  const variants = chooseVariants(items);
   const supports = supportEdges(items);
   const pieces = items.map((item): FurniturePiece => {
-    const frame = cache.resolve(item);
+    const frame = variants.get(variantKey(item.kind, item.w, item.h)) ?? nativeFrame(item.kind);
     const x = item.x * TILE, y = item.y * TILE, w = item.w * TILE, h = item.h * TILE;
     const footprint = { x, y, w, h };
     const ground = item.kind === "rug" || item.kind === "door-mat";
@@ -98,23 +134,8 @@ export function furniturePlan(items: readonly Furniture[]) {
       cells(item, cell => { foot = Math.max(foot, supports.get(cell) ?? 0); });
       foot += 0.25;
     }
-    const piece: FurniturePiece = { frame, footprint, image: footprint, foot, ground };
-    if (frame.w !== item.w || frame.h !== item.h) {
-      // Never allocate a floor-sized texture. Use a precise base and center
-      // the original pixel art at native size or fit it proportionally inside.
-      const scale = Math.min(1, item.w / frame.w, item.h / frame.h);
-      const width = Math.floor(frame.w * TILE * scale), height = Math.floor(frame.h * TILE * scale);
-      piece.backing = material(item.kind);
-      piece.image = {
-        x: x + Math.floor((w - width) / 2), y: y + Math.floor((h - height) / 2), w: width, h: height,
-      };
-    }
-    if (item.kind === "coffee-machine") {
-      const art = piece.image;
-      piece.steam = { x: art.x + art.w / 2, y: art.y - 2 };
-    }
-    return piece;
+    return place(frame, footprint, foot, ground);
   });
   pieces.sort((a, b) => Number(b.ground) - Number(a.ground) || a.foot - b.foot);
-  return { pieces, variants: Array.from(cache.variants.values()) };
+  return { pieces, variants: Array.from(variants.values()) };
 }

@@ -3,8 +3,8 @@ import {
   buildDefaultBuilding, FURNITURE_KINDS, TILE, type Furniture, type FurnitureKind,
 } from "@pixeloffice/shared";
 import { canPaintVariant, FURNITURE_SPECS, MAX_FRAME_SIDE, paintFurniture } from "./furniture-art";
-import { furniturePlan, nativeFrame, VARIANT_LIMITS } from "./furniture-plan";
-import { installFurniture } from "./textures";
+import { availablePiece, furniturePlan, nativeFrame, VARIANT_LIMITS } from "./furniture-plan";
+import { installFurniture, installVariants } from "./textures";
 
 const item = (kind: FurnitureKind, w: number, h: number, x = 0, y = 0): Furniture =>
   ({ kind, x, y, w, h, solid: !(kind === "rug" || kind === "door-mat") });
@@ -16,6 +16,21 @@ describe("furniture projection", () => {
       const base = nativeFrame(kind);
       expect(base.key).toBe("furn:" + kind);
       if (base.alt) expect(base.alt).toBe("furn:" + kind + "#alt");
+      function draw(glow: boolean) {
+        const ctx = smallCanvas();
+        const marks: string[] = [];
+        ctx.fill = () => { marks.push(String(ctx.fillStyle)); };
+        ctx.fillRect = (x, y, w, h) => {
+          if (w > 0 && h > 0 && x < base.w * TILE && y < base.h * TILE && x + w > 0 && y + h > 0) {
+            marks.push([ctx.fillStyle, x, y, w, h].join("/"));
+          }
+        };
+        paintFurniture(ctx, kind, base.w, base.h, glow);
+        expect(marks.length, kind).toBeGreaterThan(0);
+        return marks;
+      }
+      const normal = draw(false);
+      if (base.alt) expect(draw(true), kind).not.toEqual(normal);
       return item(kind, base.w, base.h);
     });
     const { variants, pieces } = furniturePlan(inputs);
@@ -81,9 +96,12 @@ describe("furniture projection", () => {
     const inputs = [...repeated, item("coffee-machine", 15, 16), item("coffee-machine", 2, 9)];
     const { pieces, variants } = furniturePlan(inputs);
     expect(variants).toHaveLength(2);
-    expect(pieces.find(p => p.footprint.w === 64)?.backing).toBeDefined();
+    expect(pieces.find(p => p.footprint.w === 15 * TILE)?.backing).toBeDefined();
+    expect(variants.map(frame => frame.w)).toEqual([16, 2]);
+    expect(furniturePlan([...inputs].reverse()).variants).toEqual(variants);
     const dense = FURNITURE_KINDS.flatMap(kind =>
       Array.from({ length: 25 }, (_, i) => item(kind, 1 + (i % 5), 1 + Math.floor(i / 5))));
+    expect(furniturePlan([...dense].reverse()).variants).toEqual(furniturePlan(dense).variants);
     for (const plan of [variants, furniturePlan(dense).variants]) {
       let frames = 0, pixels = 0;
       for (const frame of plan) {
@@ -120,6 +138,7 @@ describe("furniture projection", () => {
 function smallCanvas() {
   return {
     clearRect() {}, fillRect() {}, beginPath() {}, stroke() {}, fill() {}, save() {}, restore() {},
+    arc() {}, moveTo() {}, lineTo() {}, closePath() {},
     rotate: vi.fn(), translate: vi.fn(),
     ellipse(_x: number, _y: number, a: number, b: number) {
       if (a < 0 || b < 0) throw new RangeError("Negative radius");
@@ -145,9 +164,56 @@ describe("fitted frame lifecycle", () => {
     expect(() => paintFurniture(smallCanvas(), "counter", 1.5, 1)).toThrow(RangeError);
   });
 
+  it.each(["allocation", "context", "smoothing", "refresh"])(
+    "rolls back a failed glow %s, draws the base and retries on the next floor",
+    failure => {
+      const { pieces, variants } = furniturePlan([item("coffee-machine", 3, 2), item("rug", 1, 1)]);
+      const textures = new Map<string, object>();
+      const machine = pieces.find(p => p.frame.kind === "coffee-machine")!;
+      const rug = pieces.find(p => p.ground)!;
+      let fault = true;
+      const manager = {
+        exists: (key: string) => textures.has(key),
+        get: (key: string) => textures.get(key),
+        remove: (key: string) => textures.delete(key),
+        createCanvas(key: string) {
+          const fail = (at: string) => fault && failure === at && key === machine.frame.alt;
+          if (fail("allocation")) return null;
+          const tex = {
+            getContext() {
+              if (fail("context")) return null;
+              return fail("smoothing") ? Object.freeze(smallCanvas()) : smallCanvas();
+            },
+            refresh() { if (fail("refresh")) throw new Error("upload failed"); },
+          };
+          textures.set(key, tex);
+          return tex;
+        },
+      };
+      const scene = { textures: manager } as never;
+      const first = installVariants(scene, variants);
+      expect([...textures.keys()]).toEqual([rug.frame.key]);
+      expect(availablePiece(rug, first.unavailable)).toBe(rug);
+      const fallback = availablePiece(machine, first.unavailable);
+      expect(fallback.frame).toEqual(nativeFrame("coffee-machine"));
+      expect(fallback.footprint).toEqual(machine.footprint);
+      expect(fallback.backing).toBeDefined();
+      expect(fallback.steam).toEqual({ x: 1.5 * TILE, y: fallback.image.y - 2 });
+      first.release();
+      expect(textures.size).toBe(0);
+      fault = false;
+      const second = installVariants(scene, variants);
+      expect(second.unavailable.size).toBe(0);
+      expect(textures.size).toBe(3);
+      second.release();
+      expect(textures.size).toBe(0);
+    },
+  );
+
   it("releases only still-owned variants and preserves preexisting or replaced textures", () => {
     const { variants } = furniturePlan([item("coffee-machine", 2, 1), item("rug", 1, 1)]);
-    const [machine, rug] = variants;
+    const machine = variants.find(v => v.kind === "coffee-machine")!;
+    const rug = variants.find(v => v.kind === "rug")!;
     const textures = new Map<string, object>([[rug.key, {}]]);
     const manager = {
       exists: (key: string) => textures.has(key),

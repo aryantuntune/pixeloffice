@@ -104,10 +104,16 @@ function makeCanvas(
 ): { tex: Phaser.Textures.CanvasTexture; ctx: CanvasRenderingContext2D } {
   // Re-creating with the same key (e.g. hot reload) would throw; guard it.
   if (scene.textures.exists(key)) scene.textures.remove(key);
-  const tex = scene.textures.createCanvas(key, w, h) as Phaser.Textures.CanvasTexture;
-  const ctx = tex.getContext();
-  ctx.imageSmoothingEnabled = false;
-  return { tex, ctx };
+  const tex = scene.textures.createCanvas(key, w, h);
+  if (!tex) throw new Error("Could not allocate canvas texture");
+  try {
+    const ctx = tex.getContext();
+    ctx.imageSmoothingEnabled = false;
+    return { tex, ctx };
+  } catch (error) {
+    if (scene.textures.exists(key) && scene.textures.get(key) === tex) scene.textures.remove(key);
+    throw error;
+  }
 }
 
 /** Deterministic pseudo-random so the floor grain is stable across redraws. */
@@ -347,6 +353,21 @@ export function installFurniture(scene: Phaser.Scene, frames: readonly Furniture
     release();
     throw error;
   }
+}
+
+/** A variant and its glow frame succeed or roll back together. Native
+ * frames stay available even when the browser refuses another canvas. */
+export function installVariants(scene: Phaser.Scene, variants: readonly FurnitureFrame[]) {
+  const unavailable = new Set<string>();
+  const releases: Array<() => void> = [];
+  for (const frame of variants) {
+    try {
+      releases.push(installFurniture(scene, [frame]));
+    } catch {
+      unavailable.add(frame.key);
+    }
+  }
+  return { unavailable, release: () => { for (const release of releases) release(); } };
 }
 
 // ---------------------------------------------------------------------------
