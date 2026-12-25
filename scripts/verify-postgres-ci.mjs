@@ -4,6 +4,22 @@
 import { readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 
+// These contracts also execute in memory. Require each exact PostgreSQL
+// assertion name once; a similarly named memory case or duplicate cannot
+// substitute for a missing durable-compatibility regression.
+const layoutCompatibilityCases = [
+  "round-trips valid own prototype-like anchor groups through draft and publication",
+  "rejects unsupported submitted layout fields before replacing any draft",
+  "refuses to read or replace incompatible stored drafts and preserves CAS precedence",
+  "does not replace or expose an explicitly unsupported stored schema version",
+  "refuses incompatible historical restore without projecting or overwriting its document",
+  "refuses incompatible active startup without registering a process",
+  "refuses a null active document as unreadable rather than serving a replacement seed",
+  "checks current stored active before new publication and reconciliation while keeping receipt replay metadata-only",
+  "refuses a corrupt published envelope without admitting or adding a process registration",
+  "checks canonical legacy defaults against metadata rather than discarding legacy document data",
+].map(name => "layout repository on a disposable PostgreSQL database " + name);
+
 const required = new Map([
   ["src/repositories/postgres-user.live.test.ts", ["no database CREATE privilege", "concurrent contracts"]],
   ["src/repositories/user-repository.contract.test.ts", ["PostgresUserRepository"]],
@@ -87,7 +103,9 @@ export function verifyPostgresReport(report) {
     if (!Array.isArray(cases) || cases.length < minimum || cases.some(result => result.status !== "passed") ||
         (exact && (cases.length !== markers.length || new Set(cases.map(result=>String(result.fullName))).size!==cases.length)) ||
         markers.some(marker => exact ? cases.filter(result=>String(result.fullName).includes(marker)).length!==1 :
-          !cases.some(result => String(result.fullName).includes(marker)))) {
+          !cases.some(result => String(result.fullName).includes(marker))) ||
+        (path === "src/maps/layout-repository.contract.test.ts" &&
+          layoutCompatibilityCases.some(name => cases.filter(result => result.fullName === name).length !== 1))) {
       throw Error("Missing executed PostgreSQL coverage: " + path);
     }
     counts.push({ path, executed: cases.length });

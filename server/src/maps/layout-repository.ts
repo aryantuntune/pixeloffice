@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import {
-  FloorNavigation, isLayoutId, parseBuilding, parseBuildingDraft, usesLayoutMetadata, type BuildingJSON, type LayoutConflictCode, type LayoutDraft,
+  BuildingParseError, FloorNavigation, isLayoutId, parseBuilding, parseBuildingDraft, usesLayoutMetadata, type BuildingJSON, type LayoutConflictCode, type LayoutDraft,
   type LayoutPlanInfo, type LayoutPublication, type LayoutStorageMode, type PublicationReceipt,
   type PublishedLayout, type PublishLayout, type TilePos,
 } from "@pixeloffice/shared";
@@ -14,6 +14,15 @@ export class LayoutRequestError extends Error {
   constructor(readonly code: "INVALID_REQUEST" | "NOT_FOUND" | "PUBLICATION_DISABLED" |
     "UPGRADE_REQUIRED" | "OCCUPIED" | "MULTIPLE_PROCESSES", readonly floorId?: string) { super(code); }
 }
+
+/** An incompatible stored format is known before any write. Use the existing
+ * upgrade response, never an uncertain-commit error or a lossy projection. */
+export class LayoutCompatibilityError extends LayoutRequestError {
+  constructor() { super("UPGRADE_REQUIRED"); }
+}
+
+/** A known unreadable publication is distinct from a connection failure. */
+export class UnreadablePublishedLayout extends LayoutStorageError {}
 
 export interface PublishResult {
   receipt: PublicationReceipt;
@@ -82,11 +91,38 @@ function request(input: PublishLayout): PublishLayout {
   return { id, expectedDraftRevision, expectedActiveRevision, operationId };
 }
 
-function checked(published: PublishedLayout | null): PublishedLayout {
-  if (!published || published.id !== published.building.id || published.name !== published.building.name) {
-    throw new LayoutStorageError();
+const strict = { rejectUnknownFields: true } as const;
+
+function storedBuilding(raw: unknown, playable = false): BuildingJSON {
+  try {
+    return playable ? parseBuilding(raw, strict) : parseBuildingDraft(raw, strict);
+  } catch (error) {
+    if (error instanceof BuildingParseError &&
+        error.errors.some(e => e.code === "UNSUPPORTED_FIELD" || e.code === "BAD_VERSION")) {
+      throw new LayoutCompatibilityError();
+    }
+    throw error;
   }
-  return { ...published, building: parseBuilding(published.building) };
+}
+
+function checked(published: PublishedLayout | null): PublishedLayout {
+  if (!published || !published.building || typeof published.building !== "object" || Array.isArray(published.building)) {
+    throw new UnreadablePublishedLayout();
+  }
+  let building: BuildingJSON;
+  try { building = storedBuilding(published.building, true); }
+  catch (error) {
+    if (error instanceof BuildingParseError) throw new UnreadablePublishedLayout();
+    throw error;
+  }
+  if (published.id !== building.id || published.name !== building.name) throw new UnreadablePublishedLayout();
+  return { ...published, building };
+}
+
+function checkedDraft(stored: LayoutDraft, id: string, playable = false): LayoutDraft {
+  const building = storedBuilding(stored.building, playable);
+  if (building.id !== id) throw new LayoutStorageError();
+  return { building, draftRevision: stored.draftRevision };
 }
 
 async function previous(tx: LayoutTransaction, action: PublishLayout) {
@@ -100,24 +136,24 @@ async function previous(tx: LayoutTransaction, action: PublishLayout) {
 }
 
 async function expectDraft(tx: LayoutTransaction, id: string, expected: number) {
-  const prior = await tx.draft(id);
+  const prior = await tx.draftForUpdate(id);
   const actual = prior?.draftRevision ?? 0;
   if (actual !== expected) throw new LayoutConflict("DRAFT_CONFLICT", actual);
   return prior;
 }
 
 async function stage(
-  tx: LayoutTransaction, building: BuildingJSON, expected: number, restoring = false,
+  tx: LayoutTransaction, id: string, expected: number, proposed: () => BuildingJSON, restoring = false,
 ): Promise<LayoutDraft> {
   if (!await tx.activeRevision()) throw new LayoutStorageError();
-  const current = await tx.draftRevision(building.id);
-  if (current !== expected) throw new LayoutConflict("DRAFT_CONFLICT", current);
-  if (current && !restoring && building.schemaVersion === undefined) {
-    // Only a legacy write needs this second read. A deliberate restore uses
-    // the entire immutable publication, including its original schema.
-    const previous = await tx.draft(building.id);
-    if (!previous) throw new LayoutStorageError();
-    if (usesLayoutMetadata(previous.building)) throw new LayoutRequestError("UPGRADE_REQUIRED");
+  const prior = await expectDraft(tx, id, expected);
+  // A matching counter does not authorize dropping fields this server cannot
+  // understand. Inspect the exact locked record even for an explicit restore.
+  const previous = prior && checkedDraft(prior, id).building;
+  const building = proposed();
+  if (building.id !== id) throw new LayoutStorageError();
+  if (previous && !restoring && building.schemaVersion === undefined && usesLayoutMetadata(previous)) {
+    throw new LayoutRequestError("UPGRADE_REQUIRED");
   }
   const draft = { building, draftRevision: expected + 1 };
   await tx.putDraft(draft);
@@ -145,14 +181,14 @@ export class VersionedLayouts implements LayoutRepository {
     if (this.accepting) return checked(await this.store.active());
     if (this.status !== "new") throw new LayoutStorageError();
     if (!this.opening) {
-      const building = parseBuilding(seed);
+      const building = parseBuilding(seed, strict);
       this.opening = this.store.transaction(async tx => {
         const existing = await tx.active();
         let initial: PublishedLayout;
         if (existing) initial = checked(existing);
         else {
           // A missing pointer with existing records is not an empty installation.
-          if (!await tx.empty()) throw new LayoutStorageError();
+          if (!await tx.empty()) throw new UnreadablePublishedLayout();
           initial = { id: building.id, name: building.name, draftRevision: 1, revision: 1, building };
           await tx.putDraft({ building, draftRevision: 1 });
           await tx.append(initial);
@@ -192,7 +228,7 @@ export class VersionedLayouts implements LayoutRepository {
 
   async draft(id: string) {
     const stored = await this.store.draft(id);
-    return stored && { draftRevision: stored.draftRevision, building: parseBuildingDraft(stored.building) };
+    return stored && checkedDraft(stored, id);
   }
 
   async save(raw: unknown, expectedDraftRevision: number) {
@@ -200,10 +236,10 @@ export class VersionedLayouts implements LayoutRepository {
     revision(expectedDraftRevision, 0);
     // The shape-safe clone is captured before awaiting any storage locks.
     // Unfinished geometry is editable. Only publish requires playability.
-    const building = parseBuildingDraft(raw);
+    const building = parseBuildingDraft(raw, strict);
     return this.store.transaction(tx => {
       this.requireActive();
-      return stage(tx, building, expectedDraftRevision);
+      return stage(tx, building.id, expectedDraftRevision, () => building);
     });
   }
 
@@ -221,7 +257,11 @@ export class VersionedLayouts implements LayoutRepository {
       this.requireActive();
       const saved = await tx.publication(id, publication);
       if (!saved) throw new LayoutRequestError("NOT_FOUND");
-      return stage(tx, checked(saved).building, expectedDraftRevision, true);
+      return stage(tx, id, expectedDraftRevision, () => {
+        const source = checked(saved);
+        if (source.id !== id || source.revision !== publication) throw new LayoutStorageError();
+        return source.building;
+      }, true);
     });
   }
 
@@ -245,8 +285,11 @@ export class VersionedLayouts implements LayoutRepository {
       const current = await tx.activeRevision();
       if (current !== action.expectedActiveRevision) throw new LayoutConflict("ACTIVE_CONFLICT", current);
       const draft = await expectDraft(tx, action.id, action.expectedDraftRevision);
-      if (!draft || draft.building.id !== action.id) throw new LayoutStorageError();
-      const building = parseBuilding(draft.building);
+      if (!draft) throw new LayoutStorageError();
+      const building = checkedDraft(draft, action.id, true).building;
+      // A new publication can supersede only a current, understood active
+      // document. Receipt replay above does not inspect unrelated geometry.
+      if (checked(await tx.active()).revision !== current) throw new LayoutStorageError();
       const next: PublishedLayout = {
         id: building.id, name: building.name, draftRevision: draft.draftRevision,
         revision: current + 1, building,

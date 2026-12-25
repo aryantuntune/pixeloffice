@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { buildDefaultBuilding } from "@pixeloffice/shared";
 import { openLayouts } from "./open-layouts";
 import { PostgresLayoutStore } from "./postgres-layout-store";
-import { VersionedLayouts } from "./layout-repository";
+import { LayoutCompatibilityError, UnreadablePublishedLayout, VersionedLayouts } from "./layout-repository";
 
 const configured = { DATABASE_URL: "test-only-fixture" };
 const disconnected = () => ({
@@ -46,6 +46,17 @@ describe("selecting layout storage at startup", () => {
     await expect(openLayouts({ ...configured, OFFICE_DEPLOYMENT_PROFILE: "enterprise" }, database))
       .rejects.toThrow("Enterprise layout storage is not ready");
   });
+
+  it.each([new LayoutCompatibilityError(), new UnreadablePublishedLayout()])(
+    "fails closed on a known unreadable active layout without opening a temporary office", async error => {
+      const open = vi.spyOn(VersionedLayouts.prototype, "initialize").mockRejectedValue(error);
+      for (const OFFICE_DEPLOYMENT_PROFILE of ["demo", "enterprise"]) {
+        await expect(openLayouts({ ...configured, AUTO_MIGRATE: "false", OFFICE_DEPLOYMENT_PROFILE }, disconnected()))
+          .rejects.toBe(error);
+      }
+      expect(open).toHaveBeenCalledTimes(2);
+    },
+  );
 
   it.each([undefined, "false"])("reopens an existing office with AUTO_MIGRATE=%s", async mode => {
     const building = { ...buildDefaultBuilding(), id: "hq", name: "Existing" };

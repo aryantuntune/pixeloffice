@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { HttpDraftStore } from "./draft-http";
+import { DraftRequestError, HttpDraftStore } from "./draft-http";
 import { PublicationRejected } from "./publication";
 import { blankOffice } from "./floor-edits";
 
@@ -93,6 +93,31 @@ describe("draft HTTP adapter", () => {
     vi.stubGlobal("fetch", fetch);
     await expect(store.save(save, signal)).rejects.toThrow(message);
     expect(fetch).toHaveBeenCalledOnce();
+  });
+
+  it("treats a known incompatible stored layout as a definite upgrade rejection, never an uncertain write", async () => {
+    const body = {
+      code: "UPGRADE_REQUIRED",
+      error: "The stored layout needs a compatible server. Keep your work and contact the office administrator.",
+    };
+    const fetch = vi.fn().mockImplementation(() => Response.json(body, { status: 409 }));
+    vi.stubGlobal("fetch", fetch);
+    for (const request of [
+      () => store.draft(id, storeId, signal),
+      () => store.save(save, signal),
+      () => store.restore({ id, storeId, revision: 4, expectedDraftRevision: 2 }, signal),
+    ]) {
+      const failure = await request().catch(error => error);
+      expect(failure).toBeInstanceOf(DraftRequestError);
+      expect(failure.message).toBe("Export your changes and update Map Studio.");
+      expect(failure.recovery).toBeUndefined();
+    }
+    const input = { id, storeId, expectedActiveRevision: 7, expectedDraftRevision: 3,
+      operationId: "96230156-4a04-4805-bbf9-a36aee601974" };
+    const rejection = await store.publish(input, signal).catch(error => error);
+    expect(rejection).toBeInstanceOf(PublicationRejected);
+    expect(rejection.message).toBe(body.error);
+    expect(fetch).toHaveBeenCalledTimes(4);
   });
 
   it("treats unreadable successful saves and timeouts as uncertain outcomes", async () => {
