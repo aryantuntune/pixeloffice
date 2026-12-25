@@ -1,11 +1,14 @@
 import type { LayoutPublication } from "@pixeloffice/shared";
 import { freshId, type StudioDocument } from "./document";
 import type { DraftSession, DraftStore, StudioOverview } from "./drafts";
+import type { StudioPublisher } from "./publication";
+import { publicationControls, showPublication } from "./publication-view";
 import { DraftRequestError } from "./draft-http";
 import { button, element } from "./inspector";
 
 interface DraftActions {
   exportCopy(): void;
+  published(note: string): void;
   accept(doc: StudioDocument, message: string): void;
   closed(interrupted: boolean): void;
 }
@@ -31,12 +34,16 @@ function field(label: string, control: HTMLInputElement | HTMLSelectElement) {
 
 /** A short-lived view of the server catalogue. Only explicit actions can
  * replace the plan, advance a revision or send any writes. */
-export function openDrafts(parent: HTMLElement, store: DraftStore, session: DraftSession, actions: DraftActions) {
+export function openDrafts(
+  parent: HTMLElement, store: DraftStore, session: DraftSession, publisher: StudioPublisher, actions: DraftActions,
+) {
   const dialog = element("dialog");
   dialog.className = "ms-drafts";
   dialog.setAttribute("aria-labelledby", "ms-draft-title");
   const title = element("h2", "Office drafts");
   title.id = "ms-draft-title";
+  title.tabIndex = -1;
+  const intro = element("p");
   const close = button("Close", dismiss);
   const note = element("p");
   note.setAttribute("role", "status");
@@ -59,6 +66,7 @@ export function openDrafts(parent: HTMLElement, store: DraftStore, session: Draf
   function dismiss() {
     if (!dialog.open) return;
     reading?.abort();
+    publisher.dismissReview();
     session.cancel();
     dialog.close();
     dialog.remove();
@@ -193,10 +201,34 @@ export function openDrafts(parent: HTMLElement, store: DraftStore, session: Draf
     versionsPanel.append(group(field("Published versions for this plan", select), restore));
   }
 
+  function review(list: StudioOverview) {
+    if (!dialog.open || session.busy) return;
+    reading?.abort();
+    const { signal } = reading = new AbortController();
+    title.textContent = publisher.unconfirmed ? "Review retry" : "Review publication";
+    intro.hidden = refresh.hidden = true;
+    note.textContent = problem.textContent = "";
+    summary.replaceChildren();
+    dialog.scrollTop = 0;
+    title.focus();
+    void showPublication(content, publisher, list, signal, () => void load(), message => {
+      dismiss();
+      actions.published(message);
+    });
+  }
+
   async function load() {
     if (session.busy || !dialog.open) return;
     reading?.abort();
     const { signal } = reading = new AbortController();
+    publisher.dismissReview();
+    if (intro.hidden) {
+      title.textContent = "Office drafts";
+      dialog.scrollTop = 0;
+      title.focus();
+    }
+    intro.hidden = refresh.hidden = false;
+    intro.textContent = "";
     refresh.disabled = true;
     content.replaceChildren();
     versionsPanel.replaceChildren();
@@ -211,7 +243,12 @@ export function openDrafts(parent: HTMLElement, store: DraftStore, session: Draf
       storage.className = temporary ? "ms-temporary" : "";
       summary.append(storage, element("p", "Live version " + overview.activeRevision + " · " + overview.activeId +
         (overview.activeDraftRevision ? " · From draft " + overview.activeDraftRevision : "")));
+      intro.textContent = overview.publicationEnabled === true
+        ? "Saving updates the shared draft. Publishing changes the office for everyone."
+        : "Save and review changes here. The live office stays unchanged.";
       current(overview);
+      const controls = publicationControls(publisher, overview, () => review(overview), () => void load());
+      if (controls) content.append(controls);
       plans(overview);
       const base = source?.base;
       if (doc && base?.storeId === overview.storeId && base.id === doc.plan.id && overview.maps.some(p =>
@@ -230,7 +267,7 @@ export function openDrafts(parent: HTMLElement, store: DraftStore, session: Draf
     }
   }
 
-  dialog.append(group(title, close), element("p", "Save and review changes here. The live office stays unchanged."),
+  dialog.append(group(title, close), intro,
     summary, content, note, problem, group(download, refresh));
   parent.append(dialog);
   dialog.onkeydown = e => {
