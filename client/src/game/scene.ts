@@ -756,7 +756,9 @@ export class OfficeScene extends Phaser.Scene {
       a.walking = false;
       a.stepTween?.stop();
       a.stepTween = undefined;
-      this.applyFacing(a);
+      // The stop may arrive before our interpolation finishes. Settle at
+      // the already committed tile, not partway through the previous step.
+      this.placeInstant(a, x, y);
       return;
     }
 

@@ -17,7 +17,7 @@
 
 import { ClientState, ErrorCode, Room, ServerError, type Client } from "colyseus";
 import type { Arrival, Occupancy } from "../maps/arrival.service";
-import { matchesView, validStep } from "../maps/movement";
+import { canCommitStep, matchesView, validStep } from "../maps/movement";
 import {
   C2S, OFFICE_SESSION_EXPIRED_CLOSE_CODE,
   EMOTES,
@@ -154,6 +154,8 @@ export class OfficeRoom extends Room {
   private readonly eventFloor = new Map<string, string>();
   /** Live snapshots keyed by sessionId. The room is the source of truth. */
   private readonly players = new Map<string, PlayerSnapshot>();
+  /** Current advertised human walking animation, not an activity record. */
+  private readonly walking = new Set<string>();
   /** Server-only owner and authentication mode for each live socket. */
   private readonly sessionUser = new Map<string, { userId: string; anonymousDev: boolean; canManageOffice?: boolean; accountIdEligible?: boolean; expiresAt?: number }>();
   private expiryTimer?: ReturnType<typeof setTimeout>;
@@ -278,6 +280,8 @@ export class OfficeRoom extends Room {
     return {
       apply: () => {
         this.layout = layout;
+        // The new baseline recreates everyone at the confirmed tile, idle.
+        this.walking.clear();
         this.npcByFloor = population.engines;
         for (const [id, p] of this.players) if (p.isNpc) this.players.delete(id);
         for (const [id, p] of population.npcs) this.players.set(id, p);
@@ -714,6 +718,7 @@ export class OfficeRoom extends Room {
     // and a peer may already have a broken socket when a notification fires.
     this.playerRoom.delete(sessionId);
     this.players.delete(sessionId);
+    this.walking.delete(sessionId);
     this.sessionUser.delete(sessionId);
     this.scheduleExpiry();
     this.homeSeat.delete(sessionId);
@@ -892,13 +897,27 @@ export class OfficeRoom extends Room {
       return;
     }
 
+    if (!canCommitStep(floorId, snap, payload, this.occupancy(client.sessionId))) {
+      // A concurrent walk or stale stop cannot claim someone else's tile.
+      // Reconciliation cancels the local tween, which may otherwise suppress
+      // the terminal stop observers need after a previously accepted step.
+      const tp: PlayerTeleportedPayload = { sessionId: client.sessionId, x: snap.x, y: snap.y };
+      this.deliver(client, S2C.PLAYER_TELEPORTED, tp);
+      if (this.walking.delete(client.sessionId)) {
+        const stopped: PlayerMovedPayload = { ...tp, dir: snap.dir, moving: false };
+        this.broadcastToFloorExcept(client, floorId, S2C.PLAYER_MOVED, stopped);
+      }
+      return;
+    }
+
     const { x, y, dir } = payload;
     const moving = !!payload.moving;
+    const displaced = snap.x !== x || snap.y !== y;
     container.presence.activity(client.sessionId, Date.now());
 
     // The browser predicts a step. Keep the last confirmed tile until there
     // is somewhere safe to land, including when the destination disappeared.
-    const portal = portalAt(map, x, y);
+    const portal = displaced ? portalAt(map, x, y) : undefined;
     if (portal) {
       const dest = this.floors.get(portal.toFloorId);
       const land = dest && container.arrivals.land(
@@ -916,6 +935,8 @@ export class OfficeRoom extends Room {
       return;
     }
 
+    if (displaced && moving) this.walking.add(client.sessionId);
+    else if (!moving) this.walking.delete(client.sessionId);
     snap.x = x;
     snap.y = y;
     snap.dir = dir;
@@ -945,6 +966,7 @@ export class OfficeRoom extends Room {
     dir: Direction,
   ): void {
     const now = Date.now();
+    this.walking.delete(client.sessionId);
 
     // Tell the OLD floor this avatar left it.
     const left: PlayerLeftPayload = { sessionId: client.sessionId };
@@ -1262,6 +1284,7 @@ export class OfficeRoom extends Room {
       this.changeFloor(client, snap, current, seat.floorId, seat.x, seat.y, snap.dir);
       return;
     }
+    this.walking.delete(client.sessionId);
     snap.x = seat.x;
     snap.y = seat.y;
     this.refreshRoom(client.sessionId);
