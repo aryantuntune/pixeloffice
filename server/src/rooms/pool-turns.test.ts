@@ -43,7 +43,7 @@ function solo() {
 }
 
 describe("pool transitions in the room", () => {
-  it("ignores unrelated Leave, rematch and invalid shot without interrupting an AI turn", () => {
+  it("ignores unrelated Leave, rematch and invalid shot without interrupting an AI turn", async () => {
     const { timer, fire, clear } = solo();
     const turnId = game.turnId;
     const before = structuredClone(game);
@@ -56,10 +56,32 @@ describe("pool transitions in the room", () => {
     expect(clear).not.toHaveBeenCalled();
     expect(room["poolAiTimers"].get(gameId)).toBe(timer);
     fire();
-    expect(game.turnId).not.toBe(turnId);
+    await vi.waitFor(() => expect(game.turnId).not.toBe(turnId), { timeout: 3000, interval: 10 });
     const after = game.state;
     fire();
     expect(game.state).toBe(after);
+  });
+
+  it("keeps a solo replay with the seated human and cancels work after the delay fires", async () => {
+    const gameUpdate = ([type]: unknown[]) => type === S2C.GAME_UPDATE;
+    const stranger = vi.mocked(b.send);
+    const human = vi.mocked(a.send);
+    stranger.mockClear();
+    human.mockClear();
+    const seed = room["poolSeedCounter"];
+    const { fire, clear } = solo();
+    expect(human.mock.calls.filter(gameUpdate)).toHaveLength(2);
+    expect((game.state as PoolState).trajectory?.length).toBeGreaterThan(0);
+    expect(stranger.mock.calls.filter(gameUpdate)).toHaveLength(1); // seat change only
+    fire();
+    room["handleJoinGame"](b, { gameId });
+    const rack = game.state;
+    await new Promise(resolve => setImmediate(resolve));
+    expect(clear).toHaveBeenCalledOnce();
+    expect(room["poolAiTimers"].size).toBe(0);
+    expect(room["poolSeedCounter"]).toBe(seed);
+    expect(game.state).toBe(rack);
+    expect(game.vsAi).toBe(false);
   });
 
   it("accepts a single in-place switch without transient leave, re-lock or second seat", () => {
@@ -138,7 +160,7 @@ describe("pool transitions in the room", () => {
     expect(game.status).toBe("idle");
   });
 
-  it.each(["record", "generation", "state", "turn", "disposal"])("rejects stale callbacks after %s changes", reason => {
+  it.each(["record", "generation", "state", "turn", "disposal"])("rejects stale callbacks after %s changes", async reason => {
     const { fire, clear } = solo();
     if (reason === "record") room["games"].set(gameId, { ...game });
     if (reason === "generation") game.turnId = game.turnId! + 1;
@@ -150,6 +172,7 @@ describe("pool transitions in the room", () => {
     }
     const before = structuredClone(game);
     fire();
+    await vi.waitFor(() => expect(room["poolAiTimers"].size).toBe(0), { timeout: 3000, interval: 10 });
     expect(game).toEqual(before);
     expect(room["games"].get(gameId)).toEqual(before);
     expect(room["poolAiTimers"].size).toBe(0);

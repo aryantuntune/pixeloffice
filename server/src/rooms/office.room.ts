@@ -101,12 +101,10 @@ import type { CallEffect } from "../calls/call.service";
 import {
   applyShot,
   resolveShot,
-  pickShot,
   makePrng,
   joinPool,
   leavePool,
   rematchPool,
-  type PoolDifficulty,
   type PoolLifecycleResult,
 } from "../games/pool";
 import type { AuthenticatedUser } from "../auth/auth-provider";
@@ -218,19 +216,12 @@ export class OfficeRoom extends Room {
   private pongSeed = 0x2545f491;
   private paddle1Dir = 0;
   private paddle2Dir = 0;
-  /** Per-pool-game AI turn timers (so a leave can cancel a pending AI shot). */
+  /** Each handle owns both the AI work and the minimum think delay. */
   private readonly poolAiTimers = new Map<string, { clear(): void }>();
   // Unique even when the last player leaves and a table ID is reused in this room.
   private poolTurn = 0;
   /** Monotonic seed source for deterministic-per-game AI PRNGs. */
   private poolSeedCounter = 0x9e3779b1;
-  /** AI difficulty for solo pool (env-overridable; defaults to medium). */
-  private readonly poolAiDifficulty: PoolDifficulty =
-    (["easy", "medium", "hard"] as const).includes(
-      (process.env.POOL_AI_DIFFICULTY ?? "").toLowerCase() as PoolDifficulty,
-    )
-      ? ((process.env.POOL_AI_DIFFICULTY as string).toLowerCase() as PoolDifficulty)
-      : "medium";
 
   // Bound service-listener handlers, retained so onDispose can remove EXACTLY
   // the listeners this instance added to the shared singleton emitters (a 2nd
@@ -2115,11 +2106,11 @@ export class OfficeRoom extends Room {
       game.winnerSessionId = result.winnerSessionId; // may be "AI"
       game.status = "gameover";
       this.cancelPoolTurn(game.id);
-      this.broadcast(S2C.GAME_UPDATE, { game });
-      return;
     }
-
-    this.broadcast(S2C.GAME_UPDATE, { game });
+    // A solo table has one human. A second human explicitly takes the
+    // bot's seat, which cancels this decision before starting a new rack.
+    if (game.vsAi) this.deliver(this.clientFor(p1), S2C.GAME_UPDATE, { game });
+    else this.broadcast(S2C.GAME_UPDATE, { game });
 
     // Solo vs AI: if it is now the AI's turn, schedule the AI's reply after a
     // short delay so the client can animate the human's shot first.
@@ -2138,18 +2129,18 @@ export class OfficeRoom extends Room {
   private scheduleAiPoolTurn(game: ActiveGame): void {
     this.cancelPoolTurn(game.id);
     const { turnId, state } = game;
-    const timer = this.clock.setTimeout(() => {
+    const st = state as PoolState | null;
+    if (st?.currentTurn !== POOL_AI_SESSION_ID) return;
+    const seed = (this.poolSeedCounter + 0x9e3779b1) | 0;
+    const timer = container.poolOpponent.plan(st, seed, run => this.clock.setTimeout(run, 1400), shot => {
       if (this.poolAiTimers.get(game.id) !== timer) return;
       this.poolAiTimers.delete(game.id);
       if (this.disposed || this.games.get(game.id) !== game || game.turnId !== turnId ||
           game.state !== state || game.status !== "playing" || !game.vsAi ||
-          game.player2?.sessionId !== POOL_AI_SESSION_ID) return;
-      const st = state as PoolState | null;
-      if (st?.currentTurn !== POOL_AI_SESSION_ID) return;
-      const seed = (this.poolSeedCounter = (this.poolSeedCounter + 0x9e3779b1) | 0);
-      const shot = pickShot(st, POOL_AI_SESSION_ID, this.poolAiDifficulty, makePrng(seed));
+          game.player2?.sessionId !== POOL_AI_SESSION_ID || st.currentTurn !== POOL_AI_SESSION_ID) return;
+      this.poolSeedCounter = seed;
       this.applyPoolShot(game, POOL_AI_SESSION_ID, shot);
-    }, 1400);
+    });
     this.poolAiTimers.set(game.id, timer);
   }
 

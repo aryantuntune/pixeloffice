@@ -69,6 +69,7 @@ import {
   type SsidFloorResolver,
 } from "./location/ssid-floor";
 import { SessionFloorSync, type FloorSyncService } from "./location/floor-sync.service";
+import { FairPoolOpponent, poolDifficulty, type PoolOpponent } from "./games/pool/pool-opponent";
 import type { OfficeRoom } from "./rooms/office.room";
 
 // --- Synchronous, framework-free services (shared by REST + room) ----------
@@ -125,6 +126,12 @@ const livekitEnabled = Boolean(
   process.env.LIVEKIT_URL && process.env.LIVEKIT_API_KEY && process.env.LIVEKIT_API_SECRET,
 );
 const calls = new CallService({ maxParticipants: livekitEnabled ? 12 : 4 });
+
+// Share the simulation budget across rooms, including overflow rooms.
+const poolOpponent: PoolOpponent = new FairPoolOpponent(run => {
+  const task = setImmediate(run);
+  return { clear: () => clearImmediate(task) };
+}, poolDifficulty(process.env.POOL_AI_DIFFICULTY));
 
 // Boot resolves the optional database before a room or route reads geometry.
 const arrivals: ArrivalService = new ReachableArrivals();
@@ -240,6 +247,7 @@ export const container = {
   calls,
   /** Ambient office NPCs (framework-free; the room wires effects to the wire). */
   population,
+  poolOpponent,
   get layouts(): LiveLayouts { return layouts; },
   arrivals,
   floorLocation,

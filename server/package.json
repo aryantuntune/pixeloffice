@@ -7,6 +7,7 @@
     "start": "tsx src/index.ts",
     "test": "vitest run",
     "smoke": "tsx src/scripts/smoke.ts",
+    "bench:pool": "tsx src/scripts/pool-load.ts",
     "google-stub": "tsx src/scripts/google-stub.ts",
     "smoke:calendar": "tsx src/scripts/calendar-smoke.ts"
   },
