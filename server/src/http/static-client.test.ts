@@ -31,17 +31,26 @@ describe("requested static mounting", () => {
     try {
       writeFileSync(join(root, "index.html"), "Fixture entry");
       const strict = express();
+      const register = strict.use.bind(strict);
       const use = vi.spyOn(strict, "use");
       // Registration of the second middleware fails after the first was
-      // installed. The actual integrator must therefore never bind this app.
-      const register = strict.use.bind(strict);
-      let calls = 0;
+      // installed. Capture the real method before replacing it with a spy.
+      // The actual integrator must therefore never bind this app.
+      let calls = 0, installed = 0;
       use.mockImplementation((...args: Parameters<typeof strict.use>) => {
         if (++calls === 2) throw failure;
-        return register(...args);
+        const result = register(...args);
+        installed++;
+        return result;
       });
       expect(mountStaticClient(strict, { distDir: root, requireReadableEntry: true, logger })).toBe(false);
       expect(use).toHaveBeenCalledTimes(2);
+      expect(installed).toBe(1);
+      const stack = (strict as unknown as { _router?: { stack: Array<{ handle: unknown }> } })._router?.stack;
+      // Confirm Express actually retained the first middleware, not merely
+      // that the spy was invoked; the second middleware was never installed.
+      expect(stack?.some(layer => layer.handle === use.mock.calls[0]?.[0])).toBe(true);
+      expect(stack?.some(layer => layer.handle === use.mock.calls[1]?.[0])).toBe(false);
       expect(logger.log).not.toHaveBeenCalled();
       expect(logger.warn).not.toHaveBeenCalled();
 
