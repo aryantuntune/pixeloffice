@@ -11,25 +11,34 @@ const selected = { title: "Sync", recipientMode: "selected", participantIds: ["p
 function setup() {
   const office = new MockCalendarAdapter();
   const create = vi.spyOn(office, "createMeeting");
-  const google = vi.fn(async (input: GoogleCreateMeetingInput): Promise<MeetingInfo> => ({
-    ...input, id: "external", participantIds: [input.organizerUserId], meetLink: "https://test.invalid/meeting",
+  const google = vi.fn(async (input: Omit<GoogleCreateMeetingInput, "resolveAttendeeEmails"> & {
+    attendeeEmails: readonly string[];
+  }): Promise<MeetingInfo> => ({
+    id: "external", title: input.title, startTime: input.startTime, endTime: input.endTime,
+    roomName: input.roomName, participantIds: [input.organizerUserId], meetLink: "https://test.invalid/meeting",
   }));
+  const provider = {
+    createMeeting: async ({ resolveAttendeeEmails, ...input }: GoogleCreateMeetingInput) =>
+      google({ ...input, attendeeEmails: await resolveAttendeeEmails() }),
+  };
   const online = vi.fn(() => [
     { userId: "me" }, { userId: "person" }, { userId: "person" }, { userId: "bot", isNpc: true }, { userId: "unavailable" },
   ]);
-  const lookup = vi.fn(async (id: string) => {
-    if (id === "unavailable") throw new Error("unavailable");
-    if (id === "missing") return null;
-    const email = id === "alias" ? "PERSON@EXAMPLE.invalid " : id + "@example.invalid";
-    return { email, id, name: "Person", avatarId: "ruby" as const, department: "Engineering" as const };
+  const lookup = vi.fn(async (ids: readonly string[]) => {
+    const addresses = new Map<string, string>();
+    for (const id of ids) {
+      if (id === "unavailable" || id === "missing") continue;
+      addresses.set(id, id === "alias" ? "PERSON@EXAMPLE.invalid" : id + "@example.invalid");
+    }
+    return addresses;
   });
   const choose = vi.fn((_name: unknown, _floor: unknown, _count: number) =>
     ({ roomName: "A", roomFloorId: "library" }));
   const report = vi.fn();
   const services = {
-    rooms: { choose, list: () => [] }, users: { findById: lookup }, office, online,
+    rooms: { choose, list: () => [] }, users: { invitationAddresses: lookup }, office, online,
     resourceEmails: () => "A=Room@example.invalid", reportFallback: report,
-    calendar: vi.fn((): { createMeeting: typeof google } | null => ({ createMeeting: google })),
+    calendar: vi.fn((): typeof provider | null => provider),
   };
   return { scheduler: new OfficeMeetingScheduler(services), services, create, office, google, online, lookup, choose, report };
 }
@@ -69,7 +78,7 @@ describe("meeting audience", () => {
     const result = await scheduler.schedule(input, organizer, now);
     expect(choose).toHaveBeenNthCalledWith(1, "A", "library", 6);
     expect(online).not.toHaveBeenCalled();
-    expect(lookup).toHaveBeenCalledTimes(5);
+    expect(lookup.mock.calls).toEqual([[["me", "person", "alias", "unavailable", "missing", "room"]]]);
     expect(google).toHaveBeenCalledOnce();
     expect(google).toHaveBeenCalledWith(expect.objectContaining({
       attendeeEmails: ["person@example.invalid"], roomEmail: "room@example.invalid", roomFloorId: "library",
@@ -89,9 +98,30 @@ describe("meeting audience", () => {
     expect(choose).toHaveBeenCalledWith(undefined, undefined, 0);
     expect(result.meeting.participantIds).toEqual([]);
     expect(office.getCurrentMeeting("arrives-later", now)?.title).toBe("Sync");
-    expect(lookup.mock.calls).toEqual([["person"], ["unavailable"]]);
+    expect(lookup.mock.calls).toEqual([[["me", "person", "unavailable"]]]);
     expect(google.mock.calls[0][0].attendeeEmails).toEqual(["person@example.invalid"]);
     expect(result.calendar).toEqual({ status: "created", requestedAddresses: 1, omitted: 1 });
+  });
+
+  it("excludes the current organizer even when the signed session carries a different address", async () => {
+    const { scheduler, google } = setup();
+    const stale = { sub: "me", email: "person@example.invalid" };
+    const result = await scheduler.schedule({ ...selected, participantIds: ["person", "ME", "alias"] }, stale, now);
+    expect(google.mock.calls[0][0].attendeeEmails).toEqual(["person@example.invalid"]);
+    expect(result.calendar).toMatchObject({ requestedAddresses: 1, omitted: 2 });
+    expect(result.meeting.participantIds).toEqual(["person", "ME", "alias", "me"]);
+  });
+
+  it("keeps the selected audience narrow without trusted organizer or attendee mail", async () => {
+    const { scheduler, google, online, lookup } = setup();
+    lookup.mockResolvedValueOnce(new Map([["person", "person@example.invalid"]]));
+    const result = await scheduler.schedule(selected, organizer, now);
+    expect(google.mock.calls[0][0].attendeeEmails).toEqual([]);
+    expect(result.calendar).toMatchObject({ requestedAddresses: 0, omitted: 1 });
+    expect(result.meeting.participantIds).toEqual(["person", "me"]);
+    await scheduler.schedule({ ...selected, participantIds: ["missing", "unavailable"] }, organizer, now);
+    expect(google.mock.calls[1][0].attendeeEmails).toEqual([]);
+    expect(online).not.toHaveBeenCalled();
   });
 
   it("makes one office entry and no provider retry after an ambiguous external outcome", async () => {
@@ -120,19 +150,23 @@ describe("meeting audience", () => {
     expect(office.getCurrentMeeting("other", now)).toBeNull();
   });
 
-  it("limits concurrent lookups while keeping the original recipient order", async () => {
+  it("preserves local IDs and does not dispatch on an unavailable snapshot", async () => {
+    const { scheduler, lookup, google, office } = setup();
+    lookup.mockRejectedValueOnce(new Error("unavailable"));
+    const result = await scheduler.schedule(selected, organizer, now);
+    expect(result.calendar).toEqual({ status: "unconfirmed" });
+    expect(google).not.toHaveBeenCalled();
+    expect(office.getCurrentMeeting("person", now)?.participantIds).toEqual(["person", "me"]);
+    expect(office.getCurrentMeeting("other", now)).toBeNull();
+  });
+
+  it("takes one snapshot and preserves requested order regardless of database result order", async () => {
     const { scheduler, lookup, google } = setup();
     const participantIds = Array.from({ length: 27 }, (_, i) => String(i));
-    let running = 0, peak = 0;
-    const lookupOne = lookup.getMockImplementation()!;
-    lookup.mockImplementation(async id => {
-      peak = Math.max(peak, ++running);
-      const result = await lookupOne(id);
-      running--;
-      return result;
-    });
+    const read = lookup.getMockImplementation()!;
+    lookup.mockImplementationOnce(ids => read([...ids].reverse()));
     await scheduler.schedule({ ...selected, participantIds }, organizer, now);
-    expect(peak).toBe(8);
+    expect(lookup.mock.calls).toEqual([[["me", ...participantIds]]]);
     expect(google.mock.calls[0][0].attendeeEmails).toEqual(participantIds.map(id => id + "@example.invalid"));
   });
 });

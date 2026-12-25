@@ -3,10 +3,19 @@ import express from "express";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import type { MeetingInfo } from "@pixeloffice/shared";
+import type { GoogleCreateMeetingInput } from "../integrations/calendar/google-calendar.adapter";
 import { createAdminRouter } from "./admin.routes";
 import { container, initContainer } from "../container";
 
 beforeAll(() => initContainer({}));
+
+function externalMeeting(created: MeetingInfo) {
+  const delivered = vi.fn((_input: Partial<GoogleCreateMeetingInput> & { attendeeEmails: readonly string[] }) => created);
+  const createMeeting = async ({ resolveAttendeeEmails, ...input }: GoogleCreateMeetingInput) =>
+    delivered({ ...input, attendeeEmails: await resolveAttendeeEmails() });
+  (container as unknown as { googleCalendar: unknown }).googleCalendar = { createMeeting };
+  return delivered;
+}
 
 async function boot(): Promise<{ server: Server; base: string }> {
   const app = express();
@@ -136,16 +145,17 @@ describe("admin/user meeting routes", () => {
       roomName: "Meeting Room A",
       meetLink: "https://meet.google.com/new-link",
     };
-    const createMeeting = vi.fn(async () => created);
-    (container as unknown as { googleCalendar: unknown }).googleCalendar = { createMeeting };
+    const createMeeting = externalMeeting(created);
     (container as unknown as { googleCalConfigured: boolean }).googleCalConfigured = true;
-    await container.users.save({
+    await container.users.saveIdentity({
+      id: "google:organizer", name: "Organizer", department: "Engineering", avatarId: "ruby",
+    }, { revision: await container.users.beginSignIn(), email: "organizer@example.com" });
+    await container.users.saveIdentity({
       id: "google:invitee",
       name: "Invitee",
-      email: "invitee@example.com",
       department: "Engineering",
       avatarId: "ruby",
-    });
+    }, { revision: await container.users.beginSignIn(), email: "invitee@example.com" });
     container.registry.room = {
       listPlayers: () => [
         {
@@ -209,16 +219,17 @@ describe("admin/user meeting routes", () => {
       roomName: "Meeting Room C",
       meetLink: "https://meet.google.com/all",
     };
-    const createMeeting = vi.fn(async () => created);
-    (container as unknown as { googleCalendar: unknown }).googleCalendar = { createMeeting };
+    const createMeeting = externalMeeting(created);
     (container as unknown as { googleCalConfigured: boolean }).googleCalConfigured = true;
-    await container.users.save({
+    await container.users.saveIdentity({
+      id: "google:organizer-all", name: "Organizer", department: "Engineering", avatarId: "ruby",
+    }, { revision: await container.users.beginSignIn(), email: "organizer@example.com" });
+    await container.users.saveIdentity({
       id: "google:known",
       name: "Known User",
-      email: "known@example.com",
       department: "Engineering",
       avatarId: "ruby",
-    });
+    }, { revision: await container.users.beginSignIn(), email: "known@example.com" });
     container.registry.room = {
       listPlayers: () => [
         {
@@ -290,8 +301,7 @@ describe("admin/user meeting routes", () => {
       roomName: "Meeting Room A",
       meetLink: "https://meet.google.com/absolute",
     };
-    const createMeeting = vi.fn(async () => created);
-    (container as unknown as { googleCalendar: unknown }).googleCalendar = { createMeeting };
+    const createMeeting = externalMeeting(created);
     (container as unknown as { googleCalConfigured: boolean }).googleCalConfigured = true;
     container.registry.room = { listPlayers: () => [] } as never;
     let base: string;

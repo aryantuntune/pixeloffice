@@ -13,6 +13,7 @@
 
 import { diagnostic } from "../logging/logger";
 import { Database } from "./database";
+import { inspectUserSchema } from "./user-schema";
 import { RedisStore } from "./redis";
 import {
   InMemoryUserRepository,
@@ -46,7 +47,7 @@ export async function createUserRepository(
         "falling back to in-memory user storage (the office keeps working).",
     );
     await safeEnd(database);
-    return { repository: new InMemoryUserRepository(), database: null, backend: "memory" };
+    return { repository: new InMemoryUserRepository(false), database: null, backend: "memory" };
   }
 
   try {
@@ -54,11 +55,16 @@ export async function createUserRepository(
   } catch {
     diagnostic("postgres.migration_fallback");
     await safeEnd(database);
-    return { repository: new InMemoryUserRepository(), database: null, backend: "memory" };
+    return { repository: new InMemoryUserRepository(false), database: null, backend: "memory" };
   }
 
   console.log("[PixelOffice] using PostgreSQL user storage.");
-  return { repository: new PostgresUserRepository(database), database, backend: "postgres" };
+  const schema = await inspectUserSchema(database).catch(() => null);
+  const ready = schema?.state === "ready";
+  if (!ready) {
+    console.warn("[PixelOffice] Invitation address storage unavailable. Check the user schema before enabling company SSO.");
+  }
+  return { repository: new PostgresUserRepository(database, ready), database, backend: "postgres" };
 }
 
 /** Calendar grants are the only Redis consumer. A bad URL or a failed

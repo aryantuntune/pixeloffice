@@ -19,7 +19,7 @@ import { Router, type Request, type Response } from "express";
 import type { AvatarId, Department } from "@pixeloffice/shared";
 import { AVATAR_IDS, DEPARTMENTS } from "@pixeloffice/shared";
 import type { AuthConfig } from "../auth/auth-config";
-import type { UserRepository } from "../repositories/user.repository";
+import { invitationEmail, type UserRepository } from "../repositories/user.repository";
 import { createState, loginState, verifyState } from "../auth/oauth-state";
 import { bearerToken } from "../auth/middleware";
 import type { OAuthProviderId } from "../auth/oauth-provider";
@@ -210,8 +210,13 @@ export function createAuthRouter(deps: AuthRouterDeps): Router {
       return;
     }
 
-    let identity;
+    if (state.userId !== undefined) {
+      res.status(400).json({ error: "Invalid sign-in state" });
+      return;
+    }
+    let identity, revision;
     try {
+      revision = await users.beginSignIn();
       identity = await provider.exchangeCode(code, state.nonce);
     } catch {
       res.redirect(`${config.clientAppUrl}/#error=oauth_exchange_failed`);
@@ -229,13 +234,22 @@ export function createAuthRouter(deps: AuthRouterDeps): Router {
     const avatarId = avatarForSubject(identity.subject);
     const userId = `${id}:${identity.subject}`;
 
-    // Upsert the user (id keyed by provider+subject so re-logins are stable).
-    await users.save({
-      id: userId,
-      name: identity.name,
-      department,
-      avatarId,
-    });
+    // Only a successful fresh exchange may attest or retire a destination.
+    // Never mint a session for a superseded callback or echo a storage error.
+    try {
+      const saved = await users.saveIdentity({
+        id: userId, name: identity.name, department, avatarId,
+      }, {
+        revision, email: identity.invitationVerified === true ? invitationEmail(identity.email) : null,
+      });
+      if (!saved) {
+        res.redirect(`${config.clientAppUrl}/#error=sign_in_superseded`);
+        return;
+      }
+    } catch {
+      res.redirect(`${config.clientAppUrl}/#error=sign_in_unavailable`);
+      return;
+    }
 
     const { role, accountIdEligible } = config.roles.oauth(id, identity);
     const token = config.jwt.sign({
@@ -334,20 +348,7 @@ function mountGreytHrLoginRoutes(
         : deps.subdomain || undefined;
 
     try {
-      const { profile } = await deps.service.loginWithCredentials({
-        subdomain,
-        loginId: employeeNo,
-        password,
-      });
-      // Defense in depth: the freshly authenticated greytHR account MUST resolve
-      // to the same office identity. If it does not (credentials for a different
-      // employee), drop that just-created session and refuse — never link
-      // another account's session to this office identity.
-      if (profile.userId !== session.sub) {
-        await deps.service.logout(profile.userId);
-        res.status(403).json({ error: "Those credentials belong to a different greytHR account." });
-        return;
-      }
+      await deps.service.reconnect(session.sub, { subdomain, loginId: employeeNo, password });
       res.json({ ok: true });
     } catch (err) {
       if (err instanceof GreytHrAuthError) {

@@ -30,16 +30,17 @@ function recorder(...fail: Fault[]) {
         if (fail.includes("begin-unknown")) command = "";
       } else if (text.startsWith("CREATE SCHEMA")) hit("create");
       else if (text.startsWith("SET LOCAL")) hit("path");
+      else if (text.includes("CREATE TABLE")) hit("bootstrap");
       else if (text.includes("pg_catalog.current_schema()")) {
         if (!fail.includes("schema")) rows = [{ id: "42" }];
-      } else if (text.includes("CREATE TABLE")) hit("bootstrap");
-      else if (text.includes("pg_catalog.to_regclass")) {
+      } else if (text.includes("pg_catalog.to_regclass")) {
         if (!fail.includes("table")) rows = [{ id: "43" }];
       } else if (text === "ROLLBACK") {
         hit("rollback");
         if (fail.includes("rollback-unknown")) command = "";
       } else {
         hit("query");
+        if (text.includes("INSERT INTO users")) rows = [{ ...example, display_name: example.name, avatar_id: example.avatarId }];
         if (fail.includes("disconnect")) disconnect();
       }
       return { command, rows: rows as R[] };

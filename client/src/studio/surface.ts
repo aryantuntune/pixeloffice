@@ -5,11 +5,12 @@ import { floorKeys, floorTiles } from "../game/floor-tiles";
 import { TEX } from "../game/textures";
 import { canPaintVariant, paintFurniture } from "../game/furniture-art";
 import { availablePiece, furniturePlan, nativeFrame, type FurniturePiece } from "../game/furniture-plan";
+import { trappedTiles, type WallPreview } from "./walls";
 import type { Box, Item } from "./items";
 import type { PlacementPreview } from "./placement";
 
 export type Sprite = (key: string) => HTMLCanvasElement | null;
-export type Guide = "grid" | "rooms" | "collision" | "seats" | "access";
+export type Guide = "grid" | "rooms" | "collision" | "seats" | "access" | "trapped";
 export interface Overlay {
   selected?: Item;
   cursor?: TilePos;
@@ -17,6 +18,7 @@ export interface Overlay {
   blocked?: boolean;
   marker?: TilePos;
   placed?: TilePos[];
+  wall?: WallPreview;
   placement?: PlacementPreview;
   guides: Set<Guide>;
 }
@@ -131,6 +133,7 @@ export class PlanSurface {
   private readonly observer: ResizeObserver;
   private floor?: Floor;
   private navigation?: FloorNavigation;
+  private trapped?: TilePos[];
   private left = 0;
   private top = 0;
   private tile = TILE;
@@ -159,6 +162,7 @@ export class PlanSurface {
     const resize = floor.id !== this.floor?.id || floor.width !== this.floor.width || floor.height !== this.floor.height;
     this.floor = floor;
     this.navigation = undefined;
+    this.trapped = undefined;
     renderFloor(this.base, floor, this.texture);
     if (resize || this.fitted) this.fit();
     this.refresh();
@@ -332,10 +336,17 @@ export class PlanSurface {
       for (let x = t; x < pw; x += t) c.fillRect(x, 0, 1, ph);
       for (let y = t; y < ph; y += t) c.fillRect(0, y, pw, 1);
     }
+    const { wall } = this.overlay;
+    if (guides.has("trapped") || wall) {
+      const cells = wall?.navigation ? wall.trapped :
+        (this.trapped ??= trappedTiles(floor, this.navigation ??= new FloorNavigation(floor)));
+      c.fillStyle = "#ed821bc2";
+      for (const p of cells) c.fillRect(p.x * t, p.y * t, t, t);
+    }
     if (guides.has("collision") || guides.has("access")) {
-      const nav = guides.has("access") ? (this.navigation ??= new FloorNavigation(floor)) : null;
+      const nav = guides.has("access") ? wall?.navigation ?? (this.navigation ??= new FloorNavigation(floor)) : null;
       const solids = guides.has("collision");
-      floor.solid.forEach((row, y) => row.forEach((solid, x) => {
+      (wall?.next ?? floor).solid.forEach((row, y) => row.forEach((solid, x) => {
         if (solid && solids) c.fillStyle = "#d41d4185";
         else if (nav?.canStand(x, y)) c.fillStyle = "#12d6964b";
         else return;
@@ -398,6 +409,30 @@ export class PlanSurface {
       outline(ghost, color, true);
       if (ghost.seat) outline({ ...ghost.seat, w: 1, h: 1 }, color, true);
     } else if (cursor && !selected) outline({ ...cursor, w: 1, h: 1 }, "#ffffff");
+    if (wall) {
+      const sprite = wall.added.length ? this.texture(TEX.wall) : null;
+      c.globalAlpha = .82;
+      if (sprite) for (const p of wall.added) c.drawImage(sprite, p.x * t, p.y * t, t, t);
+      c.globalAlpha = 1;
+      const color = wall.problem ? "#ff7e72" : "#6affdf";
+      for (const p of wall.added) outline({ ...p, w: 1, h: 1 }, color, true);
+      for (const p of wall.removed) {
+        outline({ ...p, w: 1, h: 1 }, "#ff997c", true);
+        c.beginPath();
+        c.moveTo((p.x + .2) * t, (p.y + .2) * t);
+        c.lineTo((p.x + .8) * t, (p.y + .8) * t);
+        c.moveTo((p.x + .2) * t, (p.y + .8) * t);
+        c.lineTo((p.x + .8) * t, (p.y + .2) * t);
+        c.strokeStyle = "#502c30";
+        c.stroke();
+      }
+      badge(wall.start, "#ffffff", .4);
+      badge(wall.end, color, .4);
+      if (wall.blocked) {
+        outline({ ...wall.blocked, w: 1, h: 1 }, "#ff4444", true);
+        badge(wall.blocked, "#ff4444", .68);
+      }
+    }
     if (marker) {
       outline({ ...marker, w: 1, h: 1 }, "#ffffff");
       badge(marker, "#19ffc0", .7);

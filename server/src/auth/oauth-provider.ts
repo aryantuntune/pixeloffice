@@ -16,6 +16,8 @@ export interface OAuthIdentity {
   /** Set only for an authenticated provider subject eligible for named grants. */
   grantProvider?: OAuthProviderId;
   email: string;
+  /** This provider can currently attest the mailbox for delivery. Never drives role or admission. */
+  invitationVerified?: true;
   name: string;
 }
 

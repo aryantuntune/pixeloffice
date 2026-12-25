@@ -117,7 +117,8 @@ export interface GoogleCreateMeetingInput {
   endTime: number;
   roomName: string;
   roomFloorId?: string;
-  attendeeEmails?: string[];
+  /** Resolve a single address snapshot after credential preparation. */
+  resolveAttendeeEmails(): Promise<readonly string[]>;
   roomEmail?: string;
 }
 
@@ -183,7 +184,10 @@ export class GoogleCalendarAdapter implements CalendarAdapter {
       sendUpdates: "all",
     });
     const roomEmail = input.roomEmail?.trim().toLowerCase();
-    const addresses = new Set(input.attendeeEmails?.map((email) => email.trim().toLowerCase()));
+    // Dispatch decision point. No other I/O before handing the event to fetch.
+    // An address change after this snapshot cannot retract an external request.
+    const emails = await input.resolveAttendeeEmails();
+    const addresses = new Set(emails.map((email) => email.trim().toLowerCase()));
     const attendees = [...addresses]
       .filter((email) => email && email !== roomEmail)
       .map<{ email: string; resource?: true }>((email) => ({ email }));

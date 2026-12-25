@@ -122,6 +122,7 @@ function userinfo(_req: Request, res: Response): void {
     sub: "stub-user",
     email: "tester@kalvium.com",
     email_verified: true,
+    hd: "kalvium.com",
     name: "Stub Tester",
     picture: "",
   });

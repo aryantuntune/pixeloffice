@@ -49,6 +49,19 @@ describe("GoogleOAuthProvider", () => {
     expect(id).toEqual({ subject: "g-123", grantProvider: "google", email: "a@b.com", name: "Ada" });
   });
 
+  it.each([
+    ["member@gmail.com", undefined, true],
+    ["worker@example.invalid", "example.invalid", true],
+    ["archived@example.invalid", undefined, undefined],
+    ["worker@example.invalid", " ", undefined],
+  ])("separates sign-in from current mailbox attestation for %s", async (email, hd, eligible) => {
+    const provider = new GoogleOAuthProvider(base, fakeFetch({
+      "oauth2.googleapis.com/token": { access_token: "AT" },
+      userinfo: { sub: "g-123", email, email_verified: true, hd },
+    }));
+    expect((await provider.exchangeCode("ok")).invitationVerified).toBe(eligible);
+  });
+
   it("rejects an unverified Google email", async () => {
     const fetchImpl = fakeFetch({
       "oauth2.googleapis.com/token": { access_token: "AT" },
