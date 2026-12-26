@@ -94,7 +94,9 @@ describe("call surface lifecycle", () => {
     const dockTop = () => parseFloat(dock.style.getPropertyValue("--panel-y")) + 76;
     layout.schedule();
     tick();
-    expect(dockTop() + 62).toBeLessThan(162);
+    const teamHeight = parseFloat(hud.style.getPropertyValue("--call-team-height"));
+    expect(dockTop()).toBeGreaterThan(162 + teamHeight);
+    expect(dockTop() + 62).toBeLessThanOrEqual(422);
     drawer.classList.add("collapsed");
     layout.schedule();
     tick();

@@ -60,6 +60,27 @@ describe("profile and call placement", () => {
     }
   });
 
+  it.each([[true, false], [false, true], [true, true]])(
+    "uses the space below Team before covering the toolbar or clipping an invitation (active %s, incoming %s)",
+    (active, incoming) => {
+      const view = { left: 8, top: 8, right: 382, bottom: 836 };
+      const toggle = { left: 58, top: 84, right: 98, bottom: 124 };
+      const chat = { left: 8, top: 759, right: 274, bottom: 836 };
+      const mapButton = { left: 265, top: 707, right: 377, bottom: 739 };
+      for (const bottom of [475, 836]) {
+        const drawer = { top: 84, left: 102, right: 382, bottom };
+        const controls = { toggle, drawer, chat, mapButton };
+        const space = compactCallSpace(view, controls, active, incoming);
+        const shown = { ...drawer, bottom: Math.min(bottom, drawer.top + (space.teamHeight ?? 752)) };
+        expect(space.area.top).toBeGreaterThan(shown.bottom);
+        expect(space.area.bottom - space.area.top).toBeGreaterThanOrEqual((active ? 48 : 0) + (incoming ? 139 : 0));
+        expect(shown.bottom - drawer.top).toBeGreaterThanOrEqual(68);
+        for (const control of [toggle, chat, mapButton]) expect(intersectRect(control, space.area)).toBeNull();
+        expect(compactCallSpace(view, { ...controls, drawer: shown }, active, incoming)).toEqual(space);
+      }
+    },
+  );
+
   it("keeps the media strip off the editor beside an expanded Map on a 320×240 screen", () => {
     const view = { left: 8, top: 8, right: 312, bottom: 232 };
     const toggle = { left: 167, top: 8, right: 212, bottom: 52 };
