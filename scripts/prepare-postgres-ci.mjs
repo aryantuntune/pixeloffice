@@ -49,6 +49,7 @@ async function main() {
     { name: "bound_authority", key: "TEST_BOUND_AUTHORITY_DATABASE_URL" },
     { name: "enterprise", key: "TEST_ENTERPRISE_DATABASE_URL" },
     { name: "startup", key: "TEST_ENTERPRISE_STARTUP_DATABASE_URL" },
+    { name: "runtime", key: "TEST_ENTERPRISE_RUNTIME_DATABASE_URL" },
   ].map(item => ({
     ...item, database: `pixeloffice_${item.name}_test_${nonce}`,
     role: `po_${item.name}_${nonce}`, pass: password(),
@@ -103,7 +104,7 @@ async function main() {
         await client.query(`ALTER ROLE ${ident(d.role)} IN DATABASE ${ident(d.database)} SET search_path TO ${ident(d.role)}, pg_temp`);
         await client.query(`ALTER ROLE ${ident(alternate.role)} IN DATABASE ${ident(d.database)} SET search_path TO ${ident(d.role)}, pg_temp`);
       }
-      if (d.name === "enterprise" || d.name === "startup") {
+      if (d.name === "enterprise" || d.name === "startup" || d.name === "runtime") {
         await client.query(`CREATE SCHEMA ${ident(d.role)} AUTHORIZATION ${ident(d.role)}`);
       }
     });

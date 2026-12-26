@@ -22,8 +22,10 @@ it("returns an exact restored-page decision privately and never relabels an exis
       await room.onJoin(client, { name: peer.sessionId, department: "Design", avatarId: "ruby" });
       peer.send.mockClear();
     }
+    room.clock.tick();
+    for (const peer of peers) peer.send.mockClear();
     room["handleCallInvite"](alice, { to: "answer", kind: "video" });
-    const first = container.calls.callOf("caller")!;
+    const first = room["calls"].callOf("caller")!;
     const current = { callId: first.id, membership: first.participants.get("caller")! };
     // Caller never observed the first roster, restored and clicked a different action.
     a.send.mockClear();
@@ -36,7 +38,7 @@ it("returns an exact restored-page decision privately and never relabels an exis
     expect(c.send).not.toHaveBeenCalled();
     room["handleCallLeave"](alice, current);
     room["handleCallInvite"](alice, { ...command, operationId: 2, to: "answer", kind: "audio" });
-    const next = container.calls.callOf("caller")!;
+    const next = room["calls"].callOf("caller")!;
     const latest = (peer: typeof a) =>
       peer.send.mock.calls.filter(([type]) => type === S2C.CALL_STATE).at(-1)![1] as CallStateS2C;
     expect(latest(a)).toMatchObject({ pageGeneration: 1, operationId: 2, kind: "audio", callId: next.id });
@@ -71,12 +73,14 @@ it("keeps a third party invitation available for an explicit retry after a misse
       room.clients.push(client);
       await room.onJoin(client, { name: client.sessionId, department: "Design", avatarId: "ruby" });
     }
+    room.clock.tick();
+    for (const peer of peers) peer.send.mockClear();
     room["handleCallInvite"](alice, { to: "restored", kind: "video" });
-    const prior = container.calls.callOf("first")!;
+    const prior = room["calls"].callOf("first")!;
     room["handleCallAnswer"](bob, { callId: prior.id, answer: "accept" });
     const current = { callId: prior.id, membership: prior.participants.get("restored")! };
     room["handleCallInvite"](carol, { to: "restored", kind: "audio" });
-    const incoming = container.calls.callOf("new")!;
+    const incoming = room["calls"].callOf("new")!;
     const retry = { callId: incoming.id, from: "new", kind: "audio" };
     const answer = { callId: incoming.id, answer: "accept" as const, pageGeneration: 1, operationId: 1, expected: null };
     for (const peer of peers) peer.send.mockClear();
@@ -86,13 +90,13 @@ it("keeps a third party invitation available for an explicit retry after a misse
     }]]);
     expect(a.send).not.toHaveBeenCalled();
     expect(c.send).not.toHaveBeenCalled();
-    expect(container.calls.callOf("restored")).toBe(prior);
+    expect(room["calls"].callOf("restored")).toBe(prior);
     room["handleCallLeave"](bob, current);
-    expect(container.calls.callOf("restored")).toBeUndefined();
+    expect(room["calls"].callOf("restored")).toBeUndefined();
     expect(incoming.invites.get("restored")).toBe("new");
     expect(incoming.participants.has("restored")).toBe(false);
     room["handleCallAnswer"](bob, { ...answer, operationId: 2 });
-    expect(container.calls.callOf("restored")).toBe(incoming);
+    expect(room["calls"].callOf("restored")).toBe(incoming);
     expect(b.send).toHaveBeenCalledWith(S2C.CALL_STATE,
       expect.objectContaining({ callId: incoming.id, pageGeneration: 1, operationId: 2 }));
     expect(incoming.invites.size).toBe(0);
@@ -164,7 +168,7 @@ it("relays only current call admissions and cannot leave a replacement membershi
     room["handleRtcSignal"](alice, packet);
     room["handleCallLeave"](bob, { callId, membership: toMembership });
     expect(b.send).not.toHaveBeenCalled();
-    expect(container.calls.callOf("bob")?.id).toBe(callId);
+    expect(room["calls"].callOf("bob")?.id).toBe(callId);
     room["handleRtcSignal"](alice, { to: "bob", data });
     expect(b.send).toHaveBeenCalledWith(S2C.RTC_SIGNAL, {
       from: "alice", callId, fromMembership, toMembership: current, data,
@@ -172,7 +176,7 @@ it("relays only current call admissions and cannot leave a replacement membershi
     vi.spyOn(room["actionBuckets"].get("bob")!, "tryRemove").mockReturnValue(false);
     room["handleCallLeave"](bob, { callId, membership: current });
     room["handleCallLeave"](bob, { callId, membership: current });
-    expect(container.calls.callOf("bob")).toBeUndefined();
+    expect(room["calls"].callOf("bob")).toBeUndefined();
     expect(b.send.mock.calls.filter(([t]) => t === S2C.CALL_ENDED)).toHaveLength(1);
   } finally {
     for (const client of [alice, bob, carol]) room.onLeave(client);

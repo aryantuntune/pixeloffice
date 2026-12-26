@@ -13,6 +13,8 @@
 
 import Phaser from "phaser";
 import { createFloorLayer, floorKeys, floorTiles } from "./floor-tiles";
+import { signPlanner } from "./room-signs";
+import { wallFinish } from "./wall-faces";
 import { InteractionPrompts } from "../interactions";
 import type { DisplayFloor } from "../floor-display";
 import type { FloorFrame } from "../floor-view";
@@ -277,32 +279,33 @@ export class OfficeScene extends Phaser.Scene {
       }));
     }
 
-    // Area labels: pixel-font styling (caps, letter-spacing, outline).
+    // Static, floor-bound signs: nearer the top edge where space permits.
+    const signAt = signPlanner(this.map, this.portals);
     for (const a of this.map.areas) {
+      const title = a.name.toUpperCase();
+      const length = Math.max(2, Math.floor((a.w * TILE - 10) / 8.5));
       const label = this.add.text(
         (a.x + a.w / 2) * TILE,
         (a.y + 0.45) * TILE,
-        a.name.toUpperCase(),
+        title.length > length ? title.slice(0, length - 1) + "…" : title,
         {
           fontFamily: "monospace",
           fontSize: "12px",
-          color: "#eef2f6",
-          stroke: "#11151b",
-          strokeThickness: 3,
+          color: "#24332e",
+          backgroundColor: "#e9e4ce",
+          padding: { x: 5, y: 2 },
         },
       );
-      label.setLetterSpacing?.(2);
-      label.setOrigin(0.5, 0.5).setAlpha(0.62).setDepth(DEPTH_AREA_LABEL);
+      label.setLetterSpacing?.(0.8);
+      const point = signAt(a, label.width);
+      if (!point) { label.destroy(); continue; }
+      label.setPosition(point.x, point.y).setOrigin(0.5, 0.5).setDepth(DEPTH_AREA_LABEL);
       this.track(label);
     }
 
-    // Walls. Outer north wall tiles (y === 0, excluding corners) deterministically
-    // become windows showing the sky — a few, not all, to keep it charming.
-    const lastX = this.map.width - 1;
+    const finish = wallFinish(this.map);
     for (const w of this.map.walls) {
-      const northOuter = w.y === 0 && w.x > 1 && w.x < lastX - 1;
-      const isWindow = northOuter && (w.x * 7 + w.y * 13) % 3 === 0;
-      const tex = isWindow ? TEX.wallWindow : TEX.wall;
+      const tex = finish(w.x, w.y);
       this.track(this.add.image(w.x * TILE, w.y * TILE, tex).setOrigin(0, 0).setDepth(DEPTH_WALL));
     }
 
@@ -330,7 +333,7 @@ export class OfficeScene extends Phaser.Scene {
     // the player can see where the inter-floor link is even if no elevator
     // furniture was seeded there. Walking onto it is a normal MOVE; the SERVER
     // performs the floor change (human agency — the game decides no floor logic).
-    this.drawPortalPads();
+    this.drawPortalPads(signAt);
 
     // Drive the cheap 2-frame glow flicker on a slow shared timer.
     if (this.flickerPieces.length) {
@@ -344,7 +347,7 @@ export class OfficeScene extends Phaser.Scene {
   }
 
   /** Draw a subtle glowing pad marker on each portal tile (under furniture). */
-  private drawPortalPads(): void {
+  private drawPortalPads(signAt: ReturnType<typeof signPlanner>): void {
     for (const p of this.portals) {
       const g = this.add.graphics();
       const cx = p.x * TILE + TILE / 2;
@@ -355,6 +358,16 @@ export class OfficeScene extends Phaser.Scene {
       g.strokeCircle(cx, cy, TILE * 0.42);
       g.setDepth(DEPTH_RUG); // above the floor, below furniture/avatars
       this.track(g);
+      // Real destination data only. A compact static enamel sign sits near
+      // the lift; it never creates a hotspot, changes movement, or covers a person.
+      const title = p.label || p.toFloorId;
+      const short = title.length > 23 ? title.slice(0, 22) + "…" : title;
+      const label = this.add.text(0, 0, short, { fontFamily: "sans-serif", fontSize: "10px",
+        color: "#fff8df", backgroundColor: "#375249", padding: { x: 4, y: 2 } });
+      const x = Math.max(0, p.x - 3), y = Math.max(0, p.y - 1);
+      const point = signAt({ x, y, w: Math.min(7, this.map.width - x), h: Math.min(3, this.map.height - y) }, label.width);
+      if (!point) label.destroy();
+      else this.track(label.setPosition(point.x,point.y).setOrigin(.5,.5).setDepth(DEPTH_AREA_LABEL));
     }
   }
 
@@ -757,7 +770,9 @@ export class OfficeScene extends Phaser.Scene {
       a.walking = false;
       a.stepTween?.stop();
       a.stepTween = undefined;
-      this.applyFacing(a);
+      // The stop may arrive before our interpolation finishes. Settle at
+      // the already committed tile, not partway through the previous step.
+      this.placeInstant(a, x, y);
       return;
     }
 

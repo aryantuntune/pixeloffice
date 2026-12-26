@@ -40,8 +40,10 @@ function positive(value: unknown): value is number {
 export interface CallServiceDeps {
   /** Hard participant cap. LiveKit configured => 12, P2P mesh => 4. */
   maxParticipants?: number;
-  /** Injected for deterministic tests; defaults to a monotonic counter + random suffix. */
+  /** Injected for deterministic tests; defaults to a process-wide opaque UUID. */
   newId?: () => string;
+  /** Current welcomed, attached, unexpired human within this exact office room. */
+  eligible?: (sessionId: string) => boolean;
 }
 
 function emptyEffect(): CallEffect {
@@ -64,12 +66,15 @@ export class CallService {
   private readonly maxParticipants: number;
   private readonly newIdFn: () => string;
   private readonly calls = new Map<string, CallSession>();
-  private idCounter = 0;
+  private readonly eligible: (sessionId: string) => boolean;
 
   constructor(deps?: CallServiceDeps) {
     this.maxParticipants = deps?.maxParticipants ?? 4;
-    this.newIdFn = deps?.newId ?? (() => `call_${++this.idCounter}_${Math.random().toString(36).slice(2, 8)}`);
+    this.newIdFn = deps?.newId ?? (() => `call_${randomUUID()}`);
+    this.eligible = deps?.eligible ?? (() => true);
   }
+
+  clear(): void { this.calls.clear(); }
 
   get(callId: string): CallSession | undefined {
     return this.calls.get(callId);
@@ -88,6 +93,7 @@ export class CallService {
    * roster. Only an actual new admission may acknowledge permission to capture.
    * Existing members adding someone to a call receive a decision instead. */
   perform(session: string, input: CallCommand, action: () => CallEffect, answering?: string): CallTransition {
+    if (!this.eligible(session)) return { effect: emptyEffect() };
     const { operationId, pageGeneration, expected } = input;
     if (operationId === undefined) {
       const prior = this.callOf(session)?.participants.get(session);
@@ -105,7 +111,7 @@ export class CallService {
     if (!matches) {
       const destination = answering && this.calls.get(answering);
       const from = destination && destination.invites.get(session);
-      const retry = destination && from && destination.participants.has(from)
+      const retry = destination && from && destination.participants.has(from) && this.eligible(from)
         ? { callId: destination.id, kind: destination.kind, from } : undefined;
       return { effect: emptyEffect(), decision: {
         ...(retry && { retry }),
@@ -123,7 +129,7 @@ export class CallService {
   }
 
   sharesCall(a: string, b: string): boolean {
-    if (!a || !b || a === b) return false;
+    if (!a || !b || a === b || !this.eligible(a) || !this.eligible(b)) return false;
     for (const call of this.calls.values()) {
       if (call.participants.has(a) && call.participants.has(b)) {
         return true;
@@ -135,7 +141,7 @@ export class CallService {
   /** Legacy signaling can only prove current co-membership. A modern signal
    * must match both admissions, including when a session rejoins the same call. */
   relay(from: string, message: RtcSignalC2S): RtcSignalS2C | undefined {
-    if (!from || from === message.to || !message.to) return;
+    if (!from || from === message.to || !message.to || !this.eligible(from) || !this.eligible(message.to)) return;
     const call = this.callOf(from);
     if (!call || (message.callId !== undefined && call.id !== message.callId)) return;
     const sender = call.participants.get(from);
@@ -169,7 +175,8 @@ export class CallService {
   }
 
   invite(from: string, to: string, kind: RtcCallKind): CallEffect {
-    if (!from || !to || from === to) return emptyEffect();
+    if (!from || !to || from === to || !this.eligible(from)) return emptyEffect();
+    if (!this.eligible(to)) return { ...emptyEffect(), notice: [{ to: from, kind: "unavailable" }] };
 
     const existingCall = this.callOf(from);
     if (existingCall) {
@@ -209,7 +216,7 @@ export class CallService {
 
   answer(session: string, callId: string, answer: CallAnswer): CallEffect {
     const call = this.calls.get(callId);
-    if (!call || !call.invites.has(session)) {
+    if (!call || !call.invites.has(session) || !this.eligible(session)) {
       return emptyEffect();
     }
 
@@ -228,9 +235,21 @@ export class CallService {
       return mergeEffects(effect, teardown);
     }
 
+    // Refuse stale sponsorship and a full destination before altering any
+    // existing seat. Room joins can consume pending invitations' capacity.
+    const inviter = call.invites.get(session)!;
+    if (!call.participants.has(inviter) ||
+        [...call.participants.keys()].some(id => !this.eligible(id))) {
+      return this.cancelInvite(call, session, "unavailable");
+    }
+    const currentCall = this.callOf(session);
+    if (currentCall === call) return emptyEffect(); // no replacement admission
+    if (call.participants.size >= this.maxParticipants) {
+      return this.cancelInvite(call, session, "full");
+    }
+
     if (answer === "switch") {
       let effect = emptyEffect();
-      const currentCall = this.callOf(session);
       if (currentCall) {
         effect = mergeEffects(effect, this.leave(session, currentCall.id));
       }
@@ -240,50 +259,51 @@ export class CallService {
     }
 
     if (answer === "merge") {
-      const currentCall = this.callOf(session);
-      if (!currentCall) {
-        // Not in another call -> accept normally
-        call.invites.delete(session);
-        call.participants.set(session, randomUUID());
-        return { ...emptyEffect(), updated: [callId] };
-      }
+      // The successful legacy direct-call merge is still a separate consent
+      // problem (#96). Never turn an invalid/over-capacity merge into Accept or
+      // Switch, or transfer an already-retired connection.
+      if (!currentCall) return this.cancelInvite(call, session, "unavailable");
+      const merged = new Set([...currentCall.participants.keys(), ...call.participants.keys()]);
+      if (merged.size > this.maxParticipants) return this.cancelInvite(call, session, "full");
+      if ([...merged].some(id => !this.eligible(id))) return this.cancelInvite(call, session, "unavailable");
 
-      if (currentCall.participants.size + call.participants.size > this.maxParticipants) {
-        // Fall back to switch + notice full
-        const switchEffect = this.answer(session, callId, "switch");
-        return mergeEffects(switchEffect, {
-          ...emptyEffect(),
-          notice: [{ to: session, kind: "full" }],
-        });
-      }
-
-      // Merge call into currentCall
+      // Merge actual participants only: an offer to the retiring call's
+      // audience is not an invitation to the surviving call. Cancel each old
+      // ring using the original ID; a fresh invitation must be explicit.
       call.invites.delete(session);
+      const effect = emptyEffect();
+      for (const invitee of call.invites.keys()) {
+        effect.ended.push({ to: invitee, callId: call.id, reason: "cancelled" });
+      }
       for (const p of call.participants.keys()) {
+        // A moved real participant receives the new membership via state, not
+        // a same-ID cancellation of their resolved survivor invitation.
         currentCall.invites.delete(p);
         currentCall.participants.set(p, randomUUID());
       }
-      for (const [inv, from] of call.invites) {
-        if (!currentCall.participants.has(inv) && currentCall.participants.size + currentCall.invites.size < this.maxParticipants) {
-          currentCall.invites.set(inv, from);
+      // Preserve only independent, live survivor offers that still fit. A
+      // recipient offered both IDs has ambiguous visible ring ownership (the
+      // legacy UI displays one); cancel both rather than silently re-ring.
+      let free = this.maxParticipants - currentCall.participants.size;
+      for (const [invitee, sponsor] of currentCall.invites) {
+        if (call.invites.has(invitee) || !this.eligible(invitee) ||
+            !currentCall.participants.has(sponsor) || !this.eligible(sponsor) || free <= 0) {
+          currentCall.invites.delete(invitee);
+          effect.ended.push({ to: invitee, callId: currentCall.id, reason: "cancelled" });
+        } else {
+          free--;
         }
       }
 
       this.calls.delete(call.id);
-      const rooms = call.roomKey ? [call.roomKey] : [];
-
-      return {
-        ...emptyEffect(),
-        updated: [currentCall.id],
-        rooms,
-      };
+      effect.updated.push(currentCall.id);
+      if (call.roomKey) effect.rooms.push(call.roomKey);
+      return effect;
     }
 
-    // answer === "accept"
-    const currentCall = this.callOf(session);
-    if (currentCall) {
-      return this.answer(session, callId, "switch");
-    }
+    // Accept is valid only while idle; only an explicit Switch can retire
+    // the old seat. Modern stale expectations are handled by perform().
+    if (currentCall) return this.cancelInvite(call, session, "unavailable");
 
     call.invites.delete(session);
     call.participants.set(session, randomUUID());
@@ -293,13 +313,32 @@ export class CallService {
     };
   }
 
+  private cancelInvite(call: CallSession, session: string, reason: "full" | "unavailable"): CallEffect {
+    // Clear a declined stale/full offer so the inviter can issue a new one.
+    // Never retire the requesting actor's prior admission; ordinary empty
+    // destination-call cleanup still applies.
+    call.invites.delete(session);
+    const effect: CallEffect = {
+      ...emptyEffect(), updated: [call.id],
+      ended: [{ to: session, callId: call.id, reason: "cancelled" }],
+      notice: [{ to: session, kind: reason }],
+    };
+    return mergeEffects(effect, this.checkTeardown(call));
+  }
+
   join(session: string, callId: string): CallEffect {
+    if (!this.eligible(session)) return emptyEffect();
     const call = this.calls.get(callId);
     if (!call || call.roomKey === null) {
       return { ...emptyEffect(), notice: [{ to: session, kind: "unavailable" }] };
     }
 
     if (call.participants.has(session)) return emptyEffect();
+    // Do not admit into a stale room call before the normal expiry/leave
+    // sweep has reconciled its membership. The session's current call stays.
+    if ([...call.participants.keys()].some(id => !this.eligible(id))) {
+      return { ...emptyEffect(), notice: [{ to: session, kind: "unavailable" }] };
+    }
     if (call.participants.size >= this.maxParticipants) {
       return { ...emptyEffect(), notice: [{ to: session, kind: "full" }] };
     }
@@ -321,11 +360,13 @@ export class CallService {
   }
 
   startRoomCall(session: string, roomKey: string, kind: RtcCallKind, occupants: string[]): CallEffect {
+    if (!this.eligible(session)) return emptyEffect();
+    if (this.maxParticipants < 2) return { ...emptyEffect(), notice: [{ to: session, kind: "full" }] };
     if (this.roomCall(roomKey)) {
       return { ...emptyEffect(), notice: [{ to: session, kind: "unavailable" }] };
     }
 
-    const targets = occupants.filter((id) => id !== session);
+    const targets = [...new Set(occupants.filter(id => id !== session && this.eligible(id)))];
     if (targets.length === 0) {
       return { ...emptyEffect(), notice: [{ to: session, kind: "unavailable" }] };
     }
@@ -377,6 +418,13 @@ export class CallService {
       ...emptyEffect(),
       ended: [{ to: session, callId, reason: "left", membership: current }],
     };
+    // A sponsor's ordinary Leave or Switch invalidates their pending offers
+    // just as disconnect does; never keep a ring after its admission retires.
+    for (const [invitee, sponsor] of call.invites) {
+      if (sponsor !== session) continue;
+      call.invites.delete(invitee);
+      effect.ended.push({ to: invitee, callId, reason: "cancelled" });
+    }
 
     if (call.participants.size > 0 || call.invites.size > 0) {
       effect.updated.push(callId);

@@ -77,12 +77,12 @@ export const FURNITURE_SPECS: Record<FurnitureKind, FurnSpec> = {
     draw(ctx, W, H) {
       transparent(ctx, W, H);
       // Meeting table: wood slab with a darker rim + legs.
-      outlineRect(ctx, 3, 7, W - 6, H - 16, "#5a3d26"); // rim
-      px(ctx, 5, 9, W - 10, H - 20, "#7d5536"); // inner top
-      px(ctx, 6, 10, W - 12, 3, "#9c6b45"); // sheen
+      outlineRect(ctx, 3, 7, W - 6, H - 16, "#684c39"); // rim
+      px(ctx, 5, 9, W - 10, H - 20, "#9b7352"); // inner top
+      px(ctx, 6, 10, W - 12, 3, "#c29b70"); // sheen
       // Legs.
-      px(ctx, 8, H - 11, 4, 8, "#5a3d26");
-      px(ctx, W - 12, H - 11, 4, 8, "#5a3d26");
+      px(ctx, 8, H - 11, 4, 8, "#684c39");
+      px(ctx, W - 12, H - 11, 4, 8, "#684c39");
       // Documents + a coffee cup scattered on top.
       px(ctx, 12, 13, 8, 6, "#e8e2d4");
       px(ctx, 13, 14, 6, 1, "#bcb4a2");
@@ -97,21 +97,30 @@ export const FURNITURE_SPECS: Record<FurnitureKind, FurnSpec> = {
     h: 1,
     draw(ctx, W, H) {
       transparent(ctx, W, H);
-      outlineRect(ctx, 1, 4, W - 2, H - 6, "#5a6e8c"); // body
-      px(ctx, 3, 5, W - 6, 5, "#6c82a4"); // backrest
-      px(ctx, 3, 5, W - 6, 1, "#83a0c4"); // back sheen
+      outlineRect(ctx, 1, 4, W - 2, H - 6, "#405c4f"); // body
+      px(ctx, 3, 5, W - 6, 5, "#698274"); // backrest
+      px(ctx, 3, 5, W - 6, 1, "#9cae92"); // back sheen
       // Cushions with seams.
       const seats = Math.max(1, Math.floor((W - 6) / 18));
       const sw = Math.floor((W - 8) / seats);
       for (let i = 0; i < seats; i++) {
         const sx = 4 + i * sw;
-        outlineRect(ctx, sx, 11, sw - 2, H - 16, "#7990b2");
-        px(ctx, sx + 2, 12, sw - 5, 1, "#93a9c8"); // cushion sheen
-        px(ctx, sx + sw - 2, 12, 1, H - 18, "#566a88"); // seam shadow
+        outlineRect(ctx, sx, 11, sw - 2, H - 16, "#819883");
+        px(ctx, sx + 2, 12, sw - 5, 1, "#afbd9f"); // cushion sheen
+        px(ctx, sx + sw - 2, 12, 1, H - 18, "#5b7563"); // seam shadow
+      }
+      // A seat reads as upholstered, not a rack: short timber feet and a
+      // folded ochre cushion on the window end.
+      px(ctx, 6, H - 4, 4, 3, "#574a37");
+      px(ctx, W - 10, H - 4, 4, 3, "#574a37");
+      if (W >= 48) {
+        px(ctx, 8, 10, 12, 9, "#a98451");
+        px(ctx, 9, 10, 10, 1, "#d9b77c");
+        px(ctx, 10, 14, 8, 1, "#c7a469");
       }
       // Armrests.
-      px(ctx, 1, 6, 3, H - 9, "#485970");
-      px(ctx, W - 4, 6, 3, H - 9, "#485970");
+      px(ctx, 1, 6, 3, H - 9, "#3c594c");
+      px(ctx, W - 4, 6, 3, H - 9, "#3c594c");
     },
   },
   plant: {
@@ -125,22 +134,29 @@ export const FURNITURE_SPECS: Record<FurnitureKind, FurnSpec> = {
       px(ctx, cx - 5, H - 10, 10, 2, "#b87248"); // rim
       px(ctx, cx - 4, H - 8, 2, 5, "#b5774f"); // pot highlight
       // Foliage: two leaf shapes (rounded clump + pointed sprigs).
-      ctx.fillStyle = "#2f8a47";
+      ctx.fillStyle = "#3e654d";
       ctx.beginPath();
       ctx.arc(cx, H - 16, 9, 0, Math.PI * 2);
       ctx.fill();
-      ctx.fillStyle = "#3fa258";
+      ctx.fillStyle = "#587b53";
       ctx.beginPath();
       ctx.arc(cx - 5, H - 14, 5, 0, Math.PI * 2);
       ctx.fill();
       ctx.beginPath();
       ctx.arc(cx + 5, H - 15, 5, 0, Math.PI * 2);
       ctx.fill();
+      // Separate fronds on one stem: a recognisable upright silhouette at
+      // one tile, with the sun on the upper-left leaves and a visible clay pot.
+      px(ctx, cx - 1, H - 25, 2, 13, "#395742");
+      for (const [dx, dy, length] of [[-8, -24, 7], [2, -22, 8], [-9, -18, 8], [1, -16, 9]]) {
+        px(ctx, cx + dx, H + dy, length, 3, "#6f8b58");
+        px(ctx, cx + dx + 1, H + dy - 1, length - 2, 1, "#9cac73");
+      }
       // Pointed leaf sprigs (the second shape).
-      px(ctx, cx - 1, H - 27, 2, 6, "#46b562");
-      px(ctx, cx - 6, H - 23, 2, 5, "#3fa258");
-      px(ctx, cx + 4, H - 24, 2, 5, "#3fa258");
-      px(ctx, cx - 3, H - 18, 3, 3, "#52c272"); // leaf highlight
+      px(ctx, cx - 1, H - 27, 2, 6, "#73905c");
+      px(ctx, cx - 6, H - 23, 2, 5, "#587b53");
+      px(ctx, cx + 4, H - 24, 2, 5, "#587b53");
+      px(ctx, cx - 3, H - 18, 3, 3, "#a7b777"); // leaf highlight
       // Dark base of leaves.
       px(ctx, cx - 9, H - 13, 18, 1, "#1f5e30");
     },
@@ -213,31 +229,8 @@ export const FURNITURE_SPECS: Record<FurnitureKind, FurnSpec> = {
     h: 3,
     draw(ctx, W, H) {
       transparent(ctx, W, H);
-      // Soft round lounge rug with a fringe.
-      ctx.fillStyle = "#7a5f96";
-      ctx.beginPath();
-      ctx.ellipse(W / 2, H / 2, W / 2 - 3, H / 2 - 3, 0, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.strokeStyle = "#9c83b8";
-      ctx.lineWidth = 3;
-      ctx.beginPath();
-      ctx.ellipse(W / 2, H / 2, W / 2 - 8, H / 2 - 8, 0, 0, Math.PI * 2);
-      ctx.stroke();
-      ctx.fillStyle = "#5f4878";
-      ctx.beginPath();
-      ctx.ellipse(W / 2, H / 2, W / 2 - 14, H / 2 - 13, 0, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.fillStyle = "#8a6ea6";
-      ctx.beginPath();
-      ctx.ellipse(W / 2, H / 2, W / 2 - 20, H / 2 - 18, 0, 0, Math.PI * 2);
-      ctx.fill();
-      // Fringe ticks around the perimeter.
-      ctx.fillStyle = "#9c83b8";
-      for (let a = 0; a < Math.PI * 2; a += Math.PI / 16) {
-        const ex = W / 2 + Math.cos(a) * (W / 2 - 1);
-        const ey = H / 2 + Math.sin(a) * (H / 2 - 1);
-        ctx.fillRect(Math.round(ex), Math.round(ey), 1, 1);
-      }
+      wovenRug(ctx, W, H);
+
     },
   },
   "door-mat": {
@@ -296,7 +289,7 @@ export const FURNITURE_SPECS: Record<FurnitureKind, FurnSpec> = {
 
       // Red Coffee Mug
       outlineRect(ctx, 4, H - 6, 4, 4, "#d32f2f");
-      px(ctx, 5, H - 5, 2, 2, "#5a3d26"); // coffee inside
+      px(ctx, 5, H - 5, 2, 2, "#684c39"); // coffee inside
       px(ctx, 8, H - 5, 1, 2, "#d32f2f"); // handle
 
       // Computer Tower (beside desk)
@@ -311,7 +304,7 @@ export const FURNITURE_SPECS: Record<FurnitureKind, FurnSpec> = {
     draw(ctx, W, H) {
       transparent(ctx, W, H);
       // Warm oak wood desk top
-      outlineRect(ctx, 1, 7, W - 2, H - 11, "#c3a07e");
+      outlineRect(ctx, 1, 7, W - 2, H - 11, "#b9936b");
       px(ctx, 2, 8, W - 4, 1, "#d9bda3"); // sheen
       px(ctx, 2, H - 6, W - 4, 2, "#967554"); // apron shadow
 
@@ -443,7 +436,7 @@ export const FURNITURE_SPECS: Record<FurnitureKind, FurnSpec> = {
       // Minimalist circular wooden stool/chair
       outlineRect(ctx, cx - 6, 4, 12, 2, "#4a3f35"); // low wood back outline
       px(ctx, cx - 1, 6, 2, 6, "#7c848e"); // back support bar
-      outlineRect(ctx, cx - 7, 12, 14, 5, "#c3a07e", "#5c4e43"); // round wood seat
+      outlineRect(ctx, cx - 7, 12, 14, 5, "#b9936b", "#5c4e43"); // round wood seat
       px(ctx, cx - 5, 13, 10, 1, "#d9bda3"); // seat sheen
       px(ctx, cx - 1, 17, 2, 8, "#7c848e"); // post
       px(ctx, cx - 6, H - 4, 12, 2, "#4a4f59"); // base
@@ -497,7 +490,7 @@ export const FURNITURE_SPECS: Record<FurnitureKind, FurnSpec> = {
     draw(ctx, W, H) {
       transparent(ctx, W, H);
       // Wooden rail frame.
-      outlineRect(ctx, 0, 2, W, H - 4, "#5a3d26", "#362214");
+      outlineRect(ctx, 0, 2, W, H - 4, "#684c39", "#362214");
       // Green felt playfield.
       outlineRect(ctx, 3, 5, W - 6, H - 10, "#11623a", "#0a3f25");
       // Six pockets (4 corners + 2 mid long-rail).
@@ -571,7 +564,7 @@ export const FURNITURE_SPECS: Record<FurnitureKind, FurnSpec> = {
     draw(ctx, W, H) {
       transparent(ctx, W, H);
       // Dark wood shelf frame
-      outlineRect(ctx, 1, 0, W - 2, H - 2, "#5a3d26", "#362214");
+      outlineRect(ctx, 1, 0, W - 2, H - 2, "#684c39", "#362214");
       // Shelf slats
       px(ctx, 2, 10, W - 4, 1, "#362214");
       px(ctx, 2, 20, W - 4, 1, "#362214");
@@ -582,7 +575,7 @@ export const FURNITURE_SPECS: Record<FurnitureKind, FurnSpec> = {
       px(ctx, 8, 3, 2, 7, "#ffeb60"); // yellow
       px(ctx, 11, 4, 2, 6, "#3ecf6e"); // green
 
-      px(ctx, 3, 13, 2, 7, "#8a52d8"); // purple
+      px(ctx, 3, 13, 2, 7, "#b17457"); // purple
       px(ctx, 6, 13, 2, 7, "#f5a623"); // orange
       // Leaning books
       px(ctx, 9, 14, 2, 6, "#4a90e2");
@@ -596,23 +589,23 @@ export const FURNITURE_SPECS: Record<FurnitureKind, FurnSpec> = {
       transparent(ctx, W, H);
       const cx = Math.floor(W / 2);
       const cy = Math.floor(H / 2) + 2;
-      // Cozy rounded beanbag in purple
-      ctx.fillStyle = "#8a52d8";
+      // Burnished terracotta lounge cushion
+      ctx.fillStyle = "#b17457";
       ctx.beginPath();
       ctx.arc(cx, cy, 10, 0, Math.PI * 2);
       ctx.fill();
-      ctx.strokeStyle = "#5f339c";
+      ctx.strokeStyle = "#79533f";
       ctx.stroke();
 
       // Top light sheen
-      ctx.fillStyle = "#a877ee";
+      ctx.fillStyle = "#d19b72";
       ctx.beginPath();
       ctx.arc(cx - 3, cy - 3, 4, 0, Math.PI * 2);
       ctx.fill();
 
       // Creases
-      px(ctx, cx - 6, cy + 3, 3, 1, "#5f339c");
-      px(ctx, cx + 4, cy + 2, 2, 1, "#5f339c");
+      px(ctx, cx - 6, cy + 3, 3, 1, "#79533f");
+      px(ctx, cx + 4, cy + 2, 2, 1, "#79533f");
     },
   },
   "whiteboard": {
@@ -767,7 +760,7 @@ function table(c: Pen, w: number, h: number) {
     px(c, x, h - 9, 4, 7, "#412c20");
     px(c, x + 1, h - 7, 2, 4, "#735038");
   }
-  outlineRect(c, 2, 5, w - 4, h - 11, "#5a3d26");
+  outlineRect(c, 2, 5, w - 4, h - 11, "#684c39");
   px(c, 3, 6, w - 6, h - 15, "#a57149");
   px(c, 4, 6, w - 8, 2, "#bf885c");
   px(c, 5, 9, w - 10, h - 20, "#855a3a");
@@ -785,6 +778,27 @@ function table(c: Pen, w: number, h: number) {
   outlineRect(c, x, 12, 6, 6, "#e7eef2");
   px(c, x + 1, 13, 4, 3, "#8c573c");
   px(c, x + 6, 13, 2, 3, "#dddeda");
+}
+
+/** A flat woven rug, including a long narrow landing runner. Only darken
+ * edges; the middle stays quiet under avatars, seats and coffee tables. */
+function wovenRug(c: Pen, w: number, h: number) {
+  const runner = h >= 1.5 * w;
+  const field = runner ? "#ac7958" : "#7c917b";
+  const hem = runner ? "#795d49" : "#566f5c";
+  px(c, 3, 3, w - 6, h - 6, hem);
+  px(c, 5, 5, w - 10, h - 10, field);
+  for (const y of [7, h - 10]) {
+    px(c, 6, y, w - 12, 2, "#c0ac86");
+    for (let x = 8; x < w - 8; x += 7) px(c, x, y + 2, 2, 1, hem);
+  }
+  for (let x = 6; x < w - 5; x += 5) {
+    px(c, x, 1, 2, 2, "#b9a88b"); px(c, x, h - 3, 2, 2, "#b9a88b");
+  }
+  for (let y = 13; y < h - 13; y += 9) {
+    const offset = (y % 2) * 5;
+    for (let x = 10 + offset; x < w - 8; x += 15) px(c, x, y, 3, 1, runner ? "#b58662" : "#889980");
+  }
 }
 
 function counter(c: Pen, w: number, h: number) {
@@ -903,16 +917,7 @@ export function paintFurniture(c: Pen, kind: FurnitureKind, w: number, h: number
         return;
       }
       break;
-    case "rug":
-      if (w === 1 || h === 1) {
-        outlineRect(c, 2, 2, W - 4, H - 4, "#7a5f96", "#503d67");
-        outlineRect(c, 6, 6, W - 12, H - 12, "#664e81", "#b295d2");
-        for (let x = 12; x <= W - 12; x += 12) {
-          for (let y = 12; y <= H - 12; y += 12) px(c, x - 1, y - 1, 3, 3, "#a88ac3");
-        }
-        return;
-      }
-      break;
+    case "rug": return wovenRug(c, W, H);
   }
   // These drawers scale panel spans, repeated slats or safe ellipse radii.
   spec.draw(c, W, H, glow);

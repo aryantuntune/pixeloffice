@@ -89,108 +89,51 @@ function footer(): string {
   `;
 }
 
+/** The illustrated plates are concept art, never a live roster or an office screenshot. */
 function landing(): string {
   return `
-    ${nav()}
-    <main class="public-main">
-      <section class="public-hero">
-        <div class="public-hero-copy">
-          <h1>Pixel Office</h1>
-          <p>
-            A multiplayer virtual office where presence, meetings, and hallway moments
-            feel alive without turning work into surveillance.
-          </p>
-          <div class="public-actions">
-            <a class="public-primary" href="/app">Enter office</a>
-            <a class="public-secondary" href="/studio">Open Map Studio</a>
+    <div class="po-entry">
+      <a class="po-skip" href="#office-intro">Skip to content</a>
+      <header class="po-nav po-wrap">
+        <a class="po-brand" href="/" aria-label="Pixel Office home"><i class="po-mark" aria-hidden="true"></i>Pixel Office</a>
+        <nav aria-label="Main navigation">
+          <a class="po-nav-link" href="#field-guide">Field guide</a>
+          <a class="po-nav-link po-nav-studio" href="#studio-note"><span>Map </span>Studio</a>
+          <a class="po-button po-button-small" href="/app">Enter Office <span class="po-arrow" aria-hidden="true"></span></a>
+        </nav>
+      </header>
+      <main id="office-intro">
+        <section class="po-hero po-wrap" aria-labelledby="po-welcome">
+          <div class="po-intro">
+            <p class="po-kicker"><span class="po-key" aria-hidden="true"></span> A virtual workplace</p>
+            <h1 id="po-welcome">A little closer,<br/><em>even apart.</em></h1>
+            <p class="po-lead">Find your teammates, join a meeting, or catch up over coffee in a shared pixel office. You choose when to connect.</p>
+            <a class="po-button" href="/app">Enter Office <span class="po-arrow" aria-hidden="true"></span></a>
           </div>
-          <div class="public-signal-row" aria-label="Presence signals">
-            <span><b></b>Available</span>
-            <span><b></b>In meeting</span>
-            <span><b></b>Focus</span>
-          </div>
-        </div>
-        <div class="public-hero-stage" aria-label="Pixel Office product preview">
-          <div class="stage-orbit orbit-a">Focus</div>
-          <div class="stage-orbit orbit-b">Join</div>
-          <div class="stage-orbit orbit-c">Coffee</div>
-          <figure class="public-product-frame">
-            <img src="${HERO}" alt="Pixel Office virtual workspace with teammates, meeting rooms, desks, lounge games, and social areas" />
+          <figure class="po-plate">
+            <div class="po-image"><img src="${GOLDEN_HOUR}" alt="An illustrated cutaway of a timber office with glass meeting rooms and a lounge at sunset." fetchpriority="high" /></div>
+            <figcaption><span><b>01</b> The office at golden hour</span><span>Concept illustration</span></figcaption>
           </figure>
-          <div class="stage-card stage-card-top">
-            <span>Now</span>
-            <strong>Design sync in Room A</strong>
+        </section>
+        <section class="po-guide po-wrap" id="field-guide" aria-labelledby="po-guide-heading">
+          <div class="po-rule"><p class="po-kicker">Field guide / 01</p><span aria-hidden="true"></span></div>
+          <h2 id="po-guide-heading">Life around the office</h2>
+          <div class="po-guides">
+            <article><span class="po-index">01 / Presence</span><h3>Know who's around.</h3><p>See whether a teammate is available, in a meeting, or focusing before you interrupt.</p></article>
+            <article><span class="po-index">02 / Meetings</span><h3>Join on your terms.</h3><p>Choose Join when you’re ready. A meeting invitation never moves your avatar or switches on your camera.</p></article>
+            <article><span class="po-index">03 / Social spaces</span><h3>Take a break together.</h3><p>Head to a lounge for a game, or invite someone to coffee. Passing a desk doesn’t start a call.</p></article>
           </div>
-          <div class="stage-card stage-card-bottom">
-            <span>Agency</span>
-            <strong>Every move is user-clicked</strong>
-          </div>
-        </div>
-      </section>
-
-      <section class="public-feature-rail" aria-label="Product pillars">
-        <article class="feature-card feature-card-tall">
-          <span class="feature-index">01</span>
-          <h2>Presence that explains itself</h2>
-          <p>Status comes from explicit choices, calendar meetings, and session activity. The UI shows why someone is available, focused, away, or in a meeting.</p>
-        </article>
-        <article class="feature-card">
-          <span class="feature-index">02</span>
-          <h2>Meetings stay human</h2>
-          <p>Calendar events surface a Join action. Pixel Office never auto-moves an avatar or redirects someone without a click.</p>
-        </article>
-        <article class="feature-card">
-          <span class="feature-index">03</span>
-          <h2>Integrations are optional</h2>
-          <p>Google Calendar, Microsoft, greytHR, Postgres, and Redis sit behind adapters. If they are not configured, the office still runs.</p>
-        </article>
-      </section>
-
-      <section class="public-showcase public-showcase-dark">
-        <figure>
-          <img src="${WORKPLACE_MAP}" alt="Pixel Office meeting room with a visible Join action" />
-        </figure>
-        <div>
-          <h2>Meetings appear. People decide.</h2>
-          <p>
-            Google Calendar can light up the right meeting room and show a Meet link,
-            but only a user's explicit Join click seats their avatar.
-          </p>
-          <a class="public-secondary" href="/app">Try the office flow</a>
-        </div>
-      </section>
-
-      <section class="public-motion-band" aria-label="Office atmosphere">
-        <img src="${GOLDEN_HOUR}" alt="A warm pixel-art office full of presence, meetings, and lounge interactions" />
-        <div class="motion-copy">
-          <h2>Designed to feel occupied, not observed.</h2>
-          <p>Ambient spaces, lounge games, profile cards, proximity calls, and floor-aware rooms make the office feel alive while keeping surveillance out of the product.</p>
-        </div>
-      </section>
-
-      <section class="public-privacy-split">
-        <div>
-          <h2>Presence, never surveillance</h2>
-          <p>Pixel Office deliberately avoids keystroke logging, mouse tracking, screenshots, productivity scores, activity ranking, and who-was-where-when history.</p>
-        </div>
-        <ul aria-label="Privacy boundaries">
-          <li>No screenshots</li>
-          <li>No productivity scores</li>
-          <li>No activity ranking</li>
-          <li>No movement history</li>
-        </ul>
-      </section>
-
-      <section class="public-final-cta">
-        <img src="${OFFICE_OG}" alt="Pixel Office open workspace preview" />
-        <div>
-          <h2>Bring the office back into view.</h2>
-          <p>Start with zero config locally, then connect OAuth and Calendar when your team is ready.</p>
-          <a class="public-primary" href="/app">Enter office</a>
-        </div>
-      </section>
-    </main>
-    ${footer()}
+        </section>
+        <section class="po-workshop po-wrap" id="studio-note" aria-labelledby="po-workshop-heading">
+          <figure><img src="${WORKPLACE_MAP}" loading="lazy" alt="Office concept illustration with a furnished lounge, meeting tables, and greenery."/><figcaption>02 / Workspace study · Concept illustration</figcaption></figure>
+          <div><p class="po-kicker">Field guide / 02</p><h2 id="po-workshop-heading">Make room for your team.</h2><p>Map Studio lets office managers arrange floors, rooms, and furniture in a draft, then preview changes before publishing.</p>
+            <a class="po-textlink" href="/studio">Open Map Studio <span class="po-arrow" aria-hidden="true"></span></a>
+            <small>Management access required. With greytHR, enter the office first.</small></div>
+        </section>
+        <section class="po-privacy po-wrap"><p class="po-kicker">Our ground rule</p><h2>Presence, not surveillance.</h2><p>No screenshots, activity rankings, or movement history. Your workspace is for finding people, not measuring them.</p><a class="po-textlink" href="/privacy">Read our privacy policy <span class="po-arrow" aria-hidden="true"></span></a></section>
+      </main>
+      <footer class="po-foot po-wrap"><span>© ${YEAR} Pixel Office</span><a href="/privacy">Privacy</a><a href="/terms">Terms</a><a href="/app">Enter Office</a></footer>
+    </div>
   `;
 }
 
@@ -269,24 +212,8 @@ export function renderPublicPage(route: PublicRoute, root: HTMLElement): void {
   const seo = publicSeoForRoute(route, location.origin);
   document.title = seo.title;
   root.innerHTML = route === "landing" ? landing() : legalPage(route);
-  if (route === "landing") enhanceLanding(root);
+  root.classList.toggle("po-landing-root", route === "landing");
   setPublicMeta(seo);
-}
-
-function enhanceLanding(root: HTMLElement): void {
-  const stage = root.querySelector<HTMLElement>(".public-hero-stage");
-  if (!stage || window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
-  stage.addEventListener("pointermove", (event) => {
-    const rect = stage.getBoundingClientRect();
-    const x = ((event.clientX - rect.left) / rect.width - 0.5) * 2;
-    const y = ((event.clientY - rect.top) / rect.height - 0.5) * 2;
-    stage.style.setProperty("--mx", x.toFixed(3));
-    stage.style.setProperty("--my", y.toFixed(3));
-  });
-  stage.addEventListener("pointerleave", () => {
-    stage.style.setProperty("--mx", "0");
-    stage.style.setProperty("--my", "0");
-  });
 }
 
 function setPublicMeta(seo: PublicSeo): void {

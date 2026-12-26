@@ -1,5 +1,15 @@
 import type { OfficeMap, PlayerSnapshot } from "@pixeloffice/shared";
 import { onFloor, type DisplayFloor } from "./floor-display";
+import { compactOffice } from "./office-viewport";
+
+/** Legacy stored "1"/"0" choices remain explicit. An absent/invalid choice
+ * follows the current viewport without ever writing a preference. */
+export function minimapPreference(raw: string | null): boolean | undefined {
+  return raw === "1" ? true : raw === "0" ? false : undefined;
+}
+export function minimapCollapsed(preference: boolean | undefined, width: number, height: number): boolean {
+  return preference ?? compactOffice(width,height);
+}
 
 const MARGIN = 5; // 3.2px self marker plus outline and anti-aliasing
 const HEAD = 34; // 32px header and the two outer borders
@@ -27,10 +37,10 @@ export function minimapFrame(
   const available = viewport.height - viewport.top - BOTTOM - GAP - HEAD;
   // Short desktop windows put the map next to Team. On phones Team is
   // a drawer and replaces the minimap while the drawer is open.
-  const drawer = viewport.width <= 620;
+  const drawer = compactOffice(viewport.width, viewport.height);
   const beside = !drawer && available < TEAM + 64;
   const budget = available - (drawer || beside ? 0 : TEAM);
-  const width = Math.max(48, Math.min(176, Math.floor(viewport.width) - 26));
+  const width = Math.max(48, Math.min(drawer && folded ? 112 : 176, Math.floor(viewport.width) - 26));
   const max = Math.max(20, Math.min(152, Math.floor(budget)));
   const height = Math.min(max, Math.max(36, Math.ceil((width - 2 * MARGIN) * floor.height / floor.width) + 2 * MARGIN));
   const scale = Math.min((width - 2 * MARGIN) / floor.width, (height - 2 * MARGIN) / floor.height);

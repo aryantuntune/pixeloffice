@@ -130,6 +130,7 @@ const required = new Map([
     "retires its own registration after a synchronous invalid listener port exception",
     "refuses a static entry removed during held migration, retires only its own registration before any bind",
     "serves the exact readable static entry and preserves API routing and explicit API-only startup"]],
+  ["src/deployment/runtime-readiness.postgres.test.ts", ["drops and stalls already-open PostgreSQL streams, closes ready admission and recovers only on a fresh real probe"]],
 ]);
 export function verifyPostgresReport(report) {
   if (report?.success !== true || !Array.isArray(report.testResults) || report.numTotalTests < 1 ||
@@ -145,7 +146,7 @@ export function verifyPostgresReport(report) {
       path.endsWith("/owned-calendar-grant-schema.postgres.test.ts") ? 20 :
       path.endsWith("/bound-office-authority-storage.postgres.test.ts") ? 49 : 1;
     const exact = path.endsWith("/owned-calendar-grant-schema.postgres.test.ts") || path.endsWith("/owned-calendar-grants.postgres.test.ts") ||
-      path.endsWith("/bound-office-authority-storage.postgres.test.ts");
+      path.endsWith("/bound-office-authority-storage.postgres.test.ts") || path === "src/deployment/runtime-readiness.postgres.test.ts";
     if (!Array.isArray(cases) || cases.length < minimum || cases.some(result => result.status !== "passed") ||
         (exact && (cases.length !== markers.length || new Set(cases.map(result=>String(result.fullName))).size!==cases.length)) ||
         markers.some(marker => exact ? cases.filter(result=>String(result.fullName).includes(marker)).length!==1 :
