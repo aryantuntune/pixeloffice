@@ -184,6 +184,59 @@ describe("profile calls", () => {
     expect(send).not.toHaveBeenCalled();
   });
 
+  describe("automatic retirement on a shared call surface", () => {
+    let surface: HTMLElement;
+    beforeEach(() => {
+      profile.destroy();
+      root.id = "hud-root";
+      surface = root.appendChild(document.createElement("div"));
+      surface.className = "call-surfaces";
+      surface.innerHTML = '<div class="call-root"><button>Mute</button></div>' +
+        '<div class="call-invitations"><button>Stay</button><button>Switch</button></div>';
+      shown = { ...shown, current: active("audio") };
+      profile = mountProfileCard(surface, store, {
+        onCall: send, callSnapshot: () => shown, onOpenChange: lock, isNpcHidden: () => false, onWave: vi.fn(),
+      });
+      profile.open("peer");
+    });
+
+    for (const [index, action] of ["Mute", "Stay", "Switch"].entries()) {
+      it.each(["departure", "off floor", "my floor change"])("keeps " + action + " focused on %s", change => {
+        const control = surface.querySelectorAll("button")[index];
+        const click = vi.fn();
+        control.onclick = click;
+        control.focus();
+        if (change === "my floor change") profile.close();
+        else {
+          if (change === "departure") store.removePlayer("peer");
+          else store.upsertPlayer(player("peer", "two"));
+          profile.render();
+        }
+        expect(surface.classList.contains("profile-open")).toBe(false);
+        expect(document.activeElement).toBe(control);
+        expect(lock.mock.calls).toEqual([[true], [false]]);
+        expect(click).not.toHaveBeenCalled();
+        expect(send).not.toHaveBeenCalled();
+      });
+    }
+
+    it("restores Team when the retired profile owned focus and its roster row is gone", () => {
+      buttons()[0].focus();
+      root.querySelector(".roster-row")!.remove();
+      store.removePlayer("peer");
+      profile.render();
+      expect(document.activeElement).toBe(root.querySelector(".hud-sidebar-toggle"));
+    });
+
+    it("still restores the trigger on explicit Escape from a shared control", () => {
+      const control = surface.querySelector("button")!;
+      control.focus();
+      control.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+      expect(document.activeElement).toBe(root.querySelector(".roster-info-btn"));
+      expect(lock.mock.calls).toEqual([[true], [false]]);
+    });
+  });
+
   it("handles one Escape, visible origin and hidden-row fallback", () => {
     const trigger = root.querySelector<HTMLButtonElement>(".roster-info-btn")!;
     trigger.focus();

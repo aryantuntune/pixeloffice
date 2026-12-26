@@ -214,9 +214,11 @@ export function mountProfileCard(parent: HTMLElement, store: Store, cb: ProfileC
     return style.visibility !== "hidden" && style.display !== "none";
   }
 
-  function close(restore = true): void {
+  // Explicit dismissal ends the whole interaction. A roster or floor change
+  // retires only the card: Mute and the incoming choices can still be live.
+  function close(restoreFrom: HTMLElement | null = owner): void {
     if (!selected) return;
-    const focused = owner.contains(document.activeElement) || document.activeElement === document.body;
+    const focused = restoreFrom && (restoreFrom.contains(document.activeElement) || document.activeElement === document.body);
     const origin = hud.querySelector<HTMLElement>('.roster-row[data-session="' + CSS.escape(selected) + '"] .roster-info-btn');
     selected = null;
     clearCalls();
@@ -229,7 +231,7 @@ export function mountProfileCard(parent: HTMLElement, store: Store, cb: ProfileC
     document.removeEventListener("click", outside, true);
     document.removeEventListener("keydown", keys, true);
     window.removeEventListener("pagehide", suspend);
-    if (restore && focused) {
+    if (focused) {
       const fallback = hud.querySelector<HTMLElement>(".hud-sidebar-toggle");
       const destination = canFocus(origin) ? origin : canFocus(fallback) ? fallback :
         hud.querySelector<HTMLElement>(".hud-status-pill");
@@ -242,7 +244,7 @@ export function mountProfileCard(parent: HTMLElement, store: Store, cb: ProfileC
     if (!selected) return;
     const { selfId, floor } = store.get();
     const player = visiblePlayer(selected);
-    if (!player) return close();
+    if (!player) return close(card);
     swatch.style.background = avatarColor(player.avatarId);
     if (name.textContent !== player.name || !owner.hasAttribute("aria-label")) {
       owner.setAttribute("aria-label", "Profile of " + player.name);
@@ -264,7 +266,7 @@ export function mountProfileCard(parent: HTMLElement, store: Store, cb: ProfileC
   function outside(event: MouseEvent) {
     if (event.target === owner || !owner.contains(event.target as Node)) close();
   }
-  function suspend() { close(false); }
+  function suspend() { close(null); }
 
   function keys(event: KeyboardEvent) {
     if (event.defaultPrevented || !owner.contains(event.target as Node)) return;
@@ -292,7 +294,7 @@ export function mountProfileCard(parent: HTMLElement, store: Store, cb: ProfileC
   return {
     open(sessionId) {
       if (destroyed) return;
-      if (!visiblePlayer(sessionId)) return close();
+      if (!visiblePlayer(sessionId)) return close(card);
       if (!selected) {
         cb.onOpenChange?.(true);
         // A modal profile must include the actual microphone, Leave and
@@ -310,10 +312,10 @@ export function mountProfileCard(parent: HTMLElement, store: Store, cb: ProfileC
       closeBtn.focus({ preventScroll: true });
     },
     render,
-    close,
+    close: () => close(card),
     destroy() {
       destroyed = true;
-      close(false);
+      close(null);
       card.remove();
     },
   };
