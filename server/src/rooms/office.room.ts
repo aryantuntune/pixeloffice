@@ -67,6 +67,8 @@ import {
   type CallStartRoomC2S,
   type CallLeaveC2S,
   type CallRingS2C,
+  type CallOffersC2S,
+  type CallOffersS2C,
   type CallStateS2C,
   type CallEndedS2C,
   type RoomCallS2C,
@@ -87,7 +89,7 @@ import {
   type GamePlayer,
 } from "@pixeloffice/shared";
 import type { TableChange } from "../games/paired-tables";
-import type { CallEffect } from "../calls/call.service";
+import type { CallEffect, CallSession } from "../calls/call.service";
 import type { PoolUpdate } from "../games/pool/pool-matches";
 import type { AuthenticatedUser } from "../auth/auth-provider";
 import { diagnostic } from "../logging/logger";
@@ -239,6 +241,7 @@ export class OfficeRoom extends Room {
     this.clock.setInterval(() => {
       const now = Date.now();
       this.expireSessions(now);
+      this.applyCallEffect(this.calls.expire(now));
       container.presence.tick(now);
       container.events.tick(now);
       // Sweep expired pairing codes (privacy: nothing stale lingers in memory).
@@ -687,6 +690,7 @@ export class OfficeRoom extends Room {
     const welcome: WelcomePayload = {
       self: { ...self },
       confirmsMeetingSeats: true,
+      explicitCalls: true,
       canManageOffice: this.sessionUser.get(id)?.canManageOffice === true,
       accountIdEligible: this.sessionUser.get(id)?.accountIdEligible,
       players: this.othersOnFloor(id, floorId),
@@ -833,6 +837,9 @@ export class OfficeRoom extends Room {
     this.authorizedMessage(C2S.SET_LOCATION_SYNC, (client, payload: SetLocationSyncPayload) =>
       this.handleSetLocationSync(client, payload),
     );
+    this.authorizedMessage(C2S.CALL_OFFERS, (client, payload: CallOffersC2S) =>
+      this.handleCallOffers(client, payload));
+
     this.authorizedMessage(C2S.CALL_INVITE, (client, payload: CallInviteC2S) =>
       this.handleCallInvite(client, payload),
     );
@@ -1477,6 +1484,7 @@ export class OfficeRoom extends Room {
       occupants: this.infos(occupants.map((o) => o.sessionId)),
       callId: call?.id ?? null,
       kind: call?.kind,
+      rosterRevision: call?.revision,
       joined,
     };
     this.deliver(this.clientFor(sessionId), S2C.ROOM_CALL, payload);
@@ -1518,25 +1526,49 @@ export class OfficeRoom extends Room {
     return value;
   }
 
-  private performCall(client: Client, payload: CallCommand, action: () => CallEffect, answering?: string): void {
-    const { effect, admission, decision } = this.calls.perform(client.sessionId, payload, action, answering);
+  private performCall(client: Client, payload: CallCommand, action: (now: number) => CallEffect): void {
+    const now = Date.now();
+    this.applyCallEffect(this.calls.expire(now));
+    const { effect, admission, decision } = this.calls.perform(client.sessionId, payload, () => action(now));
     this.applyCallEffect(effect, client, admission);
     if (decision) this.deliver(client, S2C.CALL_DECISION, decision);
   }
 
+  private callRing(call: CallSession, to: string, now: number): CallRingS2C {
+    const offer = call.invites.get(to)!;
+    return {
+      callId: call.id, kind: call.kind, from: offer.from, fromName: this.name(offer.from),
+      participants: this.infos(call.participants.keys()),
+      offerId: offer.id, rosterRevision: call.revision,
+      pageGeneration: this.calls.recipientPage(to),
+      remainingMs: Math.max(0, offer.expiresAt - now),
+    };
+  }
+
+  private handleCallOffers(client: Client, payload: CallOffersC2S): void {
+    const id = client.sessionId;
+    if (!this.allow(this.actionBuckets, client) || !this.calls.restore(id, payload?.pageGeneration)) return;
+    const now = Date.now();
+    this.applyCallEffect(this.calls.expire(now));
+    const call = this.calls.callOf(id);
+    const response: CallOffersS2C = {
+      pageGeneration: payload.pageGeneration,
+      sequence: this.nextCallSequence(client),
+      offers: this.calls.offers(id, now).map(c => this.callRing(c, id, now)),
+      ...(call && { current: { callId: call.id, membership: call.participants.get(id)! } }),
+    };
+    this.deliver(client, S2C.CALL_OFFERS, response);
+  }
+
   private applyCallEffect(e: CallEffect, sender?: Client, admission?: CallPage): void {
-    // 1. Ring recipients
+    // Each recipient gets only their own offer and the current audience.
     for (const r of e.ring) {
       const call = this.calls.get(r.callId);
-      if (!call) continue;
-      const payload: CallRingS2C = {
-        callId: r.callId,
-        from: r.from,
-        fromName: this.name(r.from),
-        kind: call.kind,
-        participants: this.infos(call.participants.keys()),
-      };
-      this.deliver(this.clientFor(r.to), S2C.CALL_RING, payload);
+      const client = this.clientFor(r.to);
+      if (!call?.invites.has(r.to) || !client) continue;
+      this.deliver(client, S2C.CALL_RING, {
+        ...this.callRing(call, r.to, Date.now()), sequence: this.nextCallSequence(client),
+      });
     }
 
     // 2. Updated call rosters
@@ -1553,11 +1585,10 @@ export class OfficeRoom extends Room {
         pending: this.infos(call.invites.keys()),
         roomName,
       };
-      const recipients = new Set([...call.participants.keys(), ...call.invites.keys()]);
-      for (const sessionId of recipients) {
+      for (const sessionId of call.participants.keys()) {
         const client = this.clientFor(sessionId);
         if (!client) continue;
-        const echo = client === sender && call.participants.has(sessionId) ? admission : undefined;
+        const echo = client === sender ? admission : undefined;
         this.deliver(client, S2C.CALL_STATE, {
           ...payload, sequence: this.nextCallSequence(client), ...echo,
         });
@@ -1571,6 +1602,8 @@ export class OfficeRoom extends Room {
       const payload: CallEndedS2C = {
         sequence: this.nextCallSequence(client),
         membership: end.membership,
+        offerId: end.offerId,
+        expired: end.expired,
         callId: end.callId,
         reason: end.reason,
       };
@@ -1584,8 +1617,16 @@ export class OfficeRoom extends Room {
         message = `${this.name(n.about ?? "")} declined.`;
       } else if (n.kind === "full") {
         message = "That call is full.";
-      } else if (n.kind === "unavailable") {
-        message = "That call is not available.";
+      } else if (n.kind === "merge") {
+        message = "Calls cannot be merged. Stay or switch, or invite people individually. Reload for the latest controls.";
+      } else if (n.kind === "reload") {
+        message = "Call controls have changed. Reload PixelOffice before choosing a call.";
+      } else if (n.kind === "busy") {
+        message = "Leave your current call before joining or starting a room call.";
+      } else if (n.kind === "stale") {
+        message = "The call changed. Check the current participants and choose again.";
+      } else if (n.kind === "limit") {
+        message = "Some people already have too many invitations. Try again later.";
       }
       const toast: ToastPayload = { message, kind: "info" };
       this.deliver(this.clientFor(n.to), S2C.TOAST, toast);
@@ -1606,10 +1647,9 @@ export class OfficeRoom extends Room {
     if (typeof to !== "string" || (kind !== "audio" && kind !== "video")) return;
 
     const me = this.players.get(client.sessionId);
-    const them = this.players.get(to);
-    if (!me || me.isNpc || !them || them.isNpc) return;
+    if (!me || me.isNpc) return;
 
-    this.performCall(client, payload, () => this.calls.invite(client.sessionId, to, kind));
+    this.performCall(client, payload, now => this.calls.invite(client.sessionId, payload, now));
   }
 
   private handleCallAnswer(client: Client, payload: CallAnswerC2S): void {
@@ -1622,7 +1662,7 @@ export class OfficeRoom extends Room {
     const me = this.players.get(client.sessionId);
     if (!me || me.isNpc) return;
 
-    this.performCall(client, payload, () => this.calls.answer(client.sessionId, callId, answer), callId);
+    this.performCall(client, payload, now => this.calls.answer(client.sessionId, payload, now));
   }
 
   private handleCallJoin(client: Client, payload: CallJoinC2S): void {
@@ -1634,12 +1674,9 @@ export class OfficeRoom extends Room {
     const me = this.players.get(client.sessionId);
     if (!me || me.isNpc) return;
 
-    const call = this.calls.get(callId);
-    if (!call || !call.roomKey) return;
-    const myRoom = this.playerRoom.get(client.sessionId);
-    if (myRoom !== call.roomKey) return;
-
-    this.performCall(client, payload, () => this.calls.join(client.sessionId, callId));
+    this.performCall(client, payload, () => this.calls.join(client.sessionId, callId, {
+      key: this.playerRoom.get(client.sessionId), target: payload,
+    }));
   }
 
   private handleCallStartRoom(client: Client, payload: CallStartRoomC2S): void {
@@ -1653,21 +1690,23 @@ export class OfficeRoom extends Room {
     if (!me || me.isNpc) return;
 
     const key = this.playerRoom.get(client.sessionId);
-    if (!key) return;
-    const [, keyRoom] = key.split("\u0000");
-    if (keyRoom !== roomName) return;
-
-    const occupants = this.roomOccupants(key).map((o) => o.sessionId);
-    this.performCall(client, payload, () => this.calls.startRoomCall(client.sessionId, key, kind, occupants));
+    const [floor, room] = key?.split("\u0000") ?? [];
+    const matched = key && payload.floorId === floor && roomName === room ? key : null;
+    const occupants = matched ? this.roomOccupants(matched).map(o => o.sessionId) : [];
+    this.performCall(client, payload, now => this.calls.startRoomCall(client.sessionId, matched, kind, occupants, now));
   }
 
   private handleCallLeave(client: Client, payload: CallLeaveC2S): void {
     const callId = payload?.callId;
     if (typeof callId !== "string" || this.clientFor(client.sessionId) !== client) return;
+    if (typeof payload.membership !== "string" || !payload.membership) {
+      if (this.allow(this.actionBuckets, client)) this.unavailable(client, "Call controls have changed. Reload PixelOffice to leave.");
+      return;
+    }
     // An exhausted action budget must not trap someone in a call. Only an
     // existing seat with the exact stamp can be released once in this path.
-    if (!this.allow(this.actionBuckets, client) && (!payload.membership ||
-        this.calls.get(callId)?.participants.get(client.sessionId) !== payload.membership)) return;
+    if (!this.allow(this.actionBuckets, client) &&
+        this.calls.get(callId)?.participants.get(client.sessionId) !== payload.membership) return;
 
     const me = this.players.get(client.sessionId);
     if (!me || me.isNpc) return;

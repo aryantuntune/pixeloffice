@@ -18,7 +18,9 @@ import {
   type SocialEvent,
   type SocialEventType,
   type RtcCallKind,
+  type RoomCallS2C,
 } from "@pixeloffice/shared";
+import type { CallSnapshot } from "../rtc/call-session";
 import { areaNameFor } from "../floor-display";
 import type { Store, UiState } from "./state";
 import { mountGameOverlay, type GameOverlayHandle } from "./games";
@@ -134,13 +136,14 @@ export interface HudCallbacks {
    * calls this. No-op / button hidden if the integrator does not wire it.
    */
   onLocateElevator?(): void;
-  onStartRoomCall?(roomName: string, kind: RtcCallKind): void;
-  onJoinRoomCall?(callId: string): void;
+  callSnapshot?(): CallSnapshot;
+  onRoomCall?(room: RoomCallS2C, kind: RtcCallKind, shown: CallSnapshot): void;
 }
 
 export interface HudHandle {
   /** Render once from the current store snapshot (called on every change). */
   render(): void;
+  refreshRoomCall(): void;
   /** Briefly flash a roster row (used by Locate so the user sees who they
    *  panned to). No-op if the row is not currently rendered. */
   flashRow(sessionId: string): void;
@@ -892,15 +895,25 @@ export function createHud(parent: HTMLElement, store: Store, cb: HudCallbacks): 
     return card;
   }
 
+  let shownRoom: { room: RoomCallS2C; call?: CallSnapshot } | undefined;
   function renderRoomCall(state: UiState): void {
     const rc = state.roomCall;
     if (!state.floor || !rc || !rc.roomName || rc.occupants.length < 2 ||
         (rc.floorId !== null && rc.floorId !== state.floor.id)) {
+      shownRoom = undefined;
       roomCallPanel.hidden = true;
       roomCallBody.innerHTML = "";
       return;
     }
 
+    const shown = cb.callSnapshot?.();
+    if (shownRoom?.room === rc && shownRoom.call === shown) return;
+    shownRoom = { room: rc, call: shown };
+    const choose = (kind: RtcCallKind) => {
+      if (shown && shownRoom?.room === rc && store.get().roomCall === rc && cb.callSnapshot?.() === shown) {
+        cb.onRoomCall?.(rc, kind, shown);
+      }
+    };
     roomCallPanel.hidden = false;
     roomCallBody.innerHTML = "";
 
@@ -914,7 +927,13 @@ export function createHud(parent: HTMLElement, store: Store, cb: HudCallbacks): 
 
     roomCallBody.append(head, people);
 
-    if (rc.callId === null) {
+    if (!rc.joined && (!shown?.available || shown.current || shown.waiting)) {
+      const status = document.createElement("div");
+      status.className = "room-call-status";
+      status.textContent = !shown?.available ? "Call controls unavailable." :
+        shown.current ? "Leave your current call first." : "Waiting for your call…";
+      roomCallBody.appendChild(status);
+    } else if (rc.callId === null) {
       const btns = document.createElement("div");
       btns.className = "room-call-btns";
 
@@ -923,7 +942,7 @@ export function createHud(parent: HTMLElement, store: Store, cb: HudCallbacks): 
       startAudioBtn.className = "event-btn room-call-btn";
       startAudioBtn.textContent = "🎤 Start room call";
       startAudioBtn.addEventListener("click", () => {
-        if (rc.roomName) cb.onStartRoomCall?.(rc.roomName, "audio");
+        if (startAudioBtn.isConnected) choose("audio");
       });
 
       const startVideoBtn = document.createElement("button");
@@ -931,7 +950,7 @@ export function createHud(parent: HTMLElement, store: Store, cb: HudCallbacks): 
       startVideoBtn.className = "event-btn room-call-btn";
       startVideoBtn.textContent = "📹 Start video call";
       startVideoBtn.addEventListener("click", () => {
-        if (rc.roomName) cb.onStartRoomCall?.(rc.roomName, "video");
+        if (startVideoBtn.isConnected) choose("video");
       });
 
       btns.append(startAudioBtn, startVideoBtn);
@@ -943,9 +962,9 @@ export function createHud(parent: HTMLElement, store: Store, cb: HudCallbacks): 
       const joinBtn = document.createElement("button");
       joinBtn.type = "button";
       joinBtn.className = "event-btn room-call-btn room-call-btn-join";
-      joinBtn.textContent = "📞 Join room call";
+      joinBtn.textContent = rc.kind === "video" ? "📹 Join video call" : "📞 Join voice call";
       joinBtn.addEventListener("click", () => {
-        if (rc.callId) cb.onJoinRoomCall?.(rc.callId);
+        if (joinBtn.isConnected && rc.kind) choose(rc.kind);
       });
 
       btns.appendChild(joinBtn);
@@ -1034,6 +1053,7 @@ export function createHud(parent: HTMLElement, store: Store, cb: HudCallbacks): 
   render();
   return {
     render,
+    refreshRoomCall: () => renderRoomCall(store.get()),
     flashRow(sessionId: string): void {
       const row = rosterBody.querySelector<HTMLElement>(
         `.roster-row[data-session="${CSS.escape(sessionId)}"]`,

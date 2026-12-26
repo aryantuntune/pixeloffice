@@ -16,6 +16,7 @@ import {
   type RtcCallKind,
 } from "@pixeloffice/shared";
 import type { Store } from "./state";
+import type { CallSnapshot } from "../rtc/call-session";
 import { areaNameFor } from "../floor-display";
 
 // Avatar swatch colors — mirror the in-game palette order (AVATAR_IDS) so the
@@ -46,10 +47,8 @@ const SOURCE_LABEL: Record<PresenceSource, string> = {
 export interface ProfileCardCallbacks {
   /** Send the WAVE emote from the local user (always YOUR avatar). */
   onWave(): void;
-  /** Start a call with this player, or pull them into the call you are in. */
-  onCall?(sessionId: string, kind: RtcCallKind): void;
-  /** True when the local user is already in a call (labels flip to "Add to call"). */
-  isInCall?(): boolean;
+  onCall?(sessionId: string, kind: RtcCallKind, shown: CallSnapshot): void;
+  callSnapshot?(): CallSnapshot;
   isNpcHidden(): boolean;
 }
 
@@ -100,17 +99,24 @@ export function mountProfileCard(parent: HTMLElement, store: Store, cb: ProfileC
   node("span", "profile-area-icon", area).textContent = "📍";
   const room = node("span", "profile-area-name", area);
   const calls = node("div", "profile-call-btns", card);
-  function call(kind: RtcCallKind) {
+  let rendered: { id: string; shown: CallSnapshot } | undefined;
+  function call(id: string, kind: RtcCallKind, shown: CallSnapshot) {
     const btn = node("button", "profile-wave-btn profile-call-btn", calls);
     btn.type = "button";
+    const active = shown.current;
+    btn.disabled = !shown.available || shown.waiting;
+    if (!shown.available) btn.title = "Call controls require an updated office.";
+    const media = active?.kind ?? kind;
+    const icon = media === "video" ? "📹 " : "🎤 ";
+    text(btn, icon + (active ? "Add to call" : kind === "video" ? "Video" : "Call"));
     btn.onclick = () => {
-      if (selected && !calls.hidden) cb.onCall?.(selected, kind);
+      if (!btn.isConnected || calls.hidden || selected !== id || shown !== cb.callSnapshot?.()) return;
+      const target = store.get().players.get(id);
+      if (!target || target.isNpc || store.get().selfId === id) return;
+      cb.onCall?.(id, media, shown);
       close();
     };
-    return btn;
   }
-  const audio = call("audio");
-  const video = call("video");
   const wave = node("button", "profile-wave-btn", card);
   wave.type = "button";
   wave.textContent = "👋 Wave";
@@ -123,6 +129,8 @@ export function mountProfileCard(parent: HTMLElement, store: Store, cb: ProfileC
     const restore = card.contains(document.activeElement);
     const id = selected;
     selected = null;
+    rendered = undefined;
+    calls.replaceChildren();
     card.hidden = true;
     room.textContent = "";
     if (restore && id) {
@@ -147,10 +155,14 @@ export function mountProfileCard(parent: HTMLElement, store: Store, cb: ProfileC
     const location = areaNameFor(floor, player);
     text(room, location ?? "");
     area.hidden = location === null;
-    calls.hidden = !cb.onCall || !!player.isNpc || selfId === selected;
-    const inCall = cb.isInCall?.();
-    text(audio, inCall ? "🎤 Add to call" : "🎤 Call");
-    text(video, inCall ? "📹 Add to call" : "📹 Video");
+    const shown = cb.callSnapshot?.();
+    calls.hidden = !shown || !cb.onCall || !!player.isNpc || selfId === selected;
+    if (shown && !calls.hidden && (rendered?.id !== selected || rendered.shown !== shown)) {
+      rendered = { id: selected, shown };
+      calls.replaceChildren();
+      call(selected, "audio", shown);
+      call(selected, "video", shown);
+    }
     card.hidden = false;
   }
 

@@ -13,27 +13,62 @@ must preserve every active destination, including when multiple runtime copies
 occupy the same area. Disposal retires only the actual room's registration and
 its call service; a failure to read a live destination is not an empty office.
 
+## Explicit call actions
+
 Admission uses the actual welcomed, unexpired human connection in the local
-room. Sponsors must still be current members. Ordinary Leave/Switch invalidates
-offers they sponsored, just as disconnect does. Direct room joins can consume
-capacity formerly available to pending invitations, so capacity is rechecked
-before acceptance or switching. A full/stale target does not remove the actor
-from an existing call. Its rejected offer is cancelled and can be issued afresh
-by an eligible inviter. Busy Accept and an invalid Merge do not convert into
-Switch; a duplicate Join does not replace the admission. A legitimate existing
-legacy direct-call merge is still supported, subject to exact runtime,
-eligibility and hard capacity checks. Merging actual participants retires every
-remaining source offer under its original call ID. Independent survivor
-invitations remain only if eligible and capacity allows; if both calls offered
-the same invitee, both rings are explicitly cancelled because the displayed
-ring may be either. No old offer is transferred or automatically re-issued.
+room. From the first page, every decision carries a page generation, operation
+ID and expected idle state or exact current call, membership and media kind.
+The client serializes actions and requires matching admission receipts before
+starting media. A private decision can release the waiting controls. It cannot
+start capture, rejoin or retry. Exact Leave remains available during a pending
+request and when the action budget is exhausted.
+
+Start requires an idle caller. Invite requires the existing admission and
+its unchanged kind. Merge remains a recognized legacy value and is always
+refused. Busy Accept keeps both conversations intact. Only an explicit
+Switch can release an existing seat and take another in one synchronous
+transition. The actor carries their current mute and camera choices. Moving
+from voice to video leaves the camera off until the person enables it.
+Room Start and Join require an idle caller in the actual room. Joining the
+same admission again leaves it unchanged.
+
+### Offers and capacity
+
+Each connection can hold up to four independent offers. One destination can
+ring that connection once at a time. The service binds each private offer
+to an opaque ID, the sponsoring admission, destination and immutable media
+kind. It expires after 60 seconds on the room clock. The tick and command
+paths release expired reservations. Sponsor departure and disconnect retire
+only the affected offers. Declining or answering consumes just that offer.
+
+Admitted arrivals and departures change the call's roster revision. Every
+remaining invitee gets the current audience with a new revision and the
+original deadline. A stale answer cannot consume a fresh choice. Participants
+may invite other people individually. Pending invitees receive the audience
+without membership IDs or a list of other invitees.
+
+The existing room Join policy gives actual entrants priority over pending
+reservations. Filling the last seat cancels outstanding offers. Switch checks
+the current seat, target, sponsor, recipient, live eligibility, offer,
+audience and capacity before changing any membership. An unavailable target
+leaves the actor's current call intact.
+
+### Page lifetime and rollout
+
+Page suspension retires live media and clears controls, timers and notices.
+On a surviving connection the restored page asks for its own current offers.
+A fresh click is required. Page generation and per-recipient delivery order
+exclude stale replies and earlier queued rings. A different connection does
+not inherit offers. The service holds only live state in memory.
+
+Drain old calls and retire incompatible servers before a matched release.
+The added fields remain optional on the wire. Clients without the new stamps
+receive a reload notice for unsupported actions. Updated clients check
+`WELCOME.explicitCalls` before enabling calls. The call kind and audience
+rules apply to both transport configurations.
 
 ## Remaining rollout gates
 
-- #96 still needs immutable voice/video and audience consent, unique offer
-  generations/expiry, explicit busy-room choices, and restore reconciliation.
-  Successful legacy group merges are **not** evidence of every participant's
-  consent to a new audience or media kind.
 - #93 still needs private authenticated per-admission managed-media credentials,
   exact provider revocation/cutoff, transport retirement, failure handling,
   matched client/server migration, and independent provider-mode acceptance.

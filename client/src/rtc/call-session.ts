@@ -1,79 +1,194 @@
 import type {
-  CallCommand, CallDecisionS2C, CallEndedS2C, CallLeaveC2S, CallRingS2C, CallStateS2C, RtcSignalS2C,
+  CallAnswerC2S, CallCommand, CallDecisionS2C, CallEndedS2C, CallInviteC2S, CallJoinC2S, CallLeaveC2S,
+  CallOffersC2S, CallOffersS2C, CallParticipantInfo, CallRingS2C, CallStartRoomC2S, CallStateS2C,
+  RoomCallS2C, RtcCallKind, RtcSignalS2C,
 } from "@pixeloffice/shared";
 import type { CallManager } from "./call-manager";
+import { CallOffers, type CallOffer } from "./call-offers";
 
-interface SessionEvents {
+/** A read-only view of the server-admitted seat. It is never inferred from
+ * an outgoing request, a pending ring or media availability. */
+export interface CallSnapshot {
+  readonly current: {
+    readonly callId: string;
+    readonly kind: RtcCallKind;
+    readonly membership: string;
+    readonly participants: readonly Readonly<CallParticipantInfo>[];
+    readonly pending: readonly Readonly<CallParticipantInfo>[];
+    readonly roomName?: string;
+  } | null;
+  readonly waiting: boolean;
+  readonly available: boolean;
+}
+
+export interface CallActions {
+  explicitCalls?: boolean;
+  sendInvite(payload: CallInviteC2S): void;
+  sendAnswer(payload: CallAnswerC2S): void;
+  sendLeave(payload: CallLeaveC2S): void;
+  sendJoin(payload: CallJoinC2S): void;
+  sendStart(payload: CallStartRoomC2S): void;
+  requestOffers(payload: CallOffersC2S): void;
+}
+
+interface SessionEvents extends CallActions {
   selfId(): string;
   notice?(message: string): void;
-  answered?(invitation: CallRingS2C, retry: boolean): void;
-  sendLeave(payload: CallLeaveC2S): void;
+  notify(offer: CallOffer): (() => void) | undefined;
+  choices(offers: readonly CallOffer[], answering?: CallOffer): void;
   changed(call: CallStateS2C | null, joined: boolean): void;
 }
 
-/** One instance per office connection. Pending invitees never acquire media.
- * Ordered socket delivery also lets old servers acknowledge Leave without a stamp. */
+interface Destination {
+  kind: RtcCallKind;
+  callId?: string;
+  roomName?: string;
+}
+
+function roster(people: CallParticipantInfo[]) {
+  return Object.freeze(people.map(person => Object.freeze({ ...person })));
+}
+
+/** One instance per office connection. Ordered receipts share a single
+ * sequence. Only a matching admission can start an attempt to acquire media. */
 export class CallSession {
   private active: CallStateS2C | null = null;
   private membership?: string;
   private sequence = 0;
-  private readonly leaving = new Map<string, string | undefined>();
+  private readonly leaving = new Map<string, string>();
   private destroyed = false;
   private hidden = false;
-  private generation = 0;
+  private generation = 1;
+  private restoring = false;
   private operation = 0;
-  private pending?: { id: number; timeout: ReturnType<typeof setTimeout>; invitation?: CallRingS2C };
+  private pending?: {
+    id: number;
+    timeout: ReturnType<typeof setTimeout>;
+    destination: Destination | null;
+    invitation?: CallOffer;
+  };
+  private readonly offers: CallOffers;
+  private view: CallSnapshot;
+  private readonly listeners = new Set<(snapshot: CallSnapshot) => void>();
 
   constructor(
     private readonly manager: Pick<CallManager, "join" | "leave" | "setPeers" | "handleSignal">,
     private readonly events: SessionEvents,
-  ) {}
+  ) {
+    this.view = Object.freeze({ current: null, waiting: false, available: this.available() });
+    this.offers = new CallOffers(events.notify, offer => {
+      this.showChoices();
+      this.events.notice?.("Invitation from " + offer.fromName + " expired.");
+    });
+  }
+
+  snapshot(): CallSnapshot { return this.view; }
+
+  subscribe(listener: (snapshot: CallSnapshot) => void): () => void {
+    this.listeners.add(listener);
+    listener(this.view);
+    return () => { this.listeners.delete(listener); };
+  }
+
+  private publish(): void {
+    const call = this.active;
+    const current = call && this.membership ? Object.freeze({
+      callId: call.callId, kind: call.kind, membership: this.membership,
+      participants: roster(call.participants), pending: roster(call.pending), roomName: call.roomName,
+    }) : null;
+    this.view = Object.freeze({ current, waiting: !!this.pending, available: this.available() });
+    for (const listener of this.listeners) listener(this.view);
+    this.showChoices();
+  }
+
+  private showChoices(): void {
+    this.events.choices(this.offers.list(), this.pending?.invitation);
+  }
 
   suspend(): void {
     if (this.destroyed || this.hidden) return;
     this.hidden = true;
+    this.restoring = false;
     this.finishRequest();
     this.generation++;
-    this.leave();
+    this.offers.clear();
+    if (this.active) this.leave();
+    else this.publish();
   }
 
   restore(): void {
-    this.hidden = false; // No implicit rejoin, even if the socket survived.
+    if (this.destroyed || !this.hidden) return;
+    this.hidden = false;
+    this.restoring = this.available();
+    this.publish();
+    if (this.restoring) this.events.requestOffers({ pageGeneration: this.generation });
+  }
+
+  reconcile(snapshot: CallOffersS2C): void {
+    if (!this.available() || !this.restoring || snapshot.pageGeneration !== this.generation) return;
+    this.restoring = false;
+    if (!this.accept(snapshot.sequence)) return;
+    const { current } = snapshot;
+    if (current && !this.active) this.retire(current.callId, current.membership);
+    this.offers.clear();
+    for (const ring of snapshot.offers) this.offers.put(ring);
+    this.showChoices();
+  }
+
+  ring(ring: CallRingS2C): void {
+    if (!this.available() || (ring.pageGeneration ?? 1) !== this.generation ||
+        !this.accept(ring.sequence) || ring.callId === this.active?.callId) return;
+    this.offers.put(ring);
+    this.showChoices();
   }
 
   available(): boolean {
-    return !this.destroyed && !this.hidden;
+    return this.events.explicitCalls === true && !this.destroyed && !this.hidden;
   }
 
-  answering(invitation: CallRingS2C): boolean {
-    return this.pending?.invitation === invitation;
+  invite(to: string, requested: RtcCallKind, shown: CallSnapshot): boolean {
+    const current = shown.current;
+    if (to === this.events.selfId() || current?.participants.some(p => p.sessionId === to) ||
+        current?.pending.some(p => p.sessionId === to)) return false;
+    const kind = current?.kind ?? requested;
+    return this.request(shown, current ? null : { kind }, command => {
+      this.events.sendInvite({ ...command, intent: current ? "invite" : "start", to, kind });
+    });
   }
 
-  dismiss(invitation: CallRingS2C): void {
-    if (this.answering(invitation)) this.finishRequest();
+  room(room: RoomCallS2C, kind: RtcCallKind, shown: CallSnapshot): boolean {
+    if (shown.current || !room.roomName || !room.floorId || room.joined) return false;
+    const { roomName, floorId, callId, rosterRevision } = room;
+    if (callId && (kind !== room.kind || !rosterRevision)) return false;
+    return this.request(shown, { kind, callId: callId ?? undefined, roomName }, command => {
+      if (callId) this.events.sendJoin({ ...command, callId, kind, rosterRevision });
+      else this.events.sendStart({ ...command, roomName, floorId, kind });
+    });
   }
 
-  request(send: (command: CallCommand) => void, invitation?: CallRingS2C): boolean {
-    if (!this.available()) return false;
-    if (!this.generation) {
-      send({});
-      return true;
-    }
-    // A restored page must never credit another decision to this click.
-    if (this.pending) {
-      this.events.notice?.("Wait for the current call request to finish.");
-      return false;
-    }
+  answer(invitation: CallOffer, answer: Exclude<CallAnswerC2S["answer"], "merge">, shown: CallSnapshot): boolean {
+    if (!this.offers.has(invitation) || (answer === "switch" && !shown.current) ||
+        (answer === "accept" && shown.current)) return false;
+    const { callId, kind, offerId, rosterRevision } = invitation;
+    return this.request(shown, answer === "reject" ? null : { callId, kind }, command => {
+      this.events.sendAnswer({ ...command, callId, kind, answer, offerId, rosterRevision });
+    }, invitation);
+  }
+
+  private request(shown: CallSnapshot, destination: Destination | null,
+                  send: (command: CallCommand) => void, invitation?: CallOffer): boolean {
+    if (!this.available() || shown !== this.view || this.pending) return false;
     const id = ++this.operation;
     const timeout = setTimeout(() => {
       if (this.pending?.id !== id) return;
       this.finishRequest();
-      if (invitation) this.events.answered?.(invitation, true);
-      this.events.notice?.("Call request timed out. Try again.");
+      this.publish();
+      this.events.notice?.("Call request timed out. Check the call before trying again.");
     }, 10_000);
-    this.pending = { id, timeout, invitation };
+    this.pending = { id, timeout, invitation, destination };
     const expected = this.active && this.membership ?
       { callId: this.active.callId, kind: this.active.kind, membership: this.membership } : null;
+    this.publish();
     send({ pageGeneration: this.generation, operationId: id, expected });
     return true;
   }
@@ -86,70 +201,81 @@ export class CallSession {
   decision(message: CallDecisionS2C): void {
     if (!this.available() || !this.pending || this.generation !== message.pageGeneration ||
         this.pending.id !== message.operationId) return;
-    const { invitation } = this.pending;
     this.finishRequest();
-    if (message.outcome === "stale") {
-      const current = message.current;
-      const known = current && this.active?.callId === current.callId && this.membership === current.membership;
-      if (!known && this.active) this.clear();
-      if (current && !known && this.leaving.get(current.callId) !== current.membership) {
-        this.retire(current.callId, current.membership);
-      }
+    // Never retire a usable local seat on a rejected action. An unseen
+    // admission on a restored page must be left before the next click.
+    if (message.outcome === "stale" && message.current && !this.active) {
+      this.retire(message.current.callId, message.current.membership);
     }
-    // The previous seat is released before re-enabling any choice. A fresh
-    // click still goes through the service's current invitation checks.
-    if (invitation) {
-      const retry = message.retry;
-      this.events.answered?.(invitation, message.outcome === "stale" && retry?.callId === invitation.callId &&
-        retry.from === invitation.from && retry.kind === invitation.kind);
-    }
-    if (message.outcome !== "unchanged") this.events.notice?.("Call changed. Check your invitation or try again.");
+    this.publish();
   }
 
   private accept(sequence: number | undefined): boolean {
-    if (this.destroyed) return false;
-    if (sequence === undefined) return this.sequence === 0;
-    if (!Number.isSafeInteger(sequence) || sequence <= this.sequence) return false;
+    if (this.destroyed || !sequence || !Number.isSafeInteger(sequence) || sequence <= this.sequence) return false;
     this.sequence = sequence;
     return true;
   }
 
   state(next: CallStateS2C): void {
-    if (!this.accept(next.sequence)) return;
+    if (!this.events.explicitCalls || !this.accept(next.sequence)) return;
     const self = next.participants.find(p => p.sessionId === this.events.selfId());
     if (!self) {
-      if (next.callId === this.active?.callId) this.clear();
+      // An authoritative roster removing this seat also retires its media.
+      // A pending roster for another conversation has no such authority.
+      if (this.active?.callId === next.callId) this.clear();
       return;
     }
-    if (this.leaving.has(next.callId) && this.leaving.get(next.callId) === self.membership) return;
-
+    if (!self.membership || this.leaving.get(next.callId) === self.membership) return;
     const joined = this.active?.callId !== next.callId || self.membership !== this.membership;
-    if (joined && this.active) this.clear();
-    // Leave the exact late admission even if the first roster arrived while
-    // frozen, on pageshow or after a different explicit request.
-    if (joined && (this.hidden || (this.generation > 0 &&
-        (!this.pending || !self.membership || next.operationId !== this.pending.id ||
-         next.pageGeneration !== this.generation)))) {
-      this.retire(next.callId, self.membership);
-      return;
+    if (!joined && next.kind !== this.active?.kind) return;
+    if (joined) {
+      const target = this.pending?.destination;
+      const invitation = this.pending?.invitation;
+      const superseded = invitation && !this.offers.has(invitation);
+      if (this.hidden || !target || superseded || next.operationId !== this.pending?.id ||
+          next.pageGeneration !== this.generation || next.kind !== target.kind ||
+          (target.callId && target.callId !== next.callId) ||
+          (target.roomName && target.roomName !== next.roomName)) {
+        this.retire(next.callId, self.membership);
+        if (superseded && next.operationId === this.pending?.id && next.pageGeneration === this.generation) {
+          this.finishRequest();
+          this.publish();
+        }
+        return;
+      }
+      this.finishRequest();
+      // Taking a direct offer or joining its room resolves only that call.
+      const resolved = this.offers.list().find(o => o.callId === next.callId);
+      if (resolved) this.offers.remove(next.callId, resolved.offerId);
     }
-    if (joined) this.finishRequest();
     this.active = next;
     this.membership = self.membership;
+    // The manager retires the previous transport synchronously on Switch
+    // and carries the actor's live mic/camera choices to the next attempt.
     if (joined) void this.manager.join(next.callId, next.kind, self.membership);
     void this.manager.setPeers(next.participants);
-    if (this.active === next) this.events.changed(next, joined);
+    if (this.active === next) {
+      this.events.changed(next, joined);
+      this.publish();
+    }
   }
 
-  /** Return false for a delayed end, including an acknowledgement after local Leave. */
+  /** False for a delayed end, including the acknowledgement after local Leave. */
   ended(event: CallEndedS2C): boolean {
     if (!this.accept(event.sequence)) return false;
-    if (this.leaving.has(event.callId) && this.leaving.get(event.callId) === event.membership) {
+    if (event.offerId) {
+      const retired = this.offers.remove(event.callId, event.offerId);
+      if (!retired) return false;
+      this.showChoices();
+      const outcome = event.expired ? " expired." : event.reason === "rejected" ? " declined." : " cancelled.";
+      this.events.notice?.("Invitation from " + retired.fromName + outcome);
+      return true;
+    }
+    if (event.membership && this.leaving.get(event.callId) === event.membership) {
       this.leaving.delete(event.callId);
       return false;
     }
-    if (event.callId !== this.active?.callId) return event.membership === undefined;
-    if (event.membership !== this.membership) return false;
+    if (event.callId !== this.active?.callId || event.membership !== this.membership) return false;
     this.clear();
     return true;
   }
@@ -159,7 +285,7 @@ export class CallSession {
   }
 
   leave(expected: CallStateS2C | null = this.active): void {
-    if (!this.active || this.active !== expected) return;
+    if (!this.active || this.active !== expected || !this.membership) return;
     this.finishRequest();
     const { callId } = this.active;
     const membership = this.membership;
@@ -167,10 +293,11 @@ export class CallSession {
     this.retire(callId, membership);
   }
 
-  private retire(callId: string, membership?: string): void {
+  private retire(callId: string, membership: string): void {
+    if (this.leaving.get(callId) === membership) return;
     this.leaving.set(callId, membership);
     if (this.leaving.size > 16) this.leaving.delete(this.leaving.keys().next().value!);
-    this.events.sendLeave(membership ? { callId, membership } : { callId });
+    this.events.sendLeave({ callId, membership });
   }
 
   private clear(): void {
@@ -178,12 +305,17 @@ export class CallSession {
     this.membership = undefined;
     this.manager.leave();
     this.events.changed(null, false);
+    this.publish();
   }
 
   destroy(): void {
+    if (this.destroyed) return;
     this.destroyed = true;
     this.finishRequest();
-    this.leave();
+    this.offers.clear();
+    if (this.active) this.leave();
+    else this.publish();
+    this.listeners.clear();
     this.leaving.clear();
   }
 }

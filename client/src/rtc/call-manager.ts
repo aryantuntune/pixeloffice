@@ -88,11 +88,15 @@ export class CallManager {
 
   async join(callId: string, kind: RtcCallKind, membership?: string): Promise<void> {
     if (this.active?.callId === callId && this.active.membership === membership) return;
+    // A direct Switch carries the active choices even when storage is
+    // unavailable or another tab changed preferences. Voice has no camera.
+    const mic = this.active?.mic ?? preference("mic");
+    const cam = kind === "video" && (this.active?.cam ?? preference("camera"));
     this.leave();
     const a: Attempt = {
       callId, membership, kind, self: this.deps.selfId(), controller: new AbortController(),
       roster: new Map(), hasRoster: false, early: [], ready: false,
-      mic: preference("mic"), cam: kind === "video" && preference("camera"),
+      mic, cam,
     };
     this.active = a;
     a.timeout = setTimeout(() => this.fail(a, "Call setup timed out. Please try again."), SETUP_LIMIT_MS);

@@ -5,7 +5,7 @@ import { Server } from "colyseus";
 import { Client, type Room } from "colyseus.js";
 import { beforeAll, expect, it } from "vitest";
 import { vi } from "vitest";
-import { C2S, ROOM_NAME, S2C, type CallStateS2C, type RoomCallS2C, type WelcomePayload } from "@pixeloffice/shared";
+import { C2S, ROOM_NAME, S2C, type CallStateS2C, type CallRingS2C, type RoomCallS2C, type WelcomePayload } from "@pixeloffice/shared";
 import { container, initContainer } from "../container";
 import { transportLogger } from "../logging/logger";
 import { OfficeRoom } from "./office.room";
@@ -14,9 +14,19 @@ beforeAll(() => initContainer({}));
 
 interface Peer {
   room: Room;
+  operation?: number;
   welcome?: WelcomePayload;
   messages: { kind: string; payload: any }[];
 }
+const next = (peer: Peer, pageGeneration = 1) => ({
+  pageGeneration, operationId: peer.operation = (peer.operation ?? 0) + 1, expected: null,
+});
+const latest = <T,>(peer: Peer, kind: string): T | undefined =>
+  peer.messages.filter(m => m.kind === kind).at(-1)?.payload as T | undefined;
+const ring = (peer: Peer, id: string) =>
+  peer.messages.filter(m => m.kind === S2C.CALL_RING && m.payload.callId === id).at(-1)!.payload as CallRingS2C;
+const proof = ({ callId, kind, offerId, rosterRevision }: CallRingS2C) => ({ callId, kind, offerId, rosterRevision });
+
 it("isolates the same physical room in two actual WebSocket runtimes, and refuses a full late switch without losing the prior seat", async () => {
   const http = createServer();
   const game = new Server({
@@ -52,16 +62,16 @@ it("isolates the same physical room in two actual WebSocket runtimes, and refuse
     const fillers = await Promise.all(["First join", "Second join", "Third join"].map(name => connect(name, a.room.roomId)));
     const b = await connect("Other host"), other = await connect("Other peer", b.room.roomId);
     expect(a.room.roomId).not.toBe(b.room.roomId);
-    const latest = <T,>(peer: Peer, kind: string): T | undefined =>
-      peer.messages.filter(m => m.kind === kind).at(-1)?.payload as T | undefined;
+    expect(a.welcome?.explicitCalls).toBe(true);
     const state = (peer: Peer) => latest<CallStateS2C>(peer, S2C.CALL_STATE);
     const roomCard = (peer: Peer) => latest<RoomCallS2C>(peer, S2C.ROOM_CALL);
 
     // Existing conversation in the first runtime survives the refused switch.
-    actor.room.send(C2S.CALL_INVITE, { to: prior.room.sessionId, kind: "video" });
+    actor.room.send(C2S.CALL_INVITE, { ...next(actor), intent: "start", to: prior.room.sessionId, kind: "video" });
     await vi.waitFor(() => expect(state(actor)?.callId).toBeTruthy());
     const oldCallId = state(actor)!.callId;
-    prior.room.send(C2S.CALL_ANSWER, { callId: oldCallId, answer: "accept" });
+    await vi.waitFor(() => expect(latest(prior, S2C.CALL_RING)).toBeTruthy());
+    prior.room.send(C2S.CALL_ANSWER, { ...next(prior), ...proof(ring(prior, oldCallId)), answer: "accept" });
     await vi.waitFor(() => expect(state(actor)?.participants).toHaveLength(2));
     const oldMembership = state(actor)!.participants.find(p => p.sessionId === actor.room.sessionId)!.membership!;
 
@@ -79,14 +89,15 @@ it("isolates the same physical room in two actual WebSocket runtimes, and refuse
       for (const peer of [a,actor,b,other]) expect(roomCard(peer)?.roomName).toBe("Meeting Room A");
     });
 
-    a.room.send(C2S.CALL_START_ROOM, { kind: "audio", roomName: "Meeting Room A" });
+    a.room.send(C2S.CALL_START_ROOM, { ...next(a), floorId: floor.id, kind: "audio", roomName: "Meeting Room A" });
     await vi.waitFor(() => expect(roomCard(a)?.callId).toBeTruthy());
     const target = roomCard(a)!.callId!;
     await vi.waitFor(() => expect(latest(actor, S2C.CALL_RING)).toMatchObject({ callId: target }));
     expect(roomCard(b)?.callId).toBeNull(); expect(roomCard(other)?.callId).toBeNull();
-    other.room.send(C2S.CALL_JOIN, { callId: target });
+    other.room.send(C2S.CALL_JOIN, { ...next(other), callId: target, kind: "audio", rosterRevision: 1 });
+    await vi.waitFor(() => expect(latest(other, S2C.CALL_DECISION)).toMatchObject({ outcome: "rejected" }));
     // A second real call can start in the other office copy of the same area.
-    b.room.send(C2S.CALL_START_ROOM, { kind: "video", roomName: "Meeting Room A" });
+    b.room.send(C2S.CALL_START_ROOM, { ...next(b), floorId: floor.id, kind: "video", roomName: "Meeting Room A" });
     await vi.waitFor(() => expect(roomCard(b)?.callId).toBeTruthy());
     const otherId = roomCard(b)!.callId!;
     expect(otherId).not.toBe(target);
@@ -99,18 +110,20 @@ it("isolates the same physical room in two actual WebSocket runtimes, and refuse
     for (const peer of fillers) {
       enter(peer);
       await vi.waitFor(() => expect(roomCard(peer)?.callId).toBe(target));
-      peer.room.send(C2S.CALL_JOIN, { callId: target });
+      peer.room.send(C2S.CALL_JOIN, { ...next(peer), callId: target, kind: "audio", rosterRevision: roomCard(peer)?.rosterRevision });
       await vi.waitFor(() => expect(state(peer)?.callId).toBe(target));
     }
     expect(state(a)?.participants).toHaveLength(4);
-    actor.messages.length = 0;
+    await vi.waitFor(() => expect(latest(actor, S2C.CALL_ENDED)).toMatchObject({
+      callId: target, reason: "cancelled", offerId: ring(actor, target).offerId,
+    }));
     actor.room.send(C2S.CALL_ANSWER, {
-      callId: target, answer: "switch", pageGeneration: 1, operationId: 1,
+      ...next(actor), ...proof(ring(actor, target)), answer: "switch",
       expected: { callId: oldCallId, membership: oldMembership, kind: "video" },
     });
     await vi.waitFor(() => {
       expect(actor.messages.some(m => m.kind === S2C.TOAST && m.payload.message === "That call is full.")).toBe(true);
-      expect(latest(actor, S2C.CALL_DECISION)).toMatchObject({ operationId: 1, outcome: "rejected" });
+      expect(latest(actor, S2C.CALL_DECISION)).toMatchObject({ operationId: 2, outcome: "rejected" });
     });
     expect(actor.messages.some(m => m.kind === S2C.CALL_ENDED && m.payload.callId === oldCallId)).toBe(false);
     const firstAuthority = rooms.get(a.room.roomId)!["calls"];
@@ -136,7 +149,7 @@ it("isolates the same physical room in two actual WebSocket runtimes, and refuse
 }, 25_000);
 
 it.each(["source-first", "survivor-first"] as const)(
-  "retires actual pending merge offers by exact old ID, preserving only valid survivor offers (%s)", async order => {
+  "rejects legacy bulk transfer, restores only current offers and requires fresh consent after an audience change (%s)", async order => {
   const http = createServer();
   const game = new Server({
     logger: transportLogger, transport: new WebSocketTransport({ server: http }),
@@ -154,7 +167,7 @@ it.each(["source-first", "survivor-first"] as const)(
       peers.push(peer);
       room.onMessage("*", (kind, payload) => {
         if (kind === S2C.WELCOME) peer.welcome = payload;
-        if (typeof kind === "string" && [S2C.CALL_STATE, S2C.CALL_RING, S2C.CALL_ENDED, S2C.CALL_DECISION].some(k => k === kind)) {
+        if (typeof kind === "string" && [S2C.CALL_STATE, S2C.CALL_RING, S2C.CALL_ENDED, S2C.CALL_DECISION, S2C.TOAST, S2C.CALL_OFFERS].some(k => k === kind)) {
           peer.messages.push({ kind, payload });
         }
       });
@@ -167,12 +180,15 @@ it.each(["source-first", "survivor-first"] as const)(
     const state = (peer: Peer) => peer.messages.filter(m => m.kind === S2C.CALL_STATE).at(-1)?.payload as CallStateS2C | undefined;
     const invite = async (from: Peer, to: Peer, kind: "audio" | "video") => {
       const priorRings = to.messages.filter(m => m.kind === S2C.CALL_RING).length;
-      from.room.send(C2S.CALL_INVITE, { to: to.room.sessionId, kind });
+      const current = state(from);
+      const member = current?.participants.find(p => p.sessionId === from.room.sessionId);
+      const expected = current && member ? { callId: current.callId, kind: current.kind, membership: member.membership } : null;
+      from.room.send(C2S.CALL_INVITE, { ...next(from), expected, intent: expected ? "invite" : "start", to: to.room.sessionId, kind });
       await vi.waitFor(() => expect(to.messages.filter(m => m.kind === S2C.CALL_RING)).toHaveLength(priorRings + 1));
       return to.messages.filter(m => m.kind === S2C.CALL_RING).at(-1)!.payload.callId as string;
     };
     const survivor = await invite(a, actor, "audio");
-    actor.room.send(C2S.CALL_ANSWER, { callId: survivor, answer: "accept" });
+    actor.room.send(C2S.CALL_ANSWER, { ...next(actor), ...proof(ring(actor, survivor)), answer: "accept" });
     await vi.waitFor(() => expect(state(actor)?.participants).toHaveLength(2));
     const prior = state(actor)!.participants.find(p => p.sessionId === actor.room.sessionId)!.membership!;
     const retired = await invite(c, actor, "video");
@@ -186,45 +202,73 @@ it.each(["source-first", "survivor-first"] as const)(
     }
     expect(await invite(c, retiredOnly, "video")).toBe(retired);
     expect(await invite(a, retained, "audio")).toBe(survivor);
-    // Wait for the previous roster update too, so no in-flight old UI state can
-    // be mistaken for a roster delivered after merger.
     await vi.waitFor(() => {
-      expect(state(retiredOnly)?.pending).toHaveLength(3);
-      expect(state(retained)?.pending).toHaveLength(2);
-      for (const peer of [actor,dual]) {
-        expect(peer.messages.some(m => m.kind === S2C.CALL_STATE && m.payload.callId === survivor && m.payload.pending.length === 2)).toBe(true);
-        expect(peer.messages.some(m => m.kind === S2C.CALL_STATE && m.payload.callId === retired && m.payload.pending.length === 3)).toBe(true);
+      expect(state(a)?.pending).toHaveLength(2);
+      expect(state(c)?.pending).toHaveLength(3);
+    });
+    // Pending recipients see only their own offers and admitted participants.
+    for (const peer of [dual, retiredOnly, retained]) {
+      expect(state(peer)).toBeUndefined();
+      for (const { payload } of peer.messages.filter(m => m.kind === S2C.CALL_RING)) {
+        expect(payload.pending).toBeUndefined();
+        expect(payload.participants.every((p: any) => p.membership === undefined)).toBe(true);
       }
-    });
-    for (const peer of [actor,c,retiredOnly,dual,retained]) peer.messages.length = 0;
-    actor.room.send(C2S.CALL_ANSWER, {
-      callId: retired, answer: "merge", pageGeneration: 1, operationId: 1,
-      expected: { callId: survivor, kind: "audio", membership: prior },
-    });
-    const cancelled = (peer: Peer) => peer.messages.filter(m => m.kind === S2C.CALL_ENDED)
-      .map(m => ({ callId: m.payload.callId, reason: m.payload.reason }));
-    await vi.waitFor(() => {
-      expect(state(actor)?.participants.map(p => p.sessionId)).toEqual([a,actor,c].map(p => p.room.sessionId));
-      expect(state(c)?.callId).toBe(survivor);
-      expect(state(retained)?.pending.map(p => p.sessionId)).toEqual([retained.room.sessionId]);
-      expect(cancelled(retiredOnly)).toEqual([{ callId: retired, reason: "cancelled" }]);
-      expect(cancelled(dual)).toEqual([{ callId: retired, reason: "cancelled" }, { callId: survivor, reason: "cancelled" }]);
-      expect(actor.messages.some(m => m.kind === S2C.CALL_DECISION && m.payload.outcome === "unchanged")).toBe(true);
-    });
-    expect(state(actor)?.participants.find(p => p.sessionId === actor.room.sessionId)?.membership).toBe(prior);
-    for (const peer of [retiredOnly,dual]) {
-      expect(peer.messages.some(m => m.kind === S2C.CALL_RING || m.kind === S2C.CALL_STATE)).toBe(false);
     }
-    // Neither old-ID nor survivor-ID stale answers can join the expanded
-    // audience without a separate invitation. The valid original offer can.
-    retiredOnly.room.send(C2S.CALL_ANSWER, { callId: retired, answer: "accept" });
-    dual.room.send(C2S.CALL_ANSWER, { callId: survivor, answer: "accept" });
-    retained.room.send(C2S.CALL_ANSWER, { callId: survivor, answer: "accept" });
-    await vi.waitFor(() => expect(state(actor)?.participants.map(p => p.sessionId)).toEqual([a,actor,c,retained].map(p => p.room.sessionId)));
-    expect(state(actor)?.pending).toEqual([]);
-    expect(state(retiredOnly)).toBeUndefined(); expect(state(dual)).toBeUndefined();
+    const current = { callId: survivor, kind: "audio", membership: prior };
+    const target = proof(ring(actor, retired));
+    actor.room.send(C2S.CALL_ANSWER, { callId: retired, answer: "merge" });
+    await vi.waitFor(() => expect(latest(actor, S2C.TOAST)).toMatchObject({ message: expect.stringContaining("cannot be merged") }));
+    actor.room.send(C2S.CALL_ANSWER, { ...next(actor), expected: current, ...target, answer: "merge" });
+    await vi.waitFor(() => expect(latest(actor, S2C.CALL_DECISION)).toMatchObject({ operationId: 2, outcome: "rejected" }));
+    expect(state(actor)?.participants.map(p => p.sessionId)).toEqual([a, actor].map(p => p.room.sessionId));
+    expect(state(c)?.participants).toHaveLength(1);
+    for (const p of peers) expect(latest(p, S2C.CALL_ENDED)).toBeUndefined();
+
+    dual.room.send(C2S.CALL_OFFERS, { pageGeneration: 2 });
+    await vi.waitFor(() => expect(latest(dual, S2C.CALL_OFFERS)).toMatchObject({
+      pageGeneration: 2, offers: expect.arrayContaining([
+        expect.objectContaining(proof(ring(dual, survivor))), expect.objectContaining(proof(ring(dual, retired))),
+      ]),
+    }));
+    const old = proof(ring(dual, survivor));
+    retained.room.send(C2S.CALL_ANSWER, { ...next(retained), ...proof(ring(retained, survivor)), answer: "accept" });
+    await vi.waitFor(() => expect(ring(dual, survivor).participants).toHaveLength(3));
+    expect(ring(dual, survivor).offerId).toBe(old.offerId);
+    expect(ring(dual, survivor).rosterRevision!).toBeGreaterThan(old.rosterRevision!);
+    dual.room.send(C2S.CALL_ANSWER, { ...next(dual, 2), ...old, answer: "accept" });
+    await vi.waitFor(() => expect(latest(dual, S2C.CALL_DECISION)).toMatchObject({ outcome: "rejected" }));
+    expect(state(dual)).toBeUndefined();
+    const command = { ...next(actor), expected: current, ...target, answer: "switch" };
+    actor.room.send(C2S.CALL_ANSWER, command);
+    await vi.waitFor(() => {
+      expect(state(actor)).toMatchObject({ operationId: 3, callId: retired, kind: "video" });
+      expect(ring(dual, retired).participants).toHaveLength(2);
+      expect(ring(dual, survivor).participants).toHaveLength(2);
+      expect(state(a)?.participants.map(p => p.sessionId)).toEqual([a, retained].map(p => p.room.sessionId));
+    });
+    const replacement = state(actor)!.participants.find(p => p.sessionId === actor.room.sessionId)!.membership!;
+    expect(replacement).not.toBe(prior);
+    actor.room.send(C2S.CALL_ANSWER, command);
+    await vi.waitFor(() => expect(latest(actor, S2C.CALL_DECISION)).toMatchObject({ operationId: 3, outcome: "rejected" }));
+    expect(state(actor)?.participants.at(-1)?.membership).toBe(replacement);
+
+    const dropped = ring(dual, retired);
+    await c.room.leave();
+    await vi.waitFor(() => expect(latest(dual, S2C.CALL_ENDED)).toMatchObject({
+      callId: retired, offerId: dropped.offerId, reason: "cancelled",
+    }));
+    dual.room.send(C2S.CALL_OFFERS, { pageGeneration: 3 });
+    await vi.waitFor(() => expect(latest(dual, S2C.CALL_OFFERS)).toMatchObject({
+      pageGeneration: 3, offers: [proof(ring(dual, survivor))],
+    }));
+    expect(state(dual)).toBeUndefined();
+    dual.room.send(C2S.CALL_ANSWER, { ...next(dual, 3), ...proof(ring(dual, survivor)), answer: "accept" });
+    await vi.waitFor(() => expect(state(dual)).toMatchObject({ callId: survivor, pageGeneration: 3 }));
+    expect(state(dual)?.participants.map(p => p.sessionId)).toEqual([a, retained, dual].map(p => p.room.sessionId));
+    expect(state(retiredOnly)).toBeUndefined();
+    expect(latest(retiredOnly, S2C.CALL_ENDED)).toMatchObject({ offerId: ring(retiredOnly, retired).offerId });
   } finally {
-    await Promise.all(peers.map(p => p.room.leave().catch(() => {})));
+    await Promise.all(peers.filter(p => p.room.connection.isOpen).map(p => p.room.leave().catch(() => {})));
     await game.gracefullyShutdown(false);
   }
   expect(container.calls.roomDestinations()).toEqual([]);

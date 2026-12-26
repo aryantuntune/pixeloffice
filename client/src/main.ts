@@ -43,6 +43,7 @@ import {
   type LocationPayload,
   type FloorSyncCodePayload,
   type CallRingS2C,
+  type CallOffersS2C,
   type CallStateS2C,
   type CallDecisionS2C,
   type CallEndedS2C,
@@ -331,6 +332,25 @@ async function boot(
   const initial = localStore.get().floor;
   gameRoot.style.visibility = initial ? "" : "hidden";
 
+  // Bind the inbox before Phaser boots so early private rings reach this session.
+  // A delayed teardown must never send media or Leave on a replacement socket.
+  const ownsCall = () => store === localStore && conn === activeConn &&
+    conn.connectionState === "online" && conn.sessionId === selfId;
+  const calls = callPanel = mountCallPanel(hudRoot, {
+    getSelfId: () => selfId,
+    explicitCalls: welcome.explicitCalls,
+    requestOffers: p => { if (ownsCall()) conn.send(C2S.CALL_OFFERS, p); },
+    sendJoin: p => { if (ownsCall()) conn.send(C2S.CALL_JOIN, p); },
+    sendStart: p => { if (ownsCall()) conn.send(C2S.CALL_START_ROOM, p); },
+    fetchBase: serverHttpBase(),
+    sendInvite: (p) => { if (ownsCall()) conn.send(C2S.CALL_INVITE, p); },
+    sendAnswer: (p) => { if (ownsCall()) conn.send(C2S.CALL_ANSWER, p); },
+    sendLeave: (p) => { if (ownsCall()) conn.send(C2S.CALL_LEAVE, p); },
+    sendSignal: (p) => { if (ownsCall()) conn.send(C2S.RTC_SIGNAL, p); },
+    ringNotice: m => toasts.show(m, "info"),
+    toast: (m) => toasts.show(m, "info"),
+  });
+
   // Boot the Phaser game (it owns/controls the local avatar).
   const localGame: OfficeGameHandle = await createOfficeGame({
     parent: gameRoot,
@@ -436,8 +456,8 @@ async function boot(
     onJoinGame: (gameId, mode, turnId) => conn.send(C2S.JOIN_GAME, { gameId, mode, turnId }),
     onLocate: (sessionId) => locate(sessionId),
     onOpenProfile: (sessionId) => openProfile(sessionId),
-    onStartRoomCall: (roomName, kind) => calls.request(page => conn.send(C2S.CALL_START_ROOM, { roomName, kind, ...page })),
-    onJoinRoomCall: (callId) => calls.request(page => conn.send(C2S.CALL_JOIN, { callId, ...page })),
+    callSnapshot: calls.snapshot,
+    onRoomCall: calls.room,
     onEditSelfProfile: () => openSelfProfileEditor(),
     isNpcHidden: () => readHideNpcs(),
     // Camera-only "Find the elevator": pan to the nearest portal on the current
@@ -513,19 +533,6 @@ async function boot(
     onEmote: (emote: Emote) => conn.send(C2S.EMOTE, { emote }),
   });
 
-  // A delayed teardown must never send media or Leave on a replacement socket.
-  const ownsCall = () => store === localStore && conn === activeConn &&
-    conn.connectionState === "online" && conn.sessionId === selfId;
-  const calls = callPanel = mountCallPanel(hudRoot, {
-    getSelfId: () => selfId,
-    fetchBase: serverHttpBase(),
-    sendInvite: (p) => { if (ownsCall()) conn.send(C2S.CALL_INVITE, p); },
-    sendAnswer: (p) => { if (ownsCall()) conn.send(C2S.CALL_ANSWER, p); },
-    sendLeave: (p) => { if (ownsCall()) conn.send(C2S.CALL_LEAVE, p); },
-    sendSignal: (p) => { if (ownsCall()) conn.send(C2S.RTC_SIGNAL, p); },
-    toast: (m) => toasts.show(m, "info"),
-  });
-
   // Per-department Excalidraw whiteboard (per session). Opened by walking to a
   // department's white table and pressing [E]; locks avatar movement while open.
   const ownsBoard = () => store === localStore && conn === activeConn && conn.connectionState === "online"
@@ -552,9 +559,15 @@ async function boot(
   // Profile card (per session — its Wave button emotes from the live connection).
   profileCard = mountProfileCard(hudRoot, localStore, {
     onWave: () => conn.send(C2S.EMOTE, { emote: "WAVE" }),
-    onCall: (sid, kind) => calls.request(page => conn.send(C2S.CALL_INVITE, { to: sid, kind, ...page })),
-    isInCall: () => callPanel?.isInCall() ?? false,
+    onCall: calls.invite,
+    callSnapshot: calls.snapshot,
     isNpcHidden: () => readHideNpcs(),
+  });
+
+  calls.subscribe(() => {
+    if (!ownsCall()) return;
+    profileCard?.render();
+    hud?.refreshRoomCall();
   });
 
   // Minimap (per session — binds to this store). Dots redraw on every store
@@ -778,6 +791,9 @@ function registerBridge(conn: Connection): void {
   });
 
   // Call session & WebRTC signaling bridge
+  conn.on<CallOffersS2C>(S2C.CALL_OFFERS, payload => {
+    if (activeConn === conn) callPanel?.handleOffers(payload);
+  });
   conn.on<CallRingS2C>(S2C.CALL_RING, (payload) => {
     if (activeConn === conn) callPanel?.handleRing(payload);
   });

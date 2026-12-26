@@ -33,7 +33,7 @@ export class Toasts {
     parent.appendChild(this.container);
   }
 
-  show(message: string, kind: ToastKind = "info"): void {
+  show(message: string, kind: ToastKind = "info"): () => void {
     // Enforce the stack cap by evicting the oldest before adding.
     while (this.container.children.length >= MAX_STACK) {
       this.container.firstElementChild?.remove();
@@ -68,5 +68,10 @@ export class Toasts {
       window.clearTimeout(timer);
       dismiss();
     });
+    // Retire this exact notice immediately when its owner is resolved.
+    return () => {
+      window.clearTimeout(timer);
+      el.remove();
+    };
   }
 }

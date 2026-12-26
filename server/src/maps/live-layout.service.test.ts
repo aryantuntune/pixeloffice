@@ -134,7 +134,7 @@ describe("realtime handoff", () => {
     room("other", 1, 3);
     const start = calls.startRoomCall("first", "entry\u0000Planning", "audio", ["first", "second"]);
     const callId = start.updated[0];
-    calls.answer("second", callId, "accept");
+    calls.join("second", callId);
     expect(calls.sharesCall("first", "second")).toBe(true);
     expect(calls.roomDestinations()).toEqual([{ floorId: "entry", areaName: "Planning" }]);
     await expect(service.publish(request)).rejects.toMatchObject({

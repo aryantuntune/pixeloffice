@@ -1,10 +1,17 @@
 import type { Client } from "colyseus";
 import { beforeAll, expect, it, vi } from "vitest";
-import { S2C, type CallStateS2C } from "@pixeloffice/shared";
+import { S2C, type CallRingS2C, type CallStateS2C } from "@pixeloffice/shared";
 import { container, initContainer } from "../container";
 import { OfficeRoom } from "./office.room";
 
 beforeAll(() => initContainer({}));
+
+const firstAction = { pageGeneration: 1, operationId: 1, expected: null };
+function accept(peer: { send: ReturnType<typeof vi.fn> }) {
+  const { callId, kind, offerId, rosterRevision } =
+    peer.send.mock.calls.filter(([t]) => t === S2C.CALL_RING).at(-1)![1] as CallRingS2C;
+  return { ...firstAction, callId, kind, offerId, rosterRevision, answer: "accept" as const };
+}
 
 it("returns an exact restored-page decision privately and never relabels an existing seat as new", async () => {
   const room = new OfficeRoom();
@@ -13,7 +20,7 @@ it("returns an exact restored-page decision privately and never relabels an exis
   const peers = ["caller", "answer", "other"].map(sessionId => ({ sessionId, send: vi.fn() }));
   const [a, b, c] = peers;
   const [alice, bob] = peers as unknown as Client[];
-  const command = { pageGeneration: 1, operationId: 1, expected: null };
+  const command = { pageGeneration: 2, operationId: 1, expected: null, intent: "start" as const };
   try {
     vi.spyOn(room, "broadcast").mockImplementation(() => {});
     for (const peer of peers) {
@@ -24,16 +31,16 @@ it("returns an exact restored-page decision privately and never relabels an exis
     }
     room.clock.tick();
     for (const peer of peers) peer.send.mockClear();
-    room["handleCallInvite"](alice, { to: "answer", kind: "video" });
+    room["handleCallInvite"](alice, { ...firstAction, intent: "start", to: "answer", kind: "video" });
     const first = room["calls"].callOf("caller")!;
     const current = { callId: first.id, membership: first.participants.get("caller")! };
     // Caller never observed the first roster, restored and clicked a different action.
     a.send.mockClear();
     c.send.mockClear();
     room["handleCallInvite"](alice, { to: "other", kind: "audio", ...command });
-    expect(a.send.mock.calls).toEqual([[S2C.CALL_DECISION, {
-      pageGeneration: 1, operationId: 1, outcome: "stale", current,
-    }]]);
+    expect(a.send).toHaveBeenCalledWith(S2C.CALL_DECISION, {
+      pageGeneration: 2, operationId: 1, outcome: "stale", current,
+    });
     expect(first.invites.has("other")).toBe(false);
     expect(c.send).not.toHaveBeenCalled();
     room["handleCallLeave"](alice, current);
@@ -41,15 +48,15 @@ it("returns an exact restored-page decision privately and never relabels an exis
     const next = room["calls"].callOf("caller")!;
     const latest = (peer: typeof a) =>
       peer.send.mock.calls.filter(([type]) => type === S2C.CALL_STATE).at(-1)![1] as CallStateS2C;
-    expect(latest(a)).toMatchObject({ pageGeneration: 1, operationId: 2, kind: "audio", callId: next.id });
-    expect(latest(b).operationId).toBeUndefined();
-    room["handleCallAnswer"](bob, { ...command, callId: next.id, answer: "accept" });
-    expect(latest(b)).toMatchObject({ pageGeneration: 1, operationId: 1, callId: next.id });
+    expect(latest(a)).toMatchObject({ pageGeneration: 2, operationId: 2, kind: "audio", callId: next.id });
+    expect(b.send.mock.calls.some(([type]) => type === S2C.CALL_STATE)).toBe(false);
+    room["handleCallAnswer"](bob, { ...accept(b), pageGeneration: 2 });
+    expect(latest(b)).toMatchObject({ pageGeneration: 2, operationId: 1, callId: next.id });
     expect(latest(a).operationId).toBeUndefined();
     const expected = { callId: next.id, membership: next.participants.get("caller")!, kind: next.kind };
-    room["handleCallInvite"](alice, { ...command, expected, operationId: 3, to: "other", kind: "audio" });
+    room["handleCallInvite"](alice, { ...command, expected, intent: "invite", operationId: 3, to: "other", kind: "audio" });
     expect(latest(a).operationId).toBeUndefined();
-    expect(a.send).toHaveBeenCalledWith(S2C.CALL_DECISION, { pageGeneration: 1, operationId: 3, outcome: "unchanged" });
+    expect(a.send).toHaveBeenCalledWith(S2C.CALL_DECISION, { pageGeneration: 2, operationId: 3, outcome: "unchanged" });
     expect(c.send.mock.calls.some(([type]) => type === S2C.CALL_DECISION)).toBe(false);
   } finally {
     for (const peer of peers) room.onLeave(peer as unknown as Client);
@@ -75,30 +82,29 @@ it("keeps a third party invitation available for an explicit retry after a misse
     }
     room.clock.tick();
     for (const peer of peers) peer.send.mockClear();
-    room["handleCallInvite"](alice, { to: "restored", kind: "video" });
+    room["handleCallInvite"](alice, { ...firstAction, intent: "start", to: "restored", kind: "video" });
     const prior = room["calls"].callOf("first")!;
-    room["handleCallAnswer"](bob, { callId: prior.id, answer: "accept" });
+    room["handleCallAnswer"](bob, accept(b));
     const current = { callId: prior.id, membership: prior.participants.get("restored")! };
-    room["handleCallInvite"](carol, { to: "restored", kind: "audio" });
+    room["handleCallInvite"](carol, { ...firstAction, intent: "start", to: "restored", kind: "audio" });
     const incoming = room["calls"].callOf("new")!;
-    const retry = { callId: incoming.id, from: "new", kind: "audio" };
-    const answer = { callId: incoming.id, answer: "accept" as const, pageGeneration: 1, operationId: 1, expected: null };
+    const answer = { ...accept(b), pageGeneration: 2 };
     for (const peer of peers) peer.send.mockClear();
     room["handleCallAnswer"](bob, answer);
-    expect(b.send.mock.calls).toEqual([[S2C.CALL_DECISION, {
-      outcome: "stale", pageGeneration: 1, operationId: 1, current, retry,
-    }]]);
+    expect(b.send).toHaveBeenCalledWith(S2C.CALL_DECISION, {
+      outcome: "stale", pageGeneration: 2, operationId: 1, current,
+    });
     expect(a.send).not.toHaveBeenCalled();
     expect(c.send).not.toHaveBeenCalled();
     expect(room["calls"].callOf("restored")).toBe(prior);
     room["handleCallLeave"](bob, current);
     expect(room["calls"].callOf("restored")).toBeUndefined();
-    expect(incoming.invites.get("restored")).toBe("new");
+    expect(incoming.invites.get("restored")?.from).toBe("new");
     expect(incoming.participants.has("restored")).toBe(false);
     room["handleCallAnswer"](bob, { ...answer, operationId: 2 });
     expect(room["calls"].callOf("restored")).toBe(incoming);
     expect(b.send).toHaveBeenCalledWith(S2C.CALL_STATE,
-      expect.objectContaining({ callId: incoming.id, pageGeneration: 1, operationId: 2 }));
+      expect.objectContaining({ callId: incoming.id, pageGeneration: 2, operationId: 2 }));
     expect(incoming.invites.size).toBe(0);
   } finally {
     for (const peer of peers) room.onLeave(peer as unknown as Client);
@@ -126,14 +132,17 @@ it("relays only current call admissions and cannot leave a replacement membershi
       await room.onJoin(p, { name: p.sessionId, department: "Design", avatarId: "ruby" });
     }
     room.clock.tick();
-    room["handleCallInvite"](alice, { to: "bob", kind: "video", pageGeneration: 2 });
+    room["handleCallInvite"](alice, { ...firstAction, intent: "start", to: "bob", kind: "video", pageGeneration: 2 });
     const { callId } = latest(a);
     expect(latest(a).pageGeneration).toBe(2);
-    expect(latest(b).pageGeneration).toBeUndefined();
-    room["handleCallAnswer"](bob, { callId, answer: "accept", pageGeneration: 7 });
+    expect(b.send.mock.calls.some(([type]) => type === S2C.CALL_STATE)).toBe(false);
+    room["handleCallAnswer"](bob, { ...accept(b), pageGeneration: 7 });
     expect(latest(a).pageGeneration).toBeUndefined();
     expect(latest(b).pageGeneration).toBe(7);
     room["handleCallInvite"](alice, { to: "carol", kind: "video", pageGeneration: -3 });
+    expect(c.send.mock.calls.some(([type]) => type === S2C.CALL_RING)).toBe(false);
+    const expected = { callId, kind: "video" as const, membership: latest(a).participants[0].membership! };
+    room["handleCallInvite"](alice, { to: "carol", kind: "video", pageGeneration: 2, operationId: 2, expected, intent: "invite" });
     expect(latest(a).pageGeneration).toBeUndefined();
     expect(latest(b).pageGeneration).toBeUndefined();
     const pair = latest(b);
@@ -153,13 +162,13 @@ it("relays only current call admissions and cannot leave a replacement membershi
     expect(b.send).toHaveBeenCalledWith(S2C.RTC_SIGNAL, {
       from: "alice", callId, fromMembership, toMembership, data,
     });
-    room["handleCallAnswer"](carol, { callId, answer: "accept" });
+    room["handleCallAnswer"](carol, accept(c));
     room["handleCallLeave"](bob, { callId, membership: toMembership });
     const end = b.send.mock.calls.find(([type]) => type === S2C.CALL_ENDED)![1];
     expect(end.membership).toBe(toMembership);
     expect(end.sequence).toBeGreaterThan(pair.sequence!);
-    room["handleCallInvite"](alice, { to: "bob", kind: "audio" });
-    room["handleCallAnswer"](bob, { callId, answer: "accept" });
+    room["handleCallInvite"](alice, { to: "bob", kind: "video", pageGeneration: 2, operationId: 3, expected, intent: "invite" });
+    room["handleCallAnswer"](bob, { ...accept(b), pageGeneration: 7, operationId: 2 });
     const next = latest(b);
     const current = next.participants.find(p => p.sessionId === "bob")!.membership;
     expect(next.sequence).toBeGreaterThan(end.sequence);
