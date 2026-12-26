@@ -1393,7 +1393,13 @@ export class OfficeRoom extends Room {
       const client = this.welcomedHuman(id);
       if (!client) continue;
       attempted++;
-      if (this.deliver(client, S2C.TOAST, toast)) accepted++;
+      // Colyseus can still own a closing socket. Its transport silently drops
+      // sends unless the underlying WebSocket is OPEN (1).
+      try {
+        if (client.readyState === 1 && this.deliver(client, S2C.TOAST, toast)) accepted++;
+      } catch {
+        // A failed transport state read must not skip the next recipient.
+      }
     }
     return { attempted, accepted };
   }

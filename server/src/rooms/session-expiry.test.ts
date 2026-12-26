@@ -161,8 +161,9 @@ describe("office session deadline", () => {
     room["wireServiceListeners"]();
     const remove = container.registry.register(room);
     const oldSend = vi.fn(), guestSend = vi.fn();
-    const expired = { sessionId: "signed", state: ClientState.JOINING, send: oldSend, leave: vi.fn() } as unknown as ServerClient;
-    const guest = { sessionId: "guest", state: ClientState.JOINING, send: guestSend, leave: vi.fn() } as unknown as ServerClient;
+    // Both transports are open. Only session expiry excludes the signed client.
+    const expired = { sessionId: "signed", state: ClientState.JOINING, readyState: 1, send: oldSend, leave: vi.fn() } as unknown as ServerClient;
+    const guest = { sessionId: "guest", state: ClientState.JOINING, readyState: 1, send: guestSend, leave: vi.fn() } as unknown as ServerClient;
     room.clients.push(expired, guest);
     const app = express();
     app.use(express.json());
@@ -180,6 +181,7 @@ describe("office session deadline", () => {
         method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ message: "Fixture notice" }),
       });
       expect(response.status).toBe(202);
+      expect(await response.json()).toEqual({ ok: true, partial: false });
       expect(oldSend).not.toHaveBeenCalled();
       expect(guestSend.mock.calls.filter(([kind]) => kind === S2C.TOAST)).toEqual([
         [S2C.TOAST, { message: "Fixture notice", kind: "broadcast" }],

@@ -1,7 +1,7 @@
 import express from "express";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
-import { WebSocketTransport } from "@colyseus/ws-transport";
+import { WebSocketTransport, type WebSocketClient } from "@colyseus/ws-transport";
 import { Server, ClientState, type Client as ServerClient } from "colyseus";
 import { Client, type Room } from "colyseus.js";
 import { afterEach, beforeAll, expect, it, vi } from "vitest";
@@ -163,6 +163,13 @@ it("uses two actual rooms for admin roster and one-time broadcasts, retaining ta
     await office.receives([b,c], "Partial");
     expect(office.matching(a,"Partial")).toBe(0);
     send.mockRestore();
+    const state = vi.spyOn(recipient, "readyState", "get").mockImplementationOnce(() => {
+      throw Error("synthetic transport state read");
+    });
+    await office.broadcast("Unreadable transport", true);
+    await office.receives([b,c], "Unreadable transport");
+    expect(office.matching(a,"Unreadable transport")).toBe(0);
+    state.mockRestore();
     expect([a,b,c].map(p => office.matching(p,"Both rooms"))).toEqual([1,1,1]);
 
     // Remove the older room, not the newest. Current roster is still exact.
@@ -195,6 +202,47 @@ it("uses two actual rooms for admin roster and one-time broadcasts, retaining ta
     expect((await office.postBroadcast("NPC only")).status).toBe(503);
   } finally { await office.close(); }
 }, 30_000);
+
+it.each([true, false])("counts a closing socket as attempted but unaccepted (open peer: %s)", async withOpen => {
+  const office = await fixture();
+  try {
+    const closing = await office.connect();
+    const open = withOpen ? await office.connect(closing.room.roomId) : undefined;
+    const room = office.rooms.get(closing.room.roomId)!;
+    const client = room.clients.getById(closing.room.sessionId) as WebSocketClient;
+    const socket = client.ref as WebSocketClient["ref"] & { pause(): void; resume(): void };
+    const closingWrite = vi.spyOn(socket, "send");
+    const openWrite = open && vi.spyOn((room.clients.getById(open.room.sessionId) as WebSocketClient).ref, "send");
+    const enqueue = vi.spyOn(container.registry, "enqueueToast");
+    const message = "Closing recipient";
+
+    // Hold the close handshake on real TCP while Colyseus still owns this peer.
+    socket.pause();
+    try {
+      socket.close();
+      office.peers.delete(closing); // The server already initiated the leave.
+      const response = await office.postBroadcast(message);
+      const body = await response.json();
+      expect(client.state).toBe(ClientState.JOINED);
+      expect(socket.readyState).toBe(socket.CLOSING);
+      expect(closingWrite).not.toHaveBeenCalled();
+      expect(office.matching(closing, message)).toBe(0);
+      if (open) {
+        await office.receives([open], message);
+        expect(openWrite).toHaveBeenCalledTimes(1);
+      }
+      expect(enqueue).toHaveBeenCalledTimes(1);
+      expect({ status: response.status, body, result: enqueue.mock.results[0].value }).toEqual({
+        status: open ? 202 : 503,
+        body: open ? { ok: true, partial: true } : { error: "No active recipient confirmed announcement acceptance" },
+        result: { attempted: open ? 2 : 1, accepted: open ? 1 : 0, partial: true },
+      });
+    } finally {
+      socket.resume();
+      await vi.waitFor(() => expect(socket.readyState).toBe(socket.CLOSED));
+    }
+  } finally { await office.close(); }
+}, 15_000);
 
 it("keeps all 120 → 121 → 120 live WebSocket recipients at the actual matchmaking boundary", async () => {
   const office = await fixture(0);
@@ -268,7 +316,9 @@ it("excludes a registered player before WELCOME, then includes only the exact li
   room.setPatchRate(null);
   room.onCreate();
   const send = vi.fn();
-  const guest = { sessionId: "pending-fixture", state: ClientState.JOINING, send, leave: vi.fn() } as unknown as ServerClient;
+  const guest = {
+    sessionId: "pending-fixture", state: ClientState.JOINING, readyState: 1, send, leave: vi.fn(),
+  } as unknown as ServerClient;
   room.clients.push(guest);
   try {
     await room.onJoin(guest, { name: "Pending fixture", department: "Engineering", avatarId: "ruby" });
@@ -283,6 +333,11 @@ it("excludes a registered player before WELCOME, then includes only the exact li
       attempted: 1, accepted: 1, partial: false,
     });
     expect(send).toHaveBeenCalledWith(S2C.TOAST, { kind: "broadcast", message: "After welcome" });
+    guest.readyState = 3;
+    expect(container.registry.enqueueToast({ kind: "broadcast", message: "After close" })).toEqual({
+      attempted: 1, accepted: 0, partial: true,
+    });
+    expect(send).not.toHaveBeenCalledWith(S2C.TOAST, { kind: "broadcast", message: "After close" });
     room.onLeave(guest);
     expect(container.registry.human(guest.sessionId, revision)).toBeNull();
   } finally { room.onDispose(); room.clock.clear(); room.clock.stop(); }
