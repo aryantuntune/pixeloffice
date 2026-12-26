@@ -706,7 +706,15 @@
 .ms-shell .ms-drafts .ms-plan-id { font-size: 12px; user-select: text; white-space: pre-wrap; }
 .ms-draft-row label { min-width: min(100%, 150px); flex: 1; }
 .ms-shell .ms-drafts label { color: var(--secondary); font: inherit; font-size: 13px; }
-.ms-drafts label select { display: block; margin-top: 6px; width: 100%; }
+/* A block select can make WebKit scroll the entire dialog sideways by the
+   longest option after a resize. Keep the full-width native picker inline. */
+.ms-drafts label select {
+  display: inline-block;
+  vertical-align: top;
+  margin-top: 6px;
+  width: 100%;
+  text-overflow: ellipsis;
+}
 .ms-shell .ms-drafts form { display: block; margin-bottom: 0; }
 .ms-drafts form h3 { margin-bottom: 12px; }
 .ms-drafts p:empty { display: none; }
