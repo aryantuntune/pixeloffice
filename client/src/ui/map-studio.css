@@ -696,6 +696,8 @@
 }
 .ms-drafts > .ms-draft-row:first-child { padding: 0; align-items: center; justify-content: space-between; }
 .ms-drafts > .ms-draft-row button { color: var(--secondary); background: transparent; }
+.ms-drafts > .ms-draft-row:last-child button { scroll-margin-block: 5px; }
+.ms-drafts .ms-draft-row button[aria-disabled="true"] { border-style: dashed; cursor: progress; }
 .ms-drafts > .ms-draft-row:last-child { border-top: 1px solid var(--line); margin-top: 18px; justify-content: space-between; }
 .ms-shell .ms-drafts h2 { font-size: 24px; }
 .ms-shell .ms-drafts h3 { color: var(--ink); margin-top: 18px; font: 650 16px/1.3 var(--po-font); text-transform: none; letter-spacing: -.015em; }

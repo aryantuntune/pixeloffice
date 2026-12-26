@@ -1,0 +1,238 @@
+// @vitest-environment jsdom
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import type { LayoutPublication, StudioDraft } from "@pixeloffice/shared";
+import { openDrafts } from "./draft-dialog";
+import { DraftRequestError } from "./draft-http";
+import { DraftSession, type DraftStore, type StudioOverview } from "./drafts";
+import { blankOffice } from "./floor-edits";
+import { StudioPublisher, type PublicationStore } from "./publication";
+
+beforeEach(() => {
+  Object.defineProperty(HTMLDialogElement.prototype, "showModal", {
+    configurable: true, value() { this.setAttribute("open", ""); },
+  });
+  Object.defineProperty(HTMLDialogElement.prototype, "close", {
+    configurable: true, value() { this.removeAttribute("open"); },
+  });
+  Object.defineProperty(HTMLElement.prototype, "scrollIntoView", { configurable: true, value: vi.fn() });
+});
+afterEach(() => {
+  Reflect.deleteProperty(HTMLDialogElement.prototype, "showModal");
+  Reflect.deleteProperty(HTMLDialogElement.prototype, "close");
+  Reflect.deleteProperty(HTMLElement.prototype, "scrollIntoView");
+  document.body.replaceChildren();
+});
+
+const building = blankOffice("west", "West", { name: "Studio", width: 8, height: 8 });
+const storeId = "482df86e-b246-40ab-a7cf-b44598b8f6e6";
+const version = { id: building.id, name: building.name, revision: 1, draftRevision: 1 };
+const overview: StudioOverview = {
+  storeId, maps: [{ ...version, active: true, publishedRevision: 1 }],
+  storageMode: "memory", publicationEnabled: true, activeId: version.id, activeRevision: 1, activeDraftRevision: 1,
+};
+const button = (name: string) => Array.from(document.querySelectorAll("button")).find(b => b.textContent === name)!;
+const status = () => document.querySelector('[role="status"]')!.textContent;
+const idle = () => vi.waitFor(() => expect(status()).toBe(""));
+function deferred<T>() {
+  let release!: (data: T) => void;
+  const promise = new Promise<T>(resolve => { release = resolve; });
+  return { promise, release };
+}
+
+function setup() {
+  const active = { ...version, building, storeId, storageMode: "memory" as const };
+  const store = {
+    active: vi.fn<DraftStore["active"]>().mockResolvedValue(active),
+    draft: vi.fn<DraftStore["draft"]>().mockResolvedValue(active),
+    overview: vi.fn<DraftStore["overview"]>().mockResolvedValue(overview),
+    history: vi.fn<DraftStore["history"]>().mockResolvedValue([version]),
+    save: vi.fn<DraftStore["save"]>(), restore: vi.fn<DraftStore["restore"]>(),
+    publish: vi.fn<PublicationStore["publish"]>(),
+  };
+  const session = new DraftSession(store);
+  session.live(active);
+  const publisher = new StudioPublisher(store, session);
+  const actions = { exportCopy: vi.fn(), published: vi.fn(), accept: vi.fn(), closed: vi.fn() };
+  const open = () => openDrafts(document.body, store, session, publisher, actions);
+  return { store, session, actions, open };
+}
+
+it("keeps a single focusable refresh through both catalogue reads and admits a new click after settlement", async () => {
+  const { open, store } = setup();
+  open();
+  const refresh = button("Refresh list");
+  refresh.focus();
+  const busy = () => {
+    expect(button("Refresh list")).toBe(refresh);
+    expect(refresh.disabled).toBe(false);
+    expect(refresh.getAttribute("aria-disabled")).toBe("true");
+    expect(document.activeElement).toBe(refresh);
+    refresh.click();
+  };
+  busy();
+  await idle();
+  expect(store.overview).toHaveBeenCalledTimes(1);
+  const list = deferred<StudioOverview>();
+  const versions = deferred<LayoutPublication[]>();
+  store.overview.mockReturnValueOnce(list.promise);
+  store.history.mockReturnValueOnce(versions.promise);
+  refresh.click();
+  expect(status()).toBe("Checking storage…");
+  busy();
+  list.release(overview);
+  await vi.waitFor(() => expect(status()).toBe("Loading published versions…"));
+  busy();
+  expect(store.overview).toHaveBeenCalledTimes(2);
+  const signal = store.overview.mock.calls[1][0];
+  expect(store.history.mock.calls[1][2]).toBe(signal);
+  expect(signal.aborted).toBe(false);
+  versions.release([version]);
+  await idle();
+  expect(refresh.hasAttribute("aria-disabled")).toBe(false);
+  expect(document.activeElement).toBe(refresh);
+  refresh.click();
+  await idle();
+  expect(store.overview).toHaveBeenCalledTimes(3);
+  expect(store.history).toHaveBeenCalledTimes(3);
+  expect(store.save).not.toHaveBeenCalled();
+  expect(store.publish).not.toHaveBeenCalled();
+});
+
+it.each(["Enter", " "])("ignores held %j across a fast response without suppressing a fresh key press", async key => {
+  const { open, store } = setup();
+  open();
+  await idle();
+  const refresh = button("Refresh list");
+  refresh.focus();
+  for (const repeat of [false, true, true, false]) {
+    const keydown = new KeyboardEvent("keydown", { key, repeat, bubbles: true, cancelable: true });
+    // JSDOM doesn't synthesize a native button click from a keyboard event.
+    if (refresh.dispatchEvent(keydown)) refresh.click();
+    await idle();
+  }
+  expect(store.overview).toHaveBeenCalledTimes(3);
+});
+
+it("keeps retry available after failure or an empty list and respects deliberate departure for Export", async () => {
+  const { actions, store, open } = setup();
+  open();
+  await idle();
+  const refresh = button("Refresh list");
+  refresh.focus();
+  store.overview.mockRejectedValueOnce(new Error("Cannot read drafts"));
+  refresh.click();
+  await idle();
+  expect(document.querySelector('[role="alert"]')!.textContent).toBe("Cannot read drafts");
+  expect(refresh.hasAttribute("aria-disabled")).toBe(false);
+  expect(document.activeElement).toBe(refresh);
+  const list = deferred<StudioOverview>();
+  store.overview.mockReturnValueOnce(list.promise);
+  refresh.click();
+  const download = button("Export JSON");
+  download.focus();
+  download.click();
+  expect(actions.exportCopy).toHaveBeenCalledOnce();
+  list.release({ ...overview, maps: [] });
+  await idle();
+  expect(document.activeElement).toBe(download);
+  expect(button("Open draft").disabled).toBe(true);
+  expect(store.history).toHaveBeenCalledOnce();
+  expect(store.overview).toHaveBeenCalledTimes(3);
+});
+
+it("retires pending history on Save a copy without releasing the newer Back request", async () => {
+  const { open, store } = setup();
+  const versions = deferred<LayoutPublication[]>();
+  store.history.mockReturnValueOnce(versions.promise);
+  open();
+  await vi.waitFor(() => expect(store.history).toHaveBeenCalledOnce());
+  button("Save a copy").click();
+  expect(store.history.mock.calls[0][2].aborted).toBe(true);
+  const refresh = button("Refresh list");
+  expect(refresh.hasAttribute("aria-disabled")).toBe(false);
+  const list = deferred<StudioOverview>();
+  store.overview.mockReturnValueOnce(list.promise);
+  button("Back").click();
+  refresh.focus();
+  versions.release([version]);
+  await versions.promise;
+  expect(refresh.getAttribute("aria-disabled")).toBe("true");
+  expect(status()).toBe("Checking storage…");
+  refresh.click();
+  expect(store.overview).toHaveBeenCalledTimes(2);
+  list.release(overview);
+  await idle();
+  expect(document.activeElement).toBe(refresh);
+});
+
+it("does not enable Refresh during a save or its conflict reload", async () => {
+  const { open, store, session } = setup();
+  const doc = session.source!.doc;
+  doc.apply({ ...doc.plan, name: "Local edits" });
+  open();
+  await idle();
+  const list = deferred<StudioOverview>();
+  store.overview.mockReturnValueOnce(list.promise);
+  store.save.mockRejectedValueOnce(new DraftRequestError("Newer draft", "conflict"));
+  button("Save draft").click();
+  const refresh = button("Refresh list");
+  expect(refresh.disabled).toBe(true);
+  refresh.click();
+  await vi.waitFor(() => expect(store.overview).toHaveBeenCalledTimes(2));
+  expect(refresh.disabled).toBe(true);
+  refresh.click();
+  list.release(overview);
+  await idle();
+  expect(refresh.disabled).toBe(false);
+  expect(refresh.hasAttribute("aria-disabled")).toBe(false);
+  expect(store.overview).toHaveBeenCalledTimes(2);
+  expect(store.save).toHaveBeenCalledOnce();
+  expect(doc.plan.name).toBe("Local edits");
+  expect(document.querySelector('[role="alert"]')!.textContent).toBe("Newer draft");
+});
+
+it("lets opening a plan take ownership from pending history", async () => {
+  const { open, store, actions } = setup();
+  const versions = deferred<LayoutPublication[]>();
+  const draft = deferred<StudioDraft>();
+  store.history.mockReturnValueOnce(versions.promise);
+  store.draft.mockReturnValueOnce(draft.promise);
+  open();
+  await vi.waitFor(() => expect(store.history).toHaveBeenCalledOnce());
+  const refresh = button("Refresh list");
+  button("Open draft").click();
+  versions.release([version]);
+  await versions.promise;
+  expect(refresh.disabled).toBe(true);
+  expect(status()).toBe("Opening draft…");
+  refresh.click();
+  expect(store.overview).toHaveBeenCalledOnce();
+  draft.release({ building, storeId, draftRevision: 1 });
+  await vi.waitFor(() => expect(actions.accept).toHaveBeenCalledOnce());
+  expect(refresh.isConnected).toBe(false);
+});
+
+it("keeps a reopened panel independent of a late overview", async () => {
+  const { open, store, actions } = setup();
+  const old = deferred<StudioOverview>();
+  const next = deferred<StudioOverview>();
+  store.overview.mockReturnValueOnce(old.promise).mockReturnValueOnce(next.promise);
+  open();
+  const retired = button("Refresh list");
+  button("Close").click();
+  expect(actions.closed).toHaveBeenCalledWith(false);
+  open();
+  const current = button("Refresh list");
+  current.focus();
+  old.release(overview);
+  await old.promise;
+  retired.click();
+  current.click();
+  expect(store.overview).toHaveBeenCalledTimes(2);
+  expect(store.history).not.toHaveBeenCalled();
+  expect(document.activeElement).toBe(current);
+  expect(current.getAttribute("aria-disabled")).toBe("true");
+  next.release(overview);
+  await idle();
+  expect(store.history).toHaveBeenCalledOnce();
+});
