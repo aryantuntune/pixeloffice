@@ -27,6 +27,9 @@ describe("office entry", () => {
     const { parent, onSubmit, login } = mount(false);
     await vi.waitFor(() => expect(parent.querySelector("form")).not.toBeNull());
     const input = parent.querySelector("input")!;
+    expect(input.getAttribute("aria-required")).toBe("true");
+    expect(input.required).toBe(false); // keep the custom whitespace and error handling
+    expect(input.hasAttribute("aria-invalid")).toBe(false);
     const notice = parent.querySelector('[role="status"]')!;
     const before = notice.textContent;
     input.value = "  ";

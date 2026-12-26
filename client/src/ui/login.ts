@@ -93,6 +93,7 @@ export function createLogin(opts: LoginOptions): LoginHandle {
   nameInput.className = "login-input";
   nameInput.type = "text";
   nameInput.maxLength = 24;
+  nameInput.setAttribute("aria-required", "true");
   nameInput.setAttribute("autocomplete", "nickname");
   nameInput.placeholder = "Your name";
   nameInput.value = saved.guest?.name ?? "";
