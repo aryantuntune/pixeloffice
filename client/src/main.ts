@@ -603,6 +603,7 @@ async function boot(
   compactViewport = mountCompactViewport(hudRoot, gameRoot, {
     resizeGame: () => localGame.refreshViewport(),
     onInputLock: open => inputLocks.set("compactHud", open),
+    onLabelObstacles: rects => localGame.setLabelObstacles(rects),
     onSettled: () => { localHud.fitMenus(); settings?.fitPopup(); },
   });
   // Re-apply persisted settings to the freshly-built game handle every boot
