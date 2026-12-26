@@ -103,6 +103,38 @@ describe("compact viewport session ownership",()=>{
     expect(height()).toBe("");
   });
 
+  it("keeps the walking warning above raised cards when space permits and centered when blocked",async()=>{
+    dimensionsLike(320,568);
+    const top=child("hud-topbar",()=>rect(8,8,200,113));
+    child("hud-sidebar-toggle",()=>rect(272,121,312,161));
+    const chat=child("hud-chat",()=>rect(8,447,204,560));
+    const error=document.createElement("span");
+    error.className="chat-status--error";
+    chat.append(error);
+    const stack=child("stack",()=>rect(8,226,198,440));
+    stack.id="hud-bl-stack";
+    child("minimap collapsed",()=>rect(198,406,312,440));
+    const lock=vi.fn();
+    sessions.push(mountCompactViewport(hud,game,{resizeGame:vi.fn(),onInputLock:lock}));
+    const notice=hud.querySelector<HTMLElement>(".compact-play-warning")!;
+    expect(notice.hidden).toBe(false);
+    installBox(notice,()=>rect(50,248,270,320));
+    dimensionsLike(320,568);
+    // 226px stack top minus 6px gap, half the label, and the 8px safe inset.
+    await vi.waitFor(()=>expect(notice.style.top).toBe("176px"));
+    installBox(top,()=>rect(8,8,200,155));
+    dimensionsLike(320,568);
+    await vi.waitFor(()=>expect(notice.style.top).toBe(""));
+    installBox(top,()=>rect(8,8,200,113));
+    dimensionsLike(320,568);
+    await vi.waitFor(()=>expect(notice.style.top).toBe("176px"));
+    error.remove();
+    dimensionsLike(320,568);
+    await vi.waitFor(()=>expect(notice.style.top).toBe(""));
+    expect(notice.hidden).toBe(false);
+    expect(lock.mock.calls).toEqual([[true]]);
+  });
+
   it("measures real element identities, avoids covered tiles, respects hidden role controls, and restores desktop without repeated resizes",async()=>{
     const top=child("hud-topbar",()=>rect(12,12,284,122));
     const settings=child("settings-wrap",()=>rect(296,12,374,46));

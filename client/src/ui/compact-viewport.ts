@@ -132,6 +132,22 @@ export function mountCompactViewport(hud: HTMLElement, game: HTMLElement, option
     options.resizeGame();
   }
 
+  function placeWarning(region: PlayRect, occupied: PlayRect[]) {
+    // A failed send can raise the cards into the centered warning. Only
+    // move it when the whole notice fits above them without covering a
+    // different control. Keep the tiny-screen overlay as the fallback.
+    notice.style.removeProperty("top");
+    if (notice.hidden || !hud.querySelector(".hud-chat .chat-status--error")) return;
+    const box = renderedRect(notice);
+    const cards = renderedRect(hud.querySelector("#hud-bl-stack"));
+    if (!box || !cards || !intersectRect(box,cards)) return;
+    const bottom = cards.top - 6;
+    const above = { ...box, top: bottom - rectHeight(box), bottom };
+    if (above.top >= region.top && !occupied.some(control => intersectRect(above,control))) {
+      property(notice,"top",(above.top + above.bottom) / 2 - region.top);
+    }
+  }
+
   function measure() {
     if (destroyed) return;
     const view = visualRect();
@@ -164,6 +180,7 @@ export function mountCompactViewport(hud: HTMLElement, game: HTMLElement, option
     const safe = safePlayRect(region,occupied);
     tight = !safe || rectWidth(safe) < 128 || rectHeight(safe) < 128;
     lock(view);
+    placeWarning(region,occupied);
     // Even a transient zero-size viewport never gives Phaser negative
     // dimensions or presents an offscreen walking surface as usable.
     apply(safe ?? { left: region.left, top: region.top, right: region.left + 1, bottom: region.top + 1 });
