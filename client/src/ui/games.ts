@@ -3,6 +3,7 @@ import type {
   PongState,
   PoolState,
   PoolBall,
+  CueCenter,
 } from "@pixeloffice/shared";
 import {
   POOL_TABLE_W,
@@ -20,6 +21,7 @@ import {
   PONG_PADDLE_2_FACE,
 } from "@pixeloffice/shared";
 import type { Store } from "./state";
+import { PoolControls } from "../pool-controls";
 import type { HudCallbacks } from "./hud";
 import { isBoardGame, mountBoardView, type BoardView } from "./board-games";
 
@@ -96,6 +98,7 @@ export function mountGameOverlay(
   const boardTurns = new Map<string, number>();
   function closeAndLeave() {
     if (destroyed || !activeGameId) return;
+    poolView?.cancelGesture();
     const id = activeGameId, view = boardView;
     if (view && !view.beginLeave()) return;
     // A focus listener may have changed the active table while disabling its
@@ -480,6 +483,7 @@ function mountPongView(
 // ===========================================================================
 
 interface PoolView {
+  cancelGesture(): void;
   /** Apply a fresh ActiveGame snapshot (called on every render). */
   update(game: ActiveGame): void;
   /** Tear down the loop + listeners + DOM. */
@@ -526,6 +530,7 @@ function mountPoolView(
   title.textContent = "8-Ball Pool";
   const leaveBtn = document.createElement("button");
   leaveBtn.className = "game-leave-btn";
+  leaveBtn.setAttribute("aria-label", "Leave game");
   leaveBtn.textContent = "✕";
   leaveBtn.title = "Leave Game";
   leaveBtn.addEventListener("click", leave);
@@ -534,8 +539,17 @@ function mountPoolView(
   const scoreboard = document.createElement("div");
   scoreboard.className = "game-scoreboard pool-scoreboard";
 
+  const turn = document.createElement("div");
+  turn.className = "pool-turn";
   const banner = document.createElement("div");
   banner.className = "game-turn-info pool-banner";
+  banner.setAttribute("role", "status");
+  const reposition = document.createElement("button");
+  reposition.className = "pool-reposition";
+  reposition.type = "button";
+  reposition.textContent = "Reposition";
+  reposition.hidden = true;
+  turn.append(banner, reposition);
 
   // Chooser (idle / waiting-as-host entry menu).
   const chooser = document.createElement("div");
@@ -551,6 +565,8 @@ function mountPoolView(
   canvas.width = POOL_CANVAS_W;
   canvas.height = POOL_CANVAS_H;
   canvas.className = "pool-canvas";
+  canvas.setAttribute("aria-label", "Pool table");
+  canvas.tabIndex = -1;
   tableWrap.appendChild(canvas);
 
   const powerWrap = document.createElement("div");
@@ -571,7 +587,7 @@ function mountPoolView(
   overBanner.className = "game-over-banner pool-over";
   overBanner.style.display = "none";
 
-  dialog.append(header, scoreboard, banner, chooser, playArea, tray, overBanner);
+  dialog.append(header, scoreboard, turn, chooser, playArea, tray, overBanner);
 
   const ctx = canvas.getContext("2d");
 
@@ -584,15 +600,7 @@ function mountPoolView(
   // else the authoritative rest positions).
   let renderBalls: PoolBall[] = [];
 
-  // Aim/power drag state (local turn only).
-  let dragging = false;
-  let aimAngle = 0;
-  let aimPower = 0;
-  let hoverAngle: number | null = null;
-
-  // Ball-in-hand re-spot: a pending cue position (table units) the player set.
-  let respot: { x: number; y: number } | null = null;
-  let draggingCue = false;
+  let controls: PoolControls | null = null;
 
   function selfId(): string {
     return store.get().selfId;
@@ -619,119 +627,108 @@ function mountPoolView(
   function tuToPx(x: number, y: number): { px: number; py: number } {
     return { px: POOL_PAD + x * POOL_SCALE, py: POOL_PAD + y * POOL_SCALE };
   }
-  function pxToTu(clientX: number, clientY: number): { x: number; y: number } {
-    const rect = canvas.getBoundingClientRect();
-    // Account for CSS scaling of the canvas.
-    const sx = canvas.width / rect.width;
-    const sy = canvas.height / rect.height;
-    const cx = (clientX - rect.left) * sx;
-    const cy = (clientY - rect.top) * sy;
+  // A drag owns one CSS-to-table transform. A moved or rescaled table must
+  // never turn a stationary press into a placement or a shot.
+  let dragRect: DOMRect | undefined;
+  function tablePoint(e: PointerEvent, rect: DOMRect): CueCenter {
+    const cx = (e.clientX - rect.left) * canvas.width / rect.width;
+    const cy = (e.clientY - rect.top) * canvas.height / rect.height;
     return { x: (cx - POOL_PAD) / POOL_SCALE, y: (cy - POOL_PAD) / POOL_SCALE };
   }
-  function cueBall(): PoolBall | undefined {
-    return renderBalls.find((b) => b.id === 0 && !b.pocketed);
+
+  function sameTable(rect: DOMRect): boolean {
+    return !!dragRect && rect.left === dragRect.left && rect.top === dragRect.top &&
+      rect.width === dragRect.width && rect.height === dragRect.height;
   }
 
-  // --- Pointer input on the canvas ---------------------------------------
+  // --- Pointer ownership --------------------------------------------------
+  function release(id: number) {
+    // Browsers can already have revoked capture on cancellation.
+    try { canvas.releasePointerCapture(id); } catch { /* already released */ }
+  }
+  function cancelGesture() {
+    const id = controls?.pointerId;
+    dragRect = undefined;
+    controls?.cancel();
+    if (id !== undefined) release(id);
+    renderBanner();
+    syncPowerMeter();
+  }
   const onPointerDown = (e: PointerEvent) => {
-    const s = poolState();
-    if (!s) return;
-    const pt = pxToTu(e.clientX, e.clientY);
-
-    // Ball-in-hand: clicking near the cue (or anywhere on a fresh ball-in-hand)
-    // begins a cue re-spot drag.
-    if (s.ballInHand && isMyTurn() && !s.animating && !anim) {
-      const cue = cueBall();
-      const near =
-        cue && Math.hypot(pt.x - cue.x, pt.y - cue.y) < POOL_BALL_R * 3;
-      if (near || !cue) {
-        draggingCue = true;
-        respot = clampCue(pt.x, pt.y);
-        canvas.setPointerCapture(e.pointerId);
-        return;
-      }
-    }
-
-    if (!canShoot()) return;
-    const cue = cueBall();
-    if (!cue) return;
-    dragging = true;
-    canvas.setPointerCapture(e.pointerId);
-    updateAimFromPointer(pt, cue);
+    if (controls?.pointerId !== undefined) return cancelGesture();
+    if (!canShoot() || e.button !== 0 || e.isPrimary === false) return;
+    const rect = canvas.getBoundingClientRect();
+    if (!controls?.begin(e.pointerId, tablePoint(e, rect))) return;
+    dragRect = rect;
+    try { canvas.setPointerCapture(e.pointerId); } catch { return cancelGesture(); }
+    renderBanner();
+    syncPowerMeter();
   };
-
   const onPointerMove = (e: PointerEvent) => {
-    const pt = pxToTu(e.clientX, e.clientY);
-    if (draggingCue) {
-      respot = clampCue(pt.x, pt.y);
-      return;
-    }
-    const cue = cueBall();
-    if (!cue) return;
-    if (dragging) {
-      updateAimFromPointer(pt, cue);
-    } else if (canShoot()) {
-      // Live aim guide following the cursor (angle only, no power yet).
-      hoverAngle = Math.atan2(pt.y - cue.y, pt.x - cue.x);
+    if (!controls || !canShoot()) return;
+    const owner = controls.pointerId;
+    if (owner === undefined ? e.buttons !== 0 : owner !== e.pointerId) return;
+    const rect = canvas.getBoundingClientRect();
+    if (owner !== undefined && !sameTable(rect)) return cancelGesture();
+    controls.move(e.pointerId, tablePoint(e, rect));
+    if (controls.pointerId === e.pointerId) {
+      renderBanner();
+      syncPowerMeter();
     }
   };
-
   const onPointerUp = (e: PointerEvent) => {
-    if (draggingCue) {
-      draggingCue = false;
-      try { canvas.releasePointerCapture(e.pointerId); } catch { /* ignore */ }
-      return;
-    }
-    if (!dragging) return;
-    dragging = false;
-    try { canvas.releasePointerCapture(e.pointerId); } catch { /* ignore */ }
-    if (aimPower <= 0.02) {
-      aimPower = 0;
-      return; // a tap with no pull cancels the shot
-    }
-    const input: { angleRad: number; power: number; cueX?: number; cueY?: number } = {
-      angleRad: aimAngle,
-      power: Math.max(0, Math.min(1, aimPower)),
-    };
-    const s = poolState();
-    if (s?.ballInHand && respot) {
-      input.cueX = respot.x;
-      input.cueY = respot.y;
-    }
-    if (game && canShoot()) callbacks.onGameInput(game.id, input, game.turnId);
-    aimPower = 0;
-    respot = null;
-    hoverAngle = null;
+    if (!game || !controls || controls.pointerId !== e.pointerId) return;
+    const rect = canvas.getBoundingClientRect();
+    if (!sameTable(rect)) return cancelGesture();
+    const current = game;
+    // End ownership first. The resulting lostpointercapture must not undo
+    // a placement or deliver an input to a replacement table.
+    dragRect = undefined;
+    const input = controls.end(e.pointerId, tablePoint(e, rect));
+    release(e.pointerId);
+    renderBanner();
+    syncPowerMeter();
+    if (input && game === current && canShoot()) callbacks.onGameInput(current.id, input, current.turnId);
   };
-
+  const onPointerCancel = (e: PointerEvent) => {
+    if (controls?.pointerId === e.pointerId) cancelGesture();
+  };
+  const onOtherPointer = (e: PointerEvent) => {
+    if (e.target !== canvas && controls?.pointerId !== undefined) cancelGesture();
+  };
   const onPointerLeave = () => {
-    if (!dragging && !draggingCue) hoverAngle = null;
+    if (controls?.pointerId === undefined) controls?.cancel();
   };
-
-  // Drag AWAY from the cue ball aims TOWARD the cue ball (like pulling a cue
-  // stick back): the shot fires in the direction from the pointer to the cue.
-  // Drag distance maps to power.
-  function updateAimFromPointer(pt: { x: number; y: number }, cue: PoolBall) {
-    const dx = cue.x - pt.x;
-    const dy = cue.y - pt.y;
-    aimAngle = Math.atan2(dy, dx);
-    const dist = Math.hypot(pt.x - cue.x, pt.y - cue.y);
-    // Full power at ~half the table width of pull.
-    aimPower = Math.max(0, Math.min(1, dist / (POOL_TABLE_W * 0.5)));
-  }
-
-  function clampCue(x: number, y: number): { x: number; y: number } {
-    const r = POOL_BALL_R;
-    return {
-      x: Math.max(r, Math.min(POOL_TABLE_W - r, x)),
-      y: Math.max(r, Math.min(POOL_TABLE_H - r, y)),
-    };
-  }
+  const interruptDrag = () => {
+    if (controls?.pointerId !== undefined) cancelGesture();
+  };
+  const onVisibilityChange = () => {
+    if (document.hidden) interruptDrag();
+  };
+  const onReposition = () => {
+    if (!canShoot() || !controls || controls.pointerId !== undefined) return;
+    if (controls.canKeepPosition) controls.keepPosition();
+    else controls.reposition();
+    renderBanner();
+  };
+  const onRepositionKey = (e: KeyboardEvent) => {
+    if (e.repeat && (e.key === "Enter" || e.key === " ")) e.preventDefault();
+  };
 
   canvas.addEventListener("pointerdown", onPointerDown);
   canvas.addEventListener("pointermove", onPointerMove);
   canvas.addEventListener("pointerup", onPointerUp);
   canvas.addEventListener("pointerleave", onPointerLeave);
+  canvas.addEventListener("pointercancel", onPointerCancel);
+  canvas.addEventListener("lostpointercapture", onPointerCancel);
+  canvas.addEventListener("blur", interruptDrag);
+  canvas.addEventListener("focusout", interruptDrag);
+  reposition.addEventListener("click", onReposition);
+  reposition.addEventListener("keydown", onRepositionKey);
+  document.addEventListener("visibilitychange", onVisibilityChange);
+  window.addEventListener("resize", interruptDrag);
+  window.addEventListener("pointerdown", onOtherPointer, true);
+  window.addEventListener("blur", cancelGesture);
 
   // --- Per-frame paint ----------------------------------------------------
   function step(dt: number) {
@@ -761,6 +758,7 @@ function mountPoolView(
       const s = poolState();
       if (s) renderBalls = s.balls.map((b) => ({ ...b }));
       anim = null;
+      renderBanner();
       return;
     }
     const a = frames[anim.idx];
@@ -815,35 +813,41 @@ function mountPoolView(
       ctx.fill();
     }
 
-    // Aim guide on the local player's turn.
-    const cue = cueBall();
-    const s = poolState();
-    if (cue && canShoot() && !s?.ballInHand) {
-      const ang = dragging ? aimAngle : hoverAngle;
-      if (ang != null) drawAimGuide(cue, ang, dragging ? aimPower : 0);
+    const active = canShoot() ? controls : null;
+    const hand = poolState()?.ballInHand ? active : null;
+    if (active?.origin && active.preview) {
+      drawAimGuide(active.origin, active.preview.angleRad, active.preview.power);
     }
-
-    // Ball-in-hand ghost at the re-spot.
-    if (s?.ballInHand && isMyTurn() && respot) {
-      const { px, py } = tuToPx(respot.x, respot.y);
+    for (const ball of renderBalls) {
+      if (ball.pocketed || (ball.id === 0 && hand)) continue;
+      drawBall(ball);
+    }
+    if (hand?.origin) {
+      drawBall({ ...hand.origin, id: 0, kind: "cue" });
+    } else if (hand?.candidate) {
+      const { center, issue } = hand.candidate;
+      const { px, py } = tuToPx(center.x, center.y);
+      const r = POOL_BALL_R * POOL_SCALE;
+      ctx.save();
       ctx.beginPath();
-      ctx.setLineDash([4, 4]);
-      ctx.strokeStyle = "rgba(255,255,255,0.8)";
-      ctx.lineWidth = 1.5;
-      ctx.arc(px, py, POOL_BALL_R * POOL_SCALE, 0, Math.PI * 2);
+      ctx.strokeStyle = issue ? "#ffcf81" : "#fff";
+      ctx.lineWidth = 2;
+      if (!issue) ctx.setLineDash([4, 3]);
+      ctx.arc(px, py, r, 0, Math.PI * 2);
+      if (issue) {
+        ctx.fillStyle = "rgba(50,22,12,.84)";
+        ctx.fill();
+        ctx.moveTo(px - 4, py - 4);
+        ctx.lineTo(px + 4, py + 4);
+        ctx.moveTo(px + 4, py - 4);
+        ctx.lineTo(px - 4, py + 4);
+      }
       ctx.stroke();
-      ctx.setLineDash([]);
-    }
-
-    // Balls.
-    for (const b of renderBalls) {
-      if (b.pocketed) continue;
-      if (b.id === 0 && s?.ballInHand && isMyTurn() && respot) continue; // shown as ghost
-      drawBall(b);
+      ctx.restore();
     }
   }
 
-  function drawAimGuide(cue: PoolBall, ang: number, power: number) {
+  function drawAimGuide(cue: CueCenter, ang: number, power: number) {
     if (!ctx) return;
     const { px, py } = tuToPx(cue.x, cue.y);
     const len = (POOL_TABLE_W * POOL_SCALE) * (0.25 + 0.55 * power);
@@ -868,7 +872,7 @@ function mountPoolView(
     }
   }
 
-  function drawBall(b: PoolBall) {
+  function drawBall(b: Pick<PoolBall, "id" | "kind" | "x" | "y">) {
     if (!ctx) return;
     const { px, py } = tuToPx(b.x, b.y);
     const r = POOL_BALL_R * POOL_SCALE;
@@ -961,46 +965,41 @@ function mountPoolView(
   }
 
   function renderBanner() {
-    if (!game) return;
     const s = poolState();
-    banner.classList.toggle("active", isMyTurn());
-    if (game.status === "waiting") {
-      banner.textContent = "";
-      return;
-    }
-    if (game.status === "gameover") {
-      banner.textContent = "";
-      return;
-    }
-    if (!s) {
-      banner.textContent = "";
-      return;
-    }
+    if (!game || game.status !== "playing" || !s) return;
+    const ready = canShoot();
+    const hand = ready && s.ballInHand ? controls : null;
+    const problem = hand?.candidate?.issue;
+    turn.classList.toggle("in-hand", !!hand);
+    reposition.hidden = !hand?.origin && !hand?.canKeepPosition;
+    const action = hand?.canKeepPosition ? "Keep position" : "Reposition";
+    if (reposition.textContent !== action) reposition.textContent = action;
+    banner.classList.toggle("active", ready);
+    banner.classList.toggle("invalid", !!problem);
     const grp = groupOf(selfId());
-    let youAre = "";
-    if (isSeated()) {
-      youAre = grp ? `You are ${grp === "solid" ? "Solids ●" : "Stripes ◍"}. ` : "Table is open. ";
-    } else {
-      youAre = "Spectating. ";
-    }
+    const prefix = !isSeated() ? "Spectating. " : grp
+      ? `You are ${grp === "solid" ? "Solids ●" : "Stripes ◍"}. ` : "Table is open. ";
 
-    let turnTxt: string;
-    if (s.currentTurn === POOL_AI_SESSION_ID) {
-      turnTxt = "🤖 Pool Bot is thinking…";
+    let message: string;
+    if (s.animating || anim) {
+      message = "Balls rolling…";
+    } else if (s.currentTurn === POOL_AI_SESSION_ID) {
+      message = "🤖 Pool Bot is thinking…";
+    } else if (hand) {
+      if (problem === "ball") message = "Move clear of the other balls.";
+      else if (problem === "pocket") message = "Move away from the pocket.";
+      else if (problem === "rail") message = "Keep the cue inside the rails.";
+      else message = hand.origin
+        ? "Ball in hand. Pull back to aim, release to shoot."
+        : "Ball in hand. Drag to place the cue.";
     } else if (isMyTurn()) {
-      turnTxt = s.ballInHand
-        ? "Ball in hand — drag the cue to reposition, then drag to aim & shoot."
-        : "Your shot — drag back from the cue ball to aim & set power, release to shoot.";
-    } else if (s.animating || anim) {
-      turnTxt = "Balls rolling…";
+      message = "Your shot — drag back from the cue ball to aim & set power, release to shoot.";
     } else {
-      const other =
-        game.player1?.sessionId === s.currentTurn
-          ? game.player1?.name
-          : game.player2?.name;
-      turnTxt = `${other ?? "Opponent"}'s shot…`;
+      const other = game.player1?.sessionId === s.currentTurn ? game.player1?.name : game.player2?.name;
+      message = `${other ?? "Opponent"}'s shot…`;
     }
-    banner.textContent = youAre + turnTxt;
+    const text = hand ? message : prefix + message;
+    if (banner.textContent !== text) banner.textContent = text;
   }
 
   function renderTray() {
@@ -1126,19 +1125,12 @@ function mountPoolView(
   }
 
   function syncPowerMeter() {
-    const show = canShoot() && (dragging || aimPower > 0);
+    const aimPower = controls?.preview?.power ?? 0;
+    const show = canShoot() && controls?.pointerId !== undefined && !!controls.preview;
     powerWrap.style.visibility = show ? "visible" : "hidden";
     powerLabel.style.visibility = show ? "visible" : "hidden";
     const pct = Math.round(Math.max(0, Math.min(1, aimPower)) * 100);
-    // Vertical meter on desktop (fills bottom-up); the mobile media query rotates
-    // the bar and animates width instead, so drive both dimensions.
-    if (window.matchMedia("(max-width: 760px)").matches) {
-      powerFill.style.width = `${pct}%`;
-      powerFill.style.height = "100%";
-    } else {
-      powerFill.style.height = `${pct}%`;
-      powerFill.style.width = "100%";
-    }
+    powerFill.style.setProperty("--pool-power", `${pct}%`);
     powerLabel.textContent = `Power ${pct}%`;
   }
 
@@ -1148,7 +1140,7 @@ function mountPoolView(
     if (!game) return;
     const playing = game.status === "playing";
     playArea.style.display = playing ? "flex" : "none";
-    banner.style.display = game.status === "waiting" || game.status === "gameover" ? "none" : "block";
+    turn.hidden = !playing;
     renderScoreboard();
     renderBanner();
     renderChooser();
@@ -1161,12 +1153,11 @@ function mountPoolView(
     if (next === game) return;
     // Cancel a drag or replay that belonged to the previous seats or turn.
     // A human can take over the bot's seat while the old balls are rolling.
+    cancelGesture();
     game = next;
     anim = null;
-    dragging = draggingCue = false;
-    aimPower = 0;
-    respot = hoverAngle = null;
     const s = poolState();
+    controls = game.status === "playing" && s && isMyTurn() ? new PoolControls(s) : null;
 
     if (game.status === "playing" && s?.trajectory && s.trajectory.length > 1) {
       anim = { frames: s.trajectory, idx: 0, t: 0 };
@@ -1176,24 +1167,30 @@ function mountPoolView(
     syncDom();
   }
 
-  // Power meter also needs to update during a drag (which is outside `update`),
-  // so refresh the lightweight DOM bits on a slow interval too.
-  const domTimer = window.setInterval(() => {
-    renderBanner();
-    syncPowerMeter();
-  }, 120);
-
   rafId = requestAnimationFrame(stepWrap);
 
   return {
     update,
+    cancelGesture,
     destroy() {
+      cancelGesture();
+      controls = null;
+      game = null;
       cancelAnimationFrame(rafId);
-      window.clearInterval(domTimer);
       canvas.removeEventListener("pointerdown", onPointerDown);
       canvas.removeEventListener("pointermove", onPointerMove);
       canvas.removeEventListener("pointerup", onPointerUp);
       canvas.removeEventListener("pointerleave", onPointerLeave);
+      canvas.removeEventListener("pointercancel", onPointerCancel);
+      canvas.removeEventListener("lostpointercapture", onPointerCancel);
+      canvas.removeEventListener("blur", interruptDrag);
+      canvas.removeEventListener("focusout", interruptDrag);
+      reposition.removeEventListener("click", onReposition);
+      reposition.removeEventListener("keydown", onRepositionKey);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+      window.removeEventListener("resize", interruptDrag);
+      window.removeEventListener("pointerdown", onOtherPointer, true);
+      window.removeEventListener("blur", cancelGesture);
     },
   };
 }
