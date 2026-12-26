@@ -6,9 +6,11 @@ import { OfficeRoom } from "./office.room";
 
 const gameId = "lounge:ping-pong";
 let room: OfficeRoom;
+let elapsed: number;
 beforeAll(() => initContainer({}));
 beforeEach(() => {
-  room = new OfficeRoom();
+  elapsed = 37.5;
+  room = new OfficeRoom(undefined, () => elapsed);
   room.setPatchRate(null);
   room.onCreate();
   vi.spyOn(room, "broadcast").mockImplementation(() => {});
@@ -45,6 +47,47 @@ async function person(sessionId: string) {
 }
 
 describe("room delivery for two-player tables", () => {
+  it.each([-30_000, 30_000])("keeps the same trajectory after a %i ms wall adjustment", async shift => {
+    const a = await person("a"), b = await person("b");
+    const seed = 1_740_000_000_000;
+    const wall = vi.spyOn(Date, "now").mockReturnValue(seed);
+    // Both players join between patches. Using the last patch as the
+    // starting sample would incorrectly give this court a head start.
+    elapsed += 13;
+    a.join();
+    b.join();
+
+    const reference = container.tableGames.create();
+    const station = container.tableGames.starter(gameId)!;
+    const { player1, player2 } = a.frames.at(-1)!;
+    reference.join(station, player1!, { wallMs: seed, elapsedMs: 0 });
+    const expected = reference.join(station, player2!, { wallMs: seed, elapsedMs: 0 })!.game;
+    expect(a.frames.at(-1)).toEqual(expected);
+
+    let age = 0;
+    const advance = (delta: number, adjustment: number) => {
+      age += delta;
+      elapsed += delta;
+      wall.mockReturnValue(seed + age + adjustment);
+      const sent = a.frames.length;
+      room.broadcastPatch();
+      const updates = reference.tick(age);
+      expect(a.frames).toHaveLength(sent + updates.length);
+      expect(a.frames.at(-1)).toEqual(expected);
+      expect(b.frames.at(-1)).toEqual(expected);
+    };
+    for (let i = 0; i < 10; i++) advance(16, 0);
+    const input = { dir: "up" };
+    a.control(input, gameId, expected.turnId);
+    expect(reference.input("a", { gameId, input, turnId: expected.turnId })).toEqual({});
+    const before = a.frames.length;
+    for (let i = 0; i < 50; i++) advance(16, shift);
+    expect(a.frames).toHaveLength(before + 25);
+    expect((a.frames.at(-1)!.state as PongState).paddle1Y).toBe(0);
+    advance(500, shift);
+    for (let i = 0; i < 100; i++) advance(16, 0);
+  });
+
   it("keeps one interval for two active courts and sends frames only to their players", async () => {
     // A trusted test directory supplies another table, independently of the starter aliases.
     const source = container.layouts.active;
@@ -75,7 +118,7 @@ describe("room delivery for two-player tables", () => {
     expect(clock).toHaveBeenCalledOnce();
     const tick = clock.mock.calls[0][0];
     const clear = vi.spyOn(room["pongInterval"]!, "clear");
-    const now = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 60);
+    elapsed += 60;
     tick();
     expect(watcher.frames).toHaveLength(0);
     expect(a.frames.map(g => g.id)).toEqual([gameId, gameId, gameId]);
@@ -86,7 +129,7 @@ describe("room delivery for two-player tables", () => {
     expect(b.frames.at(-1)?.status).toBe("waiting");
     expect(clear).not.toHaveBeenCalled();
     const old = b.frames.length;
-    now.mockReturnValue(Date.now() + 60);
+    elapsed += 60;
     tick();
     expect(b.frames).toHaveLength(old);
     expect(d.frames.at(-1)?.status).toBe("playing");
@@ -97,7 +140,7 @@ describe("room delivery for two-player tables", () => {
     a.join();
     expect(clock).toHaveBeenCalledTimes(2);
     const before = a.frames.length;
-    now.mockReturnValue(Date.now() + 80);
+    elapsed += 80;
     tick();
     expect(a.frames).toHaveLength(before);
     const next = vi.spyOn(room["pongInterval"]!, "clear");
@@ -127,6 +170,7 @@ describe("room delivery for two-player tables", () => {
     a.control({ dir: "down" }); // no direction change after exhaustion
     a.control({ dir: "stop" }, gameId, turn! - 1);
     now.mockReturnValue(time + 50);
+    elapsed += 50;
     tick();
     const y = (b.frames.at(-1)!.state as PongState).paddle1Y;
     expect(y).toBeLessThan(160);
@@ -136,6 +180,7 @@ describe("room delivery for two-player tables", () => {
     a.control({ dir: "stop" }, gameId, turn);
     a.control({ dir: "stop" }, gameId, turn);
     now.mockReturnValue(time + 100);
+    elapsed += 50;
     tick();
     expect((b.frames.at(-1)!.state as PongState).paddle1Y).toBe(y);
     expect(activity.mock.calls).toEqual([["a", time + 50]]);

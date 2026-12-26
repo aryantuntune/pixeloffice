@@ -162,7 +162,7 @@ class OfficeClock extends Clock {
 export class OfficeRoom extends Room {
   maxClients = 120;
 
-  constructor(presence?: Presence, elapsedNow = () => performance.now()) {
+  constructor(presence?: Presence, private readonly elapsedNow = () => performance.now()) {
     super(presence);
     this.clock = new OfficeClock(this.clock, elapsedNow);
   }
@@ -1912,7 +1912,7 @@ export class OfficeRoom extends Room {
     }
     if (!paired || this.pools.seat(client.sessionId) !== undefined || payload.turnId !== undefined ||
         (payload.mode !== undefined && payload.mode !== "group")) return;
-    const change = this.tables.join(paired, player, Date.now());
+    const change = this.tables.join(paired, player, { wallMs: Date.now(), elapsedMs: this.elapsedNow() });
     if (!change) return this.unavailable(client, "This table already has two players.");
     this.gameActivity(client);
     this.applyTableChange(change);
@@ -1934,7 +1934,7 @@ export class OfficeRoom extends Room {
     } else if (!this.pongInterval) {
       const timer = this.clock.setInterval(() => {
         if (this.disposed || timer !== this.pongInterval) return;
-        for (const change of this.tables.tick(Date.now())) this.applyTableChange(change);
+        for (const change of this.tables.tick(this.elapsedNow())) this.applyTableChange(change);
         this.syncCourtClock();
       }, 16);
       this.pongInterval = timer;
