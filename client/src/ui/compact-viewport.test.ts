@@ -103,7 +103,7 @@ describe("compact viewport session ownership",()=>{
     expect(height()).toBe("");
   });
 
-  it("keeps the walking warning above raised cards when space permits and centered when blocked",async()=>{
+  it("moves the warning into free play space when it will not fit above the cards",async()=>{
     dimensionsLike(320,568);
     const top=child("hud-topbar",()=>rect(8,8,200,113));
     child("hud-sidebar-toggle",()=>rect(272,121,312,161));
@@ -124,15 +124,56 @@ describe("compact viewport session ownership",()=>{
     await vi.waitFor(()=>expect(notice.style.top).toBe("176px"));
     installBox(top,()=>rect(8,8,200,155));
     dimensionsLike(320,568);
-    await vi.waitFor(()=>expect(notice.style.top).toBe(""));
+    await vi.waitFor(()=>expect(notice.style.left).not.toBe(""));
+    const play=currentPlay();
+    expect(parseFloat(notice.style.left)).toBe((play.left+play.right)/2-12);
+    expect(parseFloat(notice.style.top)).toBe((play.top+play.bottom)/2-8);
+    expect(parseFloat(notice.style.width)).toBeLessThanOrEqual(play.right-play.left);
+    expect(parseFloat(notice.style.maxHeight)).toBeLessThanOrEqual(play.bottom-play.top);
+    expect(notice.querySelector("button")!.hidden).toBe(true);
     installBox(top,()=>rect(8,8,200,113));
     dimensionsLike(320,568);
     await vi.waitFor(()=>expect(notice.style.top).toBe("176px"));
+    expect(notice.style.left).toBe("");
+    expect(notice.style.width).toBe("");
+    expect(notice.style.maxHeight).toBe("");
     error.remove();
+    stack.hidden=true;
+    installBox(chat,()=>rect(8,226,204,560));
     dimensionsLike(320,568);
     await vi.waitFor(()=>expect(notice.style.top).toBe(""));
     expect(notice.hidden).toBe(false);
     expect(lock.mock.calls).toEqual([[true]]);
+  });
+
+  it("allows explicit dismissal with no usable space without lifting the walking lock",async()=>{
+    dimensionsLike(320,240);
+    const stack=child("stack",()=>rect(8,66,312,230));
+    stack.id="hud-bl-stack";
+    const eye=document.createElement("button");
+    eye.className="hud-toggle-btn";
+    hud.append(eye);
+    const lock=vi.fn();
+    sessions.push(mountCompactViewport(hud,game,{resizeGame:vi.fn(),onInputLock:lock}));
+    const notice=hud.querySelector<HTMLElement>(".compact-play-warning")!;
+    installBox(notice,()=>rect(50,84,270,156));
+    dimensionsLike(320,240);
+    await vi.waitFor(()=>expect(notice.querySelector("button")?.hidden).toBe(false));
+    const dismiss=notice.querySelector("button")!;
+    expect(dismiss.textContent).toContain("Dismiss");
+    dismiss.focus();
+    dismiss.click();
+    expect(document.activeElement).toBe(eye);
+    expect(notice.hidden).toBe(true);
+    dimensionsLike(320,235);
+    await new Promise(r=>setTimeout(r,40));
+    expect(notice.hidden).toBe(true);
+    expect(lock.mock.calls).toEqual([[true]]);
+    dimensionsLike(1440,900);
+    await vi.waitFor(()=>expect(lock).toHaveBeenLastCalledWith(false));
+    dimensionsLike(320,240);
+    await vi.waitFor(()=>expect(notice.hidden).toBe(false));
+    expect(lock.mock.calls).toEqual([[true],[false],[true]]);
   });
 
   it("measures real element identities, avoids covered tiles, respects hidden role controls, and restores desktop without repeated resizes",async()=>{

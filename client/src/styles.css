@@ -5460,6 +5460,8 @@ body.reduced-motion *::after {
   visibility: hidden;
 }
 #hud-root .compact-play-warning {
+  box-sizing: border-box;
+  overflow-wrap: anywhere;
   position: absolute;
   /* A tiny viewport has no unoccupied warning-sized region. Paint the
      walking status above ordinary HUD controls (topbar:40), below the
@@ -5481,7 +5483,19 @@ body.reduced-motion *::after {
   /* Clicking this opaque status must not activate a control behind it. */
   pointer-events: auto;
 }
-#hud-root .compact-play-warning[hidden] { display: none; }
+#hud-root .compact-play-warning button {
+  width: 100%;
+  min-height: 44px;
+  margin-top: 6px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+#hud-root .compact-play-warning[hidden],
+#hud-root .compact-play-warning button[hidden] { display: none; }
 #hud-root.compact-office .hud-status-menu {
   overflow-y: auto;
   overscroll-behavior: contain;

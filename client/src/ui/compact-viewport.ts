@@ -94,7 +94,19 @@ export function mountCompactViewport(hud: HTMLElement, game: HTMLElement, option
   notice.className = "compact-play-warning";
   notice.setAttribute("role","status");
   notice.hidden = true;
-  notice.textContent = "Not enough room to walk. Use the eye button to hide the HUD, or close Map or Team.";
+  notice.textContent = "Walking paused. Use the eye button to hide the HUD.";
+  let dismissed = false;
+  const dismiss = document.createElement("button");
+  dismiss.type = "button";
+  dismiss.textContent = "Dismiss warning";
+  dismiss.hidden = true;
+  dismiss.addEventListener("click", () => {
+    if (destroyed || notice.hidden || dismiss.hidden) return;
+    dismissed = true;
+    notice.hidden = true;
+    hud.querySelector<HTMLElement>(".hud-toggle-btn")?.focus({preventScroll:true});
+  });
+  notice.append(dismiss);
   hud.append(notice);
 
   function lock(view = visualRect()) {
@@ -108,7 +120,8 @@ export function mountCompactViewport(hud: HTMLElement, game: HTMLElement, option
     // Keep the tiny-viewport notice above ordinary controls, but out of an
     // open map, Team drawer or anchored menu. Closing the overlay restores
     // the notice without releasing the separate tight/zero-size lock.
-    notice.hidden = !compact || !tight || overlay;
+    if (!compact || !tight) dismissed = false;
+    notice.hidden = !compact || !tight || overlay || dismissed;
     const desired = compact && (rectWidth(view) <= 0 || rectHeight(view) <= 0 || tight || overlay);
     if (desired !== locked) {
       locked = desired;
@@ -132,12 +145,15 @@ export function mountCompactViewport(hud: HTMLElement, game: HTMLElement, option
     options.resizeGame();
   }
 
-  function placeWarning(region: PlayRect, occupied: PlayRect[]) {
-    // A failed send can raise the cards into the centered warning. Only
-    // move it when the whole notice fits above them without covering a
-    // different control. Keep the tiny-screen overlay as the fallback.
-    notice.style.removeProperty("top");
-    if (notice.hidden || !hud.querySelector(".hud-chat .chat-status--error")) return;
+  function placeWarning(region: PlayRect, occupied: PlayRect[], safe: PlayRect | null) {
+    if (notice.hidden) return;
+    // Measure the default centered notice again on every layout change.
+    // Card height can change even without a chat error (portal or timer).
+    for (const name of ["top","left","width","max-height"]) notice.style.removeProperty(name);
+    // Measure without the optional recovery action. Keep focus if a
+    // resize leaves the same action visible.
+    const restoreFocus = document.activeElement === dismiss;
+    dismiss.hidden = true;
     const box = renderedRect(notice);
     const cards = renderedRect(hud.querySelector("#hud-bl-stack"));
     if (!box || !cards || !intersectRect(box,cards)) return;
@@ -145,6 +161,18 @@ export function mountCompactViewport(hud: HTMLElement, game: HTMLElement, option
     const above = { ...box, top: bottom - rectHeight(box), bottom };
     if (above.top >= region.top && !occupied.some(control => intersectRect(above,control))) {
       property(notice,"top",(above.top + above.bottom) / 2 - region.top);
+    } else if (safe && rectWidth(safe) >= 96 && rectHeight(safe) >= 90) {
+      // Walking is already paused here. Use the free area calculated for
+      // the camera, relative to the inset HUD even after a viewport pan.
+      property(notice,"left",(safe.left + safe.right) / 2 - region.left);
+      property(notice,"top",(safe.top + safe.bottom) / 2 - region.top);
+      property(notice,"width",Math.min(220,rectWidth(safe)));
+      property(notice,"max-height",rectHeight(safe));
+    } else {
+      // No readable slot. Let the user uncover the controls explicitly.
+      // This action never hides the HUD or releases the movement lock.
+      dismiss.hidden = false;
+      if (restoreFocus) dismiss.focus({preventScroll:true});
     }
   }
 
@@ -180,7 +208,7 @@ export function mountCompactViewport(hud: HTMLElement, game: HTMLElement, option
     const safe = safePlayRect(region,occupied);
     tight = !safe || rectWidth(safe) < 128 || rectHeight(safe) < 128;
     lock(view);
-    placeWarning(region,occupied);
+    placeWarning(region,occupied,safe);
     // Even a transient zero-size viewport never gives Phaser negative
     // dimensions or presents an offscreen walking surface as usable.
     apply(safe ?? { left: region.left, top: region.top, right: region.left + 1, bottom: region.top + 1 });
