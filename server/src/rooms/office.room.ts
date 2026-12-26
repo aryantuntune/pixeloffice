@@ -1801,6 +1801,12 @@ export class OfficeRoom extends Room {
   // Lounge Games logic
   // -------------------------------------------------------------------------
 
+  // Delivery can synchronously retire a socket. Never credit its replacement,
+  // a passive seat or a scheduled game update. The normal tick resolves Away.
+  private gameActivity(client: Client): void {
+    if (this.clientFor(client.sessionId) === client) container.presence.activity(client.sessionId, Date.now());
+  }
+
   private handleJoinGame(client: Client, payload: JoinGamePayload): void {
     if (!this.allow(this.actionBuckets, client) || this.layoutBusy(client)) return;
     const gameId = payload?.gameId;
@@ -1816,6 +1822,7 @@ export class OfficeRoom extends Room {
     const player: GamePlayer = { sessionId: client.sessionId, name: snap.name, avatarId: snap.avatarId };
     if (pool) {
       const result = this.pools.join(pool, player, payload, Date.now());
+      if (result === "joined") this.gameActivity(client);
       if (result === "full") this.unavailable(client, "Both seats at this pool table are taken.");
       return;
     }
@@ -1823,16 +1830,12 @@ export class OfficeRoom extends Room {
         (payload.mode !== undefined && payload.mode !== "group")) return;
     const change = this.tables.join(paired, player, Date.now());
     if (!change) return this.unavailable(client, "This table already has two players.");
+    this.gameActivity(client);
     this.applyTableChange(change);
     this.syncCourtClock();
   }
 
-  private applyTableChange({ game, entered, left }: TableChange) {
-    if (entered) this.lockForGame(entered);
-    if (left && this.players.has(left)) {
-      container.presence.setManual(left, "AVAILABLE");
-      container.presence.tick(Date.now());
-    }
+  private applyTableChange({ game, left }: TableChange) {
     // A leaving client also needs a final snapshot to dismiss its dialog.
     for (const id of [game.player1?.sessionId, game.player2?.sessionId, left]) {
       if (id && this.welcomed.has(id)) this.deliver(this.clientFor(id), S2C.GAME_UPDATE, { game });
@@ -1854,19 +1857,14 @@ export class OfficeRoom extends Room {
     }
   }
 
-  private leaveTable(sessionId: string, id: string) {
+  private leaveTable(sessionId: string, id: string): boolean {
     const change = this.tables.leave(sessionId, id);
     if (change) this.applyTableChange(change);
     this.syncCourtClock();
+    return change !== null;
   }
 
-  private applyPoolUpdate({ game, lock, unlock }: PoolUpdate): void {
-    for (const sid of lock) this.lockForGame(sid);
-    for (const sid of unlock) {
-      if (!this.players.has(sid)) continue;
-      container.presence.setManual(sid, "AVAILABLE");
-      container.presence.tick(Date.now());
-    }
+  private applyPoolUpdate({ game, unlock }: PoolUpdate): void {
     // Include the leaver once to dismiss their view. A full table is never an
     // implicit subscription, and a broken socket cannot block the other seat.
     for (const id of [game.player1?.sessionId, game.player2?.sessionId, ...unlock]) {
@@ -1876,19 +1874,14 @@ export class OfficeRoom extends Room {
     }
   }
 
-  /** Set a human to FOCUS for the duration of a game (locks ambient walking UI). */
-  private lockForGame(sessionId: string): void {
-    container.presence.activity(sessionId, Date.now());
-    container.presence.setManual(sessionId, "FOCUS");
-    container.presence.tick(Date.now());
-  }
-
   private handleLeaveGame(client: Client, payload: { gameId: string }): void {
     if (!this.allow(this.actionBuckets, client)) return;
     const gameId = payload?.gameId;
     if (typeof gameId !== "string") return;
-    if (this.pools.seat(client.sessionId) === gameId) this.pools.leave(client.sessionId, gameId);
-    else this.leaveTable(client.sessionId, gameId);
+    const left = this.pools.seat(client.sessionId) === gameId
+      ? this.pools.leave(client.sessionId, gameId) === "accepted"
+      : this.leaveTable(client.sessionId, gameId);
+    if (left) this.gameActivity(client);
   }
 
   private handleGameInput(client: Client, payload: GameInputPayload): void {
@@ -1900,11 +1893,15 @@ export class OfficeRoom extends Room {
       if (!controls) return;
       const budget = controls.tryRemove(Date.now()) ? "control" : "release";
       const result = this.tables.input(client.sessionId, payload, budget);
-      if (result?.update) this.applyTableChange(result.update);
+      if (!result) return;
+      this.gameActivity(client);
+      if (result.update) this.applyTableChange(result.update);
       return;
     }
     if (!this.allow(this.actionBuckets, client)) return;
-    if (this.pools.input(client.sessionId, payload, Date.now()) === "invalid-placement") {
+    const result = this.pools.input(client.sessionId, payload, Date.now());
+    if (result === "accepted") this.gameActivity(client);
+    else if (result === "invalid-placement") {
       this.unavailable(client, "Place the cue clear of the rails, pockets and other balls. Try your shot again.");
     }
   }
