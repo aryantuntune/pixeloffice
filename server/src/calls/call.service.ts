@@ -152,10 +152,11 @@ export class CallService {
     return this.last.get(session)?.pageGeneration ?? 1;
   }
 
-  /** Only a newer page of this same socket may request a fresh offer snapshot. */
+  /** A current page may repeat a lost read. Never reset its spent operations. */
   restore(session: string, pageGeneration: number): boolean {
-    if (!this.eligible(session) || !positive(pageGeneration) ||
-        pageGeneration <= (this.last.get(session)?.pageGeneration ?? 0)) return false;
+    if (!this.eligible(session) || !positive(pageGeneration)) return false;
+    const page = this.last.get(session);
+    if (page && pageGeneration <= page.pageGeneration) return pageGeneration === page.pageGeneration;
     this.last.set(session, { pageGeneration, operationId: 0 });
     return true;
   }

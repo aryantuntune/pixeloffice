@@ -178,7 +178,7 @@ export function mountCallPanel(parent: HTMLElement, deps: CallPanelDeps): CallPa
     return found?.name ?? "Participant";
   }
 
-  function renderOffers(offers: readonly CallOffer[], answering?: CallOffer): void {
+  function renderOffers(offers: readonly CallOffer[], answering?: CallOffer, recovery?: "checking" | "retry"): void {
     const audible = !destroyed && offers.some(offer => offer !== answering);
     if (ringing !== audible) {
       ringing = audible;
@@ -241,6 +241,20 @@ export function mountCallPanel(parent: HTMLElement, deps: CallPanelDeps): CallPa
       card.appendChild(buttons);
       return card;
     });
+    if (recovery) {
+      const status = document.createElement("div");
+      status.className = "call-offer-recovery";
+      status.textContent = recovery === "checking" ? "Checking invitations…" : "Some invitations may be missing.";
+      if (recovery === "retry") {
+        const retry = document.createElement("button");
+        retry.className = "call-btn call-offer-retry";
+        retry.type = "button";
+        retry.textContent = "Check invitations";
+        retry.onclick = () => { if (retry.isConnected) session.retryOffers(); };
+        status.appendChild(retry);
+      }
+      cards.unshift(status);
+    }
     inbox.replaceChildren(...cards);
   }
 

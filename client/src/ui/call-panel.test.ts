@@ -210,6 +210,27 @@ describe("explicit call controls", () => {
     expect(requestOffers).toHaveBeenCalledTimes(2);
   });
 
+  it("offers a bounded manual read after lost restore replies without trying any call action", () => {
+    window.dispatchEvent(new PageTransitionEvent("pagehide", { persisted: true }));
+    window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true }));
+    vi.advanceTimersByTime(20_000);
+    expect(requestOffers).toHaveBeenCalledTimes(3);
+    const retry = by(".call-offer-retry");
+    expect(retry.textContent).toMatch(/check invitations/i);
+    retry.click();
+    retry.click();
+    expect(requestOffers).toHaveBeenCalledTimes(4);
+    expect(requestOffers).toHaveBeenLastCalledWith({ pageGeneration: 2 });
+    panel.handleOffers({ pageGeneration: 2, sequence: 4, offers: [ring(2)] });
+    expect(by(".call-offer-retry")).toBeNull();
+    expect(by(".call-btn-accept").disabled).toBe(false);
+    vi.advanceTimersByTime(12_000);
+    expect(requestOffers).toHaveBeenCalledTimes(4);
+    expect(sendAnswer).not.toHaveBeenCalled();
+    expect(sendInvite).not.toHaveBeenCalled();
+    idle();
+  });
+
   it.each(["cancel", "replace", "decline", "timeout", "destroy"])(
     "never revives a superseded offer or starts media on a late decision after %s", scenario => {
       panel.handleRing(ring(1));

@@ -237,6 +237,51 @@ describe("admitted calls", () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
+  it("retries only a lost read, preserves newer rings and stops on the first fresh snapshot", () => {
+    const { session, manager, events, choices } = setup();
+    session.suspend();
+    session.restore();
+    vi.advanceTimersByTime(1_000);
+    expect(events.requestOffers.mock.calls).toEqual([[{ pageGeneration: 2 }], [{ pageGeneration: 2 }]]);
+    const newer = { ...ring(4), pageGeneration: 2 };
+    session.ring(newer);
+    const visible = choices()[0];
+    session.reconcile({ pageGeneration: 2, sequence: 3, offers: [] });
+    expect(choices()[0]).toBe(visible);
+    vi.advanceTimersByTime(2_000);
+    expect(events.requestOffers).toHaveBeenCalledTimes(3);
+    session.reconcile({ pageGeneration: 2, sequence: 5, offers: [newer, ring(2, "other", "before")] });
+    expect(choices()[0]).toBe(visible);
+    expect(choices()).toHaveLength(2);
+    expect(events.notify).toHaveBeenCalledTimes(2);
+    vi.advanceTimersByTime(15_000);
+    expect(events.requestOffers).toHaveBeenCalledTimes(3);
+    expect(events.sendAnswer).not.toHaveBeenCalled();
+    expect(manager.join).not.toHaveBeenCalled();
+    session.destroy();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("supersedes old reads on another suspension, legacy sessions and destruction", () => {
+    const { session, events } = setup();
+    session.suspend();
+    session.restore();
+    session.suspend();
+    vi.advanceTimersByTime(5_000);
+    session.restore();
+    session.reconcile({ pageGeneration: 2, sequence: 9, offers: [ring(2)] });
+    vi.advanceTimersByTime(1_000);
+    expect(events.requestOffers.mock.calls.map(([p]) => p.pageGeneration)).toEqual([2, 3, 3]);
+    session.destroy();
+    const old = setup(false);
+    old.session.suspend();
+    old.session.restore();
+    vi.advanceTimersByTime(12_000);
+    expect(old.events.requestOffers).not.toHaveBeenCalled();
+    expect(events.requestOffers).toHaveBeenCalledTimes(3);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it.each(["cancel", "replace", "teardown"])("does not resurrect an old restore after %s", scenario => {
     const { session, manager, choices } = setup();
     session.suspend();

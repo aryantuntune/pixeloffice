@@ -120,6 +120,9 @@ const CHAT_RATE = 5; // messages/sec
 const CHAT_WINDOW_MS = 1000;
 const ACTION_RATE = 10; // status/join/leave actions per window
 const ACTION_WINDOW_MS = 1000;
+// Reconciliation is a bounded, read-only operation. Ordinary action bursts
+// must not strand the next page on the old generation.
+const CALL_OFFER_READ_RATE = 3;
 const CONTROL_RATE = 48; // paddle and board input, independent of Leave
 // WebRTC signaling (SDP/ICE) is bursty during negotiation — ICE alone can emit
 // dozens of candidates in under a second. A generous bucket keeps the relay
@@ -190,6 +193,7 @@ export class OfficeRoom extends Room {
   /** Per-session WebRTC signaling bucket (bursty ICE; created on join). */
   private readonly rtcBuckets = new Map<string, TokenBucket>();
   private readonly callSequence = new WeakMap<Client, number>();
+  private readonly offerReadBuckets = new Map<string, TokenBucket>();
   /** Per-session whiteboard-stroke bucket (created on join). */
   private readonly wbBuckets = new Map<string, TokenBucket>();
   private readonly wbOpens = new Map<string, TokenBucket>();
@@ -610,6 +614,7 @@ export class OfficeRoom extends Room {
     this.chatBuckets.set(client.sessionId, new TokenBucket(CHAT_RATE, CHAT_WINDOW_MS, now));
     this.controlBuckets.set(client.sessionId, new TokenBucket(CONTROL_RATE, 1000, now));
     this.actionBuckets.set(client.sessionId, new TokenBucket(ACTION_RATE, ACTION_WINDOW_MS, now));
+    this.offerReadBuckets.set(client.sessionId, new TokenBucket(CALL_OFFER_READ_RATE, 1000, now));
     this.rtcBuckets.set(client.sessionId, new TokenBucket(RTC_SIGNAL_RATE, RTC_SIGNAL_WINDOW_MS, now));
     this.wbBuckets.set(client.sessionId, new TokenBucket(WB_RATE, WB_WINDOW_MS, now));
     this.wbOpens.set(client.sessionId, new TokenBucket(3, 5_000, now));
@@ -737,6 +742,7 @@ export class OfficeRoom extends Room {
     this.chatBuckets.delete(sessionId);
     this.controlBuckets.delete(sessionId);
     this.actionBuckets.delete(sessionId);
+    this.offerReadBuckets.delete(sessionId);
     this.rtcBuckets.delete(sessionId);
     this.wbBuckets.delete(sessionId);
     this.wbOpens.delete(sessionId);
@@ -1547,7 +1553,7 @@ export class OfficeRoom extends Room {
 
   private handleCallOffers(client: Client, payload: CallOffersC2S): void {
     const id = client.sessionId;
-    if (!this.allow(this.actionBuckets, client) || !this.calls.restore(id, payload?.pageGeneration)) return;
+    if (!this.allow(this.offerReadBuckets, client) || !this.calls.restore(id, payload?.pageGeneration)) return;
     const now = Date.now();
     this.applyCallEffect(this.calls.expire(now));
     const call = this.calls.callOf(id);

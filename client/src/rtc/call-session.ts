@@ -35,9 +35,11 @@ interface SessionEvents extends CallActions {
   selfId(): string;
   notice?(message: string): void;
   notify(offer: CallOffer): (() => void) | undefined;
-  choices(offers: readonly CallOffer[], answering?: CallOffer): void;
+  choices(offers: readonly CallOffer[], answering?: CallOffer, recovery?: "checking" | "retry"): void;
   changed(call: CallStateS2C | null, joined: boolean): void;
 }
+
+const OFFER_READ_DELAYS = [1_000, 2_000, 4_000];
 
 interface Destination {
   kind: RtcCallKind;
@@ -59,7 +61,7 @@ export class CallSession {
   private destroyed = false;
   private hidden = false;
   private generation = 1;
-  private restoring = false;
+  private restoration?: { attempt: number; timer?: ReturnType<typeof setTimeout> };
   private operation = 0;
   private pending?: {
     id: number;
@@ -102,13 +104,15 @@ export class CallSession {
   }
 
   private showChoices(): void {
-    this.events.choices(this.offers.list(), this.pending?.invitation);
+    const read = this.restoration;
+    this.events.choices(this.offers.list(), this.pending?.invitation,
+      !read ? undefined : read.timer === undefined ? "retry" : "checking");
   }
 
   suspend(): void {
     if (this.destroyed || this.hidden) return;
     this.hidden = true;
-    this.restoring = false;
+    this.stopReading();
     this.finishRequest();
     this.generation++;
     this.offers.clear();
@@ -119,18 +123,48 @@ export class CallSession {
   restore(): void {
     if (this.destroyed || !this.hidden) return;
     this.hidden = false;
-    this.restoring = this.available();
     this.publish();
-    if (this.restoring) this.events.requestOffers({ pageGeneration: this.generation });
+    if (this.available()) this.readOffers();
+  }
+
+  /** Reconcile only this generation's inbox. Never repeat a call command. */
+  private readOffers(): void {
+    const read = this.restoration ??= { attempt: 0 };
+    const delay = OFFER_READ_DELAYS[read.attempt++];
+    read.timer = setTimeout(() => {
+      if (this.restoration !== read) return;
+      read.timer = undefined;
+      if (read.attempt < OFFER_READ_DELAYS.length) this.readOffers();
+      else this.showChoices();
+    }, delay);
+    this.events.requestOffers({ pageGeneration: this.generation });
+    this.showChoices();
+  }
+
+  retryOffers(): void {
+    if (!this.available() || !this.restoration || this.restoration.timer !== undefined) return;
+    this.stopReading();
+    this.readOffers();
+  }
+
+  private stopReading(): void {
+    clearTimeout(this.restoration?.timer);
+    this.restoration = undefined;
   }
 
   reconcile(snapshot: CallOffersS2C): void {
-    if (!this.available() || !this.restoring || snapshot.pageGeneration !== this.generation) return;
-    this.restoring = false;
-    if (!this.accept(snapshot.sequence)) return;
+    if (!this.available() || !this.restoration || snapshot.pageGeneration !== this.generation ||
+        !this.accept(snapshot.sequence)) return;
+    this.stopReading();
     const { current } = snapshot;
     if (current && !this.active) this.retire(current.callId, current.membership);
-    this.offers.clear();
+    // Preserve the exact objects, timers and notifications of newer rings
+    // already received while waiting for this read.
+    for (const offer of this.offers.list()) {
+      if (!snapshot.offers.some(o => o.callId === offer.callId && o.offerId === offer.offerId)) {
+        this.offers.remove(offer.callId, offer.offerId);
+      }
+    }
     for (const ring of snapshot.offers) this.offers.put(ring);
     this.showChoices();
   }
@@ -311,6 +345,7 @@ export class CallSession {
   destroy(): void {
     if (this.destroyed) return;
     this.destroyed = true;
+    this.stopReading();
     this.finishRequest();
     this.offers.clear();
     if (this.active) this.leave();

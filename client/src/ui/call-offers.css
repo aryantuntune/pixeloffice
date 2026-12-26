@@ -15,6 +15,19 @@
   color: var(--c-text);
 }
 .call-invitations:empty { display: none; }
+.call-offer-recovery {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: #172438;
+  padding: 10px 12px;
+  font-size: 13px;
+}
+.call-invitations .call-offer-retry { background: #2459b4; }
 .call-invitations.is-busy {
   top: max(88px, env(safe-area-inset-top));
   bottom: auto;

@@ -5,7 +5,7 @@ import { Server } from "colyseus";
 import { Client, type Room } from "colyseus.js";
 import { beforeAll, expect, it } from "vitest";
 import { vi } from "vitest";
-import { C2S, ROOM_NAME, S2C, type CallStateS2C, type CallRingS2C, type RoomCallS2C, type WelcomePayload } from "@pixeloffice/shared";
+import { C2S, ROOM_NAME, S2C, type CallStateS2C, type CallOffersS2C, type CallRingS2C, type RoomCallS2C, type WelcomePayload } from "@pixeloffice/shared";
 import { container, initContainer } from "../container";
 import { transportLogger } from "../logging/logger";
 import { OfficeRoom } from "./office.room";
@@ -224,12 +224,28 @@ it.each(["source-first", "survivor-first"] as const)(
     expect(state(c)?.participants).toHaveLength(1);
     for (const p of peers) expect(latest(p, S2C.CALL_ENDED)).toBeUndefined();
 
+    // A status burst must not silence the new page's read or its future rings.
+    for (let i = 0; i < 12; i++) retiredOnly.room.send(C2S.SET_STATUS, { state: "AVAILABLE" });
+    retiredOnly.room.send(C2S.CALL_OFFERS, { pageGeneration: 2 });
+    await vi.waitFor(() => expect(latest(retiredOnly, S2C.CALL_OFFERS)).toMatchObject({
+      pageGeneration: 2, offers: [{ ...proof(ring(retiredOnly, retired)), pageGeneration: 2 }],
+    }));
+
     dual.room.send(C2S.CALL_OFFERS, { pageGeneration: 2 });
     await vi.waitFor(() => expect(latest(dual, S2C.CALL_OFFERS)).toMatchObject({
       pageGeneration: 2, offers: expect.arrayContaining([
         expect.objectContaining(proof(ring(dual, survivor))), expect.objectContaining(proof(ring(dual, retired))),
       ]),
     }));
+    // A lost reply can be requested again. The server still owns the deadline.
+    const snapshot = () => latest<CallOffersS2C>(dual, S2C.CALL_OFFERS)!;
+    const firstRead = snapshot();
+    dual.room.send(C2S.CALL_OFFERS, { pageGeneration: 2 });
+    await vi.waitFor(() => expect(snapshot().sequence).toBeGreaterThan(firstRead.sequence));
+    for (const offer of snapshot().offers) {
+      const original = firstRead.offers.find(o => o.offerId === offer.offerId)!;
+      expect(offer.remainingMs!).toBeLessThanOrEqual(original.remainingMs!);
+    }
     const old = proof(ring(dual, survivor));
     retained.room.send(C2S.CALL_ANSWER, { ...next(retained), ...proof(ring(retained, survivor)), answer: "accept" });
     await vi.waitFor(() => expect(ring(dual, survivor).participants).toHaveLength(3));

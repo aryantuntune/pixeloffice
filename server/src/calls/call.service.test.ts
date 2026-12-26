@@ -429,7 +429,14 @@ describe("CallService", () => {
     service.leave("actor", admitted.effect.updated[0]);
     expect(service.perform("actor", command, run).decision?.outcome).toBe("rejected");
     expect(service.restore("actor", 2)).toBe(true);
-    expect(service.restore("actor", 2)).toBe(false);
+    expect(service.restore("actor", 2)).toBe(true);
+    const action = { ...command, operationId: 3, pageGeneration: 2 };
+    expect(service.perform("actor", action, run).admission).toEqual({ pageGeneration: 2, operationId: 3 });
+    service.leave("actor", service.callOf("actor")!.id);
+    // A repeated read can recover a lost reply, never reopen a spent operation.
+    expect(service.restore("actor", 2)).toBe(true);
+    expect(service.restore("actor", 1)).toBe(false);
+    expect(service.perform("actor", action, run).decision?.outcome).toBe("rejected");
     expect(service.perform("actor", { ...command, operationId: 2 }, run).decision?.outcome).toBe("rejected");
     expect(service.callOf("actor")).toBeUndefined();
   });
