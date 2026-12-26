@@ -1,5 +1,17 @@
 import { TILE, type Area, type OfficeMap, type TilePos } from "@pixeloffice/shared";
 
+const graphemes = typeof Intl.Segmenter === "function"
+  ? new Intl.Segmenter(undefined, { granularity: "grapheme" })
+  : undefined;
+
+/** Keep each visible character intact, including emoji and combining marks.
+ * Older browsers without Segmenter still keep surrogate pairs together. */
+export function signText(title: string, limit: number): string {
+  if (title.length <= limit) return title;
+  const letters = graphemes ? Array.from(graphemes.segment(title), part => part.segment) : Array.from(title);
+  return letters.length > limit ? letters.slice(0, limit - 1).join("") + "…" : title;
+}
+
 /** Lay out static signs once per floor, never in the render loop. A sign may
  * mount on a wall, but not under furniture, on an elevator, or on another sign.
  * Dynamic people and their labels remain above signage at every depth. */

@@ -1,8 +1,17 @@
 import { describe, expect, it } from "vitest";
 import { buildDefaultBuilding, TILE } from "@pixeloffice/shared";
-import { signPlanner } from "./room-signs";
+import { signPlanner, signText } from "./room-signs";
 
 describe("physical floor signage", () => {
+  it("shortens room and lift labels at visible character boundaries", () => {
+    expect(signText("Reception", 5)).toBe("Rece…");
+    expect(signText("🪴 HQ", 4)).toBe("🪴 HQ");
+    expect(signText("A🌿BCD", 3)).toBe("A🌿…");
+    expect(signText("👩🏽‍💻 Team", 2)).toBe("👩🏽‍💻…");
+    expect(signText("Cafe\u0301 lounge", 5)).toBe("Cafe\u0301…");
+    expect(signText("A".repeat(21) + "🌿 BC", 23)).toBe("A".repeat(21) + "🌿…");
+  });
+
   it("places each starter sign completely away from furnishings and retains actual room names", () => {
     for (const floor of buildDefaultBuilding().floors) {
       const plan = signPlanner(floor, floor.portals);

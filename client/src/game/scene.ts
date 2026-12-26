@@ -13,7 +13,7 @@
 
 import Phaser from "phaser";
 import { createFloorLayer, floorKeys, floorTiles } from "./floor-tiles";
-import { signPlanner } from "./room-signs";
+import { signPlanner, signText } from "./room-signs";
 import { wallFinish } from "./wall-faces";
 import { InteractionPrompts } from "../interactions";
 import type { DisplayFloor } from "../floor-display";
@@ -286,7 +286,7 @@ export class OfficeScene extends Phaser.Scene {
       const label = this.add.text(
         (a.x + a.w / 2) * TILE,
         (a.y + 0.45) * TILE,
-        title.length > length ? title.slice(0, length - 1) + "…" : title,
+        signText(title, length),
         {
           fontFamily: "monospace",
           fontSize: "12px",
@@ -360,7 +360,7 @@ export class OfficeScene extends Phaser.Scene {
       // Real destination data only. A compact static enamel sign sits near
       // the lift; it never creates a hotspot, changes movement, or covers a person.
       const title = p.label || p.toFloorId;
-      const short = title.length > 23 ? title.slice(0, 22) + "…" : title;
+      const short = signText(title, 23);
       const label = this.add.text(0, 0, short, { fontFamily: "sans-serif", fontSize: "10px",
         color: "#fff8df", backgroundColor: "#375249", padding: { x: 4, y: 2 } });
       const x = Math.max(0, p.x - 3), y = Math.max(0, p.y - 1);
