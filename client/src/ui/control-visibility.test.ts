@@ -91,6 +91,33 @@ it("coalesces a late fit and moves only this panel the minimum distance includin
   expect(host.scrollTop).toBe(48);
 });
 
+it("keeps only the chosen busy button visible on resize and still respects disabled ancestors", () => {
+  const { host, button, field, box, resize, flush, click } = panel();
+  stop!();
+  stop = watchControlVisibility(host, button);
+  button.setAttribute("aria-disabled", "true");
+  box.height = 150;
+  resize();
+  flush();
+  expect(host.scrollTop).toBe(48);
+  expect(document.activeElement).toBe(button);
+  expect(click).not.toHaveBeenCalled();
+
+  host.scrollTop = 0;
+  button.parentElement!.setAttribute("aria-disabled", "true");
+  box.height = 130;
+  resize();
+  flush();
+  expect(host.scrollTop).toBe(0);
+  button.parentElement!.removeAttribute("aria-disabled");
+  field.focus();
+  field.setAttribute("aria-disabled", "true");
+  box.height = 40;
+  resize();
+  flush();
+  expect(host.scrollTop).toBe(0);
+});
+
 it("handles breakpoint reflow even if the capped dialog size stays unchanged and there is no observer", () => {
   const { host, resize, flush, rect, bounds } = panel(false);
   rect.mockReturnValue(bounds(200, 40));

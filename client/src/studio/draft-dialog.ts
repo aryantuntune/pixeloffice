@@ -1,5 +1,5 @@
 import type { LayoutPublication } from "@pixeloffice/shared";
-import { watchControlVisibility } from "../ui/control-visibility";
+import { revealFocusedControl, watchControlVisibility } from "../ui/control-visibility";
 import { freshId, type StudioDocument } from "./document";
 import type { DraftSession, DraftStore, StudioOverview } from "./drafts";
 import type { StudioPublisher } from "./publication";
@@ -247,9 +247,7 @@ export function openDrafts(
 
   function keepInView(target: Element | undefined) {
     if (!target || target !== document.activeElement) return;
-    const bottom = dialog.getBoundingClientRect().top + dialog.clientTop + dialog.clientHeight;
-    const clipped = target.getBoundingClientRect().bottom + 5 - bottom;
-    if (clipped > 0) dialog.scrollTop += Math.ceil(clipped);
+    revealFocusedControl(dialog, refresh);
   }
 
   async function load() {
@@ -342,7 +340,7 @@ export function openDrafts(
   };
   dialog.oncancel = e => { e.preventDefault(); e.stopPropagation(); dismiss(); };
   dialog.showModal();
-  const stopWatching = watchControlVisibility(dialog);
+  const stopWatching = watchControlVisibility(dialog, refresh);
   void load();
   return { close: dismiss };
 }
