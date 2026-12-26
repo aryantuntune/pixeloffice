@@ -21,7 +21,7 @@ import { openComparison } from "./comparison-dialog";
 import { LocalStudioArtwork } from "./local-artwork";
 import { LinkPlacement } from "./floor-link";
 import { readPlanFile, StudioDocument, UnsupportedPlanField } from "./document";
-import { button, element, inspect } from "./inspector";
+import { button, element, inspect, type PositionResult } from "./inspector";
 import { editItem, hits, itemKey, itemsFor, moveCheck, shifted, type Box, type Item } from "./items";
 import { ObjectPicker } from "./object-picker";
 import { bindPointer } from "./pointer";
@@ -179,7 +179,10 @@ export function mountWorkspace(parent: HTMLElement, options: MapStudioOptions): 
       furniture: (item, edit) => configure(openFurniture, item, edit),
       destinationName: id => floorById(doc!.plan, id)?.name ?? "Missing floor",
       pick: item => select(item, cursor),
-      apply: point => !!inspected && inspected === selected && !editorBusy() && change(inspected, point, true),
+      inventory,
+      apply: point => {
+        if (inspected && inspected === selected && !editorBusy()) return change(inspected, point, true);
+      },
       place: () => { setMode("place"); drawer(false); canvas.focus(); },
     });
     if (!selected || selected.layer === "spawn") {
@@ -304,16 +307,16 @@ export function mountWorkspace(parent: HTMLElement, options: MapStudioOptions): 
     if (doc.dirty) window.addEventListener("beforeunload", leave);
   }
 
-  function change(item: Item, point: TilePos | null, fromInspector = false): boolean {
-    if (!doc || preview || picking()) return false;
-    if (!point && item.layer === "area" && !confirm("Remove this room boundary and its named spots?")) return false;
+  function change(item: Item, point: TilePos | null, fromInspector = false): PositionResult {
+    if (!doc || preview || picking()) return;
+    if (!point && item.layer === "area" && !confirm("Remove this room boundary and its named spots?")) return;
     try {
       const owner = doc;
       const next = editItem(owner.plan, item, point);
       // A no-op in the coordinate form needs neither history nor a new field.
       if (fromInspector && next === owner.plan) {
         message("Position unchanged.");
-        return true;
+        return "retained";
       }
       owner.apply(next);
       sync(floor.id, point ? itemKey(item) : undefined);
@@ -321,13 +324,17 @@ export function mountWorkspace(parent: HTMLElement, options: MapStudioOptions): 
       message(point ? "Moved " + item.label + "." : "Deleted " + item.label + ". Undo restores it.");
       // The item key is meaningful only across this synchronous move in the
       // same document. Never carry it through a later undo, import or switch.
-      return fromInspector && !!point && !editorBusy() && doc === owner && owner.plan === next &&
-        floor.id === item.floor.id && selected?.floor === floor && itemKey(selected) === itemKey(item) &&
-        selected.x === point.x && selected.y === point.y;
+      if (!fromInspector || !point || editorBusy() || doc !== owner || owner.plan !== next ||
+          floor.id !== item.floor.id) return;
+      const current = objects.get(itemKey(item));
+      // Standalone art can become part of a portal. Never select the portal
+      // or a different item just because it occupies the same coordinates.
+      if (!current && !selected) return "retired";
+      if (current && current === selected && current.floor === floor &&
+          current.x === point.x && current.y === point.y) return "retained";
     } catch (error) {
       setMode("select");
       warn(error);
-      return false;
     }
   }
   function picking() { return !!(link || aiming || wall); }

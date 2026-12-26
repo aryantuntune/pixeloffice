@@ -16,12 +16,14 @@ export function button(text: string, run: () => void) {
   return node;
 }
 
+export type PositionResult = "retained" | "retired" | undefined;
+
 interface Actions {
   sample(canvas: HTMLCanvasElement, item: Item): void;
   destinationName(id: string): string;
   pick(item: Item): void;
-  /** True only if the submitted selection still owns the final position form. */
-  apply(point: TilePos | null): boolean;
+  inventory: HTMLSelectElement;
+  apply(point: TilePos | null): PositionResult;
   place(): void;
   furniture(item: Item, edit?: boolean): void;
   room(item: Item, spot?: boolean): void;
@@ -37,13 +39,16 @@ function positionFocus(panel: HTMLElement, form: HTMLFormElement) {
   const name = source.name;
   const panes = [panel.closest<HTMLElement>("#ms-panel")!, panel.closest<HTMLElement>("aside")!];
   const offsets = panes.map(pane => pane.scrollTop);
-  return () => {
-    if (source.isConnected || document.activeElement !== document.body) return;
-    const target = panel.querySelector("form")?.elements.namedItem(name);
+  return (result: PositionResult, inventory: HTMLSelectElement) => {
+    if (!result || source.isConnected || document.activeElement !== document.body) return;
+    const target = result === "retired" ? inventory : panel.querySelector("form")?.elements.namedItem(name);
     if (!(target instanceof HTMLElement) || !target.isConnected || target.matches(":disabled") ||
-      target.closest("[hidden], [inert]")) return;
+      target.closest("[hidden], [inert]") ||
+      target.checkVisibility?.({ checkOpacity: true, checkVisibilityCSS: true }) === false) return;
     target.focus({ preventScroll: true });
-    if (document.activeElement !== target) return;
+    // The neutral picker is outside the old form's scrollport. Keep the
+    // reset scroll positions of the newly visible floor summary.
+    if (result === "retired" || document.activeElement !== target) return;
 
     // A different pane scrolls on compact screens. Preserve each position
     // unless the new measurements would clip the control or its outline.
@@ -134,7 +139,8 @@ export function inspect(
     e.preventDefault();
     if (!form.isConnected || !panel.contains(form)) return;
     const restore = positionFocus(panel, form);
-    if (actions.apply({ x: cx.valueAsNumber, y: cy.valueAsNumber })) restore?.();
+    const result = actions.apply({ x: cx.valueAsNumber, y: cy.valueAsNumber });
+    restore?.(result, actions.inventory);
   };
   if (layer === "furniture") {
     const { kind } = floor.furniture[index];

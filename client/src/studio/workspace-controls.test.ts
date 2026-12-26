@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { buildDefaultBuilding } from "@pixeloffice/shared";
+import { StudioDocument } from "./document";
 import { mountWorkspace } from "./workspace";
 import { HttpDraftStore } from "./draft-http";
 import { PlanSurface } from "./surface";
@@ -111,6 +112,71 @@ it("selects the exact desk and seat, keeps Delete outside the coordinate form an
   expect(details.querySelector("h2")?.textContent).toBe(floor.selectedOptions[0].text);
   expect(details.querySelector(".ms-remove")).toBeNull();
   expect(studio.dirty).toBe(false);
+});
+
+async function separateElevator() {
+  const imported = structuredClone(plan);
+  const ground = imported.floors.find(f => f.name === "Ground Floor")!;
+  const art = ground.furniture.find(piece => piece.kind === "elevator")!;
+  // A valid file can have a standalone nonsolid sprite next to its portal.
+  art.x = 23;
+  const file = part<HTMLInputElement>("file");
+  const text = JSON.stringify(imported);
+  Object.defineProperty(file, "files", { value: [{ size: text.length, text: async () => text }] });
+  file.dispatchEvent(new Event("change"));
+  await vi.waitFor(() => expect(part("state").textContent).toBe("Imported copy"));
+  const floor = part<HTMLSelectElement>("floor");
+  floor.value = ground.id;
+  floor.dispatchEvent(new Event("change"));
+  const inventory = part<HTMLSelectElement>("items");
+  inventory.selectedIndex = Array.from(inventory.options).findIndex(o => o.text === "Elevator · 23, 18");
+  inventory.dispatchEvent(new Event("change"));
+  part("drawer").click();
+  const { form, x, apply } = positionForm();
+  x.value = "24";
+  apply.focus();
+  return { imported, inventory, form, apply };
+}
+
+it("returns to the object picker when an accepted move attaches loose elevator art to a portal", async () => {
+  const { imported, inventory, form, apply } = await separateElevator();
+  const edit = vi.spyOn(StudioDocument.prototype, "apply");
+  form.requestSubmit();
+  expect(edit).toHaveBeenCalledOnce();
+  expect(apply.isConnected).toBe(false);
+  expect(part("inspector").querySelector("form")).toBeNull();
+  expect(inventory.selectedIndex).toBe(0);
+  expect(document.activeElement).toBe(inventory);
+  expect(part("drawer").getAttribute("aria-expanded")).toBe("true");
+  expect(find("#ms-hint").textContent).toBe("Moved Elevator.");
+  const owner = edit.mock.contexts[0];
+  if (!(owner instanceof StudioDocument)) throw new Error("The move did not apply to a Studio document.");
+  expect(owner.plan).toEqual(plan);
+  tool("undo").click();
+  expect(JSON.parse(owner.export())).toEqual(imported);
+  expect(tool("undo").disabled).toBe(true);
+  expect(studio.dirty).toBe(false);
+  expect(fetch).not.toHaveBeenCalled();
+});
+
+it.each(["focus", "floor", "close"])("does not follow retired art across a %s change", async change => {
+  const { inventory, form } = await separateElevator();
+  const focus = vi.spyOn(inventory, "focus");
+  vi.spyOn(PlanSurface.prototype, "reveal").mockImplementationOnce(() => {
+    if (change === "focus") tool("select").focus();
+    if (change === "close") studio.close();
+    if (change === "floor") {
+      const floor = part<HTMLSelectElement>("floor");
+      floor.value = "floor-1";
+      floor.dispatchEvent(new Event("change"));
+    }
+  });
+  form.requestSubmit();
+  expect(focus).not.toHaveBeenCalled();
+  if (change === "focus") expect(document.activeElement).toBe(tool("select"));
+  if (change === "floor") expect(part<HTMLSelectElement>("floor").value).toBe("floor-1");
+  if (change === "close") expect(studio.isOpen).toBe(false);
+  expect(fetch).not.toHaveBeenCalled();
 });
 
 function arrival() {
