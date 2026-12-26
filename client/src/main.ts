@@ -313,7 +313,7 @@ async function boot(
   // optimization). Idempotent: clears stale avatars + store before re-seeding.
   const account = token ? welcome.self.userId : null;
   chat.welcome(conn, account);
-  const enableStudio = studio.welcome(conn, account, welcome.canManageOffice);
+  const enableStudio = studio.welcome(conn, account, welcome.canManageOffice, welcome.building?.storeId);
   teardownSession();
 
   selfId = welcome.self.sessionId;
@@ -590,9 +590,9 @@ async function boot(
   if (!onboarding) {
     onboarding = mountOnboarding(hudRoot);
   }
-  enableStudio(() =>
+  enableStudio(room =>
     createMapStudio(hudRoot, {
-      storage: { base: serverHttpBase(), token: token ?? null },
+      storage: { base: serverHttpBase(), token: token ?? null, room },
       texture: key => game?.texture(key) ?? null,
       onOpenChange: open => inputLocks.set("studio", open),
     }),

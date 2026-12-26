@@ -68,7 +68,7 @@ beforeEach(async () => {
   report = vi.fn();
   layouts = new LiveLayoutService(
     repository, await repository.initialize(plan), container.arrivals,
-    () => container.events.holdDestinations(Date.now()), container.calls, report,
+    () => container.events.holdDestinations(Date.now()), container.calls, report, randomUUID(),
   );
   vi.spyOn(container, "layouts", "get").mockReturnValue(layouts);
 });
@@ -149,6 +149,8 @@ describe("publication with real office rooms", () => {
     try {
       const active = await request("/studio/active");
       expect(active.status).toBe(200);
+      expect(active.data.storeId).toBe(layouts.publicationStoreId);
+      expect((await request("/active", member)).data.storeId).toBe(active.data.storeId);
       expect((await request("/studio/active", member)).status).toBe(403);
       expect(people()).toEqual([]);
       const building = {
@@ -174,6 +176,9 @@ describe("publication with real office rooms", () => {
       const occupied = socket(room, "separate-office-tab");
       await room.onJoin(occupied.client, { ...profile, token: manager });
       room.clock.tick();
+      expect(occupied.send).toHaveBeenCalledWith(S2C.WELCOME, expect.objectContaining({
+        building: expect.objectContaining({ storeId: active.data.storeId, revision: 1 }),
+      }));
       expect(people().map(person => person.userId)).toEqual(["google:fixture-manager"]);
       const position = structuredClone(people()[0]);
       occupied.send.mockClear();
@@ -779,6 +784,8 @@ describe("publication with real office rooms", () => {
     expect(gone.send).not.toHaveBeenCalledWith(S2C.WELCOME, expect.anything());
     const welcomes = pending.send.mock.calls.filter(([t]) => t === S2C.WELCOME);
     expect(welcomes).toHaveLength(1);
+    expect(layouts.publicationStoreId).toBeDefined();
+    expect(welcomes[0][1].building.storeId).toBe(layouts.publicationStoreId);
     expect(welcomes[0][1].building).toEqual(peer.updates()[0].building);
     expect(welcomes[0][1].building.floors[2].name).toBe("New top");
     expect(welcomes[0][1].players.some((p: { sessionId: string }) => p.sessionId === "gone")).toBe(false);

@@ -276,6 +276,8 @@ export interface FloorSummary {
 
 /** The active building, summarized for the client (floor list, ordered by index). */
 export interface BuildingSummary {
+  /** Opaque binding for one live-publishing office boot. Never an access credential. */
+  storeId?: string;
   /** Monotonic across publications, including switches to another plan. */
   revision?: number;
   id: string;

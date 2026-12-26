@@ -14,7 +14,8 @@ function studioUuid(value: unknown): value is string {
 }
 
 /** An editor can replace only the source document it actually received.
- * Identity is scoped to an HTTP router lifetime, never used for authentication. */
+ * Bound to one boot for publishing offices or one draft-only router.
+ * Never used for authentication or durable process ownership. */
 export const isLayoutStoreId = studioUuid;
 
 export interface StudioDraft extends LayoutDraft {

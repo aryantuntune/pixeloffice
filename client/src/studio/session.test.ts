@@ -7,6 +7,30 @@ const launcher = () => ({
 });
 
 describe("Map Studio access", () => {
+  it("binds only a completed welcome and keeps an old launcher separate from a new owner", () => {
+    const studio = new StudioSession(), connection = {};
+    let room!: { readonly current?: { storeId?: string } };
+    const first = studio.welcome(connection, "one", true, "first");
+    first(admission => { room = admission; return launcher(); });
+    const entry = studio.current!;
+    const grant = room.current!;
+    expect(grant.storeId).toBe("first");
+    const stale = studio.welcome(connection, "one", true, "ignored");
+    expect(room.current).toBeUndefined();
+    const latest = studio.welcome(connection, "one", true, "second");
+    stale(launcher);
+    expect(room.current).toBeUndefined();
+    latest(launcher);
+    expect(room.current).toEqual({ storeId: "second" });
+    expect(studio.current).toBe(entry);
+    expect(entry.destroy).not.toHaveBeenCalled();
+    studio.suspend();
+    expect(room.current).toBeUndefined();
+    studio.welcome(connection, "two", true, "third")(launcher);
+    expect(room.current).toBeUndefined();
+    expect(entry.destroy).toHaveBeenCalledOnce();
+  });
+
   it.each([false, undefined])("requires an affirmative grant, received %s", allowed => {
     const studio = new StudioSession(), connection = {}, create = vi.fn(launcher);
     studio.welcome(connection, "one", allowed)(create);

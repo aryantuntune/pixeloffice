@@ -3,6 +3,7 @@ import {
   type RestoreLayout, type SaveLayoutDraft, type StudioPublication, type StudioPublish,
 } from "@pixeloffice/shared";
 import { revision, type DraftStore, type StudioOverview } from "./drafts";
+import type { StudioRoom } from "./session";
 import { PublicationRejected, type PublicationStore } from "./publication";
 
 export class DraftRequestError extends Error {
@@ -53,15 +54,37 @@ export interface DraftAccessGuard {
 
 /** Session-bound requests. Never retry an ambiguous write behind the editor's back. */
 export class HttpDraftStore implements DraftStore, PublicationStore {
-  constructor(private readonly base: string, private readonly token: string | null, private readonly guard?: DraftAccessGuard) {}
+  constructor(
+    private readonly base: string,
+    private readonly token: string | null,
+    private readonly guard?: DraftAccessGuard,
+    private readonly room?: Readonly<StudioRoom>,
+  ) {}
 
-  private async request(path: string, signal: AbortSignal, method = "GET", data?: unknown) {
+  private async request(
+    path: string, signal: AbortSignal, method: "GET" | "PUT" | "POST" = "GET", data?: { storeId: string },
+  ) {
     const writing = method !== "GET";
+    const admission = this.room?.current;
+    const bound = admission?.storeId;
+    const storeId = data ? data.storeId : bound;
+    // An HTTP-only editor has its own management guard. An in-office editor
+    // must keep the room it entered, including when resuming a saved draft.
+    const checkRoom = () => {
+      if (!this.room) return;
+      const differentStore = bound !== undefined && (!isLayoutStoreId(bound) || storeId !== bound);
+      if (!admission || this.room.current !== admission || differentStore || (path === "/publish" && !bound)) {
+        const message = "The office changed. Export your edits or reopen a draft from this office.";
+        if (path === "/publish") throw new PublicationRejected(message);
+        throw new DraftRequestError(message, "conflict");
+      }
+    };
     const headers: Record<string, string> = {};
     if (this.token) headers.Authorization = "Bearer " + this.token;
     if (writing) headers["Content-Type"] = "application/json";
 
     signal.throwIfAborted();
+    checkRoom();
     try {
       this.guard?.check();
       if (writing) await this.guard?.beforeWrite(signal);
@@ -74,6 +97,8 @@ export class HttpDraftStore implements DraftStore, PublicationStore {
       throw new DraftRequestError("Management access must be verified. No request was sent.");
     }
     signal.throwIfAborted();
+    checkRoom();
+    const query = !writing && storeId ? (path.includes("?") ? "&" : "?") + "storeId=" + encodeURIComponent(storeId) : "";
     const timer = new AbortController();
     const timeout = setTimeout(() => timer.abort(), 15000);
     const lease = this.guard?.lifetime();
@@ -82,17 +107,29 @@ export class HttpDraftStore implements DraftStore, PublicationStore {
     lease?.addEventListener("abort", cancel, { once: true });
     signal.addEventListener("abort", cancel, { once: true });
     try {
-      const response = await fetch(this.base + "/api/maps" + path, {
+      const response = await fetch(this.base + "/api/maps" + path + query, {
         method, headers, body: writing ? JSON.stringify(data) : undefined,
         signal: timer.signal, cache: "no-store", ...(this.guard ? { redirect: "error" as const } : {}),
       });
       const body = await response.json().catch(() => null);
       signal.throwIfAborted();
       if (lease) this.guard?.complete(lease);
+      // A late success after suspension can no longer install a draft or
+      // settle a receipt. A dispatched write may already have committed.
+      if (this.room?.current !== admission) {
+        if (path === "/publish") throw new Error("Publication unconfirmed.");
+        throw failure(0, null, writing);
+      }
       if (response.status === 401 || response.status === 403) this.guard?.denied();
       if (!response.ok || !body) {
         if (path === "/publish") throw publicationFailure(response.status, body);
         throw failure(response.status, body, writing);
+      }
+      if ((bound !== undefined && body.storeId !== bound) ||
+          (this.room && !bound && body.publicationEnabled === true)) {
+        if (path === "/publish") throw new Error("Publication unconfirmed.");
+        if (writing) throw failure(0, null, true);
+        throw failure(409, { code: "STORE_CHANGED" }, false);
       }
       return body;
     } catch (error) {
@@ -120,11 +157,11 @@ export class HttpDraftStore implements DraftStore, PublicationStore {
   }
 
   draft(id: string, storeId: string, signal: AbortSignal): Promise<StudioDraft> {
-    return this.request("/draft?id=" + encodeURIComponent(id) + "&storeId=" + storeId, signal);
+    return this.request("/draft?id=" + encodeURIComponent(id), signal, "GET", { storeId });
   }
 
   async history(id: string, storeId: string, signal: AbortSignal): Promise<LayoutPublication[]> {
-    const data = await this.request("/history?id=" + encodeURIComponent(id) + "&storeId=" + storeId, signal);
+    const data = await this.request("/history?id=" + encodeURIComponent(id), signal, "GET", { storeId });
     const { history } = data;
     if (data.storeId !== storeId || data.id !== id || !Array.isArray(history) || !history.every(p =>
       p?.id === id && revision(p.revision) && revision(p.draftRevision) && isLayoutId(p.name))) {

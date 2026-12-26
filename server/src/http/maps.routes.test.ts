@@ -307,7 +307,7 @@ describe("active geometry and draft administration", () => {
   });
 });
 
-async function publishing(authRequired = true, degraded = false) {
+async function publishing(authRequired = true, degraded = false, blocked = false) {
   const plan: BuildingJSON = {
     id: "Office / 研究", name: "Office", schemaVersion: 1, entryFloorId: "one",
     floors: [{
@@ -319,13 +319,17 @@ async function publishing(authRequired = true, degraded = false) {
   };
   const store = new MemoryLayoutStore();
   const drafts = new VersionedLayouts(store, degraded);
+  if (blocked) {
+    plan.floors[0].walls = [{ x: 2, y: 2 }];
+    plan.floors[0].solid[2][2] = true;
+  }
   const first = await drafts.initialize(plan);
   const events = new EventService();
   const live = new LiveLayoutService(
-    drafts, first, new ReachableArrivals(), () => events.holdDestinations(0), new CallService(), vi.fn(),
+    drafts, first, new ReachableArrivals(), () => events.holdDestinations(0), new CallService(), vi.fn(), randomUUID(),
   );
   const office = {
-    drafts, get active() { return live.active; }, admitting: true, publish: vi.fn(live.publish.bind(live)),
+    drafts, publicationStoreId: live.publicationStoreId, get active() { return live.active; }, admitting: true, publish: vi.fn(live.publish.bind(live)),
   };
   const request = await listen(createPublishingMapsRouter(office, { jwt, authRequired }));
   const overview = (await request("")).data;
@@ -352,6 +356,36 @@ async function publishing(authRequired = true, degraded = false) {
 }
 
 describe("explicit publication of a saved revision", () => {
+  it("binds active geometry and every protected Studio read to the same publishing office", async () => {
+    const first = await publishing();
+    const second = await publishing(true, false, true);
+    const id = first.live.publicationStoreId;
+    expect(id).toBe(first.intent.storeId);
+    expect(id).not.toBe(second.intent.storeId);
+    const a = (await first.request("/active", member)).data;
+    const b = (await second.request("/active", member)).data;
+    expect(a).toEqual({ building: first.live.active.building, revision: 1, storeId: id });
+    expect(b).toEqual({ building: second.live.active.building, revision: 1, storeId: second.intent.storeId });
+    expect(a.building.id).toBe(b.building.id);
+    expect(a.building.floors[0].id).toBe(b.building.floors[0].id);
+    expect(a.building.floors[0].solid).not.toEqual(b.building.floors[0].solid);
+    for (const path of ["", "/studio/active", "/draft?id=" + encodeURIComponent(first.plan.id)]) {
+      expect((await first.request(path)).data.storeId).toBe(id);
+      const wrong = path + (path.includes("?") ? "&" : "?") + "storeId=" + second.intent.storeId;
+      expect(await first.request(wrong)).toMatchObject({ status: 409, data: { code: "STORE_CHANGED" } });
+    }
+    expect(await first.post(second.intent)).toMatchObject({ status: 409, data: { code: "STORE_CHANGED" } });
+    expect(first.office.publish).not.toHaveBeenCalled();
+  });
+
+  it("cannot compose a publishing router without a valid per-boot identity", async () => {
+    const { office } = await publishing();
+    for (const publicationStoreId of [undefined, "broken"]) {
+      expect(() => createPublishingMapsRouter({ ...office, publicationStoreId }, { jwt, authRequired: true }))
+        .toThrow(/office identity/);
+    }
+  });
+
   it("keeps default startup draft-only even if the underlying coordinator supports publication", async () => {
     const { office, intent, live } = await publishing();
     const request = await listen(createMapsRouter(office, { jwt, authRequired: false }));

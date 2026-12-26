@@ -54,15 +54,19 @@ function upgrade(res: Response) {
 /** Default boot exposes the draft API only. No request or environment
  * setting can turn publication on in this rollout stage. */
 export function createMapsRouter(layouts: DraftAccess, auth: MapAuth): Router {
-  return routes(layouts, auth);
+  return routes(layouts, auth, randomUUID());
 }
 
 /** Opt in at server composition only after all handoff safeguards ship. */
-export function createPublishingMapsRouter(layouts: PublishingOffice, auth: MapAuth): Router {
-  return routes(layouts, auth, layouts);
+export function createPublishingMapsRouter(
+  layouts: PublishingOffice & Pick<LiveLayouts, "publicationStoreId">, auth: MapAuth,
+): Router {
+  const storeId = layouts.publicationStoreId;
+  if (!isLayoutStoreId(storeId)) throw new Error("Publishing requires a valid office identity.");
+  return routes(layouts, auth, storeId, layouts);
 }
 
-function routes(layouts: DraftAccess, auth: MapAuth, publisher?: PublishingOffice): Router {
+function routes(layouts: DraftAccess, auth: MapAuth, storeId: string, publisher?: PublishingOffice): Router {
   const router = Router();
   router.use((_req, res, next) => {
     res.set("Cache-Control", "private, no-store");
@@ -73,7 +77,7 @@ function routes(layouts: DraftAccess, auth: MapAuth, publisher?: PublishingOffic
   if (auth.authRequired) router.get("/active", requireAuth(auth.jwt));
   router.get("/active", (_req, res) => {
     const { building, revision } = layouts.active;
-    res.json({ building, revision });
+    res.json({ building, revision, ...(publisher && { storeId }) });
   });
 
   router.use(createAdminGuard(auth.jwt, auth.authRequired));
@@ -81,7 +85,6 @@ function routes(layouts: DraftAccess, auth: MapAuth, publisher?: PublishingOffic
   // The shared codec also caps the normalized document itself at 4 MiB.
   const document = json({ limit: LAYOUT_LIMITS.bytes + 1024 });
   const { drafts } = layouts;
-  const storeId = randomUUID();
 
   function matches(value: unknown, res: Response): boolean {
     // Earlier documented clients send only expectedDraftRevision.

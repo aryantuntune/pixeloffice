@@ -24,6 +24,8 @@ export interface LiveOffice {
 }
 
 export interface LiveLayouts {
+  /** Public correlation only. Never use the durable registration token here. */
+  readonly publicationStoreId?: string;
   readonly active: PublishedLayout;
   readonly drafts: Pick<LayoutRepository, "mode" | "plans" | "draft" | "save" | "history" | "restore">;
   readonly state: "ready" | "publishing" | "recovering";
@@ -89,6 +91,7 @@ export class LiveLayoutService implements LiveLayouts {
     private readonly holdEvents: () => EventDestinations,
     private readonly calls: Pick<CallService, "roomDestinations">,
     private readonly report: (category: "layout-notification" | "layout-recovery") => void | Promise<void>,
+    readonly publicationStoreId?: string,
   ) {
     this.current = snapshot(current);
   }

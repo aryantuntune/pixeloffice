@@ -17,7 +17,7 @@ export interface FloorRenderer {
 }
 
 async function fetchActive(base: string, token: string | null, signal: AbortSignal):
-  Promise<{ building: unknown; revision?: number }> {
+  Promise<{ building: unknown; revision?: number; storeId?: string }> {
   const response = await fetch(`${base}/api/maps/active`, {
     signal,
     headers: token ? { Authorization: `Bearer ${token}` } : {},
@@ -28,8 +28,8 @@ async function fetchActive(base: string, token: string | null, signal: AbortSign
 }
 
 export async function fetchBuilding(base: string, token: string | null, signal: AbortSignal): Promise<ActivePlan> {
-  const { building, revision } = await fetchActive(base, token, signal);
-  return { building: parseBuilding(building), revision };
+  const { building, revision, storeId } = await fetchActive(base, token, signal);
+  return { building: parseBuilding(building), revision, storeId };
 }
 
 interface FloorViewOptions {
@@ -101,6 +101,9 @@ export class FloorView {
     const { building } = plan;
     const selected = floorById(building, floorId);
     if (!selected) return failed();
+    if (expected?.storeId && (!Array.isArray(expected.floors) || !expected.floors.some(f => f?.id === floorId))) {
+      return failed();
+    }
 
     const floor = displayFloor(building, selected);
     let complete = false;

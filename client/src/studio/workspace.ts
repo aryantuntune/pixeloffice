@@ -93,7 +93,8 @@ export function mountWorkspace(parent: HTMLElement, options: MapStudioOptions): 
   let wallPan = false;
   let problems: BuildingValidationError[] = [];
   let pending: AbortController | undefined;
-  const storage = new HttpDraftStore(options.storage.base, options.storage.token, options.storage.guard);
+  const { base, token, guard, room } = options.storage;
+  const storage = new HttpDraftStore(base, token, guard, room);
   const drafts = new DraftSession(storage);
   const publisher = new StudioPublisher(storage, drafts);
   let draftPanel: ReturnType<typeof openDrafts> | undefined;

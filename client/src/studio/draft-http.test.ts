@@ -16,6 +16,85 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+describe("in-office draft routing", () => {
+  const other = "ff880754-4527-4897-9fba-d227c5704f61";
+  const command = { id, storeId, expectedActiveRevision: 1, expectedDraftRevision: 2, operationId: other };
+  const active = { id, name: plan.name, building: plan, storeId, revision: 1, draftRevision: 2, storageMode: "memory" };
+  const list = { maps: [], storeId, activeId: id, activeRevision: 1, activeDraftRevision: 2,
+    storageMode: "memory", publicationEnabled: true };
+
+  it("pins both first reads to the admitted office and rejects a valid but different store", async () => {
+    const api = new HttpDraftStore("", null, undefined, { current: { storeId } });
+    const fetch = vi.fn()
+      .mockResolvedValueOnce(Response.json({ ...active, storeId: other }))
+      .mockResolvedValueOnce(Response.json({ ...list, storeId: other }))
+      .mockResolvedValueOnce(Response.json(active))
+      .mockResolvedValueOnce(Response.json(list));
+    vi.stubGlobal("fetch", fetch);
+    await expect(api.active(signal)).rejects.toBeInstanceOf(DraftRequestError);
+    await expect(api.overview(signal)).rejects.toBeInstanceOf(DraftRequestError);
+    await expect(api.active(signal)).resolves.toEqual(active);
+    await expect(api.overview(signal)).resolves.toEqual(list);
+    expect(fetch.mock.calls.map(([url]) => url)).toEqual([
+      "/api/maps/studio/active?storeId=" + storeId, "/api/maps?storeId=" + storeId,
+      "/api/maps/studio/active?storeId=" + storeId, "/api/maps?storeId=" + storeId,
+    ]);
+  });
+
+  it("keeps an old saved draft or a retry from reaching a different office", async () => {
+    const api = new HttpDraftStore("", null, undefined, { current: { storeId: other } });
+    const fetch = vi.fn();
+    vi.stubGlobal("fetch", fetch);
+    await expect(api.draft(id, storeId, signal)).rejects.toBeInstanceOf(DraftRequestError);
+    await expect(api.history(id, storeId, signal)).rejects.toBeInstanceOf(DraftRequestError);
+    await expect(api.save(save, signal)).rejects.toBeInstanceOf(DraftRequestError);
+    await expect(api.restore({ id, storeId, expectedDraftRevision: 2, revision: 1 }, signal)).rejects.toBeInstanceOf(DraftRequestError);
+    await expect(api.publish(command, signal)).rejects.toBeInstanceOf(PublicationRejected);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("loses permission to dispatch across a rejoin, even if the store ID is unchanged", async () => {
+    const office = { current: { storeId } };
+    const api = new HttpDraftStore("", null, undefined, office);
+    const fetch = vi.fn();
+    vi.stubGlobal("fetch", fetch);
+    const pending = api.publish(command, signal);
+    office.current = { storeId };
+    await expect(pending).rejects.toBeInstanceOf(PublicationRejected);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("drops late reads and treats an in-flight publish as unconfirmed across suspension", async () => {
+    const office: { current?: { storeId: string } } = { current: { storeId } };
+    const api = new HttpDraftStore("", null, undefined, office);
+    const fetch = vi.fn()
+      .mockImplementationOnce(async () => { office.current = { storeId }; return Response.json(active); })
+      .mockImplementationOnce(async () => {
+        office.current = undefined;
+        return Response.json({ storeId, applied: true, receipt: { ...command, revision: 2 } });
+      });
+    vi.stubGlobal("fetch", fetch);
+    await expect(api.active(signal)).rejects.toBeInstanceOf(DraftRequestError);
+    const error = await api.publish(command, signal).catch(e => e);
+    expect(error).toBeInstanceOf(Error);
+    expect(error).not.toBeInstanceOf(PublicationRejected);
+    expect(error.message).toContain("unconfirmed");
+    await expect(api.active(signal)).rejects.toBeInstanceOf(DraftRequestError);
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not move publication authority from HTTP into a draft-only room", async () => {
+    const api = new HttpDraftStore("", null, undefined, { current: {} });
+    const fetch = vi.fn().mockResolvedValueOnce(Response.json(list))
+      .mockResolvedValueOnce(Response.json({ ...list, publicationEnabled: false }));
+    vi.stubGlobal("fetch", fetch);
+    await expect(api.overview(signal)).rejects.toBeInstanceOf(DraftRequestError);
+    await expect(api.publish(command, signal)).rejects.toBeInstanceOf(PublicationRejected);
+    await expect(api.overview(signal)).resolves.toMatchObject({ publicationEnabled: false });
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+});
+
 describe("draft HTTP adapter", () => {
   it("uses a query for opaque IDs, a bound login and versioned writes only", async () => {
     const draft = { storeId, building: plan, draftRevision: 3 };

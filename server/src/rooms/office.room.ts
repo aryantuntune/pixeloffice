@@ -1351,7 +1351,9 @@ export class OfficeRoom extends Room {
   }
 
   private buildingSummary(): BuildingSummary {
+    const storeId = container.layouts.publicationStoreId;
     return {
+      ...(storeId && { storeId }),
       revision: this.layout.revision,
       id: this.building.id,
       name: this.building.name,
