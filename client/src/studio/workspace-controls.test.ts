@@ -110,6 +110,42 @@ it("selects the exact desk and seat, keeps Delete outside the coordinate form an
   expect(studio.dirty).toBe(false);
 });
 
+it("keeps the plan focused through an inspected desk move and retains the save state after changing tools", () => {
+  const floor = part<HTMLSelectElement>("floor");
+  floor.value = "floor-2";
+  floor.dispatchEvent(new Event("change"));
+  const inventory = part<HTMLSelectElement>("items");
+  inventory.selectedIndex = Array.from(inventory.options).findIndex(o => o.text.startsWith("Engineering desk"));
+  inventory.dispatchEvent(new Event("change"));
+  const coordinates = () => Array.from(part("inspector").querySelectorAll("input"), field => field.valueAsNumber);
+  const canvas = find<HTMLCanvasElement>(".ms-stage canvas");
+  const drawer = part("drawer");
+  drawer.click();
+  expect(drawer.getAttribute("aria-expanded")).toBe("true");
+  // JSDOM has no native Tab traversal. Focus the plan immediately before the drawer.
+  canvas.focus();
+  const press = (key: string) => document.activeElement!.dispatchEvent(
+    new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }),
+  );
+  press("m");
+  press("ArrowLeft");
+  expect(canvas.dataset.mode).toBe("place");
+  expect(coordinates()).toEqual([2, 12]);
+  expect(studio.dirty).toBe(false);
+  expect(part("state").textContent).toBe("Live v1");
+  press("Enter");
+  expect(document.activeElement).toBe(canvas);
+  expect(coordinates()).toEqual([1, 12]);
+  expect(drawer.getAttribute("aria-expanded")).toBe("true");
+  tool("select").click();
+  expect(find("#ms-hint").textContent).not.toContain("Moved");
+  expect(part("name").textContent).toBe(plan.name);
+  expect(part("state").textContent).toBe("Unsaved edits");
+  tool("undo").click();
+  expect(part("state").textContent).toBe("Live v1");
+  expect(fetch).not.toHaveBeenCalled();
+});
+
 it("closes a guide first during preview and compares without opening a write path", async () => {
   tool("preview").click();
   expect(tool("preview").getAttribute("aria-pressed")).toBe("true");
