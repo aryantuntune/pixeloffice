@@ -40,7 +40,7 @@ function selectedChoice(select: HTMLSelectElement, withPlanId = false) {
   const caption = element("p");
   caption.className = "ms-choice";
   const show = () => {
-    const option = select.selectedOptions[0];
+    const option = select.options[select.selectedIndex];
     const summary = option?.dataset.summary ?? option?.textContent;
     caption.replaceChildren();
     if (!option || !summary) return;
