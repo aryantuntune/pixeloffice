@@ -171,14 +171,15 @@ export function mountWorkspace(parent: HTMLElement, options: MapStudioOptions): 
     part("drawer-title").textContent = selected?.label ?? "Inspector";
     part("drawer").setAttribute("aria-label", selected ? "Inspector, " + selected.label : "Inspector");
     const layers = cursor ? items.filter(i => hits(i, cursor!)) : [];
-    inspect(part("inspector"), floor, layers, selected, {
+    const inspected = selected;
+    inspect(part("inspector"), floor, layers, inspected, {
       sample: (canvas, item) => surface.sample(canvas, item),
       desk: (item, edit) => configure(openDesks, item, edit), seatCount,
       room: (item, spot) => configure(openRooms, item, spot),
       furniture: (item, edit) => configure(openFurniture, item, edit),
       destinationName: id => floorById(doc!.plan, id)?.name ?? "Missing floor",
       pick: item => select(item, cursor),
-      apply: point => { if (selected) change(selected, point); },
+      apply: point => !!inspected && inspected === selected && !editorBusy() && change(inspected, point, true),
       place: () => { setMode("place"); drawer(false); canvas.focus(); },
     });
     if (!selected || selected.layer === "spawn") {
@@ -303,17 +304,30 @@ export function mountWorkspace(parent: HTMLElement, options: MapStudioOptions): 
     if (doc.dirty) window.addEventListener("beforeunload", leave);
   }
 
-  function change(item: Item, point: TilePos | null) {
-    if (!doc || preview || picking()) return;
-    if (!point && item.layer === "area" && !confirm("Remove this room boundary and its named spots?")) return;
+  function change(item: Item, point: TilePos | null, fromInspector = false): boolean {
+    if (!doc || preview || picking()) return false;
+    if (!point && item.layer === "area" && !confirm("Remove this room boundary and its named spots?")) return false;
     try {
-      doc.apply(editItem(doc.plan, item, point));
+      const owner = doc;
+      const next = editItem(owner.plan, item, point);
+      // A no-op in the coordinate form needs neither history nor a new field.
+      if (fromInspector && next === owner.plan) {
+        message("Position unchanged.");
+        return true;
+      }
+      owner.apply(next);
       sync(floor.id, point ? itemKey(item) : undefined);
       if (point) surface.reveal(point);
       message(point ? "Moved " + item.label + "." : "Deleted " + item.label + ". Undo restores it.");
+      // The item key is meaningful only across this synchronous move in the
+      // same document. Never carry it through a later undo, import or switch.
+      return fromInspector && !!point && !editorBusy() && doc === owner && owner.plan === next &&
+        floor.id === item.floor.id && selected?.floor === floor && itemKey(selected) === itemKey(item) &&
+        selected.x === point.x && selected.y === point.y;
     } catch (error) {
       setMode("select");
       warn(error);
+      return false;
     }
   }
   function picking() { return !!(link || aiming || wall); }

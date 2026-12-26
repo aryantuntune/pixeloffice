@@ -113,6 +113,152 @@ it("selects the exact desk and seat, keeps Delete outside the coordinate form an
   expect(studio.dirty).toBe(false);
 });
 
+function arrival() {
+  const floor = part<HTMLSelectElement>("floor");
+  floor.value = plan.floors.find(f => f.name === "Ground Floor")!.id;
+  floor.dispatchEvent(new Event("change"));
+  const items = part<HTMLSelectElement>("items");
+  items.selectedIndex = Array.from(items.options).findIndex(o => o.text.startsWith("Arrival point"));
+  items.dispatchEvent(new Event("change"));
+  return positionForm();
+}
+
+function positionForm() {
+  const form = part("inspector").querySelector("form")!;
+  const [x, y] = Array.from(form.querySelectorAll("input"));
+  return { form, x, y, apply: form.querySelector("button")! };
+}
+
+it.each(["x", "y", "apply"] as const)("keeps %s focus on the same object through a coordinate edit and its next edit", key => {
+  const old = arrival();
+  const items = part<HTMLSelectElement>("items"), value = items.value;
+  part("drawer").click();
+  old.x.value = "23";
+  old[key].focus();
+  expect(studio.dirty).toBe(false);
+  const panel = find("#ms-panel"), aside = find("aside");
+  panel.scrollTop = 98;
+  aside.scrollTop = 25;
+  old.form.requestSubmit();
+  const next = positionForm();
+  expect(document.activeElement).toBe(next[key]);
+  expect([next.x.value, next.y.value]).toEqual(["23", "19"]);
+  expect(items.value).toBe(value);
+  expect(part("drawer").getAttribute("aria-expanded")).toBe("true");
+  expect([panel.scrollTop, aside.scrollTop]).toEqual([98, 25]);
+  expect(studio.dirty).toBe(true);
+  next.x.value = "22";
+  next.form.requestSubmit();
+  expect(document.activeElement).toBe(positionForm()[key]);
+  expect(positionForm().x.value).toBe("22");
+  tool("undo").click();
+  expect(tool("undo").disabled).toBe(false);
+  tool("undo").click();
+  expect(studio.dirty).toBe(false);
+  expect(tool("undo").disabled).toBe(true);
+  expect(fetch).not.toHaveBeenCalled();
+});
+
+it("keeps the native field and undo position on no-op and rejected coordinates", () => {
+  const { x, form } = arrival();
+  x.focus();
+  for (const value of ["24", "0", "24"]) {
+    x.value = value;
+    form.requestSubmit();
+    expect(document.activeElement).toBe(x);
+    expect(positionForm().x.value).toBe(value);
+    expect(find("#ms-hint").classList.contains("ms-alert")).toBe(value === "0");
+    expect(tool("undo").disabled).toBe(true);
+    expect(studio.dirty).toBe(false);
+  }
+  expect(fetch).not.toHaveBeenCalled();
+});
+
+it("does not reclaim a deliberate focus change or revive a retired coordinate form", () => {
+  const old = arrival();
+  const inventory = part<HTMLSelectElement>("items");
+  old.x.value = "23";
+  inventory.focus();
+  old.form.requestSubmit();
+  expect(positionForm().x.value).toBe("23");
+  expect(document.activeElement).toBe(inventory);
+  old.x.value = "22";
+  old.form.dispatchEvent(new Event("submit", { cancelable: true }));
+  expect(positionForm().x.value).toBe("23");
+  expect(document.activeElement).toBe(inventory);
+  tool("undo").click();
+  expect(studio.dirty).toBe(false);
+  expect(fetch).not.toHaveBeenCalled();
+});
+
+it("leaves focus in a newer owner during a move and ignores closed or covered forms", () => {
+  const { form, x } = arrival();
+  x.focus();
+  x.value = "23";
+  vi.spyOn(PlanSurface.prototype, "reveal").mockImplementationOnce(() => tool("select").focus());
+  form.requestSubmit();
+  expect(document.activeElement).toBe(tool("select"));
+  const current = positionForm();
+  current.x.value = "22";
+  part("shortcuts").click();
+  current.form.requestSubmit();
+  expect(positionForm().form).toBe(current.form);
+  expect(document.querySelector(".ms-shortcuts[open]")).not.toBeNull();
+  find<HTMLDialogElement>(".ms-shortcuts").close();
+  tool("undo").click();
+  expect(studio.dirty).toBe(false);
+  const last = arrival();
+  studio.close();
+  last.x.value = "23";
+  last.form.dispatchEvent(new Event("submit", { cancelable: true }));
+  expect(studio.dirty).toBe(false);
+  expect(fetch).not.toHaveBeenCalled();
+});
+
+it.each([
+  { start: 46, top: 58, bottom: 96, expected: 38 },
+  { start: 46, top: 127, bottom: 165, expected: 53 },
+  { start: 46, top: 79, bottom: 117, expected: 46 },
+])("only adjusts the inner pane to fit an outline at $top", ({ start, top, bottom, expected }) => {
+  const { x, form } = arrival();
+  x.value = "23";
+  x.focus();
+  const pane = find("#ms-panel");
+  Object.defineProperties(pane, {
+    clientTop: { value: 2 }, clientHeight: { value: 100 }, scrollHeight: { value: 360 },
+  });
+  pane.scrollTop = start;
+  vi.spyOn(pane, "getBoundingClientRect").mockReturnValue({ top: 60 } as DOMRect);
+  vi.spyOn(PlanSurface.prototype, "reveal").mockImplementationOnce(() => {
+    const next = positionForm().x;
+    next.style.outlineWidth = "2px";
+    next.style.outlineOffset = "2px";
+    vi.spyOn(next, "getBoundingClientRect").mockReturnValue({ top, bottom } as DOMRect);
+  });
+  form.requestSubmit();
+  expect(document.activeElement).toBe(positionForm().x);
+  expect(pane.scrollTop).toBe(expected);
+  expect(find("aside").scrollTop).toBe(0);
+  expect(find(".ms-shell").scrollTop).toBe(0);
+});
+
+it("does not use a previous floor's form to move a newly selected arrival point", () => {
+  const previous = arrival();
+  previous.x.value = "23";
+  const floor = part<HTMLSelectElement>("floor");
+  floor.value = "floor-2";
+  floor.dispatchEvent(new Event("change"));
+  const inventory = part<HTMLSelectElement>("items");
+  inventory.selectedIndex = Array.from(inventory.options).findIndex(o => o.text.startsWith("Arrival point"));
+  inventory.dispatchEvent(new Event("change"));
+  const current = positionForm();
+  current.y.focus();
+  previous.form.dispatchEvent(new Event("submit", { cancelable: true }));
+  expect(document.activeElement).toBe(current.y);
+  expect(find("#ms-hint").classList.contains("ms-alert")).toBe(false);
+  expect(studio.dirty).toBe(false);
+});
+
 it("recovers only the current inspector sample when the floor bitmap returns", () => {
   const contexts = vi.mocked(HTMLCanvasElement.prototype.getContext);
   const base = contexts.mock.contexts[0] as HTMLCanvasElement;
