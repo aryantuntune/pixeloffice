@@ -9,7 +9,7 @@
 // through callbacks; no presence/meeting business logic lives here.
 // ---------------------------------------------------------------------------
 
-import { CAMERA_ZOOM, ZOOM_MAX as ZOOM_MAX_CONST, ZOOM_MIN as ZOOM_MIN_CONST } from "../game/constants";
+import { CAMERA_ZOOM, WALK_KEY_CODES, ZOOM_MAX as ZOOM_MAX_CONST, ZOOM_MIN as ZOOM_MIN_CONST } from "../game/constants";
 import type { FloorSyncView } from "../floor-sync";
 import { createFloorSyncControls, type FloorSyncActions } from "./floor-sync";
 import { fitCompactMenu } from "./compact-viewport";
@@ -223,8 +223,8 @@ export function mountSettings(parent: HTMLElement, cb: SettingsCallbacks): Setti
     // a browser shortcut must not start a new walk.
     if (pop.hidden && parent.classList.contains("compact-office") &&
         (event.target === toggleBtn || event.target === trigger) &&
-        !event.repeat && !event.ctrlKey && !event.altKey && !event.metaKey &&
-        /^(ArrowUp|ArrowDown|ArrowLeft|ArrowRight|[wasd])$/i.test(event.key)) return;
+        !event.repeat && !event.isComposing && !event.ctrlKey && !event.altKey && !event.metaKey &&
+        WALK_KEY_CODES.has(event.keyCode)) return;
     if (event.key !== "Escape") event.stopPropagation();
   });
   wrap.addEventListener("keyup", event => {

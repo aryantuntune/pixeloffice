@@ -261,8 +261,10 @@ describe("compact viewport session ownership",()=>{
     const slider=hud.querySelector<HTMLInputElement>(".settings-slider")!;
     const keys:string[]=[];
     hud.addEventListener("keydown",event=>keys.push(event.key));
+    const keyCodes:Record<string,number>={ArrowLeft:37,ArrowUp:38,ArrowRight:39,ArrowDown:40,
+      a:65,d:68,s:83,w:87,W:87,Enter:13," ":32,Escape:27};
     const press=(el:HTMLElement,key:string,options:KeyboardEventInit={})=>
-      el.dispatchEvent(new KeyboardEvent("keydown",{key,bubbles:true,...options}));
+      el.dispatchEvent(new KeyboardEvent("keydown",{key,keyCode:keyCodes[key],bubbles:true,...options}));
     try {
       eye.focus();
       press(eye,"ArrowLeft");
@@ -291,6 +293,22 @@ describe("compact viewport session ownership",()=>{
       expect(keys).toEqual(["ArrowLeft","a","ArrowRight"]);
       press(gear,"W"); press(gear," ");
       expect(keys).toEqual(["ArrowLeft","a","ArrowRight","W"]);
+      for (const control of [eye,gear]) {
+        control.focus();
+        keys.length=0;
+        // Phaser looks up keyCode even on a non-Latin keyboard layout.
+        press(control,"ц",{code:"KeyW",keyCode:87});
+        press(control,"ф",{code:"KeyA",keyCode:65});
+        press(control,"ы",{code:"KeyS",keyCode:83});
+        press(control,"в",{code:"KeyD",keyCode:68});
+        press(control,"ArrowUp");
+        press(control,"ArrowDown",{shiftKey:true});
+        press(control,"w",{code:"KeyZ",keyCode:90});
+        press(control,"ц",{keyCode:87,repeat:true});
+        press(control,"ц",{keyCode:87,ctrlKey:true});
+        press(control,"ц",{keyCode:87,isComposing:true});
+        expect(keys).toEqual(["ц","ф","ы","в","ArrowUp","ArrowDown"]);
+      }
     } finally {settings.destroy()}
   });
 

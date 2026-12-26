@@ -47,6 +47,7 @@ import {
   PAN_MS,
   PAN_RESUME_MS,
   STEP_MS,
+  WALK_KEYS,
   TILE,
   ZOOM_MAX,
   ZOOM_MIN,
@@ -211,10 +212,10 @@ export class OfficeScene extends Phaser.Scene {
     const kb = this.input.keyboard!;
     this.cursors = kb.createCursorKeys();
     this.wasd = {
-      up: kb.addKey(Phaser.Input.Keyboard.KeyCodes.W),
-      down: kb.addKey(Phaser.Input.Keyboard.KeyCodes.S),
-      left: kb.addKey(Phaser.Input.Keyboard.KeyCodes.A),
-      right: kb.addKey(Phaser.Input.Keyboard.KeyCodes.D),
+      up: kb.addKey(WALK_KEYS.up),
+      down: kb.addKey(WALK_KEYS.down),
+      left: kb.addKey(WALK_KEYS.left),
+      right: kb.addKey(WALK_KEYS.right),
     };
     this.keyE = kb.addKey(Phaser.Input.Keyboard.KeyCodes.E);
 
