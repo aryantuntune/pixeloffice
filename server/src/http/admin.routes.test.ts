@@ -2,7 +2,7 @@ import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import express, { type RequestHandler } from "express";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
-import { PresenceState, type MeetingInfo, type PlayerSnapshot } from "@pixeloffice/shared";
+import { presenceFromWire, PresenceState, type MeetingInfo, type PlayerSnapshot } from "@pixeloffice/shared";
 import type { GoogleCreateMeetingInput } from "../integrations/calendar/google-calendar.adapter";
 import { createAdminRouter } from "./admin.routes";
 import { createOfficeRateLimiter } from "./rate-limit";
@@ -105,6 +105,39 @@ describe("admin/user meeting routes", () => {
     expect(await accepted.json()).toEqual({ ok: true, partial: false });
     good.mockReturnValue({ attempted: 2, accepted: 0 });
     expect((await post()).status).toBe(503);
+  });
+
+  it("projects unknown presence only at the roster boundary across two rooms", async () => {
+    const known: PlayerSnapshot = {
+      sessionId: "first", userId: "guest", name: "Guest", department: "Engineering",
+      avatarId: "ruby", x: 1, y: 1, dir: "down", presence: PresenceState.FOCUS, source: "MANUAL",
+    };
+    const unknown: PlayerSnapshot = { ...known, sessionId: "second", presence: PresenceState.UNKNOWN, source: "SYSTEM" };
+    const ambient = { ...known, sessionId: "ambient", userId: "ambient", isNpc: true };
+    register(() => [known, ambient]);
+    register(() => [unknown, { ...ambient }]);
+
+    let base: string;
+    ({ server, base } = await boot());
+    const result = await fetch(base + "/api/users");
+    expect(result.status).toBe(200);
+    expect(result.headers.get("cache-control")).toBe("private, no-store");
+    const { users } = await result.json() as { users: PlayerSnapshot[] };
+    expect(users).toHaveLength(4);
+    expect(new Set(users.map(p => p.sessionId)).size).toBe(4);
+    expect(users.filter(p => p.isNpc)).toHaveLength(2);
+    const first = users.find(p => p.sessionId === known.sessionId)!;
+    const second = users.find(p => p.sessionId === unknown.sessionId)!;
+    expect(first).toMatchObject({ userId: "guest", presence: PresenceState.FOCUS, source: "MANUAL" });
+    expect(first).not.toHaveProperty("presenceUnavailable");
+    expect(second).toMatchObject({
+      userId: "guest", presence: PresenceState.AWAY, source: "SYSTEM", presenceUnavailable: true,
+    });
+    expect(presenceFromWire(first)).toBe(PresenceState.FOCUS);
+    expect(presenceFromWire(second)).toBe(PresenceState.UNKNOWN);
+    const raw = container.registry.roster(container.layouts.active.revision);
+    expect(raw?.find(row => row.player.sessionId === "second")?.player.presence).toBe(PresenceState.UNKNOWN);
+    expect(unknown).not.toHaveProperty("presenceUnavailable");
   });
 
   it("returns an unavailable roster rather than silently emptying an incomplete directory", async () => {
