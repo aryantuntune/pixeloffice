@@ -59,6 +59,7 @@ export interface DeploymentReadiness {
 
 export function createDeploymentReadiness(
   env: NodeJS.ProcessEnv, services: DeploymentServices,
+  runtimeDatabaseFresh: () => boolean = () => false,
 ): DeploymentReadiness {
   const profile = env.OFFICE_DEPLOYMENT_PROFILE;
   const enterprise = profile === "enterprise";
@@ -103,7 +104,15 @@ export function createDeploymentReadiness(
   return {
     preflightErrors,
     status() {
-      const storageReady = services.layouts.ready;
+      // Enterprise must have a fresh runtime connectivity observation as well
+      // as the existing layout readiness. The preflight-only command still
+      // checks admissionReady without contacting a database or external IdP.
+      let databaseFresh = !enterprise;
+      if (enterprise) {
+        try { databaseFresh = runtimeDatabaseFresh() === true; }
+        catch { /* A missing/broken monitor is unverified, not a green probe. */ }
+      }
+      const storageReady = services.layouts.ready && databaseFresh;
       // Company status itself computes effective readiness from the selected
       // registration and current user repository, without contacting the IdP.
       let companyReady = false;

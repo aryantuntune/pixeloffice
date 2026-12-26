@@ -5,7 +5,7 @@ import { Client, type PoolConfig } from "pg";
 import { enterprisePostgresConfig } from "../persistence/enterprise-database-config";
 import { testPostgresConfig } from "../persistence/postgres-test-config";
 
-export async function verifiedEnterpriseFixture(raw: string, kind: "enterprise" | "startup"): Promise<PoolConfig> {
+export async function verifiedEnterpriseFixture(raw: string, kind: "enterprise" | "startup" | "runtime"): Promise<PoolConfig> {
   const selected = testPostgresConfig(raw);
   const db = new RegExp("^pixeloffice_" + kind + "_test_[a-z0-9_]+$");
   const role = new RegExp("^po_" + kind + "_[a-z0-9_]+$");

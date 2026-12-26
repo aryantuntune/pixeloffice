@@ -62,7 +62,9 @@ async function office(root:string, marker:string, registration=true) {
       if(child.exitCode!==null || child.signalCode!==null) throw Error("Fixture failed before listener: "+output.replaceAll(fixtureKey,"[fixture]").replaceAll(databaseUrl,"[fixture database]"));
       if(output.includes("listening on all interfaces")) {
         const health=await fetch(base+"/api/health");
-        if(health.status===200) return {port,base,child};
+        // The runtime reachability monitor is initially unverified; only a
+        // valid configured office waits for its first actual ready receipt.
+        if(health.status===200 && (!registration || (await fetch(base+"/api/ready")).status===200)) return {port,base,child};
       }
       await delay(80);
     }

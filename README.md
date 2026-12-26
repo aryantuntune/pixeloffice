@@ -371,7 +371,17 @@ response. Enterprise requires a validated durable configuration and refuses to
 bind if PostgreSQL connection, user schema, or layout startup fails. `GET /api/health` reports liveness and includes a `ready` flag.
 An intentional zero-config launch remains ready. When authenticated entry is
 required, readiness also requires an available locally configured sign-in method;
-it does not make a live request to your identity provider.
+it does not make a live request to your identity provider. Enterprise readiness
+additionally requires a fresh successful PostgreSQL connectivity observation after
+startup: an unref'ed single-flight probe runs five seconds after the previous
+operation settles, and a successful observation expires ten seconds after its
+dispatch. While unverified (including initial startup, a failed/stalled probe or
+drain), `/api/ready` returns 503 and `/api/health` remains 200 with `ready: false`.
+The configured standalone admission marker gates new admission on that readiness;
+it is never opened automatically. Markerless deployments must still route using
+`/api/ready`. The cached check neither detects every outage immediately nor proves
+ongoing database schema/write permissions, provider availability or session
+revocation. Existing sessions are not disconnected by this probe.
 Certified enterprise startup also refuses any nonempty legacy LiveKit URL,
 API key or API secret, including incomplete settings, until private provider
 admission and revocation are implemented and verified (#93). Leave all three
@@ -527,7 +537,13 @@ enterprise entry/admission socket tests require a separate
 `pixeloffice_enterprise_test_<suffix>` database, with a non-superuser
 `po_enterprise_<suffix>` role and an empty schema of the same role name as its
 default current schema. The entry bootstraps its real user/layout migrations
-inside that fixture. The actual startup lock-failure cases use another independent
+inside that fixture. Runtime readiness uses a separate `TEST_ENTERPRISE_RUNTIME_DATABASE_URL`, a
+literal-loopback `pixeloffice_runtime_test_<suffix>` database with non-superuser
+`po_runtime_<suffix>` role and its own default role-owned schema. An isolated TCP
+proxy cuts and stalls already-open pooled streams; the actual entry must withdraw
+readiness and gated admission, recover only on a fresh probe and retain a manually
+closed permit. No runtime test uses an application database or makes provider calls.
+The actual startup lock-failure cases use another independent
 `TEST_ENTERPRISE_STARTUP_DATABASE_URL` with a literal-loopback
 `pixeloffice_startup_test_<suffix>` database, non-superuser
 `po_startup_<suffix>` role and its own default role-named schema; they hold

@@ -56,6 +56,7 @@ import { buildGreytHrLoginConfig } from "./auth/greythr/greythr-auth.config";
 import { createUserRepository, createGrantConnection } from "./persistence/factories";
 import type { ClosableLike } from "./lifecycle/shutdown";
 import type { Database } from "./persistence/database";
+import { DatabaseReadinessMonitor, type RuntimeDatabaseReadiness } from "./deployment/database-readiness";
 import type { RedisStore } from "./persistence/redis";
 import { NpcService, mulberry32, npcConfigFromEnv } from "./npcs/npc.service";
 import { ReachableArrivals, type ArrivalService } from "./maps/arrival.service";
@@ -237,6 +238,7 @@ const hrPortalUrl: string | undefined = greytHrLoginConfig?.subdomain
 // --- Persistence: defaults are in-memory; initContainer() may upgrade them --
 let users: UserRepository = new InMemoryUserRepository();
 let database: Database | null = null;
+let databaseMonitor: RuntimeDatabaseReadiness | null = null;
 let redis: RedisStore | null = null;
 
 /** Live-room registry. Set by OfficeRoom.onCreate; read by admin routes. */
@@ -313,6 +315,10 @@ export const container = {
   get database(): Database | null {
     return database;
   },
+  /** The listener starts the enterprise probe after binding and stops it before draining. */
+  get databaseMonitor(): RuntimeDatabaseReadiness | null {
+    return databaseMonitor;
+  },
   /** Non-null only when Redis is the active Calendar grant store (health/shutdown). */
   get redis(): RedisStore | null {
     return redis;
@@ -357,6 +363,13 @@ export async function initContainer(
     await database?.end().catch(() => {});
     database = null;
     throw error;
+  }
+
+  const durable = userResult.database;
+  if (env.OFFICE_DEPLOYMENT_PROFILE === "enterprise" && durable) {
+    databaseMonitor = new DatabaseReadinessMonitor(() => durable.health(false), {
+      unavailable: () => diagnostic("postgres.readiness_unverified"),
+    });
   }
 
   // Redis is only a grant store for the actual legacy Calendar consumer.
