@@ -276,8 +276,23 @@ Changing a grant affects the next sign-in. Existing signed roles remain valid un
 
 ### Voice and video calls
 
-Start a call from a colleague's profile. A ringing invitation waits for an
-explicit answer. You can leave while the browser is asking for permissions.
+Start a voice or video call from a colleague's profile. **Add to call** sends
+an invitation to your existing conversation, keeping the same media type.
+Each invitation shows the caller and current participants. If someone joins
+or leaves, check the updated audience before answering. Invitations last one
+minute and disappear when their sponsor leaves. Up to four can ring at once.
+
+While busy, **Stay in current call** declines just that invitation. **Switch
+to voice** or **Switch to video** leaves your current call and moves only you.
+A switch from voice keeps the camera off. Leave your current call before
+using a meeting room's Start or Join controls. Check **in call** before
+joining. People listed under **here** are standing in the room, while
+participants may have walked elsewhere. Group merging is unavailable.
+
+If the office cannot restore invitations when you return to a tab, choose
+**Check invitations**. This refreshes the list without answering a call.
+
+You can leave while the browser is asking for permissions.
 A late grant is released and does not reopen a closed call. If you start with
 the camera off, you can turn it on later. Mute and camera preferences stay
 in this browser. Hang up to release the devices. Browser capture requires
@@ -289,8 +304,10 @@ HTTPS or localhost and device permissions.
 | `LIVEKIT_URL`, `LIVEKIT_API_KEY` and `LIVEKIT_API_SECRET` set | The managed call path uses the configured service. Use a `wss://` URL without credentials, query or fragment. Plain WebSocket is for loopback development only. Keep both key and secret on the server. |
 | Partial configuration, invalid URL or unavailable service | Call setup fails visibly. Office access continues. No automatic switch to direct media. |
 
-Deploy the client and server together and drain old calls. New clients and
-servers identify each participant's particular admission, even on rejoining
+Drain old calls, retire incompatible servers, then deploy the client and
+server together. Older clients must reload to use the new call controls. A
+new client disables calls on an older server. New clients and servers
+identify each participant's particular admission, even on rejoining
 the same call. A legacy unlabeled signal can establish current co-membership
 only. It cannot establish which earlier visit produced the signal. The
 ephemeral labels are ordering checks, never media credentials.

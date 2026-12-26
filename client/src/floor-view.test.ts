@@ -25,10 +25,10 @@ function building(name: string): Building {
 }
 
 function deferred() {
-  let resolve!: (b: Building, revision?: number) => void;
+  let resolve!: (b: Building, revision?: number, storeId?: string) => void;
   let reject!: (e: Error) => void;
   const promise = new Promise<ActivePlan>((ok, fail) => {
-    resolve = (building, revision) => ok({ building, revision });
+    resolve = (building, revision, storeId) => ok({ building, revision, storeId });
     reject = fail;
   });
   return { promise, resolve, reject };
@@ -416,6 +416,156 @@ describe("versioned floor handoff", () => {
     });
   }
 
+  const storeA = "ff880754-4527-4897-9fba-d227c5704f61";
+  const storeB = "b11b7e38-5d0c-44f6-a42a-c4252409f692";
+  const admitted = (store: Store, storeId: string) => store.welcome({
+    building: { ...overview(1), storeId }, self: player("self"), players: [], events: [], meeting: null,
+  });
+
+  it("rejects another boot's geometry even when plan, revision and floor match, then accepts a matched retry", async () => {
+    const { store, view, loads, rebuild, onUnavailable, camera } = fixture();
+    admitted(store, storeA);
+    const different = structuredClone(office);
+    const row = different.floors[2].solid[14];
+    row[13] = !row[13];
+    for (const id of [storeB, undefined, "not-a-store"]) {
+      const pending = view.show("welcome");
+      loads.at(-1)!.resolve(different, 1, id);
+      await pending;
+      expect(onUnavailable).toHaveBeenLastCalledWith(true);
+      expect(localStep(store, move)).toBeNull();
+      expect(rebuild).not.toHaveBeenCalled();
+    }
+    const next = view.show("retry");
+    loads.at(-1)!.resolve(office, 1, storeA);
+    await next;
+    camera.emit("black");
+    expect(rebuild).toHaveBeenCalledTimes(1);
+    expect(store.get().floor?.solid[14][13]).toBe(office.floors[2].solid[14][13]);
+    expect(onUnavailable).toHaveBeenLastCalledWith(false);
+  });
+
+  it("rejects a malformed binding and refuses to upgrade a draft-only session via HTTP", async () => {
+    for (const id of [undefined, "bad"]) {
+      const { store, view, loads, onUnavailable, rebuild } = fixture();
+      if (id) admitted(store, id); else welcome(store);
+      const pending = view.show("welcome");
+      loads[0].resolve(office, 1, id ?? storeB);
+      await pending;
+      expect(onUnavailable).toHaveBeenLastCalledWith(true);
+      expect(rebuild).not.toHaveBeenCalled();
+    }
+  });
+
+  it("requires the admitted floor even if the HTTP document contains a matching ID", async () => {
+    const { store, view, loads, onUnavailable, rebuild } = fixture();
+    store.welcome({
+      building: { ...overview(1), storeId: storeA, floors: [] },
+      self: player("self"), players: [], events: [], meeting: null,
+    });
+    const pending = view.show("welcome");
+    loads[0].resolve(office, 1, storeA);
+    await pending;
+    expect(onUnavailable).toHaveBeenLastCalledWith(true);
+    expect(rebuild).not.toHaveBeenCalled();
+  });
+
+  it("locks an accepted map on an incompatible update until an authoritative baseline", async () => {
+    const { store, view, loads, scene, rebuild, onUnavailable } = fixture(true);
+    admitted(store, storeA);
+    const enter = view.show("welcome");
+    loads[0].resolve(office, 1, storeA);
+    await enter;
+    expect(localStep(store, move)?.layoutRevision).toBe(1);
+    store.setInteractPrompt("Play", "station");
+    const same = { ...publish(1), building: { ...overview(1), storeId: storeA } };
+    expect(receivePublication(store, same)).toBe(false);
+    expect(localStep(store, move)).toBeTruthy();
+
+    const wrong = { ...publish(2), building: { ...overview(2), storeId: storeB } };
+    expect(receivePublication(store, wrong)).toBe(false);
+    expect(store.requiresBaseline).toBe(true);
+    expect(store.get()).toMatchObject({ floor: null, interactGameId: null, interactPrompt: null });
+    expect(store.get().building).toMatchObject({ revision: 1, storeId: storeA });
+    expect(localStep(store, move)).toBeNull();
+    await view.show("publication");
+    arrive(store, "floor-2");
+    for (const reason of ["floor", "retry", "welcome"] as const) await view.show(reason);
+    expect(scene["floorPending"]).toBe(true);
+    expect(onUnavailable).toHaveBeenLastCalledWith(true);
+    expect(loads).toHaveLength(1);
+    expect(rebuild).toHaveBeenCalledOnce();
+    expect(receivePublication(store, same)).toBe(false);
+    expect(store.requiresBaseline).toBe(true);
+    store.acceptFloor(office.floors[2]);
+    expect(localStep(store, move)).toBeNull();
+
+    expect(receivePublication(store, { ...wrong, building: { ...overview(2), storeId: storeA } })).toBe(true);
+    expect(store.requiresBaseline).toBe(false);
+    const next = view.show("publication");
+    loads[1].resolve(office, 2, storeA);
+    await next;
+    expect(rebuild).toHaveBeenCalledTimes(2);
+    expect(localStep(store, move)?.layoutRevision).toBe(2);
+    expect(onUnavailable).toHaveBeenLastCalledWith(false);
+  });
+
+  it.each(["fetch", "fade"])("retires the old %s even if it finishes after a foreign room baseline", async stage => {
+    const { store, view, loads, signals, camera, rebuild, onUnavailable } = fixture();
+    admitted(store, storeA);
+    const original = view.show("welcome");
+    if (stage === "fade") { loads[0].resolve(office, 1, storeA); await original; }
+    const wrong = { ...publish(2), building: { ...overview(2), storeId: storeB } };
+    expect(receivePublication(store, wrong)).toBe(false);
+    expect(store.requiresBaseline).toBe(true);
+    await view.show("publication");
+    expect(signals[0].aborted).toBe(true);
+    loads[0].resolve(office, 1, storeA);
+    await original;
+    camera.emit("black");
+    expect(rebuild).not.toHaveBeenCalled();
+    expect(onUnavailable).toHaveBeenLastCalledWith(true);
+    expect(localStep(store, move)).toBeNull();
+    admitted(store, storeB);
+    expect(store.requiresBaseline).toBe(false);
+    const next = view.show("welcome");
+    loads[1].resolve(office, 1, storeB);
+    await next;
+    camera.emit("black");
+    expect(localStep(store, move)).toBeTruthy();
+    expect(rebuild).toHaveBeenCalledOnce();
+  });
+
+  it("does not treat old same-office messages as a recovery or as new work", () => {
+    const { store } = fixture();
+    welcome(store, 2);
+    store.acceptFloor(office.floors[2]);
+    for (const n of [1, 2]) expect(receivePublication(store, publish(n))).toBe(false);
+    expect(localStep(store, move)?.layoutRevision).toBe(2);
+    expect(receivePublication(store, { ...publish(5), floor: undefined })).toBe(false);
+    expect(store.requiresBaseline).toBe(true);
+    expect(localStep(store, move)).toBeNull();
+    expect(receivePublication(store, publish(4))).toBe(false);
+    expect(store.requiresBaseline).toBe(true);
+    expect(receivePublication(store, publish(5))).toBe(true);
+    expect(store.get().building?.revision).toBe(5);
+    expect(store.requiresBaseline).toBe(false);
+  });
+
+  it("cannot switch the admitted office via a newer room message", () => {
+    const { store } = fixture();
+    admitted(store, storeA);
+    const next = publish(2);
+    for (const storeId of [undefined, storeB, "bad"]) {
+      expect(receivePublication(store, { ...next, building: { ...next.building, storeId } })).toBe(false);
+      expect(store.get().building).toMatchObject({ revision: 1, storeId: storeA });
+      expect(store.otherPlayers()).toEqual([]);
+    }
+    expect(receivePublication(store, { ...next, building: { ...next.building, storeId: storeA } })).toBe(true);
+    expect(store.get().building?.revision).toBe(2);
+    expect(store.otherPlayers().map(p => p.sessionId)).toEqual(["new"]);
+  });
+
   it("applies a publication once during boot, replacing a prediction, peers and events in one notification", async () => {
     const { store, view, loads, camera, rebuild, signals } = fixture();
     welcome(store);
@@ -537,7 +687,7 @@ describe("versioned floor handoff", () => {
     expect(localStep(fresh.store, move)).toMatchObject({ layoutRevision: 1 });
   });
 
-  it("ignores malformed, wrong-floor and inconsistent publications without moving the recipient", () => {
+  it("never installs a malformed, wrong-floor or inconsistent baseline or moves its recipient", () => {
     const { store } = fixture();
     welcome(store);
     const change = vi.fn();
@@ -596,6 +746,14 @@ describe("versioned floor handoff", () => {
 
 describe("active map request", () => {
   afterEach(() => vi.unstubAllGlobals());
+
+  it("carries the room binding through HTTP decoding without adopting it as a new baseline", async () => {
+    const storeId = "ff880754-4527-4897-9fba-d227c5704f61";
+    const response = Response.json({ building: building("Team"), revision: 3, storeId });
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(response));
+    const result = await fetchBuilding("https://office.test", null, new AbortController().signal);
+    expect(result).toMatchObject({ storeId, revision: 3 });
+  });
 
   it("forwards the session token and abort signal only to the configured map endpoint", async () => {
     const response = new Response(JSON.stringify({ building: building("Team"), revision: 24 }));

@@ -89,7 +89,19 @@ are separate. An office can stay on version 1 while you work on draft 5.
   **Open draft** deliberately reloads the selected plan. An interrupted
   save may already have reached the server. Check before saving again.
   A server change also blocks replacing an earlier draft, even if its
-  revision number happens to match. Save a separate copy to keep both.
+  revision number happens to match.
+
+If the in-office editor reconnects to a different office instance with
+the same account and permissions, the header says **Previous office copy**
+or **Previous office · Unsaved**. You can keep editing locally. Open
+**Drafts** and choose **Export JSON** to keep the plan. Saving, restoring,
+comparing and publishing from that copy are unavailable.
+
+Choose **Open current office** to replace the copy with the live plan from
+the new connection. Studio asks before discarding unsaved edits or retiring
+an unconfirmed publication retry. Canceling or failing to load leaves the
+copy intact. Check any uncertain publication in its original office.
+After reopening, you can import your export as a separate plan.
 
 The dialog warns when the server uses temporary storage. Export a copy
 before restarting it. Temporary plans cannot migrate to a recovered
