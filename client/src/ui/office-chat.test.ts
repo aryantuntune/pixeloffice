@@ -20,9 +20,68 @@ function mount(account: string | null = "user") {
   return { root, chat, locks, connection, input, enter, send };
 }
 
-afterEach(() => document.body.replaceChildren());
+afterEach(() => {
+  document.body.replaceChildren();
+  vi.unstubAllGlobals();
+});
 
 describe("office chat handoff", () => {
+  it.each(["ready", "clear"])("follows the visible viewport only while paused and releases it on %s", end => {
+    const viewport = Object.assign(new EventTarget(), { width: 390, height: 844, offsetLeft: 0, offsetTop: 0 });
+    vi.stubGlobal("visualViewport", viewport);
+    const add = vi.spyOn(viewport, "addEventListener");
+    const remove = vi.spyOn(viewport, "removeEventListener");
+    const { chat, root, input, send } = mount();
+    const size = (part: string) => root.style.getPropertyValue("--office-visible-" + part);
+    root.style.setProperty("--compact-team-top", "64px");
+    expect(size("height")).toBe("");
+    input.setSelectionRange(1, 4);
+    chat.pause();
+    chat.pause();
+    expect(size("height")).toBe("844px");
+    expect(add.mock.calls.map(([event]) => event).sort()).toEqual(["resize", "scroll"]);
+    Object.assign(viewport, { width: 195, height: 422 });
+    viewport.dispatchEvent(new Event("resize"));
+    expect([size("width"), size("height")]).toEqual(["195px", "422px"]);
+    Object.assign(viewport, { offsetLeft: 74, offsetTop: 90 });
+    viewport.dispatchEvent(new Event("scroll"));
+    expect([size("left"), size("top")]).toEqual(["74px", "90px"]);
+    viewport.height = 0;
+    window.dispatchEvent(new Event("resize"));
+    expect(size("height")).toBe("0px");
+    expect([input.selectionStart, input.selectionEnd]).toEqual([1, 4]);
+    expect(document.activeElement).toBe(input);
+    if (end === "ready") chat.ready(send);
+    else chat.clear();
+    for (const [event, handler] of add.mock.calls) expect(remove).toHaveBeenCalledWith(event, handler);
+    viewport.dispatchEvent(new Event("scroll"));
+    viewport.dispatchEvent(new Event("resize"));
+    window.dispatchEvent(new Event("resize"));
+    expect(["width", "height", "left", "top"].map(size)).toEqual(["", "", "", ""]);
+    expect(root.style.getPropertyValue("--compact-team-top")).toBe("64px");
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it("keeps a hidden draft private through a short resize and follows the explicit reveal", () => {
+    vi.stubGlobal("visualViewport", null);
+    const { chat, root, input, send } = mount();
+    root.classList.add("hud-hidden");
+    Object.defineProperty(root, "scrollHeight", { get: () => input.hidden ? 180 : 220 });
+    chat.pause();
+    root.scrollTop = 0;
+    window.dispatchEvent(new Event("resize"));
+    expect(input.hidden).toBe(true);
+    expect(root.scrollTop).toBe(180);
+    root.querySelector("button")!.click();
+    expect(input.hidden).toBe(false);
+    expect(root.scrollTop).toBe(220);
+    expect(document.activeElement).toBe(input);
+    chat.clear();
+    window.dispatchEvent(new Event("resize"));
+    expect(root.scrollTop).toBe(0);
+    expect(send).not.toHaveBeenCalled();
+  });
+
   it.each(["user", null])("keeps the focused input for the same login (%s), including a second drop during boot", account => {
     const { root, chat, locks, connection, input, enter, send } = mount(account);
     const next = vi.fn(() => true);

@@ -12,7 +12,8 @@ const controls = [
   ".hud-chat", "#hud-bl-stack", ".minimap", ".admin-trigger", ".ms-trigger", ".hud-interact-prompt",
 ].join(",");
 const compactPopovers = ".hud-floor-menu,.hud-status-menu,.settings-pop";
-const viewportProperties = ["--office-visible-left", "--office-visible-top", "--office-visible-width", "--office-visible-height", "--compact-team-top"];
+const visibleProperties = ["--office-visible-left", "--office-visible-top", "--office-visible-width", "--office-visible-height"];
+const viewportProperties = [...visibleProperties, "--compact-team-top"];
 const playProperties = ["--office-play-left", "--office-play-top", "--office-play-width", "--office-play-height"];
 
 export function visualRect(): PlayRect {
@@ -71,6 +72,16 @@ export function fitCompactMenu(hud: HTMLElement, anchor: HTMLElement, menu: HTML
 function property(el: HTMLElement, name: string, n: number) {
   const text = n + "px";
   if (el.style.getPropertyValue(name) !== text) el.style.setProperty(name,text);
+}
+
+/** Only the visible bounds outlive the game. Without VisualViewport,
+ * the paused draft can rely on the CSS dynamic viewport fallback. */
+export function setPausedViewport(hud: HTMLElement, view: VisualViewport | null) {
+  if (!view) {
+    visibleProperties.forEach(name => hud.style.removeProperty(name));
+    return;
+  }
+  [view.offsetLeft, view.offsetTop, view.width, view.height].forEach((n,i) => property(hud,visibleProperties[i],n));
 }
 
 /** Session-owned measured compact HUD. Resize the actual parent rather than
@@ -166,7 +177,17 @@ export function mountCompactViewport(hud: HTMLElement, game: HTMLElement, option
     if (destroyed || frame) return;
     frame = window.requestAnimationFrame(() => { frame = 0; measure(); });
   }
-  const resize = new ResizeObserver(schedule);
+  const resize = new ResizeObserver(entries => {
+    if (destroyed) return;
+    // The error and emote rows can wrap. Raise adjacent controls before
+    // paint, even on desktop where the play area needs no adjustment.
+    for (const { target } of entries) {
+      if (target.classList.contains("hud-chat")) {
+        property(hud,"--office-chat-height",Math.ceil(target.getBoundingClientRect().height));
+      }
+    }
+    schedule();
+  });
   const watched = new Set<HTMLElement>();
   const mutations = new MutationObserver(records => {
     if (records.some(r => r.type === "childList")) observeControls();
@@ -221,6 +242,7 @@ export function mountCompactViewport(hud: HTMLElement, game: HTMLElement, option
       hud.removeEventListener("click",lockAfterClick);
       hud.classList.remove("compact-office");
       viewportProperties.forEach(name => hud.style.removeProperty(name));
+      hud.style.removeProperty("--office-chat-height");
       notice.remove();
       if (locked) options.onInputLock(false);
       apply(null);

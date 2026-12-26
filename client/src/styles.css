@@ -199,6 +199,9 @@ body.studio-route #hud-root {
   inset: 0;
   z-index: 10;
   pointer-events: none;
+  /* Keep the usual dock unless the actual chat height needs more room.
+     Include its bottom inset and six pixels of clear space. */
+  --office-above-chat: max(104px, calc(var(--office-chat-height, 0px) + 18px));
 }
 
 #hud-root button,
@@ -2816,8 +2819,8 @@ body.studio-route #hud-root {
 }
 #hud-root.chat-paused {
   display: flex;
-  padding: clamp(12px, 4vw, 32px);
-  height: 100dvh;
+  padding: 8px clamp(8px, calc(var(--office-visible-width, 100vw) * .04), 32px);
+  container-type: size;
   overflow: auto;
   pointer-events: auto;
   color: var(--po-ink);
@@ -2830,6 +2833,8 @@ body.studio-route #hud-root {
 .chat-offline {
   position: relative;
   width: min(100%, 456px);
+  min-width: 0;
+  overflow-wrap: anywhere;
   margin: auto;
   padding: clamp(20px, 5vw, 36px);
   border-radius: 10px;
@@ -2870,7 +2875,7 @@ body.studio-route #hud-root {
   color: var(--po-ink);
   border: 1px solid #908f82;
   border-radius: var(--po-control-radius);
-  padding: 11px 12px;
+  padding: 11px clamp(6px, 3.5cqw, 12px);
   font: 16px/1.45 var(--po-font);
   box-shadow: none;
 }
@@ -2881,10 +2886,19 @@ body.studio-route #hud-root {
 }
 @media (max-height: 390px) {
   #hud-root.chat-paused { padding: 8px; }
-  .chat-offline { padding: 14px 16px; }
+}
+/* A keyboard can shrink the visible area without changing media queries. */
+@container (max-height: 390px) or (max-width: 250px) {
+  .chat-offline { padding: 14px clamp(8px, 6cqw, 16px); }
   .conn-banner .po-brand { display: none; }
-  .conn-banner h2 { font-size: 25px; margin: 0 0 4px; }
+  .conn-banner h2 { font-size: clamp(17px, 13cqw, 25px); margin: 0 0 4px; }
   .conn-banner p { font-size: 14px; line-height: 1.4; margin-bottom: 10px; }
+}
+@container (max-height: 180px) {
+  .chat-offline { padding-block: 8px; }
+  .conn-banner h2 { font-size: 20px; margin-bottom: 0; }
+  .conn-banner p { line-height: 1.35; margin-bottom: 4px; }
+  .conn-banner label:not([hidden]) { margin-bottom: 4px; }
 }
 
 /* ---------------------------------------------------------------------------
@@ -2896,13 +2910,11 @@ body.studio-route #hud-root {
    the chat region below. Either child self-hides when its integration is absent
    and the column simply collapses that slot. Click-transparent; its interactive
    children (the cards themselves) re-enable pointer events.
-   The chat region (.hud-chat) is ~85px tall at bottom:12 → top ~97px; anchor the
-   stack at bottom:104 so it clears the chat with a small gap.
 --------------------------------------------------------------------------- */
 #hud-bl-stack {
   position: absolute;
   left: 12px;
-  bottom: 104px;
+  bottom: var(--office-above-chat);
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -2935,7 +2947,7 @@ body.studio-route #hud-root {
 /* On short screens keep every attendance action reachable by touch. */
 #hud-bl-stack .attendance-widget {
   max-width: calc(100vw - 24px);
-  max-height: max(96px, calc(100dvh - var(--team-top, 108px) - 116px));
+  max-height: max(96px, calc(100dvh - var(--team-top, 108px) - var(--office-above-chat) - 12px));
   overflow-y: auto;
   overflow-wrap: anywhere;
   scrollbar-width: thin;
@@ -5338,12 +5350,15 @@ body.reduced-motion *::after {
   height: var(--office-play-height);
   overflow: hidden;
 }
-#hud-root.compact-office {
+#hud-root.compact-office, #hud-root.chat-paused {
   inset: auto;
   left: calc(var(--office-visible-left, 0px) + env(safe-area-inset-left, 0px));
   top: calc(var(--office-visible-top, 0px) + env(safe-area-inset-top, 0px));
   width: max(1px, calc(var(--office-visible-width, 100vw) - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px)));
   height: max(1px, calc(var(--office-visible-height, 100dvh) - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px)));
+}
+#hud-root.compact-office {
+  --office-above-chat: max(94px, calc(var(--office-chat-height, 0px) + 14px));
 }
 #hud-root.compact-office .hud-topbar {
   animation: none;
@@ -5418,7 +5433,7 @@ body.reduced-motion *::after {
 #hud-root.compact-office:not(.hud-hidden):not(:has(.hud-sidebar:not(.collapsed))) .minimap {
   right: 8px;
   top: auto;
-  bottom: 94px;
+  bottom: var(--office-above-chat);
   visibility: visible;
 }
 /* A folded map leaves room for the existing optional integration cards.
@@ -5429,9 +5444,8 @@ body.reduced-motion *::after {
 }
 #hud-root.compact-office #hud-bl-stack {
   left: 8px;
-  bottom: 94px;
   width: min(264px, max(1px, calc(100% - 130px)));
-  max-height: max(0px, calc(100% - var(--compact-team-top, 64px) - 108px));
+  max-height: max(0px, calc(100% - var(--compact-team-top, 64px) - var(--office-above-chat) - 14px));
   overflow-y: auto;
 }
 #hud-root.compact-office #hud-bl-stack:has(> .attendance-widget:not([hidden]), > .calendar-connect:not([hidden])) {

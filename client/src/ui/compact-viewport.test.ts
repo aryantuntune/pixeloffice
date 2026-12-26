@@ -70,6 +70,39 @@ afterEach(()=>{
 });
 
 describe("compact viewport session ownership",()=>{
+  it("reserves the full chat height for cards and the folded map, including errors and wrapped rows",()=>{
+    dimensionsLike(1440,900);
+    const bar=child("hud-chat",()=>rect(12,803,352,888));
+    const owner=mountCompactViewport(hud,game,{resizeGame:vi.fn(),onInputLock:vi.fn()});
+    sessions.push(owner);
+    const observer=callbacks[0];
+    expect(observer.observed.has(bar)).toBe(true);
+    const height=()=>hud.style.getPropertyValue("--office-chat-height");
+    function notify(target:HTMLElement){
+      observer.cb([{
+        target,contentRect:target.getBoundingClientRect(),
+        borderBoxSize:[],contentBoxSize:[],devicePixelContentBoxSize:[],
+      }],{} as ResizeObserver);
+    }
+    notify(bar);
+    expect(height()).toBe("85px");
+    installBox(bar,()=>rect(12,766.8125,352,888));
+    notify(bar);
+    expect(height()).toBe("122px");
+    notify(hud);
+    expect(height()).toBe("122px");
+    dimensionsLike(320,568);
+    installBox(bar,()=>rect(8,429.625,204,560));
+    notify(bar);
+    expect(height()).toBe("131px");
+    installBox(bar,()=>rect(8,483,204,560));
+    notify(bar);
+    expect(height()).toBe("77px");
+    owner.destroy();
+    notify(bar);
+    expect(height()).toBe("");
+  });
+
   it("measures real element identities, avoids covered tiles, respects hidden role controls, and restores desktop without repeated resizes",async()=>{
     const top=child("hud-topbar",()=>rect(12,12,284,122));
     const settings=child("settings-wrap",()=>rect(296,12,374,46));

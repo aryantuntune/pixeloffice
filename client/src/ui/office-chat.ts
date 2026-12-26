@@ -1,3 +1,5 @@
+import { setPausedViewport } from "./compact-viewport";
+
 // Keep one input for the continuing login, independent of the room and game.
 // There is no persistent storage, queue or automatic retry.
 const CHAT_MAX = 140;
@@ -31,6 +33,7 @@ export function mountOfficeChat(root: HTMLElement, focus: (active: boolean) => v
     reveal.hidden = true;
     label.hidden = input.hidden = false;
     input.focus();
+    fitDraft();
   });
   notice.append(reveal);
   const status = document.createElement("span");
@@ -43,6 +46,26 @@ export function mountOfficeChat(root: HTMLElement, focus: (active: boolean) => v
   let owner: { connection: object; account: string | null } | undefined;
   let input: HTMLInputElement | undefined;
   let submit: ((text: string) => boolean) | undefined;
+
+  // The session HUD has already detached. Follow keyboard and pinch
+  // changes just until the replacement office takes over or we sign out.
+  const viewport = window.visualViewport;
+  function fitDraft() {
+    setPausedViewport(root, viewport);
+    // On very short screens the editor or reveal button is the last
+    // control. Keep it reachable and let the rest of the notice scroll.
+    root.scrollTop = root.scrollHeight;
+  }
+
+  function leavePause() {
+    if (!root.classList.contains("chat-paused")) return;
+    viewport?.removeEventListener("resize", fitDraft);
+    viewport?.removeEventListener("scroll", fitDraft);
+    window.removeEventListener("resize", fitDraft);
+    root.classList.remove("chat-paused");
+    setPausedViewport(root, null);
+    root.scrollTop = 0;
+  }
 
   function report(message: string, error = false): void {
     status.classList.toggle("chat-status--error", error);
@@ -93,7 +116,7 @@ export function mountOfficeChat(root: HTMLElement, focus: (active: boolean) => v
     report("");
     bar.hidden = true;
     bar.className = "hud-chat";
-    root.classList.remove("chat-paused");
+    leavePause();
   }
 
   return {
@@ -116,6 +139,9 @@ export function mountOfficeChat(root: HTMLElement, focus: (active: boolean) => v
       if (!root.classList.contains("chat-paused")) {
         label.hidden = input.hidden = root.classList.contains("hud-hidden");
         reveal.hidden = !input.hidden;
+        viewport?.addEventListener("resize", fitDraft);
+        viewport?.addEventListener("scroll", fitDraft);
+        window.addEventListener("resize", fitDraft);
       }
       bar.className = "chat-offline";
       bar.hidden = false;
@@ -125,12 +151,13 @@ export function mountOfficeChat(root: HTMLElement, focus: (active: boolean) => v
       input.placeholder = "Write a message…";
       input.enterKeyHint = "done";
       report("Reconnecting. Sending is paused.");
+      fitDraft();
     },
     ready(send) {
       if (!input) return;
       const resumed = root.classList.contains("chat-paused");
       submit = send;
-      root.classList.remove("chat-paused");
+      leavePause();
       bar.className = "hud-chat";
       bar.hidden = false;
       reveal.hidden = true;
