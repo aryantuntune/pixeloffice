@@ -3,6 +3,8 @@ import { compactMenu, compactOffice, intersectRect, rectHeight, rectWidth, safeP
 interface CompactOptions {
   resizeGame(): void;
   onInputLock(locked: boolean): void;
+  /** The full-size desktop canvas extends under the fixed control panels. */
+  onLabelObstacles?(rects: PlayRect[]): void;
   /** Open HUD menus must use the final measured anchor, including position-only changes. */
   onSettled?(): void;
 }
@@ -216,6 +218,11 @@ export function mountCompactViewport(hud: HTMLElement, game: HTMLElement, option
       lock(view);
       apply(null);
       options.onSettled?.();
+      const panels = hud.classList.contains("hud-hidden")
+        ? ".hud-toggle-btn,.hud-interact-prompt,.toast-stack"
+        : controls + "," + compactPopovers + ",.toast-stack";
+      options.onLabelObstacles?.(Array.from(hud.querySelectorAll<HTMLElement>(panels))
+        .map(renderedRect).filter((r): r is PlayRect => !!r));
       return;
     }
     [view.left, view.top, rectWidth(view), rectHeight(view)].forEach((n,i) => property(hud,viewportProperties[i],n));
@@ -238,6 +245,8 @@ export function mountCompactViewport(hud: HTMLElement, game: HTMLElement, option
     // A position-only move need not fire ResizeObserver. Refit after the
     // root's new CSS positions are assigned and measured, before paint.
     options.onSettled?.();
+    // The compact canvas already fits the measured free rectangle.
+    options.onLabelObstacles?.([]);
   }
 
   function schedule() {
@@ -272,7 +281,7 @@ export function mountCompactViewport(hud: HTMLElement, game: HTMLElement, option
     schedule();
   });
   function observeControls() {
-    const current = new Set(Array.from(hud.querySelectorAll<HTMLElement>(controls + "," + compactPopovers)));
+    const current = new Set(Array.from(hud.querySelectorAll<HTMLElement>(controls + "," + compactPopovers + ",.toast-stack")));
     for (const el of watched) if (!current.has(el)) {
       resize.unobserve(el);
       watched.delete(el);
@@ -300,6 +309,12 @@ export function mountCompactViewport(hud: HTMLElement, game: HTMLElement, option
   // Native pointer/keyboard button activation reaches this bubble listener
   // before a subsequent frame; observer covers programmatic opens/closure.
   hud.addEventListener("click",lockAfterClick);
+  // Desktop panels can finish sliding in without changing their dimensions.
+  function panelSettled(event: Event) {
+    if (watched.has(event.target as HTMLElement)) schedule();
+  }
+  hud.addEventListener("transitionend", panelSettled);
+  hud.addEventListener("animationend", panelSettled);
   function lockAfterClick() {
     // No geometry work on ordinary gameplay; the independent lock settles
     // immediately after the map or Team button changes its state.
@@ -317,6 +332,9 @@ export function mountCompactViewport(hud: HTMLElement, game: HTMLElement, option
       viewport?.removeEventListener("resize",changeViewport);
       viewport?.removeEventListener("scroll",changeViewport);
       hud.removeEventListener("click",lockAfterClick);
+      hud.removeEventListener("transitionend", panelSettled);
+      hud.removeEventListener("animationend", panelSettled);
+      options.onLabelObstacles?.([]);
       hud.classList.remove("compact-office");
       if (chat) chat.placeholder = chatHint;
       viewportProperties.forEach(name => hud.style.removeProperty(name));
