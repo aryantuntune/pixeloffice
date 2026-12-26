@@ -4516,7 +4516,23 @@ body.reduced-motion *::after {
   font-size: 12px;
   line-height: 1.5;
   color: var(--text);
+  text-wrap: balance;
   overflow-wrap: anywhere;
+}
+
+/* Keep the explanation and the next keyboard action visible together. */
+@media (max-height: 300px) {
+  .profile-card {
+    width: min(296px, 100vw - 24px);
+    padding: 8px 12px;
+  }
+  .profile-head, .profile-row {
+    margin-bottom: 4px;
+  }
+  .profile-call-reason {
+    margin: 3px 0 0;
+    line-height: 1.35;
+  }
 }
 
 /* --------------------------- Roster ⓘ button ---------------------------- */
