@@ -362,6 +362,16 @@ export function createHud(parent: HTMLElement, store: Store, cb: HudCallbacks): 
   roomCallTitle.textContent = "In this room";
   const roomCallBody = document.createElement("div");
   roomCallBody.className = "hud-panel-body";
+  roomCallBody.addEventListener("keydown", event => {
+    if (event.repeat && (event.key === "Enter" || event.key === " ")) event.preventDefault();
+  });
+  // When the panel disappears, keep keyboard context in the persistent Team heading.
+  const roomClosed = document.createElement("span");
+  roomClosed.className = "room-call-closed";
+  roomClosed.setAttribute("role", "status");
+  roomClosed.tabIndex = -1;
+  roomClosed.textContent = "Room controls closed";
+  roomClosed.addEventListener("blur", () => roomClosed.remove());
   roomCallPanel.append(roomCallTitle, roomCallBody);
   roomCallPanel.hidden = true;
 
@@ -895,39 +905,89 @@ export function createHud(parent: HTMLElement, store: Store, cb: HudCallbacks): 
     return card;
   }
 
-  let shownRoom: { room: RoomCallS2C; call?: CallSnapshot } | undefined;
+  type RoomChoice = {
+    room: RoomCallS2C;
+    call?: CallSnapshot;
+    head: HTMLElement;
+    people: HTMLElement;
+  };
+  let shownRoom: RoomChoice | undefined;
+
+  // Start invites the occupants. Join admits the caller to the displayed audience,
+  // even if the physical occupants have changed since the card took focus.
+  function sameAudience(a: RoomCallS2C, b: RoomCallS2C): boolean {
+    const before = a.callId ? roomAudience(a) : a.occupants;
+    const next = b.callId ? roomAudience(b) : b.occupants;
+    return before === next || (!!before && !!next && before.length === next.length &&
+      before.every((p, i) => p.sessionId === next[i].sessionId && p.name === next[i].name));
+  }
+
+  function sameEligibility(a?: CallSnapshot, b?: CallSnapshot): boolean {
+    return a === b || (a?.available === b?.available && a?.waiting === b?.waiting &&
+      a?.current?.callId === b?.current?.callId && a?.current?.membership === b?.current?.membership &&
+      a?.current?.kind === b?.current?.kind);
+  }
+
   function renderRoomCall(state: UiState): void {
     const rc = state.roomCall;
     if (!state.floor || !rc || !rc.roomName || rc.occupants.length < (rc.callId ? 1 : 2) ||
         (rc.floorId !== null && rc.floorId !== state.floor.id)) {
+      if (!shownRoom) return;
+      const focused = roomCallBody.contains(document.activeElement);
       shownRoom = undefined;
+      roomCallBody.replaceChildren();
       roomCallPanel.hidden = true;
-      roomCallBody.innerHTML = "";
+      if (focused && document.activeElement === document.body) {
+        rosterTitle.appendChild(roomClosed);
+        roomClosed.focus({ preventScroll: true });
+        rosterTitle.scrollIntoView?.({ block: "nearest" });
+      }
       return;
     }
 
     const shown = cb.callSnapshot?.();
-    if (shownRoom?.room === rc && shownRoom.call === shown) return;
     const previous = shownRoom?.room;
-    const changed = previous?.callId === rc.callId && previous?.rosterRevision !== rc.rosterRevision;
-    shownRoom = { room: rc, call: shown };
+    if (previous === rc && shownRoom?.call === shown) return;
+    const sameRoom = !!previous && previous.floorId === rc.floorId && previous.roomName === rc.roomName &&
+      previous.callId === rc.callId;
+    const changed = sameRoom && (previous.rosterRevision !== rc.rosterRevision || !sameAudience(previous, rc));
+    const keep = shownRoom && sameRoom && !changed && previous.kind === rc.kind && previous.joined === rc.joined &&
+      sameEligibility(shownRoom.call, shown) ? shownRoom : undefined;
+    const head = keep?.head ?? document.createElement("div");
+    const people = keep?.people ?? document.createElement("div");
+    head.textContent = `${rc.roomName} · ${rc.occupants.length} here`;
+    people.textContent = rc.occupants.map((o) => o.name).join(", ");
+    if (keep) {
+      // The same controls must send the latest authoritative packet and snapshot.
+      keep.room = rc;
+      keep.call = shown;
+      return;
+    }
+
+    const focused = roomCallBody.contains(document.activeElement) || document.activeElement === roomClosed;
+    const view = { room: rc, call: shown, head, people };
+    shownRoom = view;
     const choose = (kind: RtcCallKind) => {
-      if (shown && shownRoom?.room === rc && store.get().roomCall === rc && cb.callSnapshot?.() === shown) {
-        cb.onRoomCall?.(rc, kind, shown);
+      const { room, call } = view;
+      if (call && shownRoom === view && store.get().roomCall === room && cb.callSnapshot?.() === call) {
+        cb.onRoomCall?.(room, kind, call);
       }
     };
     roomCallPanel.hidden = false;
-    roomCallBody.innerHTML = "";
-
-    const head = document.createElement("div");
     head.className = "room-call-head";
-    head.textContent = `${rc.roomName} · ${rc.occupants.length} here`;
-
-    const people = document.createElement("div");
+    head.setAttribute("role", "heading");
+    head.setAttribute("aria-level", "3");
     people.className = "room-call-people";
-    people.textContent = rc.occupants.map((o) => o.name).join(", ");
-
-    roomCallBody.append(head, people);
+    roomCallBody.replaceChildren(head, people);
+    let neutral = head;
+    function status(text: string) {
+      const message = document.createElement("div");
+      message.className = "room-call-status";
+      message.setAttribute("role", "status");
+      message.textContent = text;
+      roomCallBody.appendChild(message);
+      neutral = message;
+    }
     const participants = roomAudience(rc);
     if (participants) {
       const audience = document.createElement("div");
@@ -943,21 +1003,16 @@ export function createHud(parent: HTMLElement, store: Store, cb: HudCallbacks): 
         note.setAttribute("role", "status");
         note.textContent = "Participants changed. Review before joining.";
         audience.appendChild(note);
+        neutral = note;
       }
       roomCallBody.appendChild(audience);
     }
 
     if (!rc.joined && rc.callId && !participants) {
-      const status = document.createElement("div");
-      status.className = "room-call-status";
-      status.textContent = "Call participants unavailable. Reload to check before joining.";
-      roomCallBody.appendChild(status);
+      status("Call participants unavailable. Reload to check before joining.");
     } else if (!rc.joined && (!shown?.available || shown.current || shown.waiting)) {
-      const status = document.createElement("div");
-      status.className = "room-call-status";
-      status.textContent = !shown?.available ? "Call controls unavailable." :
-        shown.current ? "Leave your current call first." : "Waiting for your call…";
-      roomCallBody.appendChild(status);
+      status(!shown?.available ? "Call controls unavailable." :
+        shown.current ? "Leave your current call first." : "Waiting for your call…");
     } else if (rc.callId === null) {
       const btns = document.createElement("div");
       btns.className = "room-call-btns";
@@ -996,10 +1051,11 @@ export function createHud(parent: HTMLElement, store: Store, cb: HudCallbacks): 
       btns.appendChild(joinBtn);
       roomCallBody.appendChild(btns);
     } else {
-      const statusLine = document.createElement("div");
-      statusLine.className = "room-call-status";
-      statusLine.textContent = "You're in the room call";
-      roomCallBody.appendChild(statusLine);
+      status("You're in the room call");
+    }
+    if (focused && (document.activeElement === document.body || document.activeElement === roomClosed)) {
+      neutral.tabIndex = -1;
+      neutral.focus();
     }
   }
 
@@ -1095,6 +1151,7 @@ export function createHud(parent: HTMLElement, store: Store, cb: HudCallbacks): 
     },
     fitMenus,
     destroy(): void {
+      shownRoom = undefined;
       window.clearInterval(timerId);
       unsubscribeGame();
       document.removeEventListener("click", onDocClick);

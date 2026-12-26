@@ -1,3 +1,15 @@
+/* A changed room choice returns keyboard focus to context, never to its replacement. */
+.room-call-closed {
+  margin-left: 8px;
+  color: var(--c-text);
+  text-transform: none;
+  letter-spacing: normal;
+  font-size: 12px;
+}
+.room-call-closed:focus-visible,
+.hud-room-call [tabindex="-1"]:focus-visible,
+.hud-room-call .room-call-btn:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
+
 /* Invitations live independently of the draggable media dock. */
 .call-invitations {
   position: fixed;
