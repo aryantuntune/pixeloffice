@@ -121,7 +121,7 @@ function landing(): string {
           <div class="po-guides">
             <article><span class="po-index">01 / Presence</span><h3>Know who's around.</h3><p>See whether a teammate is available, in a meeting, or focusing before you interrupt.</p></article>
             <article><span class="po-index">02 / Meetings</span><h3>Join on your terms.</h3><p>Choose Join when you’re ready. A meeting invitation never moves your avatar or switches on your camera.</p></article>
-            <article><span class="po-index">03 / Social spaces</span><h3>Take a break together.</h3><p>Head to a lounge for a game, or invite someone to coffee. Passing a desk doesn’t start a call.</p></article>
+            <article><span class="po-index">03 / Social spaces</span><h3>Take a break together.</h3><p>Play a game in the lounge or join your teammates for a coffee break. Passing a desk doesn’t start a call.</p></article>
           </div>
         </section>
         <section class="po-workshop po-wrap" id="studio-note" aria-labelledby="po-workshop-heading">

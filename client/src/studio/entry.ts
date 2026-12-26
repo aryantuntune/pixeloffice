@@ -1,4 +1,4 @@
-import { createLogin, type JoinSubmission } from "../ui/login";
+import { createLogin, GREYTHR_STUDIO_GUIDANCE, type JoinSubmission } from "../ui/login";
 import { createMapStudio, type StudioLauncher } from "../ui/map-studio";
 import { tabSession } from "../auth/tab-session";
 import { serverHttpBase } from "../net/http-base";
@@ -9,7 +9,7 @@ const messages = {
   unavailable: "Management access could not be verified. You can export your local work and retry.",
   denied: "Map Studio needs management access. Contact your office administrator or use a different account.",
   expired: "Your session expired. Please sign in again.",
-  unsupported: "Standalone Map Studio is not yet available for greytHR sign-in. You can still enter the office.",
+  unsupported: GREYTHR_STUDIO_GUIDANCE,
   changed: "The account in this tab changed. Sign in to continue.",
   allowed: "Design your office without taking a seat. Saved drafts do not change the live office.",
 };
