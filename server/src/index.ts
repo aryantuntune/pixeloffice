@@ -177,11 +177,9 @@ async function main(): Promise<void> {
               tokenBase: process.env.GOOGLE_TOKEN_BASE ?? "https://oauth2.googleapis.com",
               tokens: container.googleTokenStore,
               resolveSessionUserId(sessionId: string): string | null {
-                const room = container.registry.room;
-                if (!room) return null;
-                const p = room.listPlayers().find((pl) => pl.sessionId === sessionId);
-                if (!p || p.isNpc) return null; // NPCs never connect a calendar
-                return p.userId;
+                // #120 must bind Calendar's acting account before this
+                // legacy session-ID path can be expanded across rooms.
+                return container.registry.legacyCalendarHuman(sessionId, container.layouts.active.revision)?.userId ?? null;
               },
             },
           }
@@ -211,13 +209,10 @@ async function main(): Promise<void> {
         required: container.authConfig.authRequired,
       },
       resolveSession(sessionId): SessionUser | null {
-        const room = container.registry.room;
-        if (!room) return null;
-        const p = room.listPlayers().find((pl) => pl.sessionId === sessionId);
+        // Incomplete/ambiguous membership, NPCs and expired clients fail closed.
+        // createHrRouter still verifies JWT identity in AUTH_REQUIRED mode.
+        const p = container.registry.human(sessionId, container.layouts.active.revision);
         if (!p) return null;
-        // Ambient NPCs are not real users and must never touch HR (plan rule):
-        // refuse to resolve an NPC sessionId to an attendance identity.
-        if (p.isNpc) return null;
         // No real OAuth email on the dev path -> derive one so the mock yields
         // hits. When OAuth provides a real email, surface it here instead.
         return { userId: p.userId, name: p.name, email: emailForName(p.name) };
@@ -289,7 +284,7 @@ async function main(): Promise<void> {
     },
     gameServer,
     httpServer,
-    getRoom: () => container.registry.room,
+    enqueueRestartToast: toast => container.registry.enqueueToast(toast),
     closables: container.shutdownResources,
   });
 

@@ -53,7 +53,6 @@ class DelayedStore extends MemoryLayoutStore {
 }
 
 const profile = { name: "Test", department: "Design", avatarId: "ruby" };
-const original = container.registry.room;
 const rooms: OfficeRoom[] = [];
 let layouts: LiveLayoutService;
 let store: DelayedStore;
@@ -79,7 +78,6 @@ afterEach(() => {
     room.clock.clear();
     room.clock.stop();
   }
-  container.registry.room = original;
   container.events.tick(Date.now() + 600_000);
   vi.restoreAllMocks();
 });
@@ -256,7 +254,7 @@ describe("publication with real office rooms", () => {
     const first = create();
     const person = await join(first, "first");
     const last = create();
-    expect(container.registry.room).toBe(last);
+    expect(container.registry.roster(layouts.active.revision)?.map(row => row.player.sessionId)).toContain(person.client.sessionId);
     const removed = plan.floors.pop()!;
     const middle = plan.floors[1];
     middle.portals = middle.portals.filter(p => p.toFloorId !== removed.id);

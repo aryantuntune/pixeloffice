@@ -2,7 +2,7 @@ import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import express, { type RequestHandler } from "express";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
-import type { MeetingInfo } from "@pixeloffice/shared";
+import { presenceFromWire, PresenceState, type MeetingInfo, type PlayerSnapshot } from "@pixeloffice/shared";
 import type { GoogleCreateMeetingInput } from "../integrations/calendar/google-calendar.adapter";
 import { createAdminRouter } from "./admin.routes";
 import { createOfficeRateLimiter } from "./rate-limit";
@@ -35,7 +35,11 @@ describe("admin/user meeting routes", () => {
   const originalGoogle = container.googleCalendar;
   const originalConfigured = container.googleCalConfigured;
   const originalAuthRequired = container.authConfig.authRequired;
-  const originalRegistryRoom = container.registry.room;
+  const unregister: (() => void)[] = [];
+  const register = (listPlayers: () => PlayerSnapshot[]) => unregister.push(container.registry.register({
+    officeSnapshot: () => ({ revision: container.layouts.active.revision, players: listPlayers() }),
+    enqueueOfficeToast: () => ({ attempted: 0, accepted: 0 }),
+  }));
 
   afterEach(() => {
     server?.close();
@@ -43,8 +47,110 @@ describe("admin/user meeting routes", () => {
     (container as unknown as { googleCalendar: unknown }).googleCalendar = originalGoogle;
     (container as unknown as { googleCalConfigured: boolean }).googleCalConfigured = originalConfigured;
     container.authConfig.authRequired = originalAuthRequired;
-    container.registry.room = originalRegistryRoom;
+    for (const remove of unregister.splice(0)) remove();
     vi.restoreAllMocks();
+  });
+
+  it("protects the roster and broadcast routes and rejects invalid or empty-human requests", async () => {
+    container.authConfig.authRequired = true;
+    const sign = (role: "admin" | "member") => container.authConfig.jwt.sign({
+      sub: "google:fixture-" + role, email: role + "@example.invalid", name: "Fixture", role,
+    });
+    const empty = vi.fn(() => ({ attempted: 0, accepted: 0 }));
+    unregister.push(container.registry.register({
+      officeSnapshot: () => ({ revision: container.layouts.active.revision, players: [] }),
+      enqueueOfficeToast: empty,
+    }));
+    let base: string;
+    ({ server, base } = await boot());
+    const post = (message: string, token?: string) => fetch(base + "/api/broadcast", {
+      method: "POST", headers: { "Content-Type": "application/json", ...(token && { Authorization: "Bearer " + token }) },
+      body: JSON.stringify({ message }),
+    });
+    expect((await fetch(base + "/api/users")).status).toBe(401);
+    expect((await fetch(base + "/api/users", { headers: { Authorization: "Bearer " + sign("member") } })).status).toBe(403);
+    expect((await post("Notice")).status).toBe(401);
+    expect((await post("Notice", sign("member"))).status).toBe(403);
+    expect((await post("   ", sign("admin"))).status).toBe(400);
+    expect((await post("x".repeat(501), sign("admin"))).status).toBe(400);
+    expect(empty).not.toHaveBeenCalled();
+    expect((await post(" Notice ", sign("admin"))).status).toBe(503);
+    expect(empty).toHaveBeenCalledWith({ kind: "broadcast", message: "Notice" });
+  });
+
+  it("distinguishes full, partial, and zero enqueue acceptance without exposing audience data", async () => {
+    const good = vi.fn(() => ({ attempted: 2, accepted: 2 }));
+    const broken = vi.fn(() => ({ attempted: 1, accepted: 0 }));
+    const add = (enqueueOfficeToast: typeof good) => {
+      const dispose = container.registry.register({
+        officeSnapshot: () => ({ revision: container.layouts.active.revision, players: [] }),
+        enqueueOfficeToast,
+      });
+      unregister.push(dispose);
+      return dispose;
+    };
+    const remove = add(broken); add(good);
+    let base: string;
+    ({ server, base } = await boot());
+    const post = () => fetch(base + "/api/broadcast", {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ message: "Synthetic" }),
+    });
+    const partial = await post();
+    expect(partial.status).toBe(202);
+    expect(await partial.json()).toEqual({ ok: true, partial: true });
+    expect(good).toHaveBeenCalledOnce(); expect(broken).toHaveBeenCalledOnce();
+    remove();
+    const accepted = await post();
+    expect(accepted.status).toBe(202);
+    expect(await accepted.json()).toEqual({ ok: true, partial: false });
+    good.mockReturnValue({ attempted: 2, accepted: 0 });
+    expect((await post()).status).toBe(503);
+  });
+
+  it("projects unknown presence only at the roster boundary across two rooms", async () => {
+    const known: PlayerSnapshot = {
+      sessionId: "first", userId: "guest", name: "Guest", department: "Engineering",
+      avatarId: "ruby", x: 1, y: 1, dir: "down", presence: PresenceState.FOCUS, source: "MANUAL",
+    };
+    const unknown: PlayerSnapshot = { ...known, sessionId: "second", presence: PresenceState.UNKNOWN, source: "SYSTEM" };
+    const ambient = { ...known, sessionId: "ambient", userId: "ambient", isNpc: true };
+    register(() => [known, ambient]);
+    register(() => [unknown, { ...ambient }]);
+
+    let base: string;
+    ({ server, base } = await boot());
+    const result = await fetch(base + "/api/users");
+    expect(result.status).toBe(200);
+    expect(result.headers.get("cache-control")).toBe("private, no-store");
+    const { users } = await result.json() as { users: PlayerSnapshot[] };
+    expect(users).toHaveLength(4);
+    expect(new Set(users.map(p => p.sessionId)).size).toBe(4);
+    expect(users.filter(p => p.isNpc)).toHaveLength(2);
+    const first = users.find(p => p.sessionId === known.sessionId)!;
+    const second = users.find(p => p.sessionId === unknown.sessionId)!;
+    expect(first).toMatchObject({ userId: "guest", presence: PresenceState.FOCUS, source: "MANUAL" });
+    expect(first).not.toHaveProperty("presenceUnavailable");
+    expect(second).toMatchObject({
+      userId: "guest", presence: PresenceState.AWAY, source: "SYSTEM", presenceUnavailable: true,
+    });
+    expect(presenceFromWire(first)).toBe(PresenceState.FOCUS);
+    expect(presenceFromWire(second)).toBe(PresenceState.UNKNOWN);
+    const raw = container.registry.roster(container.layouts.active.revision);
+    expect(raw?.find(row => row.player.sessionId === "second")?.player.presence).toBe(PresenceState.UNKNOWN);
+    expect(unknown).not.toHaveProperty("presenceUnavailable");
+  });
+
+  it("returns an unavailable roster rather than silently emptying an incomplete directory", async () => {
+    const failed = vi.fn(() => { throw Error("Synthetic room failure"); });
+    unregister.push(container.registry.register({
+      officeSnapshot: failed, enqueueOfficeToast: () => ({ attempted: 0, accepted: 0 }),
+    }));
+    let base: string;
+    ({ server, base } = await boot());
+    const result = await fetch(base + "/api/users");
+    expect(result.status).toBe(503);
+    expect(result.headers.get("cache-control")).toBe("private, no-store");
+    expect(await result.json()).toEqual({ error: "Office roster unavailable" });
   });
 
   it.each([true, false])("distinguishes liveness from deployment readiness when ready is %s", async ready => {
@@ -225,8 +331,7 @@ describe("admin/user meeting routes", () => {
       department: "Engineering",
       avatarId: "ruby",
     }, { revision: await container.users.beginSignIn(), email: "invitee@example.com" });
-    container.registry.room = {
-      listPlayers: () => [
+    register(() => [
         {
           sessionId: "s2",
           userId: "google:invitee",
@@ -236,11 +341,10 @@ describe("admin/user meeting routes", () => {
           x: 1,
           y: 1,
           dir: "down",
-          presence: "AVAILABLE",
+          presence: PresenceState.AVAILABLE,
           source: "SYSTEM",
         },
-      ],
-    } as never;
+      ]);
     let base: string;
     ({ server, base } = await boot());
 
@@ -299,8 +403,10 @@ describe("admin/user meeting routes", () => {
       department: "Engineering",
       avatarId: "ruby",
     }, { revision: await container.users.beginSignIn(), email: "known@example.com" });
-    container.registry.room = {
-      listPlayers: () => [
+    await container.users.saveIdentity({
+      id: "google:npc-fixture", name: "Synthetic NPC", department: "Engineering", avatarId: "ruby",
+    }, { revision: await container.users.beginSignIn(), email: "npc@example.invalid" });
+    register(() => [
         {
           sessionId: "s1",
           userId: "google:known",
@@ -310,8 +416,28 @@ describe("admin/user meeting routes", () => {
           x: 1,
           y: 1,
           dir: "down",
-          presence: "AVAILABLE",
+          presence: PresenceState.AVAILABLE,
           source: "SYSTEM",
+        },
+      ]);
+    register(() => [
+        {
+          sessionId: "s1-other-tab",
+          userId: "google:known",
+          name: "Known User",
+          department: "Engineering",
+          avatarId: "ruby",
+          x: 1, y: 1, dir: "down",
+          presence: PresenceState.AVAILABLE, source: "SYSTEM",
+        },
+        {
+          sessionId: "npc-1",
+          userId: "google:npc-fixture",
+          name: "Synthetic NPC",
+          department: "Engineering",
+          avatarId: "ruby",
+          x: 1, y: 1, dir: "down",
+          presence: PresenceState.AVAILABLE, source: "SYSTEM", isNpc: true,
         },
         {
           sessionId: "s2",
@@ -322,11 +448,10 @@ describe("admin/user meeting routes", () => {
           x: 1,
           y: 1,
           dir: "down",
-          presence: "AVAILABLE",
+          presence: PresenceState.AVAILABLE,
           source: "SYSTEM",
         },
-      ],
-    } as never;
+      ]);
     let base: string;
     ({ server, base } = await boot());
 
@@ -372,7 +497,7 @@ describe("admin/user meeting routes", () => {
     };
     const createMeeting = externalMeeting(created);
     (container as unknown as { googleCalConfigured: boolean }).googleCalConfigured = true;
-    container.registry.room = { listPlayers: () => [] } as never;
+    register(() => []);
     let base: string;
     ({ server, base } = await boot());
 
