@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { Floor, Furniture } from "@pixeloffice/shared";
+import { isWalkable, parseBuilding, validateLayout, type Floor, type Furniture } from "@pixeloffice/shared";
 import { furniturePlan } from "../game/furniture-plan";
 import { blankOffice } from "./floor-edits";
+import { hits, itemsFor } from "./items";
 import { changedTiles, touchesTiles } from "./redraw";
 import { PlanSurface, renderFloor } from "./surface";
 
@@ -11,6 +12,29 @@ function floor(...furniture: Furniture[]): Floor {
 }
 
 describe("local Studio edits", () => {
+  it("paints and picks overlapping imported walkable seats in the game's depth order", () => {
+    const source = blankOffice("test", "Seats", { width: 7, height: 5, name: "Main" });
+    source.floors[0].furniture = [
+      { kind: "beanbag", x: 2, y: 1, w: 1, h: 3, solid: false },
+      { kind: "chair", x: 2, y: 2, w: 1, h: 1, solid: false },
+    ];
+    const imported = parseBuilding(JSON.parse(JSON.stringify(source)));
+    expect(validateLayout(imported)).toEqual([]);
+    const [main] = imported.floors;
+    const runtime = furniturePlan(main.furniture).pieces.sort((a, b) => a.drawAt - b.drawAt);
+    expect(runtime.map(p => p.frame.key)).toEqual(["furn:beanbag", "furn:chair"]);
+    const ctx = { fillRect: vi.fn(), drawImage: vi.fn() };
+    const canvas = { getContext: () => ctx } as unknown as HTMLCanvasElement;
+    expect(renderFloor(canvas, main, id => ({ id, width: 32, height: 32 } as HTMLCanvasElement))).toBe(true);
+    const painted = ctx.drawImage.mock.calls.filter(([art]) => art.id.startsWith("furn:"));
+    expect(painted.map(([art, ...rect]) => [art.id, ...rect])).toEqual([
+      ["furn:beanbag", 64, 64, 32, 32], ["furn:chair", 64, 64, 32, 32],
+    ]);
+    expect(itemsFor(main).find(item => hits(item, { x: 2, y: 2 }))?.label).toBe("Chair");
+    expect(isWalkable(main, 2, 2)).toBe(true);
+    expect(main.furniture).toEqual(source.floors[0].furniture);
+  });
+
   it("keeps distant edits disjoint, including on undo and redo", () => {
     const before = floor(plant), after = { ...before, furniture: [{ ...plant, x: 39, y: 29 }] };
     const cells = new Set([81, 1199]);
