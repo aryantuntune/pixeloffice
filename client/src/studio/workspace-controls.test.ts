@@ -3,6 +3,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { buildDefaultBuilding } from "@pixeloffice/shared";
 import { mountWorkspace } from "./workspace";
 import { HttpDraftStore } from "./draft-http";
+import { PlanSurface } from "./surface";
 
 let studio: ReturnType<typeof mountWorkspace>;
 const texture = vi.fn<() => HTMLCanvasElement | null>();
@@ -145,6 +146,34 @@ it("recovers only the current inspector sample when the floor bitmap returns", (
   expect(contexts.mock.contexts).not.toContain(current);
   expect(document.querySelector(".ms-selection canvas")).toBeNull();
   expect(studio.dirty).toBe(false);
+});
+
+it("keeps the current Add target with its placement preview until the user cancels", () => {
+  const redraw = vi.spyOn(PlanSurface.prototype, "refresh");
+  const canvas = find<HTMLCanvasElement>(".ms-stage canvas");
+  tool("add").click();
+  const desks = Array.from(document.querySelectorAll<HTMLButtonElement>(".ms-add-menu button"))
+    .find(button => button.querySelector("strong")?.textContent === "Desks");
+  desks!.click();
+  // JSDOM has no layout. The form accepts submission only while visible.
+  const form = find<HTMLFormElement>(".ms-placement form");
+  vi.spyOn(form, "getClientRects").mockReturnValue([new DOMRect()] as unknown as DOMRectList);
+  form.requestSubmit();
+  expect(document.activeElement).toBe(canvas);
+  const current = () => redraw.mock.calls.at(-1)?.[0];
+  const start = current()?.cursor;
+  expect(start).toBeDefined();
+  expect(current()?.placement?.boxes).toHaveLength(2);
+  canvas.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
+  const target = { x: start!.x + 1, y: start!.y };
+  expect(current()?.cursor).toEqual(target);
+  expect(current()?.placement?.boxes[0]).toMatchObject(target);
+  expect(studio.dirty).toBe(false);
+  escape(canvas);
+  expect(current()?.placement).toBeUndefined();
+  expect(document.activeElement).toBe(canvas);
+  expect(studio.dirty).toBe(false);
+  expect(fetch).not.toHaveBeenCalled();
 });
 
 it("keeps the plan focused through an inspected desk move and retains the save state after changing tools", () => {

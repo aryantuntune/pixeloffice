@@ -1,12 +1,14 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from "vitest";
 import * as launcher from "../ui/map-studio";
+import { tabSession } from "../auth/tab-session";
 import { bootStudio } from "./entry";
 
 afterEach(() => {
   vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
+  sessionStorage.clear();
   document.body.replaceChildren();
   document.body.classList.remove("studio-route");
 });
@@ -71,3 +73,45 @@ it("requires a successful management retry before reopening and closes Studio wh
   expect(open).toHaveBeenCalledTimes(1);
   expect(request.mock.calls.map(([url]) => new URL(url).pathname)).toEqual(Array(6).fill("/api/auth/config"));
 });
+
+it.each(["denied", "unsupported", "expired", "changed"])(
+  "keeps focus on the status when Retry disappears on %s", async result => {
+    vi.useFakeTimers();
+    document.body.innerHTML = '<div id="public-root"></div><div id="login-root"></div>';
+    const session = tabSession();
+    session.replace(null, "original");
+    const account = () => Response.json({
+      sub: "google:manager", email: "manager@example.invalid", name: "Manager", role: "admin",
+    });
+    const request = vi.fn()
+      .mockResolvedValueOnce(account())
+      .mockResolvedValueOnce(new Response(null, { status: 503 }))
+      .mockResolvedValueOnce(Response.json({
+        authRequired: true, providers: [], greythr: { enabled: result === "unsupported" },
+      }))
+      .mockImplementationOnce(async () => {
+        if (result === "denied") return new Response(null, { status: 403 });
+        if (result === "expired") return new Response(null, { status: 401 });
+        // The old owner's delayed success must not open an editor for the new owner.
+        if (result === "changed") session.replace("original", "successor");
+        return account();
+      });
+    vi.stubGlobal("fetch", request);
+    const launch = vi.spyOn(launcher, "createMapStudio");
+    bootStudio();
+    const card = document.querySelector<HTMLElement>(".studio-entry-card")!;
+    const status = card.querySelector('[role="status"]');
+    await vi.waitFor(() => expect(card.dataset.access).toBe("unavailable"));
+    const retry = card.querySelector("button")!;
+    expect(retry.textContent).toBe("Retry verification");
+    retry.focus();
+    retry.click();
+    expect(document.activeElement).toBe(status);
+    await vi.waitFor(() => expect(card.dataset.access).toBe(result));
+    expect(document.activeElement).toBe(status);
+    expect(card.textContent).not.toContain("Retry verification");
+    expect(session.read()).toBe(result === "changed" ? "successor" : "original");
+    expect(launch).not.toHaveBeenCalled();
+    expect(request).toHaveBeenCalledTimes(4);
+  },
+);

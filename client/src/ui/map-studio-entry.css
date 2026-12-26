@@ -80,7 +80,7 @@
   border-color: var(--po-evergreen);
 }
 .studio-entry-card:not([data-access="checking"]) .login-submit:first-child:hover { background: var(--po-deep); }
-.studio-entry-card button:focus-visible { outline: var(--po-focus); outline-offset: 2px; }
+.studio-entry-card :focus-visible { outline: var(--po-focus); outline-offset: 2px; }
 /* Keep the recovery message and its first action in view on a short screen.
    The two ways out can share a row without shrinking their touch targets. */
 @media (max-height: 480px) {

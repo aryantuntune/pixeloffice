@@ -85,13 +85,12 @@ export function bootStudio(): void {
     // Only follow a replaced action. Leave the editor or a new focus choice
     // alone, including when a background check finishes.
     if (!focused || (document.activeElement !== document.body && document.activeElement !== status)) return;
-    const buttons = Array.from(actions.querySelectorAll("button"));
-    const same = buttons.find(button => button.textContent === focused);
-    if (!same && state.kind === "checking") {
-      // Keep repeated Enter away from the office and sign-out actions.
-      pendingFocus = focused;
-      status.focus();
-    } else (same ?? buttons[0])?.focus();
+    const same = Array.from(actions.querySelectorAll("button")).find(button => button.textContent === focused);
+    if (same) return same.focus();
+    // A repeated Enter must never activate a different action. Remember the
+    // original choice only while the current verification is in progress.
+    if (state.kind === "checking") pendingFocus = focused;
+    status.focus();
   }
 
   function render(state: AccessState) {

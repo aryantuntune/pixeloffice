@@ -121,6 +121,57 @@ it("keeps the current edit visible on a manually zoomed plan only when a resize 
   view.destroy();
 });
 
+it("frames the active placement and its whole row on resize without changing the plan or scale", () => {
+  const { view, canvas, controls, resize, paint, ctx } = walkSurface();
+  controls.length = 0;
+  const floor = blankOffice("test", "Office", { name: "Lobby", width: 48, height: 34 }).floors[0];
+  const before = JSON.stringify(floor);
+  Object.assign(canvas, { clientWidth: 840, clientHeight: 606 });
+  view.setFloor(floor);
+  view.pan(-46, -31); // 16 px per tile, manual origin at (-10, 0).
+  const aim = { x: 21, y: 6 };
+  const boxes = [
+    { ...aim, w: 2, h: 1 }, { x: 21, y: 5, w: 1, h: 1 },
+    { x: 25, y: 6, w: 2, h: 1 }, { x: 25, y: 5, w: 1, h: 1 },
+  ];
+  const placement = { boxes, artwork: [], problem: null };
+  const guides = new Set<Guide>();
+  view.refresh({ placement, cursor: aim, guides });
+  function position(width: number, height: number) {
+    Object.assign(canvas, { clientWidth: width, clientHeight: height });
+    resize();
+    paint();
+    return ctx.translate.mock.calls.at(-1)!;
+  }
+  const tile = (x: number, y: number) => view.tileAt({ clientX: x, clientY: y } as MouseEvent);
+  expect(position(430, 220)).toEqual([-10, 0]);
+  // The anchor is visible here but the second desk would be cut off.
+  const shifted = position(366, 220);
+  expect(tile(143, 118)).toEqual(aim);
+  expect(tile(223, 102)).toEqual({ x: 26, y: 5 });
+  expect(position(430, 220)).toEqual(shifted);
+  position(214, 120);
+  expect(tile(67, 68)).toEqual(aim);
+  expect(tile(147, 52)).toEqual({ x: 26, y: 5 });
+  // A blocked room larger than the viewport still needs its current target.
+  const room = { x: 8, y: 3, w: 28, h: 20 };
+  view.refresh({ placement: { ...placement, boxes: [room], problem: "Blocked" }, cursor: room, guides });
+  position(214, 220);
+  expect(tile(107, 110)).toEqual({ x: 8, y: 3 });
+  expect(tile(123, 110)).toEqual({ x: 9, y: 3 });
+  // Moving by keyboard also reveals every box, even without a resize.
+  view.refresh({ placement, cursor: aim, guides });
+  view.reveal(aim);
+  expect(tile(67, 118)).toEqual(aim);
+  expect(tile(147, 102)).toEqual({ x: 26, y: 5 });
+  // An unfinished pointer rectangle has no active keyboard target to follow.
+  const current = position(214, 220);
+  view.refresh({ placement: { ...placement, boxes: [room] }, guides });
+  expect(position(210, 210)).toEqual(current);
+  expect(JSON.stringify(floor)).toBe(before);
+  view.destroy();
+});
+
 it.each(["zoom", "fit", "resize"])("discards the old pointer highlight after %s", transform => {
   const { view, canvas, resize, paint, ctx } = walkSurface();
   const floor = blankOffice("test", "Office", { name: "Lobby", width: 14, height: 8 }).floors[0];

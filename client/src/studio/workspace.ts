@@ -134,7 +134,7 @@ export function mountWorkspace(parent: HTMLElement, options: MapStudioOptions): 
     surface.refresh({
       selected: preview || aiming || wall ? undefined : selected,
       hovered: !preview && !picking() && mode === "select" ? hovered : undefined,
-      cursor: preview || aiming ? undefined : wall?.cursor ?? cursor, wall: wall?.view,
+      cursor: preview ? undefined : aiming ? aiming.point : wall?.cursor ?? cursor, wall: wall?.view,
       placement: aiming?.preview,
       ghost, blocked: !!blocked, marker: preview?.point, guides: visible, placed: link?.points,
     });
@@ -457,7 +457,9 @@ export function mountWorkspace(parent: HTMLElement, options: MapStudioOptions): 
         part("trip-step").textContent = placement.label;
         part("trip-step").title = placement.label;
         part<HTMLButtonElement>("trip-back").disabled = false;
-        aimAt(open === openRooms && edit ? placement.start : cursor ?? placement.start);
+        const point = open === openRooms && edit ? placement.start : cursor ?? placement.start;
+        aimAt(point);
+        surface.reveal(point);
         canvas.focus();
       },
     }, source, edit);

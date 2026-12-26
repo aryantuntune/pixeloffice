@@ -183,6 +183,19 @@ function footprint(item: Item): Box {
   return { x, y, w, h };
 }
 
+/** A row may extend in either direction from the target, including seats. */
+function placementBounds(point: TilePos, boxes: Box[]): Box {
+  let { x, y } = point;
+  let right = x + 1, bottom = y + 1;
+  for (const box of boxes) {
+    x = Math.min(x, box.x);
+    y = Math.min(y, box.y);
+    right = Math.max(right, box.x + box.w);
+    bottom = Math.max(bottom, box.y + box.h);
+  }
+  return { x, y, w: right - x, h: bottom - y };
+}
+
 export class PlanSurface {
   private readonly base = document.createElement("canvas");
   private readonly observer: ResizeObserver;
@@ -353,13 +366,15 @@ export class PlanSurface {
    * pan unless they would clip the current edit. Oversized rooms use the
    * chosen tile, and an in-progress move takes priority over its origin. */
   private frameEdit() {
-    const { marker, ghost, selected, cursor } = this.overlay;
-    const item = ghost ?? selected;
-    const point = ghost ?? cursor ?? selected;
+    const { marker, ghost, selected, cursor, placement } = this.overlay;
+    // A live placement takes priority. A rectangle being dragged has no
+    // keyboard cursor and should not pan away from the pointer.
+    const item = placement ? undefined : ghost ?? selected;
+    const point = placement ? cursor : ghost ?? cursor ?? selected;
     if (marker || !point || (item && item.floor !== this.floor)) return;
     const { clientWidth: w, clientHeight: h } = this.canvas;
     const t = this.tile;
-    const box = item && footprint(item);
+    const box = placement ? placementBounds(point, placement.boxes) : item && footprint(item);
     const target = box && box.w * t <= w && box.h * t <= h ? box : { ...point, w: 1, h: 1 };
     const x = this.left + target.x * t, y = this.top + target.y * t;
     if (x < 0 || y < 0 || x + target.w * t > w || y + target.h * t > h) {
@@ -373,6 +388,7 @@ export class PlanSurface {
       this.refresh();
       return;
     }
+    if (this.overlay.placement) return this.frameEdit();
     const x = this.left + (p.x + .5) * this.tile, y = this.top + (p.y + .5) * this.tile;
     const { clientWidth: w, clientHeight: h } = this.canvas;
     const edge = Math.min(50, this.tile);
