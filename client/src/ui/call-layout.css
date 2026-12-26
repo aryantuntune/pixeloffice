@@ -1,0 +1,208 @@
+/* All rectangles in the layout controller share this visible coordinate space.
+   Only an explicitly opened profile takes ownership of the background. */
+.call-surfaces {
+  position: fixed;
+  z-index: 58;
+  pointer-events: none;
+  left: calc(var(--call-x, 0px) + env(safe-area-inset-left, 0px) + 8px);
+  top: calc(var(--call-y, 0px) + env(safe-area-inset-top, 0px) + 8px);
+  width: max(0px, calc(var(--call-width, 100vw) - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px) - 16px));
+  height: max(0px, calc(var(--call-height, 100dvh) - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px) - 16px));
+  container-type: size;
+}
+.call-surfaces.is-obscured { visibility: hidden; }
+.call-surfaces.profile-open {
+  pointer-events: auto;
+  isolation: isolate;
+}
+.call-surfaces.profile-open::before {
+  content: "";
+  position: fixed;
+  inset: -8px;
+  background: rgb(6 12 22 / 24%);
+}
+.call-surfaces > :is(.profile-card, .call-root, .call-invitations) {
+  position: absolute;
+  inset: var(--panel-y, 0) auto auto var(--panel-x, 0);
+  max-width: 100%;
+  transform: none;
+}
+.call-surfaces > .profile-card {
+  animation: none;
+  width: min(276px, 100%);
+  max-height: 100%;
+  overscroll-behavior: contain;
+  overflow-wrap: anywhere;
+  scroll-padding-top: 48px;
+  background: var(--c-surface-1);
+}
+.call-surfaces .profile-head {
+  position: sticky;
+  top: -14px;
+  z-index: 1;
+  background: var(--c-surface-1);
+}
+.call-surfaces .profile-name { white-space: normal; }
+@container (max-height: 330px) {
+  .call-surfaces .profile-head { position: static; }
+  .call-surfaces > .profile-card { scroll-padding-top: 0; }
+}
+.call-surfaces .profile-close { min-width: 36px; min-height: 36px; }
+.call-surfaces .profile-wave-btn { min-height: 42px; line-height: 1.3; }
+.call-surfaces .profile-call-btn:enabled {
+  background: linear-gradient(180deg, #2b66c6, #2459b0);
+}
+/* The waiting explanation sits between the call choices and Wave.
+   Keep Wave primary when the call choices are unavailable. */
+.call-surfaces .profile-call-btns:has(:enabled) ~ .profile-wave-btn {
+  background: var(--c-surface-2);
+  border-color: var(--border);
+  margin-top: 8px;
+}
+.call-surfaces .profile-call-btns { flex-wrap: wrap; }
+.call-surfaces .profile-call-btn { flex: 1 1 90px; }
+.profile-call-status {
+  width: 100%;
+  padding: 10px 6px;
+  text-align: center;
+  background: var(--c-surface-2);
+  color: #bdebd6;
+  border-radius: var(--r-sm);
+  font-size: 13px;
+  line-height: 1.4;
+}
+.call-surfaces :is(button, [tabindex="-1"]):focus-visible {
+  outline: 2px solid white;
+  outline-offset: 2px;
+}
+.call-surfaces > .call-invitations {
+  width: min(390px, var(--offer-width, 100%));
+  max-height: min(380px, var(--inbox-height, 100%));
+}
+.call-surfaces > .call-root { width: max-content; }
+.call-surfaces .call-panel {
+  width: var(--dock-width, auto);
+  min-width: min(320px, var(--call-room-width, 100cqw));
+  max-width: min(var(--dock-width, 480px), var(--call-room-width, 100cqw));
+  max-height: var(--dock-height, 100cqh);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  transition: none;
+}
+.call-surfaces .call-panel.is-theater {
+  width: min(760px, var(--call-room-width, 100cqw));
+  max-width: var(--call-room-width, 100cqw);
+}
+.call-surfaces .call-panel-header,
+.call-surfaces .call-resize-handle { touch-action: none; }
+.call-surfaces .call-panel-header,
+.call-surfaces .call-controls { flex: none; }
+.call-surfaces .call-tiles { min-height: 0; }
+.call-surfaces .call-tile[hidden],
+.call-surfaces .is-theater .call-resize-handle { display: none; }
+.call-surfaces .call-controls { position: sticky; bottom: 0; }
+.call-surfaces .call-btn { min-width: 0; overflow-wrap: anywhere; }
+
+@container (max-width: 390px) {
+  .call-surfaces .call-panel { padding: 10px; }
+  .call-surfaces .call-controls { gap: 5px; }
+  .call-surfaces .call-controls .call-btn {
+    padding: 7px;
+    min-height: 42px;
+    line-height: 1.25;
+    white-space: normal;
+  }
+  .call-surfaces .call-panel-tool-btn { width: 36px; height: 36px; }
+}
+
+/* The compact stack uses the existing dock controls, inbox and profile.
+   Its scroll regions are independent so that Leave stays at hand. */
+.call-surfaces.is-stacked {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  align-items: center;
+  gap: 8px;
+}
+.call-surfaces.is-stacked > :is(.profile-card, .call-invitations, .call-root) {
+  position: relative;
+  inset: auto;
+  max-height: 100%;
+  min-height: 0;
+  width: min(390px, 100%);
+}
+.call-surfaces.is-stacked > .profile-card { order: 1; }
+.call-surfaces.is-stacked > .call-invitations { order: 2; }
+.call-surfaces.is-stacked > .call-root { order: 3; }
+/* Short landscape screens can keep the incoming decision next to the
+   profile, with a single common row of real safety controls below. */
+.call-surfaces.is-stacked.split-choices {
+  display: grid;
+  grid-template-columns: minmax(0, 276px) minmax(0, 390px);
+  grid-template-rows: minmax(0, max-content) auto;
+  justify-items: center;
+  align-content: center;
+}
+.call-surfaces.is-stacked.split-choices > .call-root { grid-column: 1 / -1; }
+.call-surfaces.is-stacked .call-panel {
+  width: 100%;
+  min-height: 0;
+  min-width: 0;
+}
+.call-surfaces.is-stacked .call-resize-handle { display: none; }
+.call-surfaces.is-stacked .call-panel-header { cursor: auto; }
+.call-surfaces.profile-open.is-stacked .call-root { flex-shrink: 0; }
+.call-surfaces.profile-open.is-stacked .call-panel { padding: 10px; }
+.call-surfaces:is(.profile-open.is-stacked, .controls-only) :is(.call-tiles, .call-resize-handle, .call-panel-header) {
+  display: none;
+}
+.call-surfaces:is(.profile-open.is-stacked, .controls-only) .call-controls { margin-top: 0; }
+.call-surfaces.controls-only .call-panel { padding: 2px 6px; }
+.call-surfaces.controls-only .call-controls { gap: 4px; }
+.call-surfaces.controls-only .call-btn {
+  padding: 5px;
+  min-height: 42px;
+  line-height: 1.2;
+  white-space: normal;
+}
+.call-surfaces.narrow-strip .call-panel { padding: 1px; }
+.call-surfaces.narrow-strip .call-controls {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 2px;
+}
+.call-surfaces.narrow-strip .call-controls .call-btn {
+  padding: 0;
+  font-size: 12px;
+  line-height: 1.1;
+  margin: 0;
+}
+.call-surfaces.narrow-strip .call-btn-hangup:nth-child(3) { grid-column: 1 / -1; }
+.call-surfaces.narrow-strip .call-ring { padding: 4px 6px; }
+.call-surfaces.narrow-strip .call-ring-btns .call-btn {
+  flex: 1 1 100%;
+  min-height: 28px;
+  font-size: 12px;
+  padding: 2px;
+}
+
+/* The visible height can be much smaller than the layout viewport with
+   safe insets or the keyboard open. Keep a whole incoming choice visible. */
+@container (max-height: 240px) {
+  .call-surfaces.profile-open.is-stacked .call-panel { padding-block: 2px; }
+  .call-surfaces.profile-open.is-stacked .profile-card { padding-block: 4px; }
+}
+@container (max-height: 190px) {
+  .call-surfaces.profile-open.is-stacked > .call-invitations:has(.call-ring) { min-height: min(38px, 28cqh); }
+  .call-surfaces.profile-open.is-stacked :is(.call-btn, .profile-wave-btn) {
+    padding-block: 2px;
+    min-height: 34px;
+    line-height: 1.1;
+  }
+}
+
+/* Only a present compact call can borrow space from the scrollable drawer.
+   Retain the HUD's safe top, lower inset, and native scrolling. */
+#hud-root.compact-office:has(.call-surfaces.with-team) .hud-sidebar {
+  max-height: min(var(--call-team-height, 100%), max(0px, calc(100% - var(--compact-team-top, 64px) - 8px)));
+}

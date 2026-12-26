@@ -1,0 +1,109 @@
+import { intersectRect, rectHeight, rectWidth, safePlayRect, type PlayRect } from "./office-viewport";
+
+interface Size { width: number; height: number }
+interface Position { left: number; top: number }
+
+/** Only clamp the effective position. A drag preference survives temporary
+ * keyboard, zoom and orientation changes in layout-viewport coordinates. */
+export function boundedCallRect(view: PlayRect, size: Size, position: Position): PlayRect | null {
+  const { width, height } = size;
+  if (!(width > 0 && height > 0 && width <= rectWidth(view) && height <= rectHeight(view))) return null;
+  const left = Math.max(view.left, Math.min(position.left, view.right - width));
+  const top = Math.max(view.top, Math.min(position.top, view.bottom - height));
+  return { left, top, right: left + width, bottom: top + height };
+}
+
+interface CompactControls {
+  toggle?: PlayRect;
+  drawer?: PlayRect;
+  map?: PlayRect;
+  mapButton?: PlayRect;
+  chat?: PlayRect;
+  cards?: PlayRect;
+}
+
+/** Keep the path to another profile usable while a second call rings.
+ * The drawer scrolls on its own. Its cap must depend on the available
+ * space, never its previous (possibly constrained) height. */
+export function compactCallSpace(
+  bounds: PlayRect, controls: CompactControls, active: boolean, incoming: boolean,
+): { area: PlayRect; teamHeight?: number; offerArea?: PlayRect } {
+  const { toggle, drawer, map, mapButton, chat, cards } = controls;
+  const gap = 4;
+  const area = { left: bounds.left, right: bounds.right, bottom: bounds.bottom,
+    top: toggle ? Math.max(bounds.top, toggle.bottom + gap) : bounds.top };
+  const minWidth = Math.min(220, rectWidth(bounds));
+  const minHeight = active && incoming ? 100 : 48; // 42px actions, borders, padding and a gap
+  if (drawer) {
+    const side = { ...area, right: drawer.left - gap };
+    if (rectWidth(side) >= minWidth) {
+      if (chat && chat.top - gap - side.top >= minHeight) side.bottom = chat.top - gap;
+      return { area: side };
+    }
+    const above = Math.min(drawer.top, toggle?.top ?? drawer.top) - gap;
+    if (above - bounds.top >= minHeight) return { area: { ...area, top: bounds.top, bottom: above } };
+    // Keep a complete 44px roster action, scroll padding and focus outline.
+    const reserve = (active ? 48 : 0) + (incoming ? 184 : 0) + (active && incoming ? gap : 0);
+    const bottom = chat && chat.top - 2 * gap - drawer.top >= reserve + 68 ? chat.top - gap : bounds.bottom;
+    const teamHeight = Math.max(68, bottom - drawer.top - reserve - gap);
+    const top = Math.min(drawer.bottom, drawer.top + teamHeight) + gap;
+    return { area: { ...area, top, bottom }, teamHeight };
+  }
+
+  const play = chat && chat.top - gap - area.top >= minHeight ? { ...area, bottom: chat.top - gap } : area;
+  // Two columns leave the editor usable when even the compact controls and
+  // an incoming decision cannot stack between the toolbar and chat.
+  if (active && incoming && chat && mapButton && chat.top - gap - area.top < minHeight) {
+    const strip = { ...area, right: Math.min(area.left + 124, mapButton.left - gap), bottom: chat.top - gap };
+    const offerArea = { ...area, left: strip.right + gap, bottom: mapButton.top - 2 };
+    if (rectWidth(strip) >= 120 && rectHeight(strip) >= 90 && rectWidth(offerArea) >= 156 && rectHeight(offerArea) >= 32) {
+      return { area: strip, offerArea };
+    }
+  }
+  // Prefer a clear Map and optional cards. If the map fills the screen,
+  // protect its collapse button even when the remaining map must scroll behind the call.
+  for (const obstacles of [[map, cards], [mapButton ?? map]]) {
+    const visible = obstacles.filter((r): r is PlayRect => !!r);
+    if (!visible.length) return { area: play };
+    const free = safePlayRect(play, visible, minHeight, gap);
+    if (free && rectWidth(free) >= minWidth && rectHeight(free) >= minHeight) return { area: free };
+  }
+  if (mapButton) {
+    const above = { ...area, bottom: mapButton.top - gap };
+    if (rectHeight(above) >= minHeight) return { area: above };
+    // In a very short landscape window two rows of media buttons can fit
+    // beside Map. Placing the camera button below it would cover the editor.
+    const side = { ...play, right: mapButton.left - gap };
+    if (active && !incoming && rectWidth(side) >= 120 && rectHeight(side) >= 90) return { area: side };
+    const below = { ...area, top: mapButton.bottom + gap };
+    if (rectHeight(below) >= minHeight) return { area: below };
+  }
+  return { area: play };
+}
+
+/** Try logical sides, then above/below. The dock and the inbox may move
+ * independently, so include corners formed by two different surfaces. */
+export function fitCallCard(
+  view: PlayRect, size: Size, obstacles: readonly PlayRect[], rtl = false,
+): PlayRect | null {
+  const middle = {
+    left: (view.left + view.right - size.width) / 2,
+    top: (view.top + view.bottom - size.height) / 2,
+  };
+  const gap = 12;
+  const reserved = obstacles.map(b => ({
+    left: b.left - gap, right: b.right + gap, top: b.top - gap, bottom: b.bottom + gap,
+  }));
+  const xs = reserved.flatMap(b => {
+    const sides = [b.left - size.width, b.right];
+    return rtl ? sides.reverse() : sides;
+  });
+  const ys = reserved.flatMap(b => [b.top - size.height, b.bottom]);
+  for (const top of [middle.top, ...ys]) {
+    for (const left of top === middle.top ? [...xs, middle.left] : [middle.left, ...xs]) {
+      const fit = boundedCallRect(view, size, { left, top });
+      if (fit && !reserved.some(b => intersectRect(fit, b))) return fit;
+    }
+  }
+  return null;
+}
