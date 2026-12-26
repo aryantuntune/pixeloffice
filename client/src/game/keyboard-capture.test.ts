@@ -13,7 +13,7 @@ const KeyboardManager = load("phaser/src/input/keyboard/KeyboardManager");
 const KeyboardPlugin = load("phaser/src/input/keyboard/KeyboardPlugin");
 vi.mock("phaser", () => ({ default: {
   Scene: class {},
-  Core: { Events: { HIDDEN: "hidden", VISIBLE: "visible" } },
+  Core: { Events: { BLUR: "blur", HIDDEN: "hidden", VISIBLE: "visible" } },
   Scenes: { Events: { PRE_RENDER: "render", SHUTDOWN: "shutdown", DESTROY: "destroy" } },
   Cameras: { Scene2D: { Events: { PRE_RENDER: "camera" } } },
   Input: { Keyboard: { KeyCodes: { SPACE: 32, E: 69 } } },
@@ -30,7 +30,7 @@ function setup() {
   const camera = Object.assign(new EventEmitter(), { setZoom: vi.fn(), setBackgroundColor: vi.fn() });
   Object.assign(scene, {
     cameras: { main: camera }, input: { keyboard }, events: new SceneEvents(), game: { events: new SceneEvents() },
-    add: { graphics: vi.fn(), container: () => ({ setDepth: vi.fn().mockReturnThis(), setVisible: vi.fn() }) },
+    add: { graphics: vi.fn(), container: () => ({ setDepth: vi.fn().mockReturnThis(), setVisible: vi.fn(), destroy: vi.fn() }) },
   });
   scene.setFloorPending(true);
   scene.create();
@@ -126,6 +126,58 @@ it("keeps a second fresh direction independent and ignores peer corrections", ()
   expect(scene["pollDirection"]()).toBe("right");
 });
 
+it.each(["blur", "hidden", "visible", "floor", "lock"])(
+  "starts a fresh same-direction hold between frames after %s",
+  edge => {
+    const { scene, keyboard } = setup();
+    scene.setFloorPending(false);
+    const right = keyboard.keys[39], output = scene["moveOutput"];
+    right.onDown({ repeat: false });
+    expect(output.turnBlocked(2, 3, "right")).toBe(true);
+    expect(output.turnBlocked(2, 3, "right")).toBe(false);
+    if (edge === "floor") {
+      scene.setFloorPending(true);
+      scene.setFloorPending(false);
+    } else if (edge === "lock") {
+      scene.setInputLocked(true);
+      scene.setInputLocked(false);
+    } else scene.game.events.emit(edge);
+    // The previous physical release can happen off-page. There is no
+    // intervening update, keyup or repeated event to clear the old hold.
+    right.onDown({ repeat: false });
+    expect(scene["pollDirection"]()).toBe("right");
+    expect(output.turnBlocked(2, 3, "right")).toBe(true);
+    expect(output.turnBlocked(2, 3, "right")).toBe(false);
+  },
+);
+
+it("settles a completed step once on blur even if the next press precedes a render", () => {
+  const { scene, keyboard } = setup();
+  scene.setFloorPending(false);
+  const right = keyboard.keys[39], onLocalMove = vi.fn();
+  Object.assign(scene, { selfId: "self", cb: { onLocalMove }, applyFacing: vi.fn() });
+  scene["avatars"].set("self", { snap: { x: 2, y: 3, dir: "right" }, walking: false } as never);
+  right.onDown({ repeat: false });
+  scene["moveOutput"].commitStep("right");
+  scene.game.events.emit("blur");
+  expect(onLocalMove.mock.calls).toEqual([[2, 3, "right", false]]);
+  scene.game.events.emit("hidden");
+  scene.game.events.emit("visible");
+  right.onDown({ repeat: true });
+  expect(scene["pollDirection"]()).toBeNull();
+  right.onDown({ repeat: false });
+  expect(scene["pollDirection"]()).toBe("right");
+  expect(onLocalMove).toHaveBeenCalledOnce();
+});
+
+it("filters a stale repeat before any movement observer reads the new press", () => {
+  const { scene, keyboard } = setup();
+  scene.setFloorPending(false);
+  const observe = vi.spyOn(scene["moveOutput"], "observe");
+  keyboard.keys[39].onDown({ repeat: true });
+  expect(observe.mock.calls).toEqual([[null]]);
+});
+
 it.each(["shutdown", "destroy"])("releases holds on visibility change and detaches on %s", end => {
   const { scene, keyboard } = setup();
   const e = keyboard.keys[69];
@@ -137,6 +189,7 @@ it.each(["shutdown", "destroy"])("releases holds on visibility change and detach
   e.onDown({ repeat: true });
   expect(justDown(e)).toBe(false);
   scene.events.emit(end);
+  expect(scene.game.events.listenerCount("blur")).toBe(0);
   expect(scene.game.events.listenerCount("hidden")).toBe(0);
   expect(scene.game.events.listenerCount("visible")).toBe(0);
   for (const code of officeKeys) expect(keyboard.keys[code].listenerCount("down")).toBe(0);
