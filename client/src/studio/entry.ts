@@ -3,6 +3,7 @@ import { createMapStudio, type StudioLauncher } from "../ui/map-studio";
 import { tabSession } from "../auth/tab-session";
 import { serverHttpBase } from "../net/http-base";
 import { ManagementAccess, verifyManagement, type AccessState } from "./access";
+import "../ui/map-studio-entry.css";
 
 const messages = {
   checking: "Checking management access…",
@@ -27,21 +28,26 @@ export function bootStudio(): void {
 
   const card = document.createElement("section");
   card.className = "login-card studio-entry-card";
+  const brand = document.createElement("div");
+  brand.className = "po-brand";
+  brand.innerHTML = '<span class="po-mark" aria-hidden="true"></span>Pixel Office';
   const title = document.createElement("h1");
   title.className = "login-title";
   title.textContent = "Map Studio";
   const status = document.createElement("p");
   status.className = "login-subtitle";
   status.setAttribute("role", "status");
+  status.tabIndex = -1;
   const actions = document.createElement("div");
   actions.className = "login-form";
-  card.append(title, status, actions);
+  card.append(brand, title, status, actions);
   parent.append(card);
 
   let editor: StudioLauncher | undefined;
   let gate: ManagementAccess | undefined;
   let token: string | null = null;
   let reopen = true;
+  let pendingFocus: string | undefined;
 
   const button = (label: string, action: () => void, secondary = false) => {
     const el = document.createElement("button");
@@ -53,6 +59,7 @@ export function bootStudio(): void {
   };
 
   function clear() {
+    pendingFocus = undefined;
     gate?.dispose();
     gate = undefined;
     editor?.destroy();
@@ -70,6 +77,24 @@ export function bootStudio(): void {
   }
 
   function show(state: AccessState) {
+    const active = document.activeElement;
+    const focused = active === status ? pendingFocus :
+      active?.parentElement === actions ? active.textContent : undefined;
+    pendingFocus = undefined;
+    render(state);
+    // Only follow a replaced action. Leave the editor or a new focus choice
+    // alone, including when a background check finishes.
+    if (!focused || (document.activeElement !== document.body && document.activeElement !== status)) return;
+    const same = Array.from(actions.querySelectorAll("button")).find(button => button.textContent === focused);
+    if (same) return same.focus();
+    // A repeated Enter must never activate a different action. Remember the
+    // original choice only while the current verification is in progress.
+    if (state.kind === "checking") pendingFocus = focused;
+    status.focus();
+  }
+
+  function render(state: AccessState) {
+    card.dataset.access = state.kind;
     status.textContent = messages[state.kind];
     actions.replaceChildren();
     parent.hidden = false;

@@ -17,6 +17,7 @@ interface Actions {
   mode(): "select" | "pan" | "place" | "preview" | "draw";
   draw(origin: TilePos, end: TilePos, done: boolean): void;
   hit(point: TilePos): Item | undefined;
+  highlight(point?: TilePos): void;
   hover(point: TilePos, dragged?: Item): void;
   select(point: TilePos): void;
   drop(item: Item, point: TilePos): void;
@@ -43,6 +44,7 @@ export function bindPointer(view: PlanSurface, action: Actions) {
   }
   canvas.onpointerdown = e => {
     if (!e.isPrimary || gesture || e.button > 1) return;
+    action.highlight();
     canvas.focus({ preventScroll: true });
     const point = view.tileAt(e);
     const mode = action.mode();
@@ -57,7 +59,9 @@ export function bindPointer(view: PlanSurface, action: Actions) {
     const g = gesture;
     const point = view.tileAt(e);
     if (!g) {
-      if (e.isPrimary) action.hover(point, action.mode() === "place" ? action.hit(point) : undefined);
+      if (e.isPrimary && action.mode() === "select") {
+        if (e.pointerType !== "touch") action.highlight(point);
+      } else if (e.isPrimary) action.hover(point, action.mode() === "place" ? action.hit(point) : undefined);
       return;
     }
     if (e.pointerId !== g.id) return;
@@ -80,8 +84,10 @@ export function bindPointer(view: PlanSurface, action: Actions) {
   canvas.onpointercancel = canvas.onlostpointercapture = e => {
     if (e.pointerId === gesture?.id) cancel();
   };
+  canvas.onpointerleave = () => action.highlight();
   canvas.onwheel = e => {
     if (gesture || e.ctrlKey || e.metaKey) return;
+    action.highlight();
     e.preventDefault();
     const b = canvas.getBoundingClientRect();
     view.zoom(e.deltaY < 0, e.clientX - b.left, e.clientY - b.top);

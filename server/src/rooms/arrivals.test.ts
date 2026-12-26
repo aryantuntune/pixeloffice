@@ -2,9 +2,12 @@ import { ErrorCode, type Client } from "colyseus";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   buildDefaultBuilding, FloorNavigation, PresenceState, S2C,
-  type Building, type Floor, type MeetingInfo, type PlayerSnapshot, type TilePos,
+  type Building, type Floor, type MeetingInfo, type PlayerSnapshot, type TilePos, type WelcomePayload,
 } from "@pixeloffice/shared";
+import { Store } from "../../../client/src/ui/state";
 import { container, initContainer } from "../container";
+import { CompositeCalendarAdapter } from "../integrations/calendar/composite-calendar.adapter";
+import { MockCalendarAdapter } from "../integrations/calendar/mock-calendar.adapter";
 import { indexFloors } from "../maps/office-floors";
 import { OfficeRoom } from "./office.room";
 
@@ -62,8 +65,9 @@ describe("office admission, crossings and explicit seating", () => {
     await room.onJoin(client, profile);
     room.clock.tick();
     expect(send).toHaveBeenCalledWith(S2C.WELCOME, expect.objectContaining({ confirmsMeetingSeats: true }));
+    const welcome: WelcomePayload = send.mock.calls.find(([type]) => type === S2C.WELCOME)![1];
     send.mockClear();
-    return { client, send, snap: room["players"].get(id)! };
+    return { client, send, welcome, snap: room["players"].get(id)! };
   }
 
   function occupy(floor: Floor, pos: TilePos, id = "ambient") {
@@ -166,6 +170,222 @@ describe("office admission, crossings and explicit seating", () => {
     expect(Math.abs(snap.x - target.x) + Math.abs(snap.y - target.y)).toBe(1);
     expect(new FloorNavigation(middle).canStand(snap.x, snap.y)).toBe(true);
     expect(send.mock.calls.filter(([type]) => type === S2C.FLOOR_CHANGED)).toHaveLength(1);
+  });
+
+  it.each(["leave", "same", "empty", "replacement"] as const)(
+    "keeps an accepted seat through a calendar outage, then reconciles %s without automatic movement",
+    async result => {
+      activate(plan);
+      const invite = meeting("Cabin NW");
+      const request = { meetingId: invite.id, roomName: invite.roomName };
+      const prior = container.calendar.readCurrentMeeting;
+      let available = true;
+      let current: MeetingInfo | null = invite;
+      container.calendar.readCurrentMeeting = () => available
+        ? { meeting: current, freshness: "fresh" }
+        : { meeting: null, freshness: "unknown" };
+      try {
+        const { client, snap, send } = await join();
+        const home = { floorId: snap.floorId, x: snap.x, y: snap.y };
+        room["handleJoinMeeting"](client, request);
+        const seat = { floorId: snap.floorId, x: snap.x, y: snap.y };
+        const held = () => room["meetingSlots"].spaceFor(client.sessionId);
+        expect(held()).toBe(invite.id);
+        expect(seat.floorId).toBe(middle.id);
+        send.mockClear();
+
+        available = false;
+        const tick = () => container.presence.tick(Date.now());
+        tick();
+        tick();
+        const messages = (kind: string) => send.mock.calls.filter(([key]) => key === kind).map(([, data]) => data);
+        const uncertain = { meetingId: invite.id, unconfirmed: true };
+        expect(messages(S2C.MEETING_ENDED)).toEqual([uncertain]);
+        expect(held()).toBe(invite.id);
+        expect(snap).toMatchObject(seat);
+        expect(container.presence.meetingForJoin(client.sessionId, request, Date.now())).toBeNull();
+        expect(messages(S2C.FLOOR_CHANGED)).toHaveLength(0);
+        if (result === "leave") {
+          room["handleLeaveMeeting"](client, invite.id);
+          expect(messages(S2C.MEETING_SEAT)).toEqual([{ meetingId: invite.id, joined: false }]);
+          expect(held()).toBeUndefined();
+          expect(snap).toMatchObject(home);
+          send.mockClear();
+          room["handleJoinMeeting"](client, request);
+          expect(held()).toBeUndefined();
+        }
+        if (result === "empty") current = null;
+        if (result === "replacement") current = { ...invite, id: "next", roomName: "Meeting Room A" };
+        available = true;
+        tick();
+        tick();
+        if (result === "empty") {
+          expect(messages(S2C.MEETING_ENDED)).toEqual([uncertain, { meetingId: invite.id }]);
+          expect(messages(S2C.MEETING_STARTED)).toHaveLength(0);
+        } else {
+          expect(messages(S2C.MEETING_STARTED)).toEqual([{ meeting: current }]);
+        }
+        expect(held()).toBe(result === "same" ? invite.id : undefined);
+        expect(snap).toMatchObject(result === "leave" ? home : seat);
+        expect(messages(S2C.MEETING_SEAT)).toHaveLength(0);
+        expect(messages(S2C.PLAYER_TELEPORTED)).toHaveLength(0);
+        expect(messages(S2C.FLOOR_CHANGED)).toHaveLength(0);
+      } finally {
+        if (prior) container.calendar.readCurrentMeeting = prior;
+        else delete container.calendar.readCurrentMeeting;
+      }
+    },
+  );
+
+  it.each([true, false])(
+    "confirms a local meeting end during a Google outage without moving the player (joined=%s)",
+    async joined => {
+      activate(plan);
+      const local = new MockCalendarAdapter();
+      const invite = local.createMeeting({
+        title: "Local planning", startsInMinutes: 0, durationMinutes: 1, roomName: "Cabin NW",
+      }, Date.now() - 1000);
+      let outage = false;
+      const combined = new CompositeCalendarAdapter({
+        getCurrentMeeting: () => null,
+        getUpcomingMeetings: () => [],
+        readCurrentMeeting: () => ({ meeting: null, freshness: outage ? "unknown" : "fresh" }),
+      }, local);
+      const prior = container.calendar.readCurrentMeeting;
+      container.calendar.readCurrentMeeting = combined.readCurrentMeeting.bind(combined);
+      try {
+        const { client, snap, send, welcome } = await join();
+        const request = { meetingId: welcome.meeting!.id, roomName: invite.roomName };
+        if (joined) room["handleJoinMeeting"](client, request);
+        const position = { floorId: snap.floorId, x: snap.x, y: snap.y };
+        const held = () => room["meetingSlots"].spaceFor(client.sessionId);
+        send.mockClear();
+        outage = true;
+        container.presence.tick(invite.endTime - 1);
+        expect(held()).toBe(joined ? request.meetingId : undefined);
+        expect(container.presence.meetingForJoin(client.sessionId, request, invite.endTime - 1)).toEqual(welcome.meeting);
+        expect(send).not.toHaveBeenCalledWith(S2C.MEETING_ENDED, expect.anything());
+
+        container.presence.tick(invite.endTime);
+        container.presence.tick(invite.endTime + 1);
+        expect(send.mock.calls.filter(([kind]) => kind === S2C.MEETING_ENDED)).toEqual([
+          [S2C.MEETING_ENDED, { meetingId: request.meetingId }],
+        ]);
+        expect(held()).toBeUndefined();
+        expect(container.presence.meetingForJoin(client.sessionId, request, invite.endTime)).toBeNull();
+        expect(snap).toMatchObject({ ...position, presence: PresenceState.UNKNOWN, source: "SYSTEM" });
+        for (const message of [S2C.MEETING_STARTED, S2C.MEETING_SEAT, S2C.PLAYER_TELEPORTED, S2C.FLOOR_CHANGED]) {
+          expect(send).not.toHaveBeenCalledWith(message, expect.anything());
+        }
+      } finally {
+        if (prior) container.calendar.readCurrentMeeting = prior;
+        else delete container.calendar.readCurrentMeeting;
+      }
+    },
+  );
+
+  it.each(["Join", "Leave", "ID-less Leave"] as const)(
+    "rejects a delayed %s when another calendar reuses the same ID, room and floor",
+    async delayed => {
+      activate(plan);
+      const local = new MockCalendarAdapter();
+      const second = local.createMeeting({
+        title: "Second", startsInMinutes: 0, durationMinutes: 2, roomName: "Cabin NW", roomFloorId: middle.id,
+      }, Date.now() - 1000);
+      const first = { ...second, title: "First" };
+      let current: MeetingInfo | null = first;
+      const combined = new CompositeCalendarAdapter({
+        getCurrentMeeting: () => current,
+        getUpcomingMeetings: () => [],
+        readCurrentMeeting: () => ({ meeting: current, freshness: current ? "fresh" : "unknown" }),
+      }, local);
+      const prior = container.calendar.readCurrentMeeting;
+      container.calendar.readCurrentMeeting = combined.readCurrentMeeting.bind(combined);
+      try {
+        const { client, snap, send, welcome } = await join();
+        const store = new Store(client.sessionId);
+        store.welcome(welcome);
+        const position = () => ({ floorId: snap.floorId, x: snap.x, y: snap.y });
+        const home = position();
+        const held = () => room["meetingSlots"].spaceFor(client.sessionId);
+        const mark = vi.spyOn(container.presence, "markMeetingJoined");
+        const click = () => {
+          const { id: meetingId, roomName, roomFloorId } = store.get().myMeeting!;
+          return { meetingId, roomName, roomFloorId };
+        };
+        // Hold just the private server-to-client messages until delivery.
+        const deliver = () => {
+          for (const [type, data] of send.mock.calls) {
+            if (type === S2C.MEETING_STARTED) store.setMeeting(data.meeting);
+            if (type === S2C.MEETING_ENDED) store.clearMeeting(data.meetingId, data.unconfirmed);
+            if (type === S2C.MEETING_SEAT) store.setMeetingSeat(data.meetingId, data.joined);
+          }
+          send.mockClear();
+        };
+        const old = click();
+        if (delayed !== "Join") {
+          room["handleJoinMeeting"](client, old);
+          deliver();
+          expect(store.get().joinedMeetingId).toBe(old.meetingId);
+        }
+        current = null;
+        container.presence.tick(Date.now());
+        expect(held()).toBeUndefined();
+        expect(store.get().myMeeting?.title).toBe("First");
+        const leave = store.get().joinedMeetingId;
+        if (delayed === "Join") {
+          room["handleJoinMeeting"](client, click());
+          expect(position()).toEqual(home);
+          expect(mark).not.toHaveBeenCalled();
+          expect(held()).toBeUndefined();
+          expect(snap.presence).toBe(PresenceState.UNKNOWN);
+        }
+        deliver();
+        expect(store.get().myMeeting?.title).toBe("Second");
+        expect(store.get().joinedMeeting).toBe(false);
+        const next = click();
+        room["handleJoinMeeting"](client, next);
+        deliver();
+        expect(store.get().joinedMeetingId).toBe(next.meetingId);
+        const seated = position();
+        expect(seated.floorId).toBe(middle.id);
+        if (delayed !== "Join") {
+          room["handleLeaveMeeting"](client, delayed === "Leave" ? leave! : undefined);
+          expect(held()).toBe(next.meetingId);
+          expect(position()).toEqual(seated);
+          expect(send).not.toHaveBeenCalled();
+        }
+        expect(next.meetingId).not.toBe(old.meetingId);
+        room["handleLeaveMeeting"](client, next.meetingId);
+        deliver();
+        expect(position()).toEqual(home);
+        expect(store.get().joinedMeeting).toBe(false);
+      } finally {
+        if (prior) container.calendar.readCurrentMeeting = prior;
+        else delete container.calendar.readCurrentMeeting;
+      }
+    },
+  );
+
+  it("confirms the seat before a same-tick calendar failure withdraws the offer", async () => {
+    activate(plan);
+    const current = meeting("Cabin NW");
+    const prior = container.calendar.readCurrentMeeting;
+    container.calendar.readCurrentMeeting = () => room["meetingSlots"].spaceFor("player")
+      ? { meeting: null, freshness: "unknown" }
+      : { meeting: current, freshness: "fresh" };
+    try {
+      const { client, send } = await join();
+      room["handleJoinMeeting"](client, { meetingId: current.id, roomName: current.roomName });
+      expect(send.mock.calls.filter(([kind]) => kind === S2C.MEETING_SEAT || kind === S2C.MEETING_ENDED)).toEqual([
+        [S2C.MEETING_SEAT, { meetingId: current.id, joined: true }],
+        [S2C.MEETING_ENDED, { meetingId: current.id, unconfirmed: true }],
+      ]);
+      expect(room["meetingSlots"].spaceFor(client.sessionId)).toBe(current.id);
+    } finally {
+      if (prior) container.calendar.readCurrentMeeting = prior;
+      else delete container.calendar.readCurrentMeeting;
+    }
   });
 
   it("keeps the original home floor, rechecks a claimed seat and ignores a stale Leave", async () => {

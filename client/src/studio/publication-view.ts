@@ -14,7 +14,7 @@ export function publicationControls(
   if (retry) {
     block.append(element("h3", "Publication unconfirmed"),
       element("p", publisher.retryNotice(list)));
-  }
+  } else block.append(element("h3", "Live publication"));
   if (reason) block.append(element("p", reason));
   else block.append(button(retry ? "Review retry" : "Review publication", review));
   if (retry) {
