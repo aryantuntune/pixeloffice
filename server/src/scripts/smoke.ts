@@ -8,6 +8,7 @@
 
 import "../load-env";
 import { runSmokeCli, type SmokeSteps } from "./smoke-runner";
+import { assertOfficeOnly, createdAndObserved, StepTimeout, waitFor } from "./smoke-observations";
 import { JwtService } from "../auth/jwt.service";
 
 import { Client, type Room } from "colyseus.js";
@@ -35,35 +36,9 @@ import {
 
 const ENDPOINT = `ws://localhost:${DEFAULT_SERVER_PORT}`;
 const HTTP = `http://localhost:${DEFAULT_SERVER_PORT}`;
-class StepTimeout extends Error {}
 // Only local timeout descriptions are safe to print; transport errors may contain URLs or tokens.
 function failureDetail(error: unknown): string {
   return error instanceof StepTimeout ? error.message : "request or assertion failed";
-}
-
-/** Resolve when `predicate` returns truthy, else reject after `timeoutMs`. */
-function waitFor<T>(
-  describe: string,
-  poll: () => T | undefined,
-  timeoutMs = 7000,
-): Promise<T> {
-  return new Promise((resolve, reject) => {
-    const start = Date.now();
-    const tick = () => {
-      let v: T | undefined;
-      try { v = poll(); } catch (error) { reject(error); return; }
-      if (v !== undefined && v !== null && v !== false) {
-        resolve(v as T);
-        return;
-      }
-      if (Date.now() - start > timeoutMs) {
-        reject(new StepTimeout(`timeout waiting for ${describe}`));
-        return;
-      }
-      setTimeout(tick, 50);
-    };
-    tick();
-  });
 }
 
 /** Capture messages of a given type into a growing array. */
@@ -74,6 +49,15 @@ function collector<T>(room: Room, type: string): T[] {
 }
 
 async function main({ track, pass, fail }: SmokeSteps): Promise<void> {
+  // This command creates events and a meeting. Refuse any server where the
+  // optional Calendar connect routes are mounted rather than risk a provider
+  // event or compare an external identifier against a local wire notification.
+  try {
+    await assertOfficeOnly(await fetch(`${HTTP}/api/auth/google/calendar/status`, { redirect: "error", cache: "no-store" }));
+  } catch {
+    fail("office-only smoke preflight", "use a disposable server without Google Calendar");
+    return;
+  }
   const map = buildOfficeMap();
   const client = new Client(ENDPOINT);
 
@@ -209,17 +193,14 @@ async function main({ track, pass, fail }: SmokeSteps): Promise<void> {
   // 5. POST /api/events -> EVENT_CREATED.
   let createdEventId = "";
   try {
-    const resp = await fetch(`${HTTP}/api/events`, {
-      method: "POST",
+    createdEventId = await createdAndObserved("event", () => fetch(`${HTTP}/api/events`, {
+      method: "POST", redirect: "error",
       headers: {
         "content-type": "application/json",
         ...(token ? { authorization: `Bearer ${token}` } : {}),
       },
       body: JSON.stringify({ type: "COFFEE_BREAK" }),
-    });
-    const json = (await resp.json()) as { event?: { id: string } };
-    const seen = await waitFor("EVENT_CREATED", () => eventsCreatedA[0]);
-    createdEventId = json.event?.id ?? seen.event.id;
+    }), eventsCreatedA);
     pass("EVENT_CREATED received after POST /api/events");
   } catch (e) {
     fail("EVENT_CREATED received after POST /api/events", failureDetail(e));
@@ -266,19 +247,14 @@ async function main({ track, pass, fail }: SmokeSteps): Promise<void> {
 
   // 7. POST /api/meetings -> MEETING_STARTED within 7s (tick is ~3s).
   try {
-    await fetch(`${HTTP}/api/meetings`, {
-      method: "POST",
+    await createdAndObserved("meeting", () => fetch(`${HTTP}/api/meetings`, {
+      method: "POST", redirect: "error",
       headers: {
         "content-type": "application/json",
         ...(token ? { authorization: `Bearer ${token}` } : {}),
       },
       body: JSON.stringify({ title: "Smoke Standup" }),
-    });
-    await waitFor(
-      "MEETING_STARTED",
-      () => meetingsStartedA.find((m) => m.meeting.title === "Smoke Standup"),
-      7000,
-    );
+    }), meetingsStartedA);
     pass("MEETING_STARTED received after POST /api/meetings");
   } catch (e) {
     fail("MEETING_STARTED received after POST /api/meetings", failureDetail(e));

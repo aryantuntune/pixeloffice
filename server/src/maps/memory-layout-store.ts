@@ -61,7 +61,7 @@ class Transaction extends Reader implements LayoutTransaction {
   }
 
   async activeRevision() { return this.state.live?.revision ?? 0; }
-  async draftRevision(id: string) { return this.state.drafts.get(id)?.draftRevision ?? 0; }
+  async draftForUpdate(id: string) { return this.draft(id); }
   async receipt(id: string) { return this.pending.get(id) ?? this.state.receipts.get(id) ?? null; }
 
   async putDraft(draft: LayoutDraft) {

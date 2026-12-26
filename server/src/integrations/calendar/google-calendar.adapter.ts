@@ -129,7 +129,11 @@ class CalendarDeadline {
   readonly start = performance.now();
   private readonly end: number;
   private readonly timer: ReturnType<typeof setTimeout>;
-  constructor(ms: number) {
+  // Operations within a census or a sweep are sequential. The caller's
+  // deadline may expire while the last underlying I/O is still outstanding.
+  // Keep that real receipt for the scheduler, including nested HTTP bodies.
+  private outstanding?: Promise<unknown>;
+  constructor(ms: number, private readonly parent?: CalendarDeadline) {
     this.end = this.start + ms;
     this.timer = setTimeout(() => this.cancel(), ms);
   }
@@ -140,9 +144,17 @@ class CalendarDeadline {
   }
   async wait<T>(operation: () => Promise<T> | T): Promise<T> {
     this.check();
-    const result = await abortable(this.signal, operation);
+    const result = await abortable(this.signal, () => {
+      const pending = Promise.resolve(operation());
+      (this.parent ?? this).outstanding = pending;
+      return pending;
+    });
     this.check();
     return result;
+  }
+  async settled(): Promise<void> {
+    // wait() owns the success/failure. We only need the underlying settlement.
+    try { await this.outstanding; } catch { /* observed above */ }
   }
   cancel(): void { this.controller.abort(); this.close(); }
   close(): void { clearTimeout(this.timer); }
@@ -214,12 +226,14 @@ export class GoogleCalendarAdapter implements CalendarAdapter {
   private readonly connected = new Map<string, string>();
   private readonly unknown = new Set<string>();
   private readonly sweeps = new Map<string, Sweep>();
-  private poll: Poll | undefined;
+  private manualPoll?: Poll;
+  private latestCensus?: symbol;
   /** Absence is evidence only after a successful, still-fresh store census. */
   private censusUntilMono = 0;
   /** Per-user minted access tokens. */
   private readonly accessTokens = new Map<string, AccessToken>();
-  private timer: ReturnType<typeof setInterval> | null = null;
+  private schedule: { generation: symbol; timer: ReturnType<typeof setInterval> } | null = null;
+  private scheduledRound?: CalendarDeadline;
 
   constructor(
     private readonly config: GoogleCalendarConfig,
@@ -353,33 +367,60 @@ export class GoogleCalendarAdapter implements CalendarAdapter {
 
   // --- Background refresh loop --------------------------------------------
 
-  /** Start the per-user poll loop. Idempotent. Does an immediate refresh. */
+  /** Start the per-user poll loop. Idempotent; attempt an immediate round. */
   start(): void {
-    if (this.timer) return;
-    void this.refreshAll();
-    this.timer = setInterval(() => {
-      void this.refreshAll();
+    if (this.schedule) return;
+    const generation = Symbol();
+    const timer = setInterval(() => {
+      void this.poll(generation);
     }, this.pollIntervalMs);
-    // Do not keep the process alive solely for the calendar poll.
-    if (typeof this.timer.unref === "function") this.timer.unref();
+    // Install the schedule before dispatching: the token census can yield or
+    // synchronously cause a lifecycle change. Do not keep the process alive
+    // solely for the calendar poll.
+    this.schedule = { generation, timer };
+    if (typeof timer.unref === "function") timer.unref();
+    void this.poll(generation);
   }
 
-  /** Stop the poll loop and invalidate pending results even when the fetch
-   * implementation ignores cancellation. No abandoned sweep may commit. */
+  /** Retire the schedule and any unpublished results. An outstanding
+   * scheduled round keeps its reservation until its actual I/O settles. */
   stop(): void {
-    if (this.timer) {
-      clearInterval(this.timer);
-      this.timer = null;
-    }
-    this.poll?.control.cancel();
-    this.poll = undefined;
+    const schedule = this.schedule;
+    this.schedule = null;
+    if (schedule) clearInterval(schedule.timer);
+    this.latestCensus = undefined;
     this.censusUntilMono = 0;
+    this.scheduledRound?.cancel();
+    this.manualPoll?.control.cancel();
+    this.manualPoll = undefined;
     for (const [userId, sweep] of this.sweeps) {
       sweep.control.cancel();
       this.unknown.add(userId);
     }
     this.sweeps.clear();
     for (const userId of this.connected.keys()) this.unknown.add(userId);
+  }
+
+  private async poll(generation: symbol): Promise<void> {
+    if (this.schedule?.generation !== generation || this.scheduledRound || this.manualPoll) return;
+    // Install the reservation before even a synchronous, reentrant store call.
+    // A timeout retires the result, but cannot cancel an in-flight store read.
+    const owner = this.scheduledRound = new CalendarDeadline(REQUEST_TIMEOUT_MS);
+    try {
+      await this.runPoll(owner, true);
+    } catch {
+      if (this.schedule?.generation === generation && this.scheduledRound === owner) this.report("[google-calendar] scheduled refresh unavailable");
+    } finally {
+      owner.close();
+      await owner.settled();
+      if (this.scheduledRound === owner) this.scheduledRound = undefined;
+    }
+  }
+
+  private report(message: string): void {
+    // An optional diagnostic cannot block the scheduler or reject a refresh.
+    try { void Promise.resolve(this.warn(message)).catch(() => {}); }
+    catch { /* ignore a failed diagnostic */ }
   }
 
   private forget(userId: string, cancelSweep = false): void {
@@ -406,33 +447,34 @@ export class GoogleCalendarAdapter implements CalendarAdapter {
     return identity;
   }
 
-  /** A poll may take longer than the interval, but never start an overlapping
-   * sweep burst. Direct refreshUser calls for one user also coalesce. */
+  /** Explicit refreshes coalesce with one another, independently of a
+   * scheduled round. A newer census supersedes a still-pending older one. */
   refreshAll(): Promise<void> {
-    if (this.poll) return this.poll.promise;
+    if (this.manualPoll) return this.manualPoll.promise;
     const poll: Poll = { control: new CalendarDeadline(REQUEST_TIMEOUT_MS), promise: Promise.resolve() };
-    this.poll = poll;
-    poll.promise = this.runPoll(poll).finally(() => {
+    this.manualPoll = poll;
+    poll.promise = this.runPoll(poll.control).finally(() => {
       poll.control.close();
-      if (this.poll === poll) this.poll = undefined;
+      if (this.manualPoll === poll) this.manualPoll = undefined;
     });
     return poll.promise;
   }
 
-  private async runPoll(poll: Poll): Promise<void> {
+  private async runPoll(control: CalendarDeadline, scheduled = false): Promise<void> {
+    const census = this.latestCensus = Symbol();
     let userIds: string[];
     try {
-      userIds = await poll.control.wait(() => this.tokens.connectedUserIds());
+      userIds = await control.wait(() => this.tokens.connectedUserIds());
       if (!Array.isArray(userIds) || userIds.some(id => typeof id !== "string" || !id)) throw Error();
     } catch {
-      if (this.poll === poll) {
+      if (this.latestCensus === census) {
         this.censusUntilMono = 0;
         for (const userId of this.connected.keys()) this.unknown.add(userId);
-        this.warn("[google-calendar] connected user lookup unavailable");
+        this.report("[google-calendar] connected user lookup unavailable");
       }
       return;
-    } finally { poll.control.close(); }
-    if (this.poll !== poll) return;
+    } finally { control.close(); }
+    if (this.latestCensus !== census) return;
     const live = new Set(userIds);
     // Connected IDs later in a sequential poll have no complete snapshot yet;
     // never label them free merely because their first sweep has not started.
@@ -441,16 +483,26 @@ export class GoogleCalendarAdapter implements CalendarAdapter {
     for (const cached of known) if (!live.has(cached)) this.forget(cached, true);
     // Do not treat an unseen identity as disconnected while the catalogue
     // was never read, is unavailable, or its absence evidence has expired.
-    this.censusUntilMono = poll.control.start + this.freshnessMs();
+    this.censusUntilMono = control.start + this.freshnessMs();
     for (const userId of live) {
-      if (this.poll !== poll) return;
-      await this.refreshUser(userId);
+      if (this.latestCensus !== census) return;
+      const sweep = this.userSweep(userId);
+      try { await sweep.promise; }
+      finally {
+        // Do not keep issuing store work against a silent connection. Manual
+        // waiters still return at the sweep deadline, even if I/O ignores abort.
+        if (scheduled) await sweep.control.settled();
+      }
     }
   }
 
   refreshUser(userId: string): Promise<void> {
+    return this.userSweep(userId).promise;
+  }
+
+  private userSweep(userId: string): Sweep {
     const existing = this.sweeps.get(userId);
-    if (existing) return existing.promise;
+    if (existing) return existing;
     const sweep: Sweep = { control: new CalendarDeadline(SWEEP_TIMEOUT_MS), promise: Promise.resolve() };
     this.sweeps.set(userId, sweep);
     if (!this.connected.has(userId)) this.unknown.add(userId);
@@ -458,7 +510,7 @@ export class GoogleCalendarAdapter implements CalendarAdapter {
       sweep.control.close();
       if (this.sweeps.get(userId) === sweep) this.sweeps.delete(userId);
     });
-    return sweep.promise;
+    return sweep;
   }
 
   private assertSweep(userId: string, sweep: Sweep): void {
@@ -531,7 +583,7 @@ export class GoogleCalendarAdapter implements CalendarAdapter {
           await sweep.control.wait(() => this.tokens.delete(userId));
           this.assertSweep(userId, sweep);
           this.forget(userId);
-          this.warn("[google-calendar] invalid_grant, connection removed");
+          this.report("[google-calendar] invalid_grant, connection removed");
           return;
         } catch { /* unknown, do not assert a disconnect */ }
       }
@@ -539,7 +591,7 @@ export class GoogleCalendarAdapter implements CalendarAdapter {
       // Retain any complete snapshot internally, but make it non-actionable
       // and distinguish unknown from a successfully completed empty calendar.
       this.unknown.add(userId);
-      this.warn("[google-calendar] refresh unavailable");
+      this.report("[google-calendar] refresh unavailable");
     }
   }
 
@@ -643,7 +695,7 @@ export class GoogleCalendarAdapter implements CalendarAdapter {
   private async requestJson(url: string,
     init: { method?: string; headers?: Record<string, string>; body?: string },
     parent?: CalendarDeadline, parseFailure = false): Promise<{ ok: boolean; status: number; body?: unknown }> {
-    const request = new CalendarDeadline(REQUEST_TIMEOUT_MS);
+    const request = new CalendarDeadline(REQUEST_TIMEOUT_MS, parent);
     const cancel = () => request.cancel();
     parent?.signal.addEventListener("abort", cancel, { once: true });
     try {

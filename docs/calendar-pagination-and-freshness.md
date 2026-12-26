@@ -26,12 +26,37 @@ successful bounded census certifies absent identities as unconnected, and
 stopping the adapter retires that evidence. Known unconnected users on a
 healthy census and local-only adapters retain their behavior.
 
-The new neutral presence value is supported by the matching server and client
-release. Older cached clients that predate this enum must reload the matched
-client before admission; there is no negotiated mixed-version protocol yet.
-New clients accept every previously supported presence value. Deployment must
-coordinate client/server rollout (use the existing admission gate); do not
-claim mixed-version compatibility.
+## Client compatibility
+
+The presence service retains UNKNOWN/SYSTEM internally. The wire carries
+the original AWAY/SYSTEM pair plus an optional `presenceUnavailable: true`
+marker in WELCOME, PLAYER_JOINED, FLOOR_CHANGED, BUILDING_UPDATED and
+PRESENCE, and on the admin users endpoint. This is a legacy display fallback
+only. It never sets an inactivity timer, a manual override or a user action.
+Current clients decode the marker before updating the office view and show
+"Status unavailable". Old clients show "Away" because their status list has no
+neutral choice. Reload the matching client for accurate wording. Ordinary
+manual and automatic Away, and messages from older servers without the
+marker, keep their original meaning. No provider, grant, private title or
+reason for an unavailable status is included with the marker.
+
+When a refresh failure withdraws an existing invitation, the private
+MEETING_ENDED payload carries optional `unconfirmed: true`. Both generations
+remove Join. Current clients retire the previous prompt and say the meeting
+cannot be confirmed. Clients predating the marker still use the generic
+meeting-ended wording. Normal confirmed endings have no extra field.
+
+## Scheduling and cancellation
+
+Scheduled polling retains one reservation through stop/restart, even if a
+store command or HTTP body ignores cancellation. A deadline retires the
+result and marks the affected state unknown. It does not release the actual
+scheduled I/O reservation. No missed interval is replayed. If that underlying
+operation never settles, the scheduler stays idle and freshness expires.
+A deliberate full refresh remains independent of an outstanding scheduled
+census. Only the newest census can prune cached members or start later users.
+Stopping invalidates pending results and previous evidence. A response after
+stop cannot authorize an invitation or publish an obsolete meeting.
 
 The adapter coalesces overlapping sweeps, cancels them on stop, binds cached
 access tokens and complete snapshots to its observed refresh grant identity,

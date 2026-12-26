@@ -16,6 +16,7 @@ import {
   PresenceState,
   type JoinMeetingPayload,
   type MeetingInfo,
+  type MeetingEndedPayload,
   type PresenceSource,
 } from "@pixeloffice/shared";
 import { resolvePresence, type ManualStatus } from "./presence-engine";
@@ -149,7 +150,7 @@ export class PresenceService extends EventEmitter {
     return this.readCalendar(rec, nowMs).meeting;
   }
 
-  private offer(rec: SessionRecord, meeting: MeetingInfo | null, notify: boolean) {
+  private offer(rec: SessionRecord, meeting: MeetingInfo | null, notify: boolean, unconfirmed = false) {
     const previous = rec.offer;
     if (previous && meeting && previous.id === meeting.id &&
         previous.roomName === meeting.roomName && previous.roomFloorId === meeting.roomFloorId) return;
@@ -164,7 +165,9 @@ export class PresenceService extends EventEmitter {
     }
     if (!meeting) {
       rec.offer = undefined;
-      if (notify && previous) this.emit("meeting-ended", { sessionId: rec.sessionId, meetingId: previous.id });
+      if (notify && previous) this.emit("meeting-ended", {
+        sessionId: rec.sessionId, meetingId: previous.id, ...(unconfirmed && { unconfirmed: true }),
+      } satisfies MeetingEndedPayload & { sessionId: string });
       return;
     }
     const { id, roomName, roomFloorId } = meeting;
@@ -227,7 +230,7 @@ export class PresenceService extends EventEmitter {
 
       // An interrupted all-hands should return as an invitation even for
       // newcomers whose presence is unaffected until they choose Join.
-      this.offer(rec, applies || rec.welcomed ? meeting : null, true);
+      this.offer(rec, applies || rec.welcomed ? meeting : null, true, freshness === "unknown");
 
       if (result.state !== rec.lastState || result.source !== rec.lastSource) {
         rec.lastState = result.state;

@@ -387,6 +387,8 @@ export interface PresencePayload {
   sessionId: string;
   state: PresenceState;
   source: PresenceSource;
+  /** Same neutral, provider-independent marker as PlayerSnapshot. */
+  presenceUnavailable?: true;
 }
 
 export interface ChatBroadcastPayload {
@@ -425,6 +427,9 @@ export interface MeetingSeatPayload {
 
 export interface MeetingEndedPayload {
   meetingId: string;
+  /** Private withdrawal: remove the old Join offer without claiming the
+   * meeting ended when a complete calendar snapshot is unavailable. */
+  unconfirmed?: true;
 }
 
 export interface ToastPayload {

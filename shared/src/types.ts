@@ -36,6 +36,8 @@ export interface PlayerSnapshot {
   dir: Direction;
   presence: PresenceState;
   source: PresenceSource;
+  /** Optional wire correction for the legacy AWAY/SYSTEM display fallback. */
+  presenceUnavailable?: true;
   /**
    * The floor this player is currently on (Building.floors[].id, e.g. "ground").
    * The server ALWAYS sets this going forward; it is the migration field for

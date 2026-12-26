@@ -1,6 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
+import { spawnSync } from "node:child_process";
+import { createRequire } from "node:module";
+import { fileURLToPath } from "node:url";
 import { S2C } from "@pixeloffice/shared";
-import { gracefulShutdown, type ShutdownDeps } from "./shutdown";
+import { gracefulShutdown, shutdownOwner, type ShutdownDeps } from "./shutdown";
 
 const silentLogger = { log: () => {}, error: () => {} };
 
@@ -20,7 +23,7 @@ function makeDeps(over: Partial<ShutdownDeps> = {}): {
     exit,
     logger: silentLogger,
     // No-op timer so the deadline never fires during the happy path.
-    setTimer: () => ({ unref: () => {} }),
+    setTimer: () => ({ cancel: () => {} }),
     ...over,
   };
   return { deps, exit, graceful, httpClose };
@@ -122,21 +125,110 @@ describe("gracefulShutdown", () => {
     },
   );
 
-  it("arms a failsafe timer that force-exits on the deadline", async () => {
-    let fired: (() => void) | null = null;
-    const exit = vi.fn();
+  it("arms a failsafe during held drain, never releases after the deadline and exits only once", async () => {
+    let fired!: () => void, settle!: () => void;
+    const exit = vi.fn(), cancel = vi.fn(), release = vi.fn(async () => {});
     const { deps } = makeDeps({
       exit,
-      setTimer: (fn) => {
-        fired = fn;
-        return { unref: () => {} };
+      layouts: {
+        beginDrain: () => new Promise<void>(resolve => { settle = resolve; }),
+        transportDrained: () => true,
+        releaseAfterDrain: release,
+      },
+      setTimer: fn => { fired = fn; return { cancel }; },
+    });
+    const work = gracefulShutdown(deps);
+    expect(exit).not.toHaveBeenCalled();
+    fired();
+    expect(exit.mock.calls).toEqual([[1]]);
+    settle();
+    await work;
+    expect(release).not.toHaveBeenCalled();
+    expect(exit.mock.calls).toEqual([[1]]);
+    expect(cancel).toHaveBeenCalledOnce();
+  });
+
+  it("cancels the failsafe at clean completion and ignores a late callback", async () => {
+    let fired!: () => void;
+    const cancel = vi.fn();
+    const { deps, exit } = makeDeps({ setTimer: fn => { fired = fn; return { cancel }; } });
+    await gracefulShutdown(deps);
+    expect(cancel).toHaveBeenCalledOnce();
+    fired();
+    expect(exit.mock.calls).toEqual([[0]]);
+  });
+
+  it("an actual no-handle held shutdown reaches its deadline instead of naturally exiting 0", () => {
+    const loader = createRequire(import.meta.url).resolve("tsx/cjs");
+    const entry = fileURLToPath(new URL("./shutdown.ts", import.meta.url));
+    const child = spawnSync(process.execPath, ["--require", loader, "-e", `
+      const { shutdownOwner } = require(${JSON.stringify(entry)});
+      const owner = shutdownOwner({
+        deadlineMs: 50,
+        layouts: { beginDrain: () => new Promise(() => {}), transportDrained: () => false,
+          releaseAfterDrain: () => { throw Error("unexpected release"); } },
+        gameServer: { gracefullyShutdown: async () => {} },
+        httpServer: { close: callback => callback?.() }
+      });
+      void owner.signal("SIGTERM");
+    `], { env: { SystemRoot: process.env.SystemRoot }, encoding: "utf8", timeout: 10_000 });
+    expect(child.status).toBe(1);
+    expect(child.signal).toBeNull();
+    expect(child.stderr).toContain("deadline reached — forcing exit");
+    expect(child.stderr).not.toContain("unexpected release");
+  });
+});
+
+
+describe("one startup and signal drain owner", () => {
+  it("a definite startup failure exits 1 even after confirmed cleanup and ignores duplicate signals", async () => {
+    const release = vi.fn(async () => {}), close = vi.fn(async () => {});
+    const { deps, exit, graceful, httpClose } = makeDeps({
+      layouts: { beginDrain: async () => {}, transportDrained: () => true, releaseAfterDrain: release },
+      closables: [{ close }],
+    });
+    const owner = shutdownOwner(deps);
+    const first = owner.startupFailure();
+    expect(owner.started).toBe(true);
+    expect(owner.signal("SIGTERM")).toBe(first);
+    expect(owner.startupFailure()).toBe(first);
+    await first;
+    expect(graceful).toHaveBeenCalledOnce();
+    expect(httpClose).toHaveBeenCalledOnce();
+    expect(release).toHaveBeenCalledOnce();
+    expect(close).toHaveBeenCalledOnce();
+    expect(exit.mock.calls).toEqual([[1]]);
+  });
+
+  it("a startup failure latches nonzero while a signal-owned drain is still awaiting settled writes", async () => {
+    let settle!: () => void;
+    const release = vi.fn(async () => {});
+    const { deps, exit, graceful } = makeDeps({
+      layouts: {
+        beginDrain: () => new Promise<void>(resolve => { settle = resolve; }),
+        transportDrained: () => true,
+        releaseAfterDrain: release,
       },
     });
+    const owner = shutdownOwner(deps);
+    const first = owner.signal("SIGTERM");
+    expect(owner.startupFailure()).toBe(first);
+    expect(owner.signal("SIGINT")).toBe(first);
+    expect(graceful).not.toHaveBeenCalled();
+    settle();
+    await first;
+    expect(graceful).toHaveBeenCalledOnce();
+    expect(release).toHaveBeenCalledOnce();
+    expect(exit.mock.calls).toEqual([[1]]);
+  });
 
-    await gracefulShutdown(deps);
-    expect(fired).toBeTypeOf("function");
-    // Simulate the deadline firing (as if the clean path had hung).
-    fired!();
-    expect(exit).toHaveBeenCalledWith(1);
+  it("a normal signal still exits 0 only after verified ordinary drain", async () => {
+    const { deps, exit, graceful } = makeDeps();
+    const owner = shutdownOwner(deps);
+    const first = owner.signal("SIGTERM");
+    expect(owner.signal("SIGINT")).toBe(first);
+    await first;
+    expect(graceful).toHaveBeenCalledOnce();
+    expect(exit.mock.calls).toEqual([[0]]);
   });
 });
