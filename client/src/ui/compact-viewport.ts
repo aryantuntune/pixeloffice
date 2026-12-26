@@ -79,6 +79,8 @@ function property(el: HTMLElement, name: string, n: number) {
 export function mountCompactViewport(hud: HTMLElement, game: HTMLElement, options: CompactOptions) {
   let destroyed = false, frame = 0, tight = false, locked = false;
   let applied: PlayRect | null = null;
+  const chat = hud.querySelector<HTMLInputElement>(".hud-chat-input");
+  const chatHint = chat?.placeholder ?? "";
   const notice = document.createElement("p");
   notice.className = "compact-play-warning";
   notice.setAttribute("role","status");
@@ -127,6 +129,7 @@ export function mountCompactViewport(hud: HTMLElement, game: HTMLElement, option
     const compact = compactOffice(rectWidth(view),rectHeight(view));
     hud.classList.toggle("compact-office",compact);
     if (!compact) {
+      if (chat) chat.placeholder = chatHint;
       viewportProperties.forEach(name => hud.style.removeProperty(name));
       notice.hidden = true;
       tight = false;
@@ -136,6 +139,9 @@ export function mountCompactViewport(hud: HTMLElement, game: HTMLElement, option
       return;
     }
     [view.left, view.top, rectWidth(view), rectHeight(view)].forEach((n,i) => property(hud,viewportProperties[i],n));
+    // Preserve the send instruction when the bottom actions leave less
+    // space than the full hint needs. Changing the placeholder keeps drafts.
+    if (chat) chat.placeholder = chat.clientWidth < 250 ? "Chat (Enter to send)" : chatHint;
     // CSS applies safe-area insets to the HUD itself. Intersect with the
     // visual viewport (including a virtual keyboard/zoom) before measuring.
     const region = intersectRect(view,renderedRect(hud) ?? view) ?? view;
@@ -220,6 +226,7 @@ export function mountCompactViewport(hud: HTMLElement, game: HTMLElement, option
       viewport?.removeEventListener("scroll",changeViewport);
       hud.removeEventListener("click",lockAfterClick);
       hud.classList.remove("compact-office");
+      if (chat) chat.placeholder = chatHint;
       viewportProperties.forEach(name => hud.style.removeProperty(name));
       notice.remove();
       if (locked) options.onInputLock(false);

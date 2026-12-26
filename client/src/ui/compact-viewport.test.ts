@@ -253,6 +253,88 @@ describe("compact viewport session ownership",()=>{
     }finally{handle.destroy();settings.destroy();style.remove()}
   });
 
+  it("lets movement keys reach the game after using the compact eye without taking native controls",()=>{
+    const settings=mountSettings(hud,{onZoom:vi.fn(),onReducedMotion:vi.fn(),onHideNpcs:vi.fn(),
+      onShowTour:vi.fn(),onLocationSync:vi.fn(),onLocationRequest:vi.fn()});
+    const eye=hud.querySelector<HTMLButtonElement>(".hud-toggle-btn")!;
+    const gear=hud.querySelector<HTMLButtonElement>('button[aria-label="Settings"]')!;
+    const slider=hud.querySelector<HTMLInputElement>(".settings-slider")!;
+    const keys:string[]=[];
+    hud.addEventListener("keydown",event=>keys.push(event.key));
+    const keyCodes:Record<string,number>={ArrowLeft:37,ArrowUp:38,ArrowRight:39,ArrowDown:40,
+      a:65,d:68,s:83,w:87,W:87,Enter:13," ":32,Escape:27};
+    const press=(el:HTMLElement,key:string,options:KeyboardEventInit={})=>
+      el.dispatchEvent(new KeyboardEvent("keydown",{key,keyCode:keyCodes[key],bubbles:true,...options}));
+    try {
+      eye.focus();
+      press(eye,"ArrowLeft");
+      expect(keys).toEqual([]); // desktop keyboard behavior stays unchanged
+      hud.classList.add("compact-office");
+      eye.click();
+      expect(document.activeElement).toBe(eye);
+      // A held key from the tight viewport must be released before it can walk.
+      press(eye,"ArrowLeft",{repeat:true});
+      press(eye,"a",{ctrlKey:true});
+      press(eye,"ArrowLeft",{altKey:true});
+      press(eye,"a",{metaKey:true});
+      expect(keys).toEqual([]);
+      press(eye,"ArrowLeft"); press(eye,"a"); press(eye," "); press(eye,"Enter");
+      expect(keys).toEqual(["ArrowLeft","a"]);
+      eye.click();
+      press(eye,"ArrowRight");
+      gear.click();
+      press(gear,"ArrowDown"); press(slider,"ArrowLeft"); press(slider,"w");
+      expect(keys).toEqual(["ArrowLeft","a","ArrowRight"]);
+      slider.focus();
+      press(slider,"Escape");
+      expect(keys.pop()).toBe("Escape");
+      expect(document.activeElement).toBe(gear);
+      press(gear,"w",{repeat:true});
+      expect(keys).toEqual(["ArrowLeft","a","ArrowRight"]);
+      press(gear,"W"); press(gear," ");
+      expect(keys).toEqual(["ArrowLeft","a","ArrowRight","W"]);
+      for (const control of [eye,gear]) {
+        control.focus();
+        keys.length=0;
+        // Phaser looks up keyCode even on a non-Latin keyboard layout.
+        press(control,"ц",{code:"KeyW",keyCode:87});
+        press(control,"ф",{code:"KeyA",keyCode:65});
+        press(control,"ы",{code:"KeyS",keyCode:83});
+        press(control,"в",{code:"KeyD",keyCode:68});
+        press(control,"ArrowUp");
+        press(control,"ArrowDown",{shiftKey:true});
+        press(control,"w",{code:"KeyZ",keyCode:90});
+        press(control,"ц",{keyCode:87,repeat:true});
+        press(control,"ц",{keyCode:87,ctrlKey:true});
+        press(control,"ц",{keyCode:87,isComposing:true});
+        expect(keys).toEqual(["ц","ф","ы","в","ArrowUp","ArrowDown"]);
+      }
+    } finally {settings.destroy()}
+  });
+
+  it("keeps the send hint readable on a narrow display without disturbing a chat draft",async()=>{
+    const chat=child("hud-chat",()=>rect(8,460,204,540));
+    const field=document.createElement("input");
+    field.className="hud-chat-input";
+    field.placeholder="Say something… (Enter to send)";
+    field.value="unsent";
+    chat.append(field);
+    let width=196;
+    Object.defineProperty(field,"clientWidth",{get:()=>width});
+    dimensionsLike(320,568);
+    sessions.push(mountCompactViewport(hud,game,{resizeGame:vi.fn(),onInputLock:vi.fn()}));
+    expect(field.placeholder).toBe("Chat (Enter to send)");
+    width=266;
+    dimensionsLike(390,844);
+    await vi.waitFor(()=>expect(field.placeholder).toBe("Say something… (Enter to send)"));
+    width=196;
+    dimensionsLike(320,568);
+    await vi.waitFor(()=>expect(field.placeholder).toBe("Chat (Enter to send)"));
+    sessions[0].destroy();
+    expect(field.placeholder).toBe("Say something… (Enter to send)");
+    expect(field.value).toBe("unsent");
+  });
+
   it("disables the exact compact HUD glide transition on measured controls, but not desktop",()=>{
     // JSDOM has no layout/animation clock; apply this exact CSS rule to actual
     // DOM nodes and check the cascade against a pre-existing decorative glide.
