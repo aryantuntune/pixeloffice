@@ -1,4 +1,5 @@
-import { EventEmitter } from "node:events";
+// Phaser uses eventemitter3 to invoke listeners with the supplied scene context.
+import { EventEmitter } from "eventemitter3";
 import { expect, it, vi } from "vitest";
 import { PresenceState, type PlayerSnapshot } from "@pixeloffice/shared";
 import { AvatarLabels } from "./avatar-labels";
@@ -59,9 +60,13 @@ function fixture() {
   const texts: Surface[] = [];
   const timer = vi.fn((delay: number, fire: () => void) => ({ delay, fire, remove: vi.fn() }));
   const tween = vi.fn(() => ({ stop: vi.fn() }));
+  const key = () => Object.assign(new EventEmitter(), { isDown: false });
   Object.assign(scene, {
     cameras: { main: camera }, events, game: { events: new EventEmitter() },
-    input: { keyboard: { createCursorKeys: vi.fn(), addKey: vi.fn(), resetKeys: vi.fn() } },
+    input: { keyboard: {
+      createCursorKeys: () => ({ up: key(), down: key(), left: key(), right: key() }),
+      addKey: key, resetKeys: vi.fn(),
+    } },
     add: { graphics: () => ink, container: image, image, sprite: image,
       text(x: number, y: number, text: string) {
         const el = image(x, y).setText(text);
@@ -71,8 +76,6 @@ function fixture() {
     time: { delayedCall: timer }, tweens: { add: tween },
   });
   scene.init({ self: { ...peer(), sessionId: "self" }, cb: { onLocalMove: vi.fn(), onAreaChange: vi.fn() }, waitForFloor: true });
-  // Node’s emitter lacks Phaser’s optional listener context parameter.
-  scene["dropFloor"] = scene["dropFloor"].bind(scene);
   scene.create();
   scene.setFloorPending(false);
   const render = () => camera.emit("camera");
