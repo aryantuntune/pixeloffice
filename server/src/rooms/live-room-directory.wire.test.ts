@@ -235,6 +235,34 @@ it("never registers a partially initialized room and unwinds installed listeners
   } finally { room.onDispose(); room.clock.clear(); room.clock.stop(); }
 });
 
+it("releases the call registration once if the final directory registration fails", () => {
+  const room = new OfficeRoom();
+  room.setPatchRate(null);
+  const listeners = container.presence.listenerCount("change");
+  const register = container.calls.register.bind(container.calls);
+  const removed = vi.fn();
+  const calls = vi.spyOn(container.calls, "register").mockImplementationOnce(service => {
+    const detach = register(service);
+    return () => { detach(); removed(); };
+  });
+  const directory = vi.spyOn(container.registry, "register").mockImplementationOnce(() => {
+    throw Error("synthetic directory failure");
+  });
+  try {
+    expect(() => room.onCreate()).toThrow("synthetic directory failure");
+    expect(removed).toHaveBeenCalledTimes(1);
+    expect(container.presence.listenerCount("change")).toBe(listeners);
+    room.onDispose();
+    expect(removed).toHaveBeenCalledTimes(1);
+  } finally {
+    calls.mockRestore();
+    directory.mockRestore();
+    room.onDispose();
+    room.clock.clear();
+    room.clock.stop();
+  }
+});
+
 it("excludes a registered player before WELCOME, then includes only the exact live welcomed client", async () => {
   const room = new OfficeRoom();
   room.setPatchRate(null);

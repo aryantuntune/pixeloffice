@@ -170,8 +170,12 @@ Key flows:
   dev path omits it) → server seats a free desk in the user's department on the spawn
   floor → `WELCOME` (self, floor-scoped players incl. NPCs, events, current meeting,
   building summary) → broadcasts `PLAYER_JOINED` to the same floor.
-- **Move** → one `MOVE` per committed tile step; server validates walkable + ≤1-tile
-  delta; an invalid move gets an authoritative `PLAYER_TELEPORTED` correction.
+- **Move** → one `MOVE` per committed tile step; the server validates walkability,
+  ≤1-tile cardinal delta and current destination occupancy on that floor. A
+  displacement must have `moving: true`; idle/facing reports cannot claim a
+  new tile. An invalid move gets an authoritative `PLAYER_TELEPORTED` correction.
+  A rejected occupied step after an accepted walk settles observers at the
+  last confirmed tile. Arrivals and NPC movement retain their own rules.
 - **Floors** → stepping onto an elevator (portal) tile is a normal `MOVE`; the server
   detects the portal, runs the crossing, and sends `FLOOR_CHANGED` to the mover (plus
   `PLAYER_LEFT`/`PLAYER_JOINED` to the two floors). No new C2S message — nothing

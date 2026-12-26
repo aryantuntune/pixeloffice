@@ -94,7 +94,8 @@ export async function createGrantConnection(
     // Connection errors can contain the configured URL. Report only the fallback.
   }
   diagnostic("redis.grants_fallback");
-  if (redis) await safeEnd(redis);
+  // Unselected candidates have no grant consumer. Do not wait for a polite QUIT.
+  redis?.discard();
   return null;
 }
 

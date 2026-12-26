@@ -55,6 +55,7 @@ export const TEX = {
   floorVariant: (baseKey: string, variant: number) => `${baseKey}#${variant}`,
   wall: "tile:wall",
   wallWindow: "tile:wall:window",
+  partition: "tile:wall:partition",
   avatarSheet: (id: AvatarId) => `avatar:${id}`,
   /** Soft ellipse drop-shadow shared by every avatar. */
   shadow: "fx:shadow",
@@ -235,7 +236,8 @@ function paintFloorVariant(ctx: CanvasRenderingContext2D, style: FloorStyle, see
       drawChecker(ctx, style, seed, variant);
       break;
   }
-  // Faint inner border to imply a seam between tiles.
+  // Finished textiles and long planks must not expose the collision grid.
+  if (style.kind !== "tile" && style.kind !== "checker") return;
   ctx.strokeStyle = "rgba(0,0,0,0.06)";
   ctx.strokeRect(0.5, 0.5, TILE - 1, TILE - 1);
 }
@@ -314,6 +316,18 @@ function materialPainters() {
   }
   painters.set(TEX.wall, paintWall);
   painters.set(TEX.wallWindow, paintWindowWall);
+  painters.set(TEX.partition, ctx => {
+    // Crittall-style glazing: graphite posts, light from the top left, oak sill.
+    px(ctx, 0, 0, TILE, TILE, "#3b524b");
+    px(ctx, 2, 3, 28, 22, "#aabeb1");
+    px(ctx, 3, 4, 26, 3, "#c8d5c5");
+    px(ctx, 3, 20, 26, 4, "#9cae9f");
+    for (let i = 0; i < 9; i++) px(ctx, 5 + i, 14 - i, 2, 1, "#dae2d0");
+    for (let i = 0; i < 5; i++) px(ctx, 19 + i, 14 - i, 1, 1, "#d5decc");
+    px(ctx, 15, 3, 2, 22, "#586d62");
+    px(ctx, 0, 26, TILE, 2, "#c1a57e");
+    px(ctx, 0, 28, TILE, 3, "#876f55");
+  });
   return painters;
 }
 

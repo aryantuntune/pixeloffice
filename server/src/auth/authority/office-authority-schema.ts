@@ -154,44 +154,60 @@ async function catalog(db: AuthorityQueries, schema: string): Promise<CatalogRow
   };
 }
 
-/** Four bounded SELECTs in a single checked-out transaction. No nextval,
- * setval, DDL, enrollment, or scan of every authority row. Read max revision
- * first (the exact UNIQUE index supplies its ordering), then the nonmutating
- * sequence state, then ensure catalog identity did not change. Concurrent
- * legitimate allocation can only advance the sequence. External DDL/sequence
- * edits and multi-process admission are unsupported, not certified here. */
+/** Internal receipt for the same checked-out connection. It exposes only a
+ * matcher, not the private OIDs or an additional readiness DTO. */
+export type AuthoritySchemaIdentity = Readonly<Pick<CatalogRow, typeof identifiers[number]>>;
+export interface AuthoritySchemaReceipt { matches(identity: AuthoritySchemaIdentity): boolean }
+type AuthoritySchemaObservation = Exclude<OfficeAuthoritySchemaStatus, { ready: true }> |
+  { readonly ready: true; readonly receipt: AuthoritySchemaReceipt };
+
+function validSchema(schema: string): boolean {
+  return typeof schema === "string" && /^[a-z_][a-z0-9_]{0,62}$/.test(schema) &&
+    !schema.startsWith("pg_") && schema !== "information_schema";
+}
+
+/** Four bounded SELECTs on the caller's exact checked-out transaction. No
+ * nextval, setval, DDL, enrollment, or scan of every authority row. */
+export async function inspectOfficeAuthoritySchemaOnConnection(
+  db: AuthorityQueries, schema: string,
+): Promise<AuthoritySchemaObservation> {
+  if (!validSchema(schema)) return { ready: false, reason: "invalid-schema" };
+  const before = await catalog(db, schema);
+  if (!before) return mismatch;
+  // Qualify the underlying bigint column: ORDER BY the cast output alias
+  // would compare lexically ("9" > "10") and could certify a rewind.
+  const highest = resultRows(await db.query("SELECT a.revision::text AS revision FROM office_subject_authority a ORDER BY a.revision DESC LIMIT 1"));
+  const sequence = resultRows(await db.query("SELECT last_value::text AS last_value, is_called FROM office_authority_revision_seq"));
+  if (!highest || highest.length > 1 || !sequence || sequence.length !== 1) return inconsistent;
+  const seq = sequence[0];
+  if (!record(seq) || !revision(seq.last_value) || typeof seq.is_called !== "boolean") return inconsistent;
+  let max = 0n;
+  if (highest.length === 1) {
+    const row = highest[0];
+    if (!record(row) || !revision(row.revision)) return inconsistent;
+    max = BigInt(row.revision);
+  }
+  const last = BigInt(seq.last_value);
+  // nextval returns last_value itself when is_called is false. A rewound
+  // sequence or exhausted revision space cannot certify future mutations.
+  if (last === MAX_REVISION || last < max || (last === max && !seq.is_called)) return inconsistent;
+  const after = await catalog(db, schema);
+  if (!after || !identifiers.every(key => after[key] === before[key])) return mismatch;
+  return { ready: true, receipt: Object.freeze({
+    matches: (identity: AuthoritySchemaIdentity) => record(identity) && identifiers.every(key => objectId(identity[key]) && identity[key] === before[key]),
+  }) };
+}
+
+/** Preserve the non-receipt public attestation shape. The bound-storage
+ * composer instead calls the internal observation inside its own read-only
+ * checkout, so the user and authority inspections share one connection. */
 export async function inspectOfficeAuthoritySchema(
   tx: AuthorityTransactions, schema: string,
 ): Promise<OfficeAuthoritySchemaStatus> {
-  if (typeof schema !== "string" || !/^[a-z_][a-z0-9_]{0,62}$/.test(schema) ||
-      schema.startsWith("pg_") || schema === "information_schema") {
-    return { ready: false, reason: "invalid-schema" };
-  }
+  if (!validSchema(schema)) return { ready: false, reason: "invalid-schema" };
   try {
-    return await tx.transaction(async db => {
-      const before = await catalog(db, schema);
-      if (!before) return mismatch;
-      // Qualify the underlying bigint column: ORDER BY the cast output alias
-      // would compare lexically ("9" > "10") and could certify a rewind.
-      const highest = resultRows(await db.query("SELECT a.revision::text AS revision FROM office_subject_authority a ORDER BY a.revision DESC LIMIT 1"));
-      const sequence = resultRows(await db.query("SELECT last_value::text AS last_value, is_called FROM office_authority_revision_seq"));
-      if (!highest || highest.length > 1 || !sequence || sequence.length !== 1) return inconsistent;
-      const seq = sequence[0];
-      if (!record(seq) || !revision(seq.last_value) || typeof seq.is_called !== "boolean") return inconsistent;
-      let max = 0n;
-      if (highest.length === 1) {
-        const row = highest[0];
-        if (!record(row) || !revision(row.revision)) return inconsistent;
-        max = BigInt(row.revision);
-      }
-      const last = BigInt(seq.last_value);
-      // nextval returns last_value itself when is_called is false. A rewound
-      // sequence or exhausted revision space cannot certify future mutations.
-      if (last === MAX_REVISION || last < max || (last === max && !seq.is_called)) return inconsistent;
-      const after = await catalog(db, schema);
-      if (!after || !identifiers.every(key => after[key] === before[key])) return mismatch;
-      return { ready: true };
-    });
+    const observed = await tx.transaction(db => inspectOfficeAuthoritySchemaOnConnection(db, schema));
+    return observed.ready ? { ready: true } : observed;
   } catch {
     return unavailable; // do not expose database, schema, owner or SQL details
   }

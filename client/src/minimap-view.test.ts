@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { buildDefaultBuilding, PresenceState, type PlayerSnapshot } from "@pixeloffice/shared";
-import { markers, minimapFrame, nearestMarker } from "./minimap-view";
+import { markers, minimapCollapsed, minimapFrame, minimapPreference, nearestMarker } from "./minimap-view";
 
 const base = buildDefaultBuilding().floors[0];
 const self: PlayerSnapshot = {
@@ -39,8 +39,20 @@ describe("minimap projection", () => {
     expect(normal.beside).toBe(false);
     expect(normal.sidebarBottom).toBeGreaterThan(104 + 34 + normal.height);
     expect(minimapFrame(base, wide, true).sidebarBottom).toBe(normal.sidebarBottom - normal.height);
-    expect(minimapFrame(base, compact).beside).toBe(true);
+    expect(minimapFrame(base, compact).beside).toBe(false);
     expect(minimapFrame(base, phone).beside).toBe(false);
+  });
+
+  it("folds first-visit compact views, preserving explicit legacy choices through rotation and resizing", () => {
+    for (const [w,h,fold] of [[320,568,true],[390,844,true],[740,360,true],[820,900,true],[1440,900,false]] as const) {
+      expect(minimapCollapsed(minimapPreference(null),w,h)).toBe(fold);
+      expect(minimapCollapsed(minimapPreference("invalid"),w,h)).toBe(fold);
+      expect(minimapCollapsed(minimapPreference("1"),w,h)).toBe(true);
+      expect(minimapCollapsed(minimapPreference("0"),w,h)).toBe(false);
+    }
+    expect(minimapFrame(base, phone, true).width).toBeLessThan(minimapFrame(base, phone).width);
+    // Preserve #39's wide, short projection and its desktop layout.
+    expect(minimapFrame(base, wide, true).width).toBe(minimapFrame(base, wide).width);
   });
 
   it("matches the nearest visible player, with self on top for a tie, and ignores missing or collapsed hits", () => {

@@ -43,21 +43,39 @@ export function createLogin(opts: LoginOptions): LoginHandle {
   let joiningOffice = false;
   const root = opts.parent;
   root.innerHTML = "";
+  root.classList.add("po-entry-login");
+  const frame = document.createElement("div");
+  frame.className = "po-entry-frame";
+  const illustration = document.createElement("aside");
+  illustration.className = "po-entry-art";
+  // Static artwork only. No identity, session status, or live activity is implied.
+  illustration.innerHTML = `<a class="po-brand" href="/" aria-label="Pixel Office home"><i class="po-mark" aria-hidden="true"></i>Pixel Office</a>
+    <div class="po-entry-picture" aria-hidden="true"></div>
+    <div class="po-entry-caption"><span class="po-kicker">Office studies / 01</span><strong>Golden hour</strong><small>Concept illustration</small></div>`;
+  const mobileBrand = document.createElement("a");
+  mobileBrand.className = "po-brand po-mobile-brand";
+  mobileBrand.href = "/";
+  mobileBrand.setAttribute("aria-label", "Pixel Office home");
+  mobileBrand.innerHTML = '<i class="po-mark" aria-hidden="true"></i>Pixel Office';
 
   const card = document.createElement("div");
   card.className = "login-card";
 
   const title = document.createElement("h1");
   title.className = "login-title";
-  title.textContent = standalone ? "Map Studio" : "PixelOffice";
+  title.textContent = standalone ? "Enter Map Studio" : "Enter your office";
 
   const subtitle = document.createElement("p");
   subtitle.className = "login-subtitle";
   subtitle.setAttribute("role", "status");
   subtitle.setAttribute("aria-live", "polite");
   const content = document.createElement("div");
-  card.append(title, subtitle, content);
-  root.appendChild(card);
+  const desk = document.createElement("p");
+  desk.className = "po-kicker";
+  desk.textContent = standalone ? "Workspace design" : "Welcome desk";
+  card.append(mobileBrand, desk, title, subtitle, content);
+  frame.append(illustration, card);
+  root.appendChild(frame);
   const alternate = document.createElement("a");
   alternate.className = "login-destination";
   alternate.href = standalone ? "/app" : "/studio";
@@ -72,7 +90,8 @@ export function createLogin(opts: LoginOptions): LoginHandle {
   nameInput.className = "login-input";
   nameInput.type = "text";
   nameInput.maxLength = 24;
-  nameInput.placeholder = "e.g. Aryan";
+  nameInput.setAttribute("autocomplete", "nickname");
+  nameInput.placeholder = "Your name";
   nameInput.value = saved.guest?.name ?? "";
   nameLabel.appendChild(nameInput);
 
@@ -94,7 +113,7 @@ export function createLogin(opts: LoginOptions): LoginHandle {
   // Avatar swatch picker
   const avatarLabel = document.createElement("span");
   avatarLabel.className = "login-label";
-  avatarLabel.textContent = "Avatar";
+  avatarLabel.textContent = "Avatar colour";
   const swatches = document.createElement("div");
   swatches.className = "login-swatches";
 
@@ -219,6 +238,7 @@ export function createLogin(opts: LoginOptions): LoginHandle {
 
   function show(view: SignInScreen) {
     current = view;
+    card.dataset.view = view.kind;
     resetHr();
     root.style.display = "";
     content.replaceChildren();
@@ -260,7 +280,7 @@ export function createLogin(opts: LoginOptions): LoginHandle {
     }
 
     const { providers, guest, company } = methods;
-    subtitle.textContent = note ?? (providers.length ? "Sign in with your work account" : standalone ? "Design your office without taking a seat." : "Step into the office");
+    subtitle.textContent = note ?? (providers.length ? "Sign in with your work account" : standalone ? "Design your office without taking a seat." : "Choose how your teammates will see you.");
     if (company) {
       if (company === "unavailable") {
         subtitle.textContent = note ?? "Company sign-in is unavailable. You can still use another sign-in method.";

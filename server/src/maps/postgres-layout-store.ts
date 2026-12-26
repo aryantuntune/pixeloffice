@@ -1,6 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { performance } from "node:perf_hooks";
 import type { QueryResult, QueryResultRow } from "pg";
+import { enterpriseAuthorityCheckout, type Database } from "../persistence/database";
 import type {
   BuildingJSON, LayoutDraft, LayoutPlanInfo, LayoutPublication, PublicationReceipt, PublishedLayout,
 } from "@pixeloffice/shared";
@@ -14,17 +15,24 @@ export interface LayoutConnection {
   on(event: "error", listener: () => void): unknown;
   off(event: "error", listener: () => void): unknown;
   release(discard?: boolean): void;
+  // The pinned JS pg driver exposes both pieces of ReadyForQuery evidence;
+  // the current @types/pg does not. Missing evidence never passes.
+  getTransactionStatus?: () => unknown;
+  readonly readyForQuery?: unknown;
 }
 interface Source { connect(): Promise<LayoutConnection> }
-type Bound = <R>(task: Promise<R>) => Promise<R>;
+type Bound = <R>(task: () => Promise<R>) => Promise<R>;
+type TransactionStatus = "I" | "T";
+type TransactionCommand = "BEGIN" | "COMMIT" | "ROLLBACK";
+type Control = (command: TransactionCommand, readOnly?: boolean) => Promise<void>;
 type Query = <R extends QueryResultRow = QueryResultRow>(
   text: string, values?: unknown[],
-) => Promise<QueryResult<R>>;
+) => Promise<Pick<QueryResult<R>, "command" | "rows" | "rowCount">>;
 
 // Transactions take this same lock even for seeding and reconciliation.
 // A new connection cannot decide an interrupted COMMIT failed by reading an
 // older snapshot while the original backend is still committing.
-const TRANSACTION_LOCK = 0x504f4c59;
+export const LAYOUT_TRANSACTION_LOCK = 0x504f4c59;
 const IO_BUDGET_MS = 4500;
 
 function number(value: unknown): number {
@@ -127,11 +135,13 @@ class Transaction extends Reader implements LayoutTransaction {
     return rows.length ? number(rows[0].revision) : 0;
   }
 
-  async draftRevision(id: string) {
-    const { rows } = await this.query(
-      "SELECT draft_revision FROM office_layout_drafts WHERE id = $1 FOR UPDATE", [id],
+  async draftForUpdate(id: string): Promise<LayoutDraft | null> {
+    const { rows: [row] } = await this.query(
+      "SELECT draft_revision, document FROM office_layout_drafts WHERE id = $1 FOR UPDATE", [id],
     );
-    return rows.length ? number(rows[0].draft_revision) : 0;
+    // The repository compares the revision first, then validates the
+    // exact locked document, including its identity, before replacing it.
+    return row ? { draftRevision: number(row.draft_revision), building: row.document } : null;
   }
 
   async receipt(operationId: string): Promise<PublicationReceipt | null> {
@@ -183,82 +193,219 @@ function failure(error: unknown, fallback: "checkout" | "query"): LayoutStorageE
   return new LayoutStorageError(false, fallback);
 }
 
+/** The status describes the last ReadyForQuery, not an in-flight query.
+ * Require both observations on the actual client, never a reset/probe of an
+ * unowned transaction. This is the same pinned pg evidence used by authority. */
+function ready(client: LayoutConnection, status: TransactionStatus): boolean {
+  try {
+    return typeof client.getTransactionStatus === "function" &&
+      client.getTransactionStatus() === status && client.readyForQuery === true;
+  } catch { return false; }
+}
+
 /** Share the user database pool without changing its connection defaults.
- * Time limits apply to checkout and the whole sequence of layout queries.
- * A checked-out client with an incomplete query is never recycled. */
-async function useConnection<T>(source: Source, work: (query: Query, within: Bound) => Promise<T>): Promise<T> {
+ * The one monotonic deadline covers checkout, every SQL response and work.
+ * Never execute on or recycle a dirty/unfinished client. */
+async function useConnection<T>(
+  source: Source, work: (query: Query, within: Bound, control: Control) => Promise<T>,
+): Promise<T> {
   const end = performance.now() + IO_BUDGET_MS;
-  let broken = false;
-  async function bounded<R>(task: Promise<R>): Promise<R> {
+  let broken = false, released = false, inFlight = false;
+  let phase: TransactionStatus = "I";
+  // Invoking COMMIT is the earliest point at which a lost answer can be an
+  // uncertain commit. A failed pre-dispatch fence is a definite rejection.
+  let commitSent = false;
+  const fault = (reason: LayoutStorageError["reason"]) => {
+    broken = true;
+    return new LayoutStorageError(false, reason);
+  };
+  function guard() {
+    if (performance.now() >= end) throw fault("timeout");
+    if (broken || released) throw fault("disconnect");
+  }
+  function requireReady(client: LayoutConnection, status: TransactionStatus, reason: "checkout" | "query") {
+    guard();
+    if (!ready(client, status)) throw fault(reason);
+    guard();
+  }
+  async function bounded<R>(start: () => Promise<R>): Promise<R> {
+    guard();
     let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(fault("timeout")), Math.max(0, end - performance.now()));
+    });
+    const task = Promise.resolve().then(() => {
+      guard();
+      return start();
+    });
     try {
-      return await Promise.race([task, new Promise<never>((_, reject) => {
-        timer = setTimeout(() => {
-          broken = true;
-          reject(new LayoutStorageError(false, "timeout"));
-        }, Math.max(0, end - performance.now()));
-      })]);
-    } finally {
-      clearTimeout(timer);
-    }
+      const result = await Promise.race([task, timeout]);
+      // The timer can be delayed behind a synchronous callback. Never use a
+      // response (including a checkout or COMMIT receipt) after the deadline.
+      guard();
+      return result;
+    } finally { clearTimeout(timer); }
   }
 
   let client: LayoutConnection;
-  const pending = Promise.resolve().then(() => source.connect());
+  let pending: Promise<LayoutConnection> | undefined;
   try {
-    client = await bounded(pending);
+    client = await bounded(() => pending = source.connect());
   } catch (error) {
-    // A pool slot may become available after our local checkout deadline.
-    void pending.then(late => late.release(true)).catch(() => {});
+    // A late checkout belongs to this attempt, not a future borrower. Never
+    // send SQL on it; destroy the exact socket once even if its timer lost.
+    void pending?.then(late => late.release(true)).catch(() => {});
     throw failure(error, "checkout");
   }
-  let released = false;
+
   const disconnect = () => { broken = true; };
-  client.on("error", disconnect);
-  const query: Query = async <R extends QueryResultRow>(text: string, values?: unknown[]) => {
-    if (broken || released || performance.now() >= end) {
-      const reason = broken || released ? "disconnect" : "timeout";
-      broken = true;
-      throw new LayoutStorageError(false, reason);
-    }
+  let listening = false, completed = false;
+  async function run<R extends QueryResultRow>(
+    text: string, values?: unknown[], command?: TransactionCommand,
+  ): Promise<Pick<QueryResult<R>, "command" | "rows" | "rowCount">> {
+    guard();
+    if (inFlight || (command === "BEGIN" && phase !== "I") ||
+        (command !== undefined && command !== "BEGIN" && phase !== "T")) throw fault("query");
+    const before = phase;
+    const after = command === "BEGIN" ? "T" : command ? "I" : before;
+    inFlight = true;
     try {
-      return await bounded(client.query<R>(text, values));
+      const result = await bounded(() => {
+        requireReady(client, before, "query");
+        // Same synchronous continuation as the last state/deadline check.
+        if (command === "COMMIT") commitSent = true;
+        return client.query<R>(text, values);
+      });
+      requireReady(client, after, "query");
+      // SET LOCAL and the reviewed migration intentionally use several SQL
+      // statements. Only the transaction control commands must be singular.
+      if (command && (Array.isArray(result) || result?.command !== command)) throw fault("query");
+      phase = after;
+      return result;
     } catch (error) {
       broken = true;
       throw failure(error, "query");
-    }
+    } finally { inFlight = false; }
+  }
+  const query: Query = (text, values) => run(text, values);
+  const control: Control = async (command, readOnly) => {
+    await run(command === "BEGIN"
+      ? (readOnly ? "BEGIN ISOLATION LEVEL READ COMMITTED READ ONLY" : "BEGIN ISOLATION LEVEL READ COMMITTED")
+      : command, undefined, command);
   };
   try {
-    return await work(query, bounded);
+    try { client.on("error", disconnect); listening = true; }
+    catch { throw fault("checkout"); }
+    requireReady(client, "I", "checkout");
+    const result = await work(query, bounded, control);
+    if (inFlight || phase !== "I") throw fault("query");
+    requireReady(client, "I", "query");
+    completed = true;
+    return result;
+  } catch (error) {
+    // Once dispatched, no lost/wrong/late receipt permits a rollback or an
+    // automatic replay. Preserve the caller's existing reconciliation path.
+    if (commitSent) throw new LayoutStorageError(true, failure(error, "query").reason);
+    throw error;
   } finally {
     released = true;
-    client.off("error", disconnect);
-    try { client.release(broken); }
-    catch { throw new LayoutStorageError(true, "release"); }
+    let detachFailed = false;
+    try { if (listening) client.off("error", disconnect); }
+    catch { detachFailed = true; }
+    const reusable = !detachFailed && !broken && !inFlight && phase === "I" &&
+      ready(client, "I") && performance.now() < end;
+    try { client.release(!reusable); }
+    catch { throw new LayoutStorageError(commitSent, "release"); }
+    if (detachFailed) throw new LayoutStorageError(commitSent, "release");
+    if (completed && !reusable) {
+      throw new LayoutStorageError(commitSent, performance.now() >= end ? "timeout" : "query");
+    }
   }
 }
 
 async function transact<T>(source: Source, work: (query: Query) => Promise<T>, readOnly = false): Promise<T> {
-  return useConnection(source, async (query, within) => {
-    await query(readOnly ? "BEGIN ISOLATION LEVEL READ COMMITTED READ ONLY" : "BEGIN ISOLATION LEVEL READ COMMITTED");
+  return useConnection(source, async (query, within, control) => {
+    await control("BEGIN", readOnly);
     let result: T;
+    // Do not let a retained Transaction or a timed-out callback issue SQL
+    // during the commit or on a later borrower of this exact connection.
+    let open = true;
+    const ownedQuery: Query = (text, values) => open
+      ? query(text, values) : Promise.reject(new LayoutStorageError(false, "disconnect"));
     try {
       await query("SET LOCAL statement_timeout = '3s'; SET LOCAL lock_timeout = '1500ms'; " +
         "SET LOCAL idle_in_transaction_session_timeout = '5s'");
-      await query("SELECT pg_advisory_xact_lock($1)", [TRANSACTION_LOCK]);
-      result = await within(work(query));
+      await query("SELECT pg_advisory_xact_lock($1)", [LAYOUT_TRANSACTION_LOCK]);
+      result = await within(() => work(ownedQuery));
     } catch (error) {
-      // A broken socket is destroyed by useConnection. No COMMIT was sent.
-      await query("ROLLBACK").catch(() => {});
+      open = false;
+      // Only our confirmed, healthy T/ready transaction can roll back. The
+      // control fence refuses dirty, failed, busy or timed-out sockets before
+      // dispatch; those are destroyed. No COMMIT was sent along this path.
+      await control("ROLLBACK").catch(() => {});
       throw error;
-    }
-    try {
-      if ((await query("COMMIT")).command !== "COMMIT") throw new LayoutStorageError();
-    } catch (error) {
-      throw new LayoutStorageError(true, failure(error, "query").reason);
-    }
+    } finally { open = false; }
+    await control("COMMIT");
     return result;
   });
+}
+
+// An observed registration may only use the genuine original strict
+// Database object, not a structural store, a second pool or matching DSN.
+const strictLayoutSources = new WeakMap<PostgresLayoutStore, Database>();
+export function sameStrictLayoutDatabase(store: LayoutStore, database: Database): boolean {
+  const original = strictLayoutSources.get(store as PostgresLayoutStore);
+  return original !== undefined && original === database;
+}
+
+/** Fixed-query startup bridge on the already owned bounded transaction.
+ * Never opens a nested checkout. Require actual typed driver receipts. */
+export interface StrictLayoutQueries {
+  query<R extends QueryResultRow = QueryResultRow>(sql: string, values?: readonly unknown[]): Promise<{
+    command: string; rows: R[]; rowCount?: number | null;
+  }>;
+}
+export type InitialLayoutTransaction = Pick<LayoutTransaction, "active" | "empty" | "putDraft" | "append" | "draft">;
+const strictRevision = (value: unknown): value is string => typeof value === "string" && /^[1-9][0-9]*$/.test(value) && Number.isSafeInteger(Number(value));
+export function strictInitialLayoutTransaction(store: LayoutStore, database: Database, db: StrictLayoutQueries, guard: () => void): InitialLayoutTransaction {
+  if (!sameStrictLayoutDatabase(store, database)) throw new LayoutStorageError();
+  const query: Query = async <R extends QueryResultRow = QueryResultRow>(sql: string, values?: unknown[]) => {
+    const command = /^\s*(SELECT|INSERT)\b/.exec(sql)?.[1];
+    if (!command) throw new LayoutStorageError();
+    guard(); const result = await db.query<R>(sql, values); guard();
+    if (!result || result.command !== command || !Array.isArray(result.rows) ||
+        typeof result.rowCount !== "number" || !Number.isSafeInteger(result.rowCount)) throw new LayoutStorageError();
+    if (command === "INSERT") {
+      if (result.rowCount !== 1 || result.rows.length !== 0) throw new LayoutStorageError();
+    } else {
+      if (result.rowCount !== result.rows.length || result.rows.length > 1 ||
+          result.rows.some(row => !row || typeof row !== "object" || Array.isArray(row))) throw new LayoutStorageError();
+      if (sql.includes("AS empty") && (result.rows.length !== 1 || typeof result.rows[0].empty !== "boolean")) throw new LayoutStorageError();
+      // pg's bigint text must be canonical on the strict receipt path.
+      if (sql.includes("SELECT p.* FROM office_layout_active") && result.rows.length === 1) {
+        const row = result.rows[0];
+        if (typeof row.id !== "string" || typeof row.name !== "string" ||
+            !strictRevision(row.revision) || !strictRevision(row.draft_revision)) throw new LayoutStorageError();
+      }
+    }
+    return { command: result.command, rows: result.rows, rowCount: result.rowCount };
+  };
+  const tx = new Transaction(query);
+  return { active: () => tx.active(), empty: () => tx.empty(), putDraft: draft => tx.putDraft(draft),
+    append: publication => tx.append(publication),
+    async draft(id) {
+      // The ordinary draft reader intentionally exposes only JSON + revision.
+      // Strict seed verification must also attest the actual relational
+      // metadata, which may diverge from the JSON (e.g. a trigger).
+      const { rows: [row] } = await query("SELECT id, name, draft_revision, document FROM office_layout_drafts WHERE id = $1", [id]);
+      if (!row) return null;
+      const doc: unknown = row.document;
+      if (row.id !== id || typeof row.name !== "string" || !strictRevision(row.draft_revision) ||
+          !doc || typeof doc !== "object" || Array.isArray(doc) ||
+          !("id" in doc) || doc.id !== row.id || !("name" in doc) || doc.name !== row.name) throw new LayoutStorageError();
+      return { building: row.document, draftRevision: number(row.draft_revision) };
+    },
+  };
 }
 
 export class PostgresLayoutStore extends Reader implements LayoutStore {
@@ -266,6 +413,8 @@ export class PostgresLayoutStore extends Reader implements LayoutStore {
 
   constructor(private readonly source: Source) {
     super((sql, params) => useConnection(source, query => query(sql, params)));
+    const database = source as Database;
+    if (enterpriseAuthorityCheckout(database)) strictLayoutSources.set(this, database);
   }
 
   async migrate() {

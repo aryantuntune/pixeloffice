@@ -13,7 +13,7 @@
 //
 // This module is framework-light: it only touches Colyseus through the small
 // interface below, so it stays testable without booting a real server. The
-// integrator calls installShutdown(deps) once in index.ts after listen().
+// integrator installs the single drain owner before the Node listener binds.
 // ---------------------------------------------------------------------------
 
 import type { ToastPayload } from "@pixeloffice/shared";
@@ -57,7 +57,7 @@ export interface ShutdownDeps {
   /** Injectable for tests; defaults to process.exit. */
   exit?: (code: number) => void;
   /** Injectable for tests; defaults to a real timer. */
-  setTimer?: (fn: () => void, ms: number) => { unref?: () => void };
+  setTimer?: (fn: () => void, ms: number) => { cancel?: () => void };
   /** Injectable for tests; defaults to console. */
   logger?: Pick<Console, "log" | "error">;
 }
@@ -74,20 +74,31 @@ const DEFAULT_RESTART_MESSAGE = "Office restarting… reconnecting shortly.";
 export async function gracefulShutdown(deps: ShutdownDeps): Promise<void> {
   const log = deps.logger ?? console;
   const exit = deps.exit ?? ((code: number) => process.exit(code));
-  const setTimer =
-    deps.setTimer ?? ((fn: () => void, ms: number) => setTimeout(fn, ms));
+  const setTimer = deps.setTimer ?? ((fn: () => void, ms: number) => {
+    const timer = setTimeout(fn, ms);
+    return { cancel: () => clearTimeout(timer) };
+  });
   const deadlineMs = deps.deadlineMs ?? DEFAULT_DEADLINE_MS;
   const restartMessage = deps.restartMessage ?? DEFAULT_RESTART_MESSAGE;
 
-  // Failsafe: never let a stuck pool/socket wedge the process forever.
-  let expired = false;
-  const timer = setTimer(() => {
+  // Keep the deadline referenced: an unresolved cleanup with no active
+  // socket (e.g. a pending/cancelled bind) must not let Node naturally exit
+  // without the fail-closed timeout. Cancel it on completion and exit once.
+  let expired = false, terminated = false;
+  let timer: { cancel?: () => void } | undefined;
+  function finish(code: number) {
+    if (terminated) return;
+    terminated = true;
+    timer?.cancel?.();
+    exit(code);
+  }
+  timer = setTimer(() => {
+    if (terminated) return;
     expired = true;
     log.error("[shutdown] deadline reached — forcing exit");
-    exit(1);
+    finish(1);
   }, deadlineMs);
-  // Don't let the failsafe timer itself keep the event loop alive.
-  if (typeof timer.unref === "function") timer.unref();
+  if (terminated) timer.cancel?.();
 
   try {
     let clean = true;
@@ -139,29 +150,50 @@ export async function gracefulShutdown(deps: ShutdownDeps): Promise<void> {
 
     if (clean && !expired) log.log("[shutdown] clean shutdown complete");
     else log.error("[shutdown] incomplete drain, verify registration before publishing");
-    exit(clean && !expired ? 0 : 1);
+    finish(clean && !expired ? 0 : 1);
   } catch {
     log.error("[shutdown] unexpected error during shutdown");
-    exit(1);
+    finish(1);
   }
 }
 
-/**
- * Install SIGINT/SIGTERM handlers that run {@link gracefulShutdown} once.
- * Repeated signals are ignored while a shutdown is already in flight (a second
- * Ctrl-C still works because the failsafe timer is running).
- */
-export function installShutdown(deps: ShutdownDeps): void {
+/** A startup failure and process signals share exactly one drain. The
+ * failure flag is latched even when a signal has already started cleanup. */
+export function shutdownOwner(deps: ShutdownDeps) {
   const log = deps.logger ?? console;
-  let started = false;
-  const handler = (signal: NodeJS.Signals): void => {
-    if (started) return;
-    started = true;
-    log.log(`[shutdown] received ${signal} — shutting down gracefully`);
-    void gracefulShutdown(deps);
+  const exit = deps.exit ?? ((code: number) => process.exit(code));
+  let running: Promise<void> | undefined;
+  let startupFailed = false;
+  function begin(): Promise<void> {
+    if (running) return running;
+    // Install the promise before starting synchronous beginDrain work, so
+    // even a reentrant trigger cannot become a second drain owner.
+    let resolve!: () => void;
+    let reject!: (error: unknown) => void;
+    running = new Promise<void>((done, failed) => { resolve = done; reject = failed; });
+    void gracefulShutdown({ ...deps, exit: code => exit(startupFailed ? 1 : code) }).then(resolve, reject);
+    return running;
+  }
+  return {
+    get started() { return running !== undefined; },
+    signal(signal: NodeJS.Signals): Promise<void> {
+      if (!running) log.log(`[shutdown] received ${signal} — shutting down gracefully`);
+      return begin();
+    },
+    startupFailure(): Promise<void> {
+      startupFailed = true;
+      return begin();
+    },
   };
-  process.on("SIGINT", handler);
-  process.on("SIGTERM", handler);
+}
+
+/** Install one signal owner before binding. Startup failures use the same
+ * ordered, bounded cleanup even if SIGINT/SIGTERM has already begun it. */
+export function installShutdown(deps: ShutdownDeps): ReturnType<typeof shutdownOwner> {
+  const owner = shutdownOwner(deps);
+  process.on("SIGINT", signal => { void owner.signal(signal); });
+  process.on("SIGTERM", signal => { void owner.signal(signal); });
+  return owner;
 }
 
 function closeHttp(server: HttpServerLike, log: Pick<Console, "error">): Promise<boolean> {
