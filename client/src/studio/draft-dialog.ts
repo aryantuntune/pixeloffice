@@ -61,7 +61,11 @@ export function openDrafts(
   // A new press always gets a fresh decision. Keyboard and AT clicks have no
   // pointer press and must not inherit a cancelled gesture.
   let busyPress = false;
-  refresh.addEventListener("pointerdown", () => { busyPress = !!catalogue; });
+  refresh.addEventListener("pointerdown", e => {
+    busyPress = !!catalogue;
+    // WebKit otherwise blurs a keyboard-focused button on a redundant press.
+    if (busyPress && document.activeElement === refresh) e.preventDefault();
+  });
   refresh.onclick = e => {
     if (e.detail > 0 && busyPress) return;
     if (!catalogue && !refresh.disabled && !refresh.hidden) void load();

@@ -128,7 +128,9 @@ it.each(["Space", "pointer"])("ignores a %s press begun while busy even if it en
   const accepted = down();
   versions.release([version]);
   await idle();
-  if (accepted) release();
+  // A browser may still dispatch click after a cancelled pointerdown.
+  expect(accepted).toBe(false);
+  if (kind === "pointer" || accepted) release();
   expect(store.overview).toHaveBeenCalledTimes(1);
   expect(document.activeElement).toBe(refresh);
   if (down()) release();
