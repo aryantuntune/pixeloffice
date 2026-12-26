@@ -74,7 +74,8 @@
 .po-entry-art>.po-brand{padding:24px 26px}
 /* The desktop link fills the clipped illustration header. Draw its ring inside. */
 #login-root.po-entry-login .po-entry-art>.po-brand:focus-visible{outline-offset:-7px}
-.po-entry-picture{min-height:160px;flex:1;background:#c39565 url('/pixel-office-golden-hour-og.png') 58% center /cover no-repeat}
+.po-entry-picture{min-height:160px;flex:1;background:#c39565 58% center /cover no-repeat}
+.po-entry-art[data-show-picture] .po-entry-picture{background-image:url('/pixel-office-golden-hour-og.png')}
 .po-entry-caption{padding:19px 26px 22px;display:grid;grid-template-columns:1fr auto;align-items:baseline;gap:2px 8px}
 .po-entry-caption .po-kicker{grid-column:1/-1}.po-entry-caption strong{font-size:24px;letter-spacing:-.04em}
 .po-entry-caption small{font:10px var(--po-mono);color:var(--po-secondary)}

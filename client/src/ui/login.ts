@@ -141,6 +141,8 @@ export function createLogin(opts: LoginOptions): LoginHandle {
     const short = height <= 480;
     root.classList.toggle("po-narrow-entry", narrow);
     root.classList.toggle("po-short-entry", short);
+    // Keep the image URL out of the initial style until the card actually fits.
+    illustration.toggleAttribute("data-show-picture", !narrow && !short);
     root.style.setProperty("--po-entry-height", height + "px");
     root.style.top = (visible?.offsetTop ?? 0) + "px";
     if (focused === desktopBrand || focused === mobileBrand) {
@@ -150,7 +152,13 @@ export function createLogin(opts: LoginOptions): LoginHandle {
     }
     if (!viewport || visible) revealFocus();
   }
+  function startFitting() {
+    window.addEventListener("resize", fitEntry);
+    window.visualViewport?.addEventListener("resize", fitEntry);
+    window.visualViewport?.addEventListener("scroll", fitEntry);
+  }
   function stopFitting() {
+    illustration.removeAttribute("data-show-picture");
     window.removeEventListener("resize", fitEntry);
     window.visualViewport?.removeEventListener("resize", fitEntry);
     window.visualViewport?.removeEventListener("scroll", fitEntry);
@@ -314,11 +322,7 @@ export function createLogin(opts: LoginOptions): LoginHandle {
   }
 
   function show(view: SignInScreen) {
-    if (!current) {
-      window.addEventListener("resize", fitEntry);
-      window.visualViewport?.addEventListener("resize", fitEntry);
-      window.visualViewport?.addEventListener("scroll", fitEntry);
-    }
+    if (!current) startFitting();
     current = view;
     clearNameError();
     card.dataset.view = view.kind;
@@ -422,14 +426,20 @@ export function createLogin(opts: LoginOptions): LoginHandle {
 
   window.addEventListener("pagehide", () => {
     resetHr();
-    if (!current || joiningOffice) return;
     stopFitting();
+    if (!current || joiningOffice) return;
     flow.suspend();
     content.replaceChildren();
     current = undefined;
   });
   window.addEventListener("pageshow", event => {
-    if (event.persisted) flow.restore();
+    if (!event.persisted) return;
+    // A pending join keeps its card. Other screens are rebuilt by restore().
+    if (current) {
+      startFitting();
+      fitEntry();
+    }
+    flow.restore();
   });
 
   const strip = () => history.replaceState(null, "", location.pathname + location.search);
