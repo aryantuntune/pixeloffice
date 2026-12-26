@@ -118,7 +118,7 @@ describe("public illustrations and late section links", () => {
     expect(preview().hasAttribute("src")).toBe(false);
   });
 
-  it.each(["terms", "privacy"] as const)("stops watching after switching to %s and sizes the legal mark", route => {
+  it.each(["terms", "privacy"] as const)("stops watching after switching to %s and uses the shared mark", route => {
     renderPublicPage("landing", root);
     const oldPreview = preview();
     const oldWatch = PreviewObserver.latest!;
@@ -126,12 +126,44 @@ describe("public illustrations and late section links", () => {
     expect(oldWatch.disconnect).toHaveBeenCalledOnce();
     oldWatch.notify([{ isIntersecting: true }]);
     expect(oldPreview.hasAttribute("src")).toBe(false);
-    const logo = root.querySelector<HTMLImageElement>(".public-mark img")!;
-    expect(logo.getAttribute("src")).toBe("/logo.png");
-    expect(logo.alt).toBe("");
-    expect(logo.width).toBe(1254);
-    expect(logo.height).toBe(1254);
+    expect(root.querySelector(".po-nav .po-brand .po-mark")?.getAttribute("aria-hidden")).toBe("true");
+    expect(root.querySelector(".po-brand")?.getAttribute("href")).toBe("/");
+    expect(root.querySelector("img")).toBeNull();
+    expect(PreviewObserver.latest).toBe(oldWatch);
     expect(document.querySelector<HTMLMetaElement>('meta[property="og:image"]')!.content)
       .toBe(location.origin + "/pixel-office-og.png");
+  });
+  it.each([
+    ["privacy", "Privacy Policy", 6],
+    ["terms", "Terms and Conditions", 5],
+  ] as const)("keeps %s readable and reachable without initializing a landing preview", (route, title, sections) => {
+    history.replaceState(null, "", "/" + route + "/?from=office#office-intro");
+    renderPublicPage(route, root);
+    const main = root.querySelector("main")!;
+    const skip = root.querySelector<HTMLAnchorElement>(".po-skip")!;
+    expect(skip.hash).toBe("#" + main.id);
+    expect(main.tabIndex).toBe(-1);
+    expect(main.querySelector("article h1")?.textContent).toBe(title);
+    expect(main.querySelectorAll("article section > h2")).toHaveLength(sections);
+    expect(main.querySelector<HTMLTimeElement>("article time")?.dateTime).toBe("2026-06-12");
+    expect(main.querySelector("article time")?.textContent).toBe("June 12, 2026");
+    expect(main.querySelector("article a")?.getAttribute("href")).toBe("mailto:support@pixeloffice.app");
+    expect(root.querySelectorAll('nav [aria-current="page"]')).toHaveLength(1);
+    expect(root.querySelector('nav [aria-current="page"]')?.getAttribute("href")).toBe("/" + route);
+    for (const group of ["nav", "footer"]) {
+      expect(Array.from(root.querySelectorAll(group + " a"), a => a.getAttribute("href")))
+        .toEqual(["/privacy", "/terms", "/app"]);
+    }
+    expect(document.title).toBe(title + " | Pixel Office");
+    expect(document.querySelector<HTMLLinkElement>('link[rel="canonical"]')!.href).toBe(location.origin + "/" + route);
+    expect(document.querySelector<HTMLMetaElement>('meta[property="og:url"]')!.content).toBe(location.origin + "/" + route);
+    expect(document.querySelector<HTMLMetaElement>('meta[name="twitter:title"]')!.content).toBe(document.title);
+    expect(PreviewObserver.latest).toBeUndefined();
+    expect(scroll).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(document.body);
+    renderPublicPage("landing", root);
+    expect(root.querySelector(".po-policy")).toBeNull();
+    expect(root.querySelector(".po-skip")?.getAttribute("href")).toBe("#office-intro");
+    expect(PreviewObserver.latest).toBeDefined();
   });
 });

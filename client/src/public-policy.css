@@ -1,0 +1,74 @@
+/* WebKit keeps the old grid's animation running even when the shared
+   public shell suppresses its pseudo-element with content: none. */
+#public-root.po-landing-root::before { animation: none; }
+
+/* Shared public shell, with both policies reachable even where the home
+   page shortens its own navigation. No fixed header over the reading area. */
+.po-policy .po-nav,
+.po-policy .po-nav nav {
+  flex-wrap: wrap;
+  row-gap: 4px;
+}
+.po-policy .po-nav { padding-block: 12px; }
+.po-policy .po-nav-link,
+.po-policy .po-foot a {
+  display: inline-flex;
+  min-height: 44px;
+  align-items: center;
+  text-underline-offset: .28em;
+}
+.po-policy .po-nav-link[aria-current] {
+  color: var(--po-deep);
+  text-decoration: underline 2px var(--po-evergreen);
+  font-weight: 700;
+}
+.po-policy .po-nav a.po-button { min-height: 44px; }
+.po-policy main {
+  max-width: 70ch;
+  padding-block: clamp(36px, 5vw, 76px) clamp(52px, 7vw, 104px);
+  font-size: clamp(1rem, .95rem + .18vw, 1.125rem);
+  line-height: 1.7;
+  overflow-wrap: anywhere;
+  scroll-margin-top: 10px;
+}
+.po-policy .po-kicker {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .5em;
+  font-size: .75rem;
+}
+.po-policy .po-kicker::before {
+  content: "";
+  width: .75em;
+  height: .75em;
+  margin-right: .25em;
+  background: var(--po-brass);
+  box-shadow: inset 0 0 0 1px #7c602d;
+}
+.po-policy article h1 {
+  margin: 14px 0 0;
+  padding-bottom: clamp(22px, 3vw, 38px);
+  border-bottom: 1px solid var(--po-line);
+  font: 400 clamp(min(2.4rem, 18vw), 5vw, 4rem)/1.08 var(--po-display);
+  letter-spacing: -.045em;
+  text-wrap: balance;
+}
+.po-policy article h2 {
+  margin: clamp(26px, 3vw, 38px) 0 8px;
+  font-size: clamp(1.5rem, 2.2vw, 1.875rem);
+  line-height: 1.2;
+  letter-spacing: -.025em;
+}
+.po-policy section p { color: var(--po-secondary); }
+.po-policy article a {
+  color: var(--po-evergreen);
+  text-decoration: underline;
+  text-underline-offset: .2em;
+}
+.po-policy article a:hover { color: var(--po-deep); }
+@media (max-width: 560px) {
+  .po-policy .po-nav { padding-block: 18px 8px; gap: 10px; }
+  .po-policy .po-nav nav { width: 100%; }
+  .po-policy .po-nav a.po-button { margin-left: auto; }
+}
