@@ -40,11 +40,18 @@ export function compactCallSpace(
       if (chat && chat.top - gap - side.top >= minHeight) side.bottom = chat.top - gap;
       return { area: side };
     }
+    // A short strip above Team also contains the toolbar. Prefer a full
+    // invitation below the drawer, keeping Map and the chat editor clear.
+    const reserve = (active ? 64 : 0) + (incoming ? 184 : 0) + (active && incoming ? gap : 0);
+    const needed = drawer.top + 68 + gap + reserve;
     const above = Math.min(drawer.top, toggle?.top ?? drawer.top) - gap;
-    if (above - bounds.top >= minHeight) return { area: { ...area, top: bounds.top, bottom: above } };
+    const chatEdge = chat ? Math.min(bounds.bottom, chat.top - gap) : bounds.bottom;
+    const mapEdge = mapButton ? Math.min(chatEdge, mapButton.top - gap) : chatEdge;
+    if (chatEdge < needed && above - bounds.top >= minHeight) {
+      return { area: { ...area, top: bounds.top, bottom: above } };
+    }
     // Keep a complete 44px roster action, scroll padding and focus outline.
-    const reserve = (active ? 48 : 0) + (incoming ? 184 : 0) + (active && incoming ? gap : 0);
-    const bottom = chat && chat.top - 2 * gap - drawer.top >= reserve + 68 ? chat.top - gap : bounds.bottom;
+    const bottom = mapEdge >= needed ? mapEdge : chatEdge >= needed ? chatEdge : bounds.bottom;
     const teamHeight = Math.max(68, bottom - drawer.top - reserve - gap);
     const top = Math.min(drawer.bottom, drawer.top + teamHeight) + gap;
     return { area: { ...area, top, bottom }, teamHeight };
