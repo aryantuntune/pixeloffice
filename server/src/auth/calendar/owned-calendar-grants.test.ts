@@ -122,8 +122,11 @@ describe("owned Calendar repository state transitions (scripted DB boundary)", (
     const first = makeIntent(), start = await store.begin(owner,null,first);
     if (start.kind !== "ok") throw Error();
     expect((await store.begin(owner,start.status.version,first)).kind).toBe("conflict");
+    expect(await store.intentCurrent(owner,first.id)).toBe(true);
     const second = makeIntent(), next = await store.begin(owner,start.status.version,second);
     if (next.kind !== "ok") throw Error();
+    expect(await store.intentCurrent(owner,first.id)).toBe(false);
+    expect(await store.intentCurrent(owner,second.id)).toBe(true);
     expect((await store.install(owner,first.id,grant)).kind).toBe("conflict");
     const accepted = await store.install(owner,second.id,grant);
     if (accepted.kind !== "ok") throw Error();
@@ -142,6 +145,7 @@ describe("owned Calendar repository state transitions (scripted DB boundary)", (
     const start=makeIntent();
     expect((await store.begin(owner,null,start)).kind).toBe("ok");
     advanceMono(5000);
+    expect(await store.intentCurrent(owner,start.id)).toBe(false);
     expect(await store.install(owner,start.id,grant)).toEqual({ kind:"denied" });
     expect(writes).toHaveLength(1);
     expect(await store.readGrant(subject)).toBeNull();

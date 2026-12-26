@@ -169,9 +169,35 @@ function readFloor(raw: unknown, index: number, remainingTiles: number): Floor {
   };
 }
 
+interface LayoutDecodeOptions {
+  readonly rejectUnknownFields?: boolean;
+}
+
+/** Compare the original own keys to the decoded structure, not a second
+ * allowlist. The known structure is already bounded. Stop at the first
+ * omitted field, without reading or walking its unknown value. */
+function rejectUnknown(source: unknown, decoded: unknown, path = "building"): void {
+  if (!source || typeof source !== "object") return;
+  const at = (key: string) => {
+    const label = key.slice(0, 120).replace(/[\u0000-\u001f\u007f\ud800-\udfff]/gu, "?");
+    return Array.isArray(source) ? path + "[" + label + "]" : path + "." + label;
+  };
+  for (const key of Object.keys(source)) {
+    if (!decoded || typeof decoded !== "object" || !Object.hasOwn(decoded, key)) {
+      throw new BuildingParseError([{
+        path: at(key), code: "UNSUPPORTED_FIELD", message: "Unsupported layout field. Use a compatible editor.",
+        severity: "error",
+      }]);
+    }
+    const value = (source as Record<string, unknown>)[key];
+    if (value && typeof value === "object") rejectUnknown(value, (decoded as Record<string, unknown>)[key], at(key));
+  }
+}
+
 /** Bounded, shape-safe copy for editing. Retains ordering and unresolved
- *  connections. Does not fill holes, move occupants or rewrite old anchors. */
-export function parseBuildingDraft(json: unknown): Building {
+ *  connections. Does not fill holes, move occupants or rewrite old anchors.
+ * Persistence may explicitly reject fields a decoder cannot round-trip. */
+export function parseBuildingDraft(json: unknown, options: LayoutDecodeOptions = {}): Building {
   const read = new Reader();
   const root = read.object(json, "building");
   if (root.schemaVersion !== undefined && root.schemaVersion !== 1) {
@@ -212,12 +238,13 @@ export function parseBuildingDraft(json: unknown): Building {
     }),
   };
   include({ ...building, floors: [] });
+  if (options.rejectUnknownFields) rejectUnknown(json, building);
   return building;
 }
 
 /** Runtime maps must also be playable. Keep the legacy floor ordering contract. */
-export function parseBuilding(json: unknown): Building {
-  const building = parseBuildingDraft(json);
+export function parseBuilding(json: unknown, options: LayoutDecodeOptions = {}): Building {
+  const building = parseBuildingDraft(json, options);
   const errors = validateLayout(building);
   if (errors.length) throw new BuildingParseError(errors);
   building.floors.sort((a, b) => a.index - b.index);

@@ -87,6 +87,14 @@ function sslModeFromUrl(connectionString: string): string | null {
   }
 }
 
+// Only a Database constructed through the existing strict enterprise pool
+// path can mint this internal checkout capability. Do not authorize a
+// structurally similar object or trust a caller-supplied profile flag.
+const enterpriseCheckouts = new WeakMap<Database, () => Promise<PoolClient>>();
+export function enterpriseAuthorityCheckout(database: Database): (() => Promise<PoolClient>) | null {
+  return enterpriseCheckouts.get(database) ?? null;
+}
+
 /**
  * Owns a single pg Pool. Construct via `Database.fromEnv()` (returns null when
  * DATABASE_URL is absent in legacy/demo); enterprise requires durable storage.
@@ -137,6 +145,10 @@ export class Database {
     this.pool.on("connect", client => {
       client.on("error", () => { this.failedClients.add(client); });
     });
+    if (this.enterprise) {
+      const pool = this.pool;
+      enterpriseCheckouts.set(this, () => pool.connect());
+    }
   }
 
   /**

@@ -5,6 +5,12 @@ import { performance } from "node:perf_hooks";
 export const DATABASE_READINESS_INTERVAL_MS = 5_000;
 export const DATABASE_READINESS_MAX_AGE_MS = 10_000;
 
+export interface RuntimeDatabaseReadiness {
+  readonly fresh: boolean;
+  start(): void;
+  stop(): void;
+}
+
 interface ProbeTimer {
   cancel(): void;
   unref(): void;
@@ -22,7 +28,7 @@ function scheduleProbe(run: () => void, delay: number): ProbeTimer {
 /** Cached reachability only. The existing pool owns connect/query deadlines;
  * never race that work against a timer and start a second in-flight query.
  * No request issues a SQL probe, and connectivity is not schema attestation. */
-export class DatabaseReadinessMonitor {
+export class DatabaseReadinessMonitor implements RuntimeDatabaseReadiness {
   private state: "new" | "running" | "stopped" = "new";
   private inFlight = false;
   private timer?: ProbeTimer;

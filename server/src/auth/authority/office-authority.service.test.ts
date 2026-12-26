@@ -22,6 +22,8 @@ function deferred() {
 function fixture(maxLeases = 10, maxReads = 10) {
   let time = 1000, monotonicTime = 1000, next = 0n;
   const clockSamples: number[] = [], monoSamples: number[] = [];
+  const clockHooks: Array<() => void> = [];
+  const hooks: { role?: (subject: string) => void } = {};
   const rows = new Map<string, OfficeAccess>();
   const roles = new Map<string, Role>([[owner, "superadmin"]]);
   const allocate = (subject: string, enabled: boolean): OfficeAccess => {
@@ -45,8 +47,8 @@ function fixture(maxLeases = 10, maxReads = 10) {
     }),
   } satisfies OfficeAuthorityRepository;
   const authority = new OfficeAuthority({
-    repository, issuer, roles: { company: id => roles.get(id) ?? "member" },
-    now: () => clockSamples.shift() ?? time, monotonicNow: () => monoSamples.shift() ?? monotonicTime, leaseMs: 1000, maxLeases, maxReads,
+    repository, issuer, roles: { company: id => { hooks.role?.(id); return roles.get(id) ?? "member"; } },
+    now: () => { clockHooks.shift()?.(); return clockSamples.shift() ?? time; }, monotonicNow: () => monoSamples.shift() ?? monotonicTime, leaseMs: 1000, maxLeases, maxReads,
   });
   const stamp = (result: OfficeAdmission, exp = 100): VerifiedOfficeSession => {
     if (result.kind !== "admitted") throw Error("Missing admitted stamp");
@@ -59,7 +61,7 @@ function fixture(maxLeases = 10, maxReads = 10) {
     return result.lease;
   };
   return { authority, repository, rows, roles, allocate, admit, lease, setTime: (value: number) => { time = value; monotonicTime = value; },
-    setWallTime: (value: number) => { time = value; }, setMonotonicTime: (value: number) => { monotonicTime = value; }, clockSamples, monoSamples };
+    setWallTime: (value: number) => { time = value; }, setMonotonicTime: (value: number) => { monotonicTime = value; }, clockSamples, monoSamples, clockHooks, hooks };
 }
 
 describe("single-process durable-authority admission and leases", () => {
@@ -337,5 +339,139 @@ describe("single-process durable-authority admission and leases", () => {
     expect(await f.authority.prepareVerifiedCompanyAdmission(member)).toEqual({ kind: "unavailable" });
     f.authority.close();
     expect(active.current()).toBe(false);
+  });
+});
+
+
+describe("exact-lease local operation fences (unwired)", () => {
+  it("refuses an old provider proof and status serializer after local disable commit but before acknowledgement; ordinary unaffected leases survive", async () => {
+    const f = fixture(), boss = await f.admit(owner), a = await f.admit(member), c = await f.admit(peer);
+    const target = f.lease(await f.authority.acquire(a)), sibling = f.lease(await f.authority.acquire(c));
+    const targetOperation = target.captureOperation(1000)!, siblingOperation = sibling.captureOperation(1000)!;
+    expect(targetOperation.current()).toBe(true); expect(siblingOperation.current()).toBe(true);
+    const proof = deferred(), committed = deferred(), dispatch = vi.fn(), serialize = vi.fn();
+    const pending = (async () => { proof.started(); await proof.waiting; if (targetOperation.current()) dispatch(); })();
+    await proof.entering;
+    const apply = f.repository.change.getMockImplementation()!;
+    f.repository.change.mockImplementationOnce(async request => { const result = await apply(request); committed.started(); await committed.waiting; return result; });
+    const changing = f.authority.change(boss, member, a.officeRevision!, false);
+    await committed.entering;
+    expect(f.rows.get(member)?.enabled).toBe(false);
+    // A normal accepted lease is still acknowledged on the original
+    // boundary, but no capability can be newly dispatched or delivered.
+    expect(target.current()).toBe(true); expect(sibling.current()).toBe(true);
+    expect(target.captureOperation(1000)).toBeNull(); expect(sibling.captureOperation(1000)).toBeNull();
+    if (targetOperation.current()) serialize();
+    proof.finish(); await pending;
+    expect(dispatch).not.toHaveBeenCalled(); expect(serialize).not.toHaveBeenCalled();
+    expect(siblingOperation.current()).toBe(false);
+    committed.finish(); expect((await changing).kind).toBe("changed");
+    expect(target.current()).toBe(false); expect(sibling.current()).toBe(true);
+    expect(targetOperation.current()).toBe(false); expect(siblingOperation.current()).toBe(false);
+    expect(sibling.captureOperation(1000)?.current()).toBe(true);
+    expect(await f.authority.acquire(a)).toEqual({ kind: "denied" });
+  });
+
+  it("irreversibly fences pre-existing operations on stale or no-op local owner changes, without ejecting ordinary leases or revoking an unauthorized request", async () => {
+    const f = fixture(), boss = await f.admit(owner), a = await f.admit(member), c = await f.admit(peer);
+    const sibling = f.lease(await f.authority.acquire(c));
+    const initial = sibling.captureOperation(500)!;
+    expect(await f.authority.change(a, peer, c.officeRevision!, false)).toEqual({ kind: "denied" });
+    expect(f.repository.change).not.toHaveBeenCalled(); expect(initial.current()).toBe(true);
+    expect((await f.authority.change(boss, member, "999", false)).kind).toBe("conflict");
+    expect(initial.current()).toBe(false); expect(sibling.current()).toBe(true);
+    const next = sibling.captureOperation(500)!;
+    expect(next.current()).toBe(true);
+    expect((await f.authority.change(boss, member, a.officeRevision!, true)).kind).toBe("unchanged");
+    expect(next.current()).toBe(false); expect(sibling.current()).toBe(true);
+    expect(sibling.captureOperation(500)?.current()).toBe(true);
+  });
+
+  it("does not revive fences on unknown rolled-back or committed owner mutation, even after fresh authority returns", async () => {
+    for (const committed of [false, true]) {
+      const f = fixture(), boss = await f.admit(owner), a = await f.admit(member), c = await f.admit(peer);
+      const sibling = f.lease(await f.authority.acquire(c)), old = sibling.captureOperation(1000)!;
+      const apply = f.repository.change.getMockImplementation()!;
+      f.repository.change.mockImplementationOnce(async request => { if (committed) await apply(request); throw Error("synthetic unknown mutation"); });
+      expect(await f.authority.change(boss, member, a.officeRevision!, false)).toEqual({ kind: "unavailable" });
+      expect(old.current()).toBe(false); expect(sibling.current()).toBe(false);
+      expect(await f.authority.refresh()).toBe(true);
+      expect(f.lease(await f.authority.acquire(c)).captureOperation(1000)?.current()).toBe(true);
+      expect(old.current()).toBe(false);
+    }
+  });
+
+  it("uses immutable signed and short wall/monotonic deadlines, validates duration, and releases just the exact operation", async () => {
+    const f = fixture(), a = await f.admit(member, 2), lease = f.lease(await f.authority.acquire(a));
+    for (const ttl of [0, -1, NaN, Infinity, 1.5, 30_001]) expect(lease.captureOperation(ttl)).toBeNull();
+    const one = lease.captureOperation(100)!, other = lease.captureOperation(100)!;
+    expect(Object.isFrozen(one)).toBe(true); expect(one.current()).toBe(true);
+    one.release(); one.release(); expect(one.current()).toBe(false); expect(other.current()).toBe(true); expect(lease.current()).toBe(true);
+    f.setMonotonicTime(1100); // stalled UTC, no timer or refresh
+    expect(other.current()).toBe(false); expect(lease.current()).toBe(true);
+    const byWall = lease.captureOperation(100)!;
+    f.setWallTime(1200);
+    expect(byWall.current()).toBe(false); expect(lease.current()).toBe(true);
+    f.setTime(1800); expect(await f.authority.refresh()).toBe(true);
+    const boundedBySignature = lease.captureOperation(30_000)!;
+    f.setTime(2000); expect(boundedBySignature.current()).toBe(false); expect(lease.captureOperation(1)).toBeNull();
+  });
+
+  it("binds the operation to the exact acquired login/lease, not a sibling session with the same subject", async () => {
+    const f = fixture(), a = await f.admit(member), b = await f.admit(member);
+    expect(a.officeRevision).toBe(b.officeRevision); expect(a.officeLoginId).not.toBe(b.officeLoginId);
+    const first = f.lease(await f.authority.acquire(a)), second = f.lease(await f.authority.acquire(b));
+    const one = first.captureOperation(1000)!, two = second.captureOperation(1000)!;
+    first.release();
+    expect(one.current()).toBe(false); expect(first.captureOperation(1)).toBeNull();
+    expect(two.current()).toBe(true); expect(second.current()).toBe(true);
+    const replacement = f.lease(await f.authority.acquire(a));
+    expect(replacement.captureOperation(1000)?.current()).toBe(true); expect(one.current()).toBe(false);
+  });
+
+  it("keeps the short operation ceiling despite healthy lease refresh and never resurrects old health-gap checkpoints", async () => {
+    const f = fixture(), a = await f.admit(member), lease = f.lease(await f.authority.acquire(a));
+    const short = lease.captureOperation(1000)!, long = lease.captureOperation(30_000)!;
+    f.setTime(1800); expect(await f.authority.refresh()).toBe(true);
+    f.setTime(2000); expect(short.current()).toBe(false); expect(long.current()).toBe(true);
+    f.setTime(2800); // health freshness lost; later read cannot resurrect old op even if it was not checked in the gap
+    expect(await f.authority.refresh()).toBe(true);
+    expect(long.current()).toBe(false); expect(lease.current()).toBe(false);
+    const fresh = f.lease(await f.authority.acquire(a)); expect(fresh.captureOperation(500)?.current()).toBe(true);
+    expect(long.current()).toBe(false);
+    const onRelease = fresh.captureOperation(500)!; fresh.release(); expect(onRelease.current()).toBe(false);
+  });
+
+  it("fails closed on invalid/backward time, changed role, exact lease release and shutdown", async () => {
+    for (const fault of ["wall", "mono", "role", "close"] as const) {
+      const f = fixture(), a = await f.admit(member), lease = f.lease(await f.authority.acquire(a));
+      const fence = lease.captureOperation(1000)!; expect(fence.current()).toBe(true);
+      if (fault === "wall") f.setWallTime(999);
+      if (fault === "mono") f.setMonotonicTime(NaN);
+      if (fault === "role") f.roles.set(member, "admin");
+      if (fault === "close") f.authority.close();
+      expect(fence.current()).toBe(false);
+      f.setTime(1001); f.roles.set(member, "member");
+      expect(fence.current()).toBe(false); expect(lease.captureOperation(1)).toBeNull();
+    }
+  });
+
+  it("checks the local boundary after reentrant role and clock callbacks; no stale capture or synchronous handoff", async () => {
+    const f = fixture(), boss = await f.admit(owner), a = await f.admit(member), c = await f.admit(peer);
+    const lease = f.lease(await f.authority.acquire(a)), old = lease.captureOperation(1000)!;
+    let changing: ReturnType<OfficeAuthority["change"]> | undefined;
+    f.hooks.role = subject => { if (subject === member) { f.hooks.role = undefined; changing = f.authority.change(boss, peer, c.officeRevision!, false); } };
+    expect(old.current()).toBe(false); expect((await changing!).kind).toBe("changed");
+    expect(lease.current()).toBe(true); expect(old.current()).toBe(false);
+    const peerRevision = f.rows.get(peer)!.revision;
+    f.clockHooks.push(() => { changing = f.authority.change(boss, peer, peerRevision, true); });
+    expect(lease.captureOperation(1000)).toBeNull(); expect((await changing!).kind).toBe("changed");
+    const next = lease.captureOperation(1000)!;
+    // Release the exact lease synchronously between role/clock checkpoint.
+    f.hooks.role = () => { f.hooks.role = undefined; lease.release(); };
+    expect(next.current()).toBe(false); expect(lease.current()).toBe(false);
+    const live = f.lease(await f.authority.acquire(a)), closing = live.captureOperation(1000)!;
+    f.clockHooks.push(() => f.authority.close());
+    expect(closing.current()).toBe(false); expect(live.captureOperation(1)).toBeNull();
   });
 });

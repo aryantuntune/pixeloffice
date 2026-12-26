@@ -46,6 +46,7 @@ async function main() {
     { name: "layout", key: "TEST_LAYOUT_DATABASE_URL" },
     { name: "identity", key: "TEST_IDENTITY_DATABASE_URL" },
     { name: "authority", key: "TEST_AUTHORITY_DATABASE_URL" },
+    { name: "bound_authority", key: "TEST_BOUND_AUTHORITY_DATABASE_URL" },
     { name: "enterprise", key: "TEST_ENTERPRISE_DATABASE_URL" },
     { name: "startup", key: "TEST_ENTERPRISE_STARTUP_DATABASE_URL" },
     { name: "runtime", key: "TEST_ENTERPRISE_RUNTIME_DATABASE_URL" },
@@ -54,6 +55,7 @@ async function main() {
     role: `po_${item.name}_${nonce}`, pass: password(),
   }));
   const denied = { role: "po_denied_" + nonce, pass: password() };
+  const alternate = { role: "po_bound_alt_" + nonce, pass: password() };
   const environment = [];
   // Mask even synthetic passwords and complete URLs before writing GITHUB_ENV.
   const set = (key, role, pass, database) => {
@@ -73,6 +75,11 @@ async function main() {
       await client.query(`GRANT CONNECT, CREATE, TEMPORARY ON DATABASE ${ident(d.database)} TO ${ident(d.role)}`);
       set(d.key, d.role, d.pass, d.database);
     }
+    const bound = definitions.find(item => item.name === "bound_authority");
+    await client.query(`CREATE ROLE ${ident(alternate.role)} LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD '${alternate.pass}'`);
+    await client.query(`GRANT CONNECT, TEMPORARY ON DATABASE ${ident(bound.database)} TO ${ident(alternate.role)}`);
+    await client.query(`GRANT ${ident(alternate.role)} TO ${ident(bound.role)}`);
+    set("TEST_BOUND_AUTHORITY_ALT_URL", alternate.role, alternate.pass, bound.database);
     const repository = definitions[0];
     await client.query(`CREATE ROLE ${ident(denied.role)} LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD '${denied.pass}'`);
     await client.query(`GRANT CONNECT, TEMPORARY ON DATABASE ${ident(repository.database)} TO ${ident(denied.role)}`);
@@ -89,6 +96,14 @@ async function main() {
       // Only the enterprise entry process actually runs its production
       // bootstrap. Give that fixture role its own empty default $user schema,
       // never write an application's public/schema or another fixture's data.
+      if (d.name === "bound_authority") {
+        await client.query(`CREATE SCHEMA ${ident(d.role)} AUTHORIZATION ${ident(d.role)}`);
+        // Verified original connection path for the actual strict Database
+        // constructor. These role-specific settings exist only in this fixture.
+        await client.query(`GRANT USAGE ON SCHEMA ${ident(d.role)} TO ${ident(alternate.role)}`);
+        await client.query(`ALTER ROLE ${ident(d.role)} IN DATABASE ${ident(d.database)} SET search_path TO ${ident(d.role)}, pg_temp`);
+        await client.query(`ALTER ROLE ${ident(alternate.role)} IN DATABASE ${ident(d.database)} SET search_path TO ${ident(d.role)}, pg_temp`);
+      }
       if (d.name === "enterprise" || d.name === "startup" || d.name === "runtime") {
         await client.query(`CREATE SCHEMA ${ident(d.role)} AUTHORIZATION ${ident(d.role)}`);
       }
