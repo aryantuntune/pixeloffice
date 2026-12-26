@@ -218,8 +218,11 @@ room is the only module that reads the clock and passes `now` down. Priority ord
 7. inactive ≥ `AWAY_TIMEOUT_MS` (default 90 s) → `AWAY` (AUTO)
 8. otherwise → `AVAILABLE` (SYSTEM)
 
-Manual Available clears the override; any C2S message counts as activity (clears
-auto-AWAY). Every state carries its **source** so the UI is transparent about *why*.
+Manual Available clears the override. The room credits session activity explicitly.
+For games, only an accepted action refreshes the sender's idle timer. Rejected
+placements, duplicate inputs, bot turns and passive updates never refresh it.
+Game participation leaves manual choices intact. Every state carries its
+**source** so the UI is transparent about *why*.
 Changes broadcast as `S2C.PRESENCE`. The engine has exhaustive transition tests.
 
 ---

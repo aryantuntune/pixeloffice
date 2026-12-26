@@ -63,6 +63,7 @@ describe("room delivery for two-player tables", () => {
     const a = await person("a"), b = await person("b"), c = await person("c"), d = await person("d");
     const watcher = await person("observer");
     expect(watcher.frames).toEqual([]);
+    const activity = vi.spyOn(container.presence, "activity");
     const clock = vi.spyOn(room.clock, "setInterval");
     a.join();
     c.join(other);
@@ -104,6 +105,7 @@ describe("room delivery for two-player tables", () => {
     expect(next).toHaveBeenCalledOnce();
     expect([...room["tables"].occupied()]).toEqual([]);
     expect(room["controlBuckets"].size).toBe(0);
+    expect(activity.mock.calls.map(([id]) => id)).toEqual(["a", "c", "b", "d", "a", "a"]);
   });
 
   it("keeps Leave and an authorized key release usable after a burst and checks socket ownership", async () => {
@@ -115,6 +117,8 @@ describe("room delivery for two-player tables", () => {
     b.join();
     const tick = interval.mock.calls[0][0];
     const turn = a.frames.at(-1)!.turnId;
+    const activity = vi.spyOn(container.presence, "activity");
+    const sweep = vi.spyOn(container.presence, "tick");
     const forged = { ...a.client } as Client;
     room["handleGameInput"](forged, { gameId, input: { dir: "down" } });
     expect(room["controlBuckets"].get("a")?.available(time)).toBe(48);
@@ -126,11 +130,16 @@ describe("room delivery for two-player tables", () => {
     tick();
     const y = (b.frames.at(-1)!.state as PongState).paddle1Y;
     expect(y).toBeLessThan(160);
+    expect(activity).toHaveBeenCalledTimes(48);
+    activity.mockClear();
     for (let i = 0; i < 50; i++) a.control({ dir: "up" });
+    a.control({ dir: "stop" }, gameId, turn);
     a.control({ dir: "stop" }, gameId, turn);
     now.mockReturnValue(time + 100);
     tick();
     expect((b.frames.at(-1)!.state as PongState).paddle1Y).toBe(y);
+    expect(activity.mock.calls).toEqual([["a", time + 50]]);
+    expect(sweep).not.toHaveBeenCalled();
     a.leave();
     expect(b.frames.at(-1)?.status).toBe("waiting");
     b.leave();
