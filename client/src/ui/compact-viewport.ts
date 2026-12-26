@@ -161,7 +161,13 @@ export function mountCompactViewport(hud: HTMLElement, game: HTMLElement, option
     const above = { ...box, top: bottom - rectHeight(box), bottom };
     if (above.top >= region.top && !occupied.some(control => intersectRect(above,control))) {
       property(notice,"top",(above.top + above.bottom) / 2 - region.top);
-    } else if (safe && rectWidth(safe) >= 96 && rectHeight(safe) >= 90) {
+      return;
+    }
+    // A long narrow gap can be the largest play area but unusable for
+    // text. Prefer a smaller, readable slot before covering any actions.
+    const fits = (slot: PlayRect) => rectWidth(slot) >= 96 && rectHeight(slot) >= 96;
+    if (safe && !fits(safe)) safe = safePlayRect(region,occupied,96);
+    if (safe && fits(safe)) {
       // Walking is already paused here. Use the free area calculated for
       // the camera, relative to the inset HUD even after a viewport pan.
       property(notice,"left",(safe.left + safe.right) / 2 - region.left);
@@ -174,6 +180,20 @@ export function mountCompactViewport(hud: HTMLElement, game: HTMLElement, option
       dismiss.hidden = false;
       if (restoreFocus) dismiss.focus({preventScroll:true});
     }
+  }
+
+  function positionControls(view: PlayRect, region: PlayRect) {
+    const hidden = hud.classList.contains("hud-hidden");
+    const occupied = Array.from(hud.querySelectorAll<HTMLElement>(hidden ? ".hud-toggle-btn, .hud-interact-prompt" : controls))
+      .flatMap(el => {
+        const r = renderedRect(el);
+        return r ? [r] : [];
+      });
+    const safe = safePlayRect(region,occupied);
+    tight = !safe || rectWidth(safe) < 128 || rectHeight(safe) < 128;
+    lock(view);
+    placeWarning(region,occupied,safe);
+    return safe;
   }
 
   function measure() {
@@ -199,16 +219,7 @@ export function mountCompactViewport(hud: HTMLElement, game: HTMLElement, option
       return r ? [r.bottom] : [];
     }));
     property(hud,"--compact-team-top",Math.max(0,Math.min(rectHeight(region)-44,top-region.top+8)));
-    const hidden = hud.classList.contains("hud-hidden");
-    const occupied = Array.from(hud.querySelectorAll<HTMLElement>(hidden ? ".hud-toggle-btn, .hud-interact-prompt" : controls))
-      .flatMap(el => {
-        const r = renderedRect(el);
-        return r ? [r] : [];
-      });
-    const safe = safePlayRect(region,occupied);
-    tight = !safe || rectWidth(safe) < 128 || rectHeight(safe) < 128;
-    lock(view);
-    placeWarning(region,occupied,safe);
+    const safe = positionControls(view,region);
     // Even a transient zero-size viewport never gives Phaser negative
     // dimensions or presents an offscreen walking surface as usable.
     apply(safe ?? { left: region.left, top: region.top, right: region.left + 1, bottom: region.top + 1 });
@@ -226,10 +237,20 @@ export function mountCompactViewport(hud: HTMLElement, game: HTMLElement, option
     if (destroyed) return;
     // The error and emote rows can wrap. Raise adjacent controls before
     // paint, even on desktop where the play area needs no adjustment.
+    let dockChanged = false;
     for (const { target } of entries) {
+      if (target.id === "hud-bl-stack") dockChanged = true;
       if (target.classList.contains("hud-chat")) {
+        dockChanged = true;
         property(hud,"--office-chat-height",Math.ceil(target.getBoundingClientRect().height));
       }
+    }
+    // ResizeObserver runs after the animation callbacks. Position the
+    // warning with the new card bounds before this frame is painted.
+    // Game resizing stays in the coalesced frame outside the observer.
+    if (dockChanged && hud.classList.contains("compact-office")) {
+      const view = visualRect();
+      positionControls(view,intersectRect(view,renderedRect(hud) ?? view) ?? view);
     }
     schedule();
   });

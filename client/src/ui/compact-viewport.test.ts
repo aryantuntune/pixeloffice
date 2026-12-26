@@ -146,6 +146,35 @@ describe("compact viewport session ownership",()=>{
     expect(lock.mock.calls).toEqual([[true]]);
   });
 
+  it("moves the warning with the cards in the resize callback before the next animation frame",async()=>{
+    dimensionsLike(320,490);
+    child("hud-topbar",()=>rect(8,8,200,113));
+    child("hud-sidebar-toggle",()=>rect(272,121,312,161));
+    const chat=child("hud-chat",()=>rect(8,405,204,482));
+    const stack=child("stack",()=>rect(8,182,198,396));
+    stack.id="hud-bl-stack";
+    child("minimap collapsed",()=>rect(198,328,312,362));
+    const resize=vi.fn(), lock=vi.fn();
+    sessions.push(mountCompactViewport(hud,game,{resizeGame:resize,onInputLock:lock}));
+    const notice=hud.querySelector<HTMLElement>(".compact-play-warning")!;
+    installBox(notice,()=>rect(50,217,270,273));
+    dimensionsLike(320,490);
+    await vi.waitFor(()=>expect(notice.style.top).toBe("140px"));
+    expect(notice.style.left).toBe("");
+    resize.mockClear();
+    installBox(chat,()=>rect(8,368.8125,204,482));
+    installBox(stack,()=>rect(8,148,198,362));
+    callbacks[0].cb([{
+      target:chat,contentRect:chat.getBoundingClientRect(),
+      borderBoxSize:[],contentBoxSize:[],devicePixelContentBoxSize:[],
+    }],{} as ResizeObserver);
+    expect(hud.style.getPropertyValue("--office-chat-height")).toBe("114px");
+    expect(parseFloat(notice.style.left)).toBeGreaterThan(198);
+    expect(notice.style.top).not.toBe("140px");
+    expect(resize).not.toHaveBeenCalled();
+    expect(lock.mock.calls).toEqual([[true]]);
+  });
+
   it("allows explicit dismissal with no usable space without lifting the walking lock",async()=>{
     dimensionsLike(320,240);
     const stack=child("stack",()=>rect(8,66,312,230));
