@@ -15,7 +15,7 @@
 // JOIN_EVENT / JOIN_MEETING message seats the sender at an anchor.
 // ---------------------------------------------------------------------------
 
-import { ClientState, ErrorCode, Room, ServerError, type Client } from "colyseus";
+import { ClientState, Clock, ErrorCode, Room, ServerError, type Client, type Presence } from "colyseus";
 import type { Arrival, Occupancy } from "../maps/arrival.service";
 import { canCommitStep, matchesView, validStep } from "../maps/movement";
 import {
@@ -142,8 +142,30 @@ function indexPublication({ building, revision }: PublishedLayout) {
   return { ...indexFloors(building), revision };
 }
 
+/** Colyseus advances its delayed queue once per frame. In Node the default
+ * clock takes signed wall-time deltas, even for a zero-delay welcome. */
+class OfficeClock extends Clock {
+  constructor(original: Clock, elapsedNow: () => number) {
+    super();
+    this.now = elapsedNow;
+    this.start(); // Rebase the initial sample before scheduling anything.
+
+    // Room installs per-instance error wrappers when onUncaughtException
+    // exists. They schedule through room.clock, including after replacement.
+    if (Object.hasOwn(original, "setTimeout")) this.setTimeout = original.setTimeout;
+    if (Object.hasOwn(original, "setInterval")) this.setInterval = original.setInterval;
+    original.clear();
+    original.stop();
+  }
+}
+
 export class OfficeRoom extends Room {
   maxClients = 120;
+
+  constructor(presence?: Presence, elapsedNow = () => performance.now()) {
+    super(presence);
+    this.clock = new OfficeClock(this.clock, elapsedNow);
+  }
 
   private layout = indexPublication(container.layouts.active);
   private get building() { return this.layout.building; }
