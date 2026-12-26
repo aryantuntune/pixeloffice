@@ -175,10 +175,16 @@ describe("publication with real office rooms", () => {
       // the same safeguards as everyone else between review and confirmation.
       const occupied = socket(room, "separate-office-tab");
       await room.onJoin(occupied.client, { ...profile, token: manager });
+      // The welcome is deliberately scheduled after admission. Drive room
+      // ticks like the transport instead of assuming one immediate tick.
+      await vi.waitFor(() => {
+        room.clock.tick();
+        expect(occupied.send).toHaveBeenCalledWith(S2C.WELCOME, expect.objectContaining({
+          building: expect.objectContaining({ storeId: active.data.storeId, revision: 1 }),
+        }));
+      });
       room.clock.tick();
-      expect(occupied.send).toHaveBeenCalledWith(S2C.WELCOME, expect.objectContaining({
-        building: expect.objectContaining({ storeId: active.data.storeId, revision: 1 }),
-      }));
+      expect(occupied.send.mock.calls.filter(([type]) => type === S2C.WELCOME)).toHaveLength(1);
       expect(people().map(person => person.userId)).toEqual(["google:fixture-manager"]);
       const position = structuredClone(people()[0]);
       occupied.send.mockClear();
