@@ -70,6 +70,234 @@ afterEach(()=>{
 });
 
 describe("compact viewport session ownership",()=>{
+  it("reserves the full chat height for cards and the folded map, including errors and wrapped rows",()=>{
+    dimensionsLike(1440,900);
+    const bar=child("hud-chat",()=>rect(12,803,352,888));
+    const owner=mountCompactViewport(hud,game,{resizeGame:vi.fn(),onInputLock:vi.fn()});
+    sessions.push(owner);
+    const observer=callbacks[0];
+    expect(observer.observed.has(bar)).toBe(true);
+    const height=()=>hud.style.getPropertyValue("--office-chat-height");
+    function notify(target:HTMLElement){
+      observer.cb([{
+        target,contentRect:target.getBoundingClientRect(),
+        borderBoxSize:[],contentBoxSize:[],devicePixelContentBoxSize:[],
+      }],{} as ResizeObserver);
+    }
+    notify(bar);
+    expect(height()).toBe("85px");
+    installBox(bar,()=>rect(12,766.8125,352,888));
+    notify(bar);
+    expect(height()).toBe("122px");
+    notify(hud);
+    expect(height()).toBe("122px");
+    dimensionsLike(320,568);
+    installBox(bar,()=>rect(8,429.625,204,560));
+    notify(bar);
+    expect(height()).toBe("131px");
+    installBox(bar,()=>rect(8,483,204,560));
+    notify(bar);
+    expect(height()).toBe("77px");
+    owner.destroy();
+    notify(bar);
+    expect(height()).toBe("");
+  });
+
+  it("moves the warning into free play space when it will not fit above the cards",async()=>{
+    dimensionsLike(320,568);
+    const top=child("hud-topbar",()=>rect(8,8,200,113));
+    child("hud-sidebar-toggle",()=>rect(272,121,312,161));
+    const chat=child("hud-chat",()=>rect(8,447,204,560));
+    const error=document.createElement("span");
+    error.className="chat-status--error";
+    chat.append(error);
+    const stack=child("stack",()=>rect(8,226,198,440));
+    stack.id="hud-bl-stack";
+    child("minimap collapsed",()=>rect(198,406,312,440));
+    const lock=vi.fn();
+    sessions.push(mountCompactViewport(hud,game,{resizeGame:vi.fn(),onInputLock:lock}));
+    const notice=hud.querySelector<HTMLElement>(".compact-play-warning")!;
+    expect(notice.hidden).toBe(false);
+    installBox(notice,()=>rect(50,248,270,320));
+    dimensionsLike(320,568);
+    // 226px stack top minus 6px gap, half the label, and the 8px safe inset.
+    await vi.waitFor(()=>expect(notice.style.top).toBe("176px"));
+    installBox(top,()=>rect(8,8,200,155));
+    dimensionsLike(320,568);
+    await vi.waitFor(()=>expect(notice.style.left).not.toBe(""));
+    const play=currentPlay();
+    expect(parseFloat(notice.style.left)).toBe((play.left+play.right)/2-12);
+    expect(parseFloat(notice.style.top)).toBe((play.top+play.bottom)/2-8);
+    expect(parseFloat(notice.style.width)).toBeLessThanOrEqual(play.right-play.left);
+    expect(parseFloat(notice.style.maxHeight)).toBeLessThanOrEqual(play.bottom-play.top);
+    expect(notice.querySelector("button")!.hidden).toBe(true);
+    installBox(top,()=>rect(8,8,200,113));
+    dimensionsLike(320,568);
+    await vi.waitFor(()=>expect(notice.style.top).toBe("176px"));
+    expect(notice.style.left).toBe("");
+    expect(notice.style.width).toBe("");
+    expect(notice.style.maxHeight).toBe("");
+    error.remove();
+    stack.hidden=true;
+    installBox(chat,()=>rect(8,226,204,560));
+    dimensionsLike(320,568);
+    // The same space above the expanded chat is still clear without cards.
+    await new Promise(r=>setTimeout(r,40));
+    await vi.waitFor(()=>expect(notice.style.top).toBe("176px"));
+    expect(notice.hidden).toBe(false);
+    expect(lock.mock.calls).toEqual([[true]]);
+  });
+
+  it("moves the warning with the cards in the resize callback before the next animation frame",async()=>{
+    dimensionsLike(320,490);
+    child("hud-topbar",()=>rect(8,8,200,113));
+    child("hud-sidebar-toggle",()=>rect(272,121,312,161));
+    const chat=child("hud-chat",()=>rect(8,405,204,482));
+    const stack=child("stack",()=>rect(8,182,198,396));
+    stack.id="hud-bl-stack";
+    child("minimap collapsed",()=>rect(198,328,312,362));
+    const resize=vi.fn(), lock=vi.fn();
+    sessions.push(mountCompactViewport(hud,game,{resizeGame:resize,onInputLock:lock}));
+    const notice=hud.querySelector<HTMLElement>(".compact-play-warning")!;
+    installBox(notice,()=>rect(50,217,270,273));
+    dimensionsLike(320,490);
+    await vi.waitFor(()=>expect(notice.style.top).toBe("140px"));
+    expect(notice.style.left).toBe("");
+    resize.mockClear();
+    installBox(chat,()=>rect(8,368.8125,204,482));
+    installBox(stack,()=>rect(8,148,198,362));
+    callbacks[0].cb([{
+      target:chat,contentRect:chat.getBoundingClientRect(),
+      borderBoxSize:[],contentBoxSize:[],devicePixelContentBoxSize:[],
+    }],{} as ResizeObserver);
+    expect(hud.style.getPropertyValue("--office-chat-height")).toBe("114px");
+    expect(parseFloat(notice.style.left)).toBeGreaterThan(198);
+    expect(notice.style.top).not.toBe("140px");
+    expect(resize).not.toHaveBeenCalled();
+    expect(lock.mock.calls).toEqual([[true]]);
+  });
+
+  it.each(["absent","hidden","separate"])("checks the topbar and chat when cards are %s",async mode=>{
+    dimensionsLike(320,240);
+    child("hud-topbar",()=>rect(8,8,230,146));
+    child("hud-chat",()=>rect(8,126,196,232));
+    child("settings-wrap",()=>rect(240,8,312,52));
+    child("hud-sidebar-toggle",()=>rect(272,120,312,162));
+    if(mode!=="absent") child("stack",()=>rect(8,195,196,225),mode==="hidden").id="hud-bl-stack";
+    const lock=vi.fn();
+    sessions.push(mountCompactViewport(hud,game,{resizeGame:vi.fn(),onInputLock:lock}));
+    const notice=hud.querySelector<HTMLElement>(".compact-play-warning")!;
+    installBox(notice,()=>rect(50,84,270,156));
+    dimensionsLike(320,240);
+    const dismiss=notice.querySelector("button")!;
+    await vi.waitFor(()=>expect(dismiss.hidden).toBe(false));
+    expect(notice.hidden).toBe(false);
+    dismiss.click();
+    expect(notice.hidden).toBe(true);
+    expect(lock.mock.calls).toEqual([[true]]);
+  });
+
+  it.each(["clear slot","usable space","desktop","overlay","other focus"])("recovers focus when Dismiss vanishes for %s",async mode=>{
+    dimensionsLike(320,240);
+    const stack=child("stack",()=>rect(8,66,312,230));
+    stack.id="hud-bl-stack";
+    const eye=document.createElement("button");
+    eye.className="hud-toggle-btn";
+    const other=document.createElement("button");
+    hud.append(eye,other);
+    const lock=vi.fn();
+    sessions.push(mountCompactViewport(hud,game,{resizeGame:vi.fn(),onInputLock:lock}));
+    const notice=hud.querySelector<HTMLElement>(".compact-play-warning")!;
+    installBox(notice,()=>rect(50,84,270,156));
+    dimensionsLike(320,240);
+    const dismiss=notice.querySelector("button")!;
+    await vi.waitFor(()=>expect(dismiss.hidden).toBe(false));
+    dismiss.focus();
+    dimensionsLike(320,235);
+    await new Promise(r=>setTimeout(r,40));
+    expect(document.activeElement).toBe(dismiss);
+    expect(dismiss.hidden).toBe(false);
+    if(mode==="other focus") other.focus();
+    if(mode==="overlay" || mode==="other focus"){
+      child("settings-pop",()=>rect(8,60,300,200));
+    } else if(mode==="clear slot"){
+      installBox(stack,()=>rect(8,95,312,230));
+      dimensionsLike(320,240);
+      await vi.waitFor(()=>expect(notice.style.top).toBe("45px"));
+      expect(notice.hidden).toBe(false);
+      expect(dismiss.hidden).toBe(true);
+    } else {
+      if(mode==="desktop") dimensionsLike(1440,900);
+      else dimensionsLike(320,568);
+    }
+    if(mode!=="clear slot") await vi.waitFor(()=>expect(notice.hidden).toBe(true));
+    expect(document.activeElement).toBe(mode==="other focus" ? other : eye);
+    expect(lock).toHaveBeenLastCalledWith(!["usable space","desktop"].includes(mode));
+  });
+
+  it("requires a fresh Enter after dismissing the warning returns focus to the HUD toggle", async () => {
+    dimensionsLike(320, 240);
+    child("stack", () => rect(8, 66, 312, 230)).id = "hud-bl-stack";
+    const settings = mountSettings(hud, {
+      onZoom: vi.fn(), onReducedMotion: vi.fn(), onHideNpcs: vi.fn(),
+      onShowTour: vi.fn(), onLocationSync: vi.fn(), onLocationRequest: vi.fn(),
+    });
+    try {
+      const eye = hud.querySelector<HTMLButtonElement>(".hud-toggle-btn")!;
+      const lock = vi.fn();
+      sessions.push(mountCompactViewport(hud, game, { resizeGame: vi.fn(), onInputLock: lock }));
+      const warning = hud.querySelector<HTMLElement>(".compact-play-warning")!;
+      installBox(warning, () => rect(50, 84, 270, 156));
+      dimensionsLike(320, 240);
+      const dismiss = warning.querySelector("button")!;
+      await vi.waitFor(() => expect(dismiss.hidden).toBe(false));
+      dismiss.focus();
+      dismiss.click();
+      expect(document.activeElement).toBe(eye);
+
+      // JSDOM does not synthesize a button click from keydown. Check the
+      // browser's default action is cancelled only for the held Enter.
+      const press = (repeat: boolean) => eye.dispatchEvent(new KeyboardEvent("keydown", {
+        key: "Enter", repeat, bubbles: true, cancelable: true,
+      }));
+      expect(press(true)).toBe(false);
+      expect(press(false)).toBe(true);
+      expect(lock.mock.calls).toEqual([[true]]);
+    } finally {
+      settings.destroy();
+    }
+  });
+
+  it("allows explicit dismissal with no usable space without lifting the walking lock",async()=>{
+    dimensionsLike(320,240);
+    const stack=child("stack",()=>rect(8,66,312,230));
+    stack.id="hud-bl-stack";
+    const eye=document.createElement("button");
+    eye.className="hud-toggle-btn";
+    hud.append(eye);
+    const lock=vi.fn();
+    sessions.push(mountCompactViewport(hud,game,{resizeGame:vi.fn(),onInputLock:lock}));
+    const notice=hud.querySelector<HTMLElement>(".compact-play-warning")!;
+    installBox(notice,()=>rect(50,84,270,156));
+    dimensionsLike(320,240);
+    await vi.waitFor(()=>expect(notice.querySelector("button")?.hidden).toBe(false));
+    const dismiss=notice.querySelector("button")!;
+    expect(dismiss.textContent).toContain("Dismiss");
+    dismiss.focus();
+    dismiss.click();
+    expect(document.activeElement).toBe(eye);
+    expect(notice.hidden).toBe(true);
+    dimensionsLike(320,235);
+    await new Promise(r=>setTimeout(r,40));
+    expect(notice.hidden).toBe(true);
+    expect(lock.mock.calls).toEqual([[true]]);
+    dimensionsLike(1440,900);
+    await vi.waitFor(()=>expect(lock).toHaveBeenLastCalledWith(false));
+    dimensionsLike(320,240);
+    await vi.waitFor(()=>expect(notice.hidden).toBe(false));
+    expect(lock.mock.calls).toEqual([[true],[false],[true]]);
+  });
+
   it("reports only visible desktop panels and releases them on hide, resize and teardown",async()=>{
     dimensionsLike(1280,720);
     let left=1028;
@@ -276,6 +504,88 @@ describe("compact viewport session ownership",()=>{
       expect(lock).toHaveBeenLastCalledWith(true);
       expect(chat.isConnected&&map.isConnected).toBe(true);
     }finally{handle.destroy();settings.destroy();style.remove()}
+  });
+
+  it("lets movement keys reach the game after using the compact eye without taking native controls",()=>{
+    const settings=mountSettings(hud,{onZoom:vi.fn(),onReducedMotion:vi.fn(),onHideNpcs:vi.fn(),
+      onShowTour:vi.fn(),onLocationSync:vi.fn(),onLocationRequest:vi.fn()});
+    const eye=hud.querySelector<HTMLButtonElement>(".hud-toggle-btn")!;
+    const gear=hud.querySelector<HTMLButtonElement>('button[aria-label="Settings"]')!;
+    const slider=hud.querySelector<HTMLInputElement>(".settings-slider")!;
+    const keys:string[]=[];
+    hud.addEventListener("keydown",event=>keys.push(event.key));
+    const keyCodes:Record<string,number>={ArrowLeft:37,ArrowUp:38,ArrowRight:39,ArrowDown:40,
+      a:65,d:68,s:83,w:87,W:87,Enter:13," ":32,Escape:27};
+    const press=(el:HTMLElement,key:string,options:KeyboardEventInit={})=>
+      el.dispatchEvent(new KeyboardEvent("keydown",{key,keyCode:keyCodes[key],bubbles:true,...options}));
+    try {
+      eye.focus();
+      press(eye,"ArrowLeft");
+      expect(keys).toEqual([]); // desktop keyboard behavior stays unchanged
+      hud.classList.add("compact-office");
+      eye.click();
+      expect(document.activeElement).toBe(eye);
+      // A held key from the tight viewport must be released before it can walk.
+      press(eye,"ArrowLeft",{repeat:true});
+      press(eye,"a",{ctrlKey:true});
+      press(eye,"ArrowLeft",{altKey:true});
+      press(eye,"a",{metaKey:true});
+      expect(keys).toEqual([]);
+      press(eye,"ArrowLeft"); press(eye,"a"); press(eye," "); press(eye,"Enter");
+      expect(keys).toEqual(["ArrowLeft","a"]);
+      eye.click();
+      press(eye,"ArrowRight");
+      gear.click();
+      press(gear,"ArrowDown"); press(slider,"ArrowLeft"); press(slider,"w");
+      expect(keys).toEqual(["ArrowLeft","a","ArrowRight"]);
+      slider.focus();
+      press(slider,"Escape");
+      expect(keys.pop()).toBe("Escape");
+      expect(document.activeElement).toBe(gear);
+      press(gear,"w",{repeat:true});
+      expect(keys).toEqual(["ArrowLeft","a","ArrowRight"]);
+      press(gear,"W"); press(gear," ");
+      expect(keys).toEqual(["ArrowLeft","a","ArrowRight","W"]);
+      for (const control of [eye,gear]) {
+        control.focus();
+        keys.length=0;
+        // Phaser looks up keyCode even on a non-Latin keyboard layout.
+        press(control,"ц",{code:"KeyW",keyCode:87});
+        press(control,"ф",{code:"KeyA",keyCode:65});
+        press(control,"ы",{code:"KeyS",keyCode:83});
+        press(control,"в",{code:"KeyD",keyCode:68});
+        press(control,"ArrowUp");
+        press(control,"ArrowDown",{shiftKey:true});
+        press(control,"w",{code:"KeyZ",keyCode:90});
+        press(control,"ц",{keyCode:87,repeat:true});
+        press(control,"ц",{keyCode:87,ctrlKey:true});
+        press(control,"ц",{keyCode:87,isComposing:true});
+        expect(keys).toEqual(["ц","ф","ы","в","ArrowUp","ArrowDown"]);
+      }
+    } finally {settings.destroy()}
+  });
+
+  it("keeps the send hint readable on a narrow display without disturbing a chat draft",async()=>{
+    const chat=child("hud-chat",()=>rect(8,460,204,540));
+    const field=document.createElement("input");
+    field.className="hud-chat-input";
+    field.placeholder="Say something… (Enter to send)";
+    field.value="unsent";
+    chat.append(field);
+    let width=196;
+    Object.defineProperty(field,"clientWidth",{get:()=>width});
+    dimensionsLike(320,568);
+    sessions.push(mountCompactViewport(hud,game,{resizeGame:vi.fn(),onInputLock:vi.fn()}));
+    expect(field.placeholder).toBe("Chat (Enter to send)");
+    width=266;
+    dimensionsLike(390,844);
+    await vi.waitFor(()=>expect(field.placeholder).toBe("Say something… (Enter to send)"));
+    width=196;
+    dimensionsLike(320,568);
+    await vi.waitFor(()=>expect(field.placeholder).toBe("Chat (Enter to send)"));
+    sessions[0].destroy();
+    expect(field.placeholder).toBe("Say something… (Enter to send)");
+    expect(field.value).toBe("unsent");
   });
 
   it("disables the exact compact HUD glide transition on measured controls, but not desktop",()=>{

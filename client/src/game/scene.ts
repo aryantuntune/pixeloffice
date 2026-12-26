@@ -13,7 +13,7 @@
 
 import Phaser from "phaser";
 import { createFloorLayer, floorKeys, floorTiles } from "./floor-tiles";
-import { signPlanner } from "./room-signs";
+import { fitSign, portalSign, roomSign, signPlanner, signText } from "./room-signs";
 import { wallFinish } from "./wall-faces";
 import { AvatarLabels, type AvatarTag } from "./avatar-labels";
 import type { Box } from "./label-layout";
@@ -45,6 +45,7 @@ import {
   PAN_MS,
   PAN_RESUME_MS,
   STEP_MS,
+  WALK_KEYS,
   TILE,
   ZOOM_MAX,
   ZOOM_MIN,
@@ -217,11 +218,14 @@ export class OfficeScene extends Phaser.Scene {
     // Input.
     const kb = this.input.keyboard!;
     this.cursors = kb.createCursorKeys();
+    // The cursor preset also captures Space on window, even while walking is
+    // locked. Leave native keydown/keyup activation to focused DOM controls.
+    kb.removeCapture?.(Phaser.Input.Keyboard.KeyCodes.SPACE);
     this.wasd = {
-      up: kb.addKey(Phaser.Input.Keyboard.KeyCodes.W),
-      down: kb.addKey(Phaser.Input.Keyboard.KeyCodes.S),
-      left: kb.addKey(Phaser.Input.Keyboard.KeyCodes.A),
-      right: kb.addKey(Phaser.Input.Keyboard.KeyCodes.D),
+      up: kb.addKey(WALK_KEYS.up),
+      down: kb.addKey(WALK_KEYS.down),
+      left: kb.addKey(WALK_KEYS.left),
+      right: kb.addKey(WALK_KEYS.right),
     };
     this.keyE = kb.addKey(Phaser.Input.Keyboard.KeyCodes.E);
 
@@ -275,7 +279,7 @@ export class OfficeScene extends Phaser.Scene {
     return obj;
   }
 
-  private drawWorld(): void {
+  private drawWorld(arrivals: FloorFrame["arrivals"] = []): void {
     const tiles = floorTiles(this.map);
     this.floorLayer = createFloorLayer(this, tiles);
     if (!this.floorLayer) {
@@ -286,24 +290,23 @@ export class OfficeScene extends Phaser.Scene {
     }
 
     // Static, floor-bound signs: nearer the top edge where space permits.
-    const signAt = signPlanner(this.map, this.portals);
+    const signAt = signPlanner(this.map, this.portals, arrivals);
     for (const a of this.map.areas) {
-      const title = a.name.toUpperCase();
-      const length = Math.max(2, Math.floor((a.w * TILE - 10) / 8.5));
+      const { text, letterSpacing } = roomSign(a);
       const label = this.add.text(
         (a.x + a.w / 2) * TILE,
         (a.y + 0.45) * TILE,
-        title.length > length ? title.slice(0, length - 1) + "…" : title,
+        text,
         {
           fontFamily: "monospace",
           fontSize: "12px",
+          letterSpacing,
           color: "#24332e",
           backgroundColor: "#e9e4ce",
           padding: { x: 5, y: 2 },
         },
       );
-      label.setLetterSpacing?.(0.8);
-      const point = signAt(a, label.width);
+      const point = fitSign(label, a.w * TILE) ? signAt(a, label.width) : null;
       if (!point) { label.destroy(); continue; }
       label.setPosition(point.x, point.y).setOrigin(0.5, 0.5).setDepth(DEPTH_AREA_LABEL);
       this.track(label);
@@ -369,11 +372,10 @@ export class OfficeScene extends Phaser.Scene {
       // Real destination data only. A compact static enamel sign sits near
       // the lift; it never creates a hotspot, changes movement, or covers a person.
       const title = p.label || p.toFloorId;
-      const short = title.length > 23 ? title.slice(0, 22) + "…" : title;
+      const short = signText(title, 23);
       const label = this.add.text(0, 0, short, { fontFamily: "sans-serif", fontSize: "10px",
         color: "#fff8df", backgroundColor: "#375249", padding: { x: 4, y: 2 } });
-      const x = Math.max(0, p.x - 3), y = Math.max(0, p.y - 1);
-      const point = signAt({ x, y, w: Math.min(7, this.map.width - x), h: Math.min(3, this.map.height - y) }, label.width);
+      const point = portalSign(signAt, this.map, p, label);
       if (!point) label.destroy();
       else this.track(label.setPosition(point.x,point.y).setOrigin(.5,.5).setDepth(DEPTH_AREA_LABEL));
     }
@@ -607,7 +609,7 @@ export class OfficeScene extends Phaser.Scene {
       try {
         const frame = read();
         if (!frame) return done(false);
-        this.rebuildForFloor(frame.floor, frame.self, frame.others);
+        this.rebuildForFloor(frame.floor, frame.self, frame.others, frame.arrivals);
       } catch {
         done(false);
         return;
@@ -629,7 +631,9 @@ export class OfficeScene extends Phaser.Scene {
   }
 
   /** Tear down the old floor + every avatar, then rebuild for the new floor. */
-  private rebuildForFloor(floor: Floor, self: PlayerSnapshot, others: PlayerSnapshot[]): void {
+  private rebuildForFloor(
+    floor: Floor, self: PlayerSnapshot, others: PlayerSnapshot[], arrivals: FloorFrame["arrivals"],
+  ): void {
     this.cancelLocate();
     // 1. Remove every avatar (local + remote) — they belong to the old floor.
     for (const sessionId of [...this.avatars.keys()]) this.apiRemovePlayer(sessionId);
@@ -646,7 +650,7 @@ export class OfficeScene extends Phaser.Scene {
     this.prompts = new InteractionPrompts(floor, this.cb.onInteractPrompt);
 
     // 4. Rebuild the world + camera bounds for the new floor.
-    this.drawWorld();
+    this.drawWorld(arrivals);
     this.refreshCameraBounds();
 
     // 5. Re-create the local avatar at the server-authoritative destination tile

@@ -296,9 +296,14 @@ describe("persistent accessible multiplayer board overlay", () => {
     expect(reload.hidden).toBe(false);
     controls[1].dispatchEvent(new MouseEvent("click", { bubbles: true }));
     expect(f.input).toHaveBeenCalledTimes(1);
-    const held = new KeyboardEvent("keydown", { key: "Enter", repeat: true, cancelable: true });
-    controls[0].dispatchEvent(held);
-    expect(held.defaultPrevented).toBe(true);
+    for (const key of ["Enter", " "]) {
+      const held = new KeyboardEvent("keydown", { key, repeat: true, cancelable: true });
+      controls[0].dispatchEvent(held);
+      expect(held.defaultPrevented).toBe(true);
+      // A fresh press still belongs to the browser's native button behavior.
+      expect(controls[0].dispatchEvent(new KeyboardEvent("keydown", { key, cancelable: true }))).toBe(true);
+    }
+    expect(f.input).toHaveBeenCalledTimes(1);
     controls[0].click();
     expect(f.input).toHaveBeenCalledTimes(2);
     expect(f.input).toHaveBeenLastCalledWith("ttt", { cellIndex: 0 }, 10);
