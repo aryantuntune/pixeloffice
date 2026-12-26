@@ -75,6 +75,11 @@
   outline: 2px solid white;
   outline-offset: 2px;
 }
+/* A short scroll region may fit only the button itself. Draw its entire
+   focus ring inside the button, including when the keyboard is visible. */
+.call-surfaces:is(.is-stacked, .controls-only) button:focus-visible {
+  outline-offset: -3px;
+}
 .call-surfaces > .call-invitations {
   width: min(390px, var(--offer-width, 100%));
   max-height: min(380px, var(--inbox-height, 100%));
