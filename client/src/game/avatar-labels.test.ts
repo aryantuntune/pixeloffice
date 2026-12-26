@@ -9,6 +9,7 @@ import { OfficeScene } from "./scene";
 // Real scene and effect owners. Stand in for Phaser's clock and draw calls.
 vi.mock("phaser", () => ({ default: {
   Scene: class {},
+  Core: { Events: { BLUR: "blur", HIDDEN: "hidden", VISIBLE: "visible" } },
   Cameras: { Scene2D: { Events: { PRE_RENDER: "camera" } } },
   Scenes: { Events: { SHUTDOWN: "shutdown", DESTROY: "destroy", PRE_RENDER: "scene" } },
   Input: { Keyboard: { KeyCodes: {} } },
@@ -60,7 +61,7 @@ function fixture() {
   const texts: Surface[] = [];
   const timer = vi.fn((delay: number, fire: () => void) => ({ delay, fire, remove: vi.fn() }));
   const tween = vi.fn(() => ({ stop: vi.fn() }));
-  const key = () => Object.assign(new EventEmitter(), { isDown: false });
+  const key = () => Object.assign(new EventEmitter(), { isDown: false, reset: vi.fn() });
   Object.assign(scene, {
     cameras: { main: camera }, events, game: { events: new EventEmitter() },
     input: { keyboard: {
