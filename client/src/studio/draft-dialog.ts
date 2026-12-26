@@ -1,5 +1,5 @@
 import type { LayoutPublication } from "@pixeloffice/shared";
-import { watchControlVisibility } from "../ui/control-visibility";
+import { revealFocusedControl, watchControlVisibility } from "../ui/control-visibility";
 import { freshId, type StudioDocument } from "./document";
 import type { DraftSession, DraftStore, StudioOverview } from "./drafts";
 import type { StudioPublisher } from "./publication";
@@ -55,19 +55,44 @@ export function openDrafts(
   problem.setAttribute("role", "alert");
   const source = session.source;
   const doc = source?.doc;
-  const refresh = button("Refresh list", () => void load());
+  const refresh = element("button", "Refresh list");
+  refresh.type = "button";
+  // Space and pointer clicks can complete after the read that disabled them.
+  // A new press always gets a fresh decision. Keyboard and AT clicks have no
+  // pointer press and must not inherit a cancelled gesture.
+  let busyPress = false;
+  refresh.addEventListener("pointerdown", e => {
+    busyPress = !!catalogue;
+    // WebKit otherwise blurs a keyboard-focused button on a redundant press.
+    if (busyPress && document.activeElement === refresh) e.preventDefault();
+  });
+  refresh.onclick = e => {
+    if (e.detail > 0 && busyPress) return;
+    if (!catalogue && !refresh.disabled && !refresh.hidden) void load();
+  };
+  refresh.onkeydown = e => {
+    if ((catalogue || e.repeat) && (e.key === "Enter" || e.key === " ")) e.preventDefault();
+  };
   const download = button("Export JSON", actions.exportCopy);
   download.hidden = !doc;
 
   let reading: AbortController | undefined;
+  // Only the catalogue owns Refresh. Publication review may also use reading.
+  let catalogue: AbortSignal | undefined;
   let writing = false;
   let uncertain = false;
   let temporary = false;
 
+  function retireRead() {
+    reading?.abort();
+    catalogue = undefined;
+    refresh.removeAttribute("aria-disabled");
+  }
+
   function dismiss() {
     if (!dialog.open) return;
     stopWatching();
-    reading?.abort();
+    retireRead();
     publisher.dismissReview();
     session.cancel();
     dialog.close();
@@ -82,7 +107,7 @@ export function openDrafts(
 
   async function run(work: () => Promise<string | null>, write = false) {
     if (session.busy || !dialog.open) return;
-    reading?.abort();
+    retireRead();
     writing = write;
     content.inert = true;
     refresh.disabled = true;
@@ -108,15 +133,17 @@ export function openDrafts(
       error(e);
     } finally {
       writing = false;
-      note.textContent = "";
-      content.inert = false;
-      refresh.disabled = false;
+      if (dialog.open) {
+        note.textContent = "";
+        content.inert = false;
+        refresh.disabled = false;
+      }
     }
   }
 
   function editCopy(storeId: string) {
     if (!doc) return;
-    reading?.abort();
+    retireRead();
     note.textContent = "";
     refresh.disabled = false;
     const name = element("input");
@@ -205,7 +232,7 @@ export function openDrafts(
 
   function review(list: StudioOverview) {
     if (!dialog.open || session.busy) return;
-    reading?.abort();
+    retireRead();
     const { signal } = reading = new AbortController();
     title.textContent = publisher.unconfirmed ? "Review retry" : "Review publication";
     intro.hidden = refresh.hidden = true;
@@ -219,9 +246,24 @@ export function openDrafts(
     });
   }
 
+  // The results are inserted above these stable buttons. Sample immediately
+  // before each render so a deliberate scroll or focus change wins.
+  function visibleFooterAction() {
+    const target = document.activeElement;
+    if (target !== refresh && target !== download) return;
+    const panel = dialog.getBoundingClientRect();
+    const rect = target.getBoundingClientRect();
+    if (rect.top < panel.bottom && rect.bottom > panel.top) return target;
+  }
+
+  function keepInView(target: Element | undefined) {
+    if (!target || target !== document.activeElement) return;
+    revealFocusedControl(dialog, refresh);
+  }
+
   async function load() {
     if (session.busy || !dialog.open) return;
-    reading?.abort();
+    retireRead();
     const { signal } = reading = new AbortController();
     publisher.dismissReview();
     if (session.retained && doc) {
@@ -252,15 +294,18 @@ export function openDrafts(
     }
     intro.hidden = refresh.hidden = false;
     intro.textContent = "";
-    refresh.disabled = true;
+    catalogue = signal;
+    refresh.setAttribute("aria-disabled", "true");
     content.replaceChildren();
     versionsPanel.replaceChildren();
     summary.replaceChildren();
     problem.textContent = "";
     note.textContent = "Checking storage…";
+    let footer: Element | undefined;
     try {
       const overview = await store.overview(signal);
       if (signal.aborted) return;
+      footer = visibleFooterAction();
       const storage = element("p", storageNotes[overview.storageMode]);
       temporary = overview.storageMode !== "postgres";
       storage.className = temporary ? "ms-temporary" : "";
@@ -277,15 +322,22 @@ export function openDrafts(
       if (doc && base?.storeId === overview.storeId && base.id === doc.plan.id && overview.maps.some(p =>
         p.id === doc.plan.id && p.draftRevision === base.draftRevision && p.publishedRevision)) {
         note.textContent = "Loading published versions…";
+        keepInView(footer);
         const versions = await store.history(doc.plan.id, overview.storeId, signal);
-        if (!signal.aborted) history(versions, overview.storeId);
+        if (signal.aborted) return;
+        footer = visibleFooterAction();
+        history(versions, overview.storeId);
       }
     } catch (e) {
-      if (!signal.aborted) error(e);
+      if (signal.aborted) return;
+      footer = visibleFooterAction();
+      error(e);
     } finally {
-      if (!signal.aborted) {
-        refresh.disabled = false;
+      if (catalogue === signal) {
+        catalogue = undefined;
+        refresh.removeAttribute("aria-disabled");
         note.textContent = "";
+        keepInView(footer);
       }
     }
   }
@@ -299,7 +351,7 @@ export function openDrafts(
   };
   dialog.oncancel = e => { e.preventDefault(); e.stopPropagation(); dismiss(); };
   dialog.showModal();
-  const stopWatching = watchControlVisibility(dialog);
+  const stopWatching = watchControlVisibility(dialog, refresh);
   void load();
   return { close: dismiss };
 }

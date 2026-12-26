@@ -1,6 +1,7 @@
 /** Keep a retained keyboard target in its own scrollport when layout changes.
- * Native focus navigation still owns Tab. Never follow manual scrolling. */
-export function watchControlVisibility(panel: HTMLElement): () => void {
+ * Native focus navigation still owns Tab. Never follow manual scrolling.
+ * A busy action may deliberately retain keyboard focus while aria-disabled. */
+export function watchControlVisibility(panel: HTMLElement, retained?: HTMLButtonElement): () => void {
   const view = panel.ownerDocument.defaultView;
   if (!view) return () => {};
   const viewport = view.visualViewport;
@@ -19,7 +20,7 @@ export function watchControlVisibility(panel: HTMLElement): () => void {
       const current = size();
       if (current.every((n, i) => n === previous[i])) return;
       previous = current;
-      revealControl(panel, view);
+      revealFocusedControl(panel, retained);
     });
   };
 
@@ -40,11 +41,14 @@ export function watchControlVisibility(panel: HTMLElement): () => void {
   return stop;
 }
 
-function revealControl(panel: HTMLElement, view: Window) {
+/** Also used synchronously after inserting results above a visible action. */
+export function revealFocusedControl(panel: HTMLElement, retained?: HTMLButtonElement) {
+  const view = panel.ownerDocument.defaultView;
   const target = panel.ownerDocument.activeElement;
-  if (!target?.matches("button, input, select, textarea, a[href]") ||
+  if (!view || !target?.matches("button, input, select, textarea, a[href]") ||
       target.closest('dialog, [role="dialog"]') !== panel ||
-      target.closest('[hidden], [inert], [aria-disabled="true"], :disabled') ||
+      target.closest('[hidden], [inert], :disabled') ||
+      (target === retained ? target.parentElement : target)?.closest('[aria-disabled="true"]') ||
       target.checkVisibility?.({ checkOpacity: true, checkVisibilityCSS: true }) === false) return;
 
   const style = view.getComputedStyle(target);
