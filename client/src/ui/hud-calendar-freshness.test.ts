@@ -65,8 +65,11 @@ describe("calendar uncertainty UI", () => {
     const store = new Store("self");
     store.upsertPlayer(playerFromWire({ ...player("self", PresenceState.AWAY), presenceUnavailable: true }));
     store.upsertPlayer(playerFromWire({ ...player("peer", PresenceState.AWAY), presenceUnavailable: true }));
-    const hud = createHud(parent, store, callbacks);
+    // The compact HUD observes the menu anchors. jsdom has no layout engine.
+    vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
+    let hud: ReturnType<typeof createHud> | undefined;
     try {
+      hud = createHud(parent, store, callbacks);
       expect(parent.querySelector(".hud-status-note")?.textContent).toContain("Calendar status is unavailable");
       expect(parent.textContent).toContain("Status unavailable");
       expect(parent.textContent).toContain("No confirmed active meeting.");
@@ -78,6 +81,10 @@ describe("calendar uncertainty UI", () => {
       hud.render();
       expect((parent.querySelector(".hud-status-note") as HTMLElement).hidden).toBe(true);
       expect(parent.textContent).toContain("Available");
-    } finally { hud.destroy(); parent.remove(); }
+    } finally {
+      hud?.destroy();
+      parent.remove();
+      vi.unstubAllGlobals();
+    }
   });
 });
