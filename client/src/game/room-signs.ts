@@ -12,6 +12,23 @@ export function signText(title: string, limit: number): string {
   return letters.length > limit ? letters.slice(0, limit - 1).join("") + "…" : title;
 }
 
+/** Riders arrive beside the lift. Keep its destination just below the pad,
+ * away from both the rider and the name, badge and speech above them.
+ * At a bottom edge, try above that name row. Use the same reserved cells
+ * as room signs, so furnishings and other destinations always keep priority. */
+export function portalSign(
+  place: ReturnType<typeof signPlanner>, map: Pick<OfficeMap, "width" | "height">,
+  pad: TilePos, widthPx: number,
+) {
+  const x = Math.max(0, pad.x - 3), w = Math.min(map.width, pad.x + 4) - x;
+  for (const y of [pad.y + 1, pad.y - 2]) {
+    if (y < 0 || y >= map.height) continue;
+    const point = place({ x, y, w, h: 1 }, widthPx);
+    if (point) return point;
+  }
+  return null;
+}
+
 /** Lay out static signs once per floor, never in the render loop. A sign may
  * mount on a wall, but not under furniture, on an elevator, or on another sign.
  * Dynamic people and their labels remain above signage at every depth. */

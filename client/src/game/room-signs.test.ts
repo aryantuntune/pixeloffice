@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { buildDefaultBuilding, TILE } from "@pixeloffice/shared";
-import { signPlanner, signText } from "./room-signs";
+import { portalSign, signPlanner, signText } from "./room-signs";
 
 describe("physical floor signage", () => {
   it("shortens room and lift labels at visible character boundaries", () => {
@@ -10,6 +10,34 @@ describe("physical floor signage", () => {
     expect(signText("👩🏽‍💻 Team", 2)).toBe("👩🏽‍💻…");
     expect(signText("Cafe\u0301 lounge", 5)).toBe("Cafe\u0301…");
     expect(signText("A".repeat(21) + "🌿 BC", 23)).toBe("A".repeat(21) + "🌿…");
+  });
+
+  it("keeps all four lift signs clear of the landing, name and badge rows", () => {
+    const { floors } = buildDefaultBuilding();
+    let count = 0;
+    for (const floor of floors) {
+      const place = signPlanner(floor, floor.portals);
+      for (const area of floor.areas) place(area, area.name.length * 8 + 12);
+      const arrivals = floors.flatMap(f => f.portals).filter(p => p.toFloorId === floor.id);
+      for (const pad of floor.portals) {
+        const point = portalSign(place, floor, pad, 120);
+        expect(point, pad.label).not.toBeNull();
+        for (const landing of arrivals) expect(point!.y).toBeGreaterThan((landing.toY + 1) * TILE);
+        count++;
+      }
+    }
+    expect(count).toBe(4);
+  });
+
+  it("uses a free upper row at an edge, or omits the sign when both rows are full", () => {
+    const floor = buildDefaultBuilding().floors[0];
+    const pad = { x: 2, y: 4 };
+    const map = { ...floor, width: 5, height: 5, furniture: [] };
+    const place = signPlanner(map, [pad]);
+    expect(portalSign(place, map, pad, 5 * TILE)?.y).toBe(2.5 * TILE);
+    expect(portalSign(place, map, pad, TILE)).toBeNull();
+    const covered = { ...map, furniture: [{ x: 0, y: 2, w: 5, h: 1, kind: "sofa" as const, solid: true }] };
+    expect(portalSign(signPlanner(covered, [pad]), covered, pad, TILE)).toBeNull();
   });
 
   it("places each starter sign completely away from furnishings and retains actual room names", () => {

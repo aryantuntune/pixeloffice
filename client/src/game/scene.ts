@@ -13,7 +13,7 @@
 
 import Phaser from "phaser";
 import { createFloorLayer, floorKeys, floorTiles } from "./floor-tiles";
-import { signPlanner, signText } from "./room-signs";
+import { portalSign, signPlanner, signText } from "./room-signs";
 import { wallFinish } from "./wall-faces";
 import { InteractionPrompts } from "../interactions";
 import type { DisplayFloor } from "../floor-display";
@@ -363,8 +363,7 @@ export class OfficeScene extends Phaser.Scene {
       const short = signText(title, 23);
       const label = this.add.text(0, 0, short, { fontFamily: "sans-serif", fontSize: "10px",
         color: "#fff8df", backgroundColor: "#375249", padding: { x: 4, y: 2 } });
-      const x = Math.max(0, p.x - 3), y = Math.max(0, p.y - 1);
-      const point = signAt({ x, y, w: Math.min(7, this.map.width - x), h: Math.min(3, this.map.height - y) }, label.width);
+      const point = portalSign(signAt, this.map, p, label.width);
       if (!point) label.destroy();
       else this.track(label.setPosition(point.x,point.y).setOrigin(.5,.5).setDepth(DEPTH_AREA_LABEL));
     }
