@@ -1,0 +1,299 @@
+// @vitest-environment jsdom
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { mountAttendance } from "../ui/attendance";
+import { mountCalendarConnect } from "../ui/calendar-connect";
+import { OfficeIntegrationWidgets } from "./office-integrations";
+import { OfficeInputLocks } from "../input-locks";
+
+const base = "https://office.example.invalid";
+const status = (connected = false) => Response.json({ connected });
+const attendanceStatus = (userId = "employee", extra: object = {}) => Response.json({
+  userId, status: "NOT_CHECKED_IN", lastActionAtMs: null, greythrConnected: true, statusConfirmed: true, ...extra,
+});
+const missing = () => Response.json({ error: "Not found" }, { status: 404 });
+const unknownSession = () => Response.json({ error: "Unknown session" }, { status: 404 });
+const delay = () => {
+  let resolve!: (response: Response) => void;
+  const promise = new Promise<Response>(r => { resolve = r; });
+  return { promise, resolve };
+};
+let parent: HTMLElement;
+const widgets: { destroy(): void }[] = [];
+const keep = <T extends { destroy(): void }>(value: T): T => { widgets.push(value); return value; };
+const settle = async () => { await vi.advanceTimersByTimeAsync(0); };
+const attendance = (fetchFn: typeof fetch, overrides: Partial<Parameters<typeof mountAttendance>[1]> = {}) =>
+  keep(mountAttendance(parent, {
+    fetchBase: base, sessionId: "session/one", token: "first", userId: "employee",
+    isCurrent: () => true, review: { required: false }, onOpenChange: () => {},
+    fetchFn, ...overrides,
+  }));
+const calendar = (fetchFn: typeof fetch, overrides: Partial<Parameters<typeof mountCalendarConnect>[1]> = {}) =>
+  keep(mountCalendarConnect(parent, {
+    fetchBase: base, sessionId: "session/one", token: "first", isCurrent: () => true, fetchFn, ...overrides,
+  }));
+beforeEach(() => {
+  vi.useFakeTimers();
+  parent = document.createElement("div"); document.body.appendChild(parent);
+});
+afterEach(() => {
+  for (const widget of widgets.splice(0)) widget.destroy();
+  parent.remove();
+  vi.useRealTimers();
+});
+
+describe("real DOM optional integration widget lifecycle", () => {
+  it("explicit false creates no widget/control, timer, key listener or fetch over two idle intervals", async () => {
+    const fetchFn = vi.fn<typeof fetch>();
+    const events = vi.spyOn(window, "addEventListener");
+    try {
+      attendance(fetchFn, { offered: false });
+      calendar(fetchFn, { offered: false });
+      await vi.advanceTimersByTimeAsync(45_000);
+      expect(parent.childElementCount).toBe(0);
+      expect(fetchFn).not.toHaveBeenCalled();
+      expect(vi.getTimerCount()).toBe(0);
+      expect(events).not.toHaveBeenCalled();
+    } finally { events.mockRestore(); }
+  });
+
+  it("legacy exact not-found discovers once, removes absent widgets and all poll timers", async () => {
+    const fetchFn = vi.fn<typeof fetch>().mockImplementation(async () => missing());
+    const a = attendance(fetchFn); const c = calendar(fetchFn);
+    await settle();
+    expect(fetchFn).toHaveBeenCalledTimes(2);
+    expect(parent.childElementCount).toBe(0);
+    await vi.advanceTimersByTimeAsync(45_000);
+    await a.refresh(); await c.refresh();
+    expect(fetchFn).toHaveBeenCalledTimes(2);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it.each([true, undefined])("mounts attendance with retryable session error and preserves its one poll, offered=%s", async offered => {
+    const fetchFn = vi.fn<typeof fetch>().mockResolvedValueOnce(unknownSession())
+      .mockResolvedValueOnce(attendanceStatus()).mockResolvedValueOnce(attendanceStatus());
+    attendance(fetchFn, { offered });
+    await settle();
+    expect(parent.querySelector<HTMLElement>(".attendance-widget")?.hidden).toBe(false);
+    expect(parent.querySelector<HTMLElement>(".attendance-refresh")?.hidden).toBe(false);
+    await vi.advanceTimersByTimeAsync(45_000);
+    expect(fetchFn).toHaveBeenCalledTimes(3);
+    expect(parent.querySelector<HTMLButtonElement>(".attendance-check-in")?.disabled).toBe(false);
+    for (const [path, init] of fetchFn.mock.calls) {
+      expect(new URL(String(path)).pathname).toBe("/api/hr/status");
+      expect(init?.method).toBe("GET");
+    }
+    expect(vi.getTimerCount()).toBe(1);
+  });
+
+  it("explicit true remains offered even after the server replies not-found", async () => {
+    const fetchFn = vi.fn<typeof fetch>().mockResolvedValueOnce(missing()).mockResolvedValueOnce(attendanceStatus());
+    attendance(fetchFn, { offered: true });
+    await settle();
+    expect(parent.querySelector<HTMLElement>(".attendance-widget")?.hidden).toBe(false);
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(fetchFn).toHaveBeenCalledTimes(2);
+    expect(parent.querySelector<HTMLButtonElement>(".attendance-check-in")?.disabled).toBe(false);
+  });
+
+  it("keeps legacy controls retryable when a mounted service adds detail to a 404", async () => {
+    const fetchFn = vi.fn<typeof fetch>().mockImplementation(async () =>
+      Response.json({ error: "Not found", code: "unknown_session" }, { status: 404 }));
+    attendance(fetchFn);
+    const widget = calendar(fetchFn);
+    await settle();
+    expect(parent.querySelector<HTMLElement>(".attendance-refresh")?.hidden).toBe(false);
+    expect(parent.querySelector(".calendar-connect-label")?.textContent).toBe("Calendar status unavailable");
+    await widget.refresh();
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(fetchFn).toHaveBeenCalledTimes(4);
+    expect(fetchFn.mock.calls.every(([, init]) => init?.method === "GET")).toBe(true);
+    expect(vi.getTimerCount()).toBe(1);
+  });
+
+  it("clears only the local checkout confirmation without a POST or a new status read", async () => {
+    const fetchFn = vi.fn<typeof fetch>().mockResolvedValueOnce(attendanceStatus("employee", { status: "CHECKED_IN" }));
+    const owner = new OfficeIntegrationWidgets(); keep({ destroy: () => owner.dispose() });
+    owner.replace({ attendance: true, googleCalendar: false }, {
+      calendar: () => { throw Error("Calendar disabled"); },
+      attendance: () => mountAttendance(parent, {
+        fetchBase: base, sessionId: "fixture", userId: "employee", token: "fixture",
+        offered: true, isCurrent: () => true, review: { required: false }, onOpenChange: () => {}, fetchFn,
+      }),
+    });
+    await settle();
+    const checkout = parent.querySelector<HTMLButtonElement>(".attendance-check-out")!;
+    checkout.click();
+    expect(checkout.textContent).toBe("Confirm check out");
+    owner.clearAttendanceConfirmation();
+    expect(checkout.textContent).toBe("Check out");
+    expect(fetchFn).toHaveBeenCalledOnce();
+    owner.dispose();
+    owner.clearAttendanceConfirmation();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+  it.each(["location", "reconnect"] as const)("retiring a %s overlay releases its exact lock and detached handlers cannot unlock the next owner", async retiredKind => {
+    const owner = new OfficeIntegrationWidgets();
+    keep({ destroy: () => owner.dispose() });
+    const locks = new OfficeInputLocks();
+    const observe = vi.fn();
+    locks.attach({ setInputLocked: observe });
+    const lockSink = (open: boolean) => locks.set("attendance", open);
+    const disabledCalendar = () => { throw Error("Calendar disabled"); };
+    const policy = { attendance: true, googleCalendar: false };
+    const workLocations = { allowLocationSelection: true, locations: [{ id: 7, description: "Fixture office" }] };
+    let oldCurrent = true;
+    const oldFetch = vi.fn<typeof fetch>().mockResolvedValueOnce(attendanceStatus("employee", retiredKind === "location"
+      ? workLocations : { greythrConnected: false }));
+    let retired!: ReturnType<typeof mountAttendance>;
+    owner.replace(policy, {
+      calendar: disabledCalendar,
+      attendance: onOpenChange => retired = mountAttendance(parent, {
+        fetchBase: base, sessionId: "old", token: "old", userId: "employee",
+        offered: true, isCurrent: () => oldCurrent, review: { required: false },
+        onOpenChange, fetchFn: oldFetch,
+      }),
+    }, lockSink);
+    await settle();
+    parent.querySelector<HTMLButtonElement>(retiredKind === "location"
+      ? ".attendance-check-in" : ".attendance-reconnect-banner-btn")!.click();
+    expect(locks.locked).toBe(true);
+    const retiredLocation = parent.querySelector<HTMLElement>(".attendance-modal-overlay:not(.attendance-reconnect-overlay)")!;
+    const retiredReconnect = parent.querySelector<HTMLElement>(".attendance-reconnect-overlay")!;
+    const cancel = retiredLocation.querySelector<HTMLButtonElement>(".attendance-modal-cancel")!;
+    const reconnectCancel = retiredReconnect.querySelector<HTMLButtonElement>(".attendance-reconnect-cancel")!;
+    const staleOption = retiredLocation.querySelector<HTMLButtonElement>(".attendance-loc-option");
+    const staleForm = retiredReconnect.querySelector<HTMLFormElement>("form")!;
+    const staleInput = staleForm.querySelector<HTMLInputElement>("input")!;
+
+    // A room may retire before the old widget is destroyed. Its handlers must
+    // already be inert, and the controller must release only its registration.
+    oldCurrent = false;
+    cancel.click(); reconnectCancel.click();
+    expect(locks.locked).toBe(true);
+    const nextFetch = vi.fn<typeof fetch>().mockResolvedValueOnce(attendanceStatus("next", workLocations));
+    owner.replace(policy, {
+      calendar: disabledCalendar,
+      attendance: onOpenChange => mountAttendance(parent, {
+        fetchBase: base, sessionId: "new", token: "new", userId: "next",
+        offered: true, isCurrent: () => true, review: { required: false },
+        onOpenChange, fetchFn: nextFetch,
+      }),
+    }, lockSink);
+    expect(locks.locked).toBe(false);
+    expect(retiredLocation.isConnected).toBe(false);
+    await settle();
+    parent.querySelector<HTMLButtonElement>(".attendance-check-in")!.click();
+    expect(locks.locked).toBe(true);
+    const nextOverlay = parent.querySelector<HTMLElement>(".attendance-modal-overlay:not(.attendance-reconnect-overlay)")!;
+    expect(nextOverlay.hidden).toBe(false);
+
+    cancel.click(); reconnectCancel.click(); retiredLocation.click(); retiredReconnect.click();
+    staleOption?.click();
+    // A retained form must not send or display an error in the new session.
+    staleInput.value = "synthetic";
+    staleForm.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    retired.destroy(); retired.clearConfirmation(); await retired.refresh();
+    await settle();
+    expect(locks.locked).toBe(true);
+    expect(nextOverlay.hidden).toBe(false);
+    expect(oldFetch).toHaveBeenCalledOnce();
+    expect(nextFetch).toHaveBeenCalledOnce();
+    expect(observe.mock.calls.map(([locked]) => locked)).toEqual([false, true, false, true]);
+
+    nextOverlay.querySelector<HTMLButtonElement>(".attendance-modal-cancel")!.click();
+    expect(locks.locked).toBe(false);
+    expect(observe.mock.calls.map(([locked]) => locked)).toEqual([false, true, false, true, false]);
+    owner.dispose();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("does not offer reconnect against an explicitly absent HR login endpoint", async () => {
+    const fetchFn = vi.fn<typeof fetch>().mockResolvedValueOnce(attendanceStatus("employee", { greythrConnected: false }));
+    attendance(fetchFn, { offered: true, hrSignInOffered: false });
+    await settle();
+    expect(parent.querySelector<HTMLElement>(".attendance-reconnect-banner")?.hidden).toBe(true);
+    expect(parent.querySelector<HTMLElement>(".attendance-refresh")?.hidden).toBe(false);
+    expect(fetchFn).toHaveBeenCalledOnce();
+  });
+
+  it.each([401, 403, 429, 503, 404])("Calendar does not infer a disconnected grant from HTTP %s", async code => {
+    const fetchFn = vi.fn<typeof fetch>().mockResolvedValueOnce(Response.json({ error: "Not found" }, { status: code }))
+      .mockResolvedValueOnce(status(false));
+    const navigate = vi.fn();
+    calendar(fetchFn, { offered: true, navigate });
+    await settle();
+    expect(parent.querySelector(".calendar-connect-label")?.textContent).toBe("Calendar status unavailable");
+    const actions = Array.from(parent.querySelectorAll<HTMLButtonElement>("button:not([hidden])"));
+    expect(actions.map(btn => btn.textContent)).toEqual(["Check status"]);
+    actions[0].click();
+    await settle();
+    expect(fetchFn).toHaveBeenCalledTimes(2);
+    expect(parent.querySelector(".calendar-connect-label")?.textContent).toContain("Sign in with Google");
+    expect(navigate).not.toHaveBeenCalled();
+    parent.querySelector<HTMLButtonElement>(".calendar-connect-btn:not([hidden])")!.click();
+    expect(navigate).toHaveBeenCalledWith(base + "/api/auth/google/calendar/connect?sessionId=session%2Fone");
+  });
+
+  it("a reconnect/account replacement aborts both old reads; even late answers never touch new widgets", async () => {
+    const owner = new OfficeIntegrationWidgets(); keep({ destroy: () => owner.dispose() });
+    const oldA = delay(), oldC = delay();
+    const priorFetch = vi.fn<typeof fetch>().mockReturnValueOnce(oldC.promise).mockReturnValueOnce(oldA.promise);
+    let active = true;
+    const prior = {
+      calendar: () => mountCalendarConnect(parent, { fetchBase: base, sessionId: "old", token: "old", isCurrent: () => active, fetchFn: priorFetch }),
+      attendance: () => mountAttendance(parent, { fetchBase: base, sessionId: "old", userId: "employee", token: "old", review: { required: false }, isCurrent: () => active, onOpenChange: () => {}, fetchFn: priorFetch }),
+    };
+    owner.replace({ attendance: true, googleCalendar: true }, prior);
+    expect(priorFetch).toHaveBeenCalledTimes(2);
+    active = false;
+    const nextFetch = vi.fn<typeof fetch>().mockResolvedValueOnce(status(false)).mockResolvedValueOnce(attendanceStatus("next"));
+    owner.replace({ attendance: true, googleCalendar: true }, {
+      calendar: () => mountCalendarConnect(parent, { fetchBase: base, sessionId: "new", token: "new", isCurrent: () => true, fetchFn: nextFetch }),
+      attendance: () => mountAttendance(parent, { fetchBase: base, sessionId: "new", userId: "next", token: "new", review: { required: false }, isCurrent: () => true, onOpenChange: () => {}, fetchFn: nextFetch }),
+    });
+    expect(priorFetch.mock.calls.every(([, init]) => init?.signal?.aborted)).toBe(true);
+    oldA.resolve(attendanceStatus("employee", { status: "CHECKED_IN" }));
+    oldC.resolve(status(true));
+    await settle();
+    expect(parent.querySelectorAll(".attendance-widget")).toHaveLength(1);
+    expect(parent.querySelectorAll(".calendar-connect")).toHaveLength(1);
+    expect(parent.querySelector(".calendar-connect-label")?.textContent).toContain("Sign in with Google");
+    expect(parent.querySelector(".attendance-status-text")?.textContent).toBe("Not checked in");
+    expect(nextFetch.mock.calls.every(([, init]) => (init?.headers as Record<string,string>)?.Authorization === "Bearer new")).toBe(true);
+    owner.dispose();
+    expect(vi.getTimerCount()).toBe(0);
+    expect(parent.childElementCount).toBe(0);
+  });
+
+  it("labels a connected grant without claiming calendar data is fresh", async () => {
+    const fetchFn = vi.fn<typeof fetch>().mockResolvedValueOnce(status(true));
+    calendar(fetchFn, { offered: true });
+    await settle();
+    expect(parent.querySelector(".calendar-connect-label")?.textContent).toBe("Google Workspace connected");
+    expect(parent.querySelector(".calendar-connect-label")?.textContent).not.toContain("synced");
+  });
+
+  it("coalesces reads, requires explicit disconnect, and never retries an uncertain write", async () => {
+    const first = delay(), write = delay();
+    const fetchFn = vi.fn<typeof fetch>().mockReturnValueOnce(first.promise).mockReturnValueOnce(write.promise)
+      .mockResolvedValueOnce(status(true));
+    const handle = calendar(fetchFn, { offered: true });
+    await handle.refresh();
+    expect(fetchFn).toHaveBeenCalledOnce();
+    first.resolve(status(true)); await settle();
+    const btn = parent.querySelector<HTMLButtonElement>(".calendar-disconnect-btn")!;
+    btn.click(); btn.click();
+    await handle.refresh();
+    expect(fetchFn).toHaveBeenCalledTimes(2);
+    expect(fetchFn.mock.calls[1][1]?.method).toBe("POST");
+    expect(JSON.parse(String(fetchFn.mock.calls[1][1]?.body))).toEqual({ sessionId: "session/one" });
+    write.resolve(Response.json({ error: "unavailable" }, { status: 503 })); await settle();
+    expect(parent.querySelector(".calendar-connect-label")?.textContent).toBe("Calendar status unavailable");
+    await vi.advanceTimersByTimeAsync(45_000);
+    expect(fetchFn).toHaveBeenCalledTimes(2);
+    parent.querySelector<HTMLButtonElement>(".calendar-connect-btn:not([hidden])")!.click();
+    await settle();
+    expect(fetchFn).toHaveBeenCalledTimes(3);
+    expect(fetchFn.mock.calls[2][1]?.method).toBe("GET");
+  });
+});

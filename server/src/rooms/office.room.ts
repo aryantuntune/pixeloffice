@@ -687,6 +687,7 @@ export class OfficeRoom extends Room {
     const welcome: WelcomePayload = {
       self: { ...self },
       confirmsMeetingSeats: true,
+      integrations: container.integrationCapabilities,
       canManageOffice: this.sessionUser.get(id)?.canManageOffice === true,
       accountIdEligible: this.sessionUser.get(id)?.accountIdEligible,
       players: this.othersOnFloor(id, floorId),

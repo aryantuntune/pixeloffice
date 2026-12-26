@@ -283,6 +283,15 @@ export interface BuildingSummary {
   floors: FloorSummary[];
 }
 
+/** Optional endpoint availability only, never individual provider connection,
+ * permission, credential, tenant, employee or calendar details. Missing fields
+ * support rolling deploys with older servers. */
+export interface OfficeIntegrationCapabilities {
+  hrSignIn?: boolean;
+  attendance?: boolean;
+  googleCalendar?: boolean;
+}
+
 export interface WelcomePayload {
   /** Sent only to this connection. Admin REST routes still authorize every request. */
   canManageOffice?: boolean;
@@ -290,6 +299,7 @@ export interface WelcomePayload {
   accountIdEligible?: boolean;
   /** This server confirms explicit meeting seats after checking availability. */
   confirmsMeetingSeats?: boolean;
+  integrations?: OfficeIntegrationCapabilities;
   self: PlayerSnapshot;
   /**
    * All OTHER players currently ON THE SELF PLAYER'S FLOOR (self excluded).
