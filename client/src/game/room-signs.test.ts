@@ -35,8 +35,10 @@ describe("physical floor signage", () => {
     try {
       const fallback = await import("./room-signs");
       expect(fallback.signText("A🌿BCD", 3)).toBe("A🌿…");
+      expect(fallback.signText("A𝄞BCD", 3)).toBe("A𝄞…");
+      expect(fallback.signText("Lift ↓ Workshop", 8)).toBe("Lift ↓ …");
       expect(fallback.signText("🏭工程中心", 4)).toBe("🏭工程…");
-      for (const title of ["👩🏽‍💻 Team", "Cafe\u0301 lounge", "🏴‍☠️ Crew", "🇮🇳 India"]) {
+      for (const title of ["👩🏽‍💻 Team", "Cafe\u0301 lounge", "🏴‍☠️ Crew", "🇮🇳 India", "👍🏾 Team"]) {
         expect(fallback.signText(title, 3)).toBe(title);
       }
     } finally {

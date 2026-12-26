@@ -8,7 +8,9 @@ function characters(title: string): string[] {
   if (graphemes) return Array.from(graphemes.segment(title), part => part.segment);
   // Only split known standalone characters without Segmenter. Flags,
   // variation selectors, modifiers, combining marks and joiners stay intact.
-  return /^[ -~…\p{Unified_Ideograph}\p{Extended_Pictographic}]*$/u.test(title) ? Array.from(title) : [title];
+  const simple = /^[ -~…\p{Unified_Ideograph}\p{Symbol}]*$/u.test(title) &&
+    !/[\p{Regional_Indicator}\p{Emoji_Modifier}\p{Grapheme_Extend}]/u.test(title);
+  return simple ? Array.from(title) : [title];
 }
 
 /** Keep each visible character intact, including emoji and combining marks. */
