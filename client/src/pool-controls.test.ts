@@ -51,3 +51,32 @@ it("offers a live center, ignores taps and cancels release on a collapsed canvas
   expect(control.candidate).toBeUndefined();
   expect(control.origin).toBeUndefined();
 });
+
+it("can keep only the most recent legal center while replacing it", () => {
+  const state = rack(true);
+  const c = new PoolControls(state);
+  const place = (x: number) => {
+    c.begin(1, { x: 50, y: 50 });
+    expect(c.end(1, { x, y: 50 })).toBeNull();
+  };
+  expect(c.canKeepPosition).toBe(false);
+  place(53);
+  c.reposition();
+  expect(c.canKeepPosition).toBe(true);
+  place(140);
+  expect(c.candidate?.issue).toBe("ball");
+  c.keepPosition();
+  expect(c.candidate).toBeUndefined();
+  expect(c.origin).toEqual({ x: 53, y: 50 });
+  c.reposition();
+  place(65);
+  expect(c.canKeepPosition).toBe(false);
+  c.reposition();
+  c.begin(2, { x: 50, y: 50 });
+  c.keepPosition();
+  expect(c.origin).toBeUndefined();
+  c.cancel();
+  c.keepPosition();
+  expect(c.origin).toEqual({ x: 65, y: 50 });
+  expect(state).toEqual(rack(true));
+});

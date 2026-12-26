@@ -627,14 +627,18 @@ function mountPoolView(
   function tuToPx(x: number, y: number): { px: number; py: number } {
     return { px: POOL_PAD + x * POOL_SCALE, py: POOL_PAD + y * POOL_SCALE };
   }
-  function pxToTu(clientX: number, clientY: number): { x: number; y: number } {
-    const rect = canvas.getBoundingClientRect();
-    // Account for CSS scaling of the canvas.
-    const sx = canvas.width / rect.width;
-    const sy = canvas.height / rect.height;
-    const cx = (clientX - rect.left) * sx;
-    const cy = (clientY - rect.top) * sy;
+  // A drag owns one CSS-to-table transform. A moved or rescaled table must
+  // never turn a stationary press into a placement or a shot.
+  let dragRect: DOMRect | undefined;
+  function tablePoint(e: PointerEvent, rect: DOMRect): CueCenter {
+    const cx = (e.clientX - rect.left) * canvas.width / rect.width;
+    const cy = (e.clientY - rect.top) * canvas.height / rect.height;
     return { x: (cx - POOL_PAD) / POOL_SCALE, y: (cy - POOL_PAD) / POOL_SCALE };
+  }
+
+  function sameTable(rect: DOMRect): boolean {
+    return !!dragRect && rect.left === dragRect.left && rect.top === dragRect.top &&
+      rect.width === dragRect.width && rect.height === dragRect.height;
   }
 
   // --- Pointer ownership --------------------------------------------------
@@ -644,6 +648,7 @@ function mountPoolView(
   }
   function cancelGesture() {
     const id = controls?.pointerId;
+    dragRect = undefined;
     controls?.cancel();
     if (id !== undefined) release(id);
     renderBanner();
@@ -652,14 +657,20 @@ function mountPoolView(
   const onPointerDown = (e: PointerEvent) => {
     if (controls?.pointerId !== undefined) return cancelGesture();
     if (!canShoot() || e.button !== 0 || e.isPrimary === false) return;
-    if (!controls?.begin(e.pointerId, pxToTu(e.clientX, e.clientY))) return;
+    const rect = canvas.getBoundingClientRect();
+    if (!controls?.begin(e.pointerId, tablePoint(e, rect))) return;
+    dragRect = rect;
     try { canvas.setPointerCapture(e.pointerId); } catch { return cancelGesture(); }
     renderBanner();
     syncPowerMeter();
   };
   const onPointerMove = (e: PointerEvent) => {
     if (!controls || !canShoot()) return;
-    controls.move(e.pointerId, pxToTu(e.clientX, e.clientY));
+    const owner = controls.pointerId;
+    if (owner === undefined ? e.buttons !== 0 : owner !== e.pointerId) return;
+    const rect = canvas.getBoundingClientRect();
+    if (owner !== undefined && !sameTable(rect)) return cancelGesture();
+    controls.move(e.pointerId, tablePoint(e, rect));
     if (controls.pointerId === e.pointerId) {
       renderBanner();
       syncPowerMeter();
@@ -667,10 +678,13 @@ function mountPoolView(
   };
   const onPointerUp = (e: PointerEvent) => {
     if (!game || !controls || controls.pointerId !== e.pointerId) return;
+    const rect = canvas.getBoundingClientRect();
+    if (!sameTable(rect)) return cancelGesture();
     const current = game;
     // End ownership first. The resulting lostpointercapture must not undo
     // a placement or deliver an input to a replacement table.
-    const input = controls.end(e.pointerId, pxToTu(e.clientX, e.clientY));
+    dragRect = undefined;
+    const input = controls.end(e.pointerId, tablePoint(e, rect));
     release(e.pointerId);
     renderBanner();
     syncPowerMeter();
@@ -685,11 +699,20 @@ function mountPoolView(
   const onPointerLeave = () => {
     if (controls?.pointerId === undefined) controls?.cancel();
   };
+  const interruptDrag = () => {
+    if (controls?.pointerId !== undefined) cancelGesture();
+  };
+  const onVisibilityChange = () => {
+    if (document.hidden) interruptDrag();
+  };
   const onReposition = () => {
-    if (!canShoot() || !controls?.origin || controls.pointerId !== undefined) return;
-    controls.reposition();
+    if (!canShoot() || !controls || controls.pointerId !== undefined) return;
+    if (controls.canKeepPosition) controls.keepPosition();
+    else controls.reposition();
     renderBanner();
-    canvas.focus({ preventScroll: true });
+  };
+  const onRepositionKey = (e: KeyboardEvent) => {
+    if (e.repeat && (e.key === "Enter" || e.key === " ")) e.preventDefault();
   };
 
   canvas.addEventListener("pointerdown", onPointerDown);
@@ -698,7 +721,12 @@ function mountPoolView(
   canvas.addEventListener("pointerleave", onPointerLeave);
   canvas.addEventListener("pointercancel", onPointerCancel);
   canvas.addEventListener("lostpointercapture", onPointerCancel);
+  canvas.addEventListener("blur", interruptDrag);
+  canvas.addEventListener("focusout", interruptDrag);
   reposition.addEventListener("click", onReposition);
+  reposition.addEventListener("keydown", onRepositionKey);
+  document.addEventListener("visibilitychange", onVisibilityChange);
+  window.addEventListener("resize", interruptDrag);
   window.addEventListener("pointerdown", onOtherPointer, true);
   window.addEventListener("blur", cancelGesture);
 
@@ -943,7 +971,9 @@ function mountPoolView(
     const hand = ready && s.ballInHand ? controls : null;
     const problem = hand?.candidate?.issue;
     turn.classList.toggle("in-hand", !!hand);
-    reposition.hidden = !hand?.origin;
+    reposition.hidden = !hand?.origin && !hand?.canKeepPosition;
+    const action = hand?.canKeepPosition ? "Keep position" : "Reposition";
+    if (reposition.textContent !== action) reposition.textContent = action;
     banner.classList.toggle("active", ready);
     banner.classList.toggle("invalid", !!problem);
     const grp = groupOf(selfId());
@@ -1100,15 +1130,7 @@ function mountPoolView(
     powerWrap.style.visibility = show ? "visible" : "hidden";
     powerLabel.style.visibility = show ? "visible" : "hidden";
     const pct = Math.round(Math.max(0, Math.min(1, aimPower)) * 100);
-    // Vertical meter on desktop (fills bottom-up); the mobile media query rotates
-    // the bar and animates width instead, so drive both dimensions.
-    if (window.matchMedia("(max-width: 760px)").matches) {
-      powerFill.style.width = `${pct}%`;
-      powerFill.style.height = "100%";
-    } else {
-      powerFill.style.height = `${pct}%`;
-      powerFill.style.width = "100%";
-    }
+    powerFill.style.setProperty("--pool-power", `${pct}%`);
     powerLabel.textContent = `Power ${pct}%`;
   }
 
@@ -1161,7 +1183,12 @@ function mountPoolView(
       canvas.removeEventListener("pointerleave", onPointerLeave);
       canvas.removeEventListener("pointercancel", onPointerCancel);
       canvas.removeEventListener("lostpointercapture", onPointerCancel);
+      canvas.removeEventListener("blur", interruptDrag);
+      canvas.removeEventListener("focusout", interruptDrag);
       reposition.removeEventListener("click", onReposition);
+      reposition.removeEventListener("keydown", onRepositionKey);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+      window.removeEventListener("resize", interruptDrag);
       window.removeEventListener("pointerdown", onOtherPointer, true);
       window.removeEventListener("blur", cancelGesture);
     },

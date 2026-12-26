@@ -6,6 +6,7 @@ import {
  * authoritative resting rack never follows the pointer or the replay. */
 export class PoolControls {
   private drag?: { id: number; start: CueCenter };
+  private previousOrigin?: CueCenter;
   candidate?: { center: CueCenter; issue: CuePlacementIssue | null };
   origin?: CueCenter;
   preview?: PoolShotInput;
@@ -18,11 +19,20 @@ export class PoolControls {
   }
 
   get pointerId() { return this.drag?.id; }
+  get canKeepPosition() { return this.previousOrigin !== undefined; }
 
   reposition(): void {
-    if (!this.state.ballInHand || this.drag) return;
+    if (!this.state.ballInHand || this.drag || !this.origin) return;
+    this.previousOrigin = this.origin;
     this.preview = undefined;
     this.origin = undefined;
+  }
+
+  keepPosition(): void {
+    if (this.drag || !this.previousOrigin) return;
+    this.origin = this.previousOrigin;
+    this.previousOrigin = undefined;
+    this.candidate = undefined;
   }
 
   begin(id: number, point: CueCenter): boolean {
@@ -57,6 +67,7 @@ export class PoolControls {
     if (!this.origin) {
       if (this.candidate && !this.candidate.issue) {
         this.origin = this.candidate.center;
+        this.previousOrigin = undefined;
         this.candidate = undefined;
       }
       return null;

@@ -149,6 +149,102 @@ describe("pool canvas gestures", () => {
     },
   );
 
+  it.each([
+    ["position", 60, 60, 322, 172],
+    ["scroll", 30, 40, 322, 172],
+    ["scale", 30, 60, 644, 344],
+  ] as const)("rejects a stationary release after a change in canvas %s", (_, left, top, width, height) => {
+    const f = setup(false);
+    const rect = f.canvas.getBoundingClientRect;
+    f.pointer("pointerdown", 50, 50);
+    f.canvas.getBoundingClientRect = () => new DOMRect(left, top, width, height);
+    f.pointer("pointerup", 50, 50);
+    expect(f.input).not.toHaveBeenCalled();
+    expect(f.canvas.releasePointerCapture).toHaveBeenCalledWith(1);
+    f.canvas.getBoundingClientRect = rect;
+    f.drag(50, 50, 30, 50);
+    expect(f.input.mock.calls).toEqual([["pool", { angleRad: 0, power: .2, cueX: 50, cueY: 50 }, 11]]);
+  });
+
+  it("retires a drag on a changed move even when the original bounds return before release", () => {
+    const f = setup();
+    f.drag(50, 50, 60, 50);
+    const rect = f.canvas.getBoundingClientRect;
+    f.pointer("pointerdown", 60, 50);
+    f.canvas.getBoundingClientRect = () => new DOMRect(40, 60, 322, 172);
+    f.pointer("pointermove", 45, 50);
+    f.canvas.getBoundingClientRect = rect;
+    f.pointer("pointerup", 40, 50);
+    expect(f.input).not.toHaveBeenCalled();
+    f.drag(60, 50, 40, 50);
+    expect(f.input.mock.calls).toEqual([["pool", { angleRad: 0, power: .2, cueX: 60, cueY: 50 }, 11]]);
+  });
+
+  it.each(["blur", "focusout", "hidden", "resize"])("retires placement and aim on %s", reason => {
+    const f = setup();
+    const button = f.dialog.querySelector<HTMLButtonElement>(".pool-reposition")!;
+    const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(false);
+    const interrupted = () => {
+      f.canvas.focus();
+      f.pointer("pointerdown", 50, 50);
+      f.pointer("pointermove", 80, 50);
+      if (reason === "blur") f.header().focus();
+      if (reason === "focusout") f.canvas.dispatchEvent(new FocusEvent("focusout"));
+      if (reason === "hidden") {
+        hidden.mockReturnValue(true);
+        document.dispatchEvent(new Event("visibilitychange"));
+        hidden.mockReturnValue(false);
+      }
+      if (reason === "resize") window.dispatchEvent(new Event("resize"));
+      f.pointer("pointerup", 80, 50);
+    };
+    interrupted();
+    expect(button.hidden).toBe(true);
+    f.drag(50, 50, 60, 50);
+    interrupted();
+    expect(f.input).not.toHaveBeenCalled();
+    expect(button.hidden).toBe(false);
+    f.drag(60, 50, 40, 50);
+    expect(f.input.mock.calls).toEqual([["pool", { angleRad: 0, power: .2, cueX: 60, cueY: 50 }, 11]]);
+  });
+
+  it("keeps a live position without a shot or forfeit and returns focus to Reposition", () => {
+    const f = setup(false);
+    const button = f.dialog.querySelector<HTMLButtonElement>(".pool-reposition")!;
+    button.focus();
+    button.click();
+    expect(computeAccessibleName(button)).toBe("Keep position");
+    expect(document.activeElement).toBe(button);
+    const held = new KeyboardEvent("keydown", { key: "Enter", repeat: true, cancelable: true });
+    expect(button.dispatchEvent(held)).toBe(false);
+    f.drag(50, 50, 140, 50);
+    expect(f.status().textContent).toMatch(/other balls/);
+    button.click();
+    expect(computeAccessibleName(button)).toBe("Reposition");
+    expect(document.activeElement).toBe(button);
+    expect(f.status().textContent).toMatch(/aim/);
+    expect(f.leave).not.toHaveBeenCalled();
+    expect(f.input).not.toHaveBeenCalled();
+    f.drag(50, 50, 30, 50);
+    expect(f.input.mock.calls).toEqual([["pool", { angleRad: 0, power: .2, cueX: 50, cueY: 50 }, 11]]);
+  });
+
+  it("lets CSS choose the power axis and ignores unrelated focus, visibility and pointer events", () => {
+    const f = setup(false);
+    const fill = f.dialog.querySelector<HTMLElement>(".pool-power i")!;
+    f.pointer("pointerdown", 50, 50);
+    f.pointer("pointermove", 30, 50);
+    expect(fill.style.getPropertyValue("--pool-power")).toBe("20%");
+    expect([fill.style.width, fill.style.height]).toEqual(["", ""]);
+    f.outside.dispatchEvent(new FocusEvent("blur"));
+    vi.spyOn(document, "hidden", "get").mockReturnValue(false);
+    document.dispatchEvent(new Event("visibilitychange"));
+    f.pointer("pointercancel", 40, 50, 2);
+    f.pointer("pointerup", 30, 50);
+    expect(f.input).toHaveBeenCalledOnce();
+    expect(fill.style.getPropertyValue("--pool-power")).toBe("0%");
+  });
+
   it("retires both placement and aim across a takeover, a rematch and a different table", () => {
     const f = setup();
     f.pointer("pointerdown", 44, 24);
