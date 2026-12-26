@@ -25,8 +25,6 @@ import { areaNameFor } from "../floor-display";
 import type { Store, UiState } from "./state";
 import { mountGameOverlay, type GameOverlayHandle } from "./games";
 
-const CHAT_MAX = 140;
-
 /** Roster grouping order requested by the contract. */
 const GROUP_ORDER: PresenceState[] = [
   PresenceState.AVAILABLE,
@@ -34,6 +32,7 @@ const GROUP_ORDER: PresenceState[] = [
   PresenceState.FOCUS,
   PresenceState.BREAK,
   PresenceState.AWAY,
+  PresenceState.UNKNOWN,
   PresenceState.OFFLINE,
 ];
 
@@ -43,6 +42,7 @@ const GROUP_LABEL: Record<PresenceState, string> = {
   [PresenceState.FOCUS]: "Focus",
   [PresenceState.BREAK]: "Break",
   [PresenceState.AWAY]: "Away",
+  [PresenceState.UNKNOWN]: "Status unavailable",
   [PresenceState.OFFLINE]: "Offline",
 };
 
@@ -110,9 +110,6 @@ export interface HudCallbacks {
   onLeaveEvent(eventId: string): void;
   onJoinMeeting(meeting: MeetingInfo): void;
   onLeaveMeeting(meetingId: string): void;
-  onSendChat(text: string): void;
-  /** Notify wiring that the chat input focus changed (to gate game input). */
-  onChatFocus?(focused: boolean): void;
   onGameOpenChange?(open: boolean): void;
   onLeaveGame(gameId: string): void;
   onGameInput(gameId: string, input: any, turnId?: number): void;
@@ -147,8 +144,6 @@ export interface HudHandle {
   /** Briefly flash a roster row (used by Locate so the user sees who they
    *  panned to). No-op if the row is not currently rendered. */
   flashRow(sessionId: string): void;
-  /** The DOM node hosting the chat input — emote buttons dock beside it. */
-  chatBar(): HTMLElement;
   /** Refit any visible navigation menu after the HUD settles. */
   fitMenus(): void;
   /** Tear down: remove the HUD DOM + its timer/global listeners. MUST be called
@@ -312,6 +307,7 @@ export function createHud(parent: HTMLElement, store: Store, cb: HudCallbacks): 
     return button;
   }
   let renderedMeeting: MeetingInfo | null = null;
+  let renderedSeatId: string | null = null;
   let meetingBtn = createMeetingButton();
 
   // "Open Meet" anchor — a DISTINCT, explicit affordance that opens the external
@@ -418,33 +414,7 @@ export function createHud(parent: HTMLElement, store: Store, cb: HudCallbacks): 
     sidebarToggle.title = open ? "Close Team (walking paused on compact screens)" : "Open Team";
   });
 
-  // --- Bottom-left chat ----------------------------------------------------
-  const chatBar = document.createElement("div");
-  chatBar.className = "hud-chat";
-  const chatInput = document.createElement("input");
-  chatInput.className = "hud-chat-input";
-  chatInput.type = "text";
-  chatInput.maxLength = CHAT_MAX;
-  chatInput.placeholder = "Say something… (Enter to send)";
-  // While the chat input is focused the game must not receive keystrokes.
-  chatInput.addEventListener("keydown", (e) => {
-    e.stopPropagation();
-    if (e.key === "Enter") {
-      const text = chatInput.value.trim();
-      if (text) cb.onSendChat(text.slice(0, CHAT_MAX));
-      chatInput.value = "";
-      // Hand control straight back to the game — keeping focus here left the
-      // movement lock on, so the avatar appeared frozen after every message.
-      chatInput.blur();
-    } else if (e.key === "Escape") {
-      chatInput.blur();
-    }
-  });
-  chatInput.addEventListener("focus", () => cb.onChatFocus?.(true));
-  chatInput.addEventListener("blur", () => cb.onChatFocus?.(false));
-  chatBar.appendChild(chatInput);
-
-  layer.append(topBar, sidebar, sidebarToggle, chatBar);
+  layer.append(topBar, sidebar, sidebarToggle);
 
   // --- Rendering helpers ---------------------------------------------------
 
@@ -462,7 +432,10 @@ export function createHud(parent: HTMLElement, store: Store, cb: HudCallbacks): 
     caret.className = "hud-caret";
     caret.textContent = "▾";
     statusPill.append(dot, label, caret);
-    if (self?.source === "CALENDAR") {
+    if (state === PresenceState.UNKNOWN) {
+      statusNote.hidden = false;
+      statusNote.textContent = "Calendar status is unavailable. No active meeting has been confirmed.";
+    } else if (self?.source === "CALENDAR") {
       statusNote.hidden = false;
       statusNote.textContent = "Calendar meeting is controlling your status. Manual choices apply after it ends.";
     } else if (self?.source === "EVENT") {
@@ -479,7 +452,7 @@ export function createHud(parent: HTMLElement, store: Store, cb: HudCallbacks): 
     if (!m) {
       const empty = document.createElement("div");
       empty.className = "hud-empty";
-      empty.textContent = "No active meeting.";
+      empty.textContent = "No confirmed active meeting.";
       meetingsBody.appendChild(empty);
       return;
     }
@@ -515,64 +488,40 @@ export function createHud(parent: HTMLElement, store: Store, cb: HudCallbacks): 
 
   function renderMeeting(state: UiState): void {
     const m = state.myMeeting;
-    if (m !== renderedMeeting) {
-      // A pointer press or held Space key on the previous invitation must
-      // not finish as a click on a different destination.
+    const seatId = state.joinedMeetingId;
+    if (m !== renderedMeeting || seatId !== renderedSeatId) {
+      // A press on an old invitation must not finish as a click on a
+      // different destination, or as a Leave after the server seats us.
       const next = createMeetingButton();
       meetingBtn.replaceWith(next);
       meetingBtn = next;
       renderedMeeting = m;
+      renderedSeatId = seatId;
     }
-    if (!m) {
-      dismissedMeetingId = null;
-      meetingBtn.hidden = true;
-      meetingBtn.onclick = null;
-      meetLinkAnchor.hidden = true;
-      meetLinkAnchor.removeAttribute("href");
-      dismissMeetingBtn.hidden = true;
-      return;
-    }
+    if (!m) dismissedMeetingId = null;
+    const dismissed = m && dismissedMeetingId === m.id && seatId === null;
+    const meetLink = !dismissed && m?.meetLink;
+    if (meetLink) meetLinkAnchor.href = meetLink;
+    else meetLinkAnchor.removeAttribute("href");
+    meetLinkAnchor.hidden = !meetLink;
+    dismissMeetingBtn.hidden = seatId !== null || !!dismissed || (!m?.roomName && !meetLink);
 
-    if (dismissedMeetingId === m.id && !state.joinedMeeting) {
-      meetingBtn.hidden = true;
-      meetLinkAnchor.hidden = true;
-      dismissMeetingBtn.hidden = true;
-      return;
-    }
-
-    // Optional Meet link (server populates MeetingInfo.meetLink from the calendar
-    // event's hangoutLink). Coded optimistically with optional access so this
-    // compiles before the shared `meetLink?: string` field lands. Render the
-    // external-call anchor only when a usable link is present.
-    const meetLink = (m as { meetLink?: string }).meetLink;
-    if (meetLink) {
-      meetLinkAnchor.href = meetLink;
-      meetLinkAnchor.hidden = false;
-    } else {
-      meetLinkAnchor.removeAttribute("href");
-      meetLinkAnchor.hidden = true;
-    }
-    meetingBtn.hidden = !state.joinedMeeting && !m.roomName;
-    dismissMeetingBtn.hidden = state.joinedMeeting || (!m.roomName && !meetLink);
-    if (meetingBtn.hidden) {
-      meetingBtn.onclick = null;
-      return;
-    }
-    if (state.joinedMeeting) {
-      meetingBtn.classList.remove("pulse");
-      meetingBtn.classList.add("joined");
+    if (seatId !== null) {
+      meetingBtn.hidden = false;
       meetingBtn.title = "Leave this meeting";
-      meetingBtn.textContent = `📅 Leave ${m.title}`;
-      meetingBtn.disabled = false;
-      meetingBtn.onclick = () => cb.onLeaveMeeting(m.id);
-    } else {
-      meetingBtn.classList.add("pulse");
-      meetingBtn.classList.remove("joined");
-      meetingBtn.disabled = false;
+      meetingBtn.classList.add("joined");
+      meetingBtn.textContent = m ? `📅 Leave ${m.title}` : "📅 Leave meeting";
+      meetingBtn.onclick = () => cb.onLeaveMeeting(seatId);
+    } else if (m?.roomName && !dismissed) {
       const floor = m.roomFloorId ? " on " + floorNameFor(state, m.roomFloorId) : "";
+      meetingBtn.hidden = false;
+      meetingBtn.classList.add("pulse");
       meetingBtn.title = "Join in " + m.roomName + floor;
       meetingBtn.textContent = `📅 Join ${m.title}`;
       meetingBtn.onclick = () => cb.onJoinMeeting(m);
+    } else {
+      meetingBtn.hidden = true;
+      meetingBtn.onclick = null;
     }
   }
 
@@ -1145,9 +1094,6 @@ export function createHud(parent: HTMLElement, store: Store, cb: HudCallbacks): 
       void row.offsetWidth; // restart the animation
       row.classList.add("locate-flash");
       window.setTimeout(() => row.classList.remove("locate-flash"), 1200);
-    },
-    chatBar(): HTMLElement {
-      return chatBar;
     },
     fitMenus,
     destroy(): void {

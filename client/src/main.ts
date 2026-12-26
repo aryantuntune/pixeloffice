@@ -19,6 +19,7 @@ import { forgetLegacyHrLogin } from "./hr/credentials";
 import {
   C2S,
   S2C,
+  floorFromWire, playerFromWire, presenceFromWire, welcomeFromWire,
   type ChatBroadcastPayload,
   type Emote,
   type EmoteBroadcastPayload,
@@ -74,9 +75,10 @@ import { ProfileEditor } from "./ui/profile";
 import { createHud, type HudHandle } from "./ui/hud";
 import { Toasts } from "./ui/toasts";
 import { createAdmin } from "./ui/admin";
-import { mountConnectionBanner } from "./ui/connection-banner";
-import { mountAttendance, type AttendanceWidgetHandle } from "./ui/attendance";
-import { mountCalendarConnect, type CalendarConnectHandle } from "./ui/calendar-connect";
+import { mountOfficeChat } from "./ui/office-chat";
+import { mountAttendance } from "./ui/attendance";
+import { mountCalendarConnect } from "./ui/calendar-connect";
+import { integrationPolicy, linkedHrForOfficeLogout, OfficeIntegrationWidgets } from "./integrations/office-integrations";
 import { mountEmoteBar, type EmoteBarHandle } from "./ui/emote-bar";
 import { mountProfileCard, type ProfileCardHandle } from "./ui/profile-card";
 import { mountMinimap, type MinimapHandle } from "./ui/minimap";
@@ -112,7 +114,6 @@ bottomLeftStack.id = "hud-bl-stack";
 hudRoot.appendChild(bottomLeftStack);
 
 const toasts = new Toasts(hudRoot);
-const banner = mountConnectionBanner(hudRoot);
 
 // Strip Calendar consent separately from the sign-in return before mounting the card.
 function consumeCalendarFragment(): boolean {
@@ -136,9 +137,8 @@ const login = createLogin({
 // reconnect (fresh sessionId) starts from the server's authoritative truth.
 let game: OfficeGameHandle | null = null;
 let hud: HudHandle | null = null;
+const integrationWidgets = new OfficeIntegrationWidgets();
 let compactViewport: ReturnType<typeof mountCompactViewport> | null = null;
-let attendance: AttendanceWidgetHandle | null = null;
-let calendarConnect: CalendarConnectHandle | null = null;
 let store: Store | null = null;
 let storeUnsubscribe: (() => void) | null = null;
 let admin: ReturnType<typeof createAdmin> | null = null;
@@ -185,6 +185,7 @@ retryMap.addEventListener("click", () => void floorView?.show("retry"));
 hudRoot.appendChild(retryMap);
 
 const inputLocks = new OfficeInputLocks();
+const chat = mountOfficeChat(hudRoot, focused => inputLocks.set("chat", focused));
 const profileEditor = new ProfileEditor(
   open => inputLocks.set("profile", open),
   () => toasts.show("Your session ended. Unsaved profile edits were discarded."),
@@ -241,6 +242,8 @@ async function start(opts: JoinSubmission): Promise<void> {
   const previous = activeConn;
   activeConn = null;
   previous?.close();
+  chat.clear();
+  integrationWidgets.dispose();
   const conn = new Connection();
   const attendanceReview = { required: false };
   activeConn = conn;
@@ -250,7 +253,7 @@ async function start(opts: JoinSubmission): Promise<void> {
     if (activeConn !== conn) return;
     activeConn = null;
     conn.close();
-    banner.setState("connecting");
+    chat.clear();
     floorSync.reset(false);
     teardown();
     login.recover(reason, opts.token, linkedHr);
@@ -259,12 +262,11 @@ async function start(opts: JoinSubmission): Promise<void> {
   conn.onState(state => {
     if (conn !== activeConn) return;
     if (state === "offline") return finish(conn.sessionExpired ? "expired" : conn.authRejected ? "rejected" : "interrupted");
-    banner.setState(state);
     if (state === "reconnecting") {
-      callPanel?.destroy();
-      callPanel = null;
-      attendance?.destroy();
-      attendance = null;
+      // No previous presence, actions or game input while waiting for a fresh
+      // office. Keep only the local draft and the suspended Studio workspace.
+      teardownSession();
+      chat.pause();
     }
   });
 
@@ -273,7 +275,7 @@ async function start(opts: JoinSubmission): Promise<void> {
   let bootAttempt = 0;
   conn.on<WelcomePayload>(S2C.WELCOME, (welcome) => {
     const attempt = ++bootAttempt;
-    const logout = () => finish("logout", welcome.self.userId.startsWith("greythr:"));
+    const logout = () => finish("logout", linkedHrForOfficeLogout(welcome.self.userId, integrationPolicy(welcome.integrations)));
     void boot(conn, welcome, attendanceReview, logout, opts.token).catch(() => {
       if (attempt !== bootAttempt || conn !== activeConn || conn.connectionState !== "online" ||
         conn.sessionId !== welcome.self.sessionId) return;
@@ -284,19 +286,10 @@ async function start(opts: JoinSubmission): Promise<void> {
   conn.onError(() => {
     if (conn === activeConn && conn.connectionState === "online") toasts.show("Office connection interrupted.", "broadcast");
   });
-  // Transient drops are handled by the banner (Reconnecting…). Do NOT show the
-  // login screen here — that is driven by the "offline" state above.
   conn.onLeave(() => {
     if (conn !== activeConn) return;
     studio.suspend();
-    disposeAdmin();
-    profileEditor.endSession();
-    whiteboard?.destroy();
-    whiteboard = null;
     floorSync.disconnected();
-    floorView?.dispose();
-    retryMap.hidden = true;
-    if (!conn.sessionExpired) toasts.show("Connection lost — reconnecting…", "broadcast");
   });
 
   // Register the S2C bridge ONCE per Connection, here (not in boot). Connection
@@ -314,14 +307,17 @@ async function start(opts: JoinSubmission): Promise<void> {
 }
 
 async function boot(
-  conn: Connection, welcome: WelcomePayload, attendanceReview: { required: boolean },
+  conn: Connection, wire: WelcomePayload, attendanceReview: { required: boolean },
   logout: () => void, token?: string,
 ): Promise<void> {
   if (conn !== activeConn) return;
+  const welcome = welcomeFromWire(wire);
   // On a reconnect welcome the sessionId changed: tear down the old game/HUD
   // and rebuild from the authoritative welcome (rare path — clarity over micro-
   // optimization). Idempotent: clears stale avatars + store before re-seeding.
-  const enableStudio = studio.welcome(conn, token ? welcome.self.userId : null, welcome.canManageOffice);
+  const account = token ? welcome.self.userId : null;
+  chat.welcome(conn, account);
+  const enableStudio = studio.welcome(conn, account, welcome.canManageOffice);
   teardownSession();
 
   selfId = welcome.self.sessionId;
@@ -448,8 +444,6 @@ async function boot(
       conn.send(C2S.LEAVE_MEETING, { meetingId });
       if (!welcome.confirmsMeetingSeats) localStore.setMeetingSeat(meetingId, false);
     },
-    onSendChat: (text) => conn.send(C2S.CHAT, { text }),
-    onChatFocus: focused => inputLocks.set("chat", focused),
     onGameOpenChange: open => inputLocks.set("game", open),
     onLeaveGame: (gameId) => conn.send(C2S.LEAVE_GAME, { gameId }),
     onGameInput: (gameId, input, turnId) => conn.send(C2S.GAME_INPUT, { gameId, input, turnId }),
@@ -487,49 +481,40 @@ async function boot(
     onOpenChange: open => inputLocks.set("admin", open),
     onInterrupted: () => toasts.show("Submission unconfirmed. Check the office and your calendar before retrying."),
   });
-  const liveSessionId = (): string => {
-    try {
-      return conn.sessionId;
-    } catch {
-      return "";
-    }
-  };
-
-  // Bottom-left stack order (top → bottom): "Connect Google Calendar" then the
-  // attendance card, sitting just above the chat input. Both mount into the shared
-  // flex column (#hud-bl-stack) so they stack without overlap and either self-hides
-  // when its integration is absent (the column collapses the empty slot).
-
-  // "Connect Google Calendar" widget self-hides if Google is not configured
-  // (status 404) — integrations are optional; the office is unaffected. Mount
-  // once and refresh on later reconnects (mirrors attendance/settings) so
-  // a WELCOME re-seed never stacks duplicate widgets.
-  if (!calendarConnect) {
-    calendarConnect = mountCalendarConnect(bottomLeftStack, {
-      fetchBase: serverHttpBase(),
-      getSessionId: liveSessionId,
-      token,
-    });
-  } else {
-    void calendarConnect.refresh();
-  }
-
-  // Bind HR actions to this exact welcome. A reconnect gets a new view and
-  // preserves only whether an earlier operation still needs a status check.
-  attendance = mountAttendance(bottomLeftStack, {
-    fetchBase: serverHttpBase(), userId: welcome.self.userId, sessionId: welcome.self.sessionId,
-    token, review: attendanceReview,
-    isCurrent: () => activeConn === conn && store === localStore &&
-      conn.connectionState === "online" && conn.sessionId === welcome.self.sessionId,
-    onOpenChange: open => inputLocks.set("attendance", open),
-  });
+  // Optional controls belong to this exact WELCOME, not a live lookup
+  // of the next room's session. Missing flags retain legacy discovery; false
+  // mounts no DOM, handlers, timer, or requests for that feature.
+  const policy = integrationPolicy(welcome.integrations);
+  const ownsIntegrations = () => activeConn === conn && store === localStore &&
+    conn.connectionState === "online" && conn.sessionId === welcome.self.sessionId;
+  integrationWidgets.replace(policy, {
+    calendar: () => mountCalendarConnect(bottomLeftStack, {
+      fetchBase: serverHttpBase(), sessionId: welcome.self.sessionId, token,
+      offered: policy.googleCalendar, isCurrent: ownsIntegrations,
+      onConnected: () => {
+        if (returnedFromCalendarConnect && !calendarToastShown) {
+          calendarToastShown = true;
+          toasts.show("Google Calendar connected", "meeting");
+        }
+      },
+    }),
+    attendance: onOpenChange => mountAttendance(bottomLeftStack, {
+      fetchBase: serverHttpBase(), userId: welcome.self.userId, sessionId: welcome.self.sessionId,
+      token, review: attendanceReview, offered: policy.attendance, hrSignInOffered: policy.hrSignIn,
+      isCurrent: ownsIntegrations, onOpenChange,
+    }),
+  }, open => inputLocks.set("attendance", open));
 
   // --- Round features: emote bar, profile card, minimap, settings, tour -----
 
   // Emote bar docks beside the chat input (inside the HUD's chat region). It is
   // rebuilt with the HUD each session. We never echo locally — the bubble shows
   // when S2C.EMOTE comes back from the server (handled in the bridge).
-  emoteBar = mountEmoteBar(localHud.chatBar(), {
+  // Joining a transport alone cannot enable chat. Wait until this exact
+  // welcome owns the HUD, including when a previous boot finished late.
+  chat.ready(text => activeConn === conn && store === localStore &&
+    conn.trySend(welcome.self.sessionId, C2S.CHAT, { text }));
+  emoteBar = mountEmoteBar(chat.bar, {
     onEmote: (emote: Emote) => conn.send(C2S.EMOTE, { emote }),
   });
 
@@ -628,16 +613,6 @@ async function boot(
 
   login.hide();
 
-  // If we just returned from the calendar OAuth flow, confirm it once the HUD
-  // (and thus the toast surface) is live. Re-querying status reflects the new
-  // connected state without a manual refresh.
-  if (returnedFromCalendarConnect && !calendarToastShown) {
-    calendarToastShown = true;
-    toasts.show(
-      "Google Calendar connected — your meetings now drive your presence",
-      "meeting",
-    );
-  }
 }
 
 // ----------------------------------------------------------------------
@@ -669,8 +644,9 @@ function openProfile(sessionId: string): void {
 // targets the current session correctly.
 // ----------------------------------------------------------------------
 function registerBridge(conn: Connection): void {
-  conn.on<PlayerJoinedPayload>(S2C.PLAYER_JOINED, ({ player }) => {
+  conn.on<PlayerJoinedPayload>(S2C.PLAYER_JOINED, (payload) => {
     if (activeConn !== conn || !store) return;
+    const player = playerFromWire(payload.player);
     store.upsertPlayer(player);
     if (onFloor(store.get().floor, player)) game?.addPlayer(player);
     toasts.show(`${player.name} joined the office.`, "info");
@@ -701,8 +677,9 @@ function registerBridge(conn: Connection): void {
     if (store.get().floor) game?.teleportPlayer(sessionId, x, y); // may target self (after a Join click)
   });
 
-  conn.on<PresencePayload>(S2C.PRESENCE, ({ sessionId, state, source }) => {
+  conn.on<PresencePayload>(S2C.PRESENCE, ({ sessionId, state: presence, source, presenceUnavailable }) => {
     if (activeConn !== conn || !store) return;
+    const state = presenceFromWire({ presence, source, presenceUnavailable });
     store.setPresence(sessionId, state, source);
     if (store.get().floor) game?.setPresence(sessionId, state);
   });
@@ -747,21 +724,30 @@ function registerBridge(conn: Connection): void {
   });
 
   conn.on<MeetingStartedPayload>(S2C.MEETING_STARTED, ({ meeting }) => {
+    if (activeConn !== conn || !store) return;
     // Agency rule: show the Join button, NEVER auto-teleport.
-    const revised = store?.get().myMeeting?.id === meeting.id;
-    store?.setMeeting(meeting);
-    const state = store?.get();
-    const floor = state?.building?.floors.find(f => f.id === meeting.roomFloorId);
+    const { myMeeting, joinedMeetingId } = store.get();
+    const revised = myMeeting?.id === meeting.id;
+    const recoveredSeat = !myMeeting && joinedMeetingId === meeting.id;
+    store.setMeeting(meeting);
+    if (recoveredSeat) {
+      toasts.clearInvitation();
+      return;
+    }
+    const state = store.get();
+    const floor = state.building?.floors.find(f => f.id === meeting.roomFloorId);
     const location = meeting.roomName ? `in ${meeting.roomName}${floor ? " on " + floor.name : ""}` : "calendar only";
-    const action = meeting.roomName && !state?.joinedMeeting ? " Click Join when ready." : "";
-    toasts.show(`${meeting.title} is ${revised ? "now" : "starting"} ${location}.${action}`, "meeting");
+    const action = meeting.roomName && !state.joinedMeeting ? " Click Join when ready." : "";
+    toasts.showInvitation(`${meeting.title} is ${revised ? "now" : "starting"} ${location}.${action}`);
   });
   conn.on<MeetingSeatPayload>(S2C.MEETING_SEAT, ({ meetingId, joined }) => {
-    store?.setMeetingSeat(meetingId, joined);
+    if (activeConn !== conn || !store) return;
+    store.setMeetingSeat(meetingId, joined);
+    if (joined && store.get().joinedMeetingId === meetingId) toasts.clearInvitation();
   });
-  conn.on<MeetingEndedPayload>(S2C.MEETING_ENDED, ({ meetingId }) => {
-    store?.clearMeeting(meetingId);
-    toasts.show("Your meeting has ended.", "meeting");
+  conn.on<MeetingEndedPayload>(S2C.MEETING_ENDED, (ended) => {
+    if (activeConn !== conn || !store) return;
+    if (store.clearMeeting(ended.meetingId, ended.unconfirmed)) toasts.withdrawInvitation(ended);
   });
 
   conn.on<ToastPayload>(S2C.TOAST, ({ message, kind }) => {
@@ -815,18 +801,20 @@ function registerBridge(conn: Connection): void {
 
   conn.on<FloorChangedPayload>(S2C.FLOOR_CHANGED, (payload) => {
     if (activeConn !== conn || !store) return;
-    store.changeFloor(payload);
+    store.changeFloor(floorFromWire(payload));
     void floorView?.show("floor");
   });
 
   conn.on<BuildingUpdatedPayload>(S2C.BUILDING_UPDATED, (payload) => {
     if (activeConn !== conn || !store) return;
-    if (receivePublication(store, payload)) void floorView?.show("publication");
+    const update = payload.floor ? { ...payload, floor: floorFromWire(payload.floor) } : payload;
+    if (receivePublication(store, update)) void floorView?.show("publication");
   });
 }
 
 /** Tear down the per-session game/HUD/store (used on reconnect + on offline). */
 function teardownSession(): void {
+  toasts.clearInvitation();
   compactViewport?.destroy();
   compactViewport = null;
   disposeAdmin();
@@ -837,12 +825,8 @@ function teardownSession(): void {
   retryMap.hidden = true;
   storeUnsubscribe?.();
   storeUnsubscribe = null;
-  attendance?.destroy();
-  attendance = null;
-  calendarConnect?.destroy();
-  calendarConnect = null;
-  // Per-session round widgets (emote bar lives inside the HUD's chat region, so
-  // destroy it before the HUD; the profile card + minimap are HUD-root siblings).
+  integrationWidgets.dispose();
+  // Remove this room’s emotes without discarding the draft.
   emoteBar?.destroy();
   emoteBar = null;
   profileCard?.destroy();

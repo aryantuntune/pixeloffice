@@ -3,7 +3,7 @@
 // message + kind, we slide it in, auto-dismiss after 6s, and cap the stack at 4.
 // ---------------------------------------------------------------------------
 
-import type { ToastPayload } from "@pixeloffice/shared";
+import type { MeetingEndedPayload, ToastPayload } from "@pixeloffice/shared";
 
 const AUTO_DISMISS_MS = 6000;
 const MAX_STACK = 4;
@@ -33,7 +33,28 @@ export class Toasts {
     parent.appendChild(this.container);
   }
 
+  // Only the invitation notice is superseded. Calendar connection and
+  // other notifications may share the same visual kind and stay visible.
+  clearInvitation(): void {
+    this.container.querySelector(".toast-invitation")?.remove();
+  }
+
+  showInvitation(message: string): void {
+    this.clearInvitation();
+    this.append(message, "meeting", true);
+  }
+
+  withdrawInvitation({ unconfirmed }: MeetingEndedPayload): void {
+    this.showInvitation(unconfirmed
+      ? "Calendar unavailable. We can’t confirm this meeting."
+      : "Your meeting has ended.");
+  }
+
   show(message: string, kind: ToastKind = "info"): () => void {
+    return this.append(message, kind);
+  }
+
+  private append(message: string, kind: ToastKind, invitation = false): () => void {
     // Enforce the stack cap by evicting the oldest before adding.
     while (this.container.children.length >= MAX_STACK) {
       this.container.firstElementChild?.remove();
@@ -68,6 +89,7 @@ export class Toasts {
       window.clearTimeout(timer);
       dismiss();
     });
+    if (invitation) el.classList.add("toast-invitation");
     // Retire this exact notice immediately when its owner is resolved.
     return () => {
       window.clearTimeout(timer);

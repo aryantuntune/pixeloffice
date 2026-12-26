@@ -20,6 +20,15 @@ function base(overrides: Partial<PresenceInput> = {}): PresenceInput {
 }
 
 describe("resolvePresence — priority order", () => {
+  it("uses a neutral unknown only when no known local or confirmed meeting signal applies", () => {
+    expect(resolvePresence(base({ calendarUnknown: true }))).toEqual({ state: PresenceState.UNKNOWN, source: "SYSTEM" });
+    expect(resolvePresence(base({ calendarUnknown: true, connected: false }))).toEqual({ state: PresenceState.OFFLINE, source: "SYSTEM" });
+    expect(resolvePresence(base({ calendarUnknown: true, inMeeting: true }))).toEqual({ state: PresenceState.IN_MEETING, source: "CALENDAR" });
+    expect(resolvePresence(base({ calendarUnknown: true, manualStatus: "FOCUS" }))).toEqual({ state: PresenceState.FOCUS, source: "MANUAL" });
+    expect(resolvePresence(base({ calendarUnknown: true, inBreakEvent: true }))).toEqual({ state: PresenceState.BREAK, source: "EVENT" });
+    expect(resolvePresence(base({ calendarUnknown: true, lastActivityAt: NOW - AWAY }))).toEqual({ state: PresenceState.AWAY, source: "AUTO" });
+  });
+
   it("1. not connected => OFFLINE/SYSTEM (beats all)", () => {
     const r = resolvePresence(
       base({

@@ -29,8 +29,9 @@ export interface UiState {
   events: Map<string, SocialEvent>;
   /** The meeting the local user has been invited to (button shown), or null. */
   myMeeting: MeetingInfo | null;
-  /** Whether the local user has clicked Join on myMeeting (label flips). */
-  joinedMeeting: boolean;
+  /** A confirmed seat can outlive the calendar's current invitation. */
+  joinedMeetingId: string | null;
+  readonly joinedMeeting: boolean;
   /** Only the map accepted by the current scene. Null during a handoff or outage. */
   floor: DisplayFloor | null;
   selfArea: string | null;
@@ -64,7 +65,8 @@ export class Store {
       players: new Map(),
       events: new Map(),
       myMeeting: null,
-      joinedMeeting: false,
+      joinedMeetingId: null,
+      get joinedMeeting() { return this.joinedMeetingId !== null; },
       floor: null,
       selfArea: null,
       interactPrompt: null,
@@ -103,10 +105,13 @@ export class Store {
   movePlayer(sessionId: string, x: number, y: number, dir: Direction, moving: boolean): void {
     const p = this.state.players.get(sessionId);
     if (!p) return;
+    // This store has no walking-pose field. A deliberate blocked press or
+    // terminal idle can matter on the wire without changing any HUD data.
+    void moving;
+    if (p.x === x && p.y === y && p.dir === dir) return;
     p.x = x;
     p.y = y;
     p.dir = dir;
-    void moving;
     this.emit();
   }
 
@@ -161,22 +166,31 @@ export class Store {
   setMeeting(meeting: MeetingInfo | null): void {
     // Calendar edits for the same ID update the offer only. Leave still
     // refers to the seat the server previously confirmed.
-    if (!meeting || this.state.myMeeting?.id !== meeting.id) this.state.joinedMeeting = false;
+    if (meeting?.id !== this.state.joinedMeetingId) this.state.joinedMeetingId = null;
     this.state.myMeeting = meeting;
     this.emit();
   }
 
   setMeetingSeat(meetingId: string, joined: boolean): void {
-    if (this.state.myMeeting?.id !== meetingId || this.state.joinedMeeting === joined) return;
-    this.state.joinedMeeting = joined;
+    if (joined) {
+      if (this.state.myMeeting?.id !== meetingId || this.state.joinedMeeting) return;
+      this.state.joinedMeetingId = meetingId;
+    } else {
+      if (this.state.joinedMeetingId !== meetingId) return;
+      this.state.joinedMeetingId = null;
+    }
     this.emit();
   }
 
-  clearMeeting(meetingId: string): void {
-    if (this.state.myMeeting && this.state.myMeeting.id !== meetingId) return;
+  /** Drop all stale invitation data. A temporary withdrawal still allows
+   * Leave until the server confirms release, replacement or a real end. */
+  clearMeeting(meetingId: string, unconfirmed = false): boolean {
+    if (this.state.myMeeting?.id !== meetingId &&
+        (unconfirmed || this.state.joinedMeetingId !== meetingId)) return false;
     this.state.myMeeting = null;
-    this.state.joinedMeeting = false;
+    if (!unconfirmed) this.state.joinedMeetingId = null;
     this.emit();
+    return true;
   }
 
   setInteractPrompt(prompt: string | null, gameId?: string): void {
@@ -220,7 +234,7 @@ export class Store {
     this.state.roomCall = null;
     this.replaceFloor(payload.self, payload.players, payload.events);
     this.state.myMeeting = payload.meeting;
-    this.state.joinedMeeting = false;
+    this.state.joinedMeetingId = null;
     this.state.building = payload.building ?? null;
     this.state.floor = legacyMap(payload);
     this.emit();
