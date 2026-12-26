@@ -13,6 +13,7 @@ import { BG_COLOR_NUM } from "./constants";
 import { OfficeScene } from "./scene";
 import type { DisplayFloor } from "../floor-display";
 import type { FloorRenderer } from "../floor-view";
+import type { PlayRect } from "../office-viewport";
 
 export interface OfficeGameHandle extends FloorRenderer {
   addPlayer(p: PlayerSnapshot): void; // remote players only
@@ -41,6 +42,8 @@ export interface OfficeGameHandle extends FloorRenderer {
   panToNearestPortal(): boolean;
   /** Refresh parent size/position after responsive HUD bounds change. */
   refreshViewport(): void;
+  /** Desktop HUD panels, measured only when their layout changes. */
+  setLabelObstacles(rects: PlayRect[]): void;
   /** Set the camera zoom (clamped to ZOOM_MIN..ZOOM_MAX) with a smooth tween. */
   setZoom(zoom: number): void;
   /** Show/hide every NPC avatar (sprite, shadow, tag, badge, bubbles). */
@@ -163,6 +166,11 @@ function makeHandle(game: Phaser.Game, scene: OfficeScene): OfficeGameHandle {
     },
     setZoom(zoom) {
       scene.apiSetZoom(zoom);
+    },
+    setLabelObstacles(rects) {
+      scene.apiSetLabelObstacles(rects.map(r => ({
+        x: r.left, y: r.top, w: r.right - r.left, h: r.bottom - r.top,
+      })));
     },
     setNpcVisibility(visible) {
       scene.apiSetNpcVisibility(visible);

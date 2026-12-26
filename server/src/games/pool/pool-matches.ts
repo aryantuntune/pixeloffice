@@ -3,7 +3,7 @@ import {
   type PoolShotInput, type PoolState,
 } from "@pixeloffice/shared";
 import type { Defer, PendingTurn, PoolOpponent } from "./pool-opponent";
-import { parsePoolShot, playPoolShot } from "./pool-shot";
+import { parsePoolShot, playPoolShot, preparePoolState } from "./pool-shot";
 import { joinPool, leavePool, rematchPool, type PoolLifecycleResult } from "./pool-table";
 
 /** A trusted station, resolved by the office before asking for a seat. */
@@ -21,7 +21,7 @@ export interface PoolMatches {
   join(station: PoolStation, player: GamePlayer, choice: Pick<JoinGamePayload, "mode" | "turnId">,
     now: number): "joined" | "full" | "ignored";
   leave(sessionId: string, id: string): void;
-  input(sessionId: string, command: GameInputPayload, now: number): void;
+  input(sessionId: string, command: GameInputPayload, now: number): "invalid-placement" | void;
   dispose(): void;
 }
 
@@ -116,7 +116,7 @@ class RoomPools implements PoolMatches {
     this.transition(table, leavePool(table.game, sessionId));
   }
 
-  input(sessionId: string, { gameId, turnId, input }: GameInputPayload, now: number): void {
+  input(sessionId: string, { gameId, turnId, input }: GameInputPayload, now: number): "invalid-placement" | void {
     const table = this.tables.get(gameId);
     if (!table || this.seat(sessionId) !== gameId || !input || typeof input !== "object" ||
         Array.isArray(input)) return;
@@ -130,7 +130,10 @@ class RoomPools implements PoolMatches {
     const state = game.state as PoolState | null;
     if (game.status !== "playing" || !state || state.animating || state.currentTurn !== sessionId) return;
     const shot = parsePoolShot(input);
-    if (shot) this.shoot(table, sessionId, shot);
+    if (!shot) return;
+    const prepared = preparePoolState(state, input);
+    if (!prepared) return "invalid-placement";
+    this.shoot(table, sessionId, shot, prepared);
   }
 
   dispose(): void {
@@ -153,9 +156,9 @@ class RoomPools implements PoolMatches {
     this.publish({ game, lock: result.lock, unlock: result.unlock });
   }
 
-  private shoot(table: Table, shooter: string, shot: PoolShotInput): void {
+  private shoot(table: Table, shooter: string, shot: PoolShotInput, prepared: PoolState): void {
     const { game } = table;
-    const trajectory = playPoolShot(game, shooter, shot);
+    const trajectory = playPoolShot(game, shooter, shot, prepared);
     game.turnId = ++this.turn;
     const state = game.state as PoolState;
     if (game.status === "playing" && game.vsAi && state.currentTurn === POOL_AI_SESSION_ID) {
@@ -166,17 +169,21 @@ class RoomPools implements PoolMatches {
   }
 
   private planTurn(table: Table, state: PoolState): void {
+    // Keep the original state as the turn fence. Plan and execute against
+    // exactly the same cue position, even when the head spot is occupied.
+    const prepared = preparePoolState(state);
+    if (!prepared) return;
     const { game } = table;
     const turn = game.turnId;
     const seed = (table.seed + 0x9e3779b1) | 0;
-    const pending = this.opponent.plan(state, seed, this.wait, shot => {
+    const pending = this.opponent.plan(prepared, seed, this.wait, shot => {
       if (this.disposed || this.tables.get(game.id) !== table || table.pending !== pending) return;
       table.pending = undefined;
       if (game.turnId !== turn || game.state !== state || game.status !== "playing" ||
           !game.vsAi || game.player2?.sessionId !== POOL_AI_SESSION_ID ||
           state.currentTurn !== POOL_AI_SESSION_ID) return;
       table.seed = seed;
-      this.shoot(table, POOL_AI_SESSION_ID, shot);
+      this.shoot(table, POOL_AI_SESSION_ID, shot, prepared);
     });
     table.pending = pending;
   }

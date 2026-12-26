@@ -1,0 +1,293 @@
+import { describe, expect, it, vi } from "vitest";
+import { PresenceState, type Direction, type PlayerSnapshot } from "@pixeloffice/shared";
+import type { DisplayFloor } from "../floor-display";
+import { TILE } from "./constants";
+
+// Exercise the actual OfficeScene input/collision/remote update methods with
+// only the rendering clock, keyboard state and drawing surfaces substituted.
+// A real Chromium/Colyseus fixture separately checks the transport and pixels.
+vi.mock("phaser", () => ({
+  default: {
+    Scene: class {},
+    Input: { Keyboard: {
+      JustDown: (key: { justDown: boolean }) => {
+        const value = key.justDown;
+        key.justDown = false;
+        return value;
+      },
+    } },
+  },
+}));
+import { OfficeScene } from "./scene";
+
+class Visual {
+  x: number;
+  y: number;
+  displayWidth = 20;
+  anims = { stop: vi.fn() };
+  play = vi.fn();
+  setFrame = vi.fn();
+  setDepth = vi.fn();
+  destroy = vi.fn();
+  setPosition = vi.fn((x: number, y: number) => { this.x = x; this.y = y; });
+  constructor(x = 0, y = 0) { this.x = x; this.y = y; }
+}
+
+interface TweenInput {
+  targets: Visual;
+  x: number;
+  y: number;
+  onUpdate(): void;
+  onComplete(): void;
+}
+class Tween {
+  cancelled = false;
+  stop = vi.fn(() => { this.cancelled = true; });
+  constructor(readonly input: TweenInput) {}
+  halfway() {
+    if (this.cancelled) return;
+    this.input.targets.setPosition((this.input.targets.x + this.input.x) / 2,
+      (this.input.targets.y + this.input.y) / 2);
+    this.input.onUpdate();
+  }
+  finish() {
+    if (this.cancelled) return;
+    this.input.targets.setPosition(this.input.x, this.input.y);
+    this.input.onUpdate();
+    this.input.onComplete();
+  }
+  lateComplete() { this.input.onComplete(); }
+}
+
+const snapshot: PlayerSnapshot = {
+  sessionId: "self", userId: "synthetic", name: "Fixture", department: "Engineering",
+  avatarId: "ruby", x: 2, y: 2, dir: "down", presence: PresenceState.AVAILABLE,
+  source: "SYSTEM", floorId: "fixture",
+};
+const atPixel = (v: number) => v * TILE + TILE / 2;
+function avatar(player: PlayerSnapshot) {
+  return { snap: { ...player }, sprite: new Visual(atPixel(player.x), atPixel(player.y)),
+    shadow: new Visual(), nameTag: new Visual(), badge: new Visual(), badgeBg: new Visual(),
+    badgeIcon: new Visual(), presence: player.presence, walking: false, stepTween: undefined as Tween | undefined };
+}
+type Wire = [number, number, Direction, boolean];
+function fixture() {
+  const floor: DisplayFloor = {
+    id: "fixture", name: "Fixture", width: 8, height: 8, areas: [], desks: [], furniture: [],
+    walls: [], solid: Array.from({ length: 8 }, () => Array<boolean>(8).fill(false)),
+    anchors: {}, spawn: { x: 2, y: 2 }, portals: [],
+  };
+  const local = avatar(snapshot);
+  const roster = new Map([[snapshot.sessionId, local]]);
+  const moves: Wire[] = [], tweens: Tween[] = [];
+  const scene = new OfficeScene();
+  const events = { emit: vi.fn() };
+  const callbacks = {
+    onLocalMove: vi.fn((...args: Wire) => { moves.push(args); }),
+    onAreaChange: vi.fn(), onInteractPrompt: vi.fn(),
+  };
+  scene.init({ self: snapshot, floor, cb: callbacks });
+  const key = () => ({ isDown: false, justDown: false });
+  const keys = () => ({ up: key(), down: key(), left: key(), right: key() });
+  const cursors = keys(), wasd = keys(), keyE = key();
+  const resetKeys = vi.fn(() => {
+    for (const k of [...Object.values(cursors), ...Object.values(wasd), keyE]) {
+      k.isDown = k.justDown = false;
+    }
+  });
+  const add = vi.fn((value: TweenInput) => {
+    const tween = new Tween(value);
+    tweens.push(tween);
+    return tween;
+  });
+  Object.assign(scene, { avatars: roster, cursors, wasd, keyE, reducedMotion: true,
+    tweens: { add }, input: { keyboard: { resetKeys } }, game: { events } });
+  // Key events from both keyboard layouts call the same production listener.
+  // The old scene has no event hook; retaining the real polling path lets
+  // this identical regression demonstrate the old display-rate flood too.
+  const observe = () => (scene as unknown as { observeMovementKeys?: () => void }).observeMovementKeys?.();
+  const press = (dir: Direction, alternate = false) => {
+    (alternate ? wasd : cursors)[dir].isDown = true;
+    observe();
+  };
+  const release = (dir: Direction, alternate = false) => {
+    (alternate ? wasd : cursors)[dir].isDown = false;
+    observe();
+  };
+  const remote = (x: number, y: number) => {
+    const other = avatar({ ...snapshot, sessionId: "other", userId: "fixture-other", x, y });
+    roster.set("other", other);
+    return other;
+  };
+  return { scene, floor, roster, local, moves, callbacks, tweens, cursors, wasd,
+    press, release, events, keyE, remote, resetKeys };
+}
+
+describe("OfficeScene stock client output and pose lifecycle", () => {
+  for (const fps of [30, 60, 120, 144]) {
+    for (const obstacle of ["solid", "occupied"] as const) {
+      it("one stopped wire/pose for a " + fps + " Hz " + obstacle + " hold", () => {
+        const f = fixture();
+        if (obstacle === "solid") f.floor.solid[3][2] = true;
+        else f.remote(2, 3);
+        f.press("down");
+        for (let i = 0; i < fps * 3; i++) f.scene.update();
+        expect(f.moves).toEqual([[2, 2, "down", false]]);
+        expect(f.local.sprite.anims.stop).toHaveBeenCalledOnce();
+        expect(f.tweens).toHaveLength(0);
+        expect(f.events.emit).not.toHaveBeenCalled();
+        // A destination can become walkable while the same key is held.
+        if (obstacle === "solid") f.floor.solid[3][2] = false;
+        else f.scene.apiRemovePlayer("other");
+        f.scene.update();
+        expect(f.moves.at(-1)).toEqual([2, 3, "down", true]);
+        expect(f.tweens).toHaveLength(1);
+        f.floor.solid[4][2] = true;
+        f.tweens[0].finish();
+        for (let i = 0; i < fps; i++) f.scene.update();
+        expect(f.moves).toEqual([[2, 2, "down", false], [2, 3, "down", true], [2, 3, "down", false]]);
+        expect(f.local.sprite.x).toBe(atPixel(2));
+        expect(f.local.sprite.y).toBe(atPixel(3));
+        expect(f.local.sprite.anims.stop).toHaveBeenCalledTimes(2);
+        expect(f.local.walking).toBe(false);
+      });
+    }
+  }
+
+  it("counts release/re-press between frames, not duplicate alternate keys", () => {
+    const f = fixture();
+    f.floor.solid[3][2] = true;
+    f.floor.solid[2][1] = true;
+    f.press("down"); f.scene.update();
+    f.press("down", true); f.release("down"); f.scene.update();
+    expect(f.moves).toEqual([[2, 2, "down", false]]);
+    // Neither intervening key transition has a render frame.
+    f.release("down", true); f.press("down"); f.scene.update();
+    expect(f.moves).toEqual([[2, 2, "down", false], [2, 2, "down", false]]);
+    f.release("down"); f.press("left"); f.scene.update();
+    f.release("left"); f.press("down"); f.scene.update();
+    expect(f.moves.slice(-2)).toEqual([[2, 2, "left", false], [2, 2, "down", false]]);
+  });
+
+  it("settles a release after completion, before the next update, and never duplicates it", () => {
+    const f = fixture();
+    f.press("right"); f.scene.update();
+    f.tweens[0].finish(); // direction deliberately still held
+    expect(f.moves).toEqual([[3, 2, "right", true]]);
+    f.release("right"); // no render needed to settle the exact tile
+    expect(f.moves).toEqual([[3, 2, "right", true], [3, 2, "right", false]]);
+    f.scene.update(); f.scene.update();
+    expect(f.moves).toHaveLength(2);
+    f.press("right"); f.scene.update();
+    f.release("right"); // release mid-tween: no premature stop
+    expect(f.moves.at(-1)).toEqual([4, 2, "right", true]);
+    f.tweens[1].finish();
+    expect(f.moves.at(-1)).toEqual([4, 2, "right", false]);
+  });
+
+  it("polling also settles a release at the tween boundary without a key event", () => {
+    const f = fixture();
+    f.press("right"); f.scene.update(); f.tweens[0].finish();
+    f.cursors.right.isDown = false; // focus/keyboard framework reset
+    f.scene.update();
+    expect(f.moves).toEqual([[3, 2, "right", true], [3, 2, "right", false]]);
+  });
+
+  it("commits each contiguous real step, then settles on UI lock without replay", () => {
+    const f = fixture();
+    f.press("right"); f.scene.update(); f.tweens[0].finish();
+    f.scene.update(); f.tweens[1].finish();
+    expect(f.moves).toEqual([[3, 2, "right", true], [4, 2, "right", true]]);
+    f.scene.setInputLocked(true);
+    expect(f.moves.at(-1)).toEqual([4, 2, "right", false]);
+    f.scene.update(); f.scene.setInputLocked(false); f.scene.update();
+    expect(f.moves).toHaveLength(3);
+    f.press("right"); f.scene.update();
+    f.scene.setInputLocked(true);
+    expect(f.moves.at(-1)).toEqual([5, 2, "right", true]);
+    f.tweens[2].finish();
+    expect(f.moves.at(-1)).toEqual([5, 2, "right", false]);
+    f.scene.setInputLocked(false); f.scene.update();
+    expect(f.moves).toHaveLength(5);
+  });
+
+  it("explicit interaction settles a previously committed step before any further move", () => {
+    const f = fixture();
+    f.press("right"); f.scene.update(); f.tweens[0].finish();
+    f.keyE.justDown = true;
+    f.scene.update(); // no station in this fixture
+    expect(f.moves).toEqual([[3, 2, "right", true], [3, 2, "right", false]]);
+    expect(f.events.emit).not.toHaveBeenCalled();
+  });
+
+  it("drops old input and terminal wire state on pending floor, correction and replaced avatar", () => {
+    const f = fixture();
+    f.press("right"); f.scene.update();
+    f.scene.setFloorPending(true);
+    f.tweens[0].finish();
+    expect(f.moves).toEqual([[3, 2, "right", true]]);
+    f.scene.setFloorPending(false); f.scene.update();
+    expect(f.moves).toHaveLength(1);
+    f.press("right"); f.scene.update();
+    const old = f.tweens[1];
+    old.halfway();
+    f.scene.apiTeleportPlayer("self", 3, 2);
+    expect(old.stop).toHaveBeenCalledOnce();
+    expect(f.local.sprite.x).toBe(atPixel(3));
+    f.scene.update();
+    expect(f.moves.at(-1)).toEqual([4, 2, "right", true]);
+    f.press("right"); f.scene.update();
+    const current = f.tweens[2];
+    // Defensive callback fence for correction/replacement; no stale stop
+    // or clearing the new tween even if a retired renderer completion fires.
+    old.lateComplete();
+    expect(f.local.stepTween).toBe(current);
+    expect(f.local.walking).toBe(true);
+    f.scene.apiRemovePlayer("self");
+    current.lateComplete();
+    expect(f.moves).toEqual([[3, 2, "right", true], [4, 2, "right", true], [4, 2, "right", true]]);
+  });
+
+  it("installs an exact local tween before a synchronous output correction can retire it", () => {
+    const f = fixture();
+    f.callbacks.onLocalMove.mockImplementationOnce((...args: Wire) => {
+      f.moves.push(args);
+      f.scene.apiTeleportPlayer("self", 2, 2);
+    });
+    f.press("right"); f.scene.update();
+    expect(f.moves).toEqual([[3, 2, "right", true]]);
+    expect(f.tweens[0].stop).toHaveBeenCalledOnce();
+    expect(f.local.stepTween).toBeUndefined();
+    expect(f.local.sprite.x).toBe(atPixel(2));
+    expect(f.local.walking).toBe(false);
+    f.tweens[0].lateComplete();
+    f.scene.update();
+    expect(f.moves).toHaveLength(1);
+    expect(f.local.sprite.x).toBe(atPixel(2));
+  });
+
+  it("snaps the observer to the authoritative target on an early stop, rejects stale tween completion", () => {
+    const f = fixture(), other = f.remote(4, 4);
+    f.scene.apiMovePlayer("other", 5, 4, "right", true);
+    const first = f.tweens[0]; first.halfway();
+    expect(other.sprite.x).not.toBe(atPixel(5));
+    f.scene.apiMovePlayer("other", 5, 4, "right", true); // duplicate committed target
+    expect(f.tweens).toHaveLength(1);
+    expect(first.stop).not.toHaveBeenCalled();
+    f.scene.apiMovePlayer("other", 5, 4, "right", false);
+    expect(first.stop).toHaveBeenCalledOnce();
+    expect(other.sprite.x).toBe(atPixel(5));
+    expect(other.sprite.y).toBe(atPixel(4));
+    expect(other.walking).toBe(false);
+    expect(other.sprite.anims.stop).toHaveBeenCalledOnce();
+    f.scene.apiMovePlayer("other", 6, 4, "right", true);
+    first.lateComplete();
+    expect(other.stepTween).toBe(f.tweens[1]);
+    expect(other.walking).toBe(true);
+    f.tweens[1].finish();
+    f.scene.apiMovePlayer("other", 6, 4, "up", false);
+    expect(other.snap.dir).toBe("up");
+    expect(other.sprite.x).toBe(atPixel(6));
+    expect(other.walking).toBe(false);
+  });
+});

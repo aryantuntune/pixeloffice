@@ -10,6 +10,29 @@ const item = (kind: FurnitureKind, w: number, h: number, x = 0, y = 0): Furnitur
   ({ kind, x, y, w, h, solid: !(kind === "rug" || kind === "door-mat") });
 
 describe("furniture projection", () => {
+  it("keeps walkable chairs, beanbags and lift pads beneath the feet without moving solid surfaces", () => {
+    const floors = buildDefaultBuilding().floors;
+    const seen = new Set<string>();
+    for (const floor of floors) {
+      for (const f of floor.furniture) {
+        const { pieces: [p] } = furniturePlan([f]);
+        if (f.solid) {
+          expect(p.drawAt).toBe(p.foot);
+          continue;
+        }
+        if (!p.ground) {
+          seen.add(f.kind);
+          expect(p.drawAt).toBeLessThan(f.y * TILE + TILE / 2 - 1);
+          expect(p.foot).toBe((f.y + f.h) * TILE);
+        }
+      }
+    }
+    for (const k of ["chair", "chair-engineering", "beanbag", "elevator"]) expect(seen.has(k)).toBe(true);
+    const custom = { ...item("sofa", 2, 3, 11, 18), solid: false };
+    const [seat] = furniturePlan([custom]).pieces;
+    expect(availablePiece(seat, new Set([seat.frame.key])).drawAt).toBe(custom.y * TILE);
+  });
+
   it("covers all native drawings including the original glow keys", () => {
     expect(Object.keys(FURNITURE_SPECS).sort()).toEqual([...FURNITURE_KINDS].sort());
     const inputs = FURNITURE_KINDS.map(kind => {
