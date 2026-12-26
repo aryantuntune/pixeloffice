@@ -70,6 +70,31 @@ afterEach(()=>{
 });
 
 describe("compact viewport session ownership",()=>{
+  it("reports only visible desktop panels and releases them on hide, resize and teardown",async()=>{
+    dimensionsLike(1280,720);
+    let left=1028;
+    const team=child("hud-sidebar",()=>rect(left,64,1268,444));
+    child("hud-chat",()=>rect(12,600,320,708),true);
+    const overlays=vi.fn();
+    const handle=mountCompactViewport(hud,game,{resizeGame:vi.fn(),onInputLock:vi.fn(),onLabelObstacles:overlays});
+    sessions.push(handle);
+    expect(overlays).toHaveBeenLastCalledWith([rect(1028,64,1268,444)]);
+    left=1004;
+    team.dispatchEvent(new Event("animationend",{bubbles:true}));
+    await vi.waitFor(()=>expect(overlays).toHaveBeenLastCalledWith([rect(1004,64,1268,444)]));
+    hud.classList.add("hud-hidden");
+    await vi.waitFor(()=>expect(overlays).toHaveBeenLastCalledWith([]));
+    hud.classList.remove("hud-hidden");
+    await vi.waitFor(()=>expect(overlays).toHaveBeenLastCalledWith([rect(1004,64,1268,444)]));
+    dimensionsLike(390,844);
+    await vi.waitFor(()=>expect(overlays).toHaveBeenLastCalledWith([]));
+    handle.destroy();
+    overlays.mockClear();
+    team.dispatchEvent(new Event("animationend",{bubbles:true}));
+    await new Promise(r=>setTimeout(r,35));
+    expect(overlays).not.toHaveBeenCalled();
+  });
+
   it("measures real element identities, avoids covered tiles, respects hidden role controls, and restores desktop without repeated resizes",async()=>{
     const top=child("hud-topbar",()=>rect(12,12,284,122));
     const settings=child("settings-wrap",()=>rect(296,12,374,46));

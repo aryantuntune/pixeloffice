@@ -23,6 +23,8 @@ export interface FurniturePiece {
   backing?: number;
   ground: boolean;
   foot: number;
+  /** Keep walkable seats behind the avatar standing on them. */
+  drawAt: number;
   steam?: { x: number; y: number };
 }
 
@@ -90,9 +92,9 @@ function material(kind: FurnitureKind) {
   }
 }
 
-function place(frame: FurnitureFrame, footprint: Rect, foot: number, ground: boolean): FurniturePiece {
+function place(frame: FurnitureFrame, footprint: Rect, foot: number, ground: boolean, drawAt: number): FurniturePiece {
   const { x, y, w, h } = footprint;
-  const piece: FurniturePiece = { frame, footprint, image: footprint, foot, ground };
+  const piece: FurniturePiece = { frame, footprint, image: footprint, foot, ground, drawAt };
   if (frame.w * TILE !== w || frame.h * TILE !== h) {
     // Never allocate a floor-sized texture. Use a precise base and center
     // the original pixel art at native size or fit it proportionally inside.
@@ -114,7 +116,7 @@ function place(frame: FurnitureFrame, footprint: Rect, foot: number, ground: boo
  * position as a variant which exceeded the budget. */
 export function availablePiece(piece: FurniturePiece, unavailable: ReadonlySet<string>): FurniturePiece {
   return unavailable.has(piece.frame.key)
-    ? place(nativeFrame(piece.frame.kind), piece.footprint, piece.foot, piece.ground)
+    ? place(nativeFrame(piece.frame.kind), piece.footprint, piece.foot, piece.ground, piece.drawAt)
     : piece;
 }
 
@@ -137,9 +139,9 @@ export function furnitureOrder(items: readonly Furniture[]) {
 export function furniturePlan(items: readonly Furniture[]) {
   const variants = chooseVariants(items);
   const pieces = furnitureOrder(items).map(({ index, ground, foot }) => {
-    const { kind, x, y, w, h } = items[index];
+    const { kind, x, y, w, h, solid } = items[index];
     const frame = variants.get(variantKey(kind, w, h)) ?? nativeFrame(kind);
-    return place(frame, { x: x * TILE, y: y * TILE, w: w * TILE, h: h * TILE }, foot, ground);
+    return place(frame, { x: x * TILE, y: y * TILE, w: w * TILE, h: h * TILE }, foot, ground, solid ? foot : y * TILE);
   });
   return { pieces, variants: Array.from(variants.values()) };
 }
