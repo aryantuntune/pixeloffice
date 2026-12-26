@@ -285,13 +285,24 @@ substitute for media authorization.
 | `GOOGLE_MEETING_ROOM_EMAILS` | _(unset)_ | Optional room resource mapping for Google room booking, e.g. `Meeting Room A=room-a@example.com,Meeting Room B=room-b@example.com`. |
 | `GOOGLE_TOKEN_ENC_KEY` | `JWT_SECRET` fallback | Optional stable secret used to encrypt Redis-stored Google refresh tokens. |
 | `GOOGLE_CAL_TITLES` | `true` | When `false`, hides meeting titles (busy/free privacy mode). |
-| `GOOGLE_CAL_POLL_MS` | `45000` | Per-user poll interval for incremental calendar sync. |
+| `GOOGLE_CAL_POLL_MS` | `45000` | Scheduled calendar refresh interval. Busy ticks are skipped, not queued. |
 | `GOOGLE_AUTH_BASE` / `GOOGLE_TOKEN_BASE` / `GOOGLE_API_BASE` | Google APIs | Endpoint overrides to point at a local stub for offline tests. |
 
 Reuses the Google OAuth client. Users click **Connect Google Calendar** in the HUD to
 grant `calendar.events.readonly` plus `calendar.events.owned` (incremental offline
 grant). Refresh tokens are stored server-side: Redis when `REDIS_URL` is healthy,
-otherwise in-memory for zero-config dev. Read access drives presence and Meet links;
+otherwise in-memory for zero-config dev. Once a Redis grant store is selected,
+a connection interruption uses its existing reconnect behavior, not a new
+in-memory grant backend. Shutdown allows up to 1.5 seconds for a ready Redis
+connection to acknowledge QUIT, then terminally disconnects (the driver can
+take up to two further seconds to destroy a lingering socket). A missing
+acknowledgment is reported without endpoint or grant details; closing the
+connection does not establish that every concurrent grant write was persisted.
+Background Calendar polling has at most one outstanding scheduled round. A
+stalled selected-store read can delay freshness; later ticks are skipped until
+the round settles. Stopping polling prevents a retired census from starting
+new scheduled user refreshes, but already-started user work may finish.
+Read access drives presence and Meet links;
 owned-event write access lets a signed-in user create Meet-backed events from
 PixelOffice. Register the extra redirect URI
 `${OAUTH_REDIRECT_BASE}/api/auth/google/calendar/callback`. See
@@ -337,7 +348,7 @@ confirming a new check-out. The office never resubmits a previous action.
 | `AUTO_MIGRATE` | `true` (when DB set) | Bootstrap fresh users and initialize office layouts. Existing user tables require explicit maintenance. |
 | `DATABASE_SSL` | Enterprise: verified TLS; legacy/demo: unset | Enterprise accepts `require` or `verify-full` (both verify certificate/host), or explicit `disable` only on literal loopback. Legacy URL/driver options remain compatible; use TLS for remote storage. |
 | `DATABASE_SSL_CA_FILE` | _(unset)_ | Optional enterprise trusted PEM CA bundle for the intended database. Omit for the Node trust store. |
-| `REDIS_URL` | _(unset)_ | Persists Google Calendar grants. If Redis is unreachable at startup, the server warns and uses memory. |
+| `REDIS_URL` | _(unset)_ | Used only when the legacy Google Calendar adapter is configured, to persist its grants. The complete startup connection/handshake/PING has a five-second budget; a failed selection is discarded and the server warns and uses memory. |
 
 ```bash
 docker compose up                # starts ONLY postgres + redis
@@ -360,7 +371,17 @@ response. Enterprise requires a validated durable configuration and refuses to
 bind if PostgreSQL connection, user schema, or layout startup fails. `GET /api/health` reports liveness and includes a `ready` flag.
 An intentional zero-config launch remains ready. When authenticated entry is
 required, readiness also requires an available locally configured sign-in method;
-it does not make a live request to your identity provider.
+it does not make a live request to your identity provider. Enterprise readiness
+additionally requires a fresh successful PostgreSQL connectivity observation after
+startup: an unref'ed single-flight probe runs five seconds after the previous
+operation settles, and a successful observation expires ten seconds after its
+dispatch. While unverified (including initial startup, a failed/stalled probe or
+drain), `/api/ready` returns 503 and `/api/health` remains 200 with `ready: false`.
+The configured standalone admission marker gates new admission on that readiness;
+it is never opened automatically. Markerless deployments must still route using
+`/api/ready`. The cached check neither detects every outage immediately nor proves
+ongoing database schema/write permissions, provider availability or session
+revocation. Existing sessions are not disconnected by this probe.
 Certified enterprise startup also refuses any nonempty legacy LiveKit URL,
 API key or API secret, including incomplete settings, until private provider
 admission and revocation are implemented and verified (#93). Leave all three
@@ -516,7 +537,13 @@ enterprise entry/admission socket tests require a separate
 `pixeloffice_enterprise_test_<suffix>` database, with a non-superuser
 `po_enterprise_<suffix>` role and an empty schema of the same role name as its
 default current schema. The entry bootstraps its real user/layout migrations
-inside that fixture. The actual startup lock-failure cases use another independent
+inside that fixture. Runtime readiness uses a separate `TEST_ENTERPRISE_RUNTIME_DATABASE_URL`, a
+literal-loopback `pixeloffice_runtime_test_<suffix>` database with non-superuser
+`po_runtime_<suffix>` role and its own default role-owned schema. An isolated TCP
+proxy cuts and stalls already-open pooled streams; the actual entry must withdraw
+readiness and gated admission, recover only on a fresh probe and retain a manually
+closed permit. No runtime test uses an application database or makes provider calls.
+The actual startup lock-failure cases use another independent
 `TEST_ENTERPRISE_STARTUP_DATABASE_URL` with a literal-loopback
 `pixeloffice_startup_test_<suffix>` database, non-superuser
 `po_startup_<suffix>` role and its own default role-named schema; they hold

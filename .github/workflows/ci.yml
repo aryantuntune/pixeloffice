@@ -96,9 +96,11 @@ jobs:
             src/auth/authority/office-authority.postgres.test.ts \
             src/auth/authority/office-authority-schema.postgres.test.ts \
             src/auth/authority/office-authority-contention.postgres.test.ts \
+            src/auth/authority/bound-office-authority-storage.postgres.test.ts \
             src/auth/calendar/owned-calendar-grants.postgres.test.ts \
             src/auth/calendar/owned-calendar-grant-schema.postgres.test.ts \
             src/deployment/admission-gate.test.ts \
             src/deployment/startup-durable.postgres.test.ts \
+            src/deployment/runtime-readiness.postgres.test.ts \
             --reporter=default --reporter=json --outputFile="$RUNNER_TEMP/pixeloffice-pg.json"
           node scripts/verify-postgres-ci.mjs "$RUNNER_TEMP/pixeloffice-pg.json"

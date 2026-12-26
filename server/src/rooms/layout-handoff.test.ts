@@ -247,6 +247,37 @@ describe("publication with real office rooms", () => {
     expect(last.listPlayers().some(p => p.floorId === removed.id)).toBe(false);
   });
 
+  it("checks both runtime copies of an active call destination before publishing and removes only the disposed copy", async () => {
+    const first = create(), second = create();
+    const a = await join(first, "first-caller"), b = await join(first, "first-peer");
+    const c = await join(second, "second-caller"), d = await join(second, "second-peer");
+    const floor = plan.floors[2], area = floor.areas.find(room => room.name === "Meeting Room A")!;
+    const oldName = area.name, key = floor.id + "\u0000" + oldName;
+    const firstCall = first["calls"].startRoomCall(a.client.sessionId, key, "audio",
+      [a.client.sessionId, b.client.sessionId]).updated[0];
+    const secondCall = second["calls"].startRoomCall(c.client.sessionId, key, "video",
+      [c.client.sessionId, d.client.sessionId]).updated[0];
+    expect(firstCall).toBeTruthy(); expect(secondCall).toBeTruthy();
+    expect(firstCall).not.toBe(secondCall);
+    first["calls"].answer(b.client.sessionId, firstCall, "accept");
+    second["calls"].answer(d.client.sessionId, secondCall, "accept");
+    expect(container.calls.roomDestinations()).toEqual([
+      { floorId: floor.id, areaName: oldName }, { floorId: floor.id, areaName: oldName },
+    ]);
+    area.name = "Renamed Planning";
+    floor.anchors[area.name] = floor.anchors[oldName];
+    delete floor.anchors[oldName];
+    const action = await draft();
+    const rejection = { reason: "CALL", floorId: floor.id, areaName: oldName };
+    await expect(layouts.publish(action)).rejects.toMatchObject(rejection);
+    first.onDispose();
+    expect(container.calls.roomDestinations()).toEqual([{ floorId: floor.id, areaName: oldName }]);
+    await expect(layouts.publish(action)).rejects.toMatchObject(rejection);
+    second.onDispose();
+    expect(container.calls.roomDestinations()).toEqual([]);
+    expect(await layouts.publish(action)).toMatchObject({ applied: true });
+  });
+
   it("stops ordinary steps, portals, new dependencies and a late join only during the commit", async () => {
     const room = create();
     const walker = await join(room, "walker");
@@ -873,11 +904,11 @@ describe("publication with real office rooms", () => {
     room["meetingSlots"].assign("reserved", id, main.id, area);
     const key = main.id + "\u0000" + area;
     for (const person of [leaving, broken, witness]) room["playerRoom"].set(person.client.sessionId, key);
-    container.calls.startRoomCall(id, key, "audio", [id, "broken", "witness"]);
+    room["calls"].startRoomCall(id, key, "audio", [id, "broken", "witness"]);
     expect(room["layoutDependencies"]()).toMatchObject({
       games: [{ id: gameId, type: "pool", floorId: main.id, x: 43, y: 21 }], boards: ["Engineering"],
     });
-    expect(container.calls.roomCall(key)).toBeDefined();
+    expect(room["calls"].roomCall(key)).toBeDefined();
     plan.name = "New campus";
     const action = await draft();
     const delay = store.delay();
@@ -911,7 +942,7 @@ describe("publication with real office rooms", () => {
     expect(delivered).not.toContain(S2C.GAME_UPDATE);
     expect(delivered.filter(t => t === S2C.CALL_ENDED)).toHaveLength(1);
     expect(events.map(e => e.participantIds)).toEqual([[], []]);
-    expect(container.calls.roomCall(key)).toBeUndefined();
+    expect(room["calls"].roomCall(key)).toBeUndefined();
     expect(container.presence.getPresence(id)).toBeNull();
     for (const map of ["players", "sessionClients", "homeSeat", "playerRoom", "sessionUser", "actionBuckets"] as const) {
       expect(room[map].has(id)).toBe(false);

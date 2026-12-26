@@ -18,7 +18,7 @@ export interface DeploymentServices {
 
 type Diagnostic = "unknown-profile" | "enterprise-auth-required" |
   "enterprise-signing-secret" | "enterprise-proxy-required" | "enterprise-legacy-entry" |
-  "enterprise-managed-media";
+  "enterprise-managed-media" | "enterprise-legacy-calendar";
 
 const diagnostics: Record<Diagnostic, string> = {
   "unknown-profile": "OFFICE_DEPLOYMENT_PROFILE must be demo or enterprise (omit for legacy compatibility).",
@@ -27,6 +27,7 @@ const diagnostics: Record<Diagnostic, string> = {
   "enterprise-proxy-required": "Enterprise mode requires TRUST_PROXY=true behind a trusted TLS-terminating reverse proxy.",
   "enterprise-legacy-entry": "Enterprise mode currently supports only assignment/subject-bound company sign-in. Disable legacy sign-in paths.",
   "enterprise-managed-media": "Enterprise mode does not support configured managed media. Unset LIVEKIT_URL, LIVEKIT_API_KEY and LIVEKIT_API_SECRET until verified call admission and revocation are available.",
+  "enterprise-legacy-calendar": "Enterprise mode does not support configured legacy Google Calendar. Unset GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET until verified Calendar consent and grant lifecycle are available.",
 };
 
 export function trustProxyEnabled(env: NodeJS.ProcessEnv): boolean {
@@ -58,6 +59,7 @@ export interface DeploymentReadiness {
 
 export function createDeploymentReadiness(
   env: NodeJS.ProcessEnv, services: DeploymentServices,
+  runtimeDatabaseFresh: () => boolean = () => false,
 ): DeploymentReadiness {
   const profile = env.OFFICE_DEPLOYMENT_PROFILE;
   const enterprise = profile === "enterprise";
@@ -74,6 +76,13 @@ export function createDeploymentReadiness(
     }
     if (!trustProxyEnabled(env)) errors.push("enterprise-proxy-required");
     if (legacyExposed()) errors.push("enterprise-legacy-entry");
+    // Company policy can filter the Google sign-in provider while the
+    // legacy Calendar consumer/router is independently configured by these
+    // credentials. Never certify that unverified integration in enterprise,
+    // including partial or whitespace-only configuration. OIDC_* is distinct.
+    if (env.GOOGLE_CLIENT_ID || env.GOOGLE_CLIENT_SECRET) {
+      errors.push("enterprise-legacy-calendar");
+    }
     // Match the legacy media router's raw configured predicate: even a
     // partial, malformed or whitespace setting is not certified direct mode.
     // #93 must implement and verify provider-side private call admission and
@@ -95,7 +104,15 @@ export function createDeploymentReadiness(
   return {
     preflightErrors,
     status() {
-      const storageReady = services.layouts.ready;
+      // Enterprise must have a fresh runtime connectivity observation as well
+      // as the existing layout readiness. The preflight-only command still
+      // checks admissionReady without contacting a database or external IdP.
+      let databaseFresh = !enterprise;
+      if (enterprise) {
+        try { databaseFresh = runtimeDatabaseFresh() === true; }
+        catch { /* A missing/broken monitor is unverified, not a green probe. */ }
+      }
+      const storageReady = services.layouts.ready && databaseFresh;
       // Company status itself computes effective readiness from the selected
       // registration and current user repository, without contacting the IdP.
       let companyReady = false;

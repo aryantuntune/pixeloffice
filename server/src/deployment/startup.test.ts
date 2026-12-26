@@ -12,6 +12,36 @@ const entry = fileURLToPath(new URL("../index.ts", import.meta.url));
 const loader = createRequire(import.meta.url).resolve("tsx/cjs");
 
 describe("actual server admission preflight", () => {
+  it("actual zero-config entry fails nonzero on an occupied listener port", async () => {
+    const root = mkdtempSync(join(tmpdir(), "pixeloffice-bind-demo-"));
+    const cwd = join(root, "cwd"); mkdirSync(cwd);
+    const guard = createServer(socket => socket.destroy());
+    await new Promise<void>(resolve => guard.listen(0, "127.0.0.1", resolve));
+    const port = (guard.address() as AddressInfo).port;
+    try {
+      const child = spawn(process.execPath, ["--require", loader, entry], {
+        cwd, env: { PORT: String(port), NPC_COUNT: "0", SystemRoot: process.env.SystemRoot },
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+      let stdout = "", stderr = "";
+      child.stdout?.on("data", chunk => { stdout += String(chunk); });
+      child.stderr?.on("data", chunk => { stderr += String(chunk); });
+      const exit = await new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((resolve, reject) => {
+        const timer = setTimeout(() => { child.kill("SIGKILL"); reject(Error("Failed bind did not terminate")); }, 15000);
+        child.once("error", error => { clearTimeout(timer); reject(error); });
+        child.once("close", (code, signal) => { clearTimeout(timer); resolve({ code, signal }); });
+      });
+      expect(exit).toEqual({ code: 1, signal: null });
+      expect(stderr).toContain("Server could not bind its listener; check the configured port.");
+      expect(stdout).not.toContain("listening on all interfaces");
+      expect(stdout).toContain("clean shutdown complete");
+      expect(guard.listening).toBe(true);
+    } finally {
+      await new Promise<void>(resolve => guard.close(() => resolve()));
+      rmSync(root, { recursive: true, force: true });
+    }
+  }, 20000);
+
   it.each([
     [{ OFFICE_DEPLOYMENT_PROFILE: "enterprise" }, "Enterprise mode requires authenticated entry"],
     [{ OFFICE_DEPLOYMENT_PROFILE: "fixture-private-profile" }, "OFFICE_DEPLOYMENT_PROFILE must be demo or enterprise"],
@@ -94,6 +124,60 @@ describe("actual server admission preflight", () => {
       rmSync(root, { recursive: true, force: true });
     }
   }, 20000);
+
+  it.each(["id-only", "secret-only", "whitespace", "complete"] as const)(
+    "refuses actual company-only enterprise startup with %s legacy Calendar configuration before any connection", async mode => {
+      const root = mkdtempSync(join(tmpdir(), "pixeloffice-calendar-preflight-"));
+      const cwd = join(root, "cwd"); mkdirSync(cwd);
+      let peers = 0;
+      const stub = createServer(socket => { peers++; socket.destroy(); });
+      await new Promise<void>(resolve => stub.listen(0, "127.0.0.1", resolve));
+      const port = (stub.address() as AddressInfo).port;
+      const db = `postgresql://fixture:fixture-calendar-db-password@127.0.0.1:${port}/office?sslmode=disable`;
+      const redis = `redis://127.0.0.1:${port}`;
+      const google = `http://127.0.0.1:${port}`;
+      const legacy = mode === "id-only" ? { GOOGLE_CLIENT_ID: "fixture-calendar-client-id" }
+        : mode === "secret-only" ? { GOOGLE_CLIENT_SECRET: "fixture-calendar-secret" }
+        : mode === "whitespace" ? { GOOGLE_CLIENT_SECRET: " " }
+        : { GOOGLE_CLIENT_ID: "fixture-calendar-client-id", GOOGLE_CLIENT_SECRET: "fixture-calendar-secret" };
+      const key = createHash("sha256").update("pixeloffice public legacy Calendar preflight test").digest("hex");
+      try {
+        // Explicit fixture environment only: every possible connector target
+        // is this disposable loopback listener, no actual provider/DB.
+        const child = spawn(process.execPath, ["--require", loader, entry], {
+          cwd, stdio: ["ignore", "pipe", "pipe"],
+          env: {
+            OFFICE_DEPLOYMENT_PROFILE: "enterprise", AUTH_REQUIRED: "true", TRUST_PROXY: "true",
+            JWT_SECRET: key, DATABASE_URL: db, REDIS_URL: redis, PORT: String(port), NPC_COUNT: "0",
+            OIDC_ENABLED: "true", OIDC_ISSUER: `https://127.0.0.1:${port}/realm`, OIDC_CLIENT_ID: "fixture-company-id",
+            OIDC_CLIENT_SECRET: "fixture-company-calendar-independent", OIDC_REQUIRED_ASSIGNMENT: "staff",
+            OAUTH_REDIRECT_BASE: "https://office.example.invalid",
+            GOOGLE_AUTH_BASE: google, GOOGLE_TOKEN_BASE: google, GOOGLE_API_BASE: google,
+            ...legacy, SystemRoot: process.env.SystemRoot,
+          },
+        });
+        let stdout = "", stderr = "";
+        child.stdout?.on("data", chunk => { stdout += chunk.toString(); });
+        child.stderr?.on("data", chunk => { stderr += chunk.toString(); });
+        const exit = await new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((resolve, reject) => {
+          const time = setTimeout(() => { child.kill("SIGKILL"); reject(Error("Calendar preflight did not exit")); }, 15000);
+          child.once("error", error => { clearTimeout(time); reject(error); });
+          child.once("close", (code, signal) => { clearTimeout(time); resolve({ code, signal }); });
+        });
+        expect(exit).toEqual({ code: 1, signal: null });
+        expect(peers).toBe(0);
+        expect(stderr).toContain("Enterprise mode does not support configured legacy Google Calendar");
+        expect(stderr).not.toContain("Enterprise mode currently supports only assignment/subject-bound company sign-in");
+        expect(stdout).not.toContain("listening on all interfaces");
+        for (const value of [key, db, redis, google, "fixture-calendar-db-password", "fixture-company-calendar-independent",
+          "fixture-calendar-client-id", "fixture-calendar-secret", "fixture-company-id"]) {
+          expect(stdout + stderr).not.toContain(value);
+        }
+      } finally {
+        await new Promise<void>(resolve => stub.close(() => resolve()));
+        rmSync(root, { recursive: true, force: true });
+      }
+    }, 20000);
 
   it("the actual enterprise entry exits without a listener if verified database TLS is unavailable", async () => {
     const root = mkdtempSync(join(tmpdir(), "pixeloffice-db-failed-"));

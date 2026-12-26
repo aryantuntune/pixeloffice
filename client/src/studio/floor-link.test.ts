@@ -160,9 +160,16 @@ describe("floor connections", () => {
     plan.floors[0] = withCollision(a);
     const doc = new StudioDocument(plan);
     expect(doc.validate()).toEqual([]);
-    doc.apply(updateFloor(doc.plan, doc.plan.floors[0], { ...size, height: 6 }, 0));
-    expect(doc.validate().map(e => e.code)).toContain("PORTAL_TARGET_BLOCKED");
-    doc.undo();
+    const original = doc.plan, floor = original.floors[0];
+    expect(() => doc.apply(updateFloor(original, floor, { ...size, height: 6 }, 0))).toThrow(/cut off/);
+    expect(doc.plan).toBe(original);
+    expect(doc.dirty || doc.canUndo).toBe(false);
     expect(doc.validate()).toEqual([]);
+    // An unsafe file can still be imported as an incomplete draft, but the
+    // local resize guard must not create it. Keep the independent validator.
+    const unsafe = { ...original, floors: [withCollision({ ...floor, height: 6 }), original.floors[1]] };
+    const imported = new StudioDocument(unsafe);
+    expect(imported.validate().map(e => e.code)).toContain("PORTAL_TARGET_BLOCKED");
+    expect(() => parseBuilding(unsafe)).toThrow();
   });
 });

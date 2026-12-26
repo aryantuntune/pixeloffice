@@ -1,0 +1,35 @@
+import { TILE, type Area, type OfficeMap, type TilePos } from "@pixeloffice/shared";
+
+/** Lay out static signs once per floor, never in the render loop. A sign may
+ * mount on a wall, but not under furniture, on an elevator, or on another sign.
+ * Dynamic people and their labels remain above signage at every depth. */
+export function signPlanner(map: OfficeMap, portals: readonly TilePos[] = []) {
+  const taken = Array.from({ length: map.height }, () => new Uint8Array(map.width));
+  for (const p of portals) if (taken[p.y]) taken[p.y][p.x] = 1;
+  for (const item of map.furniture) {
+    if (item.kind === "rug" || item.kind === "door-mat") continue;
+    for (let y = item.y; y < item.y + item.h; y++)
+      taken[y]?.fill(1, item.x, item.x + item.w);
+  }
+  return (area: Pick<Area, "x" | "y" | "w" | "h">, widthPx: number): { x: number; y: number } | null => {
+    const cells = Math.max(1, Math.ceil(widthPx / TILE));
+    if (cells > area.w) return null;
+    const center = area.x + (area.w - cells) / 2;
+    for (let y = area.y; y < area.y + area.h; y++) {
+      // Find the nearest fully free span on the highest suitable row.
+      let start = -1, distance = Infinity, consecutive = 0;
+      for (let x = area.x; x < area.x + area.w; x++) {
+        consecutive = taken[y][x] ? 0 : consecutive + 1;
+        if (consecutive < cells) continue;
+        const left = x - cells + 1, delta = Math.abs(left - center);
+        if (delta < distance) { start = left; distance = delta; }
+      }
+      if (start >= 0) {
+        taken[y].fill(1, start, start + cells);
+        return { x: (start + cells / 2) * TILE, y: (y + .5) * TILE };
+      }
+    }
+    // Entirely furnished or too small? Its full name remains in the HUD.
+    return null;
+  };
+}

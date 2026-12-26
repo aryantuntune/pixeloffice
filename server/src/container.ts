@@ -41,7 +41,7 @@ import {
 import { EventService } from "./events/event.service";
 import { WhiteboardHub } from "./whiteboard/whiteboard-hub";
 import { WhiteboardService } from "./whiteboard/whiteboard.service";
-import { CallService } from "./calls/call.service";
+import { OfficeCalls } from "./calls/office-calls";
 import { PresenceService } from "./presence/presence.service";
 import type { HrAdapter } from "./integrations/hr/hr-adapter";
 import { GreytHrEssAttendanceAdapter } from "./integrations/hr/greythr-ess-attendance.adapter";
@@ -56,6 +56,7 @@ import { buildGreytHrLoginConfig } from "./auth/greythr/greythr-auth.config";
 import { createUserRepository, createGrantConnection } from "./persistence/factories";
 import type { ClosableLike } from "./lifecycle/shutdown";
 import type { Database } from "./persistence/database";
+import { DatabaseReadinessMonitor, type RuntimeDatabaseReadiness } from "./deployment/database-readiness";
 import type { RedisStore } from "./persistence/redis";
 import { NpcService, mulberry32, npcConfigFromEnv } from "./npcs/npc.service";
 import { ReachableArrivals, type ArrivalService } from "./maps/arrival.service";
@@ -134,7 +135,7 @@ const boards = new WhiteboardHub(whiteboard);
 const livekitEnabled = Boolean(
   process.env.LIVEKIT_URL && process.env.LIVEKIT_API_KEY && process.env.LIVEKIT_API_SECRET,
 );
-const calls = new CallService({ maxParticipants: livekitEnabled ? 12 : 4 });
+const calls = new OfficeCalls({ maxParticipants: livekitEnabled ? 12 : 4 });
 const poolOpponent = new FairPoolOpponent(run => {
   const task = setImmediate(run);
   return { clear: () => clearImmediate(task) };
@@ -237,6 +238,7 @@ const hrPortalUrl: string | undefined = greytHrLoginConfig?.subdomain
 // --- Persistence: defaults are in-memory; initContainer() may upgrade them --
 let users: UserRepository = new InMemoryUserRepository();
 let database: Database | null = null;
+let databaseMonitor: RuntimeDatabaseReadiness | null = null;
 let redis: RedisStore | null = null;
 
 /** Live-room registry. Set by OfficeRoom.onCreate; read by admin routes. */
@@ -313,6 +315,10 @@ export const container = {
   get database(): Database | null {
     return database;
   },
+  /** The listener starts the enterprise probe after binding and stops it before draining. */
+  get databaseMonitor(): RuntimeDatabaseReadiness | null {
+    return databaseMonitor;
+  },
   /** Non-null only when Redis is the active Calendar grant store (health/shutdown). */
   get redis(): RedisStore | null {
     return redis;
@@ -359,7 +365,17 @@ export async function initContainer(
     throw error;
   }
 
-  redis = await createGrantConnection(env);
+  const durable = userResult.database;
+  if (env.OFFICE_DEPLOYMENT_PROFILE === "enterprise" && durable) {
+    databaseMonitor = new DatabaseReadinessMonitor(() => durable.health(false), {
+      unavailable: () => diagnostic("postgres.readiness_unverified"),
+    });
+  }
+
+  // Redis is only a grant store for the actual legacy Calendar consumer.
+  // A stale storage URL must not become a startup dependency when no adapter
+  // exists (including the certified enterprise profile with Calendar disabled).
+  redis = googleCalendar ? await createGrantConnection(env) : null;
 
   if (redis) {
     activeGoogleTokenStore = new RedisGoogleTokenStore(

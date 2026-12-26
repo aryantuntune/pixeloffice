@@ -87,6 +87,14 @@ function sslModeFromUrl(connectionString: string): string | null {
   }
 }
 
+// Only a Database constructed through the existing strict enterprise pool
+// path can mint this internal checkout capability. Do not authorize a
+// structurally similar object or trust a caller-supplied profile flag.
+const enterpriseCheckouts = new WeakMap<Database, () => Promise<PoolClient>>();
+export function enterpriseAuthorityCheckout(database: Database): (() => Promise<PoolClient>) | null {
+  return enterpriseCheckouts.get(database) ?? null;
+}
+
 /**
  * Owns a single pg Pool. Construct via `Database.fromEnv()` (returns null when
  * DATABASE_URL is absent in legacy/demo); enterprise requires durable storage.
@@ -137,6 +145,10 @@ export class Database {
     this.pool.on("connect", client => {
       client.on("error", () => { this.failedClients.add(client); });
     });
+    if (this.enterprise) {
+      const pool = this.pool;
+      enterpriseCheckouts.set(this, () => pool.connect());
+    }
   }
 
   /**
@@ -168,17 +180,21 @@ export class Database {
 
   /**
    * Verify connectivity. Resolves true on a successful round-trip, false on any
-   * failure (never throws) so callers can degrade to in-memory cleanly.
+   * failure so callers can fail closed or select the documented legacy fallback.
+   * Runtime monitoring owns its bounded outage diagnostic instead of one log
+   * per repeated health query.
    */
-  async health(): Promise<boolean> {
+  async health(reportFailure = true): Promise<boolean> {
     try {
-      // Bound an enterprise startup probe even if the TLS-connected backend
+      // Bound an enterprise probe even if the TLS-connected backend
       // stalls without replying. pg-pool discards a client on query error.
       const probe = { text: "SELECT 1", query_timeout: 5000 };
       await this.pool.query(this.enterprise ? probe : "SELECT 1");
       return true;
     } catch {
-      diagnostic("postgres.health_failed");
+      // The periodic readiness monitor reports its own bounded outage state;
+      // startup and other ordinary callers retain this fixed diagnostic.
+      if (reportFailure) diagnostic("postgres.health_failed");
       return false;
     }
   }

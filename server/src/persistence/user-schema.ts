@@ -134,17 +134,49 @@ SELECT s.last_value >= 1 AND s.last_value < 9223372036854775807
  WHERE pg_catalog.to_regclass('users')::oid = $1::oid
    AND pg_catalog.to_regclass('users_invitation_revision_seq')::oid = $2::oid`;
 
+// Trust the catalog evidence only if it has the actual pg output shape.
+// PostgreSQL identifiers are opaque (including quoted spaces/non-ASCII);
+// canonical numeric OIDs and booleans are not coercible strings/numbers.
+const identityNames = ["database", "schema", "role", "owner"] as const;
+const relationIds = ["relation", "primary"] as const;
+const optionalIds = ["legacy", "replacement", "sequence"] as const;
+const flags = ["compatible", "attested", "legacy_ok", "replacement_ok", "sequence_ok"] as const;
+const record = (value: unknown): value is Record<string, unknown> =>
+  value !== null && typeof value === "object" && !Array.isArray(value);
+const identifier = (value: unknown): value is string =>
+  typeof value === "string" && value.length > 0 && Buffer.byteLength(value) <= 63 && !value.includes("\0");
+const oid = (value: unknown): value is string =>
+  typeof value === "string" && /^[1-9][0-9]{0,9}$/.test(value) && BigInt(value) <= 4294967295n;
+const nullableOid = (value: unknown): value is string | null => value === null || oid(value);
+
+function catalogRow(value: unknown): value is CatalogRow & Record<string, unknown> {
+  if (!record(value) || Object.keys(value).length !== identityNames.length + relationIds.length + optionalIds.length + flags.length + 1 ||
+      ![...identityNames, ...relationIds, ...optionalIds, ...flags, "namespace"].every(key => Object.hasOwn(value, key)) ||
+      !identityNames.every(key => identifier(value[key])) || !oid(value.namespace) ||
+      !relationIds.every(key => oid(value[key])) || !optionalIds.every(key => nullableOid(value[key])) ||
+      !flags.every(key => typeof value[key] === "boolean")) return false;
+  // These all belong to pg_class; required/optional object identities cannot
+  // alias each other. A pg_namespace OID belongs to a different catalog.
+  const objects = [...relationIds, ...optionalIds].map(key => value[key]).filter(v => v !== null);
+  return new Set(objects).size === objects.length;
+}
+
 /** An unknown shape or unverified counter is never a successful readiness check. */
 export async function inspectUserSchema(db: UserQueries): Promise<UserSchemaSnapshot | null> {
-  const { rows } = await db.query<CatalogRow>(CATALOG);
-  if (rows.length !== 1) return null;
-  const { compatible, attested, legacy_ok, replacement_ok, sequence_ok, ...snapshot } = rows[0];
-  if (!compatible || (snapshot.legacy && !legacy_ok) || (snapshot.replacement && !replacement_ok)) return null;
-  if (snapshot.legacy && !attested && !snapshot.sequence && !snapshot.replacement) {
+  const catalog: unknown = await db.query<CatalogRow>(CATALOG);
+  if (!record(catalog) || !Array.isArray(catalog.rows) || catalog.rows.length !== 1 || !catalogRow(catalog.rows[0])) return null;
+  const { compatible, attested, legacy_ok, replacement_ok, sequence_ok, ...snapshot } = catalog.rows[0];
+  if (!compatible || legacy_ok !== (snapshot.legacy !== null) ||
+      replacement_ok !== (snapshot.replacement !== null) || sequence_ok !== (snapshot.sequence !== null)) return null;
+  if (legacy_ok && !attested && !sequence_ok && !replacement_ok) {
     return { ...snapshot, state: "legacy" };
   }
+  // Both new physical objects and the column must be attested, with a
+  // verified positive sequence after their exact identities are resolved.
   if (!replacement_ok || !sequence_ok || !attested) return null;
-  const progress = await db.query<{ ready: boolean }>(PROGRESSION, [snapshot.relation, snapshot.sequence]);
-  if (progress.rows.length !== 1 || progress.rows[0].ready !== true) return null;
-  return { ...snapshot, state: snapshot.legacy ? "restricted" : "ready" };
+  const progress: unknown = await db.query<{ ready: boolean }>(PROGRESSION, [snapshot.relation, snapshot.sequence]);
+  if (!record(progress) || !Array.isArray(progress.rows) || progress.rows.length !== 1 ||
+      !record(progress.rows[0]) || Object.keys(progress.rows[0]).length !== 1 ||
+      !Object.hasOwn(progress.rows[0], "ready") || progress.rows[0].ready !== true) return null;
+  return { ...snapshot, state: snapshot.legacy !== null ? "restricted" : "ready" };
 }

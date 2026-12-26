@@ -32,6 +32,17 @@ not a fallback to guest entry.
    requires independently verified organization membership at those entry
    points. A verified email address or a configured HR company label alone
    does not prove employer membership.
+   Leave the legacy `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` unset or
+   genuinely empty. Even if the company policy hides the Google login
+   provider, those credentials independently activate the legacy Calendar
+   consent and polling path, which is not certified for enterprise. Any
+   nonempty/partial or whitespace-only legacy credential fails preflight
+   before connecting to the database or starting Calendar. The distinct
+   `OIDC_CLIENT_ID`, `OIDC_CLIENT_SECRET` and `OIDC_ISSUER` settings remain
+   appropriate for company sign-in, including a trusted Google OIDC issuer
+   that satisfies the required admission policy. Enterprise Calendar will
+   need separately verified owner consent, grants and adapter fencing; there
+   is no legacy fallback.
 5. Supply a complete durable PostgreSQL `DATABASE_URL`, with an explicit
    username, password, hostname and database (port defaults to 5432). Encode
    reserved characters in the user/password/database components. The enterprise
@@ -79,9 +90,17 @@ local demo mode remains ready.
 * `GET /api/health` is open, uncached process liveness. A running but unready
   server still answers 200 with `{"ok":true,"ready":false}`.
 * `GET /api/ready` is open, uncached readiness. It combines the existing layout
-  storage gate and the effective admission gate. It answers 503 until both are
-  satisfied, or 200 with `{"ready":true}` when they are. The public response
-  reveals neither credentials nor provider details.
+  storage gate, effective admission gate and (in enterprise) a fresh successful
+  round trip through the configured PostgreSQL pool. It answers 503 until all
+  applicable checks pass, or 200 with `{"ready":true}` when they do. The public
+  response reveals neither credentials nor provider details. After successful
+  bounded initialization, the new connectivity observation starts unverified;
+  a non-overlapping probe runs five seconds after the previous settles, and a
+  successful result expires at ten seconds from dispatch (not completion).
+  Failure, a stale/stalled probe or drain withdraws readiness, without another
+  SQL query per HTTP readiness check. A configured open admission marker still
+  requires readiness; the probe never opens a marker or disconnects existing
+  sessions. Markerless deployments must enforce the external readiness route.
 * An invalid enterprise security preflight exits nonzero before the HTTP/WS
   listener starts. Enterprise connection, migration, user-schema or layout
   initialization failure also refuses startup rather than serving temporary
@@ -93,6 +112,25 @@ local demo mode remains ready.
   the actual schema and process registrations before recovery. These are
   individual operation bounds, not a promise of a fixed complete boot time. A missing entry method in an otherwise locked office with
   valid durable storage can start for troubleshooting, but readiness stays 503.
+* If `SERVE_CLIENT` is enabled (`true`, `1` or `yes`, ignoring surrounding
+  whitespace and case), the requested `client/dist/index.html` must be a
+  readable nonempty regular file. Enterprise release preflight checks the
+  actual local entry; the server checks it before durable initialization and
+  again at the actual static mount before binding. A late failure exits
+  nonzero through the bounded shutdown path below, with listener admission
+  permanently cancelled for that process. Only a confirmed own registration
+  can be retired after positive transport and HTTP drain. Explicit API-only
+  deployment does not require the client build; demo and unprofiled startup
+  retain their existing fallback. This is a startup entry-file check, not
+  verification of all hashed assets, browser functionality, or monitoring
+  future changes to the immutable deployment artifact.
+* A listener bind failure (for example, an occupied port) exits nonzero. The
+  server attempts bounded shutdown and retires only its own confirmed layout
+  registration after the bind outcome and HTTP/realtime drain are confirmed.
+  If the bind outcome or drain is unconfirmed, it does not attempt to remove
+  the record. If release was dispatched but its confirmation was lost, the
+  record's actual state is unknown; verify it before recovery. Never retry an
+  uncertain release or remove another registration merely because a listen failed.
 * The container health check already calls `/api/ready`. Configure a traffic
   router or launch procedure to enforce readiness; do not use liveness as a
   traffic gate.
@@ -101,6 +139,7 @@ Check the public HTTPS endpoint and the private local probe. Verify two
 assigned administrators can sign in afresh, a normal assigned member cannot
 administer, an unassigned account is refused, and a guest cannot join. Check
 that your reverse proxy does not expose the Node port. Readiness does not
-prove external provider availability, live connectivity, TLS termination,
-correct IdP assignments, or end-to-end account enrollment. Those remain
+prove continuous PostgreSQL availability, ongoing schema/write privileges,
+external provider availability, TLS termination, correct IdP assignments, or
+end-to-end account enrollment. Those remain
 operator acceptance checks and must use a disposable test office first.
