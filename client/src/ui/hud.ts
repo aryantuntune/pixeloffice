@@ -23,8 +23,6 @@ import { areaNameFor } from "../floor-display";
 import type { Store, UiState } from "./state";
 import { mountGameOverlay, type GameOverlayHandle } from "./games";
 
-const CHAT_MAX = 140;
-
 /** Roster grouping order requested by the contract. */
 const GROUP_ORDER: PresenceState[] = [
   PresenceState.AVAILABLE,
@@ -108,9 +106,6 @@ export interface HudCallbacks {
   onLeaveEvent(eventId: string): void;
   onJoinMeeting(meeting: MeetingInfo): void;
   onLeaveMeeting(meetingId: string): void;
-  onSendChat(text: string): void;
-  /** Notify wiring that the chat input focus changed (to gate game input). */
-  onChatFocus?(focused: boolean): void;
   onGameOpenChange?(open: boolean): void;
   onLeaveGame(gameId: string): void;
   onGameInput(gameId: string, input: any, turnId?: number): void;
@@ -144,8 +139,6 @@ export interface HudHandle {
   /** Briefly flash a roster row (used by Locate so the user sees who they
    *  panned to). No-op if the row is not currently rendered. */
   flashRow(sessionId: string): void;
-  /** The DOM node hosting the chat input — emote buttons dock beside it. */
-  chatBar(): HTMLElement;
   /** Refit any visible navigation menu after the HUD settles. */
   fitMenus(): void;
   /** Tear down: remove the HUD DOM + its timer/global listeners. MUST be called
@@ -405,33 +398,7 @@ export function createHud(parent: HTMLElement, store: Store, cb: HudCallbacks): 
     sidebarToggle.title = open ? "Close Team (walking paused on compact screens)" : "Open Team";
   });
 
-  // --- Bottom-left chat ----------------------------------------------------
-  const chatBar = document.createElement("div");
-  chatBar.className = "hud-chat";
-  const chatInput = document.createElement("input");
-  chatInput.className = "hud-chat-input";
-  chatInput.type = "text";
-  chatInput.maxLength = CHAT_MAX;
-  chatInput.placeholder = "Say something… (Enter to send)";
-  // While the chat input is focused the game must not receive keystrokes.
-  chatInput.addEventListener("keydown", (e) => {
-    e.stopPropagation();
-    if (e.key === "Enter") {
-      const text = chatInput.value.trim();
-      if (text) cb.onSendChat(text.slice(0, CHAT_MAX));
-      chatInput.value = "";
-      // Hand control straight back to the game — keeping focus here left the
-      // movement lock on, so the avatar appeared frozen after every message.
-      chatInput.blur();
-    } else if (e.key === "Escape") {
-      chatInput.blur();
-    }
-  });
-  chatInput.addEventListener("focus", () => cb.onChatFocus?.(true));
-  chatInput.addEventListener("blur", () => cb.onChatFocus?.(false));
-  chatBar.appendChild(chatInput);
-
-  layer.append(topBar, sidebar, sidebarToggle, chatBar);
+  layer.append(topBar, sidebar, sidebarToggle);
 
   // --- Rendering helpers ---------------------------------------------------
 
@@ -1043,9 +1010,6 @@ export function createHud(parent: HTMLElement, store: Store, cb: HudCallbacks): 
       void row.offsetWidth; // restart the animation
       row.classList.add("locate-flash");
       window.setTimeout(() => row.classList.remove("locate-flash"), 1200);
-    },
-    chatBar(): HTMLElement {
-      return chatBar;
     },
     fitMenus,
     destroy(): void {
