@@ -10,6 +10,9 @@ import { loadPreferences, persistLoginProfile } from "../auth/guest-preferences"
 
 export type { JoinSubmission };
 
+export const GREYTHR_STUDIO_GUIDANCE =
+  "With greytHR, sign in to the office first. Office managers can open Map Studio there.";
+
 /** Palette colors for each avatar swatch (matches the in-game avatar tints). */
 const AVATAR_COLORS: Record<AvatarId, string> = {
   ruby: "#c0392b",
@@ -95,6 +98,22 @@ export function createLogin(opts: LoginOptions): LoginHandle {
   nameInput.value = saved.guest?.name ?? "";
   nameLabel.appendChild(nameInput);
 
+  // Keep the error by its field and preserve the server's sign-in notice above.
+  const nameError = document.createElement("span");
+  nameError.className = "po-field-error";
+  nameError.id = "office-name-error";
+  nameError.setAttribute("role", "alert");
+  nameError.hidden = true;
+  const clearNameError = () => {
+    nameError.hidden = true;
+    nameError.textContent = "";
+    nameInput.removeAttribute("aria-invalid");
+    nameInput.removeAttribute("aria-describedby");
+  };
+  nameInput.addEventListener("input", () => {
+    if (!nameError.hidden && nameInput.value.trim()) clearNameError();
+  });
+
   // Department select
   const deptLabel = document.createElement("label");
   deptLabel.className = "login-label";
@@ -116,6 +135,8 @@ export function createLogin(opts: LoginOptions): LoginHandle {
   avatarLabel.textContent = "Avatar colour";
   const swatches = document.createElement("div");
   swatches.className = "login-swatches";
+  swatches.setAttribute("role", "group");
+  swatches.setAttribute("aria-label", avatarLabel.textContent);
 
   const swatchEls = new Map<AvatarId, HTMLButtonElement>();
   const syncSwatches = () => {
@@ -152,13 +173,16 @@ export function createLogin(opts: LoginOptions): LoginHandle {
 
   const form = document.createElement("form");
   form.className = "login-form";
-  form.append(nameLabel, deptLabel, avatarBlock, submit);
+  form.append(nameLabel, nameError, deptLabel, avatarBlock, submit);
   form.addEventListener("submit", event => {
     event.preventDefault();
     if (!form.isConnected || root.style.display === "none" || current?.kind !== "methods") return;
     const name = nameInput.value.trim();
     if (!name) {
-      subtitle.textContent = "Please enter a display name.";
+      nameInput.setAttribute("aria-invalid", "true");
+      nameInput.setAttribute("aria-describedby", nameError.id);
+      nameError.hidden = false;
+      nameError.textContent = "Please enter a display name.";
       nameInput.focus();
       return;
     }
@@ -238,6 +262,7 @@ export function createLogin(opts: LoginOptions): LoginHandle {
 
   function show(view: SignInScreen) {
     current = view;
+    clearNameError();
     card.dataset.view = view.kind;
     resetHr();
     root.style.display = "";
@@ -268,7 +293,7 @@ export function createLogin(opts: LoginOptions): LoginHandle {
     const { methods, note } = view;
     if (methods.type === "hr") {
       if (standalone) {
-        subtitle.textContent = "Standalone Map Studio is not yet available for greytHR sign-in. You can still enter the office.";
+        subtitle.textContent = GREYTHR_STUDIO_GUIDANCE;
         alternate.focus({ preventScroll: true });
         return;
       }

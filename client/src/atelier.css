@@ -82,7 +82,9 @@
 #login-root.po-entry-login .login-subtitle{text-align:left;color:var(--po-secondary);font-size:14px;letter-spacing:normal;margin:9px 0 22px;line-height:1.5}
 #login-root.po-entry-login [data-view="problem"] .login-subtitle{border-left:3px solid #9b532d;padding-left:11px;color:#73391d}
 #login-root.po-entry-login .login-label{font:620 13px/1.4 var(--po-font);text-transform:none;letter-spacing:0;color:var(--po-ink)}
-#login-root.po-entry-login :is(.login-input,.login-select){background:#fffefa;color:var(--po-ink);font:15px/1.4 var(--po-font);border:1px solid #87958a;border-radius:var(--po-control-radius);min-height:44px;box-shadow:none}
+#login-root.po-entry-login :is(.login-input,.login-select){background:#fffefa;color:var(--po-ink);font:16px/1.4 var(--po-font);border:1px solid #87958a;border-radius:var(--po-control-radius);min-height:44px;box-shadow:none}
+#login-root.po-entry-login .login-input[aria-invalid="true"]{border-color:#944021}
+#login-root.po-entry-login .po-field-error{margin-top:-9px;color:#813719;font:600 13px/1.45 var(--po-font)}
 #login-root.po-entry-login .login-input::placeholder{color:#667466}
 #login-root.po-entry-login .login-form{gap:15px}
 #login-root.po-entry-login .login-swatches{gap:9px;margin:6px 0 0}
