@@ -1,7 +1,7 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { buildDefaultBuilding } from "@pixeloffice/shared";
 import { blankOffice } from "./floor-edits";
-import { PlanSurface } from "./surface";
+import { PlanSurface, type Guide } from "./surface";
 import { itemsFor } from "./items";
 
 afterEach(() => { vi.unstubAllGlobals(); });
@@ -64,6 +64,7 @@ function walkSurface(texture: () => HTMLCanvasElement | null = () => null) {
   const canvas = {
     clientWidth: 320, clientHeight: 400, getContext: () => ctx,
     parentElement: { querySelectorAll: () => controls },
+    getBoundingClientRect: () => ({ left: 0, top: 0 }),
   };
   const view = new PlanSurface(canvas as unknown as HTMLCanvasElement, texture, tile);
   const floor = blankOffice("qa", "Office", { name: "Lobby", width: 35, height: 27 }).floors[0];
@@ -75,8 +76,67 @@ function walkSurface(texture: () => HTMLCanvasElement | null = () => null) {
     const size = Math.round(parseFloat(tile.mock.calls.at(-1)![0]) * 32 / 100);
     return { x: left + size * (p.x + .5), y: top + size * (p.y + .5) };
   }
-  return { view, canvas, controls, render, resize: () => resize() };
+  return { view, canvas, controls, render, resize: () => resize(), paint: () => paint(0), ctx };
 }
+
+it("keeps the current edit visible on a manually zoomed plan only when a resize clips it", () => {
+  const { view, canvas, controls, resize, paint, ctx } = walkSurface();
+  controls.length = 0;
+  const floor = blankOffice("test", "Office", { name: "Lobby", width: 48, height: 34 }).floors[0];
+  const item = { ...itemsFor(floor).find(i => i.layer === "spawn")!, x: 21, y: 6 };
+  Object.assign(canvas, { clientWidth: 840, clientHeight: 606 });
+  view.setFloor(floor); // Fit is 16 px per tile.
+  view.pan(-46, -31);
+  Object.assign(canvas, { clientWidth: 430, clientHeight: 220 });
+  const guides = new Set<Guide>();
+  view.refresh({ selected: item, cursor: item, guides });
+  function position(width: number) {
+    canvas.clientWidth = width;
+    resize();
+    paint();
+    return ctx.translate.mock.calls.at(-1);
+  }
+  const tile = (x: number, y: number) => view.tileAt({ clientX: x, clientY: y } as MouseEvent);
+  expect(position(430)).toEqual([-10, 0]);
+  expect(tile(334, 104)).toEqual({ x: 21, y: 6 });
+  const expanded = position(214);
+  expect(tile(107, 110)).toEqual({ x: 21, y: 6 });
+  expect(tile(123, 110)).toEqual({ x: 22, y: 6 }); // Still at manual scale.
+  expect(position(430)).toEqual(expanded);
+  const desk = { ...item, x: 27, w: 2, seat: { x: 27, y: 7 } };
+  view.refresh({ selected: desk, guides });
+  position(214);
+  // The anchor was inside, but the right half of the desk would be clipped.
+  expect(tile(99, 102)).toEqual({ x: 27, y: 6 });
+  expect(tile(115, 102)).toEqual({ x: 28, y: 6 });
+  expect(tile(99, 118)).toEqual({ x: 27, y: 7 });
+  position(430);
+  const ghost = { ...item, x: 36 };
+  view.refresh({ selected: item, ghost, cursor: item, guides });
+  position(214);
+  expect(tile(107, 110)).toEqual({ x: 36, y: 6 });
+  view.refresh({ cursor: { x: 4, y: 12 }, guides });
+  position(212);
+  expect(tile(106, 110)).toEqual({ x: 4, y: 12 });
+  view.destroy();
+});
+
+it.each(["zoom", "fit", "resize"])("discards the old pointer highlight after %s", transform => {
+  const { view, canvas, resize, paint, ctx } = walkSurface();
+  const floor = blankOffice("test", "Office", { name: "Lobby", width: 14, height: 8 }).floors[0];
+  view.setFloor(floor);
+  const hovered = { ...itemsFor(floor)[0], x: 3, y: 2 };
+  view.refresh({ hovered, guides: new Set() });
+  paint();
+  expect(ctx.strokeRect).toHaveBeenCalled();
+  ctx.strokeRect.mockClear();
+  if (transform === "resize") { canvas.clientWidth = 222; resize(); }
+  else if (transform === "fit") view.fit();
+  else view.zoom(true);
+  paint();
+  expect(ctx.strokeRect).not.toHaveBeenCalled();
+  view.destroy();
+});
 
 it("samples the actual desk and its seat from this floor only", () => {
   let sprite: HTMLCanvasElement | null = null;

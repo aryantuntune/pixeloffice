@@ -65,11 +65,12 @@ export function mountWorkspace(parent: HTMLElement, options: MapStudioOptions): 
     if (artFrame || !modal.open) return;
     artFrame = requestAnimationFrame(() => {
       artFrame = 0;
-      if (modal.open) refreshArtwork();
+      if (modal.open) surface.refreshArtwork();
     });
   });
   const texture = options.texture ?? localArt!.texture;
-  const surface: PlanSurface = new PlanSurface(canvas, texture, label => { part("zoom").textContent = label; });
+  const surface = new PlanSurface(canvas, texture, label => { part("zoom").textContent = label; },
+    { refreshSample, clearHover });
   const visible = new Set<Guide>(["rooms"]);
   const empty = part("empty");
 
@@ -145,10 +146,14 @@ export function mountWorkspace(parent: HTMLElement, options: MapStudioOptions): 
   }
   part("drawer").onclick = () => drawer(!modal.classList.contains("ms-expanded"));
 
-  function setMode(next: typeof mode) {
-    mode = next;
+  function clearHover() {
     hovered = undefined;
     hoverTile = undefined;
+  }
+
+  function setMode(next: typeof mode) {
+    mode = next;
+    clearHover();
     ghost = undefined;
     drag = undefined;
     blocked = null;
@@ -183,10 +188,10 @@ export function mountWorkspace(parent: HTMLElement, options: MapStudioOptions): 
     }
   }
 
-  function refreshArtwork() {
-    surface.refreshArtwork();
+  function refreshSample() {
+    if (!selected || destroyed) return;
     const sample = part("inspector").querySelector("canvas");
-    if (selected && sample) surface.sample(sample, selected);
+    if (sample) surface.sample(sample, selected);
   }
 
   function select(item?: Item, point?: TilePos) {
@@ -963,7 +968,7 @@ export function mountWorkspace(parent: HTMLElement, options: MapStudioOptions): 
     get isOpen() { return modal.open; },
     get dirty() { return doc?.dirty ?? false; },
     exportCopy,
-    refreshArtwork() { if (modal.open) refreshArtwork(); },
+    refreshArtwork() { if (modal.open) surface.refreshArtwork(); },
     open() {
       if (destroyed || modal.open) return;
       modal.showModal();

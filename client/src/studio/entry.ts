@@ -37,6 +37,7 @@ export function bootStudio(): void {
   const status = document.createElement("p");
   status.className = "login-subtitle";
   status.setAttribute("role", "status");
+  status.tabIndex = -1;
   const actions = document.createElement("div");
   actions.className = "login-form";
   card.append(brand, title, status, actions);
@@ -46,6 +47,7 @@ export function bootStudio(): void {
   let gate: ManagementAccess | undefined;
   let token: string | null = null;
   let reopen = true;
+  let pendingFocus: string | undefined;
 
   const button = (label: string, action: () => void, secondary = false) => {
     const el = document.createElement("button");
@@ -57,6 +59,7 @@ export function bootStudio(): void {
   };
 
   function clear() {
+    pendingFocus = undefined;
     gate?.dispose();
     gate = undefined;
     editor?.destroy();
@@ -74,6 +77,24 @@ export function bootStudio(): void {
   }
 
   function show(state: AccessState) {
+    const active = document.activeElement;
+    const focused = active === status ? pendingFocus :
+      active?.parentElement === actions ? active.textContent : undefined;
+    pendingFocus = undefined;
+    render(state);
+    // Only follow a replaced action. Leave the editor or a new focus choice
+    // alone, including when a background check finishes.
+    if (!focused || (document.activeElement !== document.body && document.activeElement !== status)) return;
+    const buttons = Array.from(actions.querySelectorAll("button"));
+    const same = buttons.find(button => button.textContent === focused);
+    if (!same && state.kind === "checking") {
+      // Keep repeated Enter away from the office and sign-out actions.
+      pendingFocus = focused;
+      status.focus();
+    } else (same ?? buttons[0])?.focus();
+  }
+
+  function render(state: AccessState) {
     card.dataset.access = state.kind;
     status.textContent = messages[state.kind];
     actions.replaceChildren();

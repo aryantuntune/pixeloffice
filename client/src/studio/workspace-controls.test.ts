@@ -5,6 +5,7 @@ import { mountWorkspace } from "./workspace";
 import { HttpDraftStore } from "./draft-http";
 
 let studio: ReturnType<typeof mountWorkspace>;
+const texture = vi.fn<() => HTMLCanvasElement | null>();
 const plan = buildDefaultBuilding();
 const active = {
   storeId: "482df86e-b246-40ab-a7cf-b44598b8f6e6", id: plan.id, building: plan,
@@ -30,8 +31,9 @@ beforeEach(async () => {
   vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
   vi.spyOn(HttpDraftStore.prototype, "active").mockResolvedValue(active);
   vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("Unexpected request")));
+  texture.mockReset().mockReturnValue(null);
   studio = mountWorkspace(document.body, {
-    storage: { base: "", token: null }, texture: () => null, onOpenChange: vi.fn(),
+    storage: { base: "", token: null }, texture, onOpenChange: vi.fn(),
   });
   studio.open();
   await vi.waitFor(() => expect(part("state").textContent).toBe("Live v1"));
@@ -107,6 +109,41 @@ it("selects the exact desk and seat, keeps Delete outside the coordinate form an
   expect(part("drawer").getAttribute("aria-label")).toBe("Inspector");
   expect(details.querySelector("h2")?.textContent).toBe(floor.selectedOptions[0].text);
   expect(details.querySelector(".ms-remove")).toBeNull();
+  expect(studio.dirty).toBe(false);
+});
+
+it("recovers only the current inspector sample when the floor bitmap returns", () => {
+  const contexts = vi.mocked(HTMLCanvasElement.prototype.getContext);
+  const base = contexts.mock.contexts[0] as HTMLCanvasElement;
+  const drawImage = vi.fn();
+  contexts.mockReturnValue({ drawImage, fillRect: vi.fn() } as unknown as CanvasRenderingContext2D);
+  texture.mockReturnValue(document.createElement("canvas"));
+  const floor = part<HTMLSelectElement>("floor");
+  floor.value = "floor-2";
+  floor.dispatchEvent(new Event("change"));
+  const items = part<HTMLSelectElement>("items");
+  const pick = (name: string) => {
+    items.selectedIndex = Array.from(items.options).findIndex(o => o.text.startsWith(name));
+    items.dispatchEvent(new Event("change"));
+    return find<HTMLCanvasElement>(".ms-selection canvas");
+  };
+  base.dispatchEvent(new Event("contextlost"));
+  const replaced = pick("Engineering desk");
+  const current = pick("Design desk");
+  expect(current.hidden).toBe(true);
+  base.dispatchEvent(new Event("contextrestored"));
+  expect(current.hidden).toBe(false);
+  expect(replaced.hidden).toBe(true);
+  expect(contexts.mock.contexts.filter(c => c === current)).toHaveLength(1);
+  expect(drawImage.mock.calls.filter(([source]) => source === base)).toHaveLength(1);
+
+  base.dispatchEvent(new Event("contextlost"));
+  floor.value = "floor-1";
+  floor.dispatchEvent(new Event("change"));
+  contexts.mockClear();
+  base.dispatchEvent(new Event("contextrestored"));
+  expect(contexts.mock.contexts).not.toContain(current);
+  expect(document.querySelector(".ms-selection canvas")).toBeNull();
   expect(studio.dirty).toBe(false);
 });
 

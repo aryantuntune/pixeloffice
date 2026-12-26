@@ -174,6 +174,15 @@ function walkLink(c: CanvasRenderingContext2D, link: Portal, tile: number) {
   }
 }
 
+/** Keep a desk and its recorded seat together in both the plan and its sample. */
+function footprint(item: Item): Box {
+  const x = Math.min(item.x, item.seat?.x ?? item.x);
+  const y = Math.min(item.y, item.seat?.y ?? item.y);
+  const w = Math.max(item.x + item.w, (item.seat?.x ?? item.x) + 1) - x;
+  const h = Math.max(item.y + item.h, (item.seat?.y ?? item.y) + 1) - y;
+  return { x, y, w, h };
+}
+
 export class PlanSurface {
   private readonly base = document.createElement("canvas");
   private readonly observer: ResizeObserver;
@@ -183,6 +192,7 @@ export class PlanSurface {
   private readonly onBaseLost = () => {
     this.baseLost = true;
     this.baseReady = false;
+    this.events.refreshSample?.();
   };
   private readonly onBaseRestored = () => {
     this.baseLost = false;
@@ -207,6 +217,7 @@ export class PlanSurface {
     readonly canvas: HTMLCanvasElement,
     private readonly texture: Sprite,
     private readonly reportScale: (label: string) => void,
+    private readonly events: { refreshSample?(): void; clearHover?(): void } = {},
   ) {
     this.base.addEventListener("contextlost", this.onBaseLost);
     this.base.addEventListener("contextrestored", this.onBaseRestored);
@@ -214,7 +225,10 @@ export class PlanSurface {
       if (!canvas.clientWidth || !canvas.clientHeight) return;
       this.followMarker = true;
       if (this.fitted) this.fit();
-      else this.pan(0, 0);
+      else {
+        this.pan(0, 0);
+        this.frameEdit();
+      }
     });
     this.observer.observe(canvas);
   }
@@ -265,6 +279,7 @@ export class PlanSurface {
     if (!this.floor) return;
     this.repaint(this.floor);
     this.refresh();
+    this.events.refreshSample?.();
   }
 
   /** Reuse the actual floor composite for the inspector. Include a desk's
@@ -274,10 +289,7 @@ export class PlanSurface {
     if (!this.baseReady || item.floor !== this.floor) return;
     const c = target.getContext("2d");
     if (!c) return;
-    const left = Math.min(item.x, item.seat?.x ?? item.x);
-    const top = Math.min(item.y, item.seat?.y ?? item.y);
-    const width = Math.max(item.x + item.w, (item.seat?.x ?? item.x) + 1) - left;
-    const height = Math.max(item.y + item.h, (item.seat?.y ?? item.y) + 1) - top;
+    const { x: left, y: top, w: width, h: height } = footprint(item);
     const tile = this.base.width / this.floor.width;
     const side = Math.max(width, height) + .5;
     const x = (left + (width - side) / 2) * tile;
@@ -309,7 +321,7 @@ export class PlanSurface {
     this.top = Math.round(Math.min(spare / 2, Math.max(2, spare - reserve)));
     this.fitted = true;
     this.followMarker = true;
-    this.refresh();
+    this.transformed();
   }
 
   zoom(inward: boolean, x = this.canvas.clientWidth / 2, y = this.canvas.clientHeight / 2) {
@@ -328,7 +340,31 @@ export class PlanSurface {
     this.left = limit(this.left + dx, this.floor.width * this.tile, this.canvas.clientWidth);
     this.top = limit(this.top + dy, this.floor.height * this.tile, this.canvas.clientHeight);
     this.fitted = false;
-    this.refresh();
+    this.transformed();
+  }
+
+  private transformed() {
+    // The pointer can still be stationary while a different item moves under it.
+    this.events.clearHover?.();
+    this.refresh({ ...this.overlay, hovered: undefined });
+  }
+
+  /** ResizeObserver sees the settled drawer bounds. Keep manual zoom and
+   * pan unless they would clip the current edit. Oversized rooms use the
+   * chosen tile, and an in-progress move takes priority over its origin. */
+  private frameEdit() {
+    const { marker, ghost, selected, cursor } = this.overlay;
+    const item = ghost ?? selected;
+    const point = ghost ?? cursor ?? selected;
+    if (marker || !point || (item && item.floor !== this.floor)) return;
+    const { clientWidth: w, clientHeight: h } = this.canvas;
+    const t = this.tile;
+    const box = item && footprint(item);
+    const target = box && box.w * t <= w && box.h * t <= h ? box : { ...point, w: 1, h: 1 };
+    const x = this.left + target.x * t, y = this.top + target.y * t;
+    if (x < 0 || y < 0 || x + target.w * t > w || y + target.h * t > h) {
+      this.pan((w - target.w * t) / 2 - x, (h - target.h * t) / 2 - y);
+    }
   }
 
   reveal(p: TilePos) {
