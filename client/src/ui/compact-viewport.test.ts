@@ -253,6 +253,58 @@ describe("compact viewport session ownership",()=>{
     }finally{handle.destroy();settings.destroy();style.remove()}
   });
 
+  it("lets movement keys reach the game after using the compact eye without taking native controls",()=>{
+    const settings=mountSettings(hud,{onZoom:vi.fn(),onReducedMotion:vi.fn(),onHideNpcs:vi.fn(),
+      onShowTour:vi.fn(),onLocationSync:vi.fn(),onLocationRequest:vi.fn()});
+    const eye=hud.querySelector<HTMLButtonElement>(".hud-toggle-btn")!;
+    const gear=hud.querySelector<HTMLButtonElement>('button[aria-label="Settings"]')!;
+    const slider=hud.querySelector<HTMLInputElement>(".settings-slider")!;
+    const keys:string[]=[];
+    hud.addEventListener("keydown",event=>keys.push(event.key));
+    const press=(el:HTMLElement,key:string)=>el.dispatchEvent(new KeyboardEvent("keydown",{key,bubbles:true}));
+    try {
+      eye.focus();
+      press(eye,"ArrowLeft");
+      expect(keys).toEqual([]); // desktop keyboard behavior stays unchanged
+      hud.classList.add("compact-office");
+      eye.click();
+      expect(document.activeElement).toBe(eye);
+      press(eye,"ArrowLeft"); press(eye,"a"); press(eye," "); press(eye,"Enter");
+      expect(keys).toEqual(["ArrowLeft","a"]);
+      eye.click();
+      press(eye,"ArrowRight");
+      gear.click();
+      press(gear,"ArrowDown"); press(slider,"ArrowLeft"); press(slider,"w");
+      expect(keys).toEqual(["ArrowLeft","a","ArrowRight"]);
+      gear.click();
+      press(gear,"W"); press(gear," ");
+      expect(keys).toEqual(["ArrowLeft","a","ArrowRight","W"]);
+    } finally {settings.destroy()}
+  });
+
+  it("keeps the send hint readable on a narrow display without disturbing a chat draft",async()=>{
+    const chat=child("hud-chat",()=>rect(8,460,204,540));
+    const field=document.createElement("input");
+    field.className="hud-chat-input";
+    field.placeholder="Say something… (Enter to send)";
+    field.value="unsent";
+    chat.append(field);
+    let width=196;
+    Object.defineProperty(field,"clientWidth",{get:()=>width});
+    dimensionsLike(320,568);
+    sessions.push(mountCompactViewport(hud,game,{resizeGame:vi.fn(),onInputLock:vi.fn()}));
+    expect(field.placeholder).toBe("Chat (Enter to send)");
+    width=266;
+    dimensionsLike(390,844);
+    await vi.waitFor(()=>expect(field.placeholder).toBe("Say something… (Enter to send)"));
+    width=196;
+    dimensionsLike(320,568);
+    await vi.waitFor(()=>expect(field.placeholder).toBe("Chat (Enter to send)"));
+    sessions[0].destroy();
+    expect(field.placeholder).toBe("Say something… (Enter to send)");
+    expect(field.value).toBe("unsent");
+  });
+
   it("disables the exact compact HUD glide transition on measured controls, but not desktop",()=>{
     // JSDOM has no layout/animation clock; apply this exact CSS rule to actual
     // DOM nodes and check the cascade against a pre-existing decorative glide.

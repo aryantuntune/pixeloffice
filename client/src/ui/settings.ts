@@ -218,6 +218,12 @@ export function mountSettings(parent: HTMLElement, cb: SettingsCallbacks): Setti
   // Phaser globally captures Space and arrow keys. Let native checkboxes,
   // buttons and sliders handle those keys while Settings has focus.
   wrap.addEventListener("keydown", event => {
+    // A tap on the compact recovery eye leaves focus on the button. Once
+    // Settings closes, allow walking without requiring a second tap. Keep
+    // focus, Enter and Space on the button, and all slider input local.
+    if (pop.hidden && parent.classList.contains("compact-office") &&
+        (event.target === toggleBtn || event.target === trigger) &&
+        /^(ArrowUp|ArrowDown|ArrowLeft|ArrowRight|[wasd])$/i.test(event.key)) return;
     if (event.key !== "Escape") event.stopPropagation();
   });
   wrap.addEventListener("keyup", event => {
