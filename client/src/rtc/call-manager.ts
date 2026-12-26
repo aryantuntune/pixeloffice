@@ -5,6 +5,11 @@ import { stopTracks, type MediaOwner, type MediaTransport } from "./transport";
 const SETUP_LIMIT_MS = 45_000;
 const EARLY_LIMIT = 64;
 
+export interface SwitchSettings {
+  readonly mic: boolean;
+  readonly cam: boolean;
+}
+
 export interface CallManagerEvents {
   onRemoteStream(peerId: string, stream: MediaStream): void;
   onRemoteGone(peerId: string): void;
@@ -86,13 +91,17 @@ export class CallManager {
     if (this.active === a) this.deps.events.onMediaState({ mic: this.isMicEnabled(), cam: this.isCamEnabled() });
   }
 
-  async join(callId: string, kind: RtcCallKind, membership?: string): Promise<void> {
+  async join(callId: string, kind: RtcCallKind, membership?: string, source?: SwitchSettings): Promise<void> {
     if (this.active?.callId === callId && this.active.membership === membership) return;
+    // Prefer the live controls. If the previous transport already ended,
+    // keep the submitted Switch choices instead of reading another tab's settings.
+    const mic = this.active?.mic ?? source?.mic ?? preference("mic");
+    const cam = kind === "video" && (this.active?.cam ?? source?.cam ?? preference("camera"));
     this.leave();
     const a: Attempt = {
       callId, membership, kind, self: this.deps.selfId(), controller: new AbortController(),
       roster: new Map(), hasRoster: false, early: [], ready: false,
-      mic: preference("mic"), cam: kind === "video" && preference("camera"),
+      mic, cam,
     };
     this.active = a;
     a.timeout = setTimeout(() => this.fail(a, "Call setup timed out. Please try again."), SETUP_LIMIT_MS);

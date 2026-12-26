@@ -259,8 +259,8 @@ describe("publication with real office rooms", () => {
       [c.client.sessionId, d.client.sessionId]).updated[0];
     expect(firstCall).toBeTruthy(); expect(secondCall).toBeTruthy();
     expect(firstCall).not.toBe(secondCall);
-    first["calls"].answer(b.client.sessionId, firstCall, "accept");
-    second["calls"].answer(d.client.sessionId, secondCall, "accept");
+    first["calls"].join(b.client.sessionId, firstCall);
+    second["calls"].join(d.client.sessionId, secondCall);
     expect(container.calls.roomDestinations()).toEqual([
       { floorId: floor.id, areaName: oldName }, { floorId: floor.id, areaName: oldName },
     ]);

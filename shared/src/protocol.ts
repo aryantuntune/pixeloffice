@@ -55,6 +55,8 @@ export const C2S = {
   CALL_START_ROOM: "call-start-room",
   /** Leave a call (or cancel a ring you started). */
   CALL_LEAVE: "call-leave",
+  /** Reconcile this socket’s own outstanding invitations on page restoration. */
+  CALL_OFFERS: "call-offers",
   /**
    * Opaque WebRTC SIGNALING (SDP offer/answer + ICE candidates) relayed to one
    * co-located peer. The `data` blob is opaque to the server — media never
@@ -177,6 +179,7 @@ export const S2C = {
   /** The roster of the call you are in changed (see CallStateS2C). */
   CALL_STATE: "call-state",
   CALL_DECISION: "call-decision",
+  CALL_OFFERS: "call-offers",
   /** A call you were in / invited to is over for you (see CallEndedS2C). */
   CALL_ENDED: "call-ended",
   /** The meeting room you are standing in: who is here + any open room call. */
@@ -293,6 +296,8 @@ export interface OfficeIntegrationCapabilities {
 }
 
 export interface WelcomePayload {
+  /** Server enforces explicit admission, including on the first page. */
+  explicitCalls?: true;
   /** Sent only to this connection. Admin REST routes still authorize every request. */
   canManageOffice?: boolean;
   /** Eligibility for copying one's own provider ID. Only in this user's welcome. */
@@ -516,6 +521,8 @@ export interface CallDecisionS2C {
 }
 
 export interface CallInviteC2S extends CallCommand {
+  /** Start while idle or invite into the exact current admission. */
+  intent?: "start" | "invite";
   /** Target player's sessionId (any floor, must be a human). */
   to: string;
   kind: RtcCallKind;
@@ -525,20 +532,26 @@ export interface CallInviteC2S extends CallCommand {
  * accept — take the call (only valid when you are not already in one)
  * reject — decline
  * switch — leave your current call, then take this one
- * merge  — fold this call's people into the call you are already in
+ * merge  — legacy value, always rejected without changing either call
  */
 export type CallAnswer = "accept" | "reject" | "switch" | "merge";
 
 export interface CallAnswerC2S extends CallCommand {
   callId: string;
   answer: CallAnswer;
+  offerId?: string;
+  rosterRevision?: number;
+  kind?: RtcCallKind;
 }
 
 export interface CallJoinC2S extends CallCommand {
   callId: string;
+  kind?: RtcCallKind;
+  rosterRevision?: number;
 }
 
 export interface CallStartRoomC2S extends CallCommand {
+  floorId?: string;
   /** Meeting-room area name the sender is standing in. */
   roomName: string;
   kind: RtcCallKind;
@@ -549,7 +562,29 @@ export interface CallLeaveC2S {
   membership?: string;
 }
 
+export interface CallOffersC2S {
+  pageGeneration: number;
+}
+
+export interface CallOffersS2C extends CallOffersC2S {
+  sequence: number;
+  offers: CallRingS2C[];
+  /** A restored page must retire an unseen seat, never automatically use it. */
+  current?: { callId: string; membership: string };
+}
+
+/** Shared upper bound on visible, actionable offers for one connection. */
+export const MAX_CALL_OFFERS = 4;
+
 export interface CallRingS2C {
+  /** Suppress messages queued before the recipient's latest restoration. */
+  pageGeneration?: number;
+  /** Recipient-private. Audience changes invalidate the previous revision. */
+  offerId?: string;
+  rosterRevision?: number;
+  /** Lifetime left on the server clock at delivery, also on restore. */
+  remainingMs?: number;
+  sequence?: number;
   callId: string;
   from: string;
   fromName: string;
@@ -574,6 +609,8 @@ export interface CallStateS2C extends CallPage {
 export type CallEndReason = "left" | "rejected" | "cancelled" | "empty";
 
 export interface CallEndedS2C {
+  offerId?: string;
+  expired?: boolean;
   callId: string;
   sequence?: number;
   membership?: string;
@@ -585,6 +622,10 @@ export interface CallEndedS2C {
  * `roomName: null` means "not in a meeting room" and clears the client's card.
  */
 export interface RoomCallS2C {
+  /** Ordered only within this receiving connection, including room clears. */
+  sequence?: number;
+  /** Actual admitted audience at rosterRevision. Never contains seat stamps or pending recipients. */
+  participants?: Array<Pick<CallParticipantInfo, "name" | "sessionId">>;
   roomName: string | null;
   floorId: string | null;
   /** Humans currently standing in that room, including the recipient. */
@@ -592,6 +633,7 @@ export interface RoomCallS2C {
   /** The open call bound to this room, or null when nobody started one. */
   callId: string | null;
   kind?: RtcCallKind;
+  rosterRevision?: number;
   /** True when the recipient is already a participant of `callId`. */
   joined: boolean;
 }

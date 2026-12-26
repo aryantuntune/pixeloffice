@@ -1,0 +1,124 @@
+/* A changed room choice returns keyboard focus to context, never to its replacement. */
+.room-call-closed {
+  margin-left: 8px;
+  color: var(--c-text);
+  text-transform: none;
+  letter-spacing: normal;
+  font-size: 12px;
+}
+.room-call-closed:focus-visible,
+.hud-room-call [tabindex="-1"]:focus-visible,
+.hud-room-call .room-call-btn:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
+
+/* Invitations live independently of the draggable media dock. */
+.call-invitations {
+  position: fixed;
+  z-index: 59;
+  left: 50%;
+  transform: translateX(-50%);
+  bottom: max(84px, calc(var(--office-chat-height, 48px) + 24px));
+  display: grid;
+  gap: 8px;
+  width: min(390px, calc(100vw - 24px));
+  max-height: calc(100dvh - 200px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  pointer-events: auto;
+  color: var(--c-text);
+}
+.call-invitations:empty { display: none; }
+.hud-room-call .room-call-audience {
+  display: grid;
+  gap: 4px;
+  padding: 8px 0;
+  border-top: 1px solid var(--border-soft);
+  font-size: 12px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+.hud-room-call .room-call-audience strong { color: #96debc; }
+.hud-room-call .room-call-audience [role="status"] { color: #ffdd9d; }
+.call-offer-recovery {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: #172438;
+  padding: 10px 12px;
+  font-size: 13px;
+}
+.call-invitations .call-offer-retry { background: #2459b4; }
+.call-invitations.is-busy {
+  top: max(88px, env(safe-area-inset-top));
+  bottom: auto;
+  max-height: min(44dvh, calc(100dvh - 230px));
+}
+.call-invitations .call-ring {
+  min-width: 0;
+  gap: 5px;
+  background: linear-gradient(180deg, #202c3e, #111925);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .08);
+  overflow-wrap: anywhere;
+}
+.call-invitations .call-ring-title { font-size: 15px; }
+.call-invitations .call-ring-audience { color: #96debc; font-size: 13px; font-weight: 600; }
+.call-invitations .call-ring-sub { color: #d6dfec; font-size: 13px; }
+.call-invitations .call-ring-note { color: #ffdd9d; font-size: 12px; line-height: 1.4; }
+.call-invitations .call-ring-btns { flex-wrap: wrap; }
+.call-invitations .call-btn {
+  min-height: 42px;
+  padding: 8px;
+  line-height: 1.2;
+  white-space: normal;
+}
+.call-choice-status {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  clip-path: inset(50%);
+  overflow: hidden;
+}
+/* A keyboard dismissal can precede a pointer choice. Never move a card
+   between pointer-down (when this status blurs) and the click. */
+.call-choice-status:focus-visible ~ .call-ring,
+.call-choice-status:focus-visible ~ .call-offer-recovery {
+  outline: 2px solid #fff;
+  outline-offset: -2px;
+}
+.call-choice-status:focus-visible:only-child {
+  position: static;
+  width: auto;
+  height: auto;
+  clip-path: none;
+  padding: 8px;
+  background: #172438;
+  font-size: 13px;
+}
+.call-invitations .call-ring-title:focus-visible,
+.call-invitations .call-btn:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
+.call-invitations .call-btn:disabled { opacity: .6; cursor: default; }
+.call-invitations.is-busy .call-btn-reject {
+  background: #293850;
+  border-color: #546781;
+  color: #f4f8ff;
+  box-shadow: none;
+}
+.call-invitations .call-btn-switch { background: #2459b4; }
+.call-invitations:not(.is-busy) .call-btn-reject { background: #a83740; }
+@media (min-height: 461px) and (max-height: 620px) {
+  .call-invitations.is-busy {
+    top: max(52px, env(safe-area-inset-top));
+    max-height: max(150px, calc(100dvh - 378px));
+  }
+}
+@media (max-height: 460px) {
+  .call-invitations,
+  .call-invitations.is-busy {
+    top: 48px;
+    bottom: auto;
+    max-height: calc(100dvh - 154px);
+  }
+}
