@@ -20,6 +20,7 @@ export interface PairedTables {
   seat(sessionId: string): string | undefined;
   join(station: PairedStation, player: GamePlayer, now: number): TableChange | null;
   leave(sessionId: string, id: string): TableChange | null;
+  /** Null means no action. A paddle change is accepted before its next frame. */
   input(sessionId: string, payload: GameInputPayload, budget?: "control" | "release"): { update?: TableChange } | null;
   tick(now: number): TableChange[];
   clear(): void;
