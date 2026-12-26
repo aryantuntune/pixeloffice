@@ -134,15 +134,18 @@ export function createLogin(opts: LoginOptions): LoginHandle {
     const viewport = window.visualViewport;
     const visible = viewport?.scale === 1 ? viewport : null;
     const height = visible?.height ?? window.innerHeight;
-    // Remember keyboard ownership before the height change hides a link.
+    // Apply both breakpoints here. A width media query can hide the focused
+    // Home link and blur it before the browser delivers the resize event.
     const focused = document.activeElement;
+    const narrow = window.innerWidth <= 760;
     const short = height <= 480;
+    root.classList.toggle("po-narrow-entry", narrow);
     root.classList.toggle("po-short-entry", short);
     root.style.setProperty("--po-entry-height", height + "px");
     root.style.top = (visible?.offsetTop ?? 0) + "px";
     if (focused === desktopBrand || focused === mobileBrand) {
       // Width can keep the compact link visible when the keyboard closes.
-      const home = short || getComputedStyle(illustration).display === "none" ? mobileBrand : desktopBrand;
+      const home = short || narrow ? mobileBrand : desktopBrand;
       if (home !== focused) home.focus({ preventScroll: true });
     }
     if (!viewport || visible) revealFocus();

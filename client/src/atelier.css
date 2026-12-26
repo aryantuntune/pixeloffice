@@ -107,10 +107,11 @@
  .po-guides{grid-template-columns:1fr;gap:21px}.po-guides p{max-width:60ch}
  .po-workshop{grid-template-columns:1fr;padding-block:25px}.po-workshop h2{max-width:none}.po-nav{min-height:62px}
  .po-nav-link{display:none}.po-nav-studio{display:inline-block}.po-nav-studio span{display:none}.po-foot{gap:14px}
- .po-entry-frame{display:block;max-width:440px}.po-entry-art{display:none}
- .po-mobile-brand{display:inline-flex;align-self:start;margin-bottom:28px;font-size:20px}
- #login-root.po-entry-login .login-card{padding:24px}
 }
+.po-narrow-entry .po-entry-frame{display:block;max-width:440px}
+.po-narrow-entry .po-entry-art{display:none}
+.po-narrow-entry .po-mobile-brand{display:inline-flex;align-self:start;margin-bottom:28px;font-size:20px}
+#login-root.po-narrow-entry .login-card{padding:24px}
 @media(max-width:420px){.po-wrap{width:calc(100% - 36px)}.po-intro h1{font-size:clamp(43px,12vw,50px)}.po-plate figcaption{font-size:9px}.po-foot>span{flex-basis:100%}#login-root.po-entry-login{padding:12px}#login-root.po-entry-login .login-card{padding:20px;max-height:calc(var(--po-entry-height,100dvh) - 28px)}}
 
 /* Keep the wordmark, prompt and first action together on short screens.

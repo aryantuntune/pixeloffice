@@ -99,6 +99,41 @@ describe("office entry", () => {
     expect(document.activeElement).toBe(home);
   });
 
+  it("keeps the same Home destination across width and height breakpoints", async () => {
+    vi.stubGlobal("innerWidth", 761);
+    const viewport = Object.assign(new EventTarget(), { height: 844, offsetTop: 0, scale: 1 });
+    vi.stubGlobal("visualViewport", viewport);
+    const { parent, login, request, onSubmit } = mount(false);
+    await vi.waitFor(() => expect(parent.querySelector("form")).not.toBeNull());
+    const home = parent.querySelector<HTMLAnchorElement>(".po-entry-art a")!;
+    const compact = parent.querySelector<HTMLAnchorElement>(".po-mobile-brand")!;
+    const other = parent.querySelector<HTMLAnchorElement>(".login-destination")!;
+    const resize = (width: number, height: number) => {
+      vi.stubGlobal("innerWidth", width);
+      viewport.height = height;
+      window.dispatchEvent(new Event("resize"));
+      expect(parent.classList.contains("po-narrow-entry")).toBe(width <= 760);
+    };
+
+    home.focus();
+    resize(760, 844);
+    expect(document.activeElement).toBe(compact);
+    resize(760, 420);
+    resize(761, 420);
+    expect(document.activeElement).toBe(compact);
+    resize(761, 844);
+    expect(document.activeElement).toBe(home);
+    resize(390, 360);
+    resize(390, 844);
+    expect(document.activeElement).toBe(compact);
+    other.focus();
+    resize(1200, 900);
+    expect(document.activeElement).toBe(other);
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(onSubmit).not.toHaveBeenCalled();
+    login.hide();
+  });
+
   it("keeps direct greytHR guidance focused on its office link after a resize", async () => {
     const viewport = Object.assign(new EventTarget(), { height: 568, offsetTop: 0, scale: 1 });
     vi.stubGlobal("visualViewport", viewport);
