@@ -703,7 +703,8 @@
 .ms-shell .ms-drafts h3 { color: var(--ink); margin-top: 18px; font: 650 16px/1.3 var(--po-font); text-transform: none; letter-spacing: -.015em; }
 .ms-shell .ms-drafts p { color: var(--secondary); margin-top: 7px; line-height: 1.45; font-size: 13px; }
 .ms-shell .ms-drafts .ms-temporary { margin: 16px 0 12px; padding: 10px 12px; border-radius: 7px; background: #faedd0; color: #724116; }
-.ms-shell .ms-drafts .ms-plan-id { font-size: 12px; user-select: text; white-space: pre-wrap; }
+.ms-shell .ms-drafts .ms-choice { white-space: pre-wrap; user-select: text; }
+.ms-shell .ms-drafts .ms-plan-id { font-size: 12px; }
 .ms-draft-row label { min-width: min(100%, 150px); flex: 1; }
 .ms-shell .ms-drafts label { color: var(--secondary); font: inherit; font-size: 13px; }
 /* A block select can make WebKit scroll the entire dialog sideways by the
