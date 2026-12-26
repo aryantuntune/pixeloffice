@@ -701,8 +701,12 @@ export class GoogleCalendarAdapter implements CalendarAdapter {
     try {
       parent?.check();
       const res = await request.wait(() => this.fetchImpl(url, { ...init, signal: request.signal } as never));
-      const body = res.ok || parseFailure ? await request.wait(() => res.json()) : undefined;
+      const readBody = res.ok || parseFailure;
+      const body = readBody ? await request.wait(() => res.json()) : undefined;
       parent?.check();
+      // Fetch resolves at headers. Abort only the discarded events response
+      // before releasing its deadline or starting a 401 retry.
+      if (!readBody) request.cancel();
       return { ok: res.ok, status: res.status, body };
     } finally {
       request.close();
