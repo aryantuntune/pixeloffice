@@ -197,6 +197,20 @@ describe("real pg client TLS handshake with a disposable local PostgreSQL-protoc
       expect(f.count()).toBe(1);
     } finally { await f.close(); }
   }, 12000);
+  it("keeps repeated runtime health failures silent while ordinary startup health retains its fixed diagnostic", async () => {
+    const f = await endpoint(null);
+    const db = Database.fromEnv({ ...enterprise, DATABASE_URL: f.url, DATABASE_SSL_CA_FILE: ca })!;
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      expect(await db.health(false)).toBe(false);
+      expect(await db.health(false)).toBe(false);
+      expect(log).not.toHaveBeenCalled();
+      expect(await db.health()).toBe(false);
+      expect(log).toHaveBeenCalledOnce();
+      expect(log.mock.calls[0][0]).toContain("postgres.health_failed");
+      expect(log.mock.calls[0][0]).not.toContain(f.url);
+    } finally { log.mockRestore(); await db.end(); await f.close(); }
+  });
   it("refuses connection failure instead of returning a temporary enterprise profile", async () => {
     const f = await endpoint(null);
     try {

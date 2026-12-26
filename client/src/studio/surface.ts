@@ -2,6 +2,7 @@ import {
   FloorNavigation, TILE, type Floor, type Furniture, type Portal, type TilePos,
 } from "@pixeloffice/shared";
 import { floorKeys, floorTiles } from "../game/floor-tiles";
+import { wallFinish } from "../game/wall-faces";
 import { TEX } from "../game/textures";
 import { canPaintVariant, paintFurniture } from "../game/furniture-art";
 import { availablePiece, furniturePlan, nativeFrame, type FurniturePiece } from "../game/furniture-plan";
@@ -127,10 +128,10 @@ function paintBase(
       images.set(frame.key, art);
     }
     for (const piece of pieces) if (piece.ground) place(piece);
+    const finish = wallFinish(floor);
     for (const { x, y } of floor.walls) {
       if (tiles && !tiles.has(y * width + x)) continue;
-      const window = y === 0 && x > 1 && x < width - 2 && x * 7 % 3 === 0;
-      draw(window ? TEX.wallWindow : TEX.wall, x, y);
+      draw(finish(x, y), x, y);
     }
     for (const piece of pieces) if (!piece.ground) place(piece);
     return complete;

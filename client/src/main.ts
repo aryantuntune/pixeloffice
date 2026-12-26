@@ -82,6 +82,7 @@ import { mountMinimap, type MinimapHandle } from "./ui/minimap";
 import { mountSettings, readHideNpcs, type SettingsHandle } from "./ui/settings";
 import { mountOnboarding, type OnboardingHandle } from "./ui/onboarding";
 import { OfficeInputLocks } from "./input-locks";
+import { mountCompactViewport } from "./ui/compact-viewport";
 import { createMapStudio } from "./ui/map-studio";
 import { StudioSession } from "./studio/session";
 import { mountCallPanel, type CallPanelHandle } from "./ui/call-panel";
@@ -134,6 +135,7 @@ const login = createLogin({
 // reconnect (fresh sessionId) starts from the server's authoritative truth.
 let game: OfficeGameHandle | null = null;
 let hud: HudHandle | null = null;
+let compactViewport: ReturnType<typeof mountCompactViewport> | null = null;
 let attendance: AttendanceWidgetHandle | null = null;
 let calendarConnect: CalendarConnectHandle | null = null;
 let store: Store | null = null;
@@ -600,6 +602,11 @@ async function boot(
       onOpenChange: open => inputLocks.set("studio", open),
     }),
   );
+  compactViewport = mountCompactViewport(hudRoot, gameRoot, {
+    resizeGame: () => localGame.refreshViewport(),
+    onInputLock: open => inputLocks.set("compactHud", open),
+    onSettled: () => { localHud.fitMenus(); settings?.fitPopup(); },
+  });
   // Re-apply persisted settings to the freshly-built game handle every boot
   // (the game is recreated on each WELCOME, so zoom/motion/NPC must be re-pushed).
   settings.applyToGame();
@@ -804,6 +811,8 @@ function registerBridge(conn: Connection): void {
 
 /** Tear down the per-session game/HUD/store (used on reconnect + on offline). */
 function teardownSession(): void {
+  compactViewport?.destroy();
+  compactViewport = null;
   disposeAdmin();
   inputLocks.detach();
   profileEditor.endSession();

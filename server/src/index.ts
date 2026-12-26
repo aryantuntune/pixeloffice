@@ -50,7 +50,7 @@ import { EnterpriseDatabaseConfigurationError, EnterpriseStorageError } from "./
 const PORT = readPort();
 
 async function main(): Promise<void> {
-  const deployment = createDeploymentReadiness(process.env, container);
+  const deployment = createDeploymentReadiness(process.env, container, () => container.databaseMonitor?.fresh === true);
   const staticPreflightError = enterpriseStaticClientError();
   const errors = [...deployment.preflightErrors];
   if (staticPreflightError) errors.push(staticPreflightError);
@@ -281,7 +281,10 @@ async function main(): Promise<void> {
   gameServer.onShutdown(() => { drained = true; });
   const shutdown = installShutdown({
     layouts: {
-      beginDrain: () => container.layouts.beginDrain(),
+      beginDrain: () => {
+        container.databaseMonitor?.stop();
+        return container.layouts.beginDrain();
+      },
       // If a signal cancelled a pending bind without a terminal event, do
       // not infer that no admission happened from `server.listening`.
       transportDrained: () => drained && binding.settled,
@@ -316,6 +319,9 @@ async function main(): Promise<void> {
     return;
   }
   if (!shutdown.started) {
+    // Never probe after a failed bind or delay startup on another query.
+    // Enterprise admission stays unready until the first fresh response.
+    container.databaseMonitor?.start();
     // Keep the confirmed binding visible without disclosing host addresses.
     console.log(`[PixelOffice] listening on all interfaces, port ${PORT} (ws room "${ROOM_NAME}", REST under /api)`);
   }

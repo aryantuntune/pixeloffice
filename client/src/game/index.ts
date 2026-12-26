@@ -39,6 +39,8 @@ export interface OfficeGameHandle extends FloorRenderer {
    * portals.
    */
   panToNearestPortal(): boolean;
+  /** Refresh parent size/position after responsive HUD bounds change. */
+  refreshViewport(): void;
   /** Set the camera zoom (clamped to ZOOM_MIN..ZOOM_MAX) with a smooth tween. */
   setZoom(zoom: number): void;
   /** Show/hide every NPC avatar (sprite, shadow, tag, badge, bubbles). */
@@ -153,6 +155,11 @@ function makeHandle(game: Phaser.Game, scene: OfficeScene): OfficeGameHandle {
     },
     panToNearestPortal() {
       return scene.apiPanToNearestPortal();
+    },
+    refreshViewport() {
+      // Also refresh when only the parent position changes; pointer mapping
+      // must use the new canvas origin, not the former full-screen offset.
+      if (game.scale.getParentBounds()) game.scale.refresh();
     },
     setZoom(zoom) {
       scene.apiSetZoom(zoom);

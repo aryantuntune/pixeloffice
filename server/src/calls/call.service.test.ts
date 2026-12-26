@@ -96,6 +96,81 @@ describe("CallService", () => {
     expect(surviving?.participants.has("carol")).toBe(true);
   });
 
+  it("merges participants, cancels old and ambiguous dual offers, and keeps an independent valid survivor offer", () => {
+    const survivor = service.invite("first", "actor", "audio").updated[0];
+    service.answer("actor", survivor, "accept");
+    service.invite("first", "dual", "audio");
+    service.invite("first", "retained", "audio");
+    const retired = service.invite("source", "actor", "video").updated[0];
+    service.invite("source", "old-only", "video");
+    service.invite("source", "dual", "video");
+
+    const effect = service.answer("actor", retired, "merge");
+    expect(effect.updated).toEqual([survivor]);
+    expect(effect.ring).toEqual([]);
+    expect(effect.ended).toEqual([
+      { to: "old-only", callId: retired, reason: "cancelled" },
+      { to: "dual", callId: retired, reason: "cancelled" },
+      { to: "dual", callId: survivor, reason: "cancelled" },
+    ]);
+    expect(service.get(retired)).toBeUndefined();
+    const remaining = service.get(survivor)!;
+    expect([...remaining.participants.keys()]).toEqual(["first", "actor", "source"]);
+    expect([...remaining.invites]).toEqual([["retained", "first"]]);
+    expect(service.answer("old-only", retired, "accept").updated).toEqual([]);
+    expect(service.answer("old-only", survivor, "accept").updated).toEqual([]);
+    expect(service.answer("dual", survivor, "accept").updated).toEqual([]);
+    expect(service.answer("retained", survivor, "accept").updated).toEqual([survivor]);
+    expect(remaining.participants.size).toBe(4);
+    expect(remaining.invites.size).toBe(0);
+  });
+
+  it("cancels survivor offers overflowing the merged participant cap in insertion order", () => {
+    const survivor = service.invite("a", "actor", "audio").updated[0];
+    service.answer("actor", survivor, "accept");
+    service.invite("a", "first", "audio");
+    service.invite("a", "last", "audio");
+    const retired = service.invite("c", "actor", "video").updated[0];
+    const effect = service.answer("actor", retired, "merge");
+    expect(effect.ended).toEqual([{ to: "last", callId: survivor, reason: "cancelled" }]);
+    const remaining = service.get(survivor)!;
+    expect([...remaining.invites]).toEqual([["first", "a"]]);
+    expect(remaining.participants.size + remaining.invites.size).toBe(4);
+    expect(service.answer("last", survivor, "accept").updated).toEqual([]);
+    expect(service.answer("first", survivor, "accept").updated).toEqual([survivor]);
+  });
+
+  it("resolves a moved participant's survivor ring without a same-ID cancellation of their new membership", () => {
+    const survivor = service.invite("a", "actor", "audio").updated[0];
+    service.answer("actor", survivor, "accept");
+    service.invite("a", "c", "audio");
+    const retired = service.invite("c", "actor", "video").updated[0];
+    const prior = service.get(retired)!.participants.get("c");
+    const effect = service.answer("actor", retired, "merge");
+    expect(effect.ended).toEqual([]);
+    expect(effect.updated).toEqual([survivor]);
+    expect(service.get(survivor)!.invites.has("c")).toBe(false);
+    expect(service.get(survivor)!.participants.get("c")).toBeDefined();
+    expect(service.get(survivor)!.participants.get("c")).not.toBe(prior);
+    expect(service.leave("c", retired, prior).ended).toEqual([]);
+    expect(service.callOf("c")?.id).toBe(survivor);
+  });
+
+  it("does not retain a survivor offer to an expired invitee during merge", () => {
+    const live = new Set(["a", "actor", "c", "stale"]);
+    let seq = 0;
+    const scoped = new CallService({ eligible: id => live.has(id), newId: () => "merge" + (++seq) });
+    const survivor = scoped.invite("a", "actor", "audio").updated[0];
+    scoped.answer("actor", survivor, "accept");
+    scoped.invite("a", "stale", "audio");
+    const retired = scoped.invite("c", "actor", "audio").updated[0];
+    live.delete("stale");
+    expect(scoped.answer("actor", retired, "merge").ended).toEqual([
+      { to: "stale", callId: survivor, reason: "cancelled" },
+    ]);
+    expect(scoped.get(survivor)!.invites.size).toBe(0);
+  });
+
   it("switches calls when recipient answers with switch", () => {
     // Alice calls Bob (c1) -> Bob accepts
     service.invite("alice", "bob", "audio");
@@ -185,4 +260,101 @@ describe("CallService", () => {
     expect(rejectEffect.notice).toEqual([{ to: "alice", kind: "declined", about: "bob" }]);
     expect(service.get("c1")).toBeUndefined();
   });
+  it.each(["accept", "switch", "merge"] as const)("rechecks a full destination before %s and never retires the prior admission", answer => {
+    const target = service.startRoomCall("host", "floor\0meeting", "audio", ["host", "invitee"]);
+    const targetId = target.updated[0];
+    // Explicit legitimate room joins fill the room after the invitation.
+    for (const id of ["one", "two", "three"]) service.join(id, targetId);
+    const room = service.get(targetId)!;
+    const targetBefore = [...room.participants];
+    let prior: { id: string; membership: string; people: [string, string][] } | undefined;
+    if (answer !== "accept") {
+      const original = service.invite("prior", "invitee", "video").updated[0];
+      service.answer("invitee", original, "accept");
+      const call = service.get(original)!;
+      prior = { id: original, membership: call.participants.get("invitee")!, people: [...call.participants] };
+    }
+    const result = service.answer("invitee", targetId, answer);
+    expect(result.notice).toEqual([{ to: "invitee", kind: "full" }]);
+    expect(result.ended).toEqual([{ to: "invitee", callId: targetId, reason: "cancelled" }]);
+    expect([...room.participants]).toEqual(targetBefore);
+    expect(room.participants.size).toBe(4);
+    expect(room.invites.has("invitee")).toBe(false);
+    if (prior) {
+      expect(service.callOf("invitee")?.id).toBe(prior.id);
+      expect([...service.get(prior.id)!.participants]).toEqual(prior.people);
+      expect(service.callOf("invitee")?.participants.get("invitee")).toBe(prior.membership);
+    } else expect(service.callOf("invitee")).toBeUndefined();
+  });
+
+  it("refuses an over-capacity merge without converting it into a switch", () => {
+    const a = service.invite("first", "actor", "video").updated[0];
+    service.answer("actor", a, "accept");
+    service.invite("first", "third", "video");
+    service.answer("third", a, "accept");
+    const b = service.invite("other", "peer", "audio").updated[0];
+    service.answer("peer", b, "accept");
+    service.invite("other", "actor", "audio");
+    const beforeA = [...service.get(a)!.participants], beforeB = [...service.get(b)!.participants];
+    const effect = service.answer("actor", b, "merge");
+    expect(effect.notice).toEqual([{ to: "actor", kind: "full" }]);
+    expect([...service.get(a)!.participants]).toEqual(beforeA);
+    expect([...service.get(b)!.participants]).toEqual(beforeB);
+    expect(service.callOf("actor")?.id).toBe(a);
+  });
+
+  it("cancels only the ordinary departing sponsor's pending invitations, leaving the healthy group intact", () => {
+    const callId = service.invite("sponsor", "peer1", "audio").updated[0];
+    service.answer("peer1", callId, "accept");
+    service.invite("sponsor", "peer2", "audio"); service.answer("peer2", callId, "accept");
+    service.invite("sponsor", "pending", "audio");
+    const retained = service.get(callId)!.participants.get("peer1");
+    const effect = service.leave("sponsor", callId);
+    expect(effect.ended).toContainEqual({ to: "pending", callId, reason: "cancelled" });
+    expect(service.get(callId)!.participants.get("peer1")).toBe(retained);
+    expect(service.get(callId)!.participants.has("peer2")).toBe(true);
+    expect(service.get(callId)!.invites.has("pending")).toBe(false);
+    expect(service.answer("pending", callId, "accept").updated).toEqual([]);
+    expect(service.invite("peer1", "pending", "audio").ring).toHaveLength(1);
+  });
+
+  it("does not accept an expired sponsor or ineligible recipient before the cleanup sweep", () => {
+    const live = new Set(["sponsor", "peer", "invitee"]);
+    const scoped = new CallService({ eligible: id => live.has(id), newId: () => "local" });
+    scoped.invite("sponsor", "peer", "audio");
+    scoped.answer("peer", "local", "accept");
+    scoped.invite("sponsor", "invitee", "audio");
+    live.delete("sponsor");
+    expect(scoped.answer("invitee", "local", "accept").notice).toEqual([{ to: "invitee", kind: "unavailable" }]);
+    expect(scoped.get("local")!.participants.has("invitee")).toBe(false);
+    expect(scoped.relay("peer", { to: "sponsor", data: {} })).toBeUndefined();
+    live.delete("invitee");
+    expect(scoped.invite("peer", "invitee", "audio").ring).toEqual([]);
+  });
+
+  it("refuses room Join while a destination participant is expired but not swept", () => {
+    const live = new Set(["room-host", "actor", "prior"]);
+    let seq = 0;
+    const scoped = new CallService({ eligible: id => live.has(id), newId: () => "room" + (++seq) });
+    const oldCall = scoped.invite("prior", "actor", "video").updated[0];
+    scoped.answer("actor", oldCall, "accept");
+    const target = scoped.startRoomCall("room-host", "floor\0meeting", "audio", ["room-host", "actor"]).updated[0];
+    const oldMembership = scoped.callOf("actor")!.participants.get("actor");
+    live.delete("room-host");
+    expect(scoped.join("actor", target).notice).toEqual([{ to: "actor", kind: "unavailable" }]);
+    expect(scoped.callOf("actor")?.id).toBe(oldCall);
+    expect(scoped.callOf("actor")?.participants.get("actor")).toBe(oldMembership);
+    expect(scoped.get(target)?.participants.has("actor")).toBe(false);
+  });
+
+  it("rejects an invalid busy Accept instead of silently switching", () => {
+    const a = service.invite("source", "actor", "video").updated[0];
+    service.answer("actor", a, "accept");
+    const old = service.callOf("actor")!.participants.get("actor");
+    const b = service.invite("target", "actor", "audio").updated[0];
+    expect(service.answer("actor", b, "accept").notice).toEqual([{ to: "actor", kind: "unavailable" }]);
+    expect(service.callOf("actor")?.id).toBe(a);
+    expect(service.callOf("actor")?.participants.get("actor")).toBe(old);
+  });
+
 });

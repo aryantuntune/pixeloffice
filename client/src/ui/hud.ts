@@ -7,6 +7,7 @@
 // and forwarded through callbacks (human-agency rule: no auto-actions).
 // ---------------------------------------------------------------------------
 
+import { fitCompactMenu } from "./compact-viewport";
 import {
   type ActiveGame,
   type MeetingInfo,
@@ -145,6 +146,8 @@ export interface HudHandle {
   flashRow(sessionId: string): void;
   /** The DOM node hosting the chat input — emote buttons dock beside it. */
   chatBar(): HTMLElement;
+  /** Refit any visible navigation menu after the HUD settles. */
+  fitMenus(): void;
   /** Tear down: remove the HUD DOM + its timer/global listeners. MUST be called
    *  on reconnect/teardown or the 1s interval and document listener leak. */
   destroy(): void;
@@ -203,12 +206,12 @@ export function createHud(parent: HTMLElement, store: Store, cb: HudCallbacks): 
 
   function fitFloorMenu() {
     if (floorMenu.hidden) return;
+    if (fitCompactMenu(parent,floorWidget,floorMenu,304)) return;
     const anchor = floorWidget.getBoundingClientRect();
     const shift = Math.min(0, window.innerWidth - 12 - anchor.left - floorMenu.offsetWidth);
     floorMenu.style.left = Math.max(12 - anchor.left, shift) + "px";
     floorMenu.style.maxHeight = Math.min(420, Math.max(72, window.innerHeight - anchor.bottom - 20)) + "px";
   }
-  window.addEventListener("resize", fitFloorMenu);
   floorButton.addEventListener("click", () => {
     const open = floorMenu.hidden;
     floorMenu.hidden = !open;
@@ -279,8 +282,16 @@ export function createHud(parent: HTMLElement, store: Store, cb: HudCallbacks): 
     });
     statusMenu.appendChild(editItem);
   }
+  function fitStatusMenu() {
+    if (statusMenu.hidden) return;
+    if (!fitCompactMenu(parent,statusWrap,statusMenu,220)) {
+      statusMenu.style.removeProperty("left");
+      statusMenu.style.removeProperty("max-height");
+    }
+  }
   statusPill.addEventListener("click", () => {
     statusMenu.hidden = !statusMenu.hidden;
+    if (!statusMenu.hidden) fitStatusMenu();
   });
   const onDocClick = (e: MouseEvent): void => {
     if (!statusWrap.contains(e.target as Node)) statusMenu.hidden = true;
@@ -382,13 +393,16 @@ export function createHud(parent: HTMLElement, store: Store, cb: HudCallbacks): 
   sidebarToggle.className = "hud-sidebar-toggle";
   sidebarToggle.setAttribute("aria-controls", "hud-sidebar");
   sidebarToggle.setAttribute("aria-expanded", "false");
-  sidebarToggle.setAttribute("aria-label", "Toggle team & events panel");
+  sidebarToggle.setAttribute("aria-label", "Open team & events panel");
+  sidebarToggle.title = "Open Team";
   sidebarToggle.textContent = "👥";
   sidebar.id = "hud-sidebar";
   sidebar.classList.add("collapsed");
   sidebarToggle.addEventListener("click", () => {
     const open = sidebar.classList.toggle("collapsed") === false;
     sidebarToggle.setAttribute("aria-expanded", open ? "true" : "false");
+    sidebarToggle.setAttribute("aria-label", open ? "Close team & events panel" : "Open team & events panel");
+    sidebarToggle.title = open ? "Close Team (walking paused on compact screens)" : "Open Team";
   });
 
   // --- Bottom-left chat ----------------------------------------------------
@@ -1006,6 +1020,14 @@ export function createHud(parent: HTMLElement, store: Store, cb: HudCallbacks): 
   }
 
   // Re-render once per second so event "time left" countdowns tick down.
+  function fitMenus() { fitFloorMenu(); fitStatusMenu(); }
+  const visual = window.visualViewport;
+  window.addEventListener("resize",fitMenus);
+  visual?.addEventListener("resize",fitMenus);
+  visual?.addEventListener("scroll",fitMenus);
+  const menuObserver = new ResizeObserver(fitMenus);
+  menuObserver.observe(topBar);
+  menuObserver.observe(parent);
   const timerId = window.setInterval(render, 1000);
   const unsubscribeGame = store.subscribeGame(renderGameOverlay);
 
@@ -1025,12 +1047,16 @@ export function createHud(parent: HTMLElement, store: Store, cb: HudCallbacks): 
     chatBar(): HTMLElement {
       return chatBar;
     },
+    fitMenus,
     destroy(): void {
       window.clearInterval(timerId);
       unsubscribeGame();
       document.removeEventListener("click", onDocClick);
       document.removeEventListener("click", onFloorDocClick);
-      window.removeEventListener("resize", fitFloorMenu);
+      window.removeEventListener("resize",fitMenus);
+      visual?.removeEventListener("resize",fitMenus);
+      visual?.removeEventListener("scroll",fitMenus);
+      menuObserver.disconnect();
       if (gameOverlay) {
         gameOverlay.destroy();
         gameOverlay = null;

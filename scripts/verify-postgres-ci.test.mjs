@@ -127,15 +127,16 @@ const expectations = {
     "retires its own registration after a synchronous invalid listener port exception",
     "refuses a static entry removed during held migration, retires only its own registration before any bind",
     "serves the exact readable static entry and preserves API routing and explicit API-only startup"],
+  "src/deployment/runtime-readiness.postgres.test.ts": ["drops and stalls already-open PostgreSQL streams, closes ready admission and recovers only on a fresh real probe"],
 };
 const fixture = () => ({
-  success: true, numTotalTests: 12, numPendingTests: 0, numTodoTests: 0, numFailedTests: 0,
+  success: true, numTotalTests: Object.values(expectations).flat().length, numPendingTests: 0, numTodoTests: 0, numFailedTests: 0,
   testResults: Object.entries(expectations).map(([path, names]) => ({
     name: "/fixture/server/" + path, assertionResults: names.map(fullName => ({ status: "passed", fullName })),
   })),
 });
 test("accepts only a report which includes all named real PostgreSQL cases", () => {
-  assert.equal(verifyPostgresReport(fixture()).length, 13);
+  assert.equal(verifyPostgresReport(fixture()).length, 14);
   const skipped = fixture(); skipped.numPendingTests = 1;
   assert.throws(() => verifyPostgresReport(skipped), /skipped/);
   const misleading = fixture(); misleading.testResults[2].assertionResults[1].status = "pending";
@@ -155,6 +156,9 @@ test("accepts only a report which includes all named real PostgreSQL cases", () 
   const grantCases=replacedGrantSchema.testResults.find(file=>file.name.endsWith("owned-calendar-grant-schema.postgres.test.ts")).assertionResults;
   grantCases[1]={...grantCases[0]};
   assert.throws(()=>verifyPostgresReport(replacedGrantSchema),/Missing executed/);
+  const substitutedRuntime = fixture();
+  substitutedRuntime.testResults.find(file => file.name.endsWith("runtime-readiness.postgres.test.ts")).assertionResults[0].fullName = "synthetic reachability only";
+  assert.throws(() => verifyPostgresReport(substitutedRuntime), /Missing executed/);
   const missingBind = fixture();
   const bindCases = missingBind.testResults.find(file => file.name.endsWith("startup-durable.postgres.test.ts")).assertionResults;
   bindCases.splice(bindCases.findIndex(result => result.fullName.includes("synchronous invalid listener port exception")), 1);
