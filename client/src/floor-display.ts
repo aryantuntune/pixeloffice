@@ -1,5 +1,6 @@
 import {
-  areaAt, buildOfficeMap, floorById, type Building, type Floor, type OfficeMap, type PlayerSnapshot, type WelcomePayload,
+  areaAt, buildOfficeMap, floorById, type Building, type Floor, type OfficeMap, type PlayerSnapshot, type TilePos,
+  type WelcomePayload,
 } from "@pixeloffice/shared";
 
 /** Only the pre-multifloor map and its players have no floor ID. */
@@ -21,6 +22,18 @@ export function onFloor(floor: DisplayFloor | null, player: PlayerSnapshot): boo
 export function areaNameFor(floor: DisplayFloor | null, player?: PlayerSnapshot): string | null {
   if (!floor || !player || !onFloor(floor, player)) return null;
   return areaAt(floor, player.x, player.y)?.name ?? "Hallway";
+}
+
+/** A landing is authored on the source floor. It need not be adjacent to
+ * a return portal, or paired with one. Keep it out of the saved floor. */
+export function arrivalTiles(building: Building, floorId: string): TilePos[] {
+  const tiles: TilePos[] = [];
+  for (const floor of building.floors) {
+    for (const p of floor.portals) {
+      if (p.toFloorId === floorId) tiles.push({ x: p.toX, y: p.toY });
+    }
+  }
+  return tiles;
 }
 
 /** Generate missing hints from this revision's names, preserving authored text and the source document. */
