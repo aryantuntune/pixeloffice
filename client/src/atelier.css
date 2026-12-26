@@ -19,7 +19,7 @@
 .po-wrap{max-width:1488px;width:calc(100% - clamp(40px,10vw,160px));margin-inline:auto}
 .po-entry :is(h1,h2,h3,p,figure),.po-entry-frame :is(h1,p){margin:0}
 .po-entry a,.po-entry-frame a{color:inherit}
-.po-entry :is(a,button):focus-visible,#login-root.po-entry-login :focus-visible{outline:var(--po-focus);outline-offset:4px}
+.po-entry :is(a,button,[tabindex="-1"]):focus-visible,#login-root.po-entry-login :focus-visible{outline:var(--po-focus);outline-offset:4px}
 .po-skip{position:absolute;left:20px;top:-8em;z-index:1;background:white;padding:10px 15px}
 .po-skip:focus{top:12px}
 .po-brand{display:inline-flex;gap:10px;align-items:center;font-weight:720;letter-spacing:-.045em;font-size:clamp(19px,1.7vw,26px);line-height:1;text-decoration:none}
@@ -47,7 +47,7 @@
 .po-intro>.po-button{margin-top:26px}
 .po-plate{border:1px solid var(--po-line);padding:9px 9px 0;background:var(--po-paper);border-radius:3px}
 .po-image{overflow:hidden;border-radius:1px;background:#b79370}
-.po-image img{display:block;width:100%;aspect-ratio:1.48;object-fit:cover;object-position:64% 48%}
+.po-image img{display:block;width:100%;height:auto;aspect-ratio:1.48;object-fit:cover;object-position:64% 48%}
 .po-plate figcaption{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:11px 2px;color:var(--po-secondary);font-size:10px;letter-spacing:.025em}
 .po-plate figcaption b{font-size:11px;color:var(--po-evergreen);padding-right:9px;margin-right:6px;border-right:1px solid var(--po-line)}
 .po-rule{display:flex;align-items:center;gap:16px}
@@ -60,7 +60,7 @@
 .po-guides p{max-width:39ch;color:var(--po-secondary);font-size:15px;line-height:1.55}
 .po-workshop{display:grid;grid-template-columns:1fr 1fr;align-items:center;gap:clamp(22px,5.4vw,86px);border-block:1px solid var(--po-line);padding-block:42px}
 .po-workshop figure{position:relative;background:var(--po-paper)}
-.po-workshop figure img{width:100%;display:block;aspect-ratio:1.76;object-fit:cover;object-position:78% center}
+.po-workshop figure img{width:100%;height:auto;display:block;aspect-ratio:1.76;object-fit:cover;object-position:78% center}
 .po-workshop figcaption{padding:7px 9px;color:var(--po-secondary);font-size:10px}
 .po-workshop h2{max-width:13ch;margin-bottom:14px}
 .po-textlink{display:inline-flex;align-items:center;gap:7px;font-weight:620;font-size:15px;text-decoration:underline;text-underline-offset:.25em}
