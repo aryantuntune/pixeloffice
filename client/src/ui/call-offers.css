@@ -69,7 +69,14 @@
   clip-path: inset(50%);
   overflow: hidden;
 }
-.call-choice-status:focus-visible {
+/* A keyboard dismissal can precede a pointer choice. Never move a card
+   between pointer-down (when this status blurs) and the click. */
+.call-choice-status:focus-visible ~ .call-ring,
+.call-choice-status:focus-visible ~ .call-offer-recovery {
+  outline: 2px solid #fff;
+  outline-offset: -2px;
+}
+.call-choice-status:focus-visible:only-child {
   position: static;
   width: auto;
   height: auto;

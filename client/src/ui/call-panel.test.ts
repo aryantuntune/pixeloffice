@@ -121,6 +121,24 @@ describe("explicit call controls", () => {
       expect(sendAnswer).not.toHaveBeenCalled();
     });
 
+  it("keeps a retired choice neutral until the user focuses a fresh Switch", () => {
+    start();
+    panel.handleRing(ring(2));
+    by(".call-btn-reject").focus();
+    panel.handleEnded({ callId: "incoming", sequence: 3, reason: "cancelled", offerId: "first" });
+    const status = by(".call-choice-status");
+    expect(document.activeElement).toBe(status);
+    panel.handleRing(ring(4, "incoming", "second"));
+    expect(document.activeElement).toBe(status);
+    const fresh = by(".call-btn-switch");
+    fresh.focus();
+    expect(status.isConnected).toBe(false);
+    expect(by(".call-btn-switch")).toBe(fresh);
+    fresh.click();
+    expect(sendAnswer).toHaveBeenCalledOnce();
+    expect(sendAnswer).toHaveBeenCalledWith(expect.objectContaining({ answer: "switch", offerId: "second" }));
+  });
+
   it("does not steal focus from another surface or lose focus on final expiry", () => {
     const outside = document.createElement("button");
     root.appendChild(outside);
