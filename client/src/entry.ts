@@ -1,4 +1,5 @@
 import "./styles.css";
+import "./atelier.css";
 import { forgetLegacyHrLogin } from "./hr/credentials";
 import { appRedirectForPublicHash, routeForPath } from "./public-routes";
 
