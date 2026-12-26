@@ -104,8 +104,11 @@ export function mountCompactViewport(hud: HTMLElement, game: HTMLElement, option
     if (destroyed || notice.hidden || dismiss.hidden) return;
     dismissed = true;
     notice.hidden = true;
-    hud.querySelector<HTMLElement>(".hud-toggle-btn")?.focus({preventScroll:true});
+    focusEye();
   });
+  function focusEye() {
+    hud.querySelector<HTMLElement>(".hud-toggle-btn")?.focus({preventScroll:true});
+  }
   notice.append(dismiss);
   hud.append(notice);
 
@@ -121,7 +124,9 @@ export function mountCompactViewport(hud: HTMLElement, game: HTMLElement, option
     // open map, Team drawer or anchored menu. Closing the overlay restores
     // the notice without releasing the separate tight/zero-size lock.
     if (!compact || !tight) dismissed = false;
-    notice.hidden = !compact || !tight || overlay || dismissed;
+    const hide = !compact || !tight || overlay || dismissed;
+    if (hide && document.activeElement === dismiss) focusEye();
+    notice.hidden = hide;
     const desired = compact && (rectWidth(view) <= 0 || rectHeight(view) <= 0 || tight || overlay);
     if (desired !== locked) {
       locked = desired;
@@ -147,38 +152,39 @@ export function mountCompactViewport(hud: HTMLElement, game: HTMLElement, option
 
   function placeWarning(region: PlayRect, occupied: PlayRect[], safe: PlayRect | null) {
     if (notice.hidden) return;
-    // Measure the default centered notice again on every layout change.
-    // Card height can change even without a chat error (portal or timer).
+    // Recheck the default centered text against every visible control.
+    // Calendar and attendance may be absent, hidden or off to one side.
     for (const name of ["top","left","width","max-height"]) notice.style.removeProperty(name);
-    // Measure without the optional recovery action. Keep focus if a
-    // resize leaves the same action visible.
-    const restoreFocus = document.activeElement === dismiss;
+    const focused = document.activeElement === dismiss;
     dismiss.hidden = true;
     const box = renderedRect(notice);
-    const cards = renderedRect(hud.querySelector("#hud-bl-stack"));
-    if (!box || !cards || !intersectRect(box,cards)) return;
-    const bottom = cards.top - 6;
-    const above = { ...box, top: bottom - rectHeight(box), bottom };
-    if (above.top >= region.top && !occupied.some(control => intersectRect(above,control))) {
-      property(notice,"top",(above.top + above.bottom) / 2 - region.top);
-      return;
+    const obstacles = box && occupied.filter(control => intersectRect(box,control));
+    if (box && obstacles?.length) {
+      const bottom = Math.min(...obstacles.map(control => control.top)) - 6;
+      const above = { ...box, top: bottom - rectHeight(box), bottom };
+      if (above.top >= region.top && !occupied.some(control => intersectRect(above,control))) {
+        property(notice,"top",(above.top + above.bottom) / 2 - region.top);
+      } else {
+        // A long narrow gap can be the largest play area but unusable
+        // for text. Prefer a smaller, readable slot before covering actions.
+        const readable = (slot: PlayRect) => rectWidth(slot) >= 96 && rectHeight(slot) >= 96;
+        if (safe && !readable(safe)) safe = safePlayRect(region,occupied,96);
+        if (safe && readable(safe)) {
+          property(notice,"left",(safe.left + safe.right) / 2 - region.left);
+          property(notice,"top",(safe.top + safe.bottom) / 2 - region.top);
+          property(notice,"width",Math.min(220,rectWidth(safe)));
+          property(notice,"max-height",rectHeight(safe));
+        } else {
+          // Only explicit dismissal uncovers the actions. Walking stays paused.
+          dismiss.hidden = false;
+        }
+      }
     }
-    // A long narrow gap can be the largest play area but unusable for
-    // text. Prefer a smaller, readable slot before covering any actions.
-    const fits = (slot: PlayRect) => rectWidth(slot) >= 96 && rectHeight(slot) >= 96;
-    if (safe && !fits(safe)) safe = safePlayRect(region,occupied,96);
-    if (safe && fits(safe)) {
-      // Walking is already paused here. Use the free area calculated for
-      // the camera, relative to the inset HUD even after a viewport pan.
-      property(notice,"left",(safe.left + safe.right) / 2 - region.left);
-      property(notice,"top",(safe.top + safe.bottom) / 2 - region.top);
-      property(notice,"width",Math.min(220,rectWidth(safe)));
-      property(notice,"max-height",rectHeight(safe));
-    } else {
-      // No readable slot. Let the user uncover the controls explicitly.
-      // This action never hides the HUD or releases the movement lock.
-      dismiss.hidden = false;
-      if (restoreFocus) dismiss.focus({preventScroll:true});
+    // Browsers may blur the button while measuring the text without it.
+    // Never steal focus from another control or an opening dialog.
+    if (focused && (document.activeElement === dismiss || document.activeElement === document.body)) {
+      if (dismiss.hidden) focusEye();
+      else dismiss.focus({preventScroll:true});
     }
   }
 
@@ -203,7 +209,6 @@ export function mountCompactViewport(hud: HTMLElement, game: HTMLElement, option
     hud.classList.toggle("compact-office",compact);
     if (!compact) {
       viewportProperties.forEach(name => hud.style.removeProperty(name));
-      notice.hidden = true;
       tight = false;
       lock(view);
       apply(null);

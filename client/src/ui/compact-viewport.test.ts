@@ -141,7 +141,9 @@ describe("compact viewport session ownership",()=>{
     stack.hidden=true;
     installBox(chat,()=>rect(8,226,204,560));
     dimensionsLike(320,568);
-    await vi.waitFor(()=>expect(notice.style.top).toBe(""));
+    // The same space above the expanded chat is still clear without cards.
+    await new Promise(r=>setTimeout(r,40));
+    await vi.waitFor(()=>expect(notice.style.top).toBe("176px"));
     expect(notice.hidden).toBe(false);
     expect(lock.mock.calls).toEqual([[true]]);
   });
@@ -173,6 +175,64 @@ describe("compact viewport session ownership",()=>{
     expect(notice.style.top).not.toBe("140px");
     expect(resize).not.toHaveBeenCalled();
     expect(lock.mock.calls).toEqual([[true]]);
+  });
+
+  it.each(["absent","hidden","separate"])("checks the topbar and chat when cards are %s",async mode=>{
+    dimensionsLike(320,240);
+    child("hud-topbar",()=>rect(8,8,230,146));
+    child("hud-chat",()=>rect(8,126,196,232));
+    child("settings-wrap",()=>rect(240,8,312,52));
+    child("hud-sidebar-toggle",()=>rect(272,120,312,162));
+    if(mode!=="absent") child("stack",()=>rect(8,195,196,225),mode==="hidden").id="hud-bl-stack";
+    const lock=vi.fn();
+    sessions.push(mountCompactViewport(hud,game,{resizeGame:vi.fn(),onInputLock:lock}));
+    const notice=hud.querySelector<HTMLElement>(".compact-play-warning")!;
+    installBox(notice,()=>rect(50,84,270,156));
+    dimensionsLike(320,240);
+    const dismiss=notice.querySelector("button")!;
+    await vi.waitFor(()=>expect(dismiss.hidden).toBe(false));
+    expect(notice.hidden).toBe(false);
+    dismiss.click();
+    expect(notice.hidden).toBe(true);
+    expect(lock.mock.calls).toEqual([[true]]);
+  });
+
+  it.each(["clear slot","usable space","desktop","overlay","other focus"])("recovers focus when Dismiss vanishes for %s",async mode=>{
+    dimensionsLike(320,240);
+    const stack=child("stack",()=>rect(8,66,312,230));
+    stack.id="hud-bl-stack";
+    const eye=document.createElement("button");
+    eye.className="hud-toggle-btn";
+    const other=document.createElement("button");
+    hud.append(eye,other);
+    const lock=vi.fn();
+    sessions.push(mountCompactViewport(hud,game,{resizeGame:vi.fn(),onInputLock:lock}));
+    const notice=hud.querySelector<HTMLElement>(".compact-play-warning")!;
+    installBox(notice,()=>rect(50,84,270,156));
+    dimensionsLike(320,240);
+    const dismiss=notice.querySelector("button")!;
+    await vi.waitFor(()=>expect(dismiss.hidden).toBe(false));
+    dismiss.focus();
+    dimensionsLike(320,235);
+    await new Promise(r=>setTimeout(r,40));
+    expect(document.activeElement).toBe(dismiss);
+    expect(dismiss.hidden).toBe(false);
+    if(mode==="other focus") other.focus();
+    if(mode==="overlay" || mode==="other focus"){
+      child("settings-pop",()=>rect(8,60,300,200));
+    } else if(mode==="clear slot"){
+      installBox(stack,()=>rect(8,95,312,230));
+      dimensionsLike(320,240);
+      await vi.waitFor(()=>expect(notice.style.top).toBe("45px"));
+      expect(notice.hidden).toBe(false);
+      expect(dismiss.hidden).toBe(true);
+    } else {
+      if(mode==="desktop") dimensionsLike(1440,900);
+      else dimensionsLike(320,568);
+    }
+    if(mode!=="clear slot") await vi.waitFor(()=>expect(notice.hidden).toBe(true));
+    expect(document.activeElement).toBe(mode==="other focus" ? other : eye);
+    expect(lock).toHaveBeenLastCalledWith(!["usable space","desktop"].includes(mode));
   });
 
   it("allows explicit dismissal with no usable space without lifting the walking lock",async()=>{
