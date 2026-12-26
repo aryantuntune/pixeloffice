@@ -1,4 +1,5 @@
 export * from "./types";
+export * from "./pool-placement";
 export * from "./attendance";
 export * from "./protocol";
 export * from "./presence-wire";

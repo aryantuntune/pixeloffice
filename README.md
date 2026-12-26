@@ -141,6 +141,11 @@ Everything below is **built and working today** in the zero-config dev experienc
   manual Focus. Games never move your avatar or check you in for attendance.
   See [table location and access rules](docs/office-interactions.md) before
   changing the layout.
+- **Ball in hand** — after a scratch, drag the white ball onto a clear spot.
+  If the ball is still on the table after a foul, keep its position or choose
+  **Reposition**. Choose **Keep position** to return to the last legal spot
+  before placing a new one. Pull back from the cue ball and release to shoot.
+  An invalid placement or interrupted drag leaves your turn open for another try.
 
 ### Identity, attendance & ops
 

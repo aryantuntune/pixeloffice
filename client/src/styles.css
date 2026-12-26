@@ -3933,8 +3933,49 @@ body.studio-route #hud-root {
   box-shadow: inset 0 0 0 1px rgba(31, 111, 216, 0.4);
 }
 
+.pool-turn {
+  max-width: 100%;
+}
+.pool-turn.in-hand:not([hidden]) {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  min-height: 44px;
+}
 .pool-banner {
   min-height: 18px;
+}
+.pool-turn.in-hand .pool-banner {
+  background: transparent;
+  box-shadow: none;
+  text-shadow: none;
+  padding: 0;
+  line-height: 1.4;
+  text-align: left;
+  flex: 1;
+}
+.pool-banner.invalid {
+  color: #ffcf81;
+}
+.pool-reposition {
+  padding: 8px 12px;
+  min-height: 44px;
+  /* Reserve the longer “Keep position” label while focus stays on this action. */
+  min-width: calc(13ch + 26px);
+  white-space: nowrap;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--panel-3);
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+}
+.pool-reposition:hover, .pool-reposition:focus-visible {
+  border-color: var(--accent);
+  color: var(--accent);
 }
 
 .pool-play {
@@ -3975,7 +4016,7 @@ body.studio-route #hud-root {
 .pool-power > i {
   display: block;
   width: 100%;
-  height: 0%;
+  height: var(--pool-power, 0%);
   background: linear-gradient(180deg, #ef6258, #f2c200 55%, #3ecf6e);
   transition: height 0.05s linear;
 }
@@ -4175,6 +4216,9 @@ body.studio-route #hud-root {
 }
 
 @media (max-width: 760px) {
+  .pool-turn.in-hand:not([hidden]) {
+    min-height: 58px;
+  }
   .pool-play {
     flex-direction: column;
   }
@@ -4185,10 +4229,65 @@ body.studio-route #hud-root {
     align-items: stretch;
   }
   .pool-power > i {
-    width: 0%;
+    width: var(--pool-power, 0%);
     height: 100%;
     transition: width 0.05s linear;
   }
+}
+
+@media (max-width: 440px) {
+  .pool-reposition { min-width: calc(13ch + 18px); padding-inline: 8px; font-size: 12px; }
+  .pool-turn.in-hand .pool-banner { font-size: 12px; }
+  .pool-chooser { padding-inline: 0; }
+  .pool-chooser-row { width: 100%; gap: 8px; }
+  .pool-choose-btn { min-width: 0; flex: 1; padding-inline: 4px; }
+  .pool-over { padding: 16px 8px; }
+}
+
+/* Keep both rails and the meter reachable on short landscape screens.
+   Only an active rack needs the controls beside the playing surface. */
+@media (orientation: landscape) and (max-height: 540px) {
+  .game-dialog:has(.pool-canvas) {
+    max-width: calc(100vw - 24px);
+    max-height: calc(100dvh - 24px);
+    padding: 12px;
+    gap: 8px;
+  }
+  .game-dialog:has(.pool-canvas) .game-header { padding-bottom: 4px; }
+  .game-dialog:has(.pool-turn:not([hidden])) {
+    display: grid;
+    grid-template-columns: clamp(162px, 24vw, 200px) minmax(0, 1fr);
+    grid-template-rows: auto auto 1fr auto;
+    width: 860px;
+    height: calc(100dvh - 24px);
+  }
+  .pool-play {
+    grid-area: 1 / 2 / 5 / 3;
+    position: relative;
+    padding-bottom: 22px;
+    gap: 10px;
+  }
+  .pool-table-wrap {
+    min-width: 0;
+    max-width: min(100%, (100dvh - 100px) * 644 / 344);
+  }
+  .pool-power { flex-shrink: 0; }
+  .pool-power-label { right: 0; bottom: 0; }
+  .pool-scoreboard { gap: 6px; padding: 6px; }
+  .pool-scoreboard .game-player-badge { min-width: 0; flex-direction: column; gap: 4px; }
+  .pool-pname { max-width: 100%; overflow-wrap: anywhere; }
+  .pool-group-chip { margin: 0; padding-inline: 2px; }
+  .pool-turn.in-hand:not([hidden]) { flex-direction: column; align-items: stretch; gap: 8px; }
+  .pool-turn.in-hand .pool-banner { min-height: 3lh; }
+  .pool-turn .pool-banner {
+    padding: 0;
+    line-height: 1.4;
+    text-align: left;
+    background: transparent;
+    box-shadow: none;
+  }
+  .pool-chooser, .pool-over { gap: 8px; padding: 8px; }
+  .pool-choose-btn { padding-block: 8px; }
 }
 
 /* ---------------------------------------------------------------------------
