@@ -104,10 +104,13 @@ export class Store {
   movePlayer(sessionId: string, x: number, y: number, dir: Direction, moving: boolean): void {
     const p = this.state.players.get(sessionId);
     if (!p) return;
+    // This store has no walking-pose field. A deliberate blocked press or
+    // terminal idle can matter on the wire without changing any HUD data.
+    void moving;
+    if (p.x === x && p.y === y && p.dir === dir) return;
     p.x = x;
     p.y = y;
     p.dir = dir;
-    void moving;
     this.emit();
   }
 
