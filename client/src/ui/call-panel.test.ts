@@ -592,6 +592,35 @@ describe("explicit call controls", () => {
     } finally { profile.destroy(); }
   });
 
+  it("retains the real controls and tiles across roster and media updates for one admitted seat", async () => {
+    start("video");
+    await settle();
+    const leave = by(".call-btn-hangup");
+    const mic = by(".call-btn-mic");
+    const self = by(".call-tile-self video");
+    const peer = by(".call-tile:not(.call-tile-self) video");
+    mic.focus();
+    const next = state(2, "active", 1, "video");
+    next.participants.push({ sessionId: "new", name: "Avery", membership: "seat" });
+    panel.handleState(next);
+    expect(by(".call-btn-mic") === mic).toBe(true);
+    expect(document.activeElement === mic).toBe(true);
+    expect(by(".call-btn-hangup")).toBe(leave);
+    expect(by(".call-tile-self video")).toBe(self);
+    expect(by(".call-tile:not(.call-tile-self) video")).toBe(peer);
+    const attempts = media.capture.mock.calls.length;
+    mic.click();
+    expect(by(".call-btn-mic")).toBe(mic);
+    expect(mic.textContent).toContain("Unmute");
+    panel.handleState(state(3, "active", 1, "video"));
+    expect(media.capture).toHaveBeenCalledTimes(attempts);
+    expect(root.querySelectorAll(".call-tile:not(.call-tile-self)")).toHaveLength(1);
+    leave.click();
+    expect(sendLeave).toHaveBeenCalledWith({ callId: "live", membership: "active" });
+    expect(sendLeave).toHaveBeenCalledOnce();
+    expect(root.querySelectorAll(".call-tile")).toHaveLength(0);
+  });
+
   it("invalidates profile actions on target changes and binds Add to the actual active kind", () => {
     vi.stubGlobal("CSS", { escape: (id: string) => id });
     const store = new Store("self");
@@ -600,7 +629,7 @@ describe("explicit call controls", () => {
         sessionId: id, name: id, department: "Design", avatarId: "ruby", presence: "AVAILABLE", source: "SYSTEM",
       } as PlayerSnapshot);
     }
-    const profile = mountProfileCard(root, store, {
+    const profile = mountProfileCard(panel.surface, store, {
       onWave: vi.fn(), isNpcHidden: () => false, callSnapshot: panel.snapshot, onCall: panel.invite,
     });
     const unsubscribe = panel.subscribe(() => profile.render());
@@ -615,12 +644,23 @@ describe("explicit call controls", () => {
     expect(sendInvite).toHaveBeenCalledOnce();
     const active = root.querySelectorAll<HTMLButtonElement>(".profile-call-btn");
     expect(active).toHaveLength(1);
-    expect(active[0].textContent).toContain("Add to call");
+    expect(active[0].textContent).toContain("Invite to voice call");
     active[0].click();
     expect(sendInvite).toHaveBeenLastCalledWith({
       to: "second", intent: "invite", kind: "audio", pageGeneration: 1, operationId: 2,
       expected: { callId: "live", kind: "audio", membership: "active" },
     });
+    const leave = by(".call-btn-hangup");
+    expect(by(".profile-name").closest('[role="dialog"]') === panel.surface).toBe(true);
+    expect(leave.closest('[aria-modal="true"]') === panel.surface).toBe(true);
+    expect(panel.surface.getAttribute("aria-label")).toContain("second");
+    leave.focus();
+    leave.click();
+    expect(document.activeElement === by(".profile-name")).toBe(true);
+    by(".profile-name").dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    expect(by(".profile-card").hidden).toBe(true);
+    expect(panel.surface.hasAttribute("aria-modal")).toBe(false);
+    expect(panel.surface.hasAttribute("role")).toBe(false);
     unsubscribe();
     profile.destroy();
   });

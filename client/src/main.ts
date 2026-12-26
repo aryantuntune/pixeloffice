@@ -421,8 +421,7 @@ async function boot(
       onLogout: () => {
         if (activeConn !== conn || store !== localStore) return;
         if (studio.current?.dirty && !confirm("Signing out discards your local map edits. Sign out anyway?")) return;
-        callPanel?.destroy();
-        callPanel = null;
+        disposeCallSurfaces();
         forgetLegacyHrLogin();
         studio.clear();
         floorSync.reset();
@@ -547,7 +546,11 @@ async function boot(
   conn.on<WhiteboardRejectedS2C>(S2C.WHITEBOARD_REJECTED, p => { if (ownsBoard()) boardView.handleRejected(p); });
 
   // Profile card (per session — its Wave button emotes from the live connection).
-  profileCard = mountProfileCard(hudRoot, localStore, {
+  profileCard = mountProfileCard(calls.surface, localStore, {
+    onOpenChange(open) {
+      inputLocks.set("profileCard", open);
+      calls.fit();
+    },
     onWave: () => conn.send(C2S.EMOTE, { emote: "WAVE" }),
     onCall: calls.invite,
     callSnapshot: calls.snapshot,
@@ -612,7 +615,7 @@ async function boot(
     resizeGame: () => localGame.refreshViewport(),
     onInputLock: open => inputLocks.set("compactHud", open),
     onLabelObstacles: rects => localGame.setLabelObstacles(rects),
-    onSettled: () => { localHud.fitMenus(); settings?.fitPopup(); },
+    onSettled: () => { localHud.fitMenus(); settings?.fitPopup(); calls.fit(); },
   });
   // Re-apply persisted settings to the freshly-built game handle every boot
   // (the game is recreated on each WELCOME, so zoom/motion/NPC must be re-pushed).
@@ -810,6 +813,7 @@ function registerBridge(conn: Connection): void {
 
   conn.on<FloorChangedPayload>(S2C.FLOOR_CHANGED, (payload) => {
     if (activeConn !== conn || !store) return;
+    profileCard?.close();
     store.changeFloor(floorFromWire(payload));
     void floorView?.show("floor");
   });
@@ -819,6 +823,13 @@ function registerBridge(conn: Connection): void {
     const update = payload.floor ? { ...payload, floor: floorFromWire(payload.floor) } : payload;
     if (receivePublication(store, update) || store.requiresBaseline) void floorView?.show("publication");
   });
+}
+
+function disposeCallSurfaces(): void {
+  profileCard?.destroy();
+  profileCard = null;
+  callPanel?.destroy();
+  callPanel = null;
 }
 
 /** Tear down the per-session game/HUD/store (used on reconnect + on offline). */
@@ -838,10 +849,7 @@ function teardownSession(): void {
   // Remove this room’s emotes without discarding the draft.
   emoteBar?.destroy();
   emoteBar = null;
-  profileCard?.destroy();
-  profileCard = null;
-  callPanel?.destroy();
-  callPanel = null;
+  disposeCallSurfaces();
   whiteboard?.destroy();
   whiteboard = null;
   minimap?.destroy();

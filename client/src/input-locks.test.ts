@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { OfficeInputLocks } from "./input-locks";
 
 describe("office keyboard capture", () => {
-  it.each(["chat", "whiteboard", "game", "profile", "admin", "compactHud"] as const)("restores %s when Studio closes first", reason => {
+  it.each(["chat", "whiteboard", "game", "profile", "profileCard", "admin", "compactHud"] as const)("restores %s when Studio closes first", reason => {
     const input = { setInputLocked: vi.fn() };
     const locks = new OfficeInputLocks();
     locks.attach(input);
@@ -12,6 +12,16 @@ describe("office keyboard capture", () => {
     expect(input.setInputLocked.mock.calls).toEqual([[false], [true]]);
     locks.set(reason, false);
     expect(input.setInputLocked).toHaveBeenLastCalledWith(false);
+  });
+
+  it.each(["profile", "profileCard"] as const)("keeps the other profile lock when %s closes first", first => {
+    const locks = new OfficeInputLocks();
+    locks.set("profile", true);
+    locks.set("profileCard", true);
+    locks.set(first, false);
+    expect(locks.locked).toBe(true);
+    locks.set(first === "profile" ? "profileCard" : "profile", false);
+    expect(locks.locked).toBe(false);
   });
 
   it("allows concurrent chat, board and game capture without a spurious unlock", () => {
