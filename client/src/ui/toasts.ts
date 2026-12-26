@@ -41,7 +41,7 @@ export class Toasts {
 
   showInvitation(message: string): void {
     this.clearInvitation();
-    this.append(message, "meeting").classList.add("toast-invitation");
+    this.append(message, "meeting", true);
   }
 
   withdrawInvitation({ unconfirmed }: MeetingEndedPayload): void {
@@ -50,11 +50,11 @@ export class Toasts {
       : "Your meeting has ended.");
   }
 
-  show(message: string, kind: ToastKind = "info"): void {
-    this.append(message, kind);
+  show(message: string, kind: ToastKind = "info"): () => void {
+    return this.append(message, kind);
   }
 
-  private append(message: string, kind: ToastKind): HTMLElement {
+  private append(message: string, kind: ToastKind, invitation = false): () => void {
     // Enforce the stack cap by evicting the oldest before adding.
     while (this.container.children.length >= MAX_STACK) {
       this.container.firstElementChild?.remove();
@@ -89,6 +89,11 @@ export class Toasts {
       window.clearTimeout(timer);
       dismiss();
     });
-    return el;
+    if (invitation) el.classList.add("toast-invitation");
+    // Retire this exact notice immediately when its owner is resolved.
+    return () => {
+      window.clearTimeout(timer);
+      el.remove();
+    };
   }
 }

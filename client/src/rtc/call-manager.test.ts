@@ -69,6 +69,22 @@ describe("CallManager", () => {
     });
   });
 
+  it.each(["audio", "video"] as const)("carries live %s choices across Switch despite stale saved settings", async kind => {
+    const { manager } = setupManager();
+    await manager.join("source", kind, "first");
+    manager.setMicEnabled(false);
+    if (kind === "video") manager.setCamEnabled(false);
+    media.preferences.set("pixeloffice.mic.enabled", "true");
+    media.preferences.set("pixeloffice.camera.enabled", "true");
+    await manager.join("target", "video", "second");
+    expect(media.capture).toHaveBeenLastCalledWith(expect.objectContaining({ video: false }));
+    expect(manager.wantsMic()).toBe(false);
+    expect(manager.wantsCamera()).toBe(false);
+    expect(manager.isMicEnabled()).toBe(false);
+    expect(manager.isCamEnabled()).toBe(false);
+    manager.leave();
+  });
+
   it("reconciles peers: closes departed peers and emits onRemoteGone", async () => {
     const gone: string[] = [];
     const manager = new CallManager({

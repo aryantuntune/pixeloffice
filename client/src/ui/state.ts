@@ -70,6 +70,7 @@ export class Store {
   private listeners = new Set<Listener>();
   private readonly gameListeners = new Set<GameListener>();
   private game: ActiveGame | null = null;
+  private roomSequence = 0;
 
   constructor(selfId: string) {
     this.state = {
@@ -243,6 +244,7 @@ export class Store {
 
   welcome(payload: WelcomePayload): void {
     this.requiredRevision = undefined;
+    this.roomSequence = 0;
     this.state.roomCall = null;
     this.replaceFloor(payload.self, payload.players, payload.events);
     this.state.myMeeting = payload.meeting;
@@ -288,6 +290,11 @@ export class Store {
   }
 
   setRoomCall(p: RoomCallS2C | null): void {
+    // A delayed card or clear cannot replace the room the user just entered.
+    if (p?.sequence !== undefined) {
+      if (!Number.isSafeInteger(p.sequence) || p.sequence <= this.roomSequence) return;
+      this.roomSequence = p.sequence;
+    } else if (p && this.roomSequence) return;
     this.state.roomCall = p?.roomName ? p : null;
     this.emit();
   }
