@@ -1,0 +1,111 @@
+import { describe, expect, it } from "vitest";
+import { boundedCallRect, compactCallSpace, fitCallCard } from "./call-placement";
+import { intersectRect, type PlayRect } from "./office-viewport";
+
+const viewport = { left: 8, top: 8, right: 1432, bottom: 892 };
+const card = { width: 248, height: 226 };
+const dock = { left: 552, top: 476, right: 888, bottom: 816 };
+
+describe("profile and call placement", () => {
+  it("tries the logical leading and trailing sides before above and below", () => {
+    expect(fitCallCard(viewport, card, [dock])!.right).toBeLessThan(dock.left);
+    expect(fitCallCard(viewport, card, [dock], true)!.left).toBeGreaterThan(dock.right);
+    const ring = { left: 8, top: 8, right: 540, bottom: 892 };
+    expect(fitCallCard(viewport, card, [dock, ring])!.left).toBeGreaterThan(dock.right);
+    expect(fitCallCard(viewport, card, [{ ...dock, left: 8, right: 1432 }])!.bottom).toBeLessThan(dock.top);
+    expect(fitCallCard(viewport, card, [{ ...dock, left: 8, right: 1432, top: 8, bottom: 200 }])!.top).toBeGreaterThan(200);
+  });
+
+  it("keeps the user's coordinates separate from temporary visual bounds", () => {
+    const original = Object.freeze({ left: 800, top: 630 });
+    const small = { left: 35, top: 135, right: 355, bottom: 440 };
+    expect(boundedCallRect(small, card, original)).toEqual({ left: 107, top: 214, right: 355, bottom: 440 });
+    expect(boundedCallRect(viewport, card, original)).toMatchObject(original);
+    expect(fitCallCard({ ...small, bottom: small.top }, card, [])).toBeNull();
+    expect(fitCallCard(small, card, [small])).toBeNull();
+    expect(fitCallCard(small, { ...card, height: 330 }, [])).toBeNull();
+  });
+
+  it("keeps calls off the compact toolbar, expanded Map and optional cards while the editor grows", () => {
+    const view = { left: 8, top: 8, right: 382, bottom: 836 };
+    const toggle = { left: 231, top: 8, right: 282, bottom: 52 };
+    const cards = { left: 8, top: 484, right: 268, bottom: 747 };
+    for (const height of [40, 144]) {
+      const chat = { left: 8, top: 794 - height, right: 274, bottom: 794 };
+      for (const width of [112, 176]) {
+        const map = { left: 382 - width, top: chat.top - (width === 112 ? 39 : 167), right: 382, bottom: chat.top - 7 };
+        const controls = { toggle, map, chat, cards: width === 112 ? cards : undefined };
+        const { area, teamHeight } = compactCallSpace(view, controls, true, true);
+        expect(teamHeight).toBeUndefined();
+        expect(intersectRect(view, area)).toEqual(area);
+        for (const other of Object.values(controls)) if (other) expect(intersectRect(area, other)).toBeNull();
+      }
+    }
+  });
+
+  it("prefers the free side of a landscape drawer and keeps the same height cap on repeated portrait fits", () => {
+    const toggle = { left: 165, top: 8, right: 215, bottom: 52 };
+    for (const width of [320, 390, 568, 740]) for (const height of [240, 320, 568, 844]) {
+      const right = width - 8, bottom = height - 8;
+      const view = { left: 8, top: 8, right, bottom };
+      const drawer = { left: Math.max(8, right - 310), top: 60, right, bottom };
+      const space = compactCallSpace(view, { toggle, drawer }, true, true);
+      const visibleDrawer = { ...drawer, bottom: Math.min(bottom, drawer.top + (space.teamHeight ?? height)) };
+      expect(space.teamHeight === undefined).toBe(width >= 568);
+      expect(intersectRect(view, space.area)).toEqual(space.area);
+      expect(intersectRect(visibleDrawer, space.area)).toBeNull();
+      expect(intersectRect(toggle, space.area)).toBeNull();
+      expect(space.area.bottom - space.area.top).toBeGreaterThanOrEqual(100);
+      expect(compactCallSpace(view, { toggle, drawer: visibleDrawer }, true, true)).toEqual(space);
+    }
+  });
+
+  it("keeps the media strip off the editor beside an expanded Map on a 320×240 screen", () => {
+    const view = { left: 8, top: 8, right: 312, bottom: 232 };
+    const toggle = { left: 167, top: 8, right: 212, bottom: 52 };
+    const mapButton = { left: 135, top: 91, right: 311, bottom: 123 };
+    const chat = { left: 8, top: 150, right: 204, bottom: 190 };
+    const map = { ...mapButton, bottom: 143 };
+    const { area } = compactCallSpace(view, { mapButton, toggle, chat, map }, true, false);
+    expect(area.right - area.left).toBeGreaterThanOrEqual(120);
+    expect(area.bottom - area.top).toBeGreaterThanOrEqual(90);
+    for (const other of [toggle, map, chat]) expect(intersectRect(area, other)).toBeNull();
+    const compact = compactCallSpace(view, { mapButton, toggle, chat, map }, true, true);
+    expect(compact.offerArea).toBeDefined();
+    expect(intersectRect(compact.area, compact.offerArea!)).toBeNull();
+    for (const other of [toggle, mapButton, chat]) {
+      expect(intersectRect(compact.area, other)).toBeNull();
+      expect(intersectRect(compact.offerArea!, other)).toBeNull();
+    }
+    const folded = { ...mapButton, left: 199, top: 111, bottom: 143 };
+    const voice = compactCallSpace(view, { mapButton: folded, toggle, chat, map: folded }, true, false);
+    expect(voice.area.bottom).toBeLessThan(folded.top);
+    expect(voice.area.right).toBe(view.right);
+  });
+
+  it("finds a genuine free rectangle or reports the need for a combined layout", () => {
+    let fits = 0, fallback = 0;
+    for (const width of [240, 320, 390, 540, 740, 820, 1024, 1440]) {
+      for (const height of [180, 264, 360, 568, 720, 900]) {
+        const view = { left: 17, top: 35, right: 17 + width, bottom: 35 + height };
+        for (const x of [0, 0.5, 1]) for (const y of [0, 0.5, 1]) {
+          const panel = boundedCallRect(view, { width: Math.min(width, 354), height: Math.min(height, 340) },
+            { left: 17 + (width - 354) * x, top: 35 + (height - 340) * y })!;
+          for (const inset of [0, 80, 140]) for (const rtl of [false, true]) {
+            const occupied: PlayRect[] = [panel];
+            if (inset) occupied.push({ ...view, bottom: view.top + inset });
+            const candidate = fitCallCard(view, card, occupied, rtl);
+            if (!candidate) { fallback++; continue; }
+            fits++;
+            expect(intersectRect(view, candidate)).toEqual(candidate);
+            expect(candidate.right - candidate.left).toBe(card.width);
+            expect(candidate.bottom - candidate.top).toBe(card.height);
+            for (const other of occupied) expect(intersectRect(candidate, other)).toBeNull();
+          }
+        }
+      }
+    }
+    expect(fits).toBeGreaterThan(0);
+    expect(fallback).toBeGreaterThan(0);
+  });
+});

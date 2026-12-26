@@ -1,0 +1,276 @@
+// @vitest-environment jsdom
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { mountCallLayout } from "./call-layout";
+
+function prepare() {
+  const hud = document.body.appendChild(document.createElement("div"));
+  const dock = document.createElement("div"), inbox = document.createElement("div");
+  const control = dock.appendChild(document.createElement("button"));
+  const observe = vi.fn(), disconnect = vi.fn();
+  let resize!: () => void;
+  vi.stubGlobal("ResizeObserver", class {
+    observe = observe;
+    disconnect = disconnect;
+    constructor(cb: () => void) { resize = cb; }
+  });
+  let frame!: FrameRequestCallback;
+  const schedule = vi.fn((cb: FrameRequestCallback) => { frame = cb; return 42; });
+  vi.stubGlobal("requestAnimationFrame", schedule);
+  const cancel = vi.fn();
+  vi.stubGlobal("cancelAnimationFrame", cancel);
+  const visual = Object.assign(new EventTarget(), { offsetLeft: 29, offsetTop: 68, width: 394, height: 362 });
+  vi.stubGlobal("visualViewport", visual);
+  const layout = mountCallLayout(hud, dock, inbox);
+  const profile = layout.surface.appendChild(document.createElement("div"));
+  profile.className = "profile-card";
+  layout.surface.classList.add("profile-open");
+  const bounds = vi.spyOn(layout.surface, "getBoundingClientRect").mockImplementation(
+    () => new DOMRect(37, 76, visual.width - 16, Math.max(0, visual.height - 16)),
+  );
+  vi.spyOn(dock, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 320, 250));
+  vi.spyOn(profile, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 270, 240));
+  return { layout, hud, dock, inbox, profile, control, visual, resize, schedule, cancel, observe, disconnect, bounds, tick: () => frame(0) };
+}
+
+afterEach(() => { document.body.replaceChildren(); vi.unstubAllGlobals(); });
+
+describe("call surface lifecycle", () => {
+  it("coalesces geometry, follows a reduced visual viewport and retires all its observers", () => {
+    const { layout, visual, resize, schedule, cancel, observe, disconnect, bounds, tick } = prepare();
+    const invalidate = () => {
+      layout.schedule();
+      resize();
+      window.dispatchEvent(new Event("resize"));
+      visual.dispatchEvent(new Event("resize"));
+      visual.dispatchEvent(new Event("scroll"));
+    };
+    invalidate();
+    expect(schedule).toHaveBeenCalledOnce();
+    tick();
+    expect(bounds).toHaveBeenCalledOnce();
+    expect(observe).toHaveBeenCalledTimes(4);
+    expect(layout.surface.classList.contains("is-stacked")).toBe(true);
+    expect(layout.surface.style.getPropertyValue("--call-x")).toBe("29px");
+    visual.height = 0;
+    invalidate();
+    tick();
+    expect(layout.surface.classList.contains("is-obscured")).toBe(true);
+    Object.assign(visual, { height: 780, offsetTop: 0 });
+    invalidate();
+    tick();
+    expect(layout.surface.classList.contains("is-obscured")).toBe(false);
+    expect(layout.surface.classList.contains("is-stacked")).toBe(false);
+    expect(layout.surface.style.getPropertyValue("--call-y")).toBe("0px");
+    expect(schedule).toHaveBeenCalledTimes(3);
+    invalidate();
+    layout.destroy();
+    invalidate();
+    expect(schedule).toHaveBeenCalledTimes(4);
+    expect(cancel).toHaveBeenCalledWith(42);
+    expect(disconnect).toHaveBeenCalledOnce();
+    expect(layout.surface.isConnected).toBe(false);
+  });
+
+  it("uses the coordinated fallback if the measured dock is temporarily too large", () => {
+    const { layout, dock, tick } = prepare();
+    vi.spyOn(dock, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 381, 325));
+    layout.schedule();
+    tick();
+    expect(layout.surface.classList.contains("is-stacked")).toBe(true);
+    layout.destroy();
+  });
+
+  it("keeps Team reachable and uses the live chat height when restoring the dock", () => {
+    const { layout, hud, dock, tick } = prepare();
+    layout.surface.classList.remove("profile-open");
+    hud.className = "compact-office";
+    const drawer = hud.appendChild(document.createElement("section"));
+    drawer.className = "hud-sidebar";
+    const toggle = hud.appendChild(document.createElement("button"));
+    toggle.className = "hud-sidebar-toggle";
+    vi.spyOn(drawer, "getBoundingClientRect").mockReturnValue(new DOMRect(140, 162, 275, 260));
+    vi.spyOn(toggle, "getBoundingClientRect").mockReturnValue(new DOMRect(96, 162, 40, 40));
+    vi.spyOn(dock, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 318, 62));
+    const dockTop = () => parseFloat(dock.style.getPropertyValue("--panel-y")) + 76;
+    layout.schedule();
+    tick();
+    expect(dockTop() + 62).toBeLessThan(162);
+    drawer.classList.add("collapsed");
+    layout.schedule();
+    tick();
+    expect(dockTop()).toBe(284);
+    layout.surface.style.setProperty("--office-chat-height", "148px");
+    layout.schedule();
+    tick();
+    expect(dockTop()).toBe(206);
+    layout.destroy();
+  });
+
+  it("keeps a focused profile action visible when a ring shrinks the stack and preserves both scroll offsets", () => {
+    const { layout, profile, inbox, tick } = prepare();
+    inbox.className = "call-invitations";
+    inbox.appendChild(document.createElement("div"));
+    const invite = profile.appendChild(document.createElement("button"));
+    const stacked = () => layout.surface.classList.contains("is-stacked");
+    vi.spyOn(inbox, "getBoundingClientRect").mockReturnValue(new DOMRect(37, 215, 378, 112));
+    vi.spyOn(profile, "getBoundingClientRect").mockImplementation(() => {
+      if (!stacked()) {
+        // The natural-size measurement briefly opens both scrollports.
+        profile.scrollTop = inbox.scrollTop = 0;
+      }
+      return new DOMRect(37, 76, 270, stacked() ? 130 : 240);
+    });
+    vi.spyOn(invite, "getBoundingClientRect").mockImplementation(
+      () => new DOMRect(50, 205 - profile.scrollTop, 240, 42),
+    );
+    invite.focus();
+    inbox.scrollTop = 52;
+    layout.schedule();
+    tick();
+    expect(stacked()).toBe(true);
+    expect(invite.getBoundingClientRect().bottom).toBeLessThanOrEqual(206);
+    expect(document.activeElement).toBe(invite);
+    expect(inbox.scrollTop).toBe(52);
+    const top = profile.scrollTop;
+    layout.schedule();
+    tick();
+    expect(profile.scrollTop).toBe(top);
+    expect(inbox.scrollTop).toBe(52);
+    layout.destroy();
+  });
+
+  it("keeps the restored Team trigger above incoming choices and avoids an expanded Map", () => {
+    const { layout, hud, inbox, dock, visual, tick } = prepare();
+    layout.surface.classList.remove("profile-open");
+    hud.className = "compact-office";
+    Object.assign(visual, { width: 320, height: 568 });
+    inbox.className = "call-invitations";
+    inbox.appendChild(document.createElement("div"));
+    const toggle = hud.appendChild(document.createElement("button"));
+    toggle.className = "hud-sidebar-toggle";
+    const map = hud.appendChild(document.createElement("div"));
+    map.className = "minimap";
+    vi.spyOn(toggle, "getBoundingClientRect").mockReturnValue(new DOMRect(196, 76, 45, 44));
+    vi.spyOn(map, "getBoundingClientRect").mockReturnValue(new DOMRect(164, 379, 176, 160));
+    vi.spyOn(inbox, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 304, 185));
+    vi.spyOn(dock, "getBoundingClientRect").mockImplementation(() =>
+      new DOMRect(0, 0, 304, layout.surface.classList.contains("controls-only") ? 48 : 242));
+    toggle.focus();
+    layout.schedule();
+    tick();
+    const y = (el: HTMLElement) => 76 + parseFloat(el.style.getPropertyValue("--panel-y"));
+    expect(y(inbox)).toBeGreaterThan(120);
+    expect(y(inbox) + 185).toBeLessThan(y(dock));
+    expect(y(dock) + dock.getBoundingClientRect().height).toBeLessThan(379);
+    expect(document.activeElement).toBe(toggle);
+    layout.destroy();
+  });
+
+  it("keeps one whole Team action on a very short viewport and releases the drawer on every exit", () => {
+    const { layout, hud, dock, inbox, visual, tick } = prepare();
+    layout.surface.classList.remove("profile-open");
+    hud.className = "compact-office";
+    Object.assign(visual, { width: 320, height: 240 });
+    const drawer = hud.appendChild(document.createElement("section"));
+    drawer.className = "hud-sidebar";
+    const action = drawer.appendChild(document.createElement("button"));
+    vi.spyOn(action, "getBoundingClientRect").mockImplementation(
+      () => new DOMRect(275, 245 - drawer.scrollTop, 44, 44),
+    );
+    const toggle = hud.appendChild(document.createElement("button"));
+    toggle.className = "hud-sidebar-toggle";
+    inbox.appendChild(document.createElement("div"));
+    vi.spyOn(toggle, "getBoundingClientRect").mockReturnValue(new DOMRect(196, 76, 45, 44));
+    const cap = () => hud.style.getPropertyValue("--call-team-height");
+    vi.spyOn(drawer, "getBoundingClientRect").mockImplementation(
+      () => new DOMRect(37, 128, 304, parseFloat(cap()) || 172));
+    vi.spyOn(dock, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 304, 48));
+    vi.spyOn(inbox, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 304, 48));
+    const fit = () => { layout.schedule(); tick(); };
+    action.focus();
+    fit();
+    const height = parseFloat(cap());
+    expect(height).toBeGreaterThanOrEqual(64);
+    expect(height + 2 * 48 + 8).toBeLessThanOrEqual(172);
+    expect(document.activeElement).toBe(action);
+    expect(action.getBoundingClientRect().bottom + 4).toBeLessThanOrEqual(drawer.getBoundingClientRect().bottom);
+    const scroll = drawer.scrollTop;
+    for (let i = 0; i < 4; i++) { fit(); expect(parseFloat(cap())).toBe(height); }
+    expect(drawer.scrollTop).toBe(scroll);
+    drawer.classList.add("collapsed");
+    fit();
+    expect(cap()).toBe("");
+    drawer.classList.remove("collapsed");
+    fit();
+    expect(cap()).toBeTruthy();
+    hud.classList.remove("compact-office");
+    fit();
+    expect(cap()).toBe("");
+    hud.classList.add("compact-office");
+    fit();
+    expect(cap()).toBeTruthy();
+    dock.replaceChildren();
+    inbox.replaceChildren();
+    fit();
+    expect(cap()).toBe("");
+    dock.appendChild(document.createElement("div"));
+    fit();
+    expect(cap()).toBeTruthy();
+    layout.destroy();
+    expect(cap()).toBe("");
+  });
+
+  it("reveals an incoming action even if the browser only scrolled a sliver into view", () => {
+    const { layout, inbox } = prepare();
+    inbox.className = "call-invitations";
+    const answer = inbox.appendChild(document.createElement("button"));
+    vi.spyOn(inbox, "getBoundingClientRect").mockReturnValue(new DOMRect(37, 210, 300, 96));
+    vi.spyOn(answer, "getBoundingClientRect").mockImplementation(
+      () => new DOMRect(40, 302 - inbox.scrollTop, 130, 42),
+    );
+    answer.focus();
+    expect(answer.getBoundingClientRect().bottom).toBeLessThanOrEqual(306);
+    expect(document.activeElement).toBe(answer);
+    layout.destroy();
+  });
+
+  it("suppresses only held Enter and Space repeats, preserving native button activation", () => {
+    const { control, layout } = prepare();
+    for (const key of [" ", "Enter", "Tab"]) {
+      for (const repeat of [true, false]) {
+        const event = new KeyboardEvent("keydown", { key, repeat, bubbles: true, cancelable: true });
+        control.dispatchEvent(event);
+        expect(event.defaultPrevented).toBe(key !== "Tab" && repeat);
+      }
+    }
+    layout.destroy();
+    const stale = new KeyboardEvent("keydown", { key: "Enter", repeat: true, bubbles: true, cancelable: true });
+    control.dispatchEvent(stale);
+    expect(stale.defaultPrevented).toBe(false);
+  });
+
+  it("returns focus from a hidden dock header to the neutral group without stealing other focus", () => {
+    const { layout, hud, dock, control, tick, visual } = prepare();
+    const header = dock.appendChild(document.createElement("div"));
+    header.className = "call-panel-header";
+    const theater = header.appendChild(document.createElement("button"));
+    const outside = hud.appendChild(document.createElement("button"));
+    layout.surface.classList.remove("profile-open");
+    hud.className = "compact-office";
+    visual.height = 140;
+    vi.spyOn(dock, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 320, 48));
+    theater.focus();
+    layout.schedule();
+    tick();
+    expect(document.activeElement).toBe(dock);
+    expect(dock.getAttribute("role")).toBe("group");
+    expect(dock.tabIndex).toBe(-1);
+    for (const element of [control, outside]) {
+      element.focus();
+      layout.schedule();
+      tick();
+      expect(document.activeElement).toBe(element);
+    }
+    layout.destroy();
+  });
+});

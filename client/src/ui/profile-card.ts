@@ -47,7 +47,8 @@ const SOURCE_LABEL: Record<PresenceSource, string> = {
 export interface ProfileCardCallbacks {
   /** Send the WAVE emote from the local user (always YOUR avatar). */
   onWave(): void;
-  onCall?(sessionId: string, kind: RtcCallKind, shown: CallSnapshot): void;
+  onCall?(sessionId: string, kind: RtcCallKind, shown: CallSnapshot): boolean;
+  onOpenChange?(open: boolean): void;
   callSnapshot?(): CallSnapshot;
   isNpcHidden(): boolean;
 }
@@ -65,8 +66,6 @@ export function mountProfileCard(parent: HTMLElement, store: Store, cb: ProfileC
   const card = document.createElement("div");
   card.className = "profile-card";
   card.hidden = true;
-  card.setAttribute("role", "dialog");
-  card.setAttribute("aria-label", "Player profile");
   parent.appendChild(card);
 
   function node<K extends keyof HTMLElementTagNameMap>(tag: K, classes: string, parent: HTMLElement) {
@@ -93,7 +92,7 @@ export function mountProfileCard(parent: HTMLElement, store: Store, cb: ProfileC
   closeBtn.type = "button";
   closeBtn.setAttribute("aria-label", "Close profile");
   closeBtn.textContent = "✕";
-  closeBtn.onclick = close;
+  closeBtn.onclick = () => close();
   const chip = node("span", "dept-chip", node("div", "profile-row", card));
   const presence = node("div", "profile-row profile-presence", card);
   const dot = node("span", "presence-dot", presence);
@@ -105,30 +104,98 @@ export function mountProfileCard(parent: HTMLElement, store: Store, cb: ProfileC
   const reason = node("div", "profile-call-reason", card);
   reason.id = "profile-call-reason-" + ++nextReasonId;
   reason.setAttribute("role", "status");
+  reason.tabIndex = -1;
   reason.hidden = true;
-  let rendered: { id: string; shown: CallSnapshot } | undefined;
-  function call(id: string, kind: RtcCallKind, shown: CallSnapshot) {
+
+  const owner = parent.classList.contains("call-surfaces") ? parent : card;
+  const hud = parent.closest<HTMLElement>("#hud-root") ?? parent;
+  let destroyed = false;
+  type Choice = { id: string; shown: CallSnapshot; status: string };
+  let rendered: Choice | undefined;
+  name.setAttribute("role", "heading");
+  name.setAttribute("aria-level", "2");
+
+  function visiblePlayer(id: string) {
+    const player = store.get().players.get(id);
+    if (!player || (player.isNpc && cb.isNpcHidden())) return;
+    const floorId = store.self()?.floorId ?? store.get().floor?.id;
+    if (floorId && player.floorId && player.floorId !== floorId) return;
+    return player;
+  }
+
+  function action(view: Choice, kind: RtcCallKind, label: string) {
     const btn = node("button", "profile-wave-btn profile-call-btn", calls);
     btn.type = "button";
-    const active = shown.current;
     btn.disabled = !reason.hidden;
     if (btn.disabled) btn.setAttribute("aria-describedby", reason.id);
-    const media = active?.kind ?? kind;
-    const icon = media === "video" ? "📹 " : "🎤 ";
-    text(btn, icon + (active ? "Add to call" : kind === "video" ? "Video" : "Call"));
+    text(btn, label);
     btn.onclick = () => {
-      if (btn.disabled || !btn.isConnected || calls.hidden || selected !== id || shown !== cb.callSnapshot?.()) return;
-      const target = store.get().players.get(id);
+      const { id, shown } = view;
+      if (btn.disabled || rendered !== view || !btn.isConnected || calls.hidden || selected !== id ||
+          shown !== cb.callSnapshot?.() || !shown.available || shown.waiting) return;
+      const target = visiblePlayer(id);
       if (!target || target.isNpc || store.get().selfId === id) return;
-      cb.onCall?.(id, media, shown);
-      close();
+      // An invitation can change to pending, admitted or available again while
+      // this card is open. Only a successful idle start dismisses it.
+      if (cb.onCall?.(id, kind, shown) && !shown.current) close();
     };
+  }
+
+  function choices(id: string, hidden: boolean) {
+    const shown = cb.callSnapshot?.();
+    const hadFocus = calls.contains(document.activeElement) || document.activeElement === reason;
+    calls.hidden = hidden || !shown || !cb.onCall;
+    if (!shown || calls.hidden) {
+      clearCalls();
+      if (hadFocus) name.focus();
+      return;
+    }
+    if (rendered?.id === id && rendered.shown === shown) return;
+    const current = shown.current;
+    const status = current?.participants.some(p => p.sessionId === id) ? "Already in this call" :
+      current?.pending.some(p => p.sessionId === id) ? "Invitation pending" : "";
+    const previous = rendered?.shown.current;
+    // Preserve focus across display name edits and unrelated requests. A new
+    // listener or seat must never inherit an Enter press from the old group.
+    const sameListeners = previous?.participants === current?.participants ||
+      (previous && current && previous.participants.length === current.participants.length &&
+        previous.participants.every((p, i) => {
+          const next = current.participants[i];
+          return p.sessionId === next.sessionId && p.membership === next.membership;
+        }));
+    if (rendered?.id === id && rendered.status === status && rendered.shown.available === shown.available &&
+        rendered.shown.waiting === shown.waiting && sameListeners && previous?.callId === current?.callId &&
+        previous?.membership === current?.membership && previous?.kind === current?.kind) {
+      rendered.shown = shown;
+      return;
+    }
+    const view = rendered = { id, shown, status };
+    const message = status ? "" : !shown.available ? "This session doesn’t support calls."
+      : shown.waiting ? "Waiting for the office to confirm your request." : "";
+    reason.hidden = !message;
+    text(reason, message);
+    calls.replaceChildren();
+    // Follow an active invitation from request to result, but leave focus
+    // alone if the person has moved on to another control in the meantime.
+    let neutral: HTMLElement = current && shown.waiting && message ? reason : name;
+    if (status) {
+      neutral = node("div", "profile-call-status", calls);
+      neutral.setAttribute("role", "status");
+      neutral.tabIndex = -1;
+      text(neutral, status);
+    } else if (current) {
+      action(view, current.kind, current.kind === "audio" ? "Invite to voice call" : "Invite to video call");
+    } else {
+      action(view, "audio", "🎤 Voice");
+      action(view, "video", "📹 Video");
+    }
+    if (hadFocus && (document.activeElement === document.body || document.activeElement === reason)) neutral.focus();
   }
   const wave = node("button", "profile-wave-btn", card);
   wave.type = "button";
   wave.textContent = "👋 Wave";
   wave.onclick = () => {
-    if (selected) cb.onWave();
+    if (selected && visiblePlayer(selected)) cb.onWave();
     close();
   };
 
@@ -140,26 +207,49 @@ export function mountProfileCard(parent: HTMLElement, store: Store, cb: ProfileC
     text(reason, "");
   }
 
-  function close(): void {
-    const restore = card.contains(document.activeElement);
-    const id = selected;
+  function canFocus(el: HTMLElement | null): el is HTMLElement {
+    if (!el?.isConnected || el.matches(":disabled") || el.closest("[hidden], [inert]")) return false;
+    if (el.closest(".compact-office .hud-sidebar.collapsed")) return false;
+    const style = getComputedStyle(el);
+    return style.visibility !== "hidden" && style.display !== "none";
+  }
+
+  // Explicit dismissal ends the whole interaction. A roster or floor change
+  // retires only the card: Mute and the incoming choices can still be live.
+  function close(restoreFrom: HTMLElement | null = owner): void {
+    if (!selected) return;
+    const focused = restoreFrom && (restoreFrom.contains(document.activeElement) || document.activeElement === document.body);
+    const origin = hud.querySelector<HTMLElement>('.roster-row[data-session="' + CSS.escape(selected) + '"] .roster-info-btn');
     selected = null;
     clearCalls();
     card.hidden = true;
     room.textContent = "";
-    if (restore && id) {
-      parent.querySelector<HTMLElement>('.roster-row[data-session="' + CSS.escape(id) + '"] .roster-info-btn')
-        ?.focus({ preventScroll: true });
+    owner.classList.remove("profile-open");
+    owner.removeAttribute("role");
+    owner.removeAttribute("aria-modal");
+    owner.removeAttribute("aria-label");
+    document.removeEventListener("click", outside, true);
+    document.removeEventListener("keydown", keys, true);
+    window.removeEventListener("pagehide", suspend);
+    if (focused) {
+      const fallback = hud.querySelector<HTMLElement>(".hud-sidebar-toggle");
+      const destination = canFocus(origin) ? origin : canFocus(fallback) ? fallback :
+        hud.querySelector<HTMLElement>(".hud-status-pill");
+      destination?.focus({ preventScroll: true });
     }
+    cb.onOpenChange?.(false);
   }
 
   function render(): void {
     if (!selected) return;
-    const { players, selfId, floor } = store.get();
-    const player = players.get(selected);
-    if (!player || (player.isNpc && cb.isNpcHidden())) return close();
+    const { selfId, floor } = store.get();
+    const player = visiblePlayer(selected);
+    if (!player) return close(card);
     swatch.style.background = avatarColor(player.avatarId);
-    text(name, player.name);
+    if (name.textContent !== player.name || !owner.hasAttribute("aria-label")) {
+      owner.setAttribute("aria-label", "Profile of " + player.name);
+      text(name, player.name);
+    }
     bot.hidden = !player.isNpc;
     chip.dataset.dept = player.department;
     text(chip, player.department);
@@ -169,53 +259,63 @@ export function mountProfileCard(parent: HTMLElement, store: Store, cb: ProfileC
     const location = areaNameFor(floor, player);
     text(room, location ?? "");
     area.hidden = location === null;
-    const shown = cb.callSnapshot?.();
-    calls.hidden = !shown || !cb.onCall || !!player.isNpc || selfId === selected;
-    const hadFocus = calls.contains(document.activeElement);
-    if (!shown || calls.hidden) {
-      clearCalls();
-    } else if (rendered?.id !== selected || rendered.shown !== shown) {
-      rendered = { id: selected, shown };
-      const message = !shown.available ? "This session doesn’t support calls."
-        : shown.waiting ? "Waiting for the office to confirm your request." : "";
-      reason.hidden = !message;
-      text(reason, message);
-      calls.replaceChildren();
-      if (shown.current) {
-        call(selected, shown.current.kind, shown);
-      } else {
-        call(selected, "audio", shown);
-        call(selected, "video", shown);
-      }
-    }
-    // A changed action must never inherit a pending Enter or Space press.
-    if (hadFocus && !calls.contains(document.activeElement)) name.focus({ preventScroll: true });
+    choices(selected, !!player.isNpc || selfId === selected);
     card.hidden = false;
   }
 
-  // Capture runs before the roster's click handler opens the card, so there
-  // is no deferred listener that can outlive a session.
-  const outside = (e: MouseEvent) => {
-    if (selected && !card.contains(e.target as Node)) close();
-  };
-  const escape = (e: KeyboardEvent) => {
-    if (selected && e.key === "Escape") close();
-  };
-  document.addEventListener("click", outside, true);
-  document.addEventListener("keydown", escape);
+  function outside(event: MouseEvent) {
+    if (event.target === owner || !owner.contains(event.target as Node)) close();
+  }
+  function suspend() { close(null); }
+
+  function keys(event: KeyboardEvent) {
+    if (event.defaultPrevented || !owner.contains(event.target as Node)) return;
+    if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      close();
+    } else if (event.key === "Tab") {
+      // In compact mode the actual safety controls and inbox share this
+      // interaction. Do not tab into the game or underneath the card.
+      const controls = Array.from(owner.querySelectorAll<HTMLButtonElement>("button:enabled"))
+        .filter(el => el.getClientRects().length);
+      // A roster or call change can leave focus on a neutral heading or
+      // status. It may precede the first remaining button in DOM order.
+      const from = event.target as Node;
+      const direction = event.shiftKey ? Node.DOCUMENT_POSITION_PRECEDING : Node.DOCUMENT_POSITION_FOLLOWING;
+      const wrap = event.shiftKey ? controls.at(-1) : controls[0];
+      if (wrap && !controls.some(el => from.compareDocumentPosition(el) & direction)) {
+        event.preventDefault();
+        wrap.focus();
+      }
+    }
+  }
 
   return {
     open(sessionId) {
+      if (destroyed) return;
+      if (!visiblePlayer(sessionId)) return close(card);
+      if (!selected) {
+        cb.onOpenChange?.(true);
+        // A modal profile must include the actual microphone, Leave and
+        // incoming decisions in the same accessible interaction.
+        owner.classList.add("profile-open");
+        owner.setAttribute("role", "dialog");
+        owner.setAttribute("aria-modal", "true");
+        document.addEventListener("click", outside, true);
+        document.addEventListener("keydown", keys, true);
+        window.addEventListener("pagehide", suspend);
+      }
       selected = sessionId;
       render();
-      if (!card.hidden) closeBtn.focus({ preventScroll: true });
+      card.scrollTop = 0;
+      closeBtn.focus({ preventScroll: true });
     },
     render,
-    close,
+    close: () => close(card),
     destroy() {
-      close();
-      document.removeEventListener("keydown", escape);
-      document.removeEventListener("click", outside, true);
+      destroyed = true;
+      close(null);
       card.remove();
     },
   };
