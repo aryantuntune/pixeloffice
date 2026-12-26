@@ -1,9 +1,9 @@
 import {
-  entryFloor, LAYOUT_LIMITS, type BuildingJSON, type Floor, type TilePos,
+  entryFloor, FloorNavigation, LAYOUT_LIMITS, type BuildingJSON, type Floor, type TilePos,
 } from "@pixeloffice/shared";
 import { replaceFloor, withCollision } from "./document";
 import { itemsFor } from "./items";
-import { linksTo } from "./placement";
+import { FloorAccess, linksTo } from "./placement";
 export { linksTo, type FloorLink } from "./placement";
 
 export interface FloorDetails {
@@ -95,22 +95,36 @@ export function clippedItems(plan: BuildingJSON, floor: Floor, width: number, he
   return clipped;
 }
 
+/** The size preview and the actual edit use the same bounded proposal.
+ * An empty strip may be the only path around a wall or portal. Preserve
+ * previously reachable dependencies, not the validity of unrelated drafts. */
+export function proposeFloorSize(plan: BuildingJSON, floor: Floor, width: number, height: number): Floor {
+  if (!plan.floors.includes(floor)) throw new Error("Choose this floor again.");
+  checkBudget(plan, width, height, floor);
+  if (width === floor.width && height === floor.height) return floor;
+  const clipped = clippedItems(plan, floor, width, height);
+  if (clipped.length) {
+    const extra = clipped.length > 3 ? " and " + (clipped.length - 3) + " more" : "";
+    throw new Error("Move these before shrinking this floor. " + clipped.slice(0, 3).join(" · ") + extra + ".");
+  }
+  const next = withCollision({ ...floor, width, height });
+  if (width < floor.width || height < floor.height) {
+    const problem = new FloorAccess(plan, floor).conflict(new FloorNavigation(next), "Shrinking this floor");
+    if (problem) throw new Error(problem);
+  }
+  return next;
+}
+
 export function updateFloor(
   plan: BuildingJSON, floor: Floor, { name, width, height }: FloorDetails, position: number,
 ): BuildingJSON {
-  checkBudget(plan, width, height, floor);
   if (!Number.isInteger(position) || position < 0 || position >= plan.floors.length) {
     throw new Error("Choose an existing position in the stack.");
   }
   const order = orderedFloors(plan);
   const current = order.indexOf(floor);
   if (current < 0) throw new Error("Choose this floor again.");
-  let updated = floor;
-  if (width !== floor.width || height !== floor.height) {
-    const clipped = clippedItems(plan, floor, width, height);
-    if (clipped.length) throw new Error("Move or remove the items outside the new size first. " + clipped[0]);
-    updated = withCollision({ ...floor, width, height });
-  }
+  let updated = proposeFloorSize(plan, floor, width, height);
   if (name !== floor.name) updated = { ...updated, name };
   if (position === current) return replaceFloor(plan, floor, updated);
   const slots = order.map(f => f.index);
