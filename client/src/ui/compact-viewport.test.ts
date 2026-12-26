@@ -261,7 +261,8 @@ describe("compact viewport session ownership",()=>{
     const slider=hud.querySelector<HTMLInputElement>(".settings-slider")!;
     const keys:string[]=[];
     hud.addEventListener("keydown",event=>keys.push(event.key));
-    const press=(el:HTMLElement,key:string)=>el.dispatchEvent(new KeyboardEvent("keydown",{key,bubbles:true}));
+    const press=(el:HTMLElement,key:string,options:KeyboardEventInit={})=>
+      el.dispatchEvent(new KeyboardEvent("keydown",{key,bubbles:true,...options}));
     try {
       eye.focus();
       press(eye,"ArrowLeft");
@@ -269,6 +270,12 @@ describe("compact viewport session ownership",()=>{
       hud.classList.add("compact-office");
       eye.click();
       expect(document.activeElement).toBe(eye);
+      // A held key from the tight viewport must be released before it can walk.
+      press(eye,"ArrowLeft",{repeat:true});
+      press(eye,"a",{ctrlKey:true});
+      press(eye,"ArrowLeft",{altKey:true});
+      press(eye,"a",{metaKey:true});
+      expect(keys).toEqual([]);
       press(eye,"ArrowLeft"); press(eye,"a"); press(eye," "); press(eye,"Enter");
       expect(keys).toEqual(["ArrowLeft","a"]);
       eye.click();
@@ -276,7 +283,12 @@ describe("compact viewport session ownership",()=>{
       gear.click();
       press(gear,"ArrowDown"); press(slider,"ArrowLeft"); press(slider,"w");
       expect(keys).toEqual(["ArrowLeft","a","ArrowRight"]);
-      gear.click();
+      slider.focus();
+      press(slider,"Escape");
+      expect(keys.pop()).toBe("Escape");
+      expect(document.activeElement).toBe(gear);
+      press(gear,"w",{repeat:true});
+      expect(keys).toEqual(["ArrowLeft","a","ArrowRight"]);
       press(gear,"W"); press(gear," ");
       expect(keys).toEqual(["ArrowLeft","a","ArrowRight","W"]);
     } finally {settings.destroy()}
