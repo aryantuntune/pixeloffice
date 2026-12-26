@@ -59,6 +59,54 @@ describe("calendar uncertainty UI", () => {
     }
   });
 
+  it("drops private invitation details during uncertainty while keeping only an accepted Leave action", () => {
+    const parent = document.createElement("div");
+    document.body.appendChild(parent);
+    const store = new Store("self");
+    const meeting = {
+      id: "m", title: "Private planning", roomName: "Atlas", startTime: 1, endTime: 2,
+      participantIds: ["self"], meetLink: "https://meet.example.test/fixture",
+    };
+    store.upsertPlayer(player("self", PresenceState.IN_MEETING));
+    const onLeaveMeeting = vi.fn();
+    const onJoinMeeting = vi.fn();
+    vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
+    let hud: ReturnType<typeof createHud> | undefined;
+    try {
+      hud = createHud(parent, store, { ...callbacks, onLeaveMeeting, onJoinMeeting });
+      const button = () => parent.querySelector<HTMLButtonElement>(".hud-meeting-btn")!;
+      store.setMeeting(meeting);
+      hud.render();
+      expect(button().textContent).toContain("Join");
+      store.setMeetingSeat("m", true);
+      hud.render();
+      expect(button().textContent).toContain("Leave");
+      store.clearMeeting("m", true);
+      hud.render();
+      expect(store.get().myMeeting).toBeNull();
+      expect(store.get().joinedMeeting).toBe(true);
+      expect(button().hidden).toBe(false);
+      expect(button().textContent).toContain("Leave");
+      expect(parent.textContent).not.toContain(meeting.title);
+      expect(parent.querySelector(".hud-meet-link")?.hasAttribute("href")).toBe(false);
+      expect(parent.querySelector<HTMLButtonElement>(".hud-meeting-dismiss-btn")?.hidden).toBe(true);
+      button().click();
+      expect(onJoinMeeting).not.toHaveBeenCalled();
+      expect(onLeaveMeeting).toHaveBeenCalledWith("m");
+      store.setMeetingSeat("m", false);
+      hud.render();
+      expect(button().hidden).toBe(true);
+      expect(store.get().joinedMeeting).toBe(false);
+      store.setMeeting(meeting);
+      hud.render();
+      expect(button().textContent).toContain("Join");
+    } finally {
+      hud?.destroy();
+      parent.remove();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("renders a neutral peer status and does not claim an active meeting or availability for an unknown self", () => {
     const parent = document.createElement("div");
     document.body.appendChild(parent);

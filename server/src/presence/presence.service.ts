@@ -36,6 +36,9 @@ interface SessionRecord {
   welcomed: boolean;
   /** Only the current offer, copied so an adapter cannot mutate it in place. */
   offer?: Pick<MeetingInfo, "id" | "roomName" | "roomFloorId">;
+  /** While confirmation is missing, keep only the ID needed to close an
+   * outstanding seat on a later complete, empty snapshot. Never joinable. */
+  withdrawnMeetingId?: string;
   /** ID-only clicks are ambiguous after withdrawal, replacement or revision.
    * Null disables compatibility for this connection when the set fills up. */
   retiredOffers: Set<string> | null;
@@ -164,12 +167,17 @@ export class PresenceService extends EventEmitter {
       }
     }
     if (!meeting) {
+      if (!previous && unconfirmed) return; // already withdrawn or never offered
+      const meetingId = previous?.id ?? rec.withdrawnMeetingId;
       rec.offer = undefined;
-      if (notify && previous) this.emit("meeting-ended", {
-        sessionId: rec.sessionId, meetingId: previous.id, ...(unconfirmed && { unconfirmed: true }),
+      rec.withdrawnMeetingId = unconfirmed && meetingId !== undefined && rec.joinedMeetingIds.has(meetingId)
+        ? meetingId : undefined;
+      if (notify && meetingId !== undefined) this.emit("meeting-ended", {
+        sessionId: rec.sessionId, meetingId, ...(unconfirmed && { unconfirmed: true }),
       } satisfies MeetingEndedPayload & { sessionId: string });
       return;
     }
+    rec.withdrawnMeetingId = undefined;
     const { id, roomName, roomFloorId } = meeting;
     rec.offer = { id, roomName, roomFloorId };
     if (notify) this.emit("meeting-started", { sessionId: rec.sessionId, meeting });

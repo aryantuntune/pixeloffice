@@ -311,6 +311,7 @@ export function createHud(parent: HTMLElement, store: Store, cb: HudCallbacks): 
     return button;
   }
   let renderedMeeting: MeetingInfo | null = null;
+  let renderedSeatId: string | null = null;
   let meetingBtn = createMeetingButton();
 
   // "Open Meet" anchor — a DISTINCT, explicit affordance that opens the external
@@ -507,64 +508,40 @@ export function createHud(parent: HTMLElement, store: Store, cb: HudCallbacks): 
 
   function renderMeeting(state: UiState): void {
     const m = state.myMeeting;
-    if (m !== renderedMeeting) {
-      // A pointer press or held Space key on the previous invitation must
-      // not finish as a click on a different destination.
+    const seatId = state.joinedMeetingId;
+    if (m !== renderedMeeting || seatId !== renderedSeatId) {
+      // A press on an old invitation must not finish as a click on a
+      // different destination, or as a Leave after the server seats us.
       const next = createMeetingButton();
       meetingBtn.replaceWith(next);
       meetingBtn = next;
       renderedMeeting = m;
+      renderedSeatId = seatId;
     }
-    if (!m) {
-      dismissedMeetingId = null;
-      meetingBtn.hidden = true;
-      meetingBtn.onclick = null;
-      meetLinkAnchor.hidden = true;
-      meetLinkAnchor.removeAttribute("href");
-      dismissMeetingBtn.hidden = true;
-      return;
-    }
+    if (!m) dismissedMeetingId = null;
+    const dismissed = m && dismissedMeetingId === m.id && seatId === null;
+    const meetLink = !dismissed && m?.meetLink;
+    if (meetLink) meetLinkAnchor.href = meetLink;
+    else meetLinkAnchor.removeAttribute("href");
+    meetLinkAnchor.hidden = !meetLink;
+    dismissMeetingBtn.hidden = seatId !== null || !!dismissed || (!m?.roomName && !meetLink);
 
-    if (dismissedMeetingId === m.id && !state.joinedMeeting) {
-      meetingBtn.hidden = true;
-      meetLinkAnchor.hidden = true;
-      dismissMeetingBtn.hidden = true;
-      return;
-    }
-
-    // Optional Meet link (server populates MeetingInfo.meetLink from the calendar
-    // event's hangoutLink). Coded optimistically with optional access so this
-    // compiles before the shared `meetLink?: string` field lands. Render the
-    // external-call anchor only when a usable link is present.
-    const meetLink = (m as { meetLink?: string }).meetLink;
-    if (meetLink) {
-      meetLinkAnchor.href = meetLink;
-      meetLinkAnchor.hidden = false;
-    } else {
-      meetLinkAnchor.removeAttribute("href");
-      meetLinkAnchor.hidden = true;
-    }
-    meetingBtn.hidden = !state.joinedMeeting && !m.roomName;
-    dismissMeetingBtn.hidden = state.joinedMeeting || (!m.roomName && !meetLink);
-    if (meetingBtn.hidden) {
-      meetingBtn.onclick = null;
-      return;
-    }
-    if (state.joinedMeeting) {
-      meetingBtn.classList.remove("pulse");
-      meetingBtn.classList.add("joined");
+    if (seatId !== null) {
+      meetingBtn.hidden = false;
       meetingBtn.title = "Leave this meeting";
-      meetingBtn.textContent = `📅 Leave ${m.title}`;
-      meetingBtn.disabled = false;
-      meetingBtn.onclick = () => cb.onLeaveMeeting(m.id);
-    } else {
-      meetingBtn.classList.add("pulse");
-      meetingBtn.classList.remove("joined");
-      meetingBtn.disabled = false;
+      meetingBtn.classList.add("joined");
+      meetingBtn.textContent = m ? `📅 Leave ${m.title}` : "📅 Leave meeting";
+      meetingBtn.onclick = () => cb.onLeaveMeeting(seatId);
+    } else if (m?.roomName && !dismissed) {
       const floor = m.roomFloorId ? " on " + floorNameFor(state, m.roomFloorId) : "";
+      meetingBtn.hidden = false;
+      meetingBtn.classList.add("pulse");
       meetingBtn.title = "Join in " + m.roomName + floor;
       meetingBtn.textContent = `📅 Join ${m.title}`;
       meetingBtn.onclick = () => cb.onJoinMeeting(m);
+    } else {
+      meetingBtn.hidden = true;
+      meetingBtn.onclick = null;
     }
   }
 

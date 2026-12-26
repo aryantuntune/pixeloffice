@@ -168,6 +168,92 @@ describe("office admission, crossings and explicit seating", () => {
     expect(send.mock.calls.filter(([type]) => type === S2C.FLOOR_CHANGED)).toHaveLength(1);
   });
 
+  it.each(["leave", "same", "empty", "replacement"] as const)(
+    "keeps an accepted seat through a calendar outage, then reconciles %s without automatic movement",
+    async result => {
+      activate(plan);
+      const invite = meeting("Cabin NW");
+      const request = { meetingId: invite.id, roomName: invite.roomName };
+      const prior = container.calendar.readCurrentMeeting;
+      let available = true;
+      let current: MeetingInfo | null = invite;
+      container.calendar.readCurrentMeeting = () => available
+        ? { meeting: current, freshness: "fresh" }
+        : { meeting: null, freshness: "unknown" };
+      try {
+        const { client, snap, send } = await join();
+        const home = { floorId: snap.floorId, x: snap.x, y: snap.y };
+        room["handleJoinMeeting"](client, request);
+        const seat = { floorId: snap.floorId, x: snap.x, y: snap.y };
+        const held = () => room["meetingSlots"].spaceFor(client.sessionId);
+        expect(held()).toBe(invite.id);
+        expect(seat.floorId).toBe(middle.id);
+        send.mockClear();
+
+        available = false;
+        const tick = () => container.presence.tick(Date.now());
+        tick();
+        tick();
+        const messages = (kind: string) => send.mock.calls.filter(([key]) => key === kind).map(([, data]) => data);
+        const uncertain = { meetingId: invite.id, unconfirmed: true };
+        expect(messages(S2C.MEETING_ENDED)).toEqual([uncertain]);
+        expect(held()).toBe(invite.id);
+        expect(snap).toMatchObject(seat);
+        expect(container.presence.meetingForJoin(client.sessionId, request, Date.now())).toBeNull();
+        expect(messages(S2C.FLOOR_CHANGED)).toHaveLength(0);
+        if (result === "leave") {
+          room["handleLeaveMeeting"](client, invite.id);
+          expect(messages(S2C.MEETING_SEAT)).toEqual([{ meetingId: invite.id, joined: false }]);
+          expect(held()).toBeUndefined();
+          expect(snap).toMatchObject(home);
+          send.mockClear();
+          room["handleJoinMeeting"](client, request);
+          expect(held()).toBeUndefined();
+        }
+        if (result === "empty") current = null;
+        if (result === "replacement") current = { ...invite, id: "next", roomName: "Meeting Room A" };
+        available = true;
+        tick();
+        tick();
+        if (result === "empty") {
+          expect(messages(S2C.MEETING_ENDED)).toEqual([uncertain, { meetingId: invite.id }]);
+          expect(messages(S2C.MEETING_STARTED)).toHaveLength(0);
+        } else {
+          expect(messages(S2C.MEETING_STARTED)).toEqual([{ meeting: current }]);
+        }
+        expect(held()).toBe(result === "same" ? invite.id : undefined);
+        expect(snap).toMatchObject(result === "leave" ? home : seat);
+        expect(messages(S2C.MEETING_SEAT)).toHaveLength(0);
+        expect(messages(S2C.PLAYER_TELEPORTED)).toHaveLength(0);
+        expect(messages(S2C.FLOOR_CHANGED)).toHaveLength(0);
+      } finally {
+        if (prior) container.calendar.readCurrentMeeting = prior;
+        else delete container.calendar.readCurrentMeeting;
+      }
+    },
+  );
+
+  it("confirms the seat before a same-tick calendar failure withdraws the offer", async () => {
+    activate(plan);
+    const current = meeting("Cabin NW");
+    const prior = container.calendar.readCurrentMeeting;
+    container.calendar.readCurrentMeeting = () => room["meetingSlots"].spaceFor("player")
+      ? { meeting: null, freshness: "unknown" }
+      : { meeting: current, freshness: "fresh" };
+    try {
+      const { client, send } = await join();
+      room["handleJoinMeeting"](client, { meetingId: current.id, roomName: current.roomName });
+      expect(send.mock.calls.filter(([kind]) => kind === S2C.MEETING_SEAT || kind === S2C.MEETING_ENDED)).toEqual([
+        [S2C.MEETING_SEAT, { meetingId: current.id, joined: true }],
+        [S2C.MEETING_ENDED, { meetingId: current.id, unconfirmed: true }],
+      ]);
+      expect(room["meetingSlots"].spaceFor(client.sessionId)).toBe(current.id);
+    } finally {
+      if (prior) container.calendar.readCurrentMeeting = prior;
+      else delete container.calendar.readCurrentMeeting;
+    }
+  });
+
   it("keeps the original home floor, rechecks a claimed seat and ignores a stale Leave", async () => {
     activate(plan);
     const current = meeting("Cabin NW");

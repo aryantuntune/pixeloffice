@@ -740,21 +740,28 @@ function registerBridge(conn: Connection): void {
   conn.on<MeetingStartedPayload>(S2C.MEETING_STARTED, ({ meeting }) => {
     if (activeConn !== conn || !store) return;
     // Agency rule: show the Join button, NEVER auto-teleport.
-    const revised = store?.get().myMeeting?.id === meeting.id;
-    store?.setMeeting(meeting);
-    const state = store?.get();
-    const floor = state?.building?.floors.find(f => f.id === meeting.roomFloorId);
+    const { myMeeting, joinedMeetingId } = store.get();
+    const revised = myMeeting?.id === meeting.id;
+    const recoveredSeat = !myMeeting && joinedMeetingId === meeting.id;
+    store.setMeeting(meeting);
+    if (recoveredSeat) {
+      toasts.clearInvitation();
+      return;
+    }
+    const state = store.get();
+    const floor = state.building?.floors.find(f => f.id === meeting.roomFloorId);
     const location = meeting.roomName ? `in ${meeting.roomName}${floor ? " on " + floor.name : ""}` : "calendar only";
-    const action = meeting.roomName && !state?.joinedMeeting ? " Click Join when ready." : "";
+    const action = meeting.roomName && !state.joinedMeeting ? " Click Join when ready." : "";
     toasts.showInvitation(`${meeting.title} is ${revised ? "now" : "starting"} ${location}.${action}`);
   });
   conn.on<MeetingSeatPayload>(S2C.MEETING_SEAT, ({ meetingId, joined }) => {
-    store?.setMeetingSeat(meetingId, joined);
+    if (activeConn !== conn || !store) return;
+    store.setMeetingSeat(meetingId, joined);
+    if (joined && store.get().joinedMeetingId === meetingId) toasts.clearInvitation();
   });
   conn.on<MeetingEndedPayload>(S2C.MEETING_ENDED, (ended) => {
-    if (activeConn !== conn || !store || store.get().myMeeting?.id !== ended.meetingId) return;
-    store.clearMeeting(ended.meetingId);
-    toasts.withdrawInvitation(ended);
+    if (activeConn !== conn || !store) return;
+    if (store.clearMeeting(ended.meetingId, ended.unconfirmed)) toasts.withdrawInvitation(ended);
   });
 
   conn.on<ToastPayload>(S2C.TOAST, ({ message, kind }) => {

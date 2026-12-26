@@ -431,7 +431,9 @@ export class OfficeRoom extends Room {
     this.onMeetingEnded = ({ sessionId, meetingId, unconfirmed }) => {
       const client = this.clientFor(sessionId);
       if (!client) return; // not our session
-      this.meetingSlots.release(meetingId, sessionId);
+      // Losing a calendar snapshot revokes the offer, not an accepted seat.
+      // Explicit Leave still needs that seat to return its owner home.
+      if (!unconfirmed) this.meetingSlots.release(meetingId, sessionId);
       const ended: MeetingEndedPayload = { meetingId, ...(unconfirmed && { unconfirmed }) };
       this.deliver(client, S2C.MEETING_ENDED, ended);
     };
@@ -1234,9 +1236,11 @@ export class OfficeRoom extends Room {
     this.meetingSlots.assign(meeting.id, client.sessionId, seat.floorId, meeting.roomName);
     container.presence.markMeetingJoined(client.sessionId, meeting.id);
     this.moveTo(client, snap, seat);
-    container.presence.tick(now);
+    // The next calendar read can already withdraw this invitation. Confirm
+    // the accepted seat first so the client can keep Leave in that case.
     const confirmed: MeetingSeatPayload = { meetingId, joined: true };
     this.deliver(client, S2C.MEETING_SEAT, confirmed);
+    container.presence.tick(now);
   }
 
   private handleLeaveMeeting(client: Client, requestedId?: string): void {

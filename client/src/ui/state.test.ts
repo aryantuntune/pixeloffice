@@ -23,6 +23,36 @@ it("drops a vacated table and ignores game snapshots for unrelated seats", () =>
 });
 
 describe("meeting seat confirmation", () => {
+  it("reconciles a withdrawn offer with the held seat, a confirmed end or a replacement", () => {
+    const store = new Store(self.sessionId);
+    const meeting = { id: "a", title: "Sync", roomName: "Atlas", startTime: 1, endTime: 2, participantIds: [] };
+    store.setMeeting(meeting);
+    store.clearMeeting("a", true);
+    store.setMeetingSeat("a", true); // late reply cannot revive a withdrawn invitation
+    expect(store.get().joinedMeeting).toBe(false);
+    store.setMeeting(meeting);
+    store.setMeetingSeat("a", true);
+    store.clearMeeting("a", true);
+    store.clearMeeting("other");
+    store.setMeetingSeat("other", false);
+    expect(store.get().joinedMeeting).toBe(true);
+    expect(store.get().myMeeting).toBeNull();
+    store.setMeeting({ ...meeting, roomName: "New room" });
+    expect(store.get().joinedMeeting).toBe(true);
+    store.clearMeeting("a", true);
+    store.clearMeeting("a");
+    expect(store.get().joinedMeeting).toBe(false);
+    store.setMeeting(meeting);
+    store.setMeetingSeat("a", true);
+    store.clearMeeting("a", true);
+    store.setMeeting({ ...meeting, id: "b" });
+    expect(store.get().joinedMeeting).toBe(false);
+    store.setMeetingSeat("b", true);
+    store.clearMeeting("b", true);
+    store.welcome({ self, players: [], events: [], meeting });
+    expect(store.get().joinedMeeting).toBe(false);
+  });
+
   it("preserves a confirmed seat through same-ID edits, including conversion to calendar only", () => {
     const store = new Store(self.sessionId);
     const meeting = {

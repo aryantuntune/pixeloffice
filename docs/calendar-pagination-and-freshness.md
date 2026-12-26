@@ -42,9 +42,16 @@ reason for an unavailable status is included with the marker.
 
 When a refresh failure withdraws an existing invitation, the private
 MEETING_ENDED payload carries optional `unconfirmed: true`. Both generations
-remove Join. Current clients retire the previous prompt and say the meeting
-cannot be confirmed. Clients predating the marker still use the generic
-meeting-ended wording. Normal confirmed endings have no extra field.
+remove Join. Current clients clear the old details, link and Join prompt.
+A member who already accepted a seat keeps a generic **Leave meeting**
+button during the outage. Only an explicit Leave requests a return home.
+Recovery of the same meeting restores its details without a new invitation
+for a seated member. A different meeting or a complete empty result releases
+the old seat in place. An unconfirmed response never permits a new Join.
+
+Clients predating the marker still show generic meeting-ended wording and
+can lose the Leave control during an outage. Roll out the updated client
+with the server. Normal confirmed endings have no extra field.
 
 ## Scheduling and cancellation
 
@@ -57,6 +64,8 @@ A deliberate full refresh remains independent of an outstanding scheduled
 census. Only the newest census can prune cached members or start later users.
 Stopping invalidates pending results and previous evidence. A response after
 stop cannot authorize an invitation or publish an obsolete meeting.
+For a failed event-list response the adapter cancels the unread body under
+the original request deadline before a possible single 401 retry.
 
 The adapter coalesces overlapping sweeps, cancels them on stop, binds cached
 access tokens and complete snapshots to its observed refresh grant identity,
