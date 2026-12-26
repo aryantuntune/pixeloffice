@@ -54,6 +54,11 @@ function clampZoom(z: number): number {
   return Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, z));
 }
 
+/** An explicit preference wins; otherwise the first render follows the OS. */
+export function prefersReducedMotion(saved: string | null, system: boolean): boolean {
+  return saved === "1" || (saved !== "0" && system);
+}
+
 function readValues(): SettingsValues {
   const read = (k: string): string | null => {
     try {
@@ -64,7 +69,7 @@ function readValues(): SettingsValues {
   };
   return {
     zoom: clampZoom(Number(read(ZOOM_KEY) ?? ZOOM_DEFAULT)),
-    reducedMotion: read(MOTION_KEY) === "1",
+    reducedMotion: prefersReducedMotion(read(MOTION_KEY), window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false),
     hideNpcs: read(HIDE_NPC_KEY) === "1",
   };
 }

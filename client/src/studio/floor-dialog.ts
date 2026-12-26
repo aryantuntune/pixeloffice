@@ -1,5 +1,5 @@
 import {
-  BuildingParseError, LAYOUT_LIMITS, entryFloor, floorById, type BuildingJSON, type Floor,
+  BuildingParseError, buildDefaultBuilding, LAYOUT_LIMITS, entryFloor, floorById, type BuildingJSON, type Floor,
 } from "@pixeloffice/shared";
 import {
   addFloor, blankOffice, linksTo, officeSettings, orderedFloors, proposeFloorSize, removeFloor, updateFloor,
@@ -186,8 +186,17 @@ export function openFloors(
       if (!fields.reportValidity()) return;
       if (actions.replace({ ...proposal(), id: freshId("office") })) dialog.close();
     }));
+    const sample = button("Open starter as a local copy", () => run(() => {
+      if (changed && !confirm("Discard these unapplied office settings to preview the starter?")) return;
+      const next = { ...structuredClone(buildDefaultBuilding()), id: freshId("office"), name: "Daylight Workshop" };
+      // The established replace path guards unsaved edits, creates an unsaved
+      // StudioDocument with no live/draft revision and does not call storage.
+      if (actions.replace(next)) dialog.close();
+    }));
     fields.append(field("Office name", office), field("Entrance floor", entry), field("Arrival policy", policy),
-      help, submit, row(copy, button("New office", () => changePage("new"))));
+      help, submit, row(copy, button("New office", () => changePage("new"))),
+      element("p", "Explore Daylight Workshop as a local copy, then choose Preview to walk through it. Your saved drafts and live office stay unchanged."),
+      sample);
   }
 
   function edit(plan: BuildingJSON, selected: Floor) {
