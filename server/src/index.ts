@@ -263,7 +263,8 @@ async function main(): Promise<void> {
   });
 
   if (process.env.OFFICE_ADMISSION_GATE_FILE !== undefined) {
-    installAdmissionServerGate(httpServer, admission);
+    // A stray marker in demo or legacy mode must keep its existing JSON refusal.
+    installAdmissionServerGate(httpServer, admission, requiresStatic && staticMounted);
   }
   gameServer.define(ROOM_NAME, OfficeRoom);
 

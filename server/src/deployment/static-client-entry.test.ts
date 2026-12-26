@@ -7,7 +7,7 @@ import { createServer, type AddressInfo } from "node:net";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { ENTERPRISE_STATIC_CLIENT_ERROR } from "../http/static-client";
-import { relocatedStaticFixture, type RelocatedStaticChild } from "./static-client.fixture";
+import { getBrowserEntry, relocatedStaticFixture, type RelocatedStaticChild } from "./static-client.fixture";
 
 type EntryKind = "missing" | "directory" | "empty" | "unreadable" | "fifo" | "readable";
 const secret = createHash("sha256").update("pixeloffice relocated static entry fixture only").digest("hex");
@@ -96,24 +96,51 @@ describe("actual requested enterprise static entry preflight", () => {
     testPreflight("missing", serve, true), 20_000);
 });
 
+async function waitForReady(running: RelocatedStaticChild, port: number) {
+  const deadline = Date.now() + 20_000;
+  const base = `http://127.0.0.1:${port}`;
+  for (;;) {
+    if (running.child.exitCode !== null || running.child.signalCode !== null) throw Error("Fixture exited before ready");
+    if (running.logs().stdout.includes(`listening on all interfaces, port ${port} `)) {
+      const response = await fetch(base + "/api/ready", { signal: AbortSignal.timeout(1500) }).catch(() => null);
+      if (response?.status === 200) break;
+    }
+    if (Date.now() >= deadline) throw Error("Fixture did not become ready");
+    await new Promise(resolve => setTimeout(resolve, 50));
+  }
+  return base;
+}
+
 describe("actual demo and legacy requested static compatibility", () => {
+  it.each([undefined, "demo"])("keeps a stray marker refusal as JSON with a mounted %s client", async profile => {
+    const fixture = relocatedStaticFixture();
+    let running: RelocatedStaticChild | undefined;
+    try {
+      createEntry(fixture.index, "readable");
+      const port = await reservePort();
+      running = fixture.start("app", {
+        OFFICE_DEPLOYMENT_PROFILE: profile, OFFICE_ADMISSION_GATE_FILE: join(fixture.root, "admission"),
+        SERVE_CLIENT: "true", PORT: String(port),
+      });
+      const base = await waitForReady(running, port);
+      expect(running.logs().stdout).toContain("[static-client] serving client build");
+      const denied = await getBrowserEntry(base);
+      expect(denied.status).toBe(503);
+      expect(denied.type).toBe("application/json");
+      expect(JSON.parse(denied.body).code).toBe("office_maintenance");
+    } finally {
+      try { await running?.cleanup(); }
+      finally { fixture.remove(); }
+    }
+  }, 40_000);
+
   it.each([undefined, "demo"])("still listens with absent requested build in %s profile", async profile => {
     const fixture = relocatedStaticFixture();
     let running: RelocatedStaticChild | undefined;
     try {
       const port = await reservePort();
       running = fixture.start("app", { OFFICE_DEPLOYMENT_PROFILE: profile, SERVE_CLIENT: "true", PORT: String(port) });
-      const deadline = Date.now() + 20_000;
-      const base = `http://127.0.0.1:${port}`;
-      for (;;) {
-        if (running.child.exitCode !== null || running.child.signalCode !== null) throw Error("Fixture exited before ready");
-        if (running.logs().stdout.includes(`listening on all interfaces, port ${port} `)) {
-          const response = await fetch(base + "/api/ready", { signal: AbortSignal.timeout(1500) }).catch(() => null);
-          if (response?.status === 200) break;
-        }
-        if (Date.now() >= deadline) throw Error("Fixture did not become ready");
-        await new Promise(resolve => setTimeout(resolve, 50));
-      }
+      const base = await waitForReady(running, port);
       expect(running.logs().stderr).toContain("[static-client] build missing");
       expect((await fetch(base + "/app")).status).toBe(404);
       expect((await fetch(base + "/api/nonexistent")).status).toBe(404);
