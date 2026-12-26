@@ -27,7 +27,8 @@ export interface ProcessRegistry {
 export interface LayoutTransaction extends LayoutReader, ProcessRegistry {
   empty(): Promise<boolean>;
   activeRevision(): Promise<number>;
-  draftRevision(id: string): Promise<number>;
+  /** One locked full row for the replacement CAS and compatibility check. */
+  draftForUpdate(id: string): Promise<LayoutDraft | null>;
   receipt(operationId: string): Promise<PublicationReceipt | null>;
   putDraft(draft: LayoutDraft): Promise<void>;
   append(publication: PublishedLayout, receipt?: PublicationReceipt): Promise<void>;

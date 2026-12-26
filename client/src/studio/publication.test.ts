@@ -214,9 +214,27 @@ describe("explicit publication from Studio", () => {
     expect(store.publish).toHaveBeenCalledOnce();
   });
 
+  it("clears an initial definite compatibility refusal without discarding the reviewed draft", async () => {
+    const { publisher, store, session, doc, review } = await setup();
+    const source = session.source;
+    const http = new HttpDraftStore("https://office.test", null);
+    store.publish.mockImplementation((data, signal) => http.publish(data, signal));
+    const failure = { code: "UPGRADE_REQUIRED", error: "The stored layout needs a compatible server." };
+    const network = vi.fn<typeof fetch>().mockResolvedValue(Response.json(failure, { status: 409 }));
+    vi.stubGlobal("fetch", network);
+    try {
+      await expect(publisher.confirm(await review(), signal)).rejects.toBeInstanceOf(PublicationRejected);
+      expect(publisher.unconfirmed).toBe(false);
+      expect(session.source).toBe(source);
+      expect(doc.dirty).toBe(false);
+      expect(network).toHaveBeenCalledOnce();
+    } finally { vi.unstubAllGlobals(); }
+  });
+
   it.each([
     [401, {}], [403, {}],
     [409, { code: "STORE_CHANGED", error: "Storage changed." }],
+    [409, { code: "UPGRADE_REQUIRED", error: "The stored layout needs a compatible server." }],
     [503, { code: "PUBLICATION_DISABLED" }], [502, {}],
   ] as const)("keeps an earlier unknown outcome after a refused HTTP retry (%i)", async (status, body) => {
     const { publisher, store, review, makeId } = await setup();

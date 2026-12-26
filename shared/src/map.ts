@@ -168,10 +168,10 @@ export function buildOfficeMap(): OfficeMap {
   // Desks: 2x1 solid desk with a walkable seat tile directly below.
   const desks: Desk[] = [];
   const deskRows: Array<{ department: Department; xs: number[]; ys: number[] }> = [
-    { department: "Engineering", xs: [2, 5, 8, 11], ys: [12, 16] },
-    { department: "Product", xs: [18, 21, 24, 27], ys: [12, 16] },
-    { department: "Design", xs: [2, 5, 8, 11], ys: [24, 28] },
-    { department: "HR", xs: [18, 21, 24, 27], ys: [24] },
+    { department: "Engineering", xs: [2, 4, 9, 11], ys: [12, 17] },
+    { department: "Product", xs: [18, 20, 25, 27], ys: [13, 17] },
+    { department: "Design", xs: [2, 4, 9, 11], ys: [24, 28] },
+    { department: "HR", xs: [18, 20, 25, 27], ys: [24] },
   ];
   for (const row of deskRows) {
     for (const y of row.ys) {
@@ -241,6 +241,15 @@ export function buildOfficeMap(): OfficeMap {
   furniture.push({ kind: "water-cooler", x: 35, y: 6, w: 1, h: 1, solid: true });
   furniture.push({ kind: "vending-machine", x: 45, y: 6, w: 1, h: 1, solid: true });
 
+  // Café banquette seats. These are walkable and face the tables while
+  // retaining every standing/event spot at the same coordinate.
+  furniture.push(
+    { kind: "chair", x: 37, y: 5, w: 1, h: 1, solid: false },
+    { kind: "chair", x: 38, y: 7, w: 1, h: 1, solid: false },
+    { kind: "chair", x: 42, y: 8, w: 1, h: 1, solid: false },
+    { kind: "chair", x: 43, y: 10, w: 1, h: 1, solid: false },
+  );
+
   // Lounge: sofas around a rug, coffee table, plants, beanbags, bookshelves, and a ping pong table.
   furniture.push({ kind: "rug", x: 37, y: 16, w: 4, h: 3, solid: false });
   furniture.push({ kind: "sofa", x: 36, y: 15, w: 3, h: 1, solid: true });
@@ -289,6 +298,31 @@ export function buildOfficeMap(): OfficeMap {
   furniture.push({ kind: "vending-machine", x: 30, y: 23, w: 1, h: 1, solid: true });
   furniture.push({ kind: "water-cooler", x: 31, y: 23, w: 1, h: 1, solid: true });
   furniture.push({ kind: "whiteboard", x: 29, y: 25, w: 2, h: 1, solid: true });
+
+  // Paired workshop benches leave a continuous aisle between pods. The
+  // low shelving and reading seats frame each neighborhood instead of
+  // duplicating four solid coloured rectangles. A rug is never an obstacle.
+  furniture.push(
+    { kind: "bookshelf", x: 2, y: 10, w: 3, h: 1, solid: true },
+    { kind: "plant", x: 5, y: 10, w: 1, h: 1, solid: true },
+    { kind: "plant", x: 8, y: 14, w: 1, h: 1, solid: true },
+    { kind: "rug", x: 2, y: 15, w: 4, h: 2, solid: false },
+    { kind: "sofa", x: 2, y: 15, w: 2, h: 1, solid: true },
+    { kind: "table", x: 5, y: 15, w: 1, h: 1, solid: true },
+    { kind: "chair", x: 5, y: 16, w: 1, h: 1, solid: false },
+    { kind: "bookshelf", x: 18, y: 10, w: 3, h: 1, solid: true },
+    { kind: "plant", x: 21, y: 10, w: 1, h: 1, solid: true },
+    { kind: "rug", x: 24, y: 10, w: 4, h: 2, solid: false },
+    { kind: "sofa", x: 25, y: 10, w: 2, h: 1, solid: true },
+    { kind: "plant", x: 28, y: 10, w: 1, h: 1, solid: true },
+    { kind: "bookshelf", x: 22, y: 19, w: 2, h: 1, solid: true },
+    { kind: "plant", x: 24, y: 19, w: 1, h: 1, solid: true },
+    { kind: "chair", x: 24, y: 11, w: 1, h: 1, solid: false },
+    { kind: "bookshelf", x: 2, y: 22, w: 3, h: 1, solid: true },
+    { kind: "plant", x: 5, y: 22, w: 1, h: 1, solid: true },
+    { kind: "rug", x: 18, y: 26, w: 4, h: 2, solid: false },
+    { kind: "plant", x: 24, y: 23, w: 1, h: 1, solid: true },
+  );
 
   // Collision grid.
   const solid: boolean[][] = Array.from({ length: MAP_H }, () => Array<boolean>(MAP_W).fill(false));

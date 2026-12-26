@@ -1,8 +1,8 @@
 import {
-  BuildingParseError, LAYOUT_LIMITS, entryFloor, floorById, type BuildingJSON, type Floor,
+  BuildingParseError, buildDefaultBuilding, LAYOUT_LIMITS, entryFloor, floorById, type BuildingJSON, type Floor,
 } from "@pixeloffice/shared";
 import {
-  addFloor, blankOffice, clippedItems, linksTo, officeSettings, orderedFloors, removeFloor, updateFloor,
+  addFloor, blankOffice, linksTo, officeSettings, orderedFloors, proposeFloorSize, removeFloor, updateFloor,
   type FloorLink,
 } from "./floor-edits";
 import type { LinkOptions } from "./floor-link";
@@ -186,8 +186,17 @@ export function openFloors(
       if (!fields.reportValidity()) return;
       if (actions.replace({ ...proposal(), id: freshId("office") })) dialog.close();
     }));
+    const sample = button("Open starter as a local copy", () => run(() => {
+      if (changed && !confirm("Discard these unapplied office settings to preview the starter?")) return;
+      const next = { ...structuredClone(buildDefaultBuilding()), id: freshId("office"), name: "Daylight Workshop" };
+      // The established replace path guards unsaved edits, creates an unsaved
+      // StudioDocument with no live/draft revision and does not call storage.
+      if (actions.replace(next)) dialog.close();
+    }));
     fields.append(field("Office name", office), field("Entrance floor", entry), field("Arrival policy", policy),
-      help, submit, row(copy, button("New office", () => changePage("new"))));
+      help, submit, row(copy, button("New office", () => changePage("new"))),
+      element("p", "Explore Daylight Workshop as a local copy, then choose Preview to walk through it. Your saved drafts and live office stay unchanged."),
+      sample);
   }
 
   function edit(plan: BuildingJSON, selected: Floor) {
@@ -197,26 +206,36 @@ export function openFloors(
     floors.forEach((f, i) => order.add(new Option("Level " + f.index, String(i))));
     order.selectedIndex = floors.indexOf(selected);
     const note = element("p");
+    note.id = "ms-floor-size-status";
     note.setAttribute("role", "status");
+    size.w.setAttribute("aria-describedby", note.id);
+    size.h.setAttribute("aria-describedby", note.id);
     const incoming = linksTo(plan, selected).filter(item => item.from !== selected);
     const entrance = selected === entryFloor(plan);
     const { form: fields, submit } = form("Apply floor changes", () => {
       const details = { name: name.value, ...size.read() };
-      apply(updateFloor(plan, selected, details, order.selectedIndex), selected.id, "Floor settings applied.");
+      // Never authorize an edit using an earlier preview or a disabled
+      // button alone. Handle the actual field values on this submission.
+      try {
+        apply(updateFloor(plan, selected, details, order.selectedIndex), selected.id, "Floor settings applied.");
+      } catch (cause) {
+        previewSize();
+        throw cause;
+      }
     });
     function previewSize() {
       const { width, height } = size.read();
+      let problem: string | null = null;
       if (!size.w.validity.valid || !size.h.validity.valid) {
-        note.textContent = "Enter a width and height from 1 to " + LAYOUT_LIMITS.side + ".";
-        submit.disabled = true;
-        return;
+        problem = "Enter a width and height from 1 to " + LAYOUT_LIMITS.side + ".";
+      } else {
+        try { proposeFloorSize(plan, selected, width, height); }
+        catch (cause) { problem = cause instanceof Error ? cause.message : "Could not check this floor size."; }
       }
-      const clipped = clippedItems(plan, selected, width, height);
-      submit.disabled = clipped.length > 0;
+      submit.disabled = problem !== null;
       note.classList.toggle("ms-alert", submit.disabled);
-      if (clipped.length) {
-        const extra = clipped.length > 3 ? " and " + (clipped.length - 3) + " more" : "";
-        note.textContent = "Move these before shrinking this floor. " + clipped.slice(0, 3).join(" · ") + extra + ".";
+      if (problem !== null) {
+        note.textContent = problem;
         return;
       }
       const marker = entrance ? "Entrance floor · " : "";

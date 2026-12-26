@@ -94,6 +94,38 @@ withdraw an already accepted remote operation nor revoke already-issued
 external capabilities. Lease/current checks, timer scheduling, authenticated
 routes and readiness inspection are still required in the live wiring.
 
+## Exact-lease operation fence (still unwired)
+
+An ordinary accepted lease intentionally remains active until retirement or
+its bounded freshness expires. That lease alone is not authorization to
+start a new provider request or serialize a sensitive asynchronous result:
+an owner change can already have committed while its response is still
+pending. New capability work must capture a separate operation fence through
+the exact acquired lease. No subject string or token claim can create one.
+
+A local owner change advances the operation boundary at dispatch (including
+later CAS conflicts or no-ops), not just on acknowledged success. No new
+fence is available during a pending change; any earlier fence remains
+invalid afterwards, even for an unaffected ordinary lease. Unknown changes,
+shutdown, role/lease retirement, and authority-health gaps also invalidate
+fences. A fresh explicit operation on a still-eligible lease may capture a
+new fence after a completed change; never reuse an older proof or retry an
+unknown external mutation. Each fence has immutable wall and independent
+monotonic deadlines (at most 30 seconds, bounded by the signed expiry),
+requires the exact lease's current freshness, and cannot be renewed or
+revived. Release it when that specific operation finishes; releasing one
+fence does not release the ordinary socket lease. The authority retains no
+additional per-operation registry, and callers must bound their outstanding
+work and guard each dispatch, awaited proof/result and final synchronous
+serialization. No database lock spans external network work.
+
+Ordinary socket admission and the one-use company sign-in handoff retain
+their existing contracts. Already dispatched remote requests cannot be
+recalled, and this process-local fence makes no cross-process or upstream
+provider revocation claim. Future Calendar/managed-media and HTTP wiring
+must enforce the relevant operation fence through their own exact durable
+and recipient checks. This slice alone does not enable any integration.
+
 ## Optional stamped company handoff seam (still unwired)
 
 The JWT service accepts paired private authority revision/login claims on a

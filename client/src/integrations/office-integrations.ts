@@ -15,8 +15,9 @@ export function integrationPolicy(value: unknown): OfficeIntegrationCapabilities
 export function absentLegacyRoute(status: number, body: unknown): boolean {
   // The actual /api fallback uses only this fixed JSON error. "Unknown
   // session", other 404s, 401/403/429/503 and transport failures are not absence.
-  return status === 404 && !!body && typeof body === "object" &&
-    "error" in body && body.error === "Not found";
+  if (status !== 404 || !body || typeof body !== "object" || Array.isArray(body)) return false;
+  const entries = Object.entries(body);
+  return entries.length === 1 && entries[0][0] === "error" && entries[0][1] === "Not found";
 }
 
 export function linkedHrForOfficeLogout(userId: string, policy: OfficeIntegrationCapabilities): boolean {

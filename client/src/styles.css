@@ -5308,3 +5308,160 @@ body.reduced-motion *::after {
 .studio-entry-card { width: min(100%, 440px); overflow: auto; max-height: calc(100dvh - 48px); }
 .studio-entry-card .login-form { margin-top: 18px; }
 .studio-entry-card .login-submit { min-height: 44px; }
+
+/* Compact walk viewport. Normal desktop keeps the original canvas and HUD.
+   The session controller measures real occupied rectangles once per relevant
+   resize/open change and gives the existing Phaser parent a clear rectangle. */
+#game-root.compact-play {
+  inset: auto;
+  left: var(--office-play-left);
+  top: var(--office-play-top);
+  width: var(--office-play-width);
+  height: var(--office-play-height);
+  overflow: hidden;
+}
+#hud-root.compact-office {
+  inset: auto;
+  left: calc(var(--office-visible-left, 0px) + env(safe-area-inset-left, 0px));
+  top: calc(var(--office-visible-top, 0px) + env(safe-area-inset-top, 0px));
+  width: max(1px, calc(var(--office-visible-width, 100vw) - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px)));
+  height: max(1px, calc(var(--office-visible-height, 100dvh) - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px)));
+}
+#hud-root.compact-office .hud-topbar {
+  animation: none;
+  left: 8px;
+  top: 8px;
+  right: 96px;
+  gap: 6px;
+}
+#hud-root.compact-office .hud-area { display: none; }
+#hud-root.compact-office .hud-status { margin-left: 0; }
+#hud-root.compact-office .hud-floor { max-width: 100%; min-width: 0; }
+#hud-root.compact-office .hud-floor-btn { max-width: 100%; }
+#hud-root.compact-office .settings-wrap { top: 8px; right: 8px; }
+#hud-root.compact-office .hud-sidebar {
+  top: var(--compact-team-top, 64px);
+  right: 8px;
+  width: min(280px, max(1px, calc(100% - 64px)));
+  max-height: max(0px, calc(100% - var(--compact-team-top, 64px) - 8px));
+  animation: none;
+  transition: none;
+  z-index: 25;
+}
+#hud-root.compact-office .hud-sidebar.collapsed {
+  visibility: hidden;
+  transform: translateX(calc(100% + 24px));
+  opacity: 0;
+  pointer-events: none;
+}
+#hud-root.compact-office .hud-sidebar-toggle {
+  display: flex;
+  top: var(--compact-team-top, 64px);
+  right: 8px;
+  transition: none;
+}
+#hud-root.compact-office .hud-sidebar:not(.collapsed) ~ .hud-sidebar-toggle {
+  right: calc(min(280px, max(1px, 100% - 64px)) + 12px);
+}
+#hud-root.compact-office .hud-interact-prompt {
+  animation: none;
+  top: var(--compact-team-top, 64px);
+  bottom: auto;
+  left: 8px;
+  right: 56px;
+  transform: none;
+  padding: 8px 10px;
+  text-align: center;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+#hud-root.compact-office:has(.hud-sidebar:not(.collapsed)) .hud-interact-prompt {
+  visibility: hidden;
+}
+#hud-root.compact-office .hud-chat {
+  animation: none;
+  left: 8px;
+  bottom: 8px;
+  max-width: max(1px, calc(100% - 124px));
+}
+#hud-root.compact-office .hud-chat-input { padding: 9px 11px; }
+#hud-root.compact-office .emote-bar { gap: 4px; flex-wrap: wrap; }
+#hud-root.compact-office .emote-btn { width: 34px; height: 34px; }
+#hud-root.compact-office .admin-trigger,
+#hud-root.compact-office .ms-trigger {
+  position: absolute;
+  right: 8px;
+  padding: 8px 10px;
+  font-size: 12px;
+  max-width: 112px;
+}
+#hud-root.compact-office .admin-trigger { bottom: 8px; }
+#hud-root.compact-office .ms-trigger { bottom: 50px; }
+#hud-root.compact-office:not(.hud-hidden):not(:has(.hud-sidebar:not(.collapsed))) .minimap {
+  right: 8px;
+  top: auto;
+  bottom: 94px;
+  visibility: visible;
+}
+/* A folded map leaves room for the existing optional integration cards.
+   An explicitly expanded map on compact is a deliberate, dismissible view;
+   keyboard movement is suspended while it or Team is open. */
+#hud-root.compact-office:has(.hud-sidebar:not(.collapsed)) .minimap {
+  visibility: hidden;
+}
+#hud-root.compact-office #hud-bl-stack {
+  left: 8px;
+  bottom: 94px;
+  width: min(264px, max(1px, calc(100% - 130px)));
+  max-height: max(0px, calc(100% - var(--compact-team-top, 64px) - 108px));
+  overflow-y: auto;
+}
+#hud-root.compact-office #hud-bl-stack:has(> .attendance-widget:not([hidden]), > .calendar-connect:not([hidden])) {
+  pointer-events: auto;
+}
+#hud-root.compact-office #hud-bl-stack :is(.calendar-connect,.attendance-widget) {
+  width: 100%;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+#hud-root.compact-office.hud-hidden :is(.hud-topbar,.hud-chat,#hud-bl-stack,.admin-trigger,.ms-trigger) {
+  visibility: hidden;
+}
+#hud-root .compact-play-warning {
+  position: absolute;
+  /* A tiny viewport has no unoccupied warning-sized region. Paint the
+     walking status above ordinary HUD controls (topbar:40), below the
+     recovery eye/Settings (50) and other session/modal overlays. */
+  z-index: 45;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  width: min(220px, calc(100% - 20px));
+  padding: 10px;
+  margin: 0;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  font-size: 12px;
+  line-height: 1.4;
+  max-height: max(0px, calc(100% - 16px));
+  overflow: auto;
+  /* Clicking this opaque status must not activate a control behind it. */
+  pointer-events: auto;
+}
+#hud-root .compact-play-warning[hidden] { display: none; }
+#hud-root.compact-office .hud-status-menu {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  animation: none;
+}
+#hud-root.compact-office .hud-floor-menu { animation: none; }
+#hud-root.compact-office.hud-hidden .settings-trigger:not(.hud-toggle-btn) { visibility: hidden; }
+/* The compact controller measures settled CSS rectangles, not transition
+   frames. Showing/hiding HUD must not move controls over a measured canvas
+   after layout; desktop can retain its decorative glides and fades. */
+#hud-root.compact-office :is(.hud-topbar,.hud-sidebar,.hud-sidebar-toggle,.hud-chat,
+  #hud-bl-stack,.minimap,.admin-trigger,.ms-trigger,.settings-wrap > .settings-trigger,.hud-interact-prompt) {
+  transition: none !important;
+}
+#hud-root.compact-office .settings-pop { animation: none; }

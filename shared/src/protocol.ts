@@ -80,7 +80,8 @@ export interface JoinOptions {
   avatarId: AvatarId;
 }
 
-/** Sent on every committed tile step and when the avatar stops. */
+/** Sent on every committed tile step (moving: true) and when the avatar
+ * stops or faces a direction at its current tile (moving: false). */
 export interface MovePayload {
   /** Where the client actually committed this step. Both absent on older clients. */
   layoutRevision?: number;

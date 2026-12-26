@@ -12,6 +12,7 @@
 import { CAMERA_ZOOM, ZOOM_MAX as ZOOM_MAX_CONST, ZOOM_MIN as ZOOM_MIN_CONST } from "../game/constants";
 import type { FloorSyncView } from "../floor-sync";
 import { createFloorSyncControls, type FloorSyncActions } from "./floor-sync";
+import { fitCompactMenu } from "./compact-viewport";
 
 // v2: reset stale stored zooms so the 1.5x default takes effect for everyone.
 const ZOOM_KEY = "pixeloffice.settings.zoom.v2";
@@ -44,12 +45,18 @@ export interface SettingsHandle {
   /** Current persisted values (used to seed minimap/roster NPC filtering). */
   values(): SettingsValues;
   renderFloorSync(view: Readonly<FloorSyncView>): void;
+  fitPopup(): void;
   destroy(): void;
 }
 
 function clampZoom(z: number): number {
   if (!Number.isFinite(z)) return ZOOM_DEFAULT;
   return Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, z));
+}
+
+/** An explicit preference wins; otherwise the first render follows the OS. */
+export function prefersReducedMotion(saved: string | null, system: boolean): boolean {
+  return saved === "1" || (saved !== "0" && system);
 }
 
 function readValues(): SettingsValues {
@@ -62,7 +69,7 @@ function readValues(): SettingsValues {
   };
   return {
     zoom: clampZoom(Number(read(ZOOM_KEY) ?? ZOOM_DEFAULT)),
-    reducedMotion: read(MOTION_KEY) === "1",
+    reducedMotion: prefersReducedMotion(read(MOTION_KEY), window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false),
     hideNpcs: read(HIDE_NPC_KEY) === "1",
   };
 }
@@ -219,11 +226,19 @@ export function mountSettings(parent: HTMLElement, cb: SettingsCallbacks): Setti
   wrap.append(toggleBtn, trigger, pop);
   parent.appendChild(wrap);
 
+  function fit() {
+    if (pop.hidden) return;
+    if (!fitCompactMenu(parent,wrap,pop,308)) {
+      pop.style.removeProperty("left");
+      pop.style.removeProperty("max-height");
+    }
+  }
   trigger.addEventListener("click", (e) => {
     e.stopPropagation();
     if (pop.hidden) {
       pop.hidden = false;
       trigger.setAttribute("aria-expanded", "true");
+      fit();
     } else close();
   });
   const onDocClick = (e: MouseEvent): void => {
@@ -237,6 +252,13 @@ export function mountSettings(parent: HTMLElement, cb: SettingsCallbacks): Setti
   };
   document.addEventListener("click", onDocClick);
   document.addEventListener("keydown", onKey);
+  const visual = window.visualViewport;
+  window.addEventListener("resize",fit);
+  visual?.addEventListener("resize",fit);
+  visual?.addEventListener("scroll",fit);
+  const fitObserver = new ResizeObserver(fit);
+  fitObserver.observe(parent);
+  fitObserver.observe(wrap);
 
   return {
     applyToGame(): void {
@@ -248,9 +270,14 @@ export function mountSettings(parent: HTMLElement, cb: SettingsCallbacks): Setti
       return { ...state };
     },
     renderFloorSync: floor.render,
+    fitPopup: fit,
     destroy(): void {
       document.removeEventListener("click", onDocClick);
       document.removeEventListener("keydown", onKey);
+      window.removeEventListener("resize",fit);
+      visual?.removeEventListener("resize",fit);
+      visual?.removeEventListener("scroll",fit);
+      fitObserver.disconnect();
       wrap.remove();
     },
   };

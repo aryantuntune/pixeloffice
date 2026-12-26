@@ -13,6 +13,7 @@ describe("WELCOME optional integration policy", () => {
     expect(absentLegacyRoute(404, { error: "Not found" })).toBe(true);
     for (const status of [401, 403, 429, 500, 503, 0]) expect(absentLegacyRoute(status, { error: "Not found" })).toBe(false);
     expect(absentLegacyRoute(404, { error: "Unknown session" })).toBe(false);
+    expect(absentLegacyRoute(404, { error: "Not found", code: "unknown_session" })).toBe(false);
     expect(absentLegacyRoute(404, null)).toBe(false);
   });
   it("only explicitly available/legacy HR-linked identities can request HR logout", () => {

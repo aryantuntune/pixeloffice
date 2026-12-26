@@ -95,6 +95,21 @@ describe("real DOM optional integration widget lifecycle", () => {
     expect(parent.querySelector<HTMLButtonElement>(".attendance-check-in")?.disabled).toBe(false);
   });
 
+  it("keeps legacy controls retryable when a mounted service adds detail to a 404", async () => {
+    const fetchFn = vi.fn<typeof fetch>().mockImplementation(async () =>
+      Response.json({ error: "Not found", code: "unknown_session" }, { status: 404 }));
+    attendance(fetchFn);
+    const widget = calendar(fetchFn);
+    await settle();
+    expect(parent.querySelector<HTMLElement>(".attendance-refresh")?.hidden).toBe(false);
+    expect(parent.querySelector(".calendar-connect-label")?.textContent).toBe("Calendar status unavailable");
+    await widget.refresh();
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(fetchFn).toHaveBeenCalledTimes(4);
+    expect(fetchFn.mock.calls.every(([, init]) => init?.method === "GET")).toBe(true);
+    expect(vi.getTimerCount()).toBe(1);
+  });
+
   it("clears only the local checkout confirmation without a POST or a new status read", async () => {
     const fetchFn = vi.fn<typeof fetch>().mockResolvedValueOnce(attendanceStatus("employee", { status: "CHECKED_IN" }));
     const owner = new OfficeIntegrationWidgets(); keep({ destroy: () => owner.dispose() });
