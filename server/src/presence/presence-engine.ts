@@ -32,7 +32,7 @@ export interface PresenceInput {
   calendarUnknown?: boolean;
   /** Has the user joined a currently-active social event? */
   inBreakEvent: boolean;
-  /** Epoch ms of the last activity (any C2S message). */
+  /** Epoch ms of the last session activity credited by the room. */
   lastActivityAt: number;
   /** Epoch ms "now", supplied by the caller (engine never reads the clock). */
   now: number;

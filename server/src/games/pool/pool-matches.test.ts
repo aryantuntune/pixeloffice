@@ -40,6 +40,21 @@ function fixture() {
 }
 
 describe("independent pool matches", () => {
+  it("reports accepted commands independently of which seats a transition retains", () => {
+    const { matches, game, hit } = fixture();
+    const playAgain = () => matches.input("b", { gameId: west.id, input: { rematch: true } }, now);
+    matches.join(west, player("a"), {}, now);
+    matches.join(west, player("b"), {}, now);
+    expect(playAgain()).toBeUndefined();
+    expect(hit("b", west.id)).toBeUndefined();
+    expect(hit("a", west.id)).toBe("accepted");
+    game(west.id).status = "gameover";
+    expect(playAgain()).toBe("accepted");
+    expect(playAgain()).toBeUndefined();
+    expect(matches.leave("a", west.id)).toBe("accepted");
+    expect(matches.leave("a", west.id)).toBeUndefined();
+  });
+
   it("resolves only the real starter alias and allocates no record on rejected requests", () => {
     const { office, matches, updates } = fixture();
     expect(office.starter("lounge:pool")).toEqual({ id: "lounge:pool", type: "pool" });
