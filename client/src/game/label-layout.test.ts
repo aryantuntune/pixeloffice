@@ -150,6 +150,32 @@ describe("projected avatar layout", () => {
     expect(result.size).toBeGreaterThan(105);
   });
 
+  it.each(["self", "located"] as const)("keeps a visible %s tick through fractional zoom in a crowd", flag => {
+    // A 1.1× view has 35px tile spacing and 26px silhouettes. Mid-tween
+    // rounding can leave just 8px between shoulders. Cover both sides.
+    for (const zoom of [1, 1.001, 1.09, 1.1, 1.2, 1.5, 2]) {
+      const step = Math.floor(32 * zoom);
+      const target = person("target", 640, 333, zoom);
+      target[flag] = true;
+      const crowd = [target, person("west", 640 - step, 333, zoom), person("east", 640 + step, 333, zoom),
+        person("north", 640, 333 - step, zoom), person("south", 640, 333 + step, zoom)];
+      const block = { x: target.body.x + target.body.w + 3, y: 339, w: 1, h: 12 };
+      for (const signs of [[], [block]]) {
+        const result = layoutLabels(desktop, crowd, signs);
+        verify(desktop, crowd, result, signs);
+        const tick = result.get(target)?.name;
+        expect(tick, String(zoom)).toBeDefined();
+        expect(tick!.h).toBe(12);
+        expect(tick!.w).toBe(step - target.body.w < 10 ? 3 : 4);
+        expect(tick!.x > 640).toBe(!signs.length);
+        const left = tick!.x > 640 ? target.body : crowd.find(p => p.key === "west")!.body;
+        const right = tick!.x > 640 ? crowd.find(p => p.key === "east")!.body : target.body;
+        expect(tick!.x - left.x - left.w).toBeGreaterThanOrEqual(2);
+        expect(right.x - tick!.x - tick!.w).toBeGreaterThanOrEqual(2);
+      }
+    }
+  });
+
   it("bounds top, bottom, left, right and several rows of desk seats", () => {
     const corners = [person("nw", 5, 0), person("ne", 1274, 1),
       person("sw", 8, 690), person("se", 1276, 688)];

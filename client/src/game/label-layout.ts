@@ -43,8 +43,7 @@ class Occupancy {
     this.columns = Math.ceil(view.w / CELL) + 2;
   }
 
-  private visit(b: Box, add: boolean, ownColumn?: number): boolean {
-    const pad = add ? 0 : GAP;
+  private visit(b: Box, add: boolean, ownColumn?: number, pad = add ? 0 : GAP): boolean {
     const lastRow = Math.floor((bottom(b) + pad) / CELL);
     const lastCol = Math.floor((right(b) + pad) / CELL);
     for (let row = Math.floor((b.y - pad) / CELL); row <= lastRow; row++) {
@@ -57,8 +56,8 @@ class Occupancy {
         } else if (cell) {
           for (const r of cell) {
             if (ownColumn === r.x) continue;
-            if (b.x < right(r) + GAP && right(b) > r.x - GAP &&
-                b.y < bottom(r) + GAP && bottom(b) > r.y - GAP) return true;
+            if (b.x < right(r) + pad && right(b) > r.x - pad &&
+                b.y < bottom(r) + pad && bottom(b) > r.y - pad) return true;
           }
         }
       }
@@ -68,9 +67,9 @@ class Occupancy {
 
   add(b: Box) { this.visit(b, true); }
 
-  clear(b: Box, ownColumn?: number) {
+  clear(b: Box, ownColumn?: number, gap = GAP) {
     return b.x >= GAP && b.y >= GAP && right(b) <= this.view.w - GAP &&
-      bottom(b) <= this.view.h - GAP && !this.visit(b, false, ownColumn);
+      bottom(b) <= this.view.h - GAP && !this.visit(b, false, ownColumn, gap);
   }
 }
 
@@ -163,13 +162,19 @@ function place(
 /** In a solid block of avatars there may be less than a line of clearance
  * between rows. Fit a narrow tick beside the shoulder instead of covering
  * a face. A taller amber/mint tick distinguishes self and Locate. */
+const tickSizes = [[4, GAP], [3, GAP], [3, 2]] as const;
 function pin(a: LabelInput, space: Occupancy): Placement | undefined {
   const h = a.self || a.located ? 12 : 6;
-  for (const x of [right(a.body) + GAP, a.body.x - GAP - 4]) {
-    const name = { x, y: a.body.y + 6, w: 4, h };
-    if (space.clear(name)) {
-      space.add(name);
-      return { name, anchor: above[0], marker: true, short: true };
+  // At 1.1× there are nine pixels between adjacent shoulders. During a
+  // zoom tween that can drop to eight. Keep at least one coloured pixel
+  // inside the outline, and only tighten the margin as a last resort.
+  for (const [w, gap] of tickSizes) {
+    for (const x of [right(a.body) + gap, a.body.x - gap - w]) {
+      const name = { x, y: a.body.y + 6, w, h };
+      if (space.clear(name, undefined, gap)) {
+        space.add(name);
+        return { name, anchor: above[0], marker: true, short: true };
+      }
     }
   }
 }
