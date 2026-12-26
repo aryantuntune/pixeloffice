@@ -1,15 +1,27 @@
 import { randomUUID } from "node:crypto";
+import { MAX_CALL_OFFERS } from "@pixeloffice/shared";
 import type {
-  CallAnswer, CallCommand, CallDecisionS2C, CallEndReason, CallPage, RtcCallKind, RtcSignalC2S, RtcSignalS2C,
+  CallAnswerC2S, CallInviteC2S, CallJoinC2S, CallCommand, CallDecisionS2C, CallEndReason, CallPage, RtcCallKind, RtcSignalC2S, RtcSignalS2C,
 } from "@pixeloffice/shared";
+
+export const CALL_OFFER_LIFETIME_MS = 60_000;
+
+interface Offer {
+  id: string;
+  from: string;
+  sponsor: string;
+  expiresAt: number;
+}
 
 export interface CallSession {
   id: string;
-  kind: RtcCallKind;
+  readonly kind: RtcCallKind;
+  /** Increment only when the admitted audience changes. */
+  revision: number;
   /** Session to ephemeral membership. A new admission always gets a fresh ID. */
   participants: Map<string, string>;
-  /** invitee sessionId -> inviter sessionId (pending rings). */
-  invites: Map<string, string>;
+  /** One private offer per recipient connection and destination. */
+  invites: Map<string, Offer>;
   /** `${floorId}\u0000${roomName}` when this is an open meeting-room call, else null. */
   roomKey: string | null;
 }
@@ -17,12 +29,12 @@ export interface CallSession {
 export interface CallEffect {
   /** Send S2C.CALL_RING to `to` for `callId`, originated by `from`. */
   ring: Array<{ to: string; callId: string; from: string }>;
-  /** callIds whose roster changed: push S2C.CALL_STATE to participants + pending. */
+  /** callIds whose roster changed: push S2C.CALL_STATE to admitted participants. */
   updated: string[];
   /** Send S2C.CALL_ENDED. */
-  ended: Array<{ to: string; callId: string; reason: CallEndReason; membership?: string }>;
+  ended: Array<{ to: string; callId: string; reason: CallEndReason; membership?: string; offerId?: string; expired?: boolean }>;
   /** Send S2C.TOAST (the room renders the text, resolving `about` to a name). */
-  notice: Array<{ to: string; kind: "declined" | "full" | "unavailable"; about?: string }>;
+  notice: Array<{ to: string; kind: "declined" | "full" | "unavailable" | "merge" | "busy" | "stale" | "reload" | "limit"; about?: string }>;
   /** roomKeys whose bound call appeared/disappeared: refresh S2C.ROOM_CALL for occupants. */
   rooms: string[];
 }
@@ -62,7 +74,13 @@ function mergeEffects(a: CallEffect, b: CallEffect): CallEffect {
   };
 }
 
+function notice(to: string, kind: CallEffect["notice"][number]["kind"]): CallEffect {
+  return { ...emptyEffect(), notice: [{ to, kind }] };
+}
+
 export class CallService {
+  /** Bounded by live connections. Old pages and duplicate operations cannot act twice. */
+  private readonly last = new Map<string, { pageGeneration: number; operationId: number }>();
   private readonly maxParticipants: number;
   private readonly newIdFn: () => string;
   private readonly calls = new Map<string, CallSession>();
@@ -74,7 +92,7 @@ export class CallService {
     this.eligible = deps?.eligible ?? (() => true);
   }
 
-  clear(): void { this.calls.clear(); }
+  clear(): void { this.calls.clear(); this.last.clear(); }
 
   get(callId: string): CallSession | undefined {
     return this.calls.get(callId);
@@ -89,32 +107,33 @@ export class CallService {
     return undefined;
   }
 
-  /** Match a restored page's expectation before the action can alter any
-   * roster. Only an actual new admission may acknowledge permission to capture.
-   * Existing members adding someone to a call receive a decision instead. */
-  perform(session: string, input: CallCommand, action: () => CallEffect, answering?: string): CallTransition {
+  private matches(session: string, expected: CallCommand["expected"]): boolean {
+    const before = this.callOf(session);
+    return before ? expected?.callId === before.id && expected.kind === before.kind &&
+      expected.membership === before.participants.get(session) : expected === null;
+  }
+
+  /** Every action, including the first page, is conditional on the exact
+   * admission. Only a new seat acknowledges permission to start media. */
+  perform(session: string, input: CallCommand, action: () => CallEffect): CallTransition {
     if (!this.eligible(session)) return { effect: emptyEffect() };
     const { operationId, pageGeneration, expected } = input;
-    if (operationId === undefined) {
-      const prior = this.callOf(session)?.participants.get(session);
-      const effect = action();
-      const current = this.callOf(session)?.participants.get(session);
-      return { effect, admission: current && current !== prior && positive(pageGeneration) ? { pageGeneration } : undefined };
+    const merge = "answer" in input && input.answer === "merge";
+    if (!positive(operationId) || !positive(pageGeneration)) {
+      return { effect: notice(session, merge ? "merge" : "reload") };
     }
-    if (!positive(operationId) || !positive(pageGeneration)) return { effect: emptyEffect() };
-
     const page = { operationId, pageGeneration };
+    const last = this.last.get(session);
+    if (last && (pageGeneration < last.pageGeneration ||
+        (pageGeneration === last.pageGeneration && operationId <= last.operationId))) {
+      return { effect: emptyEffect(), decision: { ...page, outcome: "rejected" } };
+    }
+    this.last.set(session, page);
+    if (merge) return { effect: notice(session, "merge"), decision: { ...page, outcome: "rejected" } };
     const before = this.callOf(session);
     const prior = before?.participants.get(session);
-    const matches = before ? expected?.callId === before.id && expected.kind === before.kind &&
-      expected.membership === prior : expected === null;
-    if (!matches) {
-      const destination = answering && this.calls.get(answering);
-      const from = destination && destination.invites.get(session);
-      const retry = destination && from && destination.participants.has(from) && this.eligible(from)
-        ? { callId: destination.id, kind: destination.kind, from } : undefined;
-      return { effect: emptyEffect(), decision: {
-        ...(retry && { retry }),
+    if (!this.matches(session, expected)) {
+      return { effect: notice(session, "stale"), decision: {
         ...page, outcome: "stale", ...(before && prior && { current: { callId: before.id, membership: prior } }),
       } };
     }
@@ -124,8 +143,22 @@ export class CallService {
     if (current && current !== prior && after && effect.updated.includes(after.id)) {
       return { effect, admission: page };
     }
-    const unchanged = after && current === prior && effect.updated.includes(after.id);
-    return { effect, decision: { ...page, outcome: unchanged ? "unchanged" : "rejected" } };
+    const ok = effect.ring.length || effect.ended.some(e => e.to === session && e.reason === "rejected") ||
+      (after && after.id === before?.id && !effect.notice.length);
+    return { effect, decision: { ...page, outcome: ok ? "unchanged" : "rejected" } };
+  }
+
+  recipientPage(session: string): number {
+    return this.last.get(session)?.pageGeneration ?? 1;
+  }
+
+  /** A current page may repeat a lost read. Never reset its spent operations. */
+  restore(session: string, pageGeneration: number): boolean {
+    if (!this.eligible(session) || !positive(pageGeneration)) return false;
+    const page = this.last.get(session);
+    if (page && pageGeneration <= page.pageGeneration) return pageGeneration === page.pageGeneration;
+    this.last.set(session, { pageGeneration, operationId: 0 });
+    return true;
   }
 
   sharesCall(a: string, b: string): boolean {
@@ -174,305 +207,200 @@ export class CallService {
     return undefined;
   }
 
-  invite(from: string, to: string, kind: RtcCallKind): CallEffect {
-    if (!from || !to || from === to || !this.eligible(from)) return emptyEffect();
-    if (!this.eligible(to)) return { ...emptyEffect(), notice: [{ to: from, kind: "unavailable" }] };
-
-    const existingCall = this.callOf(from);
-    if (existingCall) {
-      if (existingCall.participants.has(to) || existingCall.invites.has(to)) {
-        return emptyEffect();
-      }
-      if (existingCall.participants.size + existingCall.invites.size >= this.maxParticipants) {
-        return { ...emptyEffect(), notice: [{ to: from, kind: "full" }] };
-      }
-      existingCall.invites.set(to, from);
-      return {
-        ...emptyEffect(),
-        ring: [{ to, callId: existingCall.id, from }],
-        updated: [existingCall.id],
-      };
-    }
-
-    if (this.maxParticipants < 2) {
-      return { ...emptyEffect(), notice: [{ to: from, kind: "full" }] };
-    }
-
-    const newCall: CallSession = {
-      id: this.newIdFn(),
-      kind,
-      participants: new Map([[from, randomUUID()]]),
-      invites: new Map([[to, from]]),
-      roomKey: null,
-    };
-    this.calls.set(newCall.id, newCall);
-
-    return {
-      ...emptyEffect(),
-      ring: [{ to, callId: newCall.id, from }],
-      updated: [newCall.id],
-    };
-  }
-
-  answer(session: string, callId: string, answer: CallAnswer): CallEffect {
-    const call = this.calls.get(callId);
-    if (!call || !call.invites.has(session) || !this.eligible(session)) {
-      return emptyEffect();
-    }
-
-    if (answer === "reject") {
-      const inviter = call.invites.get(session)!;
-      call.invites.delete(session);
-      let effect: CallEffect = {
-        ...emptyEffect(),
-        ended: [{ to: session, callId, reason: "rejected" }],
-        notice: [{ to: inviter, kind: "declined", about: session }],
-      };
-      if (call.participants.size > 0 || call.invites.size > 0) {
-        effect.updated.push(callId);
-      }
-      const teardown = this.checkTeardown(call);
-      return mergeEffects(effect, teardown);
-    }
-
-    // Refuse stale sponsorship and a full destination before altering any
-    // existing seat. Room joins can consume pending invitations' capacity.
-    const inviter = call.invites.get(session)!;
-    if (!call.participants.has(inviter) ||
-        [...call.participants.keys()].some(id => !this.eligible(id))) {
-      return this.cancelInvite(call, session, "unavailable");
-    }
-    const currentCall = this.callOf(session);
-    if (currentCall === call) return emptyEffect(); // no replacement admission
-    if (call.participants.size >= this.maxParticipants) {
-      return this.cancelInvite(call, session, "full");
-    }
-
-    if (answer === "switch") {
-      let effect = emptyEffect();
-      if (currentCall) {
-        effect = mergeEffects(effect, this.leave(session, currentCall.id));
-      }
-      call.invites.delete(session);
-      call.participants.set(session, randomUUID());
-      return mergeEffects(effect, { ...emptyEffect(), updated: [callId] });
-    }
-
-    if (answer === "merge") {
-      // The successful legacy direct-call merge is still a separate consent
-      // problem (#96). Never turn an invalid/over-capacity merge into Accept or
-      // Switch, or transfer an already-retired connection.
-      if (!currentCall) return this.cancelInvite(call, session, "unavailable");
-      const merged = new Set([...currentCall.participants.keys(), ...call.participants.keys()]);
-      if (merged.size > this.maxParticipants) return this.cancelInvite(call, session, "full");
-      if ([...merged].some(id => !this.eligible(id))) return this.cancelInvite(call, session, "unavailable");
-
-      // Merge actual participants only: an offer to the retiring call's
-      // audience is not an invitation to the surviving call. Cancel each old
-      // ring using the original ID; a fresh invitation must be explicit.
-      call.invites.delete(session);
-      const effect = emptyEffect();
-      for (const invitee of call.invites.keys()) {
-        effect.ended.push({ to: invitee, callId: call.id, reason: "cancelled" });
-      }
-      for (const p of call.participants.keys()) {
-        // A moved real participant receives the new membership via state, not
-        // a same-ID cancellation of their resolved survivor invitation.
-        currentCall.invites.delete(p);
-        currentCall.participants.set(p, randomUUID());
-      }
-      // Preserve only independent, live survivor offers that still fit. A
-      // recipient offered both IDs has ambiguous visible ring ownership (the
-      // legacy UI displays one); cancel both rather than silently re-ring.
-      let free = this.maxParticipants - currentCall.participants.size;
-      for (const [invitee, sponsor] of currentCall.invites) {
-        if (call.invites.has(invitee) || !this.eligible(invitee) ||
-            !currentCall.participants.has(sponsor) || !this.eligible(sponsor) || free <= 0) {
-          currentCall.invites.delete(invitee);
-          effect.ended.push({ to: invitee, callId: currentCall.id, reason: "cancelled" });
-        } else {
-          free--;
-        }
-      }
-
-      this.calls.delete(call.id);
-      effect.updated.push(currentCall.id);
-      if (call.roomKey) effect.rooms.push(call.roomKey);
-      return effect;
-    }
-
-    // Accept is valid only while idle; only an explicit Switch can retire
-    // the old seat. Modern stale expectations are handled by perform().
-    if (currentCall) return this.cancelInvite(call, session, "unavailable");
-
-    call.invites.delete(session);
-    call.participants.set(session, randomUUID());
-    return {
-      ...emptyEffect(),
-      updated: [callId],
-    };
-  }
-
-  private cancelInvite(call: CallSession, session: string, reason: "full" | "unavailable"): CallEffect {
-    // Clear a declined stale/full offer so the inviter can issue a new one.
-    // Never retire the requesting actor's prior admission; ordinary empty
-    // destination-call cleanup still applies.
-    call.invites.delete(session);
-    const effect: CallEffect = {
-      ...emptyEffect(), updated: [call.id],
-      ended: [{ to: session, callId: call.id, reason: "cancelled" }],
-      notice: [{ to: session, kind: reason }],
-    };
-    return mergeEffects(effect, this.checkTeardown(call));
-  }
-
-  join(session: string, callId: string): CallEffect {
-    if (!this.eligible(session)) return emptyEffect();
-    const call = this.calls.get(callId);
-    if (!call || call.roomKey === null) {
-      return { ...emptyEffect(), notice: [{ to: session, kind: "unavailable" }] };
-    }
-
-    if (call.participants.has(session)) return emptyEffect();
-    // Do not admit into a stale room call before the normal expiry/leave
-    // sweep has reconciled its membership. The session's current call stays.
-    if ([...call.participants.keys()].some(id => !this.eligible(id))) {
-      return { ...emptyEffect(), notice: [{ to: session, kind: "unavailable" }] };
-    }
-    if (call.participants.size >= this.maxParticipants) {
-      return { ...emptyEffect(), notice: [{ to: session, kind: "full" }] };
-    }
-
-    let effect = emptyEffect();
-    const currentCall = this.callOf(session);
-    if (currentCall) {
-      effect = mergeEffects(effect, this.leave(session, currentCall.id));
-    }
-
-    call.invites.delete(session);
-    call.participants.set(session, randomUUID());
-
-    return mergeEffects(effect, {
-      ...emptyEffect(),
-      updated: [callId],
-      rooms: call.roomKey ? [call.roomKey] : [],
+  /** Opaque ID and deadline survive audience refreshes. The roster revision
+   * changes instead, so a click on any older card is harmless. */
+  private issue(call: CallSession, from: string, to: string, now: number): void {
+    call.invites.set(to, {
+      id: randomUUID(), from, sponsor: call.participants.get(from)!,
+      expiresAt: now + CALL_OFFER_LIFETIME_MS,
     });
   }
 
-  startRoomCall(session: string, roomKey: string, kind: RtcCallKind, occupants: string[]): CallEffect {
-    if (!this.eligible(session)) return emptyEffect();
-    if (this.maxParticipants < 2) return { ...emptyEffect(), notice: [{ to: session, kind: "full" }] };
-    if (this.roomCall(roomKey)) {
-      return { ...emptyEffect(), notice: [{ to: session, kind: "unavailable" }] };
-    }
+  private live(call: CallSession, to: string, offer: Offer, now: number): boolean {
+    return offer.expiresAt > now && this.eligible(to) && this.eligible(offer.from) &&
+      call.participants.get(offer.from) === offer.sponsor;
+  }
 
-    const targets = [...new Set(occupants.filter(id => id !== session && this.eligible(id)))];
-    if (targets.length === 0) {
-      return { ...emptyEffect(), notice: [{ to: session, kind: "unavailable" }] };
+  offers(session: string, now: number): CallSession[] {
+    const result: CallSession[] = [];
+    for (const call of this.calls.values()) {
+      const offer = call.invites.get(session);
+      if (offer && this.live(call, session, offer, now)) result.push(call);
     }
+    return result;
+  }
 
+  /** Run on the room tick and before actions or restoration. An offer never
+   * outlives its original deadline, connection or sponsoring admission. */
+  expire(now: number): CallEffect {
     let effect = emptyEffect();
-    const currentCall = this.callOf(session);
-    if (currentCall) {
-      effect = mergeEffects(effect, this.leave(session, currentCall.id));
+    for (const call of this.calls.values()) {
+      let changed = false;
+      for (const [to, offer] of call.invites) {
+        if (this.live(call, to, offer, now)) continue;
+        changed = true;
+        call.invites.delete(to);
+        effect.ended.push({ to, callId: call.id, offerId: offer.id, reason: "cancelled",
+          ...(offer.expiresAt <= now && { expired: true }) });
+      }
+      if (changed) {
+        effect.updated.push(call.id);
+        effect = mergeEffects(effect, this.checkTeardown(call));
+      }
     }
+    return effect;
+  }
 
-    const newCall: CallSession = {
-      id: this.newIdFn(),
-      kind,
+  private create(session: string, kind: RtcCallKind, roomKey: string | null): CallSession {
+    const call: CallSession = {
+      id: this.newIdFn(), kind, roomKey, revision: 1,
       participants: new Map([[session, randomUUID()]]),
       invites: new Map(),
-      roomKey,
     };
+    this.calls.set(call.id, call);
+    return call;
+  }
 
-    const allowedTargets = targets.slice(0, this.maxParticipants - 1);
-    for (const target of allowedTargets) {
-      newCall.invites.set(target, session);
+  invite(from: string, command: CallInviteC2S, now: number): CallEffect {
+    const { to, kind, intent, expected } = command;
+    if (!from || !to || from === to || !this.eligible(from) || !this.eligible(to)) return notice(from, "unavailable");
+    if (intent !== "start" && intent !== "invite") return notice(from, "reload");
+    const current = this.callOf(from);
+    if (!this.matches(from, expected) || (intent === "start" ? !!current : current?.kind !== kind)) {
+      return notice(from, "stale");
     }
-    this.calls.set(newCall.id, newCall);
+    if (current?.participants.has(to) || current?.invites.has(to)) return notice(from, "unavailable");
+    if (this.offers(to, now).length >= MAX_CALL_OFFERS) return notice(from, "limit");
+    if ((current ? current.participants.size + current.invites.size : 1) >= this.maxParticipants) {
+      return notice(from, "full");
+    }
+    const call = current ?? this.create(from, kind, null);
+    this.issue(call, from, to, now);
+    return { ...emptyEffect(), ring: [{ to, callId: call.id, from }], updated: [call.id] };
+  }
 
-    const roomEffect: CallEffect = {
+  answer(session: string, command: CallAnswerC2S, now: number): CallEffect {
+    const { callId, answer, offerId, rosterRevision, kind, expected } = command;
+    if (answer === "merge") return notice(session, "merge");
+    const call = this.calls.get(callId);
+    const offer = call?.invites.get(session);
+    if (!offerId || !rosterRevision || !kind) return notice(session, "reload");
+    if (!call || !offer || offer.id !== offerId || call.revision !== rosterRevision || call.kind !== kind ||
+        !this.matches(session, expected)) return notice(session, "stale");
+    if (!this.live(call, session, offer, now)) return this.cancelInvite(call, session, "unavailable");
+
+    if (answer === "reject") {
+      call.invites.delete(session);
+      return mergeEffects({
+        ...emptyEffect(), updated: [callId],
+        ended: [{ to: session, callId, offerId, reason: "rejected" }],
+        notice: [{ to: offer.from, kind: "declined", about: session }],
+      }, this.checkTeardown(call));
+    }
+
+    const current = this.callOf(session);
+    if (current === call || (current ? answer !== "switch" : answer !== "accept")) return notice(session, "stale");
+    if ([...call.participants.keys()].some(id => !this.eligible(id))) return notice(session, "unavailable");
+    if (call.participants.size >= this.maxParticipants) return this.cancelInvite(call, session, "full");
+
+    // No async work or transport calls between the checks and the transfer.
+    // Never migrate peers, their pending invitations or a room binding.
+    const departing = current ? this.leave(session, current.id, expected!.membership) : emptyEffect();
+    return mergeEffects(departing, this.admit(call, session));
+  }
+
+  private cancelInvite(call: CallSession, session: string, reason: "full" | "unavailable"): CallEffect {
+    const offer = call.invites.get(session)!;
+    call.invites.delete(session);
+    return mergeEffects({
+      ...notice(session, reason), updated: [call.id],
+      ended: [{ to: session, callId: call.id, offerId: offer.id, reason: "cancelled" }],
+    }, this.checkTeardown(call));
+  }
+
+  private admit(call: CallSession, session: string): CallEffect {
+    call.invites.delete(session);
+    call.participants.set(session, randomUUID());
+    return this.rosterChanged(call);
+  }
+
+  private rosterChanged(call: CallSession): CallEffect {
+    call.revision++;
+    const effect = emptyEffect();
+    effect.updated.push(call.id);
+    if (call.roomKey) effect.rooms.push(call.roomKey);
+    for (const [to, offer] of call.invites) {
+      // Room Join takes priority over a pending offer. Once full, release
+      // impossible offers immediately. Their owners keep any current seat.
+      const full = call.participants.size >= this.maxParticipants;
+      if (full || call.participants.get(offer.from) !== offer.sponsor) {
+        call.invites.delete(to);
+        effect.ended.push({ to, callId: call.id, offerId: offer.id, reason: "cancelled" });
+        if (full) effect.notice.push({ to, kind: "full" });
+      } else {
+        effect.ring.push({ to, callId: call.id, from: offer.from });
+      }
+    }
+    return mergeEffects(effect, this.checkTeardown(call));
+  }
+
+  join(session: string, callId: string, room?: { key?: string | null; target: CallJoinC2S }): CallEffect {
+    if (!this.eligible(session)) return emptyEffect();
+    const call = this.calls.get(callId);
+    if (!call?.roomKey || (room && call.roomKey !== room.key)) return notice(session, "unavailable");
+    if (call.participants.has(session)) return emptyEffect();
+    if (this.callOf(session)) return notice(session, "busy");
+    if (room && (room.target.kind !== call.kind || room.target.rosterRevision !== call.revision)) {
+      return notice(session, "stale");
+    }
+    if ([...call.participants.keys()].some(id => !this.eligible(id))) return notice(session, "unavailable");
+    if (call.participants.size >= this.maxParticipants) return notice(session, "full");
+    return this.admit(call, session);
+  }
+
+  startRoomCall(session: string, roomKey: string | null, kind: RtcCallKind, occupants: string[], now = 0): CallEffect {
+    if (!this.eligible(session)) return emptyEffect();
+    if (this.callOf(session)) return notice(session, "busy");
+    if (this.maxParticipants < 2) return notice(session, "full");
+    if (!roomKey || this.roomCall(roomKey)) return notice(session, "unavailable");
+    const targets = [...new Set(occupants.filter(id => id !== session && this.eligible(id)))];
+    if (!targets.length) return notice(session, "unavailable");
+    const available = targets.filter(id => this.offers(id, now).length < MAX_CALL_OFFERS);
+    if (!available.length) return notice(session, "limit");
+    const allowed = available.slice(0, this.maxParticipants - 1);
+    const call = this.create(session, kind, roomKey);
+    for (const to of allowed) this.issue(call, session, to, now);
+    return {
       ...emptyEffect(),
-      ring: allowedTargets.map((to) => ({ to, callId: newCall.id, from: session })),
-      updated: [newCall.id],
+      ring: allowed.map(to => ({ to, callId: call.id, from: session })),
+      updated: [call.id],
       rooms: [roomKey],
-      notice: targets.length > allowedTargets.length ? [{ to: session, kind: "full" }] : [],
+      notice: available.length > allowed.length ? [{ to: session, kind: "full" }] :
+        targets.length > available.length ? [{ to: session, kind: "limit" }] : [],
     };
-
-    return mergeEffects(effect, roomEffect);
   }
 
   leave(session: string, callId: string, membership?: string): CallEffect {
     const call = this.calls.get(callId);
-    if (!call) return emptyEffect();
-
-    const current = call.participants.get(session);
-    if (membership !== undefined && current !== membership) return emptyEffect();
-    const wasInvited = call.invites.has(session);
-    if (!current && !wasInvited) return emptyEffect();
-
+    const current = call?.participants.get(session);
+    if (!call || !current || (membership !== undefined && current !== membership)) return emptyEffect();
     call.participants.delete(session);
-    call.invites.delete(session);
-
-    let effect: CallEffect = {
-      ...emptyEffect(),
-      ended: [{ to: session, callId, reason: "left", membership: current }],
-    };
-    // A sponsor's ordinary Leave or Switch invalidates their pending offers
-    // just as disconnect does; never keep a ring after its admission retires.
-    for (const [invitee, sponsor] of call.invites) {
-      if (sponsor !== session) continue;
-      call.invites.delete(invitee);
-      effect.ended.push({ to: invitee, callId, reason: "cancelled" });
-    }
-
-    if (call.participants.size > 0 || call.invites.size > 0) {
-      effect.updated.push(callId);
-    }
-
-    const teardown = this.checkTeardown(call);
-    return mergeEffects(effect, teardown);
+    const effect = this.rosterChanged(call);
+    effect.ended.unshift({ to: session, callId, reason: "left", membership: current });
+    return effect;
   }
 
   disconnect(session: string): CallEffect {
-    let combined = emptyEffect();
-
-    // 1. Leave current call if participating
-    const currentCall = this.callOf(session);
-    if (currentCall) {
-      combined = mergeEffects(combined, this.leave(session, currentCall.id));
+    this.last.delete(session);
+    const current = this.callOf(session);
+    let combined = current ? this.leave(session, current.id) : emptyEffect();
+    for (const call of this.calls.values()) {
+      if (!call.invites.delete(session)) continue;
+      combined.updated.push(call.id);
+      combined = mergeEffects(combined, this.checkTeardown(call));
     }
-
-    // 2. Remove any pending invites where session was invited or inviter
-    for (const call of Array.from(this.calls.values())) {
-      let changed = false;
-      if (call.invites.has(session)) {
-        call.invites.delete(session);
-        changed = true;
-      }
-      for (const [invitee, inviter] of Array.from(call.invites.entries())) {
-        if (inviter === session) {
-          call.invites.delete(invitee);
-          combined.ended.push({ to: invitee, callId: call.id, reason: "cancelled" });
-          changed = true;
-        }
-      }
-      if (changed) {
-        if (call.participants.size > 0 || call.invites.size > 0) {
-          combined.updated.push(call.id);
-        }
-        combined = mergeEffects(combined, this.checkTeardown(call));
-      }
-    }
-
-    // Departed session should not receive messages
-    return {
-      ring: combined.ring.filter((r) => r.to !== session),
-      updated: combined.updated,
-      ended: combined.ended.filter((e) => e.to !== session),
-      notice: combined.notice.filter((n) => n.to !== session),
-      rooms: combined.rooms,
-    };
+    combined.ended = combined.ended.filter(e => e.to !== session);
+    return combined;
   }
 
   private checkTeardown(call: CallSession): CallEffect {
@@ -485,8 +413,8 @@ export class CallService {
         const [[lastParticipant, membership]] = call.participants;
         effect.ended.push({ to: lastParticipant, callId: call.id, membership, reason: "empty" });
       }
-      for (const invitee of call.invites.keys()) {
-        effect.ended.push({ to: invitee, callId: call.id, reason: "cancelled" });
+      for (const [invitee, offer] of call.invites) {
+        effect.ended.push({ to: invitee, callId: call.id, offerId: offer.id, reason: "cancelled" });
       }
       if (call.roomKey) {
         effect.rooms.push(call.roomKey);

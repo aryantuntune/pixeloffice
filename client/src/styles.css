@@ -178,6 +178,16 @@ body.studio-route #hud-root {
   image-rendering: pixelated;
 }
 
+.map-retry.map-waiting {
+  top: 50%;
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+  cursor: default;
+  text-align: center;
+  width: max-content;
+  box-sizing: border-box;
+}
+
 .map-retry {
   position: fixed;
   top: 72px;
@@ -4487,10 +4497,10 @@ body.reduced-motion *::after {
   cursor: pointer;
   transition: transform 0.1s var(--ease), filter 0.15s ease;
 }
-.profile-wave-btn:hover {
+.profile-wave-btn:enabled:hover {
   filter: brightness(1.08);
 }
-.profile-wave-btn:active {
+.profile-wave-btn:enabled:active {
   transform: scale(0.97);
 }
 
@@ -4503,6 +4513,36 @@ body.reduced-motion *::after {
 .profile-call-btn {
   flex: 1;
   margin-top: 0;
+}
+.profile-call-btn:disabled {
+  background: var(--panel-2);
+  border-color: var(--border);
+  color: var(--muted);
+  cursor: default;
+  filter: grayscale(1);
+}
+.profile-call-reason {
+  margin: 6px 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text);
+  text-wrap: balance;
+  overflow-wrap: anywhere;
+}
+
+/* Keep the explanation and the next keyboard action visible together. */
+@media (max-height: 300px) {
+  .profile-card {
+    width: min(296px, 100vw - 24px);
+    padding: 8px 12px;
+  }
+  .profile-head, .profile-row {
+    margin-bottom: 4px;
+  }
+  .profile-call-reason {
+    margin: 3px 0 0;
+    line-height: 1.35;
+  }
 }
 
 /* --------------------------- Roster ⓘ button ---------------------------- */

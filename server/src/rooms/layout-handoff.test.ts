@@ -68,7 +68,7 @@ beforeEach(async () => {
   report = vi.fn();
   layouts = new LiveLayoutService(
     repository, await repository.initialize(plan), container.arrivals,
-    () => container.events.holdDestinations(Date.now()), container.calls, report,
+    () => container.events.holdDestinations(Date.now()), container.calls, report, randomUUID(),
   );
   vi.spyOn(container, "layouts", "get").mockReturnValue(layouts);
 });
@@ -126,6 +126,23 @@ function meeting(): MeetingInfo {
 }
 
 describe("publication with real office rooms", () => {
+  it("advertises the draft-only manager binding without making the floor publishable", async () => {
+    const { welcome } = await join(create(), "live");
+    expect(welcome.building.storeId).toBe(layouts.publicationStoreId);
+    expect(welcome).not.toHaveProperty("draftStoreId");
+    const repository = new VersionedLayouts(new DelayedStore());
+    layouts = new LiveLayoutService(
+      repository, await repository.initialize(plan), container.arrivals,
+      () => container.events.holdDestinations(Date.now()), container.calls, report,
+    );
+    vi.spyOn(container, "layouts", "get").mockReturnValue(layouts);
+    const { welcome: draft } = await join(create(), "draft");
+    expect(draft.canManageOffice).toBe(true);
+    expect(draft.building).not.toHaveProperty("storeId");
+    expect(draft.draftStoreId).toMatch(/^[a-f0-9-]{36}$/);
+    expect(draft.draftStoreId).toBe(layouts.draftStoreId);
+  });
+
   it("lets HTTP-only first-office management remain empty and respects a later same-manager seat", async () => {
     const room = create();
     const jwt = container.authConfig.jwt;
@@ -149,6 +166,8 @@ describe("publication with real office rooms", () => {
     try {
       const active = await request("/studio/active");
       expect(active.status).toBe(200);
+      expect(active.data.storeId).toBe(layouts.publicationStoreId);
+      expect((await request("/active", member)).data.storeId).toBe(active.data.storeId);
       expect((await request("/studio/active", member)).status).toBe(403);
       expect(people()).toEqual([]);
       const building = {
@@ -173,7 +192,16 @@ describe("publication with real office rooms", () => {
       // the same safeguards as everyone else between review and confirmation.
       const occupied = socket(room, "separate-office-tab");
       await room.onJoin(occupied.client, { ...profile, token: manager });
+      // The welcome is deliberately scheduled after admission. Drive room
+      // ticks like the transport instead of assuming one immediate tick.
+      await vi.waitFor(() => {
+        room.clock.tick();
+        expect(occupied.send).toHaveBeenCalledWith(S2C.WELCOME, expect.objectContaining({
+          building: expect.objectContaining({ storeId: active.data.storeId, revision: 1 }),
+        }));
+      });
       room.clock.tick();
+      expect(occupied.send.mock.calls.filter(([type]) => type === S2C.WELCOME)).toHaveLength(1);
       expect(people().map(person => person.userId)).toEqual(["google:fixture-manager"]);
       const position = structuredClone(people()[0]);
       occupied.send.mockClear();
@@ -259,8 +287,8 @@ describe("publication with real office rooms", () => {
       [c.client.sessionId, d.client.sessionId]).updated[0];
     expect(firstCall).toBeTruthy(); expect(secondCall).toBeTruthy();
     expect(firstCall).not.toBe(secondCall);
-    first["calls"].answer(b.client.sessionId, firstCall, "accept");
-    second["calls"].answer(d.client.sessionId, secondCall, "accept");
+    first["calls"].join(b.client.sessionId, firstCall);
+    second["calls"].join(d.client.sessionId, secondCall);
     expect(container.calls.roomDestinations()).toEqual([
       { floorId: floor.id, areaName: oldName }, { floorId: floor.id, areaName: oldName },
     ]);
@@ -779,6 +807,8 @@ describe("publication with real office rooms", () => {
     expect(gone.send).not.toHaveBeenCalledWith(S2C.WELCOME, expect.anything());
     const welcomes = pending.send.mock.calls.filter(([t]) => t === S2C.WELCOME);
     expect(welcomes).toHaveLength(1);
+    expect(layouts.publicationStoreId).toBeDefined();
+    expect(welcomes[0][1].building.storeId).toBe(layouts.publicationStoreId);
     expect(welcomes[0][1].building).toEqual(peer.updates()[0].building);
     expect(welcomes[0][1].building.floors[2].name).toBe("New top");
     expect(welcomes[0][1].players.some((p: { sessionId: string }) => p.sessionId === "gone")).toBe(false);

@@ -1,3 +1,4 @@
+import type { StudioRoom } from "../studio/session";
 import type { Sprite } from "../studio/surface";
 import type { DraftAccessGuard } from "../studio/draft-http";
 
@@ -17,7 +18,7 @@ export interface StudioLauncher extends MapStudioHandle {
 
 export interface MapStudioOptions {
   mountTrigger?: boolean;
-  storage: { base: string; token: string | null; guard?: DraftAccessGuard };
+  storage: { base: string; token: string | null; guard?: DraftAccessGuard; room?: Readonly<StudioRoom> };
   /** In-office callers share their game's artwork. Standalone callers omit
    * this; Studio then owns a bounded Canvas2D source until teardown. */
   texture?: Sprite;

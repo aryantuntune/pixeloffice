@@ -16,6 +16,162 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+describe("in-office draft routing", () => {
+  const other = "ff880754-4527-4897-9fba-d227c5704f61";
+  const command = { id, storeId, expectedActiveRevision: 1, expectedDraftRevision: 2, operationId: other };
+  const active = { id, name: plan.name, building: plan, storeId, revision: 1, draftRevision: 2, storageMode: "memory" };
+  const list = { maps: [], storeId, activeId: id, activeRevision: 1, activeDraftRevision: 2,
+    storageMode: "memory", publicationEnabled: true };
+
+  const reply = (data: unknown, mode = "draft") => Response.json(data, { headers: { "X-PixelOffice-Studio": mode } });
+
+  it("requires positive proof of the composition independently of a disabled publish button", async () => {
+    const offline = { ...list, publicationEnabled: false };
+    const draft = new HttpDraftStore("", null, undefined, { current: { draftStoreId: storeId } });
+    const live = new HttpDraftStore("", null, undefined, { current: { storeId } });
+    const fetch = vi.fn()
+      .mockResolvedValueOnce(reply(active, "publishing"))
+      .mockResolvedValueOnce(reply(offline, "publishing"))
+      .mockResolvedValueOnce(reply(active))
+      .mockResolvedValueOnce(reply(offline))
+      .mockResolvedValueOnce(Response.json(offline))
+      .mockResolvedValueOnce(reply(offline, "publishing"))
+      .mockResolvedValueOnce(reply(offline));
+    vi.stubGlobal("fetch", fetch);
+    await expect(draft.active(signal)).rejects.toMatchObject({ recovery: "conflict" });
+    await expect(draft.overview(signal)).rejects.toMatchObject({ recovery: "conflict" });
+    await expect(live.active(signal)).rejects.toMatchObject({ recovery: "conflict" });
+    await expect(live.overview(signal)).rejects.toMatchObject({ recovery: "conflict" });
+    await expect(draft.overview(signal)).rejects.toMatchObject({ recovery: "conflict" });
+    await expect(live.overview(signal)).resolves.toEqual(offline);
+    await expect(draft.overview(signal)).resolves.toEqual(offline);
+    expect(fetch.mock.calls[0][0]).toBe("/api/maps/studio/active?office=draft&storeId=" + storeId);
+    await expect(draft.publish(command, signal)).rejects.toBeInstanceOf(PublicationRejected);
+    expect(fetch).toHaveBeenCalledTimes(7);
+  });
+
+  it("does not inherit the previous store when a manager rejoins a room with no publication binding", async () => {
+    const room: { current: { storeId?: string; draftStoreId?: string } } = { current: { storeId } };
+    const api = new HttpDraftStore("", null, undefined, room);
+    const fetch = vi.fn()
+      .mockResolvedValueOnce(reply(active, "publishing"))
+      .mockResolvedValueOnce(reply({ ...active, storeId: other }))
+      .mockResolvedValueOnce(reply(active))
+      .mockResolvedValueOnce(reply({ ...active, storeId: other }));
+    vi.stubGlobal("fetch", fetch);
+    await api.active(signal);
+    room.current = {};
+    const old = async () => {
+      await expect(api.save(save, signal)).rejects.toMatchObject({ recovery: "conflict" });
+      await expect(api.restore({ id, storeId, expectedDraftRevision: 2, revision: 1 }, signal))
+        .rejects.toMatchObject({ recovery: "conflict" });
+      await expect(api.draft(id, storeId, signal)).rejects.toMatchObject({ recovery: "conflict" });
+      await expect(api.history(id, storeId, signal)).rejects.toMatchObject({ recovery: "conflict" });
+      await expect(api.publish(command, signal)).rejects.toBeInstanceOf(PublicationRejected);
+    };
+    await old();
+    expect(fetch).toHaveBeenCalledTimes(1);
+    await expect(api.active(signal)).resolves.toMatchObject({ storeId: other });
+    expect(fetch.mock.calls[1][0]).toBe("/api/maps/studio/active?office=draft");
+    await old();
+    await expect(api.active(signal)).rejects.toMatchObject({ recovery: "conflict" });
+    await expect(api.save({ ...save, storeId: other }, signal)).resolves.toMatchObject({ storeId: other });
+    expect(fetch.mock.calls[3][0]).toBe("/api/maps/draft?office=draft&storeId=" + other);
+    room.current = { draftStoreId: other, storeId };
+    await old();
+    expect(fetch).toHaveBeenCalledTimes(4);
+  });
+
+  it("keeps a dispatched write uncertain when its response cannot confirm office and composition", async () => {
+    const room = { current: { draftStoreId: storeId } };
+    const api = new HttpDraftStore("", null, undefined, room);
+    const live = new HttpDraftStore("", null, undefined, { current: { storeId } });
+    const fetch = vi.fn()
+      .mockResolvedValueOnce(reply(active, "publishing"))
+      .mockResolvedValueOnce(reply({ ...active, storeId: other }))
+      .mockResolvedValueOnce(reply({ storeId, applied: true, receipt: { ...command, revision: 2 } }))
+      .mockImplementationOnce(() => { room.current = { draftStoreId: storeId }; return reply(active); });
+    vi.stubGlobal("fetch", fetch);
+    await expect(api.save(save, signal)).rejects.toMatchObject({ recovery: "uncertain" });
+    await expect(api.restore({ id, storeId, expectedDraftRevision: 2, revision: 1 }, signal))
+      .rejects.toMatchObject({ recovery: "uncertain" });
+    await expect(live.publish(command, signal)).rejects.toThrow(/unconfirmed/i);
+    await expect(api.save(save, signal)).rejects.toMatchObject({ recovery: "uncertain" });
+    expect(fetch).toHaveBeenCalledTimes(4);
+  });
+
+  it("pins both first reads to the admitted office and rejects a valid but different store", async () => {
+    const api = new HttpDraftStore("", null, undefined, { current: { storeId } });
+    const fetch = vi.fn()
+      .mockResolvedValueOnce(Response.json({ ...active, storeId: other }))
+      .mockResolvedValueOnce(Response.json({ ...list, storeId: other }))
+      .mockResolvedValueOnce(reply(active, "publishing"))
+      .mockResolvedValueOnce(reply(list, "publishing"));
+    vi.stubGlobal("fetch", fetch);
+    await expect(api.active(signal)).rejects.toBeInstanceOf(DraftRequestError);
+    await expect(api.overview(signal)).rejects.toBeInstanceOf(DraftRequestError);
+    await expect(api.active(signal)).resolves.toEqual(active);
+    await expect(api.overview(signal)).resolves.toEqual(list);
+    expect(fetch.mock.calls.map(([url]) => url)).toEqual([
+      "/api/maps/studio/active?office=publishing&storeId=" + storeId, "/api/maps?office=publishing&storeId=" + storeId,
+      "/api/maps/studio/active?office=publishing&storeId=" + storeId, "/api/maps?office=publishing&storeId=" + storeId,
+    ]);
+  });
+
+  it("keeps an old saved draft or a retry from reaching a different office", async () => {
+    const api = new HttpDraftStore("", null, undefined, { current: { storeId: other } });
+    const fetch = vi.fn();
+    vi.stubGlobal("fetch", fetch);
+    await expect(api.draft(id, storeId, signal)).rejects.toBeInstanceOf(DraftRequestError);
+    await expect(api.history(id, storeId, signal)).rejects.toBeInstanceOf(DraftRequestError);
+    await expect(api.save(save, signal)).rejects.toBeInstanceOf(DraftRequestError);
+    await expect(api.restore({ id, storeId, expectedDraftRevision: 2, revision: 1 }, signal)).rejects.toBeInstanceOf(DraftRequestError);
+    await expect(api.publish(command, signal)).rejects.toBeInstanceOf(PublicationRejected);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("loses permission to dispatch across a rejoin, even if the store ID is unchanged", async () => {
+    const office = { current: { storeId } };
+    const api = new HttpDraftStore("", null, undefined, office);
+    const fetch = vi.fn();
+    vi.stubGlobal("fetch", fetch);
+    const pending = api.publish(command, signal);
+    office.current = { storeId };
+    await expect(pending).rejects.toBeInstanceOf(PublicationRejected);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("drops late reads and treats an in-flight publish as unconfirmed across suspension", async () => {
+    const office: { current?: { storeId: string } } = { current: { storeId } };
+    const api = new HttpDraftStore("", null, undefined, office);
+    const fetch = vi.fn()
+      .mockImplementationOnce(async () => { office.current = { storeId }; return Response.json(active); })
+      .mockImplementationOnce(async () => {
+        office.current = undefined;
+        return Response.json({ storeId, applied: true, receipt: { ...command, revision: 2 } });
+      });
+    vi.stubGlobal("fetch", fetch);
+    await expect(api.active(signal)).rejects.toBeInstanceOf(DraftRequestError);
+    const error = await api.publish(command, signal).catch(e => e);
+    expect(error).toBeInstanceOf(Error);
+    expect(error).not.toBeInstanceOf(PublicationRejected);
+    expect(error.message).toContain("unconfirmed");
+    await expect(api.active(signal)).rejects.toBeInstanceOf(DraftRequestError);
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not move publication authority from HTTP into a draft-only room", async () => {
+    const api = new HttpDraftStore("", null, undefined, { current: {} });
+    const fetch = vi.fn().mockResolvedValueOnce(Response.json(list))
+      .mockResolvedValueOnce(reply({ ...list, publicationEnabled: false }));
+    vi.stubGlobal("fetch", fetch);
+    await expect(api.overview(signal)).rejects.toBeInstanceOf(DraftRequestError);
+    await expect(api.publish(command, signal)).rejects.toBeInstanceOf(PublicationRejected);
+    await expect(api.overview(signal)).resolves.toMatchObject({ publicationEnabled: false });
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+});
+
 describe("draft HTTP adapter", () => {
   it("uses a query for opaque IDs, a bound login and versioned writes only", async () => {
     const draft = { storeId, building: plan, draftRevision: 3 };

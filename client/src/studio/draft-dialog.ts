@@ -222,6 +222,27 @@ export function openDrafts(
     reading?.abort();
     const { signal } = reading = new AbortController();
     publisher.dismissReview();
+    if (session.retained && doc) {
+      title.textContent = "Previous office";
+      intro.textContent = "Export a copy before opening the current office. You can also close this panel and keep editing.";
+      refresh.hidden = true;
+      summary.replaceChildren(element("h3", doc.plan.name),
+        element("p", doc.dirty ? "This copy has unsaved edits." : "The current office is unchanged."));
+      if (publisher.unconfirmed) summary.append(element("p", "Publication in the previous office is still unconfirmed."));
+      const reopen = button("Open current office", () => {
+        if (!dialog.open || session.busy || !session.retained) return;
+        if (doc.dirty && !confirm("Replace your unsaved edits with the current office?")) return;
+        if (publisher.unconfirmed && !confirm("Stop retrying the previous publication? It may already have succeeded.")) return;
+        void run(async () => {
+          const message = await session.reopen();
+          if (message) publisher.stopRetrying();
+          return message;
+        });
+      });
+      reopen.className = "ms-primary";
+      content.replaceChildren(group(reopen));
+      return;
+    }
     if (intro.hidden) {
       title.textContent = "Office drafts";
       dialog.scrollTop = 0;

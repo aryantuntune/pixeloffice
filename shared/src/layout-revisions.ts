@@ -14,8 +14,14 @@ function studioUuid(value: unknown): value is string {
 }
 
 /** An editor can replace only the source document it actually received.
- * Identity is scoped to an HTTP router lifetime, never used for authentication. */
+ * Bound to one office boot. A standalone draft router can also own a boot ID.
+ * Never used for authentication or durable process ownership. */
 export const isLayoutStoreId = studioUuid;
+
+/** A publishing office may be temporarily unable to publish. Its routing
+ * identity must still differ from an office that supports only drafts. */
+export type StudioOffice = "draft" | "publishing";
+export const STUDIO_OFFICE_HEADER = "X-PixelOffice-Studio";
 
 export interface StudioDraft extends LayoutDraft {
   storeId: string;
