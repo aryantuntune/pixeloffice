@@ -1099,6 +1099,22 @@ body.studio-route #hud-root {
   pointer-events: none;
 }
 
+/* A calendar notice and the Join control can arrive in the same update.
+   Use the HUD's measured row height, including when the controls wrap. */
+.toast-stack:has(.toast-invitation) {
+  top: var(--compact-team-top, var(--team-top, 64px));
+  width: min(400px, calc(100% - 32px));
+}
+/* Leave the desktop Team panel and its gutters clear on small laptops.
+   Half of the 400px stack extends to the right of its center. */
+#hud-root:not(.compact-office) .toast-stack:has(.toast-invitation) {
+  left: min(50%, calc(100% - 264px - 24px - 200px));
+}
+.toast-stack:has(.toast-invitation) .toast {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
 .toast {
   display: flex;
   align-items: center;
