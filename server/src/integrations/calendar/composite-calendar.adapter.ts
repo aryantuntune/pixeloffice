@@ -14,7 +14,14 @@
 import type { MeetingInfo } from "@pixeloffice/shared";
 import { readCurrentCalendar, readUpcomingCalendar, type CalendarAdapter, type CurrentCalendar, type UpcomingCalendar } from "./calendar-adapter";
 
+function emptyOrigins(read: CurrentCalendar, origin: symbol): readonly symbol[] {
+  return read.emptyOrigins ?? (read.freshness === "unknown" ? [] : [origin]);
+}
+
 export class CompositeCalendarAdapter implements CalendarAdapter {
+  private readonly primaryOrigin = Symbol();
+  private readonly secondaryOrigin = Symbol();
+
   constructor(
     private readonly primary: CalendarAdapter,
     private readonly secondary: CalendarAdapter,
@@ -22,13 +29,17 @@ export class CompositeCalendarAdapter implements CalendarAdapter {
 
   readCurrentMeeting(userId: string, nowMs: number): CurrentCalendar {
     const primary = readCurrentCalendar(this.primary, userId, nowMs);
-    if (primary.meeting) return primary;
+    if (primary.meeting) return { ...primary, origin: primary.origin ?? this.primaryOrigin };
     const secondary = readCurrentCalendar(this.secondary, userId, nowMs);
     const freshness = primary.freshness === "unknown" || secondary.freshness === "unknown" ? "unknown"
       : primary.freshness === "fresh" || secondary.freshness === "fresh" ? "fresh" : "unconnected";
-    // A verified local invitation is usable even while the external calendar
-    // is unknown. An absence from an incomplete provider sweep is not evidence.
-    return { meeting: secondary.meeting, freshness };
+    // A source can confirm its own invitation (or its end) without certifying
+    // that the person is free across all calendars.
+    if (secondary.meeting) return { meeting: secondary.meeting, freshness, origin: secondary.origin ?? this.secondaryOrigin };
+    return {
+      meeting: null, freshness,
+      emptyOrigins: [...emptyOrigins(primary, this.primaryOrigin), ...emptyOrigins(secondary, this.secondaryOrigin)],
+    };
   }
 
   getCurrentMeeting(userId: string, nowMs: number): MeetingInfo | null {

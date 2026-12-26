@@ -7,6 +7,7 @@ import { describe, expect, it, beforeEach, vi } from "vitest";
 import { buildDefaultBuilding } from "@pixeloffice/shared";
 import { InMemoryUserRepository } from "../../repositories/user.repository";
 import { OfficeMeetingScheduler } from "../../meetings/scheduler";
+import { CompositeCalendarAdapter } from "./composite-calendar.adapter";
 import { MockCalendarAdapter } from "./mock-calendar.adapter";
 import { EventService } from "../../events/event.service";
 import { PresenceService } from "../../presence/presence.service";
@@ -641,7 +642,6 @@ describe("GoogleCalendarAdapter — complete bounded pagination", () => {
   });
 
   it("keeps a valid local invitation when external provider freshness is unknown", async () => {
-    const { CompositeCalendarAdapter } = await import("./composite-calendar.adapter");
     const google = adapter(async url => url.includes("/token") ? minted() : resp({ ok: false, status: 503, body: {} }),
       connectedStore());
     await google.refreshUser(USER);
@@ -659,6 +659,52 @@ describe("GoogleCalendarAdapter — complete bounded pagination", () => {
     expect(presence.getPresence("s")).toEqual({ state: "IN_MEETING", source: "CALENDAR" });
     expect(presence.meetingForJoin("s", { meetingId: "local" }, NOW)?.id).toBe("local");
   });
+
+  it.each([false, true])(
+    "only Google can confirm its own absence while the other calendar is unavailable (interrupted=%s)",
+    async interrupted => {
+      const end = NOW + 5000;
+      let failed = false, otherFailed = false;
+      const google = adapter(async url => {
+        if (url.includes("/token")) return minted();
+        return failed ? resp({ ok: false, status: 503, body: {} })
+          : page([{ ...live, end: { dateTime: iso(end) } }]);
+      }, connectedStore(), { meetingRooms: new OfficeMeetingRooms(() => buildDefaultBuilding()) });
+      const calendars = new CompositeCalendarAdapter(google, {
+        getCurrentMeeting: () => null,
+        getUpcomingMeetings: () => [],
+        readCurrentMeeting: () => ({ meeting: null, freshness: otherFailed ? "unknown" : "fresh" }),
+      });
+      const presence = new PresenceService(calendars, new EventService());
+      const ended = vi.fn();
+      presence.on("meeting-ended", ended);
+      presence.track("s", USER, NOW);
+      await google.refreshUser(USER);
+      presence.tick(NOW);
+      const request = { meetingId: live.id }; // first uninterrupted ID-only click
+      expect(presence.meetingForJoin("s", request, NOW)?.id).toBe(live.id);
+      presence.markMeetingJoined("s", live.id);
+      const confirmed = { sessionId: "s", meetingId: live.id };
+      const withdrawal = { ...confirmed, unconfirmed: true };
+      if (interrupted) {
+        failed = true;
+        await google.refreshUser(USER);
+        presence.tick(end); // neither the cached end time nor the other source's empty read confirms it
+        expect(ended.mock.calls).toEqual([[withdrawal]]);
+        expect(presence.meetingForJoin("s", request, end)).toBeNull();
+        otherFailed = true;
+        presence.tick(end);
+        expect(ended.mock.calls).toEqual([[withdrawal]]);
+        failed = false;
+        await google.refreshUser(USER);
+      }
+      otherFailed = true;
+      presence.tick(end);
+      presence.tick(end + 1);
+      expect(ended.mock.calls).toEqual(interrupted ? [[withdrawal], [confirmed]] : [[confirmed]]);
+      expect(presence.getPresence("s")).toEqual({ state: "UNKNOWN", source: "SYSTEM" });
+    },
+  );
 
   it.each([
     { token: null }, { token: "" }, { token: "space token" }, { token: "a".repeat(2049) },

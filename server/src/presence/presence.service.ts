@@ -23,6 +23,11 @@ import { resolvePresence, type ManualStatus } from "./presence-engine";
 import { readCurrentCalendar, type CalendarAdapter, type CurrentCalendar } from "../integrations/calendar/calendar-adapter";
 import type { EventService } from "../events/event.service";
 
+interface MeetingIdentity {
+  id: string;
+  origin?: symbol;
+}
+
 interface SessionRecord {
   sessionId: string;
   userId: string;
@@ -35,15 +40,14 @@ interface SessionRecord {
   /** After WELCOME, a running all-hands can be offered independently of status. */
   welcomed: boolean;
   /** Only the current offer, copied so an adapter cannot mutate it in place. */
-  offer?: Pick<MeetingInfo, "id" | "roomName" | "roomFloorId">;
-  /** While confirmation is missing, keep only the ID needed to close an
-   * outstanding seat on a later complete, empty snapshot. Never joinable. */
-  withdrawnMeetingId?: string;
+  offer?: MeetingIdentity & Pick<MeetingInfo, "roomName" | "roomFloorId">;
+  /** Only the identity needed to reconcile a held seat. Never joinable. */
+  withdrawn?: MeetingIdentity;
   /** ID-only clicks are ambiguous after withdrawal, replacement or revision.
    * Null disables compatibility for this connection when the set fills up. */
   retiredOffers: Set<string> | null;
   /** Meeting ids the user EXPLICITLY clicked Join on (human agency). */
-  joinedMeetingIds: Set<string>;
+  joinedMeetingIds: Map<string, symbol | undefined>;
 }
 
 const DEFAULT_AWAY_TIMEOUT_MS = 90_000;
@@ -87,7 +91,7 @@ export class PresenceService extends EventEmitter {
       lastSource: "SYSTEM",
       welcomed: false,
       retiredOffers: new Set(),
-      joinedMeetingIds: new Set<string>(),
+      joinedMeetingIds: new Map(),
     });
   }
 
@@ -98,7 +102,12 @@ export class PresenceService extends EventEmitter {
    * `meetingApplies`.
    */
   markMeetingJoined(sessionId: string, meetingId: string): void {
-    this.records.get(sessionId)?.joinedMeetingIds.add(meetingId);
+    const rec = this.records.get(sessionId);
+    rec?.joinedMeetingIds.set(meetingId, rec.offer?.origin);
+  }
+
+  private joined(rec: SessionRecord, id: string, origin?: symbol): boolean {
+    return rec.joinedMeetingIds.has(id) && rec.joinedMeetingIds.get(id) === origin;
   }
 
   /**
@@ -111,9 +120,9 @@ export class PresenceService extends EventEmitter {
    * brand-new user is never silently marked "In Meeting" for a meeting already in
    * progress that they have taken no action on (human agency).
    */
-  private meetingApplies(rec: SessionRecord, meeting: MeetingInfo): boolean {
+  private meetingApplies(rec: SessionRecord, meeting: MeetingInfo, origin?: symbol): boolean {
     if (meeting.participantIds.length > 0) return true; // explicit invite
-    if (rec.joinedMeetingIds.has(meeting.id)) return true; // explicit Join click
+    if (this.joined(rec, meeting.id, origin)) return true; // explicit Join click
     return meeting.startTime >= rec.trackedAt; // started while/after they were here
   }
 
@@ -149,13 +158,11 @@ export class PresenceService extends EventEmitter {
     }
   }
 
-  private readMeeting(rec: SessionRecord, nowMs: number): MeetingInfo | null {
-    return this.readCalendar(rec, nowMs).meeting;
-  }
-
-  private offer(rec: SessionRecord, meeting: MeetingInfo | null, notify: boolean, unconfirmed = false) {
+  private offer(rec: SessionRecord, calendar: CurrentCalendar, notify: boolean) {
+    const { meeting, origin } = calendar;
     const previous = rec.offer;
-    if (previous && meeting && previous.id === meeting.id &&
+    const prior = previous ?? rec.withdrawn;
+    if (previous && meeting && previous.id === meeting.id && previous.origin === origin &&
         previous.roomName === meeting.roomName && previous.roomFloorId === meeting.roomFloorId) return;
     if (previous && rec.retiredOffers) {
       // Remember no old destinations or times. Never evict an ID and
@@ -167,19 +174,26 @@ export class PresenceService extends EventEmitter {
       }
     }
     if (!meeting) {
+      if (!prior) return;
+      const unconfirmed = prior.origin && calendar.emptyOrigins
+        ? !calendar.emptyOrigins.includes(prior.origin) : calendar.freshness === "unknown";
       if (!previous && unconfirmed) return; // already withdrawn or never offered
-      const meetingId = previous?.id ?? rec.withdrawnMeetingId;
+      const { id: meetingId, origin } = prior;
       rec.offer = undefined;
-      rec.withdrawnMeetingId = unconfirmed && meetingId !== undefined && rec.joinedMeetingIds.has(meetingId)
-        ? meetingId : undefined;
-      if (notify && meetingId !== undefined) this.emit("meeting-ended", {
+      rec.withdrawn = unconfirmed && this.joined(rec, meetingId, origin) ? { id: meetingId, origin } : undefined;
+      if (notify) this.emit("meeting-ended", {
         sessionId: rec.sessionId, meetingId, ...(unconfirmed && { unconfirmed: true }),
       } satisfies MeetingEndedPayload & { sessionId: string });
       return;
     }
-    rec.withdrawnMeetingId = undefined;
+    rec.withdrawn = undefined;
     const { id, roomName, roomFloorId } = meeting;
-    rec.offer = { id, roomName, roomFloorId };
+    rec.offer = { id, origin, roomName, roomFloorId };
+    // The wire identifies seats by ID only. A different provider reusing the
+    // same ID is a replacement, never recovery of the previously joined seat.
+    if (notify && prior?.id === id && prior.origin !== origin) {
+      this.emit("meeting-ended", { sessionId: rec.sessionId, meetingId: id });
+    }
     if (notify) this.emit("meeting-started", { sessionId: rec.sessionId, meeting });
   }
 
@@ -187,10 +201,10 @@ export class PresenceService extends EventEmitter {
   welcomeMeeting(sessionId: string, nowMs: number): MeetingInfo | null {
     const rec = this.records.get(sessionId);
     if (!rec) return null;
-    const meeting = this.readMeeting(rec, nowMs);
+    const calendar = this.readCalendar(rec, nowMs);
     rec.welcomed = true;
-    this.offer(rec, meeting, false);
-    return meeting;
+    this.offer(rec, calendar, false);
+    return calendar.meeting;
   }
 
   /** Recheck the adapter at click time, including changes between presence
@@ -199,9 +213,10 @@ export class PresenceService extends EventEmitter {
     const rec = this.records.get(sessionId);
     const seen = rec?.offer;
     if (!rec || !seen || seen.id !== request.meetingId) return null;
-    const current = this.readMeeting(rec, nowMs);
+    const calendar = this.readCalendar(rec, nowMs);
+    const current = calendar.meeting;
     if (!current || current.id !== seen.id) return null;
-    this.offer(rec, current, true);
+    this.offer(rec, calendar, true);
     if (rec.offer !== seen || !current.roomName) return null;
     const legacy = request.roomName === undefined && request.roomFloorId === undefined;
     if (legacy) return rec.retiredOffers && !rec.retiredOffers.has(seen.id) ? current : null;
@@ -215,8 +230,9 @@ export class PresenceService extends EventEmitter {
    */
   tick(nowMs: number): void {
     for (const rec of this.records.values()) {
-      const { meeting, freshness } = this.readCalendar(rec, nowMs);
-      const applies = !!meeting && this.meetingApplies(rec, meeting);
+      const calendar = this.readCalendar(rec, nowMs);
+      const { meeting, freshness } = calendar;
+      const applies = !!meeting && this.meetingApplies(rec, meeting, calendar.origin);
 
       let inBreakEvent = false;
       try {
@@ -238,7 +254,7 @@ export class PresenceService extends EventEmitter {
 
       // An interrupted all-hands should return as an invitation even for
       // newcomers whose presence is unaffected until they choose Join.
-      this.offer(rec, applies || rec.welcomed ? meeting : null, true, freshness === "unknown");
+      this.offer(rec, applies || rec.welcomed ? calendar : { ...calendar, meeting: null }, true);
 
       if (result.state !== rec.lastState || result.source !== rec.lastSource) {
         rec.lastState = result.state;

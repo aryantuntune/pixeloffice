@@ -5,6 +5,8 @@ import {
   type Building, type Floor, type MeetingInfo, type PlayerSnapshot, type TilePos,
 } from "@pixeloffice/shared";
 import { container, initContainer } from "../container";
+import { CompositeCalendarAdapter } from "../integrations/calendar/composite-calendar.adapter";
+import { MockCalendarAdapter } from "../integrations/calendar/mock-calendar.adapter";
 import { indexFloors } from "../maps/office-floors";
 import { OfficeRoom } from "./office.room";
 
@@ -226,6 +228,53 @@ describe("office admission, crossings and explicit seating", () => {
         expect(messages(S2C.MEETING_SEAT)).toHaveLength(0);
         expect(messages(S2C.PLAYER_TELEPORTED)).toHaveLength(0);
         expect(messages(S2C.FLOOR_CHANGED)).toHaveLength(0);
+      } finally {
+        if (prior) container.calendar.readCurrentMeeting = prior;
+        else delete container.calendar.readCurrentMeeting;
+      }
+    },
+  );
+
+  it.each([true, false])(
+    "confirms a local meeting end during a Google outage without moving the player (joined=%s)",
+    async joined => {
+      activate(plan);
+      const local = new MockCalendarAdapter();
+      const invite = local.createMeeting({
+        title: "Local planning", startsInMinutes: 0, durationMinutes: 1, roomName: "Cabin NW",
+      }, Date.now() - 1000);
+      let outage = false;
+      const combined = new CompositeCalendarAdapter({
+        getCurrentMeeting: () => null,
+        getUpcomingMeetings: () => [],
+        readCurrentMeeting: () => ({ meeting: null, freshness: outage ? "unknown" : "fresh" }),
+      }, local);
+      const prior = container.calendar.readCurrentMeeting;
+      container.calendar.readCurrentMeeting = combined.readCurrentMeeting.bind(combined);
+      try {
+        const { client, snap, send } = await join();
+        const request = { meetingId: invite.id, roomName: invite.roomName };
+        if (joined) room["handleJoinMeeting"](client, request);
+        const position = { floorId: snap.floorId, x: snap.x, y: snap.y };
+        const held = () => room["meetingSlots"].spaceFor(client.sessionId);
+        send.mockClear();
+        outage = true;
+        container.presence.tick(invite.endTime - 1);
+        expect(held()).toBe(joined ? invite.id : undefined);
+        expect(container.presence.meetingForJoin(client.sessionId, request, invite.endTime - 1)).toEqual(invite);
+        expect(send).not.toHaveBeenCalledWith(S2C.MEETING_ENDED, expect.anything());
+
+        container.presence.tick(invite.endTime);
+        container.presence.tick(invite.endTime + 1);
+        expect(send.mock.calls.filter(([kind]) => kind === S2C.MEETING_ENDED)).toEqual([
+          [S2C.MEETING_ENDED, { meetingId: invite.id }],
+        ]);
+        expect(held()).toBeUndefined();
+        expect(container.presence.meetingForJoin(client.sessionId, request, invite.endTime)).toBeNull();
+        expect(snap).toMatchObject({ ...position, presence: PresenceState.UNKNOWN, source: "SYSTEM" });
+        for (const message of [S2C.MEETING_STARTED, S2C.MEETING_SEAT, S2C.PLAYER_TELEPORTED, S2C.FLOOR_CHANGED]) {
+          expect(send).not.toHaveBeenCalledWith(message, expect.anything());
+        }
       } finally {
         if (prior) container.calendar.readCurrentMeeting = prior;
         else delete container.calendar.readCurrentMeeting;

@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { PresenceState, type MeetingInfo } from "@pixeloffice/shared";
 import { PresenceService, type PresenceChange } from "./presence.service";
 import type { CalendarAdapter } from "../integrations/calendar/calendar-adapter";
+import { CompositeCalendarAdapter } from "../integrations/calendar/composite-calendar.adapter";
 import type { EventService } from "../events/event.service";
 
 const NOW = 1_000_000;
@@ -102,6 +103,34 @@ describe("PresenceService — meeting start/end detection", () => {
 });
 
 describe("PresenceService — current invitation", () => {
+  it("does not transfer a Join when overlapping sources use the same meeting ID and room", () => {
+    const primary = new FakeCalendar(), local = new FakeCalendar();
+    local.current = { ...meeting("same"), startTime: NOW - 1 };
+    primary.current = { ...local.current, title: "Other invitation" };
+    const svc = new PresenceService(new CompositeCalendarAdapter(primary, local),
+      new FakeEvents() as unknown as EventService, AWAY);
+    const messages: unknown[] = [];
+    svc.on("meeting-ended", event => messages.push(event));
+    svc.on("meeting-started", event => messages.push(event));
+    svc.track("s1", "u1", NOW);
+    expect(svc.welcomeMeeting("s1", NOW)).toBe(primary.current);
+    const request = { meetingId: "same" };
+    expect(svc.meetingForJoin("s1", request, NOW)).toBe(primary.current);
+    svc.markMeetingJoined("s1", "same");
+    svc.tick(NOW);
+    expect(svc.getPresence("s1")?.state).toBe(PresenceState.IN_MEETING);
+    primary.current = null;
+    svc.tick(NOW);
+    svc.tick(NOW);
+    expect(messages).toEqual([
+      { sessionId: "s1", meetingId: "same" },
+      { sessionId: "s1", meeting: local.current },
+    ]);
+    expect(svc.getPresence("s1")?.state).toBe(PresenceState.AVAILABLE);
+    expect(svc.meetingForJoin("s1", request, NOW)).toBeNull();
+    expect(svc.meetingForJoin("s1", { ...request, roomName: local.current.roomName }, NOW)).toBe(local.current);
+  });
+
   it("requires an advertised offer, refreshes edited rooms once and never joins calendar-only offers", () => {
     const { cal, svc, started, ended } = setup();
     svc.track("s1", "u1", NOW);

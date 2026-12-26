@@ -14,6 +14,10 @@ export type CalendarFreshness = "unconnected" | "fresh" | "unknown";
 export interface CurrentCalendar {
   readonly meeting: MeetingInfo | null;
   readonly freshness: CalendarFreshness;
+  /** Server-only composite evidence. An invitation belongs to one source.
+   * An empty read can clear that invitation only if its own source answered. */
+  readonly origin?: symbol;
+  readonly emptyOrigins?: readonly symbol[];
 }
 export interface UpcomingCalendar {
   readonly meetings: MeetingInfo[];
@@ -46,7 +50,8 @@ export function readCurrentCalendar(adapter: CalendarAdapter, userId: string, no
     return adapter.readCurrentMeeting?.(userId, nowMs) ??
       { meeting: adapter.getCurrentMeeting(userId, nowMs), freshness: "unconnected" };
   } catch {
-    return { meeting: null, freshness: adapter.readCurrentMeeting ? "unknown" : "unconnected" };
+    // Keep legacy presence fallback, but a failed read cannot certify absence.
+    return { meeting: null, freshness: adapter.readCurrentMeeting ? "unknown" : "unconnected", emptyOrigins: [] };
   }
 }
 
