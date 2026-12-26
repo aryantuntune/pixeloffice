@@ -657,7 +657,9 @@ describe("GoogleCalendarAdapter — complete bounded pagination", () => {
     expect(cal.readCurrentMeeting(USER, NOW)).toMatchObject({ freshness: "unknown", meeting: { id: "local" } });
     expect(cal.readUpcomingMeetings(USER, NOW)).toMatchObject({ freshness: "unknown", meetings: [{ id: "local-upcoming" }] });
     expect(presence.getPresence("s")).toEqual({ state: "IN_MEETING", source: "CALENDAR" });
-    expect(presence.meetingForJoin("s", { meetingId: "local" }, NOW)?.id).toBe("local");
+    const offered = presence.welcomeMeeting("s", NOW)!;
+    expect(offered.id).not.toBe("local");
+    expect(presence.meetingForJoin("s", { meetingId: offered.id }, NOW)).toEqual(offered);
   });
 
   it.each([false, true])(
@@ -681,10 +683,13 @@ describe("GoogleCalendarAdapter — complete bounded pagination", () => {
       presence.track("s", USER, NOW);
       await google.refreshUser(USER);
       presence.tick(NOW);
-      const request = { meetingId: live.id }; // first uninterrupted ID-only click
-      expect(presence.meetingForJoin("s", request, NOW)?.id).toBe(live.id);
-      presence.markMeetingJoined("s", live.id);
-      const confirmed = { sessionId: "s", meetingId: live.id };
+      const { id: meetingId } = presence.welcomeMeeting("s", NOW)!;
+      expect(google.getCurrentMeeting(USER, NOW)?.id).toBe(live.id);
+      expect(meetingId).not.toBe(live.id);
+      const request = { meetingId }; // first uninterrupted ID-only click
+      expect(presence.meetingForJoin("s", request, NOW)?.id).toBe(meetingId);
+      presence.markMeetingJoined("s", meetingId);
+      const confirmed = { sessionId: "s", meetingId };
       const withdrawal = { ...confirmed, unconfirmed: true };
       if (interrupted) {
         failed = true;

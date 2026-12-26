@@ -53,6 +53,22 @@ Clients predating the marker still show generic meeting-ended wording and
 can lose the Leave control during an outage. Roll out the updated client
 with the server. Normal confirmed endings have no extra field.
 
+## Invitation identity
+
+Use the meeting ID from `WELCOME` or `MEETING_STARTED` for Join and the ID
+of the accepted seat for Leave. When calendars are combined, the office
+assigns each source's meeting an opaque ID. All invitees share it, and it
+stays stable over room edits and calendar interruptions while the server
+is running. Even if two sources use the same event ID, room and floor, a
+delayed action for one cannot join or release the other. A confirmed local
+end releases its seat in place even if another calendar remains unavailable.
+
+The original event IDs in provider records and scheduling receipts stay
+unchanged. The office-only path keeps its existing meeting IDs. Older clients
+can echo the advertised ID without knowing its format. An ID-less Leave is
+accepted only when the session has joined one distinct meeting. After
+joining a different meeting, clients must identify the seat they want to leave.
+
 ## Scheduling and cancellation
 
 Scheduled polling retains one reservation through stop/restart, even if a

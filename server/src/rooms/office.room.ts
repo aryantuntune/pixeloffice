@@ -1248,7 +1248,10 @@ export class OfficeRoom extends Room {
     if (this.layoutBusy(client)) return;
     const snap = this.players.get(client.sessionId);
     const meetingId = this.meetingSlots.spaceFor(client.sessionId);
-    if (!snap || !meetingId || (requestedId !== undefined && requestedId !== meetingId)) return;
+    if (!snap || !meetingId) return;
+    if (requestedId === undefined
+      ? !container.presence.canLeaveWithoutId(client.sessionId, meetingId)
+      : requestedId !== meetingId) return;
 
     // Leaving always releases the seat. Calendar presence is independent.
     container.presence.activity(client.sessionId, Date.now());

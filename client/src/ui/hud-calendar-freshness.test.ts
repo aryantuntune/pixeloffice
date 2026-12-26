@@ -1,11 +1,11 @@
 // @vitest-environment jsdom
 import { describe, expect, it, vi } from "vitest";
 import { PresenceState, playerFromWire, presenceFromWire, type PlayerSnapshot } from "@pixeloffice/shared";
-import { createHud, type HudCallbacks } from "./hud";
+import { createHud } from "./hud";
 import { Store } from "./state";
 import { Toasts } from "./toasts";
 
-const callbacks: HudCallbacks = {
+const callbacks = {
   onSetStatus: vi.fn(), onJoinEvent: vi.fn(), onLeaveEvent: vi.fn(),
   onJoinMeeting: vi.fn(), onLeaveMeeting: vi.fn(), onSendChat: vi.fn(),
   onLeaveGame: vi.fn(), onGameInput: vi.fn(),
