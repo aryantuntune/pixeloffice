@@ -3,6 +3,7 @@ import { createMapStudio, type StudioLauncher } from "../ui/map-studio";
 import { tabSession } from "../auth/tab-session";
 import { serverHttpBase } from "../net/http-base";
 import { ManagementAccess, verifyManagement, type AccessState } from "./access";
+import "../ui/map-studio-entry.css";
 
 const messages = {
   checking: "Checking management access…",
@@ -27,6 +28,9 @@ export function bootStudio(): void {
 
   const card = document.createElement("section");
   card.className = "login-card studio-entry-card";
+  const brand = document.createElement("div");
+  brand.className = "po-brand";
+  brand.innerHTML = '<span class="po-mark" aria-hidden="true"></span>Pixel Office';
   const title = document.createElement("h1");
   title.className = "login-title";
   title.textContent = "Map Studio";
@@ -35,7 +39,7 @@ export function bootStudio(): void {
   status.setAttribute("role", "status");
   const actions = document.createElement("div");
   actions.className = "login-form";
-  card.append(title, status, actions);
+  card.append(brand, title, status, actions);
   parent.append(card);
 
   let editor: StudioLauncher | undefined;
@@ -70,6 +74,7 @@ export function bootStudio(): void {
   }
 
   function show(state: AccessState) {
+    card.dataset.access = state.kind;
     status.textContent = messages[state.kind];
     actions.replaceChildren();
     parent.hidden = false;

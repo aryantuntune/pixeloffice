@@ -15,6 +15,7 @@ export type Sprite = (key: string) => HTMLCanvasElement | null;
 export type Guide = "grid" | "rooms" | "collision" | "seats" | "access" | "trapped";
 export interface Overlay {
   selected?: Item;
+  hovered?: Item;
   cursor?: TilePos;
   ghost?: Item;
   blocked?: boolean;
@@ -266,6 +267,27 @@ export class PlanSurface {
     this.refresh();
   }
 
+  /** Reuse the actual floor composite for the inspector. Include a desk's
+   * recorded seat, even if its position differs from a standard workstation. */
+  sample(target: HTMLCanvasElement, item: Item) {
+    target.hidden = true;
+    if (!this.baseReady || item.floor !== this.floor) return;
+    const c = target.getContext("2d");
+    if (!c) return;
+    const left = Math.min(item.x, item.seat?.x ?? item.x);
+    const top = Math.min(item.y, item.seat?.y ?? item.y);
+    const width = Math.max(item.x + item.w, (item.seat?.x ?? item.x) + 1) - left;
+    const height = Math.max(item.y + item.h, (item.seat?.y ?? item.y) + 1) - top;
+    const tile = this.base.width / this.floor.width;
+    const side = Math.max(width, height) + .5;
+    const x = (left + (width - side) / 2) * tile;
+    const y = (top + (height - side) / 2) * tile;
+    target.width = target.height = 120;
+    c.imageSmoothingEnabled = false;
+    c.drawImage(this.base, x, y, side * tile, side * tile, 0, 0, 120, 120);
+    target.hidden = false;
+  }
+
   fit() {
     if (!this.floor) return;
     const { clientWidth: w, clientHeight: h } = this.canvas;
@@ -404,7 +426,7 @@ export class PlanSurface {
     c.translate(left, top);
     this.reportScale(Math.round(t * 100 / TILE) + "%");
     const pw = floor.width * t, ph = floor.height * t;
-    c.fillStyle = "#06090c";
+    c.fillStyle = "#33463d";
     c.fillRect(-2, -2, pw + 4, ph + 4);
     c.drawImage(this.base, 0, 0, pw, ph);
     const badge = ({ x, y }: TilePos, color: string, size: number) => {
@@ -475,9 +497,14 @@ export class PlanSurface {
       for (const link of floor.portals) walkLink(c, link, t);
     }
     for (const p of this.overlay.placed ?? []) badge(p, "#ffb552", .56);
+    const { hovered } = this.overlay;
+    if (hovered && hovered !== selected) {
+      outline(hovered, "#fffcf5");
+      if (hovered.seat) outline({ ...hovered.seat, w: 1, h: 1 }, "#fffcf5");
+    }
     if (selected) {
-      outline(selected, "#fff286");
-      if (selected.seat) outline({ ...selected.seat, w: 1, h: 1 }, "#fff286");
+      outline(selected, "#ffda75");
+      if (selected.seat) outline({ ...selected.seat, w: 1, h: 1 }, "#ffda75");
     }
     const placement = this.overlay.placement;
     if (placement) {

@@ -2,6 +2,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { buildDefaultBuilding } from "@pixeloffice/shared";
 import { blankOffice } from "./floor-edits";
 import { PlanSurface } from "./surface";
+import { itemsFor } from "./items";
 
 afterEach(() => { vi.unstubAllGlobals(); });
 
@@ -38,7 +39,7 @@ it("rebuilds the selected floor when game artwork returns without resetting the 
   view.destroy();
 });
 
-function walkSurface() {
+function walkSurface(texture: () => HTMLCanvasElement | null = () => null) {
   let paint!: FrameRequestCallback;
   let resize!: () => void;
   const translate = vi.fn();
@@ -64,7 +65,7 @@ function walkSurface() {
     clientWidth: 320, clientHeight: 400, getContext: () => ctx,
     parentElement: { querySelectorAll: () => controls },
   };
-  const view = new PlanSurface(canvas as unknown as HTMLCanvasElement, () => null, tile);
+  const view = new PlanSurface(canvas as unknown as HTMLCanvasElement, texture, tile);
   const floor = blankOffice("qa", "Office", { name: "Lobby", width: 35, height: 27 }).floors[0];
   view.setFloor(floor);
   function render(p: { x: number; y: number }) {
@@ -76,6 +77,33 @@ function walkSurface() {
   }
   return { view, canvas, controls, render, resize: () => resize() };
 }
+
+it("samples the actual desk and its seat from this floor only", () => {
+  let sprite: HTMLCanvasElement | null = null;
+  const { view } = walkSurface(() => sprite);
+  const [ground, upper] = buildDefaultBuilding().floors;
+  const desk = itemsFor(upper).find(item => item.layer === "desk" && item.seat)!;
+  const drawImage = vi.fn();
+  const image = { hidden: false, getContext: () => ({ drawImage }) } as unknown as HTMLCanvasElement;
+  view.setFloor(upper);
+  view.sample(image, desk);
+  expect(image.hidden).toBe(true);
+  sprite = { width: 32, height: 32 } as HTMLCanvasElement;
+  view.refreshArtwork();
+  view.sample(image, desk);
+  expect(image.hidden).toBe(false);
+  const [base, x, y, w, h] = drawImage.mock.calls[0];
+  const tile = base.width / upper.width;
+  expect(x).toBeLessThanOrEqual(Math.min(desk.x, desk.seat!.x) * tile);
+  expect(x + w).toBeGreaterThanOrEqual(Math.max(desk.x + desk.w, desk.seat!.x + 1) * tile);
+  expect(y).toBeLessThanOrEqual(Math.min(desk.y, desk.seat!.y) * tile);
+  expect(y + h).toBeGreaterThanOrEqual(Math.max(desk.y + desk.h, desk.seat!.y + 1) * tile);
+  view.setFloor(ground);
+  view.sample(image, desk);
+  expect(image.hidden).toBe(true);
+  expect(drawImage).toHaveBeenCalledOnce();
+  view.destroy();
+});
 
 it.each([12, 22])("keeps the marker clear of both bottom controls at column %i", x => {
   const { view, render, controls } = walkSurface();

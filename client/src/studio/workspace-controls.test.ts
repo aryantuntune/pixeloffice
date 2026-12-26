@@ -1,0 +1,167 @@
+// @vitest-environment jsdom
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { buildDefaultBuilding } from "@pixeloffice/shared";
+import { mountWorkspace } from "./workspace";
+import { HttpDraftStore } from "./draft-http";
+
+let studio: ReturnType<typeof mountWorkspace>;
+const plan = buildDefaultBuilding();
+const active = {
+  storeId: "482df86e-b246-40ab-a7cf-b44598b8f6e6", id: plan.id, building: plan,
+  name: plan.name, storageMode: "memory" as const, revision: 1, draftRevision: 1,
+};
+const find = <T extends HTMLElement = HTMLElement>(query: string) => document.querySelector<T>(query)!;
+const part = <T extends HTMLElement = HTMLElement>(id: string) => find<T>(`[data-id="${id}"]`);
+const tool = (id: string) => find<HTMLButtonElement>(`[data-tool="${id}"]`);
+const escape = (target: HTMLElement) =>
+  target.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+
+beforeEach(async () => {
+  // JSDOM does not provide native dialog, canvas or ResizeObserver implementations.
+  Object.defineProperty(HTMLDialogElement.prototype, "showModal", {
+    configurable: true, value() { this.setAttribute("open", ""); },
+  });
+  Object.defineProperty(HTMLDialogElement.prototype, "close", {
+    configurable: true, value() { this.removeAttribute("open"); this.dispatchEvent(new Event("close")); },
+  });
+  vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
+  vi.stubGlobal("requestAnimationFrame", () => 1);
+  vi.stubGlobal("cancelAnimationFrame", () => {});
+  vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
+  vi.spyOn(HttpDraftStore.prototype, "active").mockResolvedValue(active);
+  vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("Unexpected request")));
+  studio = mountWorkspace(document.body, {
+    storage: { base: "", token: null }, texture: () => null, onOpenChange: vi.fn(),
+  });
+  studio.open();
+  await vi.waitFor(() => expect(part("state").textContent).toBe("Live v1"));
+});
+
+afterEach(() => {
+  studio?.destroy();
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+  Reflect.deleteProperty(HTMLDialogElement.prototype, "showModal");
+  Reflect.deleteProperty(HTMLDialogElement.prototype, "close");
+  document.body.replaceChildren();
+});
+
+it("treats File and View as separate disclosures and returns focus before closing the editor", () => {
+  const files = part<HTMLDetailsElement>("files"), guides = part<HTMLDetailsElement>("guides");
+  files.open = true;
+  tool("export").focus();
+  expect(files.open).toBe(true);
+  guides.querySelector("summary")!.focus();
+  expect(files.open).toBe(false);
+  guides.open = true;
+  const grid = guides.querySelector<HTMLInputElement>('[value="grid"]')!;
+  grid.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+  find(".ms-shell").dispatchEvent(new FocusEvent("focusin", { bubbles: true }));
+  expect(guides.open).toBe(true);
+  grid.focus();
+  grid.click();
+  expect(guides.open && grid.checked).toBe(true);
+  expect(escape(grid)).toBe(false);
+  expect(guides.open).toBe(false);
+  expect(document.activeElement).toBe(guides.querySelector("summary"));
+  expect(studio.isOpen).toBe(true);
+  files.open = true;
+  files.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+  expect(files.open).toBe(true);
+  tool("select").dispatchEvent(new Event("pointerdown", { bubbles: true }));
+  expect(files.open).toBe(false);
+  expect(fetch).not.toHaveBeenCalled();
+});
+
+it("keeps shortcut help isolated from edits and removes it on access loss", () => {
+  part("shortcuts").click();
+  const help = find<HTMLDialogElement>(".ms-shortcuts");
+  expect(help.open).toBe(true);
+  const save = new KeyboardEvent("keydown", { key: "s", ctrlKey: true, bubbles: true, cancelable: true });
+  expect(help.dispatchEvent(save)).toBe(false);
+  expect(document.querySelector(".ms-drafts")).toBeNull();
+  expect(fetch).not.toHaveBeenCalled();
+  studio.close();
+  expect(help.open).toBe(false);
+  expect(studio.isOpen).toBe(false);
+});
+
+it("selects the exact desk and seat, keeps Delete outside the coordinate form and clears them on floor change", () => {
+  const floor = part<HTMLSelectElement>("floor");
+  const inventory = part<HTMLSelectElement>("items");
+  floor.value = "floor-2";
+  floor.dispatchEvent(new Event("change"));
+  inventory.selectedIndex = Array.from(inventory.options).findIndex(o => o.text.startsWith("Engineering desk"));
+  inventory.dispatchEvent(new Event("change"));
+  const details = part("inspector");
+  expect(details.querySelector("h2")?.textContent).toBe("Engineering desk");
+  expect(details.textContent).toContain("moves with this desk");
+  expect(details.querySelector(".ms-remove")?.closest("form")).toBeNull();
+  expect(part("drawer").getAttribute("aria-label")).toContain("Engineering desk");
+  find("#ms-panel").scrollTop = 130;
+  expect(details.querySelectorAll('form input[type="number"]')).toHaveLength(2);
+  floor.value = "floor-1";
+  floor.dispatchEvent(new Event("change"));
+  expect(inventory.selectedIndex).toBe(0);
+  expect(find("#ms-panel").scrollTop).toBe(0);
+  expect(part("drawer").getAttribute("aria-label")).toBe("Inspector");
+  expect(details.querySelector("h2")?.textContent).toBe(floor.selectedOptions[0].text);
+  expect(details.querySelector(".ms-remove")).toBeNull();
+  expect(studio.dirty).toBe(false);
+});
+
+it("closes a guide first during preview and compares without opening a write path", async () => {
+  tool("preview").click();
+  expect(tool("preview").getAttribute("aria-pressed")).toBe("true");
+  const guides = part<HTMLDetailsElement>("guides");
+  guides.open = true;
+  escape(guides);
+  expect(tool("preview").getAttribute("aria-pressed")).toBe("true");
+  expect(part<HTMLButtonElement>("compare").disabled).toBe(true);
+  escape(guides);
+  expect(tool("preview").getAttribute("aria-pressed")).toBe("false");
+  part("compare").click();
+  await vi.waitFor(() => expect(find(".ms-review-status").textContent).toContain("Live revision 1"));
+  expect(HttpDraftStore.prototype.active).toHaveBeenCalledTimes(2);
+  expect(fetch).not.toHaveBeenCalled();
+  expect(studio.dirty).toBe(false);
+});
+
+it("keeps publication gated and requires a separate decision after a stored draft is opened", async () => {
+  const local = { ...plan, id: "courtyard", name: "Courtyard" };
+  const draft = { building: local, storeId: active.storeId, draftRevision: 2 };
+  const overview = {
+    activeId: active.id, activeRevision: 1, activeDraftRevision: 1,
+    storageMode: active.storageMode, storeId: active.storeId, publicationEnabled: false,
+    maps: [
+      { id: plan.id, name: plan.name, draftRevision: 1, active: true, publishedRevision: 1 },
+      { id: local.id, name: local.name, draftRevision: 2, active: false, publishedRevision: null },
+    ],
+  };
+  const store = HttpDraftStore.prototype;
+  vi.spyOn(store, "overview").mockResolvedValue(overview);
+  vi.spyOn(store, "draft").mockResolvedValue(draft);
+  vi.spyOn(store, "history").mockResolvedValue([]);
+  const button = (text: string) => Array.from(document.querySelectorAll<HTMLButtonElement>(".ms-drafts button"))
+    .find(node => node.textContent === text);
+  tool("drafts").click();
+  await vi.waitFor(() => expect(button("Open draft")).toBeDefined());
+  expect(document.querySelector(".ms-publish")).toBeNull();
+  find<HTMLSelectElement>(".ms-drafts select").value = local.id;
+  button("Open draft")!.click();
+  await vi.waitFor(() => expect(part("state").textContent).toBe("Draft 2"));
+  overview.publicationEnabled = true;
+  tool("drafts").click();
+  await vi.waitFor(() => expect(button("Review publication")).toBeDefined());
+  expect(button("Save draft")?.disabled).toBe(true);
+  expect(button("Publish draft 2")).toBeUndefined();
+  button("Review publication")!.click();
+  await vi.waitFor(() => expect(button("Publish draft 2")).toBeDefined());
+  expect(document.activeElement).toBe(find("#ms-draft-title"));
+  expect(button("Publish draft 2")?.type).toBe("button");
+  expect(find(".ms-figures").textContent).toContain("Courtyard");
+  button("Back to drafts")!.click();
+  expect(button("Publish draft 2")).toBeUndefined();
+  expect(fetch).not.toHaveBeenCalled();
+  expect(studio.dirty).toBe(false);
+});

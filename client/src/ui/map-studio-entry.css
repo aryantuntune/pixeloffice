@@ -1,0 +1,86 @@
+/* Management verification runs before the editor bundle is loaded. */
+.studio-route #public-root:not([hidden]) {
+  background: radial-gradient(#d8d5c7 .8px, transparent .9px) center / 18px 18px var(--po-parchment);
+  padding: clamp(12px, 4vw, 32px);
+  overflow: auto;
+  color-scheme: light;
+}
+.studio-route #public-root::before, .studio-route #public-root::after { content: none; }
+.studio-route .studio-entry-card {
+  animation: none;
+  backdrop-filter: none;
+  background: var(--po-paper);
+  color: var(--po-ink);
+  font: 15px/1.55 var(--po-font);
+  border: 1px solid var(--po-line);
+  box-shadow: 0 10px 30px #403a2810;
+  border-radius: 8px;
+  width: min(100%, 440px);
+  min-width: 0;
+  max-height: calc(100dvh - 32px);
+  padding: clamp(20px, 4vw, 38px);
+  text-align: left;
+  overscroll-behavior: contain;
+}
+.studio-entry-card .po-brand {
+  display: flex;
+  font-size: 20px;
+  padding-bottom: 22px;
+  margin-bottom: 24px;
+  border-bottom: 1px solid var(--po-line);
+}
+.studio-entry-card .login-title {
+  color: var(--po-ink);
+  letter-spacing: -.05em;
+  text-shadow: none;
+  text-align: left;
+  font: 400 clamp(34px, 4vw, 44px)/1.1 var(--po-display);
+  margin: 0;
+}
+.studio-entry-card .login-subtitle {
+  font: inherit;
+  text-align: left;
+  color: var(--po-secondary);
+  letter-spacing: normal;
+  margin: 13px 0 24px;
+}
+.studio-entry-card:is([data-access="denied"], [data-access="expired"], [data-access="unavailable"]) .login-subtitle {
+  border-left: 3px solid #b27627;
+  padding-left: 12px;
+  color: #73391d;
+}
+.studio-entry-card .login-form { gap: 8px; margin-top: 0; }
+.studio-entry-card .login-submit {
+  margin: 0;
+  min-height: 46px;
+  padding: 9px 14px;
+  border-radius: var(--po-control-radius);
+  border: 1px solid var(--po-line);
+  background: transparent;
+  color: var(--po-evergreen);
+  font: 620 15px/1.4 var(--po-font);
+  box-shadow: none;
+  letter-spacing: normal;
+  transform: none;
+  transition: background-color .14s;
+}
+.studio-entry-card .login-submit:last-child:not(:first-child) {
+  border-color: transparent;
+  text-decoration: underline;
+  text-underline-offset: .2em;
+}
+.studio-entry-card .login-submit:hover:not(:disabled) {
+  background: var(--po-moss);
+  box-shadow: none;
+  transform: none;
+}
+.studio-entry-card:not([data-access="checking"]) .login-submit:first-child {
+  background: var(--po-evergreen);
+  color: var(--po-paper);
+  border-color: var(--po-evergreen);
+}
+.studio-entry-card:not([data-access="checking"]) .login-submit:first-child:hover { background: var(--po-deep); }
+.studio-entry-card button:focus-visible { outline: var(--po-focus); outline-offset: 2px; }
+@media (prefers-reduced-motion: reduce) {
+  .studio-entry-card .login-submit { transition: none; }
+}
