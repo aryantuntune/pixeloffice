@@ -86,10 +86,17 @@ export function createLogin(opts: LoginOptions): LoginHandle {
   card.append(alternate);
 
   // Name field
+  const nameField = document.createElement("div");
+  nameField.className = "login-label";
+  const caption = document.createElement("span");
   const nameLabel = document.createElement("label");
-  nameLabel.className = "login-label";
   nameLabel.textContent = "Display name";
+  const required = document.createElement("span");
+  required.setAttribute("aria-hidden", "true"); // conveyed through aria-required
+  required.textContent = " (required)";
+  caption.append(nameLabel, required);
   const nameInput = document.createElement("input");
+  nameLabel.htmlFor = nameInput.id = "office-display-name";
   nameInput.className = "login-input";
   nameInput.type = "text";
   nameInput.maxLength = 24;
@@ -97,7 +104,7 @@ export function createLogin(opts: LoginOptions): LoginHandle {
   nameInput.setAttribute("autocomplete", "nickname");
   nameInput.placeholder = "Your name";
   nameInput.value = saved.guest?.name ?? "";
-  nameLabel.appendChild(nameInput);
+  nameField.append(caption, nameInput);
 
   // Keep the error by its field and preserve the server's sign-in notice above.
   const nameError = document.createElement("span");
@@ -174,7 +181,7 @@ export function createLogin(opts: LoginOptions): LoginHandle {
 
   const form = document.createElement("form");
   form.className = "login-form";
-  form.append(nameLabel, nameError, deptLabel, avatarBlock, submit);
+  form.append(nameField, nameError, deptLabel, avatarBlock, submit);
   form.addEventListener("submit", event => {
     event.preventDefault();
     if (!form.isConnected || root.style.display === "none" || current?.kind !== "methods") return;
