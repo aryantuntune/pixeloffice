@@ -265,12 +265,88 @@ describe("explicit call controls", () => {
     by(".call-btn-accept").click();
     if (scenario === "cancel") panel.handleEnded({ callId: "incoming", sequence: 2, reason: "cancelled", offerId: "first" });
     if (scenario === "replace") panel.handleRing(ring(2, "incoming", "second"));
-    if (scenario === "expire") vi.advanceTimersByTime(1_001);
+    if (scenario === "expire") {
+      vi.advanceTimersByTime(1_001);
+      panel.handleEnded({ callId: "incoming", sequence: 2, reason: "cancelled", expired: true, offerId: "first" });
+    }
     if (scenario === "audience") panel.handleRing({ ...ring(2), rosterRevision: 2 });
     panel.handleState({ ...state(3, "late", 1, "video"), callId: "incoming" });
     expect(sendLeave.mock.calls).toEqual([[{ callId: "incoming", membership: "late" }]]);
     expect(panel.snapshot().waiting).toBe(false);
     idle();
+  });
+
+  it.each([5, 100])("keeps an accepted Switch in flight when the final %i ms pass before delivery", async remaining => {
+    start();
+    await settle();
+    const pc = FakePeerConnection.instances[0];
+    panel.handleRing({ ...ring(2), remainingMs: remaining });
+    by(".call-btn-switch").click();
+    vi.advanceTimersByTime(remaining + 1);
+    expect(by(".call-btn-switch")).toBeNull();
+    expect(pc.close).not.toHaveBeenCalled();
+    expect(media.capture).toHaveBeenCalledOnce();
+    expect(notifications[0].close).toHaveBeenCalledOnce();
+    panel.handleState({ ...state(3, "accepted", 2, "video"), callId: "incoming" });
+    panel.handleEnded({ callId: "live", sequence: 4, membership: "active", reason: "left" });
+    await settle();
+    expect(panel.snapshot().current?.membership).toBe("accepted");
+    expect(sendLeave).not.toHaveBeenCalled();
+    expect(media.capture).toHaveBeenCalledTimes(2);
+    expect(media.capture).toHaveBeenLastCalledWith(expect.objectContaining({ video: false }));
+    expect(sendAnswer).toHaveBeenCalledOnce();
+    expect(notices().some(t => t?.includes("expired"))).toBe(false);
+  });
+
+  it("retains consent for an idle Accept across a local countdown, without reviving its buttons", async () => {
+    panel.handleRing({ ...ring(1), remainingMs: 5 });
+    by(".call-btn-accept").click();
+    vi.advanceTimersByTime(6);
+    expect(by(".call-btn-accept")).toBeNull();
+    idle();
+    panel.handleState({ ...state(2, "accepted", 1, "video"), callId: "incoming" });
+    await settle();
+    expect(panel.snapshot().current?.membership).toBe("accepted");
+    expect(sendLeave).not.toHaveBeenCalled();
+    expect(media.capture).toHaveBeenCalledOnce();
+    expect(sendAnswer).toHaveBeenCalledOnce();
+  });
+
+  it("keeps source media when the server confirms expiry after the local countdown", async () => {
+    start();
+    await settle();
+    const pc = FakePeerConnection.instances[0];
+    panel.handleRing({ ...ring(2), remainingMs: 5 });
+    by(".call-btn-switch").click();
+    vi.advanceTimersByTime(6);
+    panel.handleEnded({ callId: "incoming", sequence: 3, reason: "cancelled", expired: true, offerId: "first" });
+    panel.handleDecision({ pageGeneration: 1, operationId: 2, outcome: "rejected" });
+    await settle();
+    expect(panel.snapshot().current?.membership).toBe("active");
+    expect(panel.snapshot().waiting).toBe(false);
+    expect(media.capture).toHaveBeenCalledOnce();
+    expect(pc.close).not.toHaveBeenCalled();
+    expect(sendLeave).not.toHaveBeenCalled();
+    expect(sendAnswer).toHaveBeenCalledOnce();
+    expect(notices().filter(t => t?.includes("expired"))).toHaveLength(1);
+  });
+
+  it.each(["before", "after"])("keeps voice Switch camera-off and a mute made %s clicking, even if the source ends first", async order => {
+    start();
+    await settle();
+    if (order === "before") by(".call-btn-mic").click();
+    panel.handleRing(ring(2));
+    by(".call-btn-switch").click();
+    if (order === "after") by(".call-btn-mic").click();
+    media.preferences.set("pixeloffice.mic.enabled", "true");
+    media.preferences.set("pixeloffice.camera.enabled", "true");
+    panel.handleEnded({ callId: "live", sequence: 3, membership: "active", reason: "left" });
+    panel.handleState({ ...state(4, "accepted", 2, "video"), callId: "incoming" });
+    await settle();
+    expect(media.capture).toHaveBeenCalledTimes(2);
+    expect(media.capture).toHaveBeenLastCalledWith(expect.objectContaining({ video: false }));
+    expect(by(".call-btn-mic").textContent).toContain("Unmute");
+    expect(sendLeave).not.toHaveBeenCalled();
   });
 
   it("retains a pending choice after retiring a missed admission without automatic retries", () => {

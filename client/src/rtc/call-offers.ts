@@ -37,7 +37,7 @@ export class CallOffers {
       clearTimeout(previous.timer);
       if (!same) previous.dismiss?.();
     }
-    const offer = { ...ring, offerId, rosterRevision };
+    const offer = Object.freeze({ ...ring, offerId, rosterRevision });
     const timer = setTimeout(() => {
       if (!this.has(offer)) return;
       this.remove(callId, offerId);

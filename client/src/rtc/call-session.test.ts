@@ -4,7 +4,10 @@ import { CallSession } from "./call-session";
 import type { CallOffer } from "./call-offers";
 
 function setup(explicitCalls = true) {
-  const manager = { join: vi.fn(), leave: vi.fn(), setPeers: vi.fn(), handleSignal: vi.fn() };
+  const manager = {
+    join: vi.fn(), leave: vi.fn(), setPeers: vi.fn(), handleSignal: vi.fn(),
+    wantsMic: () => true, wantsCamera: () => false,
+  };
   const events = {
     selfId: () => "me", explicitCalls,
     sendInvite: vi.fn(), sendAnswer: vi.fn(), sendLeave: vi.fn(), sendStart: vi.fn(), sendJoin: vi.fn(),
@@ -203,7 +206,7 @@ describe("admitted calls", () => {
     session.state(state(4, "next", 3, 1, "target"));
     expect(choices()).toHaveLength(0);
     session.ended({ callId: "room", membership: "first", sequence: 5, reason: "left" });
-    expect(manager.join).toHaveBeenLastCalledWith("target", "video", "next");
+    expect(manager.join).toHaveBeenLastCalledWith("target", "video", "next", { mic: true, cam: false });
     expect(session.ended({ callId: "target", membership: "next", sequence: 6, reason: "empty" })).toBe(true);
     expect(manager.leave).toHaveBeenCalledOnce();
   });

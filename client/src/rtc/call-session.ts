@@ -3,7 +3,7 @@ import type {
   CallOffersC2S, CallOffersS2C, CallParticipantInfo, CallRingS2C, CallStartRoomC2S, CallStateS2C,
   RoomCallS2C, RtcCallKind, RtcSignalS2C,
 } from "@pixeloffice/shared";
-import type { CallManager } from "./call-manager";
+import type { CallManager, SwitchSettings } from "./call-manager";
 import { CallOffers, type CallOffer } from "./call-offers";
 
 /** A read-only view of the server-admitted seat. It is never inferred from
@@ -64,23 +64,28 @@ export class CallSession {
   private restoration?: { attempt: number; timer?: ReturnType<typeof setTimeout> };
   private operation = 0;
   private pending?: {
-    id: number;
-    timeout: ReturnType<typeof setTimeout>;
-    destination: Destination | null;
-    invitation?: CallOffer;
+    readonly id: number;
+    readonly pageGeneration: number;
+    readonly expected: CallCommand["expected"];
+    readonly timeout: ReturnType<typeof setTimeout>;
+    readonly destination: Destination | null;
+    readonly invitation?: CallOffer;
+    readonly source?: SwitchSettings;
   };
   private readonly offers: CallOffers;
   private view: CallSnapshot;
   private readonly listeners = new Set<(snapshot: CallSnapshot) => void>();
 
   constructor(
-    private readonly manager: Pick<CallManager, "join" | "leave" | "setPeers" | "handleSignal">,
+    private readonly manager: Pick<CallManager, "join" | "leave" | "setPeers" | "handleSignal" | "wantsMic" | "wantsCamera">,
     private readonly events: SessionEvents,
   ) {
     this.view = Object.freeze({ current: null, waiting: false, available: this.available() });
     this.offers = new CallOffers(events.notify, offer => {
       this.showChoices();
-      this.events.notice?.("Invitation from " + offer.fromName + " expired.");
+      // A local countdown ends the chance to click. A choice submitted
+      // before that boundary still awaits its own bounded server decision.
+      if (this.pending?.invitation !== offer) this.events.notice?.("Invitation from " + offer.fromName + " expired.");
     });
   }
 
@@ -105,7 +110,9 @@ export class CallSession {
 
   private showChoices(): void {
     const read = this.restoration;
-    this.events.choices(this.offers.list(), this.pending?.invitation,
+    const submitted = this.pending?.invitation;
+    const offers = this.offers.list();
+    this.events.choices(submitted && !this.offers.has(submitted) ? [submitted, ...offers] : offers, submitted,
       !read ? undefined : read.timer === undefined ? "retry" : "checking");
   }
 
@@ -165,15 +172,32 @@ export class CallSession {
         this.offers.remove(offer.callId, offer.offerId);
       }
     }
-    for (const ring of snapshot.offers) this.offers.put(ring);
-    this.showChoices();
+    this.receiveOffers(snapshot.offers, true);
   }
 
   ring(ring: CallRingS2C): void {
     if (!this.available() || (ring.pageGeneration ?? 1) !== this.generation ||
         !this.accept(ring.sequence) || ring.callId === this.active?.callId) return;
-    this.offers.put(ring);
-    this.showChoices();
+    this.receiveOffers([ring], false);
+  }
+
+  private receiveOffers(rings: CallRingS2C[], complete: boolean): void {
+    const selected = this.pending?.invitation;
+    let superseded = complete && !!selected;
+    for (const ring of rings) {
+      if (selected && ring.callId === selected.callId) {
+        if (ring.offerId === selected.offerId && ring.rosterRevision === selected.rosterRevision) {
+          superseded = false;
+          continue; // never restart a submitted offer's timer or notification
+        }
+        superseded = true;
+      }
+      this.offers.put(ring);
+    }
+    if (superseded) {
+      this.finishRequest();
+      this.publish();
+    } else this.showChoices();
   }
 
   available(): boolean {
@@ -219,11 +243,14 @@ export class CallSession {
       this.publish();
       this.events.notice?.("Call request timed out. Check the call before trying again.");
     }, 10_000);
-    this.pending = { id, timeout, invitation, destination };
+    const pageGeneration = this.generation;
     const expected = this.active && this.membership ?
-      { callId: this.active.callId, kind: this.active.kind, membership: this.membership } : null;
+      Object.freeze({ callId: this.active.callId, kind: this.active.kind, membership: this.membership }) : null;
+    const source = destination && expected ? this.mediaChoices(expected.kind) : undefined;
+    this.pending = { id, timeout, invitation, destination, expected, pageGeneration, source };
     this.publish();
-    send({ pageGeneration: this.generation, operationId: id, expected });
+    if (!this.available() || this.pending?.id !== id || this.generation !== pageGeneration) return false;
+    send({ pageGeneration, operationId: id, expected });
     return true;
   }
 
@@ -262,19 +289,15 @@ export class CallSession {
     if (!self.membership || this.leaving.get(next.callId) === self.membership) return;
     const joined = this.active?.callId !== next.callId || self.membership !== this.membership;
     if (!joined && next.kind !== this.active?.kind) return;
+    const request = this.pending;
     if (joined) {
-      const target = this.pending?.destination;
-      const invitation = this.pending?.invitation;
-      const superseded = invitation && !this.offers.has(invitation);
-      if (this.hidden || !target || superseded || next.operationId !== this.pending?.id ||
-          next.pageGeneration !== this.generation || next.kind !== target.kind ||
-          (target.callId && target.callId !== next.callId) ||
+      const target = request?.destination;
+      if (this.hidden || !target || next.operationId !== request.id ||
+          next.pageGeneration !== request.pageGeneration || request.pageGeneration !== this.generation ||
+          (this.active && request.expected?.membership !== this.membership) ||
+          next.kind !== target.kind || (target.callId && target.callId !== next.callId) ||
           (target.roomName && target.roomName !== next.roomName)) {
         this.retire(next.callId, self.membership);
-        if (superseded && next.operationId === this.pending?.id && next.pageGeneration === this.generation) {
-          this.finishRequest();
-          this.publish();
-        }
         return;
       }
       this.finishRequest();
@@ -286,7 +309,7 @@ export class CallSession {
     this.membership = self.membership;
     // The manager retires the previous transport synchronously on Switch
     // and carries the actor's live mic/camera choices to the next attempt.
-    if (joined) void this.manager.join(next.callId, next.kind, self.membership);
+    if (joined) void this.manager.join(next.callId, next.kind, self.membership, request?.source);
     void this.manager.setPeers(next.participants);
     if (this.active === next) {
       this.events.changed(next, joined);
@@ -298,9 +321,14 @@ export class CallSession {
   ended(event: CallEndedS2C): boolean {
     if (!this.accept(event.sequence)) return false;
     if (event.offerId) {
-      const retired = this.offers.remove(event.callId, event.offerId);
+      const choice = this.pending?.invitation;
+      const submitted = choice?.callId === event.callId && choice.offerId === event.offerId ? choice : undefined;
+      const retired = this.offers.remove(event.callId, event.offerId) ?? submitted;
       if (!retired) return false;
-      this.showChoices();
+      if (submitted) {
+        this.finishRequest();
+        this.publish();
+      } else this.showChoices();
       const outcome = event.expired ? " expired." : event.reason === "rejected" ? " declined." : " cancelled.";
       this.events.notice?.("Invitation from " + retired.fromName + outcome);
       return true;
@@ -334,7 +362,17 @@ export class CallSession {
     this.events.sendLeave({ callId, membership });
   }
 
+  private mediaChoices(kind: RtcCallKind): SwitchSettings {
+    return { mic: this.manager.wantsMic(), cam: kind === "video" && this.manager.wantsCamera() };
+  }
+
   private clear(): void {
+    // A final mute while waiting belongs to the handoff too. Preserve those
+    // choices before the source transport disappears, even on an early end.
+    const request = this.pending;
+    if (request?.source && request.expected && request.expected.membership === this.membership) {
+      this.pending = { ...request, source: this.mediaChoices(request.expected.kind) };
+    }
     this.active = null;
     this.membership = undefined;
     this.manager.leave();

@@ -389,6 +389,25 @@ describe("CallService", () => {
     expect(service.answer("actor", fresh, 4).updated).toEqual([id]);
   });
 
+  it.each([5, 100, 0])("commits an exact Switch only while the offer has time remaining (%i ms)", remaining => {
+    const source = invite(service, "prior", "actor", "audio").updated[0];
+    respond(service, "actor", source, "accept");
+    const old = seat(service, "actor");
+    const target = invite(service, "host", "actor", "video").updated[0];
+    const command = { ...choice(service, "actor", target, "switch"), pageGeneration: 1, operationId: 2 };
+    const now = CALL_OFFER_LIFETIME_MS - remaining;
+    service.expire(now);
+    const result = service.perform("actor", command, () => service.answer("actor", command, now));
+    service.expire(CALL_OFFER_LIFETIME_MS + 1);
+    if (remaining > 0) {
+      expect(result.admission).toEqual({ pageGeneration: 1, operationId: 2 });
+      expect(seat(service, "actor")).toMatchObject({ callId: target, kind: "video" });
+    } else {
+      expect(result.admission).toBeUndefined();
+      expect(seat(service, "actor")).toEqual(old);
+    }
+  });
+
   it("expires a Switch target with no effect on the source and rejects a late answer at capacity two", () => {
     const calls = new CallService({ maxParticipants: 2 });
     const original = invite(calls, "prior", "actor", "video").updated[0];

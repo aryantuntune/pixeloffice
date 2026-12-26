@@ -197,7 +197,7 @@ export function mountCallPanel(parent: HTMLElement, deps: CallPanelDeps): CallPa
 
       const title = document.createElement("div");
       title.className = "call-ring-title";
-      title.textContent = invitation.fromName + " is calling";
+      title.textContent = answering === invitation ? "Checking your choice" : invitation.fromName + " is calling";
 
       const audience = document.createElement("div");
       audience.className = "call-ring-audience";
