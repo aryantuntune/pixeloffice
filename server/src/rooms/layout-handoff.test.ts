@@ -126,6 +126,23 @@ function meeting(): MeetingInfo {
 }
 
 describe("publication with real office rooms", () => {
+  it("advertises the draft-only manager binding without making the floor publishable", async () => {
+    const { welcome } = await join(create(), "live");
+    expect(welcome.building.storeId).toBe(layouts.publicationStoreId);
+    expect(welcome).not.toHaveProperty("draftStoreId");
+    const repository = new VersionedLayouts(new DelayedStore());
+    layouts = new LiveLayoutService(
+      repository, await repository.initialize(plan), container.arrivals,
+      () => container.events.holdDestinations(Date.now()), container.calls, report,
+    );
+    vi.spyOn(container, "layouts", "get").mockReturnValue(layouts);
+    const { welcome: draft } = await join(create(), "draft");
+    expect(draft.canManageOffice).toBe(true);
+    expect(draft.building).not.toHaveProperty("storeId");
+    expect(draft.draftStoreId).toMatch(/^[a-f0-9-]{36}$/);
+    expect(draft.draftStoreId).toBe(layouts.draftStoreId);
+  });
+
   it("lets HTTP-only first-office management remain empty and respects a later same-manager seat", async () => {
     const room = create();
     const jwt = container.authConfig.jwt;

@@ -69,12 +69,13 @@ export class FloorView {
     const transition = ++this.transition;
     const floorId = store.self()?.floorId;
     const expected = store.get().building;
-    const current = () => !this.disposed && isActive() && transition === this.transition &&
+    const current = () => !this.disposed && isActive() && !store.requiresBaseline && transition === this.transition &&
       store.self()?.floorId === floorId && store.get().building === expected;
     game.setFloorPending(true);
     store.invalidateFloor();
     onUnavailable(false);
-    if (floorId === undefined) {
+    if (store.requiresBaseline || floorId === undefined) {
+      this.invalidate();
       onUnavailable(true);
       return;
     }

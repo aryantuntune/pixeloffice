@@ -297,6 +297,8 @@ export interface OfficeIntegrationCapabilities {
 export interface WelcomePayload {
   /** Sent only to this connection. Admin REST routes still authorize every request. */
   canManageOffice?: boolean;
+  /** Manager-only draft routing on a non-publishing server. Never used for geometry. */
+  draftStoreId?: string;
   /** Eligibility for copying one's own provider ID. Only in this user's welcome. */
   accountIdEligible?: boolean;
   /** This server confirms explicit meeting seats after checking availability. */

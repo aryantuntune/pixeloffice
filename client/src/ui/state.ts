@@ -54,6 +54,19 @@ type GameListener = (game: ActiveGame | null) => void;
 
 export class Store {
   private state: UiState;
+  private requiredRevision?: number;
+
+  get requiresBaseline(): boolean { return this.requiredRevision !== undefined; }
+
+  /** HTTP cannot replace the room roster or decide who owns this floor. */
+  requireBaseline(minimum: number): void {
+    this.requiredRevision = Math.max(minimum, this.requiredRevision ?? 0);
+    this.invalidateFloor();
+  }
+
+  canResumeAt(revision: number): boolean {
+    return this.requiredRevision === undefined || revision >= this.requiredRevision;
+  }
   private listeners = new Set<Listener>();
   private readonly gameListeners = new Set<GameListener>();
   private game: ActiveGame | null = null;
@@ -229,6 +242,7 @@ export class Store {
   }
 
   welcome(payload: WelcomePayload): void {
+    this.requiredRevision = undefined;
     this.state.roomCall = null;
     this.replaceFloor(payload.self, payload.players, payload.events);
     this.state.myMeeting = payload.meeting;
@@ -242,7 +256,10 @@ export class Store {
     const self = this.self();
     if (!self) return;
     // Subscribers must not see a new summary with the preceding roster.
-    if (building) this.state.building = building;
+    if (building) {
+      this.requiredRevision = undefined;
+      this.state.building = building;
+    }
     const { selfFloorId: floorId, x, y, dir, players, events } = payload;
     // The server may refresh the destination room before FLOOR_CHANGED.
     // Keep only that invitation. The HUD waits for accepted geometry to show it.
@@ -265,7 +282,7 @@ export class Store {
   }
 
   acceptFloor(floor: Floor): void {
-    if (this.self()?.floorId !== floor.id) return;
+    if (this.requiresBaseline || this.self()?.floorId !== floor.id) return;
     this.state.floor = floor;
     this.emit();
   }

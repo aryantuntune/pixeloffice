@@ -33,15 +33,23 @@ export function matchesPublication(plan: ActivePlan, expected: BuildingSummary |
 export function receivePublication(store: Store, update: BuildingUpdatedPayload): boolean {
   const { activeBuildingId, building, floor } = update;
   const current = store.get().building;
-  if (!sameStore(current?.storeId, building?.storeId)) return false;
   const previous = current?.revision;
-  if (!activeBuildingId || (building && activeBuildingId !== building.id)) return false;
-  if (floor && floor.selfFloorId !== store.self()?.floorId) return false;
-
   const revision = building?.revision;
+  const compatible = sameStore(current?.storeId, building?.storeId);
+  const consistent = activeBuildingId && (!building || activeBuildingId === building.id) &&
+    (!floor || floor.selfFloorId === store.self()?.floorId);
+
   if (revision !== undefined) {
-    if (!validRevision(revision) || !floor || (previous !== undefined && revision <= previous)) return false;
-  } else if (previous !== undefined) {
+    if (!validRevision(revision)) return false;
+    if (compatible && previous !== undefined && revision <= previous) return false;
+    // Another boot has an unrelated counter. Do not import its revision or
+    // roster. A later complete baseline from our own room can resume play.
+    if (!compatible || !consistent || !floor) {
+      store.requireBaseline(compatible ? revision : previous ?? 0);
+      return false;
+    }
+    if (!store.canResumeAt(revision)) return false;
+  } else if (!compatible || !consistent || previous !== undefined || store.requiresBaseline) {
     // An unversioned broadcast cannot replace a versioned baseline.
     return false;
   }

@@ -2,7 +2,7 @@ import type { StudioLauncher } from "../ui/map-studio";
 
 /** The launcher survives a same-account reconnect. Its admission never does. */
 export interface StudioRoom {
-  current?: { readonly storeId?: string };
+  current?: { readonly storeId?: string; readonly draftStoreId?: string };
 }
 
 /** A tokenless dev login gets a new synthetic user ID on each join, so its
@@ -23,7 +23,7 @@ export class StudioSession {
 
   /** Check ownership synchronously, before the renderer can fail or disconnect.
    * Only the matching completed boot may reveal an editor. */
-  welcome(connection: object, account: string | null, allowed: boolean | undefined, storeId?: string) {
+  welcome(connection: object, account: string | null, allowed: boolean | undefined, storeId?: string, draftStoreId?: string) {
     this.suspend();
     if (allowed !== true || this.owner?.connection !== connection || this.owner.account !== account) {
       this.clear();
@@ -33,7 +33,7 @@ export class StudioSession {
       if (attempt !== this.pending) return;
       this.pending = undefined;
       if (allowed !== true) return;
-      const current = { storeId };
+      const current = { storeId, draftStoreId };
       if (this.owner) {
         this.owner.room.current = current;
         this.owner.entry.setAvailable(true);

@@ -7,6 +7,21 @@ const launcher = () => ({
 });
 
 describe("Map Studio access", () => {
+  it("changes the draft admission independently of a retained editor", () => {
+    const studio = new StudioSession(), connection = {};
+    let room!: { readonly current?: { storeId?: string; draftStoreId?: string } };
+    studio.welcome(connection, "one", true, undefined, "draft-a")(r => { room = r; return launcher(); });
+    const grant = room.current;
+    expect(grant?.draftStoreId).toBe("draft-a");
+    const entry = studio.current!;
+    studio.welcome(connection, "one", true, undefined, "draft-b")(launcher);
+    expect(room.current).not.toBe(grant);
+    expect(room.current?.draftStoreId).toBe("draft-b");
+    expect(studio.current).toBe(entry);
+    studio.welcome(connection, "one", true, "publisher")(launcher);
+    expect(room.current).toEqual({ storeId: "publisher" });
+  });
+
   it("binds only a completed welcome and keeps an old launcher separate from a new owner", () => {
     const studio = new StudioSession(), connection = {};
     let room!: { readonly current?: { storeId?: string } };

@@ -267,6 +267,20 @@ export function mountWorkspace(parent: HTMLElement, options: MapStudioOptions): 
     }
   }
 
+  function updateOrigin() {
+    if (!doc) return;
+    const source = drafts.source;
+    const previous = drafts.retained;
+    part("state").textContent = previous ? (doc.dirty ? "Previous office · Unsaved" : "Previous office copy") :
+      doc.dirty ? "Unsaved edits" : source?.origin === "live" ? "Live v" + source.activeRevision :
+      source?.base ? "Draft " + source.base.draftRevision :
+      source?.origin === "file" ? "Imported copy" : "Local copy";
+    part("state").classList.toggle("ms-retained", previous);
+    part("state").title = part("state").textContent ?? "";
+    part("state").classList.toggle("ms-alert", previous || doc.dirty);
+    compare.disabled = previous;
+  }
+
   function sync(id?: string, key?: string) {
     if (!doc) return;
     const plan = doc.plan;
@@ -274,14 +288,10 @@ export function mountWorkspace(parent: HTMLElement, options: MapStudioOptions): 
     modal.classList.remove("ms-loading");
     part("name").textContent = plan.name;
     part("name").title = plan.name;
-    const source = drafts.source;
-    part("state").textContent = doc.dirty ? "Unsaved edits" : source?.origin === "live" ? "Live v" + source.activeRevision :
-      source?.base ? "Draft " + source.base.draftRevision :
-      source?.origin === "file" ? "Imported copy" : "Local copy";
-    part("state").classList.toggle("ms-alert", doc.dirty);
+    updateOrigin();
     tool("undo").disabled = !doc.canUndo;
     tool("redo").disabled = !doc.canRedo;
-    compare.disabled = tool("walls").disabled = tool("add").disabled = tool("floors").disabled = tool("export").disabled = tool("preview").disabled = picker.disabled = false;
+    tool("walls").disabled = tool("add").disabled = tool("floors").disabled = tool("export").disabled = tool("preview").disabled = picker.disabled = false;
     picker.replaceChildren(...[...plan.floors].sort((a, b) => a.index - b.index).map(f => new Option(f.name, f.id)));
     bindFloor((id && floorById(plan, id)) || entryFloor(plan) || plan.floors[0]);
     if (key) {
@@ -386,7 +396,7 @@ export function mountWorkspace(parent: HTMLElement, options: MapStudioOptions): 
     part("trip").hidden = !connecting;
     if (active) hint.tabIndex = 0;
     else hint.removeAttribute("tabindex");
-    compare.disabled = active;
+    compare.disabled = active || drafts.retained;
     checks.disabled = active || !problems.length;
     for (const id of ["drafts", "import", "export", "preview", "add", "walls"]) tool(id).disabled = active;
     closeMenus();
@@ -709,7 +719,7 @@ export function mountWorkspace(parent: HTMLElement, options: MapStudioOptions): 
     const active = !!preview;
     modal.classList.toggle("ms-preview", active);
     find(".ms-pad").hidden = !active;
-    compare.disabled = active;
+    compare.disabled = active || drafts.retained;
     // Long destination names can wrap below the visible directions.
     if (active) hint.tabIndex = 0;
     else hint.removeAttribute("tabindex");
@@ -835,7 +845,7 @@ export function mountWorkspace(parent: HTMLElement, options: MapStudioOptions): 
     if (item) surface.reveal(item);
   };
   compare.onclick = () => {
-    if (!doc || editorBusy()) return;
+    if (!doc || drafts.retained || editorBusy()) return;
     const source = doc.plan;
     generation++;
     cancelGesture();
@@ -977,8 +987,12 @@ export function mountWorkspace(parent: HTMLElement, options: MapStudioOptions): 
       modal.showModal();
       options.onOpenChange(true);
       if (!doc) void load();
-      else surface.setFloor(floor, true);
-      if (publisher.unconfirmed) message("Publication unconfirmed. Check the live version in Drafts.", true);
+      else {
+        updateOrigin();
+        surface.setFloor(floor, true);
+      }
+      if (drafts.retained) message("Previous office copy. Open Drafts to export it or switch to the current office.", true);
+      else if (publisher.unconfirmed) message("Publication unconfirmed. Check the live version in Drafts.", true);
       else if (interrupted) message("Save unconfirmed. Check the latest draft before saving again.", true);
       canvas.focus();
     },

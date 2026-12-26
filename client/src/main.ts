@@ -181,7 +181,12 @@ retryMap.className = "map-retry";
 retryMap.textContent = "Map unavailable. Retry loading";
 retryMap.hidden = true;
 retryMap.addEventListener("click", () => void floorView?.show("retry"));
-hudRoot.appendChild(retryMap);
+const waitingMap = document.createElement("div");
+waitingMap.className = "map-retry map-waiting";
+waitingMap.setAttribute("role", "status");
+waitingMap.hidden = true;
+waitingMap.textContent = "Map paused. Waiting for an updated office map.";
+hudRoot.append(retryMap, waitingMap);
 
 const inputLocks = new OfficeInputLocks();
 const chat = mountOfficeChat(hudRoot, focused => inputLocks.set("chat", focused));
@@ -316,7 +321,7 @@ async function boot(
   // optimization). Idempotent: clears stale avatars + store before re-seeding.
   const account = token ? welcome.self.userId : null;
   chat.welcome(conn, account);
-  const enableStudio = studio.welcome(conn, account, welcome.canManageOffice, welcome.building?.storeId);
+  const enableStudio = studio.welcome(conn, account, welcome.canManageOffice, welcome.building?.storeId, welcome.draftStoreId);
   teardownSession();
 
   selfId = welcome.self.sessionId;
@@ -553,7 +558,10 @@ async function boot(
     game: localGame,
     isActive: () => activeConn === conn && game === localGame && store === localStore,
     load: (signal) => fetchBuilding(serverHttpBase(), token ?? null, signal),
-    onUnavailable: (failed) => { retryMap.hidden = !failed; },
+    onUnavailable: (failed) => {
+      retryMap.hidden = !failed || localStore.requiresBaseline;
+      waitingMap.hidden = !failed || !localStore.requiresBaseline;
+    },
   });
   // A legacy single-floor server provides neither field nor a geometry route.
   if (!localStore.get().floor) void floorView.show("welcome");
@@ -792,7 +800,7 @@ function registerBridge(conn: Connection): void {
   conn.on<BuildingUpdatedPayload>(S2C.BUILDING_UPDATED, (payload) => {
     if (activeConn !== conn || !store) return;
     const update = payload.floor ? { ...payload, floor: floorFromWire(payload.floor) } : payload;
-    if (receivePublication(store, update)) void floorView?.show("publication");
+    if (receivePublication(store, update) || store.requiresBaseline) void floorView?.show("publication");
   });
 }
 
@@ -806,7 +814,7 @@ function teardownSession(): void {
   profileEditor.endSession();
   floorView?.dispose();
   floorView = null;
-  retryMap.hidden = true;
+  retryMap.hidden = waitingMap.hidden = true;
   storeUnsubscribe?.();
   storeUnsubscribe = null;
   integrationWidgets.dispose();

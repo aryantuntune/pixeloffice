@@ -80,6 +80,7 @@
 .ms-document strong, .ms-document span { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .ms-document strong { font-weight: 650; letter-spacing: -.025em; }
 .ms-document span { color: var(--secondary); font-size: 12px; }
+.ms-document span.ms-retained { white-space: normal; text-wrap: balance; line-height: 1.25; }
 .ms-document span::before { content: ""; display: inline-block; width: 7px; height: 7px; margin-right: 6px; background: currentColor; }
 .ms-document .ms-alert::before { background: var(--po-brass); }
 .ms-floor-switch { gap: 4px; }

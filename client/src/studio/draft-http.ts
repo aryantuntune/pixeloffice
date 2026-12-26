@@ -1,5 +1,5 @@
 import {
-  isLayoutId, isLayoutStoreId, type StudioActive, type StudioDraft, type LayoutPublication,
+  isLayoutId, isLayoutStoreId, STUDIO_OFFICE_HEADER, type StudioOffice, type StudioActive, type StudioDraft, type LayoutPublication,
   type RestoreLayout, type SaveLayoutDraft, type StudioPublication, type StudioPublish,
 } from "@pixeloffice/shared";
 import { revision, type DraftStore, type StudioOverview } from "./drafts";
@@ -61,19 +61,34 @@ export class HttpDraftStore implements DraftStore, PublicationStore {
     private readonly room?: Readonly<StudioRoom>,
   ) {}
 
+  // Older draft-only welcomes have no boot ID. A positive draft-only
+  // response can pin one to that admission, never to a later reconnect.
+  private readonly discovered = new WeakMap<NonNullable<StudioRoom["current"]>, string>();
+
+  private storeOf(admission = this.room?.current): string | undefined {
+    if (!admission || (admission.storeId !== undefined && admission.draftStoreId !== undefined)) return;
+    const id = admission.storeId ?? admission.draftStoreId ?? this.discovered.get(admission);
+    return isLayoutStoreId(id) ? id : undefined;
+  }
+
+  owns(storeId: string): boolean {
+    return !this.room || this.storeOf() === storeId;
+  }
+
   private async request(
     path: string, signal: AbortSignal, method: "GET" | "PUT" | "POST" = "GET", data?: { storeId: string },
   ) {
     const writing = method !== "GET";
     const admission = this.room?.current;
-    const bound = admission?.storeId;
+    const mode: StudioOffice = admission?.storeId === undefined ? "draft" : "publishing";
+    const bound = this.storeOf(admission);
+    const discover = admission && admission.storeId === undefined && admission.draftStoreId === undefined &&
+      !bound && !data && !writing && (path === "" || path === "/studio/active");
     const storeId = data ? data.storeId : bound;
-    // An HTTP-only editor has its own management guard. An in-office editor
-    // must keep the room it entered, including when resuming a saved draft.
     const checkRoom = () => {
       if (!this.room) return;
-      const differentStore = bound !== undefined && (!isLayoutStoreId(bound) || storeId !== bound);
-      if (!admission || this.room.current !== admission || differentStore || (path === "/publish" && !bound)) {
+      if (!admission || this.room.current !== admission ||
+          (!discover && (!bound || storeId !== bound)) || (path === "/publish" && mode !== "publishing")) {
         const message = "The office changed. Export your edits or reopen a draft from this office.";
         if (path === "/publish") throw new PublicationRejected(message);
         throw new DraftRequestError(message, "conflict");
@@ -98,7 +113,10 @@ export class HttpDraftStore implements DraftStore, PublicationStore {
     }
     signal.throwIfAborted();
     checkRoom();
-    const query = !writing && storeId ? (path.includes("?") ? "&" : "?") + "storeId=" + encodeURIComponent(storeId) : "";
+    const params = new URLSearchParams();
+    if (admission) params.set("office", mode);
+    if (storeId && (admission || !writing)) params.set("storeId", storeId);
+    const query = params.size ? (path.includes("?") ? "&" : "?") + params : "";
     const timer = new AbortController();
     const timeout = setTimeout(() => timer.abort(), 15000);
     const lease = this.guard?.lifetime();
@@ -125,11 +143,15 @@ export class HttpDraftStore implements DraftStore, PublicationStore {
         if (path === "/publish") throw publicationFailure(response.status, body);
         throw failure(response.status, body, writing);
       }
-      if ((bound !== undefined && body.storeId !== bound) ||
-          (this.room && !bound && body.publicationEnabled === true)) {
-        if (path === "/publish") throw new Error("Publication unconfirmed.");
-        if (writing) throw failure(0, null, true);
-        throw failure(409, { code: "STORE_CHANGED" }, false);
+      if (admission) {
+        const current = this.storeOf(admission);
+        if (response.headers.get(STUDIO_OFFICE_HEADER) !== mode || !isLayoutStoreId(body.storeId) ||
+            (current !== undefined && body.storeId !== current) || (mode === "draft" && body.publicationEnabled === true)) {
+          if (path === "/publish") throw new Error("Publication unconfirmed.");
+          if (writing) throw failure(0, null, true);
+          throw failure(409, { code: "STORE_CHANGED" }, false);
+        }
+        if (discover) this.discovered.set(admission, body.storeId);
       }
       return body;
     } catch (error) {

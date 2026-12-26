@@ -356,6 +356,66 @@ async function publishing(authRequired = true, degraded = false, blocked = false
 }
 
 describe("explicit publication of a saved revision", () => {
+  it("binds the editor to the router even while publishing is unavailable", async () => {
+    const { live, request, office, drafts, intent, plan } = await publishing();
+    const other = await listen(createMapsRouter(live, { jwt, authRequired: true }));
+    const draftId = live.draftStoreId;
+    expect(draftId).toMatch(/^[a-f0-9-]{36}$/);
+    expect(draftId).not.toBe(intent.storeId);
+    office.admitting = false;
+    expect((await request("")).data.publicationEnabled).toBe(false);
+    const reads = [vi.spyOn(drafts, "plans"), vi.spyOn(drafts, "draft"), vi.spyOn(drafts, "history")];
+    const writes = [vi.spyOn(drafts, "save"), vi.spyOn(drafts, "restore"), office.publish];
+    for (const [ask, id, wrong] of [
+      [request, intent.storeId, "draft"], [other, draftId, "publishing"],
+    ] as const) {
+      const mismatch = "?office=" + wrong + "&storeId=" + id;
+      const failed = { status: 409, data: { code: "STORE_CHANGED" } };
+      expect((await ask(mismatch, member)).status).toBe(403);
+      expect((await ask("/draft" + mismatch, "", "PUT", "{")).status).toBe(401);
+      expect(await ask(mismatch)).toMatchObject(failed);
+      expect(await ask("/studio/active" + mismatch)).toMatchObject(failed);
+      expect(await ask("/draft" + mismatch + "&id=" + plan.id)).toMatchObject(failed);
+      expect(await ask("/history" + mismatch + "&id=" + plan.id)).toMatchObject(failed);
+      expect(await ask("/draft" + mismatch, admin, "PUT", {
+        building: plan, expectedDraftRevision: 1, storeId: id,
+      })).toMatchObject(failed);
+      expect(await ask("/restore" + mismatch, admin, "POST", {
+        id: plan.id, expectedDraftRevision: 1, revision: 1, storeId: id,
+      })).toMatchObject(failed);
+      expect(await ask("/publish" + mismatch, admin, "POST", { ...intent, storeId: id })).toMatchObject(failed);
+      expect((await ask("?office=other")).status).toBe(400);
+      expect((await ask("?office=draft&office=draft")).status).toBe(400);
+    }
+    expect((await request("/studio/active?office=draft")).status).toBe(409);
+    expect((await request("/studio/active?office=publishing")).status).toBe(409);
+    expect((await other("/restore?office=draft", admin, "POST", {
+      id: plan.id, revision: 1, expectedDraftRevision: 1, storeId: draftId,
+    })).status).toBe(409);
+    for (const call of [...reads, ...writes]) expect(call).not.toHaveBeenCalled();
+    for (const [ask, id, mode] of [
+      [request, intent.storeId, "publishing"], [other, draftId, "draft"],
+    ] as const) {
+      for (const path of ["", "/studio/active", "/draft?id=" + plan.id, "/history?id=" + plan.id]) {
+        const response = await ask(path + (path.includes("?") ? "&" : "?") + "office=" + mode + "&storeId=" + id);
+        expect(response.status).toBe(200);
+        expect(response.data.storeId).toBe(id);
+        expect(response.headers.get("X-PixelOffice-Studio")).toBe(mode);
+        expect(response.headers.get("Access-Control-Expose-Headers")).toContain("X-PixelOffice-Studio");
+      }
+    }
+    const query = "?office=draft&storeId=" + draftId;
+    const saved = await other("/draft" + query, admin, "PUT", { building: plan, expectedDraftRevision: 1, storeId: draftId });
+    expect(saved.data).toMatchObject({ storeId: draftId, draftRevision: 2 });
+    expect(saved.headers.get("X-PixelOffice-Studio")).toBe("draft");
+    const restored = await other("/restore" + query, admin, "POST", {
+      id: plan.id, expectedDraftRevision: 2, revision: 1, storeId: draftId,
+    });
+    expect(restored.data).toMatchObject({ storeId: draftId, draftRevision: 3 });
+    expect(restored.headers.get("X-PixelOffice-Studio")).toBe("draft");
+    expect(live.active.revision).toBe(1);
+  });
+
   it("binds active geometry and every protected Studio read to the same publishing office", async () => {
     const first = await publishing();
     const second = await publishing(true, false, true);

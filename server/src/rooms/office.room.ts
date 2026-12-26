@@ -688,11 +688,14 @@ export class OfficeRoom extends Room {
     const self = this.players.get(id)!;
     const at = Date.now();
     const floorId = self.floorId ?? this.groundFloorId;
+    const canManageOffice = this.sessionUser.get(id)?.canManageOffice === true;
+    const { draftStoreId, publicationStoreId } = container.layouts;
     const welcome: WelcomePayload = {
       self: playerForWire(self),
       confirmsMeetingSeats: true,
       integrations: container.integrationCapabilities,
-      canManageOffice: this.sessionUser.get(id)?.canManageOffice === true,
+      canManageOffice,
+      ...(canManageOffice && !publicationStoreId && draftStoreId && { draftStoreId }),
       accountIdEligible: this.sessionUser.get(id)?.accountIdEligible,
       players: this.othersOnFloor(id, floorId),
       events: this.activeEventsOnFloor(floorId, at),
