@@ -230,7 +230,7 @@ body.studio-route #hud-root {
   animation: slide-right 0.55s var(--ease) both;
   animation-delay: 0.06s;
 }
-.hud-layer .hud-chat {
+#hud-root > .hud-chat {
   animation: slide-up 0.55s var(--ease) both;
   animation-delay: 0.1s;
 }
@@ -2794,75 +2794,97 @@ body.studio-route #hud-root {
   letter-spacing: 0.5px;
 }
 
-/* ---------------------------------------------------------------------------
-   Connection banner (net/connection.ts ConnectionState -> ui/connection-banner)
-   Fixed top-center strip: amber pulse while reconnecting, green "Back online"
-   (auto-hides), red when offline. Hidden state collapses it out of the way.
---------------------------------------------------------------------------- */
-.conn-banner {
-  position: fixed;
-  top: 10px;
-  left: 50%;
-  transform: translateX(-50%);
-  z-index: 50;
-  display: flex;
-  align-items: center;
-  gap: 8px;
+/* A disconnected office cannot show live presence. Keep the draft in its
+   original input and expose only that control during the reconnect. */
+.hud-chat .conn-banner { display: none; }
+.chat-status:not(.chat-status--error) {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.chat-status--error {
+  display: block;
+  margin-bottom: 6px;
   padding: 6px 12px;
-  border-radius: 999px;
-  border: 1px solid var(--border);
-  background: var(--panel-2);
-  color: var(--text);
-  font-size: 12px;
-  box-shadow: var(--shadow);
-  pointer-events: none;
-  transition: opacity 0.2s ease, transform 0.2s ease;
+  border-radius: 6px;
+  background: #fff2df;
+  color: #7d301a;
+  font: 600 13px/1.4 var(--po-font);
 }
-
-.conn-banner--hidden {
-  opacity: 0;
-  transform: translateX(-50%) translateY(-8px);
-  pointer-events: none;
+#hud-root.chat-paused {
+  display: flex;
+  padding: clamp(12px, 4vw, 32px);
+  height: 100dvh;
+  overflow: auto;
+  pointer-events: auto;
+  color: var(--po-ink);
+  background-color: var(--po-parchment);
+  background-image: radial-gradient(#25634c1a 1px, transparent 1px);
+  background-size: 20px 20px;
+  font: 16px/1.5 var(--po-font);
 }
-
-.conn-banner__dot {
-  width: 9px;
-  height: 9px;
-  border-radius: 50%;
-  background: var(--muted);
-  flex: 0 0 auto;
+#hud-root.chat-paused > :not(.chat-offline) { display: none; }
+.chat-offline {
+  position: relative;
+  width: min(100%, 456px);
+  margin: auto;
+  padding: clamp(20px, 5vw, 36px);
+  border-radius: 10px;
+  border: 1px solid var(--po-line);
+  background: var(--po-paper);
+  box-shadow: 0 14px 50px #30473312, 0 3px 6px #3047330a;
 }
-
-.conn-banner--reconnecting {
-  border-color: #e8a13c;
+.conn-banner .po-brand { font-size: 19px; }
+.conn-banner .po-mark::after {
+  box-shadow: 6px 0 var(--po-paper), 12px 0 var(--po-paper),
+              6px -8px var(--po-paper), 12px -8px var(--po-brass);
 }
-.conn-banner--reconnecting .conn-banner__dot {
-  background: #e8a13c;
-  animation: conn-pulse 1s ease-in-out infinite;
+.conn-banner h2 {
+  font: 400 clamp(30px, 5vw, 40px)/1.16 var(--po-display);
+  letter-spacing: -.045em;
+  margin: 28px 0 10px;
 }
-
-.conn-banner--online {
-  border-color: var(--accent);
+.conn-banner p { color: var(--po-secondary); margin: 0 0 24px; }
+.conn-banner button:not([hidden]) {
+  padding: 10px 14px;
+  min-height: 44px;
+  background: var(--po-evergreen);
+  color: white;
+  border: none;
+  border-radius: var(--po-control-radius);
+  font: 600 15px/1.4 var(--po-font);
+  cursor: pointer;
 }
-.conn-banner--online .conn-banner__dot {
-  background: var(--accent);
+.conn-banner button:hover { background: var(--po-deep); }
+.conn-banner button:focus-visible { outline: var(--po-focus); outline-offset: 3px; }
+.conn-banner label:not([hidden]) {
+  display: block;
+  margin-bottom: 7px;
+  font: 600 14px/1.35 var(--po-font);
 }
-
-.conn-banner--offline {
-  border-color: #e5544b;
+.chat-offline .hud-chat-input {
+  background: white;
+  color: var(--po-ink);
+  border: 1px solid #908f82;
+  border-radius: var(--po-control-radius);
+  padding: 11px 12px;
+  font: 16px/1.45 var(--po-font);
+  box-shadow: none;
 }
-.conn-banner--offline .conn-banner__dot {
-  background: #e5544b;
+.chat-offline .hud-chat-input::placeholder { color: var(--po-secondary); }
+.chat-offline .hud-chat-input:focus {
+  border-color: var(--po-evergreen);
+  box-shadow: 0 0 0 2px var(--po-paper), 0 0 0 4px var(--po-evergreen);
 }
-
-@keyframes conn-pulse {
-  0%,
-  100% {
-    opacity: 1;
-  }
-  50% {
-    opacity: 0.3;
-  }
+@media (max-height: 390px) {
+  #hud-root.chat-paused { padding: 8px; }
+  .chat-offline { padding: 14px 16px; }
+  .conn-banner .po-brand { display: none; }
+  .conn-banner h2 { font-size: 25px; margin: 0 0 4px; }
+  .conn-banner p { font-size: 14px; line-height: 1.4; margin-bottom: 10px; }
 }
 
 /* ---------------------------------------------------------------------------
@@ -5211,7 +5233,7 @@ body.reduced-motion *::after {
 .hud-layer > .hud-topbar,
 .hud-layer > .hud-sidebar,
 .hud-layer > .hud-sidebar-toggle,
-.hud-layer > .hud-chat,
+#hud-root > .hud-chat,
 .emote-bar,
 #hud-bl-stack,
 .minimap,
@@ -5238,9 +5260,9 @@ body.reduced-motion *::after {
   opacity: 0 !important;
   pointer-events: none !important;
 }
-#hud-root.hud-hidden > .hud-layer > .hud-chat,
 #hud-root.hud-hidden .emote-bar,
 #hud-root.hud-hidden .hud-chat {
+  visibility: hidden;
   animation: none !important;
   transform: translateY(40px) !important;
   opacity: 0 !important;
