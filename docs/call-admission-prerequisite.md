@@ -30,7 +30,12 @@ Switch can release an existing seat and take another in one synchronous
 transition. The actor carries their current mute and camera choices. Moving
 from voice to video leaves the camera off until the person enables it.
 Room Start and Join require an idle caller in the actual room. Joining the
-same admission again leaves it unchanged.
+same admission again leaves it unchanged. The room card separates people
+standing here from participants admitted to the call, who may be elsewhere.
+Only eligible occupants receive the room card. Its audience contains names
+and session IDs, never membership stamps. A change invalidates the previous
+Join action. A single occupant can review an existing call. Starting a new
+room call still requires someone else to invite.
 
 ### Offers and capacity
 
@@ -40,6 +45,12 @@ to an opaque ID, the sponsoring admission, destination and immutable media
 kind. It expires after 60 seconds on the room clock. The tick and command
 paths release expired reservations. Sponsor departure and disconnect retire
 only the affected offers. Declining or answering consumes just that offer.
+
+The countdown removes expired choices. A submitted decision has up to ten
+seconds to receive its exact admission, including when delivery crosses the
+local countdown. A server cancellation, replacement, changed audience or
+request timeout retires that consent. Neither a countdown nor a retry can
+grant admission. Only the server can accept an offer before its deadline.
 
 Admitted arrivals and departures change the call's roster revision. Every
 remaining invitee gets the current audience with a new revision and the
@@ -57,6 +68,11 @@ leaves the actor's current call intact.
 
 Page suspension retires live media and clears controls, timers and notices.
 On a surviving connection the restored page asks for its own current offers.
+This read has an independent three-per-second budget. A lost reply permits
+a fresh read on the same page without resetting operations or deadlines.
+After the initial read, the client tries again at one and three seconds.
+At seven seconds it offers **Check invitations** for a manual read. Calls
+and invitation answers are never retried automatically.
 A fresh click is required. Page generation and per-recipient delivery order
 exclude stale replies and earlier queued rings. A different connection does
 not inherit offers. The service holds only live state in memory.

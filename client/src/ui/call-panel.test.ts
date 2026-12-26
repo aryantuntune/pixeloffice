@@ -72,6 +72,68 @@ describe("explicit call controls", () => {
     clearMedia();
   });
 
+  it("keeps the exact Accept button and focus through unrelated additions, revisions and withdrawals", () => {
+    panel.handleRing(ring(1));
+    const accept = by(".call-btn-accept");
+    accept.focus();
+    panel.handleRing({ ...ring(2, "other", "second"), fromName: "Rue" });
+    expect(document.activeElement).toBe(accept);
+    panel.handleRing({ ...ring(3, "other", "second"), fromName: "Rue", rosterRevision: 2 });
+    expect(by(".call-btn-accept")).toBe(accept);
+    panel.handleEnded({ callId: "other", offerId: "second", reason: "cancelled", sequence: 4 });
+    expect(document.activeElement).toBe(accept);
+    accept.click();
+    expect(sendAnswer).toHaveBeenCalledOnce();
+    expect(sendAnswer).toHaveBeenCalledWith(expect.objectContaining({ offerId: "first", answer: "accept" }));
+    idle();
+  });
+
+  it("preserves Stay across an active roster update and uses the fresh source snapshot", () => {
+    start();
+    panel.handleRing(ring(2));
+    const stay = by(".call-btn-reject");
+    stay.focus();
+    panel.handleState({ ...state(3, "active"), pending: [{ sessionId: "another", name: "Another" }] });
+    expect(by(".call-btn-reject")).toBe(stay);
+    expect(document.activeElement).toBe(stay);
+    stay.click();
+    expect(sendAnswer).toHaveBeenCalledWith(expect.objectContaining({
+      offerId: "first", answer: "reject", expected: { callId: "live", kind: "audio", membership: "active" },
+    }));
+  });
+
+  it.each(["audience", "replacement", "cancel", "source"])(
+    "moves focus only to a neutral heading or status after a change to the selected %s", change => {
+      panel.handleRing(ring(1));
+      panel.handleRing({ ...ring(2, "other", "second"), fromName: "Rue" });
+      const previous = by(".call-btn-accept");
+      previous.focus();
+      if (change === "cancel") panel.handleEnded({ callId: "incoming", sequence: 3, reason: "cancelled", offerId: "first" });
+      if (change === "audience") panel.handleRing({ ...ring(3), rosterRevision: 2 });
+      if (change === "replacement") panel.handleRing(ring(3, "incoming", "replacement"));
+      if (change === "source") {
+        panel.invite("peer", "audio", panel.snapshot());
+        panel.handleState(state(3, "active"));
+      }
+      expect(document.activeElement?.getAttribute("role")).toMatch(/heading|status/);
+      expect(document.activeElement?.tagName).not.toBe("BUTTON");
+      previous.click();
+      expect(sendAnswer).not.toHaveBeenCalled();
+    });
+
+  it("does not steal focus from another surface or lose focus on final expiry", () => {
+    const outside = document.createElement("button");
+    root.appendChild(outside);
+    outside.focus();
+    panel.handleRing({ ...ring(1), remainingMs: 500 });
+    expect(document.activeElement).toBe(outside);
+    by(".call-btn-reject").focus();
+    vi.advanceTimersByTime(501);
+    expect(document.activeElement?.getAttribute("role")).toBe("status");
+    expect(by(".call-btn-accept")).toBeNull();
+    expect(sendAnswer).not.toHaveBeenCalled();
+  });
+
   it("shows the current audience, invalidates old controls and waits for an exact admission", async () => {
     panel.handleRing(ring(1));
     const old = by(".call-btn-accept");

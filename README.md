@@ -261,7 +261,12 @@ minute and disappear when their sponsor leaves. Up to four can ring at once.
 While busy, **Stay in current call** declines just that invitation. **Switch
 to voice** or **Switch to video** leaves your current call and moves only you.
 A switch from voice keeps the camera off. Leave your current call before
-using a meeting room's Start or Join controls. Group merging is unavailable.
+using a meeting room's Start or Join controls. Check **in call** before
+joining. People listed under **here** are standing in the room, while
+participants may have walked elsewhere. Group merging is unavailable.
+
+If the office cannot restore invitations when you return to a tab, choose
+**Check invitations**. This refreshes the list without answering a call.
 
 You can leave while the browser is asking for permissions.
 A late grant is released and does not reopen a closed call. If you start with

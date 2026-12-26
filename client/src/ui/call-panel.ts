@@ -15,7 +15,7 @@ import type {
   CallEndedS2C,
   RtcSignalS2C,
 } from "@pixeloffice/shared";
-import { CallSession, type CallActions } from "../rtc/call-session";
+import { CallSession, type CallActions, type CallSnapshot } from "../rtc/call-session";
 import type { CallOffer } from "../rtc/call-offers";
 import "./call-offers.css";
 import { CallManager } from "../rtc/call-manager";
@@ -54,6 +54,13 @@ export function mountCallPanel(parent: HTMLElement, deps: CallPanelDeps): CallPa
   inbox.setAttribute("aria-label", "Incoming calls");
   inbox.setAttribute("aria-live", "polite");
   parent.appendChild(inbox);
+  const cards = new Map<string, {
+    card: HTMLDivElement;
+    invitation: CallOffer;
+    answering: boolean;
+    shown: CallSnapshot;
+  }>();
+  let recoveryCard: HTMLDivElement | undefined;
   let ringing = false;
   let call: CallStateS2C | null = null;
   const tiles = new Map<string, PeerTile>();
@@ -188,7 +195,27 @@ export function mountCallPanel(parent: HTMLElement, deps: CallPanelDeps): CallPa
     if (destroyed) return;
     const shown = session.snapshot();
     inbox.classList.toggle("is-busy", !!shown.current);
-    const cards = offers.map(invitation => {
+    const focused = document.hasFocus() && inbox.contains(document.activeElement) ? document.activeElement : null;
+    let fallback: HTMLElement | undefined;
+    for (const [id, view] of cards) {
+      if (!offers.some(offer => offer.callId === id)) {
+        cards.delete(id);
+        view.card.remove();
+      }
+    }
+    for (const invitation of offers) {
+      const previous = cards.get(invitation.callId);
+      // The same immutable offer represents the same audience and revision.
+      // A harmless source roster refresh updates the click's current snapshot
+      // without detaching a focused keyboard control.
+      if (previous?.invitation === invitation && previous.answering === (answering === invitation) &&
+          previous.shown.current?.membership === shown.current?.membership &&
+          previous.shown.current?.callId === shown.current?.callId &&
+          previous.shown.current?.kind === shown.current?.kind &&
+          previous.shown.waiting === shown.waiting && previous.shown.available === shown.available) {
+        previous.shown = shown;
+        continue;
+      }
       const card = document.createElement("div");
       card.className = "call-ring";
       card.setAttribute("role", "group");
@@ -197,6 +224,9 @@ export function mountCallPanel(parent: HTMLElement, deps: CallPanelDeps): CallPa
 
       const title = document.createElement("div");
       title.className = "call-ring-title";
+      title.setAttribute("role", "heading");
+      title.setAttribute("aria-level", "2");
+      title.tabIndex = -1;
       title.textContent = answering === invitation ? "Checking your choice" : invitation.fromName + " is calling";
 
       const audience = document.createElement("div");
@@ -207,6 +237,13 @@ export function mountCallPanel(parent: HTMLElement, deps: CallPanelDeps): CallPa
       list.className = "call-ring-sub";
       list.textContent = names.join(", ");
       card.append(title, audience, list);
+      if (previous?.invitation.offerId === invitation.offerId &&
+          previous.invitation.rosterRevision !== invitation.rosterRevision) {
+        const update = document.createElement("div");
+        update.className = "call-ring-note";
+        update.textContent = "Participants changed. Review before answering.";
+        card.appendChild(update);
+      }
       if (shown.current) {
         const note = document.createElement("div");
         note.className = "call-ring-note";
@@ -215,6 +252,7 @@ export function mountCallPanel(parent: HTMLElement, deps: CallPanelDeps): CallPa
         card.appendChild(note);
       }
 
+      const view = { card, invitation, shown, answering: answering === invitation };
       const buttons = document.createElement("div");
       buttons.className = "call-ring-btns";
       function control(action: "reject" | "switch" | "accept", label: string) {
@@ -224,7 +262,9 @@ export function mountCallPanel(parent: HTMLElement, deps: CallPanelDeps): CallPa
         button.textContent = label;
         button.disabled = shown.waiting || !shown.available;
         button.addEventListener("click", () => {
-          if (button.isConnected) session.answer(invitation, action, shown);
+          if (button.isConnected && cards.get(invitation.callId) === view) {
+            session.answer(invitation, action, view.shown);
+          }
         });
         buttons.appendChild(button);
       }
@@ -239,10 +279,21 @@ export function mountCallPanel(parent: HTMLElement, deps: CallPanelDeps): CallPa
         control("reject", "Reject");
       }
       card.appendChild(buttons);
-      return card;
-    });
-    if (recovery) {
-      const status = document.createElement("div");
+      cards.set(invitation.callId, view);
+      if (previous) {
+        if (previous.card.contains(focused)) fallback = title;
+        previous.card.replaceWith(card);
+      } else inbox.appendChild(card);
+    }
+    if (recoveryCard && recoveryCard.dataset.recovery !== recovery) {
+      recoveryCard.remove();
+      recoveryCard = undefined;
+    }
+    if (recovery && !recoveryCard) {
+      const status = recoveryCard = document.createElement("div");
+      status.dataset.recovery = recovery;
+      status.setAttribute("role", "status");
+      status.tabIndex = -1;
       status.className = "call-offer-recovery";
       status.textContent = recovery === "checking" ? "Checking invitations…" : "Some invitations may be missing.";
       if (recovery === "retry") {
@@ -253,9 +304,22 @@ export function mountCallPanel(parent: HTMLElement, deps: CallPanelDeps): CallPa
         retry.onclick = () => { if (retry.isConnected) session.retryOffers(); };
         status.appendChild(retry);
       }
-      cards.unshift(status);
+      inbox.prepend(status);
     }
-    inbox.replaceChildren(...cards);
+    // A replacement offer, a changed seat and a retired choice all require
+    // a fresh decision. Do not redirect a held key onto a different action.
+    if (focused && !focused.isConnected && document.activeElement === document.body && session.available()) {
+      if (!fallback) {
+        fallback = document.createElement("div");
+        fallback.setAttribute("role", "status");
+        fallback.className = "call-choice-status";
+        fallback.textContent = "Call choices updated.";
+        fallback.tabIndex = -1;
+        fallback.onblur = () => fallback?.remove();
+        inbox.prepend(fallback);
+      }
+      fallback.focus({ preventScroll: true });
+    }
   }
 
   function render(): void {
@@ -522,6 +586,8 @@ export function mountCallPanel(parent: HTMLElement, deps: CallPanelDeps): CallPa
       globalThis.removeEventListener?.("pageshow", show);
       session.destroy();
       releaseTiles();
+      cards.clear();
+      recoveryCard = undefined;
       inbox.remove();
       call = null;
       root.remove();
