@@ -89,7 +89,9 @@ Everything below is **built and working today** in the zero-config dev experienc
   Away. Picking **Available** clears any manual override and lets automatic rules take
   over again.
 - **Auto-away.** No activity for `AWAY_TIMEOUT_MS` (default 90s) flips you to `AWAY`
-  (source `AUTO`); any action brings you back.
+  (source `AUTO`). Walking or sending a message brings you back. At a game table,
+  an accepted action refreshes only your own timer. A rejected shot or another
+  player's turn leaves your timer alone. Your chosen status stays in effect.
 
 ### Social & communication
 
@@ -189,7 +191,7 @@ office keeps working. Copy `.env.example` to `.env` and uncomment only what you 
 | Variable | Default | Purpose |
 |---|---|---|
 | `PORT` | `2567` | Server port (REST + Colyseus ws). |
-| `AWAY_TIMEOUT_MS` | `90000` | Idle ms before a session auto-flips to `AWAY`; any C2S message clears it. |
+| `AWAY_TIMEOUT_MS` | `90000` | Milliseconds of inactivity before automatic `AWAY`. Only actions credited to that session reset the timer. |
 | `LOG_LEVEL` | `info` | Log verbosity: `debug` / `info` / `warn` / `error` (operational events only). |
 | `NPC_COUNT` | `8` | Ambient NPC cap per floor (`0` to disable, max 16). The current roster has eight characters. Only spare desks are used, keeping the entrance and the first two seats per department free for people. |
 | `NPC_SEED` | `42` | PRNG seed for deterministic NPC behavior. |

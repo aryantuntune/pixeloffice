@@ -162,6 +162,59 @@ describe.each(games)("%s respects the player's status", type => {
   });
 });
 
+it("keeps the scratched rack and both idle clocks intact until the shooter places the cue legally", async () => {
+  const a = await person("a", "pool"), b = await person("b", "pool"), peer = await person("peer", "pool");
+  a.join();
+  b.join();
+  a.play();
+  const before = structuredClone(a.game());
+  expect(before.state).toMatchObject({ ballInHand: true, currentTurn: "b", lastEvent: { scratch: true } });
+  const turn = before.turnId!;
+  const activity = vi.spyOn(presence, "activity");
+  const sweep = vi.spyOn(presence, "tick");
+  for (const person of [a, b, peer]) person.send.mockClear();
+
+  now += 89_990;
+  const shot = { angleRad: Math.PI, power: 0.05 };
+  const illegal = [
+    { cueX: 140, cueY: 50 }, // object ball
+    { cueX: 100, cueY: 4 }, // pocket
+    { cueX: 202, cueY: 40 }, // outside the rail
+    { cueX: 47 }, { cueY: 29 }, { cueX: Number.NaN, cueY: 50 },
+  ];
+  for (const point of illegal) {
+    b.play({ ...shot, ...point });
+    expect(b.game()).toEqual(before);
+  }
+  const retry = { ...shot, cueX: 53, cueY: 50 };
+  b.play(retry, turn - 1);
+  a.play(retry);
+  expect(b.game()).toEqual(before);
+  expect(b.send.mock.calls).toEqual(illegal.map(() => [
+    S2C.TOAST, { kind: "info", message: expect.stringMatching(/cue/i) },
+  ]));
+  expect(a.send).not.toHaveBeenCalled();
+  expect(peer.send).not.toHaveBeenCalled();
+  expect(activity).not.toHaveBeenCalled();
+  expect(sweep).not.toHaveBeenCalled();
+
+  now += 10;
+  presence.tick(now);
+  expect(b.current()).toEqual({ state: "AWAY", source: "AUTO" });
+  expect(a.current()).toEqual(b.current());
+  now += 1_000;
+  b.play(retry, turn);
+  b.play(retry, turn);
+  expect(b.game().turnId).toBe(turn + 1);
+  expect(activity.mock.calls).toEqual([["b", now]]);
+  expect(sweep).toHaveBeenCalledOnce();
+  presence.tick(now);
+  expect(b.current()).toEqual({ state: "AVAILABLE", source: "SYSTEM" });
+  expect(a.current()).toEqual({ state: "AWAY", source: "AUTO" });
+  expect(peer.current()).toEqual(a.current());
+  expect(peer.send).not.toHaveBeenCalledWith(S2C.GAME_UPDATE, expect.anything());
+});
+
 it("keeps newer selections across tables, but never transfers them to a replacement session", async () => {
   const a = await person("a", "pool"), b = await person("b", "connect-four");
   a.status("FOCUS");
