@@ -137,8 +137,10 @@ Everything below is **built and working today** in the zero-config dev experienc
 - **8-Ball Pool**, **Ping-Pong**, **Tic-Tac-Toe**, **Connect Four** — walk up to a
   starter station in the Lounge and press **E** to play. Pool offers **vs AI**
   ("Pool Bot") or **group** (two people). Only players receive pool shots. A full
-  table shows a notice. Taking a seat sets
-  manual Focus. Games never move your avatar or check you in for attendance.
+  table shows a notice. Games keep the status you chose. An accepted join,
+  mode change, move, rematch or leave counts as activity for you alone.
+  Waiting, bot turns and other players' actions never reset your Away timer.
+  Games never move your avatar or check you in for attendance.
   See [table location and access rules](docs/office-interactions.md) before
   changing the layout.
 
