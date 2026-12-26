@@ -15,13 +15,17 @@ export interface PoolUpdate {
   unlock: string[];
 }
 
+// Only the caller's accepted command counts. A published update can also
+// come from a bot, or retain both players when just one asked for a rematch.
+type CommandResult = "accepted" | undefined;
+
 export interface PoolMatches {
   occupied(): Iterable<ActiveGame>;
   seat(sessionId: string): string | undefined;
   join(station: PoolStation, player: GamePlayer, choice: Pick<JoinGamePayload, "mode" | "turnId">,
     now: number): "joined" | "full" | "ignored";
-  leave(sessionId: string, id: string): void;
-  input(sessionId: string, command: GameInputPayload, now: number): "invalid-placement" | void;
+  leave(sessionId: string, id: string): CommandResult;
+  input(sessionId: string, command: GameInputPayload, now: number): CommandResult | "invalid-placement";
   dispose(): void;
 }
 
@@ -110,21 +114,20 @@ class RoomPools implements PoolMatches {
     return "joined";
   }
 
-  leave(sessionId: string, id: string): void {
+  leave(sessionId: string, id: string): CommandResult {
     const table = this.tables.get(id);
     if (!table || this.seat(sessionId) !== id) return;
-    this.transition(table, leavePool(table.game, sessionId));
+    return this.transition(table, leavePool(table.game, sessionId));
   }
 
-  input(sessionId: string, { gameId, turnId, input }: GameInputPayload, now: number): "invalid-placement" | void {
+  input(sessionId: string, { gameId, turnId, input }: GameInputPayload, now: number): CommandResult | "invalid-placement" {
     const table = this.tables.get(gameId);
     if (!table || this.seat(sessionId) !== gameId || !input || typeof input !== "object" ||
         Array.isArray(input)) return;
     const { game } = table;
     if (turnId !== undefined && turnId !== game.turnId) return;
     if (input.rematch === true) {
-      this.transition(table, rematchPool(game, sessionId), now);
-      return;
+      return this.transition(table, rematchPool(game, sessionId), now);
     }
 
     const state = game.state as PoolState | null;
@@ -134,6 +137,7 @@ class RoomPools implements PoolMatches {
     const prepared = preparePoolState(state, input);
     if (!prepared) return "invalid-placement";
     this.shoot(table, sessionId, shot, prepared);
+    return "accepted";
   }
 
   dispose(): void {
@@ -143,7 +147,7 @@ class RoomPools implements PoolMatches {
     this.seats.clear();
   }
 
-  private transition(table: Table, result: PoolLifecycleResult, now?: number): void {
+  private transition(table: Table, result: PoolLifecycleResult, now?: number): CommandResult {
     // A rejected leave or rematch must never cancel a real player's bot turn.
     if (!result.broadcast) return;
     const { game } = table;
@@ -154,6 +158,7 @@ class RoomPools implements PoolMatches {
     if (game.status === "playing" && now !== undefined) table.seed = rackSeed(game.id, now);
     game.turnId = ++this.turn;
     this.publish({ game, lock: result.lock, unlock: result.unlock });
+    return "accepted";
   }
 
   private shoot(table: Table, shooter: string, shot: PoolShotInput, prepared: PoolState): void {

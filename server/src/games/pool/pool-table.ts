@@ -30,9 +30,9 @@ const POOL_AI_PLAYER: GamePlayer = {
 
 /** What the room must do after a lifecycle decision. */
 export interface PoolLifecycleResult {
-  /** The sessionId became a seated human and must be locked into FOCUS. */
+  /** Human seats to acquire or retain, including both seats on rematch. */
   lock: string[];
-  /** The sessionId left a seat and its FOCUS lock must be released. */
+  /** Human seats to release and notify once more. */
   unlock: string[];
   /** The change was accepted and must be delivered to the affected players. */
   broadcast: boolean;

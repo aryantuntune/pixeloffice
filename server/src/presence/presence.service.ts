@@ -134,7 +134,7 @@ export class PresenceService extends EventEmitter {
     this.records.delete(sessionId);
   }
 
-  /** Record activity (any C2S message clears auto-AWAY). */
+  /** Record accepted session activity. The next tick resolves automatic Away. */
   activity(sessionId: string, nowMs: number): void {
     const rec = this.records.get(sessionId);
     if (rec) rec.lastActivityAt = nowMs;
