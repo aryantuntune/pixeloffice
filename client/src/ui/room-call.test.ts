@@ -124,16 +124,18 @@ describe("room call consent", () => {
 
   it("does not move deliberate focus or remove a review notice on a subsequent physical update", () => {
     show(room);
-    const chat = root.querySelector<HTMLInputElement>(".hud-chat-input")!;
-    chat.focus();
+    // The room panel must respect focus in a separately mounted input.
+    const input = root.appendChild(document.createElement("input"));
+    input.focus();
+    expect(document.activeElement).toBe(input);
     const updated = { ...room, participants: [host, peer], rosterRevision: 2 };
     show(updated);
     show({ ...updated, occupants: [me, visitor] });
     expect(root.querySelector(".room-call-audience")?.textContent).toContain("Review before joining");
-    expect(document.activeElement).toBe(chat);
+    expect(document.activeElement).toBe(input);
     store.setRoomCall(null);
     hud.refreshRoomCall();
-    expect(document.activeElement).toBe(chat);
+    expect(document.activeElement).toBe(input);
     expect(choose).not.toHaveBeenCalled();
   });
 
