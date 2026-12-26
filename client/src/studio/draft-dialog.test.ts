@@ -113,6 +113,29 @@ it.each(["Enter", " "])("ignores held %j across a fast response without suppress
   expect(store.overview).toHaveBeenCalledTimes(3);
 });
 
+it.each(["Space", "pointer"])("ignores a %s press begun while busy even if it ends after settlement", async kind => {
+  const { open, store } = setup();
+  const versions = deferred<LayoutPublication[]>();
+  store.history.mockReturnValueOnce(versions.promise);
+  open();
+  await vi.waitFor(() => expect(store.history).toHaveBeenCalledOnce());
+  const refresh = button("Refresh list");
+  refresh.focus();
+  const down = () => refresh.dispatchEvent(kind === "Space"
+    ? new KeyboardEvent("keydown", { key: " ", cancelable: true })
+    : new MouseEvent("pointerdown", { button: 0, cancelable: true }));
+  const release = () => refresh.dispatchEvent(new MouseEvent("click", { detail: kind === "pointer" ? 1 : 0 }));
+  const accepted = down();
+  versions.release([version]);
+  await idle();
+  if (accepted) release();
+  expect(store.overview).toHaveBeenCalledTimes(1);
+  expect(document.activeElement).toBe(refresh);
+  if (down()) release();
+  await idle();
+  expect(store.overview).toHaveBeenCalledTimes(2);
+});
+
 it("keeps retry available after failure or an empty list and respects deliberate departure for Export", async () => {
   const { actions, store, open } = setup();
   open();

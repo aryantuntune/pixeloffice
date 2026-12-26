@@ -55,12 +55,19 @@ export function openDrafts(
   problem.setAttribute("role", "alert");
   const source = session.source;
   const doc = source?.doc;
-  const refresh = button("Refresh list", () => {
+  const refresh = element("button", "Refresh list");
+  refresh.type = "button";
+  // Space and pointer clicks can complete after the read that disabled them.
+  // A new press always gets a fresh decision. Keyboard and AT clicks have no
+  // pointer press and must not inherit a cancelled gesture.
+  let busyPress = false;
+  refresh.addEventListener("pointerdown", () => { busyPress = !!catalogue; });
+  refresh.onclick = e => {
+    if (e.detail > 0 && busyPress) return;
     if (!catalogue && !refresh.disabled && !refresh.hidden) void load();
-  });
+  };
   refresh.onkeydown = e => {
-    // A fast response can finish before the user releases Enter.
-    if (e.repeat && (e.key === "Enter" || e.key === " ")) e.preventDefault();
+    if ((catalogue || e.repeat) && (e.key === "Enter" || e.key === " ")) e.preventDefault();
   };
   const download = button("Export JSON", actions.exportCopy);
   download.hidden = !doc;
