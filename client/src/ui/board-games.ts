@@ -64,7 +64,7 @@ export function mountBoardView(
   leaveButton.onclick = leave;
   leaveButton.onkeydown = preventRepeatedActivation;
 
-  const scores = node("div", "game-scoreboard", dialog);
+  const scores = node("div", "game-scoreboard board-scoreboard", dialog);
   function badge(first: boolean) {
     const root = node("div", "game-player-badge " + (first ? "p1" : "p2"), scores);
     const name = node("span", "game-avatar-icon dept-chip");
@@ -77,7 +77,7 @@ export function mountBoardView(
   node("span", "game-vs", scores).textContent = "VS";
   const p2 = badge(false);
 
-  const content = node("div", "game-content", dialog);
+  const content = node("div", "game-content board-content", dialog);
   const status = node("div", "game-turn-info", content);
   status.setAttribute("role", "status");
   status.setAttribute("aria-live", "polite");
@@ -112,12 +112,10 @@ export function mountBoardView(
       Object.assign(slot.style, { display: "grid", placeItems: "center", color: "#0a0d12", fontWeight: "700" });
       slots.push(slot);
     }
-    const table = node("table", "", board);
+    // Clip a wrapper: the table's min-content width can exceed the dialog
+    // even when the table itself is styled as a visually hidden 1px box.
+    const table = node("table", "", node("div", "c4-readout", board));
     table.setAttribute("aria-label", "Connect Four board, rows from top to bottom");
-    Object.assign(table.style, {
-      position: "absolute", width: "1px", height: "1px", padding: "0", overflow: "hidden",
-      clipPath: "inset(50%)", whiteSpace: "nowrap", border: "0",
-    });
     const headings = table.createTHead().insertRow();
     const corner = document.createElement("th");
     corner.scope = "col";
@@ -327,29 +325,30 @@ export function mountBoardView(
 
     // Never refocus the board merely because the turn changed. Only repair
     // actual focus from a board control (or the status it fell back to).
+    // Let the dialog scroll to reveal each target on short screens.
     if (!document.hasFocus()) return;
     if (fromBoard) {
       if (ended && !leaving) {
         preferred = wanted;
-        returnButton.focus({ preventScroll: true });
+        returnButton.focus();
       } else if (controls[wanted] && !controls[wanted].disabled) {
         preferred = -1;
-        if (focused !== controls[wanted]) controls[wanted].focus({ preventScroll: true });
+        if (focused !== controls[wanted]) controls[wanted].focus();
       } else {
         const available = controls.map((button, i) => ({ button, i }))
           .filter(({ button }) => !button.disabled)
           .sort((a, b) => Math.abs(a.i - wanted) - Math.abs(b.i - wanted) || a.i - b.i)[0];
         if (available) {
           preferred = -1;
-          available.button.focus({ preventScroll: true });
+          available.button.focus();
         } else {
           preferred = wanted;
-          if (focused !== status) status.focus({ preventScroll: true });
+          if (focused !== status) status.focus();
         }
       }
     } else if (focused === returnButton && !ended || focused === reconnectButton && !recovery) {
       preferred = -1;
-      status.focus({ preventScroll: true });
+      status.focus();
     } else preferred = -1;
   }
   return {

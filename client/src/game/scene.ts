@@ -211,6 +211,9 @@ export class OfficeScene extends Phaser.Scene {
     // Input.
     const kb = this.input.keyboard!;
     this.cursors = kb.createCursorKeys();
+    // The cursor preset also captures Space on window, even while walking is
+    // locked. Leave native keydown/keyup activation to focused DOM controls.
+    kb.removeCapture?.(Phaser.Input.Keyboard.KeyCodes.SPACE);
     this.wasd = {
       up: kb.addKey(WALK_KEYS.up),
       down: kb.addKey(WALK_KEYS.down),

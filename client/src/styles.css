@@ -3577,10 +3577,33 @@ body.studio-route #hud-root {
   max-width: 100%;
 }
 
+/* Both board games share the score bar. Keep the scores and VS separate,
+   allowing even an unbroken player name to wrap within its own side. */
+.board-scoreboard {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  gap: 12px;
+}
+.board-scoreboard .game-player-badge {
+  justify-content: center;
+}
+.board-scoreboard .game-avatar-icon {
+  flex-shrink: 1;
+  text-align: center;
+  overflow-wrap: anywhere;
+  border-radius: var(--r-xs);
+}
+.board-content .game-turn-info {
+  overflow-wrap: anywhere;
+}
+.board-content :focus-visible { scroll-margin-block: 8px; }
+
 .ttt-grid {
   display: grid;
-  grid-template-columns: repeat(3, 90px);
-  grid-template-rows: repeat(3, 90px);
+  width: min(100%, 320px);
+  aspect-ratio: 1;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-rows: repeat(3, minmax(0, 1fr));
   gap: 12px;
   padding: 12px;
   background: rgba(0, 0, 0, 0.2);
@@ -3612,6 +3635,9 @@ body.studio-route #hud-root {
 }
 
 .c4-container {
+  --c4-inset: 12px;
+  --c4-gap: 8px;
+  width: min(100%, 418px);
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -3622,15 +3648,29 @@ body.studio-route #hud-root {
   border: 1px solid var(--border-soft);
 }
 
-.c4-header-row {
+.c4-readout {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* Use the same seven tracks for the buttons and their landing positions. */
+.c4-header-row,
+.c4-grid {
   display: grid;
-  grid-template-columns: repeat(7, 44px);
-  gap: 8px;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: var(--c4-gap);
   width: 100%;
-  justify-content: center;
+}
+.c4-header-row {
+  padding-inline: calc(var(--c4-inset) + 2px); /* grid padding plus border */
 }
 
 .c4-col-btn {
+  min-height: 36px;
   background: var(--panel-2);
   border: 1px solid var(--border);
   border-radius: 6px;
@@ -3651,11 +3691,9 @@ body.studio-route #hud-root {
 }
 
 .c4-grid {
-  display: grid;
-  grid-template-columns: repeat(7, 44px);
-  grid-template-rows: repeat(6, 44px);
-  gap: 8px;
-  padding: 12px;
+  grid-template-rows: repeat(6, minmax(0, 1fr));
+  aspect-ratio: 7 / 6;
+  padding: var(--c4-inset);
   background: #1a232f;
   border: 2px solid var(--border);
   border-radius: 10px;
@@ -3663,8 +3701,9 @@ body.studio-route #hud-root {
 }
 
 .c4-slot {
-  width: 32px;
-  height: 32px;
+  width: min(90%, 32px);
+  aspect-ratio: 1;
+  place-self: center;
   border-radius: 50%;
   background: #0a0d12;
   border: 1px solid rgba(255, 255, 255, 0.05);
@@ -3678,6 +3717,43 @@ body.studio-route #hud-root {
 .c4-slot.yellow {
   background: linear-gradient(135deg, #ffc966, #e8a13c);
   box-shadow: 0 0 10px rgba(232, 161, 60, 0.6), inset 0 1px 1px rgba(255, 255, 255, 0.25);
+}
+
+@media (max-width: 520px), (max-height: 760px) {
+  .game-dialog:has(.board-content) {
+    padding-block: 12px;
+    gap: 8px;
+  }
+  .board-content { gap: 8px; }
+  .board-content .game-over-banner {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 2px 8px;
+    width: min(100%, 418px);
+    padding: 8px;
+  }
+  .board-content .game-over-banner h3 { font-size: 18px; letter-spacing: 1px; }
+  .board-content .game-over-stats { font-size: 12px; }
+  .board-content .game-over-btn { padding: 12px 8px; }
+  .board-content .game-over-banner .game-over-btn {
+    grid-column: 2;
+    grid-row: 1 / 3;
+  }
+}
+
+@media (max-width: 520px) {
+  .game-dialog:has(.board-content) {
+    max-width: calc(100vw - 24px);
+    padding-inline: 12px;
+  }
+  .board-scoreboard { padding: 8px; gap: 6px; }
+  .board-scoreboard .game-player-badge { gap: 6px; }
+  .board-scoreboard .game-score { font-size: 22px; }
+  .c4-container {
+    --c4-inset: 6px;
+    --c4-gap: 4px;
+    padding: 8px;
+  }
 }
 
 .game-over-banner {
