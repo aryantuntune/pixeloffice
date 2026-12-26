@@ -1,4 +1,5 @@
 import type { LayoutPublication } from "@pixeloffice/shared";
+import { watchControlVisibility } from "../ui/control-visibility";
 import { freshId, type StudioDocument } from "./document";
 import type { DraftSession, DraftStore, StudioOverview } from "./drafts";
 import type { StudioPublisher } from "./publication";
@@ -65,6 +66,7 @@ export function openDrafts(
 
   function dismiss() {
     if (!dialog.open) return;
+    stopWatching();
     reading?.abort();
     publisher.dismissReview();
     session.cancel();
@@ -297,6 +299,7 @@ export function openDrafts(
   };
   dialog.oncancel = e => { e.preventDefault(); e.stopPropagation(); dismiss(); };
   dialog.showModal();
+  const stopWatching = watchControlVisibility(dialog);
   void load();
   return { close: dismiss };
 }
