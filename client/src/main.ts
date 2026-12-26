@@ -19,6 +19,7 @@ import { forgetLegacyHrLogin } from "./hr/credentials";
 import {
   C2S,
   S2C,
+  floorFromWire, playerFromWire, presenceFromWire, welcomeFromWire,
   type ChatBroadcastPayload,
   type Emote,
   type EmoteBroadcastPayload,
@@ -305,10 +306,11 @@ async function start(opts: JoinSubmission): Promise<void> {
 }
 
 async function boot(
-  conn: Connection, welcome: WelcomePayload, attendanceReview: { required: boolean },
+  conn: Connection, wire: WelcomePayload, attendanceReview: { required: boolean },
   logout: () => void, token?: string,
 ): Promise<void> {
   if (conn !== activeConn) return;
+  const welcome = welcomeFromWire(wire);
   // On a reconnect welcome the sessionId changed: tear down the old game/HUD
   // and rebuild from the authoritative welcome (rare path — clarity over micro-
   // optimization). Idempotent: clears stale avatars + store before re-seeding.
@@ -629,8 +631,9 @@ function openProfile(sessionId: string): void {
 // targets the current session correctly.
 // ----------------------------------------------------------------------
 function registerBridge(conn: Connection): void {
-  conn.on<PlayerJoinedPayload>(S2C.PLAYER_JOINED, ({ player }) => {
+  conn.on<PlayerJoinedPayload>(S2C.PLAYER_JOINED, (payload) => {
     if (activeConn !== conn || !store) return;
+    const player = playerFromWire(payload.player);
     store.upsertPlayer(player);
     if (onFloor(store.get().floor, player)) game?.addPlayer(player);
     toasts.show(`${player.name} joined the office.`, "info");
@@ -661,8 +664,9 @@ function registerBridge(conn: Connection): void {
     if (store.get().floor) game?.teleportPlayer(sessionId, x, y); // may target self (after a Join click)
   });
 
-  conn.on<PresencePayload>(S2C.PRESENCE, ({ sessionId, state, source }) => {
+  conn.on<PresencePayload>(S2C.PRESENCE, ({ sessionId, state: presence, source, presenceUnavailable }) => {
     if (activeConn !== conn || !store) return;
+    const state = presenceFromWire({ presence, source, presenceUnavailable });
     store.setPresence(sessionId, state, source);
     if (store.get().floor) game?.setPresence(sessionId, state);
   });
@@ -707,21 +711,30 @@ function registerBridge(conn: Connection): void {
   });
 
   conn.on<MeetingStartedPayload>(S2C.MEETING_STARTED, ({ meeting }) => {
+    if (activeConn !== conn || !store) return;
     // Agency rule: show the Join button, NEVER auto-teleport.
-    const revised = store?.get().myMeeting?.id === meeting.id;
-    store?.setMeeting(meeting);
-    const state = store?.get();
-    const floor = state?.building?.floors.find(f => f.id === meeting.roomFloorId);
+    const { myMeeting, joinedMeetingId } = store.get();
+    const revised = myMeeting?.id === meeting.id;
+    const recoveredSeat = !myMeeting && joinedMeetingId === meeting.id;
+    store.setMeeting(meeting);
+    if (recoveredSeat) {
+      toasts.clearInvitation();
+      return;
+    }
+    const state = store.get();
+    const floor = state.building?.floors.find(f => f.id === meeting.roomFloorId);
     const location = meeting.roomName ? `in ${meeting.roomName}${floor ? " on " + floor.name : ""}` : "calendar only";
-    const action = meeting.roomName && !state?.joinedMeeting ? " Click Join when ready." : "";
-    toasts.show(`${meeting.title} is ${revised ? "now" : "starting"} ${location}.${action}`, "meeting");
+    const action = meeting.roomName && !state.joinedMeeting ? " Click Join when ready." : "";
+    toasts.showInvitation(`${meeting.title} is ${revised ? "now" : "starting"} ${location}.${action}`);
   });
   conn.on<MeetingSeatPayload>(S2C.MEETING_SEAT, ({ meetingId, joined }) => {
-    store?.setMeetingSeat(meetingId, joined);
+    if (activeConn !== conn || !store) return;
+    store.setMeetingSeat(meetingId, joined);
+    if (joined && store.get().joinedMeetingId === meetingId) toasts.clearInvitation();
   });
-  conn.on<MeetingEndedPayload>(S2C.MEETING_ENDED, ({ meetingId }) => {
-    store?.clearMeeting(meetingId);
-    toasts.show("Your meeting has ended.", "meeting");
+  conn.on<MeetingEndedPayload>(S2C.MEETING_ENDED, (ended) => {
+    if (activeConn !== conn || !store) return;
+    if (store.clearMeeting(ended.meetingId, ended.unconfirmed)) toasts.withdrawInvitation(ended);
   });
 
   conn.on<ToastPayload>(S2C.TOAST, ({ message, kind }) => {
@@ -772,18 +785,20 @@ function registerBridge(conn: Connection): void {
 
   conn.on<FloorChangedPayload>(S2C.FLOOR_CHANGED, (payload) => {
     if (activeConn !== conn || !store) return;
-    store.changeFloor(payload);
+    store.changeFloor(floorFromWire(payload));
     void floorView?.show("floor");
   });
 
   conn.on<BuildingUpdatedPayload>(S2C.BUILDING_UPDATED, (payload) => {
     if (activeConn !== conn || !store) return;
-    if (receivePublication(store, payload)) void floorView?.show("publication");
+    const update = payload.floor ? { ...payload, floor: floorFromWire(payload.floor) } : payload;
+    if (receivePublication(store, update)) void floorView?.show("publication");
   });
 }
 
 /** Tear down the per-session game/HUD/store (used on reconnect + on offline). */
 function teardownSession(): void {
+  toasts.clearInvitation();
   compactViewport?.destroy();
   compactViewport = null;
   disposeAdmin();

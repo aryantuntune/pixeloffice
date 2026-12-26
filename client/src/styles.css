@@ -210,6 +210,7 @@ body.studio-route #hud-root {
 #hud-root textarea,
 #hud-root a,
 #hud-root .hud-panel,
+#hud-root .hud-status-menu,
 #hud-root .admin-modal,
 #hud-root .toast {
   pointer-events: auto;
@@ -1100,6 +1101,33 @@ body.studio-route #hud-root {
   gap: 8px;
   z-index: 30;
   pointer-events: none;
+}
+
+/* A calendar notice and the Join control can arrive in the same update.
+   Use the HUD's measured row height, including when the controls wrap. */
+.toast-stack:has(.toast-invitation) {
+  top: var(--compact-team-top, var(--team-top, 64px));
+  width: min(400px, calc(100% - 32px));
+}
+/* Leave the desktop Team panel and its gutters clear on small laptops.
+   Half of the 400px stack extends to the right of its center. */
+#hud-root:not(.compact-office) .toast-stack:has(.toast-invitation) {
+  left: min(50%, calc(100% - 264px - 24px - 200px));
+}
+/* On compact screens Team starts at this same height. Leave room for
+   its 40px toggle and keep an expanded roster above transient notices. */
+#hud-root.compact-office .toast-stack:has(.toast-invitation) {
+  left: 12px;
+  right: 56px;
+  margin-inline: auto;
+  width: auto;
+  max-width: 400px;
+  transform: none;
+  z-index: 24;
+}
+.toast-stack:has(.toast-invitation) .toast {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .toast {
@@ -3321,9 +3349,8 @@ body.studio-route #hud-root {
 .hud-meet-link:active {
   transform: translateY(0) scale(0.97);
 }
-/* `.hud-meet-link`'s display:inline-flex would override the `hidden` attribute,
-   showing a dead "Open Meet" anchor (no href) when the meeting carries no Meet
-   link. Mirror the `.login-form[hidden]` rule so hidden wins. */
+/* Inline-flex otherwise keeps withdrawn meeting controls visible and focusable. */
+.hud-meeting-dismiss-btn[hidden],
 .hud-meet-link[hidden] {
   display: none;
 }

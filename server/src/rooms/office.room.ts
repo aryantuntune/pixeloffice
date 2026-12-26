@@ -25,7 +25,7 @@ import {
   AVATAR_IDS,
   DEPARTMENTS,
   portalAt,
-  PresenceState,
+  PresenceState, changeForWire, playerForWire,
   type AvatarId,
   type Department,
   type UpdateProfilePayload,
@@ -41,6 +41,7 @@ import {
   type GameInputPayload,
   type JoinMeetingPayload,
   type MeetingInfo,
+  type MeetingEndedPayload,
   type MeetingSeatPayload,
   type MovePayload,
   type Floor,
@@ -209,7 +210,7 @@ export class OfficeRoom extends Room {
   // room must not leave stale closures behind that cross-broadcast).
   private onPresenceChange?: (c: { sessionId: string; state: PresenceState; source: PresenceSource }) => void;
   private onMeetingStarted?: (e: { sessionId: string; meeting: MeetingInfo }) => void;
-  private onMeetingEnded?: (e: { sessionId: string; meetingId: string }) => void;
+  private onMeetingEnded?: (e: MeetingEndedPayload & { sessionId: string }) => void;
   private onEventCreated?: (event: SocialEvent) => void;
   private onEventUpdated?: (event: SocialEvent) => void;
   private onEventEnded?: (eventId: string) => void;
@@ -369,7 +370,7 @@ export class OfficeRoom extends Room {
             state: effect.state,
             source: effect.source,
           };
-          this.broadcastToFloor(floorId, S2C.PRESENCE, payload);
+          this.broadcastToFloor(floorId, S2C.PRESENCE, changeForWire(payload));
           break;
         }
         case "chat": {
@@ -409,7 +410,7 @@ export class OfficeRoom extends Room {
       if (this.joining.has(sessionId)) return;
       const payload: PresencePayload = { sessionId, state, source };
       // Floor-scoped: only co-located players see this player's presence change.
-      this.broadcastToFloor(snap.floorId ?? this.groundFloorId, S2C.PRESENCE, payload);
+      this.broadcastToFloor(snap.floorId ?? this.groundFloorId, S2C.PRESENCE, changeForWire(payload));
     };
     presence.on("change", this.onPresenceChange);
 
@@ -427,11 +428,14 @@ export class OfficeRoom extends Room {
     };
     presence.on("meeting-started", this.onMeetingStarted);
 
-    this.onMeetingEnded = ({ sessionId, meetingId }) => {
+    this.onMeetingEnded = ({ sessionId, meetingId, unconfirmed }) => {
       const client = this.clientFor(sessionId);
       if (!client) return; // not our session
-      this.meetingSlots.release(meetingId, sessionId);
-      this.deliver(client, S2C.MEETING_ENDED, { meetingId });
+      // Losing a calendar snapshot revokes the offer, not an accepted seat.
+      // Explicit Leave still needs that seat to return its owner home.
+      if (!unconfirmed) this.meetingSlots.release(meetingId, sessionId);
+      const ended: MeetingEndedPayload = { meetingId, ...(unconfirmed && { unconfirmed }) };
+      this.deliver(client, S2C.MEETING_ENDED, ended);
     };
     presence.on("meeting-ended", this.onMeetingEnded);
 
@@ -654,7 +658,7 @@ export class OfficeRoom extends Room {
     this.clock.setTimeout(() => this.sendWelcome(client), 0);
 
     // Tell everyone ELSE ON THIS FLOOR the player joined (carries presence).
-    const joined: PlayerJoinedPayload = { player: { ...snapshot } };
+    const joined: PlayerJoinedPayload = { player: playerForWire(snapshot) };
     this.broadcastToFloorExcept(client, seat.floorId, S2C.PLAYER_JOINED, joined);
 
     // Join complete: subsequent presence changes for this session broadcast.
@@ -685,7 +689,7 @@ export class OfficeRoom extends Room {
     const at = Date.now();
     const floorId = self.floorId ?? this.groundFloorId;
     const welcome: WelcomePayload = {
-      self: { ...self },
+      self: playerForWire(self),
       confirmsMeetingSeats: true,
       integrations: container.integrationCapabilities,
       canManageOffice: this.sessionUser.get(id)?.canManageOffice === true,
@@ -989,7 +993,7 @@ export class OfficeRoom extends Room {
     snap.dir = dir;
 
     // Tell the NEW floor this avatar arrived.
-    const joined: PlayerJoinedPayload = { player: { ...snap } };
+    const joined: PlayerJoinedPayload = { player: playerForWire(snap) };
     this.broadcastToFloorExcept(client, toFloorId, S2C.PLAYER_JOINED, joined);
 
     this.refreshRoom(client.sessionId);
@@ -1233,9 +1237,11 @@ export class OfficeRoom extends Room {
     this.meetingSlots.assign(meeting.id, client.sessionId, seat.floorId, meeting.roomName);
     container.presence.markMeetingJoined(client.sessionId, meeting.id);
     this.moveTo(client, snap, seat);
-    container.presence.tick(now);
+    // The next calendar read can already withdraw this invitation. Confirm
+    // the accepted seat first so the client can keep Leave in that case.
     const confirmed: MeetingSeatPayload = { meetingId, joined: true };
     this.deliver(client, S2C.MEETING_SEAT, confirmed);
+    container.presence.tick(now);
   }
 
   private handleLeaveMeeting(client: Client, requestedId?: string): void {
@@ -1243,7 +1249,10 @@ export class OfficeRoom extends Room {
     if (this.layoutBusy(client)) return;
     const snap = this.players.get(client.sessionId);
     const meetingId = this.meetingSlots.spaceFor(client.sessionId);
-    if (!snap || !meetingId || (requestedId !== undefined && requestedId !== meetingId)) return;
+    if (!snap || !meetingId) return;
+    if (requestedId === undefined
+      ? !container.presence.canLeaveWithoutId(client.sessionId, meetingId)
+      : requestedId !== meetingId) return;
 
     // Leaving always releases the seat. Calendar presence is independent.
     container.presence.activity(client.sessionId, Date.now());
@@ -1313,7 +1322,7 @@ export class OfficeRoom extends Room {
     for (const [id, p] of this.players) {
       if (id === sessionId || this.expired(id)) continue;
       if ((p.floorId ?? this.groundFloorId) !== floorId) continue;
-      out.push({ ...p });
+      out.push(playerForWire(p));
     }
     return out;
   }

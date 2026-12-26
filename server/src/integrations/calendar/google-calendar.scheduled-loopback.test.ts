@@ -1,7 +1,7 @@
 import { createServer as createRedisPeer, type AddressInfo, type Socket } from "node:net";
 import { createServer as createHttpPeer } from "node:http";
 import { expect, it } from "vitest";
-import { RedisGoogleTokenStore } from "../../auth/google-token.store";
+import { InMemoryGoogleTokenStore, RedisGoogleTokenStore } from "../../auth/google-token.store";
 import { createGrantConnection } from "../../persistence/factories";
 import type { RedisStore } from "../../persistence/redis";
 import { GoogleCalendarAdapter } from "./google-calendar.adapter";
@@ -88,9 +88,10 @@ async function redisPeer() {
   };
 }
 
-async function providerPeer(onEvent: () => void) {
+async function providerPeer(onEvent: () => void, slowError?: number) {
   const sockets = new Set<Socket>();
   let token = 0, events = 0, unexpected = 0;
+  let errorBodyClosed = false;
   const server = createHttpPeer((req, res) => {
     const pathname = new URL(req.url ?? "/", "http://127.0.0.1").pathname;
     if (req.method === "POST" && pathname === "/token") {
@@ -106,6 +107,14 @@ async function providerPeer(onEvent: () => void) {
       // busy test runner cannot admit an unrelated next timer tick while
       // the assertion loop is waiting to observe an already-finished round.
       onEvent();
+      if (slowError && events === 1) {
+        // Deliver headers immediately but hold the rest of the error body
+        // until teardown. Only the client can close this response early.
+        res.once("close", () => { errorBodyClosed = !res.writableEnded; });
+        res.writeHead(slowError, { "Content-Type": "application/json" });
+        res.write('{"error":');
+        return;
+      }
       res.writeHead(200, { "Content-Type": "application/json" });
       res.end('{"items":[]}');
     } else {
@@ -122,12 +131,44 @@ async function providerPeer(onEvent: () => void) {
   return {
     origin: "http://127.0.0.1:" + (server.address() as AddressInfo).port,
     stats: () => ({ token, events, unexpected }),
+    errorBodyClosed: () => errorBodyClosed,
     async close() {
       for (const socket of sockets) socket.destroy();
       await new Promise<void>(resolve => server.close(() => resolve()));
     },
   };
 }
+
+it.each([503, 401])("cancels an unread HTTP %i events body before retry or shutdown", async status => {
+  const provider = await providerPeer(() => {}, status);
+  const store = new InMemoryGoogleTokenStore();
+  store.save(userId, { refreshToken: "fixture-refresh" });
+  const calls: string[] = [];
+  const calendar = new GoogleCalendarAdapter({
+    clientId: "fixture-id", clientSecret: "fixture-not-real", warn: () => {},
+    tokenBase: provider.origin, apiBase: provider.origin,
+  }, store, (url, init) => {
+    if (new URL(url).origin !== provider.origin) throw Error("Unexpected nonfixture endpoint");
+    const kind = init?.method === "POST" ? "token" : "events";
+    calls.push(kind);
+    (init as RequestInit).signal?.addEventListener("abort", () => calls.push("abort " + kind));
+    return fetch(url, init);
+  });
+  try {
+    await calendar.refreshUser(userId);
+    const retry = status === 401;
+    expect(calendar.calendarFreshness(userId, Date.now())).toBe(retry ? "fresh" : "unknown");
+    const atReturn = calls.slice();
+    calendar.stop();
+    await until(provider.errorBodyClosed);
+    expect(atReturn).toEqual(["token", "events", "abort events", ...(retry ? ["token", "events"] : [])]);
+    expect(calls).toEqual(atReturn);
+    expect(provider.stats()).toEqual({ token: retry ? 2 : 1, events: retry ? 2 : 1, unexpected: 0 });
+  } finally {
+    calendar.stop();
+    await provider.close();
+  }
+});
 
 it("one actual scheduled grant census survives many ticks/stop/restart; stale reply launches no user work, next round works once", async () => {
   const redis = await redisPeer();
@@ -178,7 +219,10 @@ it("one actual scheduled grant census survives many ticks/stop/restart; stale re
     await until(() => provider!.stats().events === 1);
     calendar.stop();
     await sleep(250);
-    expect(redis.stats()).toMatchObject({ accepted: 1, reads: 2, grants: 1, held: 0, unexpected: 0 });
+    // Entry, token and page grant checks. Stop at the event receipt prevents
+    // the fourth (commit) read and publishing an abandoned response.
+    expect(redis.stats()).toMatchObject({ accepted: 1, reads: 2, grants: 3, held: 0, unexpected: 0 });
+    expect(calendar.calendarFreshness(userId, Date.now())).toBe("unknown");
     expect(provider.stats()).toEqual({ token: 1, events: 1, unexpected: 0 });
     expect(externalAttempts).toBe(0);
     expect(store.client.commandQueue.length).toBe(0);

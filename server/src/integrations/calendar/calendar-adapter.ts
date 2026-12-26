@@ -9,7 +9,26 @@
 
 import type { MeetingInfo } from "@pixeloffice/shared";
 
+/** Unknown is not an assertion that a connected calendar is free. */
+export type CalendarFreshness = "unconnected" | "fresh" | "unknown";
+export interface CurrentCalendar {
+  readonly meeting: MeetingInfo | null;
+  readonly freshness: CalendarFreshness;
+  /** Server-only composite evidence. An invitation belongs to one source.
+   * An empty read can clear that invitation only if its own source answered. */
+  readonly origin?: symbol;
+  readonly emptyOrigins?: readonly symbol[];
+}
+export interface UpcomingCalendar {
+  readonly meetings: MeetingInfo[];
+  readonly freshness: CalendarFreshness;
+}
+
 export interface CalendarAdapter {
+  /** Optional complete-snapshot status for providers that poll asynchronously.
+   * Legacy/local adapters remain authoritative for their own known meetings. */
+  readCurrentMeeting?(userId: string, nowMs: number): CurrentCalendar;
+  readUpcomingMeetings?(userId: string, nowMs: number): UpcomingCalendar;
   /**
    * The user's currently-active meeting, or null. `nowMs` supplied by caller.
    *
@@ -24,6 +43,25 @@ export interface CalendarAdapter {
    * `userId` is the same stable identity as `getCurrentMeeting`.
    */
   getUpcomingMeetings(userId: string, nowMs: number): MeetingInfo[];
+}
+
+export function readCurrentCalendar(adapter: CalendarAdapter, userId: string, nowMs: number): CurrentCalendar {
+  try {
+    return adapter.readCurrentMeeting?.(userId, nowMs) ??
+      { meeting: adapter.getCurrentMeeting(userId, nowMs), freshness: "unconnected" };
+  } catch {
+    // Keep legacy presence fallback, but a failed read cannot certify absence.
+    return { meeting: null, freshness: adapter.readCurrentMeeting ? "unknown" : "unconnected", emptyOrigins: [] };
+  }
+}
+
+export function readUpcomingCalendar(adapter: CalendarAdapter, userId: string, nowMs: number): UpcomingCalendar {
+  try {
+    return adapter.readUpcomingMeetings?.(userId, nowMs) ??
+      { meetings: adapter.getUpcomingMeetings(userId, nowMs), freshness: "unconnected" };
+  } catch {
+    return { meetings: [], freshness: adapter.readUpcomingMeetings ? "unknown" : "unconnected" };
+  }
 }
 
 export interface CreateMeetingInput {
