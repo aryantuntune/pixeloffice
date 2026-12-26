@@ -15,6 +15,8 @@ import Phaser from "phaser";
 import { createFloorLayer, floorKeys, floorTiles } from "./floor-tiles";
 import { fitSign, portalSign, roomSign, signPlanner, signText } from "./room-signs";
 import { wallFinish } from "./wall-faces";
+import { AvatarLabels, type AvatarTag } from "./avatar-labels";
+import type { Box } from "./label-layout";
 import { InteractionPrompts } from "../interactions";
 import type { DisplayFloor } from "../floor-display";
 import type { FloorFrame } from "../floor-view";
@@ -34,16 +36,12 @@ import {
 import { FloorFraming } from "./floor-camera";
 import { LocalMoveOutput } from "./local-move-output";
 import {
-  BUBBLE_MAX_CHARS,
-  BUBBLE_MS,
   CAMERA_ZOOM,
   DEPTH_AREA_LABEL,
   DEPTH_ENTITY_BASE,
   DEPTH_FLOOR,
-  DEPTH_OVERLAY,
   DEPTH_RUG,
   DEPTH_WALL,
-  EMOTE_MS,
   FLOOR_FADE_MS,
   PAN_MS,
   PAN_RESUME_MS,
@@ -81,18 +79,9 @@ interface Avatar {
   snap: PlayerSnapshot;
   sprite: Phaser.GameObjects.Sprite;
   shadow: Phaser.GameObjects.Image; // soft ellipse under the feet
-  nameTag: Phaser.GameObjects.Text;
-  badge: Phaser.GameObjects.Container; // presence icon on a dark pill
-  badgeBg: Phaser.GameObjects.Graphics;
-  badgeIcon: Phaser.GameObjects.Text;
-  bubble?: Phaser.GameObjects.Container;
-  bubbleTimer?: Phaser.Time.TimerEvent;
-  /** Active emote bubble (capped at one per avatar; replaced on a new emote). */
-  emote?: Phaser.GameObjects.Container;
-  emoteTimer?: Phaser.Time.TimerEvent;
+  nameTag: AvatarTag;
   /** In-flight grid step tween, if any (remote interpolation / local step). */
   stepTween?: Phaser.Tweens.Tween;
-  presence: PresenceState;
   /** Whether the avatar is mid-step (controls walk vs idle anim). */
   walking: boolean;
 }
@@ -130,6 +119,7 @@ export class OfficeScene extends Phaser.Scene {
   private worldObjects: Phaser.GameObjects.GameObject[] = [];
   private flickerTimer?: Phaser.Time.TimerEvent;
   private avatars = new Map<string, Avatar>();
+  private labels?: AvatarLabels;
   private selfId = "";
   private selfStart!: PlayerSnapshot;
   private cb!: SceneCallbacks;
@@ -196,6 +186,23 @@ export class OfficeScene extends Phaser.Scene {
     this.cameras.main.setBackgroundColor("#0e1116");
     this.refreshCameraBounds();
     this.events.on(Phaser.Scenes.Events.PRE_RENDER, this.refreshCameraBounds, this);
+    // Camera PRE_RENDER runs after bounds, pan and follow have all settled.
+    const camera = this.cameras.main;
+    const labels = this.labels = new AvatarLabels(this);
+    labels.setPending(this.floorPending);
+    labels.setReduced(this.reducedMotion);
+    const render = () => labels.render(camera, this.locating?.sessionId);
+    const event = Phaser.Cameras.Scene2D.Events.PRE_RENDER;
+    camera.on(event, render);
+    const release = () => {
+      camera.off(event, render);
+      this.events.off(Phaser.Scenes.Events.DESTROY, release);
+      labels.destroy();
+      this.labels = undefined;
+      this.avatars.clear();
+    };
+    this.events.once(Phaser.Scenes.Events.DESTROY, release);
+    this.events.once(Phaser.Scenes.Events.SHUTDOWN, release);
     // A game may be destroyed directly without a prior scene shutdown.
     this.events.once(Phaser.Scenes.Events.DESTROY, this.dropFloor, this);
     this.events.once(Phaser.Scenes.Events.DESTROY, this.retireDirectionKeys, this);
@@ -346,7 +353,7 @@ export class OfficeScene extends Phaser.Scene {
     this.releaseVariants = release;
     for (const piece of pieces) {
       const { frame, footprint, image, backing, ground, foot, steam } = availablePiece(piece, unavailable);
-      const depth = ground ? DEPTH_RUG : DEPTH_ENTITY_BASE + foot;
+      const depth = ground ? DEPTH_RUG : DEPTH_ENTITY_BASE + piece.drawAt;
       if (backing !== undefined) {
         const { x, y, w, h } = footprint;
         const base = this.add.graphics().setDepth(depth);
@@ -366,6 +373,8 @@ export class OfficeScene extends Phaser.Scene {
     // furniture was seeded there. Walking onto it is a normal MOVE; the SERVER
     // performs the floor change (human agency — the game decides no floor logic).
     this.drawPortalPads(signAt);
+    this.labels?.setSigns(this.worldObjects.filter((object): object is Phaser.GameObjects.Text =>
+      object instanceof Phaser.GameObjects.Text && object.depth === DEPTH_AREA_LABEL));
 
     // Drive the cheap 2-frame glow flicker on a slow shared timer.
     if (this.flickerPieces.length) {
@@ -476,34 +485,9 @@ export class OfficeScene extends Phaser.Scene {
       });
     }
 
-    const nameTag = this.add.text(px, py - TILE * 0.95, isSelf ? `${snap.name} (you)` : snap.name, {
-      fontFamily: "monospace",
-      fontSize: "11px",
-      color: isSelf ? "#ffe9a8" : "#e6ecf2",
-      stroke: "#11151b",
-      strokeThickness: 3,
-    });
-    nameTag.setOrigin(0.5, 1).setDepth(DEPTH_OVERLAY);
-
-    // Presence badge: an icon on a small dark pill for readability.
-    const badgeIcon = this.add.text(0, 0, BADGE_FOR[snap.presence], { fontSize: "12px" });
-    badgeIcon.setOrigin(0.5, 0.5);
-    const badgeBg = this.add.graphics();
-    const badge = this.add.container(px + nameTag.displayWidth / 2 + 10, py - TILE * 0.95 - 6, [badgeBg, badgeIcon]);
-    badge.setDepth(DEPTH_OVERLAY);
-
-    const avatar: Avatar = {
-      snap: { ...snap },
-      sprite,
-      shadow,
-      nameTag,
-      badge,
-      badgeBg,
-      badgeIcon,
-      presence: snap.presence,
-      walking: false,
-    };
-    this.drawBadgePill(avatar);
+    const nameTag = this.labels!.add(snap.sessionId, isSelf, snap.name, BADGE_FOR[snap.presence]);
+    nameTag.setPosition(px, py);
+    const avatar: Avatar = { snap: { ...snap }, sprite, shadow, nameTag, walking: false };
     this.avatars.set(snap.sessionId, avatar);
     this.applyDepth(avatar);
     this.applyPresenceAnim(avatar);
@@ -517,35 +501,11 @@ export class OfficeScene extends Phaser.Scene {
     a.sprite.setVisible(visible);
     a.shadow.setVisible(visible);
     a.nameTag.setVisible(visible);
-    // The badge has its own empty-state visibility; only force-show when the
-    // presence actually has an icon, otherwise keep it hidden.
-    a.badge.setVisible(visible && BADGE_FOR[a.presence] !== "");
-    a.bubble?.setVisible(visible);
-    a.emote?.setVisible(visible);
-  }
-
-  /** Redraw the dark pill behind the presence icon, or hide it when empty. */
-  private drawBadgePill(a: Avatar): void {
-    a.badgeBg.clear();
-    const icon = BADGE_FOR[a.presence];
-    // A hidden NPC's badge must stay hidden even when presence (and thus the
-    // pill) is redrawn; otherwise it would reappear above an invisible avatar.
-    const hiddenNpc = a.snap.isNpc === true && !this.npcVisible;
-    a.badge.setVisible(icon !== "" && !hiddenNpc);
-    if (icon === "") return;
-    const w = a.badgeIcon.width + 8;
-    const h = a.badgeIcon.height + 4;
-    a.badgeBg.fillStyle(0x11151b, 0.78);
-    a.badgeBg.fillRoundedRect(-w / 2, -h / 2, w, h, h / 2);
-    a.badgeBg.lineStyle(1, 0x2a323d, 0.9);
-    a.badgeBg.strokeRoundedRect(-w / 2, -h / 2, w, h, h / 2);
   }
 
   private applyDepth(a: Avatar): void {
     a.sprite.setDepth(DEPTH_ENTITY_BASE + a.sprite.y);
     a.shadow.setDepth(DEPTH_ENTITY_BASE + a.sprite.y - 1);
-    a.nameTag.setDepth(DEPTH_OVERLAY + a.sprite.y);
-    a.badge.setDepth(DEPTH_OVERLAY + a.sprite.y);
   }
 
   private applyFacing(a: Avatar): void {
@@ -566,10 +526,7 @@ export class OfficeScene extends Phaser.Scene {
     const px = a.sprite.x;
     const py = a.sprite.y;
     a.shadow.setPosition(px, py + 5);
-    a.nameTag.setPosition(px, py - TILE * 0.95);
-    a.badge.setPosition(px + a.nameTag.displayWidth / 2 + 10, py - TILE * 0.95 - 6);
-    if (a.bubble) a.bubble.setPosition(px, py - TILE * 1.35);
-    if (a.emote) a.emote.setPosition(px, py - TILE * 1.3);
+    a.nameTag.setPosition(px, py);
   }
 
   // -------------------------------------------------------------------------
@@ -702,6 +659,7 @@ export class OfficeScene extends Phaser.Scene {
       this.moveOutput.reset();
       this.input?.keyboard?.resetKeys();
     }
+    this.labels?.setPending(pending);
     if (pending) {
       if (this.locating) this.cancelLocate();
       this.prompts?.clear();
@@ -802,20 +760,16 @@ export class OfficeScene extends Phaser.Scene {
     this.steamEmitters = [];
     for (const obj of this.worldObjects) obj.destroy();
     this.worldObjects = [];
+    this.labels?.setSigns([]);
     this.releaseVariants?.();
     this.releaseVariants = undefined;
   }
 
   apiAddPlayer(snap: PlayerSnapshot): void {
     if (snap.sessionId === this.selfId) return; // self is owned by the scene
-    const existing = this.avatars.get(snap.sessionId);
-    if (existing) {
-      existing.snap = { ...snap };
-      this.placeInstant(existing, snap.x, snap.y);
-      this.setPresenceBadge(existing, snap.presence);
-      this.applyAvatarVisibility(existing, !existing.snap.isNpc || this.npcVisible);
-      return;
-    }
+    // A new join can reuse an ID after a floor rebuild. Retire the previous
+    // sprite and all its effects, including callbacks waiting on the clock.
+    if (this.avatars.has(snap.sessionId)) this.apiRemovePlayer(snap.sessionId);
     this.spawnAvatar(snap, false);
   }
 
@@ -828,14 +782,9 @@ export class OfficeScene extends Phaser.Scene {
     const a = this.avatars.get(sessionId);
     if (!a) return;
     this.cancelStep(a);
-    a.bubbleTimer?.remove();
-    a.bubble?.destroy();
-    a.emoteTimer?.remove();
-    a.emote?.destroy();
     a.sprite.destroy();
     a.shadow.destroy();
     a.nameTag.destroy();
-    a.badge.destroy(); // destroys child graphics + icon
     this.avatars.delete(sessionId);
   }
 
@@ -1003,6 +952,10 @@ export class OfficeScene extends Phaser.Scene {
     }
   }
 
+  apiSetLabelObstacles(rects: Box[]): void {
+    this.labels?.setPanels(rects);
+  }
+
   apiSetReducedMotion(on: boolean): void {
     if (on) {
       const camera = this.cameras.main;
@@ -1019,6 +972,7 @@ export class OfficeScene extends Phaser.Scene {
       }
     }
     this.reducedMotion = on;
+    this.labels?.setReduced(on);
     if (this.flickerTimer) this.flickerTimer.paused = on;
     if (on) this.setFlicker(false);
     for (const emitter of this.steamEmitters) {
@@ -1033,101 +987,16 @@ export class OfficeScene extends Phaser.Scene {
   }
 
   private setPresenceBadge(a: Avatar, state: PresenceState): void {
-    a.presence = state;
     a.snap.presence = state;
-    a.badgeIcon.setText(BADGE_FOR[state]);
-    this.drawBadgePill(a);
+    a.nameTag.update(a.snap.name, BADGE_FOR[state]);
   }
 
   apiShowBubble(sessionId: string, text: string): void {
-    const a = this.avatars.get(sessionId);
-    if (!a) return;
-    a.bubbleTimer?.remove();
-    a.bubble?.destroy();
-
-    const clipped = text.length > BUBBLE_MAX_CHARS ? text.slice(0, BUBBLE_MAX_CHARS - 1) + "…" : text;
-    const label = this.add.text(0, 0, clipped, {
-      fontFamily: "monospace",
-      fontSize: "11px",
-      color: "#16202b",
-      wordWrap: { width: 160 },
-      align: "center",
-    });
-    label.setOrigin(0.5, 0.5);
-    const pad = 5;
-    const bg = this.add.graphics();
-    const w = label.width + pad * 2;
-    const h = label.height + pad * 2;
-    bg.fillStyle(0xf4f6f8, 0.96);
-    bg.fillRoundedRect(-w / 2, -h / 2, w, h, 5);
-    bg.fillTriangle(-5, h / 2 - 1, 5, h / 2 - 1, 0, h / 2 + 6);
-
-    const container = this.add.container(a.sprite.x, a.sprite.y - TILE * 1.35, [bg, label]);
-    container.setDepth(DEPTH_OVERLAY + 1);
-    a.bubble = container;
-    a.bubbleTimer = this.time.delayedCall(BUBBLE_MS, () => {
-      container.destroy();
-      a.bubble = undefined;
-      a.bubbleTimer = undefined;
-    });
+    this.avatars.get(sessionId)?.nameTag.show("speech", text);
   }
 
-  /** Float a small cloud of the emoji up from the avatar's head, drifting apart
-   *  and fading into thin air (Google Meet / Zoom / YouTube-Live reaction style). */
   apiShowEmote(sessionId: string, emote: string): void {
-    const a = this.avatars.get(sessionId);
-    if (!a) return;
-    const glyph = EMOTE_EMOJI[emote as Emote] ?? emote;
-    const font = '"Apple Color Emoji","Segoe UI Emoji","Noto Color Emoji",sans-serif';
-    const baseX = a.sprite.x;
-    const baseY = a.sprite.y - TILE * 0.9;
-    const count = this.reducedMotion ? 1 : 6;
-
-    for (let i = 0; i < count; i++) {
-      // Stagger spawns so they rise as a stream rather than a single clump.
-      this.time.delayedCall(i * 90, () => {
-        if (!this.avatars.has(sessionId)) return;
-        const startX = baseX + (Math.random() - 0.5) * 26;
-        const label = this.add.text(startX, baseY, glyph, {
-          fontFamily: font,
-          fontSize: `${16 + Math.round(Math.random() * 12)}px`,
-        });
-        label.setOrigin(0.5, 0.5).setDepth(DEPTH_OVERLAY + 2);
-
-        const rise = 80 + Math.random() * 70;
-        const drift = (Math.random() - 0.5) * 60;
-        const dur = EMOTE_MS * (0.6 + Math.random() * 0.4);
-
-        if (this.reducedMotion) {
-          this.tweens.add({
-            targets: label,
-            y: baseY - rise,
-            alpha: 0,
-            duration: dur,
-            onComplete: () => label.destroy(),
-          });
-          return;
-        }
-
-        // Pop in, rise + drift outward, then dissolve in the final stretch.
-        label.setScale(0.3);
-        this.tweens.add({ targets: label, scale: 1, duration: 180, ease: "Back.easeOut" });
-        this.tweens.add({
-          targets: label,
-          x: startX + drift,
-          y: baseY - rise,
-          duration: dur,
-          ease: "Sine.easeOut",
-        });
-        this.tweens.add({
-          targets: label,
-          alpha: 0,
-          delay: dur * 0.45,
-          duration: dur * 0.55,
-          onComplete: () => label.destroy(),
-        });
-      });
-    }
+    this.avatars.get(sessionId)?.nameTag.show("reaction", EMOTE_EMOJI[emote as Emote] ?? emote);
   }
 
   /** Apply a profile change (name / department / avatar) to a player avatar. */
@@ -1137,13 +1006,12 @@ export class OfficeScene extends Phaser.Scene {
   ): void {
     const a = this.avatars.get(sessionId);
     if (!a) return;
-    const isSelf = sessionId === this.selfId;
     a.snap.name = profile.name;
     a.snap.department = profile.department;
     const avatarChanged = a.snap.avatarId !== profile.avatarId;
     a.snap.avatarId = profile.avatarId;
 
-    a.nameTag.setText(isSelf ? `${profile.name} (you)` : profile.name);
+    a.nameTag.update(profile.name, BADGE_FOR[a.snap.presence]);
 
     if (avatarChanged) {
       // Swap the avatar sheet and re-apply the current pose/animation.
@@ -1156,7 +1024,5 @@ export class OfficeScene extends Phaser.Scene {
         this.applyPresenceAnim(a);
       }
     }
-    // Name width may have changed; reposition the name tag + presence badge.
-    this.moveTags(a);
   }
 }
