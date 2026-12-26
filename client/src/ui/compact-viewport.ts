@@ -12,7 +12,8 @@ const controls = [
   ".hud-chat", "#hud-bl-stack", ".minimap", ".admin-trigger", ".ms-trigger", ".hud-interact-prompt",
 ].join(",");
 const compactPopovers = ".hud-floor-menu,.hud-status-menu,.settings-pop";
-const viewportProperties = ["--office-visible-left", "--office-visible-top", "--office-visible-width", "--office-visible-height", "--compact-team-top"];
+const visibleProperties = ["--office-visible-left", "--office-visible-top", "--office-visible-width", "--office-visible-height"];
+const viewportProperties = [...visibleProperties, "--compact-team-top"];
 const playProperties = ["--office-play-left", "--office-play-top", "--office-play-width", "--office-play-height"];
 
 export function visualRect(): PlayRect {
@@ -73,17 +74,44 @@ function property(el: HTMLElement, name: string, n: number) {
   if (el.style.getPropertyValue(name) !== text) el.style.setProperty(name,text);
 }
 
+/** Only the visible bounds outlive the game. Without VisualViewport,
+ * the paused draft can rely on the CSS dynamic viewport fallback. */
+export function setPausedViewport(hud: HTMLElement, view: VisualViewport | null) {
+  if (!view) {
+    visibleProperties.forEach(name => hud.style.removeProperty(name));
+    return;
+  }
+  [view.offsetLeft, view.offsetTop, view.width, view.height].forEach((n,i) => property(hud,visibleProperties[i],n));
+}
+
 /** Session-owned measured compact HUD. Resize the actual parent rather than
  * changing Phaser's projection; its native Scale.RESIZE and floor framing
  * continue to own world coordinates, follow and hit testing. */
 export function mountCompactViewport(hud: HTMLElement, game: HTMLElement, options: CompactOptions) {
   let destroyed = false, frame = 0, tight = false, locked = false;
   let applied: PlayRect | null = null;
+  const chat = hud.querySelector<HTMLInputElement>(".hud-chat-input");
+  const chatHint = chat?.placeholder ?? "";
   const notice = document.createElement("p");
   notice.className = "compact-play-warning";
   notice.setAttribute("role","status");
   notice.hidden = true;
-  notice.textContent = "Not enough room to walk. Use the eye button to hide the HUD, or close Map or Team.";
+  notice.textContent = "Walking paused. Use the eye button to hide the HUD.";
+  let dismissed = false;
+  const dismiss = document.createElement("button");
+  dismiss.type = "button";
+  dismiss.textContent = "Dismiss warning";
+  dismiss.hidden = true;
+  dismiss.addEventListener("click", () => {
+    if (destroyed || notice.hidden || dismiss.hidden) return;
+    dismissed = true;
+    notice.hidden = true;
+    focusEye();
+  });
+  function focusEye() {
+    hud.querySelector<HTMLElement>(".hud-toggle-btn")?.focus({preventScroll:true});
+  }
+  notice.append(dismiss);
   hud.append(notice);
 
   function lock(view = visualRect()) {
@@ -97,7 +125,10 @@ export function mountCompactViewport(hud: HTMLElement, game: HTMLElement, option
     // Keep the tiny-viewport notice above ordinary controls, but out of an
     // open map, Team drawer or anchored menu. Closing the overlay restores
     // the notice without releasing the separate tight/zero-size lock.
-    notice.hidden = !compact || !tight || overlay;
+    if (!compact || !tight) dismissed = false;
+    const hide = !compact || !tight || overlay || dismissed;
+    if (hide && document.activeElement === dismiss) focusEye();
+    notice.hidden = hide;
     const desired = compact && (rectWidth(view) <= 0 || rectHeight(view) <= 0 || tight || overlay);
     if (desired !== locked) {
       locked = desired;
@@ -121,29 +152,45 @@ export function mountCompactViewport(hud: HTMLElement, game: HTMLElement, option
     options.resizeGame();
   }
 
-  function measure() {
-    if (destroyed) return;
-    const view = visualRect();
-    const compact = compactOffice(rectWidth(view),rectHeight(view));
-    hud.classList.toggle("compact-office",compact);
-    if (!compact) {
-      viewportProperties.forEach(name => hud.style.removeProperty(name));
-      notice.hidden = true;
-      tight = false;
-      lock(view);
-      apply(null);
-      options.onSettled?.();
-      return;
+  function placeWarning(region: PlayRect, occupied: PlayRect[], safe: PlayRect | null) {
+    if (notice.hidden) return;
+    // Recheck the default centered text against every visible control.
+    // Calendar and attendance may be absent, hidden or off to one side.
+    for (const name of ["top","left","width","max-height"]) notice.style.removeProperty(name);
+    const focused = document.activeElement === dismiss;
+    dismiss.hidden = true;
+    const box = renderedRect(notice);
+    const obstacles = box && occupied.filter(control => intersectRect(box,control));
+    if (box && obstacles?.length) {
+      const bottom = Math.min(...obstacles.map(control => control.top)) - 6;
+      const above = { ...box, top: bottom - rectHeight(box), bottom };
+      if (above.top >= region.top && !occupied.some(control => intersectRect(above,control))) {
+        property(notice,"top",(above.top + above.bottom) / 2 - region.top);
+      } else {
+        // A long narrow gap can be the largest play area but unusable
+        // for text. Prefer a smaller, readable slot before covering actions.
+        const readable = (slot: PlayRect) => rectWidth(slot) >= 96 && rectHeight(slot) >= 96;
+        if (safe && !readable(safe)) safe = safePlayRect(region,occupied,96);
+        if (safe && readable(safe)) {
+          property(notice,"left",(safe.left + safe.right) / 2 - region.left);
+          property(notice,"top",(safe.top + safe.bottom) / 2 - region.top);
+          property(notice,"width",Math.min(220,rectWidth(safe)));
+          property(notice,"max-height",rectHeight(safe));
+        } else {
+          // Only explicit dismissal uncovers the actions. Walking stays paused.
+          dismiss.hidden = false;
+        }
+      }
     }
-    [view.left, view.top, rectWidth(view), rectHeight(view)].forEach((n,i) => property(hud,viewportProperties[i],n));
-    // CSS applies safe-area insets to the HUD itself. Intersect with the
-    // visual viewport (including a virtual keyboard/zoom) before measuring.
-    const region = intersectRect(view,renderedRect(hud) ?? view) ?? view;
-    const top = Math.max(region.top, ...[".hud-topbar",".settings-wrap"].flatMap(selector => {
-      const r = renderedRect(hud.querySelector<HTMLElement>(selector));
-      return r ? [r.bottom] : [];
-    }));
-    property(hud,"--compact-team-top",Math.max(0,Math.min(rectHeight(region)-44,top-region.top+8)));
+    // Browsers may blur the button while measuring the text without it.
+    // Never steal focus from another control or an opening dialog.
+    if (focused && (document.activeElement === dismiss || document.activeElement === document.body)) {
+      if (dismiss.hidden) focusEye();
+      else dismiss.focus({preventScroll:true});
+    }
+  }
+
+  function positionControls(view: PlayRect, region: PlayRect) {
     const hidden = hud.classList.contains("hud-hidden");
     const occupied = Array.from(hud.querySelectorAll<HTMLElement>(hidden ? ".hud-toggle-btn, .hud-interact-prompt" : controls))
       .flatMap(el => {
@@ -153,6 +200,37 @@ export function mountCompactViewport(hud: HTMLElement, game: HTMLElement, option
     const safe = safePlayRect(region,occupied);
     tight = !safe || rectWidth(safe) < 128 || rectHeight(safe) < 128;
     lock(view);
+    placeWarning(region,occupied,safe);
+    return safe;
+  }
+
+  function measure() {
+    if (destroyed) return;
+    const view = visualRect();
+    const compact = compactOffice(rectWidth(view),rectHeight(view));
+    hud.classList.toggle("compact-office",compact);
+    if (!compact) {
+      if (chat) chat.placeholder = chatHint;
+      viewportProperties.forEach(name => hud.style.removeProperty(name));
+      tight = false;
+      lock(view);
+      apply(null);
+      options.onSettled?.();
+      return;
+    }
+    [view.left, view.top, rectWidth(view), rectHeight(view)].forEach((n,i) => property(hud,viewportProperties[i],n));
+    // Preserve the send instruction when the bottom actions leave less
+    // space than the full hint needs. Changing the placeholder keeps drafts.
+    if (chat) chat.placeholder = chat.clientWidth < 250 ? "Chat (Enter to send)" : chatHint;
+    // CSS applies safe-area insets to the HUD itself. Intersect with the
+    // visual viewport (including a virtual keyboard/zoom) before measuring.
+    const region = intersectRect(view,renderedRect(hud) ?? view) ?? view;
+    const top = Math.max(region.top, ...[".hud-topbar",".settings-wrap"].flatMap(selector => {
+      const r = renderedRect(hud.querySelector<HTMLElement>(selector));
+      return r ? [r.bottom] : [];
+    }));
+    property(hud,"--compact-team-top",Math.max(0,Math.min(rectHeight(region)-44,top-region.top+8)));
+    const safe = positionControls(view,region);
     // Even a transient zero-size viewport never gives Phaser negative
     // dimensions or presents an offscreen walking surface as usable.
     apply(safe ?? { left: region.left, top: region.top, right: region.left + 1, bottom: region.top + 1 });
@@ -166,7 +244,27 @@ export function mountCompactViewport(hud: HTMLElement, game: HTMLElement, option
     if (destroyed || frame) return;
     frame = window.requestAnimationFrame(() => { frame = 0; measure(); });
   }
-  const resize = new ResizeObserver(schedule);
+  const resize = new ResizeObserver(entries => {
+    if (destroyed) return;
+    // The error and emote rows can wrap. Raise adjacent controls before
+    // paint, even on desktop where the play area needs no adjustment.
+    let dockChanged = false;
+    for (const { target } of entries) {
+      if (target.id === "hud-bl-stack") dockChanged = true;
+      if (target.classList.contains("hud-chat")) {
+        dockChanged = true;
+        property(hud,"--office-chat-height",Math.ceil(target.getBoundingClientRect().height));
+      }
+    }
+    // ResizeObserver runs after the animation callbacks. Position the
+    // warning with the new card bounds before this frame is painted.
+    // Game resizing stays in the coalesced frame outside the observer.
+    if (dockChanged && hud.classList.contains("compact-office")) {
+      const view = visualRect();
+      positionControls(view,intersectRect(view,renderedRect(hud) ?? view) ?? view);
+    }
+    schedule();
+  });
   const watched = new Set<HTMLElement>();
   const mutations = new MutationObserver(records => {
     if (records.some(r => r.type === "childList")) observeControls();
@@ -220,7 +318,9 @@ export function mountCompactViewport(hud: HTMLElement, game: HTMLElement, option
       viewport?.removeEventListener("scroll",changeViewport);
       hud.removeEventListener("click",lockAfterClick);
       hud.classList.remove("compact-office");
+      if (chat) chat.placeholder = chatHint;
       viewportProperties.forEach(name => hud.style.removeProperty(name));
+      hud.style.removeProperty("--office-chat-height");
       notice.remove();
       if (locked) options.onInputLock(false);
       apply(null);

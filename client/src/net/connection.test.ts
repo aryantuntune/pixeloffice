@@ -15,7 +15,7 @@ function room(sessionId: string) {
   let drop!: (code: number) => void;
   let error!: (code: number) => void;
   return {
-    sessionId, leave: vi.fn(), onMessage: vi.fn(),
+    sessionId, leave: vi.fn(), onMessage: vi.fn(), send: vi.fn(), connection: { isOpen: true },
     onLeave(callback: typeof drop) { drop = callback; },
     onError(callback: typeof error) { error = callback; },
     disconnect: (code = 1006) => drop(code), fail: () => error(123),
@@ -35,6 +35,32 @@ afterEach(() => {
 });
 
 describe("connection recovery", () => {
+  it("only hands chat to an open transport in its original room, without replay", async () => {
+    const first = room("first");
+    const second = room("second");
+    join.mockResolvedValueOnce(first).mockResolvedValueOnce(second);
+    const conn = new Connection({ baseDelayMs: 5 });
+    const send = (session = "first") => conn.trySend(session, "chat", { text: "draft" });
+    expect(send()).toBe(false);
+    await conn.connect(profile);
+    first.connection.isOpen = false;
+    expect(send()).toBe(false); // already closing before the leave event
+    expect(first.send).not.toHaveBeenCalled();
+    first.connection.isOpen = true;
+    first.send.mockImplementationOnce(() => { throw new Error("transport closed"); });
+    expect(send()).toBe(false);
+    first.disconnect();
+    expect(send()).toBe(false);
+    await vi.advanceTimersByTimeAsync(10);
+    expect(conn.connectionState).toBe("online");
+    expect(send()).toBe(false);
+    expect(second.send).not.toHaveBeenCalled();
+    expect(send("second")).toBe(true);
+    expect(second.send.mock.calls).toEqual([["chat", { text: "draft" }]]);
+    conn.close();
+    expect(send("second")).toBe(false);
+  });
+
   it("identifies only a numeric Colyseus auth refusal at initial join", () => {
     expect(isRejectedJoin({ code: ErrorCode.AUTH_FAILED })).toBe(true);
     expect(isRejectedJoin({ code: ErrorCode.MATCHMAKE_EXPIRED })).toBe(false);

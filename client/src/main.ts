@@ -73,7 +73,7 @@ import { ProfileEditor } from "./ui/profile";
 import { createHud, type HudHandle } from "./ui/hud";
 import { Toasts } from "./ui/toasts";
 import { createAdmin } from "./ui/admin";
-import { mountConnectionBanner } from "./ui/connection-banner";
+import { mountOfficeChat } from "./ui/office-chat";
 import { mountAttendance } from "./ui/attendance";
 import { mountCalendarConnect } from "./ui/calendar-connect";
 import { integrationPolicy, linkedHrForOfficeLogout, OfficeIntegrationWidgets } from "./integrations/office-integrations";
@@ -112,7 +112,6 @@ bottomLeftStack.id = "hud-bl-stack";
 hudRoot.appendChild(bottomLeftStack);
 
 const toasts = new Toasts(hudRoot);
-const banner = mountConnectionBanner(hudRoot);
 
 // Strip Calendar consent separately from the sign-in return before mounting the card.
 function consumeCalendarFragment(): boolean {
@@ -184,6 +183,7 @@ retryMap.addEventListener("click", () => void floorView?.show("retry"));
 hudRoot.appendChild(retryMap);
 
 const inputLocks = new OfficeInputLocks();
+const chat = mountOfficeChat(hudRoot, focused => inputLocks.set("chat", focused));
 const profileEditor = new ProfileEditor(
   open => inputLocks.set("profile", open),
   () => toasts.show("Your session ended. Unsaved profile edits were discarded."),
@@ -240,6 +240,7 @@ async function start(opts: JoinSubmission): Promise<void> {
   const previous = activeConn;
   activeConn = null;
   previous?.close();
+  chat.clear();
   integrationWidgets.dispose();
   const conn = new Connection();
   const attendanceReview = { required: false };
@@ -250,7 +251,7 @@ async function start(opts: JoinSubmission): Promise<void> {
     if (activeConn !== conn) return;
     activeConn = null;
     conn.close();
-    banner.setState("connecting");
+    chat.clear();
     floorSync.reset(false);
     teardown();
     login.recover(reason, opts.token, linkedHr);
@@ -259,11 +260,11 @@ async function start(opts: JoinSubmission): Promise<void> {
   conn.onState(state => {
     if (conn !== activeConn) return;
     if (state === "offline") return finish(conn.sessionExpired ? "expired" : conn.authRejected ? "rejected" : "interrupted");
-    banner.setState(state);
     if (state === "reconnecting") {
-      callPanel?.destroy();
-      callPanel = null;
-      integrationWidgets.dispose();
+      // No previous presence, actions or game input while waiting for a fresh
+      // office. Keep only the local draft and the suspended Studio workspace.
+      teardownSession();
+      chat.pause();
     }
   });
 
@@ -283,20 +284,10 @@ async function start(opts: JoinSubmission): Promise<void> {
   conn.onError(() => {
     if (conn === activeConn && conn.connectionState === "online") toasts.show("Office connection interrupted.", "broadcast");
   });
-  // Transient drops are handled by the banner (Reconnecting…). Do NOT show the
-  // login screen here — that is driven by the "offline" state above.
   conn.onLeave(() => {
     if (conn !== activeConn) return;
     studio.suspend();
-    integrationWidgets.dispose();
-    disposeAdmin();
-    profileEditor.endSession();
-    whiteboard?.destroy();
-    whiteboard = null;
     floorSync.disconnected();
-    floorView?.dispose();
-    retryMap.hidden = true;
-    if (!conn.sessionExpired) toasts.show("Connection lost — reconnecting…", "broadcast");
   });
 
   // Register the S2C bridge ONCE per Connection, here (not in boot). Connection
@@ -321,7 +312,9 @@ async function boot(
   // On a reconnect welcome the sessionId changed: tear down the old game/HUD
   // and rebuild from the authoritative welcome (rare path — clarity over micro-
   // optimization). Idempotent: clears stale avatars + store before re-seeding.
-  const enableStudio = studio.welcome(conn, token ? welcome.self.userId : null, welcome.canManageOffice);
+  const account = token ? welcome.self.userId : null;
+  chat.welcome(conn, account);
+  const enableStudio = studio.welcome(conn, account, welcome.canManageOffice);
   teardownSession();
 
   selfId = welcome.self.sessionId;
@@ -429,8 +422,6 @@ async function boot(
       conn.send(C2S.LEAVE_MEETING, { meetingId });
       if (!welcome.confirmsMeetingSeats) localStore.setMeetingSeat(meetingId, false);
     },
-    onSendChat: (text) => conn.send(C2S.CHAT, { text }),
-    onChatFocus: focused => inputLocks.set("chat", focused),
     onGameOpenChange: open => inputLocks.set("game", open),
     onLeaveGame: (gameId) => conn.send(C2S.LEAVE_GAME, { gameId }),
     onGameInput: (gameId, input, turnId) => conn.send(C2S.GAME_INPUT, { gameId, input, turnId }),
@@ -497,7 +488,11 @@ async function boot(
   // Emote bar docks beside the chat input (inside the HUD's chat region). It is
   // rebuilt with the HUD each session. We never echo locally — the bubble shows
   // when S2C.EMOTE comes back from the server (handled in the bridge).
-  emoteBar = mountEmoteBar(localHud.chatBar(), {
+  // Joining a transport alone cannot enable chat. Wait until this exact
+  // welcome owns the HUD, including when a previous boot finished late.
+  chat.ready(text => activeConn === conn && store === localStore &&
+    conn.trySend(welcome.self.sessionId, C2S.CHAT, { text }));
+  emoteBar = mountEmoteBar(chat.bar, {
     onEmote: (emote: Emote) => conn.send(C2S.EMOTE, { emote }),
   });
 
@@ -800,8 +795,7 @@ function teardownSession(): void {
   storeUnsubscribe?.();
   storeUnsubscribe = null;
   integrationWidgets.dispose();
-  // Per-session round widgets (emote bar lives inside the HUD's chat region, so
-  // destroy it before the HUD; the profile card + minimap are HUD-root siblings).
+  // Remove this room’s emotes without discarding the draft.
   emoteBar?.destroy();
   emoteBar = null;
   profileCard?.destroy();
