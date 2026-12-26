@@ -23,6 +23,71 @@ afterEach(() => {
 });
 
 describe("office entry", () => {
+  it("brings the guest field and its error back together when the visible area shrinks", async () => {
+    const viewport = Object.assign(new EventTarget(), { height: 844, offsetTop: 0, scale: 1 });
+    vi.stubGlobal("visualViewport", viewport);
+    const { parent, login, onSubmit } = mount(false);
+    await vi.waitFor(() => expect(parent.querySelector("form")).not.toBeNull());
+    const input = parent.querySelector("input")!;
+    const card = parent.querySelector<HTMLElement>(".login-card")!;
+    const field = input.parentElement!;
+    // jsdom does not lay out the scrollport. Exercise the same focus and
+    // viewport transitions with a field that fits in a scrolling card.
+    Object.defineProperties(card, { scrollHeight: { value: 550 }, clientHeight: { value: 220 } });
+    const reveal = field.scrollIntoView = vi.fn();
+    Object.assign(viewport, { height: 240, offsetTop: 16 });
+    viewport.dispatchEvent(new Event("resize"));
+    expect(parent.classList.contains("po-short-entry")).toBe(true);
+    expect(parent.style.getPropertyValue("--po-entry-height")).toBe("240px");
+    expect(parent.style.top).toBe("16px");
+    expect(document.activeElement).toBe(input);
+    expect(reveal).toHaveBeenCalledWith(expect.objectContaining({ block: "nearest" }));
+    reveal.mockClear();
+
+    input.value = "  ";
+    parent.querySelector("form")!.requestSubmit();
+    expect(onSubmit).not.toHaveBeenCalled();
+    expect(field.querySelector<HTMLElement>('[role="alert"]')?.hidden).toBe(false);
+    expect(reveal).toHaveBeenCalled();
+    expect(document.activeElement).toBe(input);
+    expect(computeAccessibleDescription(input)).toMatch(/display name/i);
+    reveal.mockClear();
+    viewport.scale = 2;
+    viewport.dispatchEvent(new Event("resize"));
+    expect(parent.classList.contains("po-short-entry")).toBe(false);
+    expect(parent.style.top).toBe("0px");
+    expect(reveal).not.toHaveBeenCalled();
+    login.hide();
+    viewport.scale = 1;
+    viewport.dispatchEvent(new Event("resize"));
+    expect(reveal).not.toHaveBeenCalled();
+    expect(parent.classList.contains("po-short-entry")).toBe(false);
+    login.recover("logout");
+    await vi.waitFor(() => expect(document.activeElement).toBe(input));
+    expect(parent.classList.contains("po-short-entry")).toBe(true);
+    login.hide();
+  });
+
+  it("keeps direct greytHR guidance focused on its office link after a resize", async () => {
+    const viewport = Object.assign(new EventTarget(), { height: 568, offsetTop: 0, scale: 1 });
+    vi.stubGlobal("visualViewport", viewport);
+    const { parent, login, onSubmit, request } = mount(true, true);
+    await vi.waitFor(() => expect(parent.querySelector('[role="status"]')?.textContent).toMatch(/office managers/i));
+    const link = parent.querySelector<HTMLAnchorElement>('a[href="/app"]')!;
+    parent.querySelectorAll("a").forEach(anchor => expect(anchor.getAttribute("tabindex")).toBe("0"));
+    const card = parent.querySelector<HTMLElement>(".login-card")!;
+    Object.defineProperties(card, { scrollHeight: { value: 256 }, clientHeight: { value: 150 } });
+    const reveal = link.scrollIntoView = vi.fn();
+    viewport.height = 170;
+    viewport.dispatchEvent(new Event("resize"));
+    expect(document.activeElement).toBe(link);
+    expect(reveal).toHaveBeenCalledWith(expect.objectContaining({ block: "nearest" }));
+    expect(parent.querySelector("form, input, button")).toBeNull();
+    expect(onSubmit).not.toHaveBeenCalled();
+    expect(request).toHaveBeenCalledTimes(1);
+    login.hide();
+  });
+
   it("keeps the sign-in notice and associates a blank-name error with the focused input until corrected", async () => {
     const { parent, onSubmit, login } = mount(false);
     await vi.waitFor(() => expect(parent.querySelector("form")).not.toBeNull());
