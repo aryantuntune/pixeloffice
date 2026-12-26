@@ -14,6 +14,8 @@ import { MemoryLayoutStore } from "../../maps/memory-layout-store";
 import { PostgresLayoutStore, LAYOUT_TRANSACTION_LOCK } from "../../maps/postgres-layout-store";
 import { prepareObservedOwnRegistration } from "./office-registration-observation";
 import { prepareStrictOfficeRegistration, type StrictOfficeRegistration } from "./strict-office-registration";
+import { prepareOfficeProcessOwnership } from "./office-process-ownership";
+import { OfficeAuthority } from "./office-authority.service";
 import { testPostgresConfig } from "../../persistence/postgres-test-config";
 import { companyId } from "../company/identity";
 import { prepareBoundOfficeAuthorityStorage } from "./bound-office-authority-storage";
@@ -1161,6 +1163,205 @@ describe.skipIf(!url)("dedicated real PostgreSQL 16 bound office authority stora
         }
         expect(await countRegistrations()).toBe(0);
       }, 20000);
+
+      describe("private process ownership on the exact strict binding", () => {
+        async function managed() {
+          let mono = 1000;
+          const options = { ...expected, roles: { ...expected.roles }, monotonicNow: () => mono };
+          const binding = await prepareBoundOfficeAuthorityStorage(database, options);
+          const registration = await strict(binding, own());
+          function reserve() { return prepareOfficeProcessOwnership(binding, registration); }
+          async function open() {
+            const lifetime = reserve();
+            // Test-only observation of the receiver of the real empty refresh.
+            // There is no production accessor for a usable authority.
+            const spy = vi.spyOn(OfficeAuthority.prototype, "refresh");
+            try {
+              expect(await lifetime.start()).toBe(true);
+              return { lifetime, authority: spy.mock.contexts.at(-1) as OfficeAuthority };
+            } finally { spy.mockRestore(); }
+          }
+          return { binding, registration, options, reserve, open, advance: (ms: number) => { mono += ms; } };
+        }
+
+        it("claims one genuine committed owner, fences retained repository references and bootstraps an actual empty subject read", async () => {
+          const f = await managed(), other = await prepareBoundOfficeAuthorityStorage(database, expected);
+          const retained = f.binding.repository.read;
+          const seen = await watchNextCheckout();
+          try {
+            expect(() => prepareOfficeProcessOwnership({ ...f.binding }, f.registration)).toThrow(generic);
+            expect(() => prepareOfficeProcessOwnership(f.binding, { ...f.registration })).toThrow(generic);
+            expect(() => prepareOfficeProcessOwnership(other, f.registration)).toThrow(generic);
+            // No policy can be supplied at claim time or swapped after binding.
+            f.options.issuer = "https://other.example.test";
+            f.options.roles.company = () => "member";
+            f.options.monotonicNow = () => Number.NaN;
+            const { lifetime, authority } = await f.open();
+            expect(() => f.reserve()).toThrow(generic);
+            await expect(retained(member)).rejects.toThrow(generic);
+            await expect(f.binding.repository.recordVerifiedAdmission(member)).rejects.toThrow(generic);
+            await expect(f.registration.releaseNeverExposed()).rejects.toThrow(generic);
+            expect(seen.statements.filter(registryRead)).toHaveLength(1);
+            expect(seen.statements.filter(sql => sql.includes("subject = ANY"))).toHaveLength(1);
+            expect(seen.statements.filter(sql => sql === "COMMIT")).toHaveLength(2);
+            expect(seen.statements.some(sql => /^(INSERT|UPDATE|DELETE)/.test(sql))).toBe(false);
+            const actor = await authority.prepareVerifiedCompanyAdmission(owner);
+            expect(actor).toMatchObject({ kind: "admitted", stamp: { role: "superadmin" } });
+            expect(lifetime.ready).toBe(true);
+            lifetime.close(); lifetime.close();
+            await expect(retained(member)).rejects.toThrow(generic);
+            await f.registration.releaseNeverExposed();
+            expect(await countRegistrations()).toBe(0);
+          } finally { seen.restore(); f.binding.close(); other.close(); }
+        }, 20000);
+
+        it("refuses managed ownership after actual ordinary subject use both in flight and settled", async () => {
+          const f = await managed(), entered = deferred<void>(), held = deferred<void>();
+          const seen = await watchNextCheckout(async sql => {
+            if (sql.startsWith("SELECT subject, enabled")) { entered.resolve(); await held.promise; }
+          });
+          const read = f.binding.repository.read(member);
+          try {
+            await Promise.race([entered.promise, read.then(() => { throw Error("Expected held private read"); })]);
+            expect(f.reserve).toThrow(generic);
+            held.resolve(); await read;
+            expect(f.reserve).toThrow(generic);
+            await f.registration.releaseNeverExposed();
+          } finally { held.resolve(); await read.catch(() => {}); seen.restore(); f.binding.close(); }
+        }, 20000);
+
+        it("refuses initial managed observation under a real layout lock and preserves the exact cleanup capability", async () => {
+          const f = await managed(), lifetime = f.reserve(), locker = await actualCheckout()();
+          try {
+            await locker.query("BEGIN");
+            await locker.query("SELECT pg_catalog.pg_advisory_xact_lock($1)", [LAYOUT_TRANSACTION_LOCK]);
+            expect(await lifetime.start()).toBe(false);
+            expect(f.registration.state).toBe("stopping");
+            await locker.query("ROLLBACK");
+            expect(await lifetime.start()).toBe(false);
+            expect(await countRegistrations()).toBe(1);
+            await f.registration.releaseNeverExposed();
+            expect(await countRegistrations()).toBe(0);
+          } finally { locker.release(true); lifetime.close(); f.binding.close(); }
+        }, 20000);
+
+        it("retires the managed lifetime after a second real process registers and preserves that unrelated token", async () => {
+          const f = await managed(), { lifetime, authority } = await f.open();
+          const original = await onlySyntheticToken(), sibling = await layouts();
+          try {
+            const others = (await tokens()).filter(token => token !== original);
+            expect(others).toHaveLength(1);
+            expect(await f.registration.witness.observe()).toBe("lost");
+            expect(lifetime.ready).toBe(false);
+            expect(await authority.refresh()).toBe(false);
+            expect(f.registration.state).toBe("stopping");
+            await f.registration.releaseNeverExposed();
+            expect(await tokens()).toEqual(others);
+          } finally { lifetime.close(); f.binding.close(); await drain(sibling); }
+        }, 20000);
+
+        it("requires a stopped owner and a quiescent real subject checkout before exact never-exposed removal", async () => {
+          const f = await managed(), { lifetime, authority } = await f.open();
+          const entered = deferred<void>(), held = deferred<void>();
+          const seen = await watchNextCheckout(async sql => {
+            if (sql.includes("subject = ANY")) { entered.resolve(); await held.promise; }
+          });
+          const pending = authority.refresh();
+          try {
+            await Promise.race([entered.promise, pending.then(() => { throw Error("Expected held subject read"); })]);
+            lifetime.close();
+            await expect(f.registration.releaseNeverExposed()).rejects.toThrow(generic);
+            expect(f.registration.state).toBe("stopping");
+            held.resolve();
+            expect(await pending).toBe(false);
+            expect(seen.statements).not.toContain("COMMIT");
+            seen.restore();
+            await f.registration.releaseNeverExposed();
+            expect(await countRegistrations()).toBe(0);
+          } finally { held.resolve(); await pending.catch(() => {}); seen.restore(); lifetime.close(); f.binding.close(); }
+        }, 20000);
+
+        async function admit(authority: OfficeAuthority, subject: string) {
+          const receipt = await authority.prepareVerifiedCompanyAdmission(subject);
+          if (receipt.kind !== "admitted") throw Error("Missing synthetic admission");
+          return { sub: subject, role: receipt.stamp.role, exp: Math.floor(Date.now() / 1000) + 3600,
+            officeRevision: receipt.stamp.officeRevision, officeLoginId: receipt.stamp.officeLoginId };
+        }
+
+        it("preserves registration when a real committed access change loses acknowledgement during synchronous retirement", async () => {
+          const f = await managed(), { lifetime, authority } = await f.open();
+          const original = await onlySyntheticToken();
+          const subject = companyId(issuer, "managed-retirement");
+          try {
+            const actor = await admit(authority, owner), target = await admit(authority, subject);
+            const retired = vi.fn(lifetime.close);
+            expect((await authority.acquire(target, retired)).kind).toBe("authorized");
+            expect(await authority.change(actor, subject, target.officeRevision, false)).toEqual({ kind: "unavailable" });
+            expect(retired).toHaveBeenCalledOnce();
+            expect(lifetime.ready).toBe(false);
+            expect((await database.query("SELECT enabled FROM office_subject_authority WHERE subject=$1", [subject])).rows)
+              .toEqual([{ enabled: false }]);
+            await expect(f.registration.releaseNeverExposed()).rejects.toThrow(generic);
+            expect(await tokens()).toEqual([original]);
+            await cleanupExact(original);
+          } finally { lifetime.close(); f.binding.close(); }
+        }, 20000);
+
+        async function expireDuring(stage: "admission" | "change" | "insert" | "commit") {
+          const f = await managed(), { lifetime, authority } = await f.open();
+          const subject = companyId(issuer, "managed-" + stage);
+          const original = await onlySyntheticToken();
+          const session = await admit(authority, owner);
+          const initial = stage === "change" ? await admit(authority, subject) : undefined;
+          // Refresh subject health eight seconds into the process proof.
+          // The transaction and subject health both have time remaining at
+          // the instant the independent ten-second ownership proof expires.
+          f.advance(8000);
+          expect(await authority.refresh()).toBe(true);
+          const entered = deferred<void>(), held = deferred<void>();
+          let reads = 0;
+          const seen = await watchNextCheckout(async sql => {
+            if (sql.startsWith("SELECT subject, enabled")) reads++;
+            if ((stage === "admission" && reads === 1) || (stage === "change" && reads === 2) ||
+                (stage === "insert" && sql.startsWith("INSERT INTO office_subject_authority")) ||
+                (stage === "commit" && sql === "COMMIT")) {
+              entered.resolve(); await held.promise;
+            }
+          });
+          const pending = initial ? authority.change(session, subject, initial.officeRevision, false) :
+            authority.prepareVerifiedCompanyAdmission(subject);
+          try {
+            await Promise.race([entered.promise, pending.then(() => { throw Error("Expected held managed receipt"); })]);
+            f.advance(2000);
+            // No status poll or timer drives retirement. The executor must
+            // observe the expired proof when the held receipt arrives.
+            held.resolve();
+            expect(await pending).toEqual({ kind: "unavailable" });
+            expect(lifetime.ready).toBe(false);
+            expect(await authority.prepareVerifiedCompanyAdmission(subject)).toEqual({ kind: "unavailable" });
+            const sent = seen.statements;
+            expect(sent.filter(sql => sql.startsWith("INSERT INTO office_subject_authority"))).toHaveLength(
+              stage === "commit" || stage === "insert" ? 1 : 0);
+            expect(sent.filter(sql => sql.startsWith("UPDATE office_subject_authority"))).toHaveLength(0);
+            expect(sent.filter(sql => sql === "COMMIT")).toHaveLength(stage === "commit" ? 1 : 0);
+            seen.restore();
+            const actual = await database.query("SELECT enabled FROM office_subject_authority WHERE subject=$1", [subject]);
+            expect(actual.rows).toEqual(stage === "commit" || stage === "change" ? [{ enabled: true }] : []);
+            if (stage === "commit") {
+              await expect(f.registration.releaseNeverExposed()).rejects.toThrow(generic);
+              expect(await tokens()).toEqual([original]);
+              await cleanupExact(original); // verified disposable fixture only
+            } else {
+              await f.registration.releaseNeverExposed();
+            }
+            expect(await countRegistrations()).toBe(0);
+          } finally { held.resolve(); await pending.catch(() => {}); seen.restore(); lifetime.close(); f.binding.close(); }
+        }
+        it("does not dispatch a managed INSERT after the actual locked admission read crosses ownership expiry", () => expireDuring("admission"), 20000);
+        it("does not dispatch a managed UPDATE after the actual target read crosses ownership expiry", () => expireDuring("change"), 20000);
+        it("does not dispatch a managed COMMIT after an actual insert crosses ownership expiry", () => expireDuring("insert"), 20000);
+        it("never adopts or replays a late real managed mutation COMMIT and keeps exact removal ineligible", () => expireDuring("commit"), 20000);
+      });
     });
   });
 });

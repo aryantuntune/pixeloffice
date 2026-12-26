@@ -387,6 +387,87 @@ describe("bounded original-pool checkout and transaction ownership", () => {
 });
 
 
+describe("managed guard on the original bounded driver", () => {
+  const insert = "INSERT INTO office_subject_authority", update = "UPDATE office_subject_authority";
+  const guards = () => ({ sample: () => ({ wall: 1000, mono: 1000 }), failed: vi.fn() });
+  const response = (sql: string) => qresult([], sql.split(" ")[0]);
+
+  it.each([insert, update, "COMMIT"])("cannot dispatch %s if the final managed clock synchronously closes the executor", async target => {
+    let arming = false, armed = false, closed = 0;
+    const client = new FakeClient(async sql => response(sql));
+    const driver = new BoundedTransactions(async () => client, () => 1000);
+    // Trigger on the sample immediately AFTER the last status check,
+    // inside the actual guarded dispatch microtask.
+    client.getTransactionStatus = () => { if (arming) armed = true; return client.status; };
+    const managed = guards();
+    managed.sample = () => {
+      if (armed) { armed = arming = false; closed++; driver.close(); }
+      return { wall: 1000, mono: 1000 };
+    };
+    await expect(driver.run(false, async db => {
+      if (target !== "COMMIT") { arming = true; await db.query(target); }
+      return true;
+    }, () => { arming = true; }, managed)).rejects.toThrow(generic);
+    expect(closed).toBe(1);
+    expect(client.statements).not.toContain(target);
+    expect(client.statements).not.toContain("COMMIT");
+    expect(client.releases).toEqual([true]);
+    expect(managed.failed.mock.calls).toEqual([[false]]);
+  });
+
+  it.each(["receipt", "release"] as const)("rejects adoption on reentrant retirement at the final %s", async stage => {
+    const client = new FakeClient(async sql => response(sql));
+    const driver = new BoundedTransactions(async () => client, () => 1000);
+    let closing = false;
+    const managed = guards();
+    if (stage === "receipt") {
+      client.afterQuery = sql => { if (sql === "COMMIT") closing = true; };
+      managed.sample = () => { if (closing) driver.close(); return { wall: 1000, mono: 1000 }; };
+    } else {
+      const release = client.release.bind(client);
+      client.release = destroy => { release(destroy); driver.close(); };
+    }
+    await expect(driver.run(false, async db => db.query(insert), undefined, managed)).rejects.toThrow(generic);
+    expect(client.statements.filter(s => s === insert)).toHaveLength(1);
+    expect(client.statements.filter(s => s === "COMMIT")).toHaveLength(1);
+    expect(client.releases).toHaveLength(1);
+    expect(managed.failed.mock.calls).toEqual([[true]]);
+  });
+
+  it.each(["checkout", "identity", "lock", "mutation", "commit"] as const)(
+    "visible timeout while holding %s cannot prove driver quiescence or permit later SQL", async stage => {
+      vi.useFakeTimers();
+      const entered = deferred<void>(), held = deferred<void>();
+      async function pause() { entered.resolve(); await held.promise; }
+      const client = new FakeClient(async sql => {
+        if (sql === ({ checkout: "", identity: "SELECT identity", lock: "SELECT lock", mutation: insert, commit: "COMMIT" })[stage]) {
+          await pause();
+        }
+        return response(sql);
+      });
+      const managed = guards();
+      const driver = new BoundedTransactions(async () => {
+        if (stage === "checkout") await pause();
+        return client;
+      }, () => 1000, { budgetMs: 100 });
+      const operation = driver.run(false, async db => {
+        await db.query("SELECT identity"); await db.query("SELECT lock");
+        return db.query(insert);
+      }, undefined, managed);
+      const rejected = expect(operation).rejects.toThrow(generic);
+      await entered.promise;
+      const sent = [...client.statements];
+      await vi.advanceTimersByTimeAsync(100); await rejected;
+      expect(driver.quiescent).toBe(false);
+      expect(managed.failed.mock.calls).toEqual([[stage === "commit"]]);
+      held.resolve(); await vi.advanceTimersByTimeAsync(0);
+      expect(driver.quiescent).toBe(true);
+      expect(client.statements).toEqual(sent);
+      expect(client.releases).toEqual([true]);
+      driver.close();
+    });
+});
+
 describe("strict shared user catalog parser preserves valid legacy, restricted and ready receipts", () => {
   function actualEvidence(row: unknown, progress: unknown = { rows: [{ ready: true }] }) {
     const query = vi.fn().mockResolvedValueOnce({ rows: [row] }).mockResolvedValueOnce(progress);

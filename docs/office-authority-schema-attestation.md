@@ -256,8 +256,7 @@ settle, uses the same still-open original binding and lock, rechecks pinned
 registry/database and exact qualified one-row DELETE and confirmed COMMIT.
 A replacement, absent token, missing privilege, unavailable or uncertain
 release is terminal, never a retry or unpinned delete; unrelated UUIDs
-remain untouched. Future live-transport verified drain and authority
-heartbeat/expiry/admission/operation fences must be independently reviewed
-before any activation. No runtime wiring, new scheduler, migrations,
-provider calls, credential handling or live-session activation in this
-slice.
+remain untouched. A later private [managed claim](office-authority.md#process-ownership-before-admission-unwired)
+also requires verified subject-work quiescence before release. Live
+transport drain and admission remain separate review gates. No production
+scheduler, migration, provider or live-session activation is enabled.

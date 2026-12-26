@@ -88,6 +88,16 @@ const required = new Map([
     "does not adopt or automatically remove a real strict committed registration whose receipt is late",
     "strict exact never-exposed release preserves unrelated actual registration and refuses missing own token",
     "never repeats a real exact strict removal after its committed receipt crosses the deadline",
+    "claims one genuine committed owner, fences retained repository references and bootstraps an actual empty subject read",
+    "refuses managed ownership after actual ordinary subject use both in flight and settled",
+    "refuses initial managed observation under a real layout lock and preserves the exact cleanup capability",
+    "retires the managed lifetime after a second real process registers and preserves that unrelated token",
+    "requires a stopped owner and a quiescent real subject checkout before exact never-exposed removal",
+    "preserves registration when a real committed access change loses acknowledgement during synchronous retirement",
+    "does not dispatch a managed INSERT after the actual locked admission read crosses ownership expiry",
+    "does not dispatch a managed UPDATE after the actual target read crosses ownership expiry",
+    "does not dispatch a managed COMMIT after an actual insert crosses ownership expiry",
+    "never adopts or replays a late real managed mutation COMMIT and keeps exact removal ineligible",
   ]],
   ["src/auth/calendar/owned-calendar-grants.postgres.test.ts", [
     "installs both reviewed migrations while preserving the unchanged exact authority schema attestation",
@@ -144,7 +154,7 @@ export function verifyPostgresReport(report) {
     const minimum = path.endsWith("/office-authority-schema.postgres.test.ts") ? 20 :
       path.endsWith("/owned-calendar-grants.postgres.test.ts") ? 9 :
       path.endsWith("/owned-calendar-grant-schema.postgres.test.ts") ? 20 :
-      path.endsWith("/bound-office-authority-storage.postgres.test.ts") ? 49 : 1;
+      path.endsWith("/bound-office-authority-storage.postgres.test.ts") ? 59 : 1;
     const exact = path.endsWith("/owned-calendar-grant-schema.postgres.test.ts") || path.endsWith("/owned-calendar-grants.postgres.test.ts") ||
       path.endsWith("/bound-office-authority-storage.postgres.test.ts") || path === "src/deployment/runtime-readiness.postgres.test.ts";
     if (!Array.isArray(cases) || cases.length < minimum || cases.some(result => result.status !== "passed") ||

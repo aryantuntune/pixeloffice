@@ -24,6 +24,10 @@ export interface StrictRegistrationConnection {
   readonly schema: string;
   readonly namespace: string;
   current(): boolean;
+  /** An optional later managed claim must stop before explicit removal.
+   * It alone knows about outstanding subject work and uncertain outcomes. */
+  retire?(): void;
+  canRelease?(): boolean;
   /** Exact original DB identity before/after work, synchronous dispatch
    * guard, and positive acknowledgement only after confirmed COMMIT. */
   run<T>(readOnly: boolean, current: () => boolean, work: (db: StrictLayoutQueries) => Promise<T>): Promise<T>;
@@ -78,7 +82,8 @@ function confirmedHandle(connection: StrictRegistrationConnection, local: Strict
   }, local, receipt);
   let observing: Promise<RegistrationObservation> | undefined;
   const witness: ObservedOwnRegistration = Object.freeze({
-    locallyOwned: observed.locallyOwned, close: observed.close,
+    locallyOwned: observed.locallyOwned,
+    close() { observed.close(); connection.retire?.(); },
     observe(): Promise<RegistrationObservation> {
       if (!observed.locallyOwned()) return Promise.resolve("lost");
       if (observing) return Promise.resolve("busy");
@@ -92,6 +97,7 @@ function confirmedHandle(connection: StrictRegistrationConnection, local: Strict
   const stop = () => { local.stop(); witness.close(); };
   function releaseNeverExposed(): Promise<void> {
     if (releasing) return releasing;
+    if (connection.canRelease && !connection.canRelease()) return Promise.reject(unavailable());
     if (!local.beginRelease()) return Promise.reject(unavailable());
     witness.close();
     const pendingObservation = observing;

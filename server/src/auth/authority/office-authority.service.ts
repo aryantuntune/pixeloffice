@@ -56,6 +56,15 @@ interface Tracked {
   active: boolean;
 }
 
+/** The coordinator can inspect actual subject health and quiescence without
+ * calling back through ready or holding any authority or login credentials. */
+export interface ManagedAuthorityGuard {
+  attach(state: { healthyUntil(): number; idle(): boolean }): void;
+  sample(): AuthorityTime;
+  retire(): void;
+  unconfirmedCommit(): void;
+}
+
 interface Options {
   repository: OfficeAuthorityRepository;
   issuer: string;
@@ -66,6 +75,7 @@ interface Options {
   leaseMs?: number;
   maxLeases?: number;
   maxReads?: number;
+  managed?: ManagedAuthorityGuard;
 }
 
 /** Single-process coordination for already verified session ownership. DB
@@ -75,6 +85,7 @@ export class OfficeAuthority {
   private readonly roles: Pick<RolePolicy, "company">;
   private readonly prefix: string;
   private readonly clock: () => AuthorityTime;
+  private readonly managed?: ManagedAuthorityGuard;
   private readonly leaseMs: number;
   private readonly maxLeases: number;
   private readonly maxReads: number;
@@ -97,7 +108,8 @@ export class OfficeAuthority {
     this.repository = options.repository;
     this.roles = options.roles;
     this.prefix = "oidc:" + Buffer.from(options.issuer).toString("base64url") + ".";
-    this.clock = authorityClock(options.now, options.monotonicNow);
+    this.managed = options.managed;
+    this.clock = this.managed?.sample ?? authorityClock(options.now, options.monotonicNow);
     this.leaseMs = options.leaseMs ?? 10_000;
     this.maxLeases = options.maxLeases ?? 4096;
     this.maxReads = options.maxReads ?? 64;
@@ -106,6 +118,14 @@ export class OfficeAuthority {
         !Number.isSafeInteger(this.maxReads) || this.maxReads <= 0 || this.maxReads > 64) {
       throw new Error("Invalid office authority limits");
     }
+    this.managed?.attach({
+      healthyUntil: () => this.healthyUntil,
+      idle: () => !this.changing && !this.refreshing && this.readCount === 0,
+    });
+  }
+
+  private processCurrent(): boolean {
+    return !this.managed || (Number.isFinite(this.clock().mono) && !this.closed);
   }
 
   private validSubject(subject: string): boolean {
@@ -162,7 +182,8 @@ export class OfficeAuthority {
   }
 
   companyHandoffCurrent(key: OfficeHandoffFence, subject: string): boolean {
-    const state = this.handoffs.get(key), { mono } = this.clock();
+    const { mono } = this.clock();
+    const state = this.handoffs.get(key);
     return this.healthyAt(mono) && !this.changing && !!state && state.subject === subject &&
       state.epoch === this.handoffEpoch && mono < state.deadline;
   }
@@ -173,7 +194,14 @@ export class OfficeAuthority {
     if (!lease.active) return false;
     const s = lease.session, { wall: now, mono } = this.clock();
     if (!this.closed && now < s.expiresAt && mono < lease.until &&
-        mono < this.healthyUntil && this.role(s.subject) === s.role) return true;
+        mono < this.healthyUntil && this.role(s.subject) === s.role) {
+      if (!this.managed) return true;
+      // The role callback may release this lease, close the binding or
+      // cross any of the signed, subject or process deadlines.
+      const after = this.clock();
+      if (lease.active && !this.closed && after.wall < s.expiresAt &&
+          after.mono < lease.until && after.mono < this.healthyUntil) return true;
+    }
     // Once observed stale, expired, or role-incompatible, the lease is
     // irrevocably retired; a later read or callback cannot resurrect it.
     this.retire(lease, true);
@@ -225,6 +253,7 @@ export class OfficeAuthority {
   }
 
   private failClosed(): void {
+    if (this.managed && !this.closed) { this.managed.retire(); return; }
     ++this.epoch;
     ++this.handoffEpoch;
     this.healthyUntil = 0;
@@ -232,13 +261,15 @@ export class OfficeAuthority {
   }
 
   private startRead(): number | undefined {
-    if (this.closed || this.changing || !Number.isFinite(this.clock().mono) || this.readCount >= this.maxReads) return;
+    if (this.closed || this.changing) return;
+    if (!Number.isFinite(this.clock().mono) || this.closed || this.changing || this.readCount >= this.maxReads) return;
     ++this.readCount;
     return this.epoch;
   }
 
   private readCurrent(epoch: number): boolean {
-    return !this.closed && !this.changing && Number.isFinite(this.clock().mono) && epoch === this.epoch;
+    if (this.closed || this.changing) return false;
+    return Number.isFinite(this.clock().mono) && !this.closed && !this.changing && epoch === this.epoch;
   }
 
   private renewedHealth(): void {
@@ -254,6 +285,7 @@ export class OfficeAuthority {
   /** Verified provider admission is still required on EVERY sign-in. Merely
    * reading an enabled durable subject is never a new authentication. */
   async prepareVerifiedCompanyAdmission(subject: string, handoff?: OfficeHandoffFence): Promise<OfficeAdmission> {
+    if (!this.processCurrent()) return { kind: "unavailable" };
     if (!this.validSubject(subject)) return { kind: "denied" };
     if (handoff) {
       const state = this.handoffs.get(handoff);
@@ -262,14 +294,19 @@ export class OfficeAuthority {
     }
     const fence = this.startRead();
     if (fence === undefined) return { kind: "unavailable" };
+    let recorded = false;
     try {
       const access = await this.repository.recordVerifiedAdmission(subject);
+      recorded = true;
       this.checkRecord(access, subject);
       if (!this.readCurrent(fence)) return { kind: "unavailable" };
       if (!this.reconcile(subject, access) || !this.readCurrent(fence)) return { kind: "unavailable" };
       this.renewedHealth();
       if (handoff && !this.companyHandoffCurrent(handoff, subject)) return { kind: "unavailable" };
       const role = this.role(subject);
+      if (this.managed && (!this.readCurrent(fence) || (handoff && !this.companyHandoffCurrent(handoff, subject)))) {
+        return { kind: "unavailable" };
+      }
       if (!access.enabled || !role) return { kind: "denied" };
       return { kind: "admitted", stamp: Object.freeze({
         subject, role, officeRevision: access.revision,
@@ -278,14 +315,21 @@ export class OfficeAuthority {
     } catch {
       if (this.readCurrent(fence)) this.failClosed();
       return { kind: "unavailable" };
-    } finally { --this.readCount; }
+    } finally {
+      // Admission may have enrolled a subject. A final role or retirement
+      // callback can still withdraw the result after the executor returned.
+      if (recorded && this.closed) this.managed?.unconfirmedCommit();
+      --this.readCount;
+    }
   }
 
   /** A fresh durable read for each authenticated admission; use the returned
    * bounded lease only on the initiating live operation/socket and release it
    * on completion/close. Do not cache an authorization decision in a profile. */
   async acquire(verified: VerifiedOfficeSession, onRetire?: () => void): Promise<OfficeAuthorization> {
+    if (!this.processCurrent()) return { kind: "unavailable" };
     const session = this.session(verified);
+    if (!this.processCurrent()) return { kind: "unavailable" };
     if (!session) return { kind: "denied" };
     this.prune();
     if (this.leases.size + this.readCount >= this.maxLeases) return { kind: "unavailable" };
@@ -300,7 +344,12 @@ export class OfficeAuthority {
       const { wall: now, mono } = this.clock();
       if (!access?.enabled || access.revision !== session.officeRevision ||
           now >= session.expiresAt || mono >= session.expiresMono ||
-          this.role(session.subject) !== session.role) return { kind: "denied" };
+          this.role(session.subject) !== session.role) return { kind: this.processCurrent() ? "denied" : "unavailable" };
+      if (this.managed) {
+        const after = this.clock();
+        if (this.closed || this.changing || this.epoch !== fence || after.mono >= this.healthyUntil) return { kind: "unavailable" };
+        if (after.wall >= session.expiresAt || after.mono >= session.expiresMono) return { kind: "denied" };
+      }
       if (this.leases.size >= this.maxLeases || mono >= this.healthyUntil) return { kind: "unavailable" };
       const tracked: Tracked = {
         session, onRetire, active: true, expiresMono: session.expiresMono,
@@ -340,6 +389,9 @@ export class OfficeAuthority {
    * one bounded batch. A late refresh never renews a released or retired lease. */
   async refresh(): Promise<boolean> {
     this.prune();
+    // A local collision may retain existing managed health only. Never
+    // renew or report a healthy bootstrap without the first durable read.
+    if (this.managed && (this.refreshing || this.changing || this.readCount >= this.maxReads)) return this.ready;
     if (this.refreshing) return false;
     const fence = this.startRead();
     if (fence === undefined) return false;
@@ -366,11 +418,19 @@ export class OfficeAuthority {
         const { wall: now, mono } = this.clock();
         if (!row?.enabled || row.revision !== s.officeRevision || now >= s.expiresAt ||
             mono >= tracked.until || this.role(s.subject) !== s.role) this.retire(tracked, true);
-        else tracked.until = Math.min(this.healthyUntil, tracked.expiresMono);
+        else {
+          if (this.managed) {
+            const after = this.clock();
+            if (this.closed || this.changing || this.epoch !== fence) return false;
+            if (!tracked.active) continue;
+            if (after.mono >= tracked.until || after.wall >= s.expiresAt) { this.retire(tracked, true); continue; }
+          }
+          tracked.until = Math.min(this.healthyUntil, tracked.expiresMono);
+        }
       }
       // A callback for the last snapshot entry can synchronously close this
       // authority or start an owner change. Never confirm that stale refresh.
-      return this.readCurrent(fence) && this.ready;
+      return this.readCurrent(fence) && this.ready && (!this.managed || (this.epoch === fence && !this.changing));
     } catch {
       if (this.readCurrent(fence)) this.failClosed();
       return false;
@@ -385,22 +445,26 @@ export class OfficeAuthority {
     // A known local clock fault must block mutation before storage receives it.
     if (this.closed || this.changing || !Number.isFinite(this.clock().mono)) return { kind: "unavailable" };
     const actor = this.session(verified);
+    if (!this.processCurrent()) return { kind: "unavailable" };
     if (!actor || actor.role !== "superadmin" || !this.validSubject(target) || actor.subject === target ||
         (expectedRevision !== null && !authorityRevision(expectedRevision)) || typeof enabled !== "boolean") {
       return { kind: "denied" };
     }
     const time = this.clock();
-    if (!Number.isFinite(time.mono)) return { kind: "unavailable" };
+    if (!Number.isFinite(time.mono) || (this.managed && (this.closed || this.changing))) return { kind: "unavailable" };
     if (time.wall >= actor.expiresAt || time.mono >= actor.expiresMono) return { kind: "denied" };
     this.changing = true;
     ++this.handoffEpoch;
     const fence = ++this.epoch;
+    let changed = false;
     try {
       const result = await this.repository.change({
         actor: { subject: actor.subject, revision: actor.officeRevision, expiresAt: actor.expiresAt,
           expiresMono: actor.expiresMono },
         target, expectedRevision, enabled,
       });
+      changed = result.kind === "changed";
+      if (!this.processCurrent()) return { kind: "unavailable" };
       if (result.kind === "changed" || result.kind === "unchanged") {
         this.checkRecord(result.access, target);
         if (result.access.enabled !== enabled || (expectedRevision !== null &&
@@ -428,17 +492,24 @@ export class OfficeAuthority {
       // An independent failure while this transaction was pending must not be
       // undone by its successful reply. A future fresh read restores health.
       if (!this.closed && fence === this.epoch) this.renewedHealth();
-      return this.closed ? { kind: "unavailable" } : result;
+      return !this.processCurrent() || this.closed ? { kind: "unavailable" } : result;
     } catch {
       // Commit may have succeeded. Do not claim failure or retry the write;
       // deny live leases until fresh durable reads reconcile current authority.
       this.failClosed();
       return { kind: "unavailable" };
-    } finally { this.changing = false; }
+    } finally {
+      // Keep cleanup fenced until the last synchronous retirement callback
+      // has completed and this change can actually be acknowledged.
+      if (changed && this.closed) this.managed?.unconfirmedCommit();
+      this.changing = false;
+    }
   }
 
   close(): void {
+    if (this.closed) return;
     this.closed = true;
+    this.managed?.retire();
     this.failClosed();
   }
 }

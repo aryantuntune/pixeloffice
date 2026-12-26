@@ -85,14 +85,54 @@ freshness leases may expand because a clock moved backwards.
 Local owner changes advance a mutation fence before accessing storage, so
 an admission or refresh dispatched against pre-change state cannot authorize
 or renew after the change started. The store rechecks the authenticated actor's
-signed wall and operation-entry monotonic deadlines after obtaining the transaction lock and immediately before
-mutation dispatch. Before acknowledging a committed change, the service
+signed wall and operation-entry monotonic deadlines after obtaining the transaction lock and before
+choosing a mutation. These actor checks do not extend to the eventual driver
+dispatch or COMMIT. Before acknowledging a committed change, the service
 retires incompatible target leases and invokes their cleanup callbacks.
 After an unknown commit or authority outage it fails closed, invalidates all
 tracked leases, and requires a fresh successful durable check. This does not
 withdraw an already accepted remote operation nor revoke already-issued
 external capabilities. Lease/current checks, timer scheduling, authenticated
 routes and readiness inspection are still required in the live wiring.
+
+## Process ownership before admission (unwired)
+
+`prepareOfficeProcessOwnership` synchronously reserves one original bound
+database and its exact [committed strict registration](office-authority-schema-attestation.md#original-strict-layout-registration-ownership-unwired).
+The binding retains its original issuer, owners, role method and clocks.
+Ordinary subject repository use, including work still in progress, precludes
+the claim. After a claim, even a previously retained ordinary method refuses
+work. The frozen handle exposes only `start()`, `ready` and `close()`.
+The application never constructs or starts it. Its status is private and
+does not change the deployment readiness endpoint.
+
+Explicit startup requires a fresh pinned sole observation followed by an
+actual empty subject batch within ten seconds of the observation attempt.
+One three-second interval skips ticks during an outstanding round. Only
+a new positive receipt before both the old deadline and the attempted
+deadline renews ownership. An initially busy registration refuses startup.
+Later contention retains only the old proof. A busy local subject batch
+retains only earlier subject health. Neither subject reads nor owner changes
+can extend the process deadline.
+
+The managed service checks these independent deadlines during lease,
+handoff, operation and mutation decisions, including after callbacks.
+The original bounded executor also checks the process at actual statement
+and COMMIT dispatch and before accepting the final response. Loss of
+ownership, a clock fault, a health gap or closure permanently retires this
+instance even if timer delivery is delayed. Ordinary authority retains its
+separate recovery behavior.
+
+Closing cancels the local timer, retires the authority, stops the strict
+reservation and closes the witness. The caller still owns the database and
+any deliberate never-exposed release. A timed-out operation can leave hidden
+work in flight. Release requires the still-open original binding and actual
+quiescence. An uncertain dispatched subject COMMIT keeps release ineligible
+even after the driver settles. This includes a potential enrollment or
+change whose final acknowledgement was withdrawn during retirement.
+Preserve the possible orphan for verified
+offline recovery. Never replay that operation or infer revocation from a
+local refusal. Verification of live room and transport drain remains separate.
 
 ## Exact-lease operation fence (still unwired)
 

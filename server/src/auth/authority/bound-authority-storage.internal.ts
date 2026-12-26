@@ -9,6 +9,7 @@ import { claimLayoutRegistration, reserveStrictLayoutRegistration, type Versione
 import type { BuildingJSON } from "@pixeloffice/shared";
 import { createRegistrationObservation, type ObservedOwnRegistration } from "./office-registration-observation.internal";
 import { initializeStrictRegistration, type StrictOfficeRegistration } from "./strict-office-registration.internal";
+import { createProcessOwnership, type OfficeProcessOwnership, type ProcessPolicy } from "./office-process-ownership.internal";
 import { isCompanyId, isIssuer } from "../company/identity";
 import type { RolePolicy } from "../rbac";
 import { guardedAuthorityClock } from "./authority-clock";
@@ -50,6 +51,7 @@ export interface BoundOfficeAuthorityStorage {
   close(): void;
 }
 interface Limits { budgetMs?: number; maxPending?: number }
+type ManagedOwnership = ReturnType<typeof createProcessOwnership>;
 
 // Return only the resolved object identities and the original connection's
 // precise role, database, schema, path and PostgreSQL version. Do not SET a
@@ -132,10 +134,14 @@ export class BoundedTransactions {
     for (const stop of this.pending) stop();
   }
 
-  async run<T>(readOnly: boolean, work: (db: BoundedAuthorityQueries) => Promise<T>, beforeCommit?: () => void): Promise<T> {
+  get quiescent(): boolean { return this.pending.size === 0; }
+
+  async run<T>(readOnly: boolean, work: (db: BoundedAuthorityQueries) => Promise<T>, beforeCommit?: () => void,
+    managed?: ManagedOwnership["transaction"]): Promise<T> {
     const deadline = this.clock() + this.budget;
     if (this.closed || this.pending.size >= this.capacity || !Number.isSafeInteger(deadline)) throw unavailable();
     let pendingTasks = 0, finished = false, failed = false, successful = false;
+    let commitDispatched = false;
     let client: AuthorityBoundClient | undefined, adopted = false, listening = false, queryRunning = false;
     let rejectStop!: (reason: unknown) => void;
     const stopped = new Promise<never>((_resolve, reject) => { rejectStop = reject; });
@@ -147,9 +153,16 @@ export class BoundedTransactions {
     };
     this.pending.add(stop);
     const timer = setTimeout(stop, this.budget);
-    const guard = () => {
+    const valid = () => {
+      // Sample BOTH injected clocks before the final local checks. The last
+      // callback can synchronously retire the executor or its process. No
+      // further application callback may intervene before driver dispatch.
       const observed = this.clock();
-      if (finished || failed || this.closed || observed >= deadline) { stop(); throw unavailable(); }
+      const proof = managed ? managed.sample().mono : observed;
+      return observed < deadline && proof < deadline && !failed && !this.closed;
+    };
+    const guard = () => {
+      if (finished || !valid()) { stop(); throw unavailable(); }
     };
     const tracked = <R>(task: Promise<R>): Promise<R> => {
       pendingTasks++;
@@ -184,10 +197,13 @@ export class BoundedTransactions {
       queryRunning = true;
       try {
         const result = await within(() => {
+          // Resolve the driver method and copy parameters before the last
+          // checkpoint, including for the separately guarded COMMIT.
+          const send = exact.query.bind(exact), values = [...params];
           guardStatus(exact, before);
-          // A cancellation before actual COMMIT dispatch cannot adopt.
           if (dispatchGuard) { dispatchGuard(); guardStatus(exact, before); }
-          return exact.query<R>(statement, [...params]);
+          if (statement === "COMMIT") commitDispatched = true;
+          return send<R>(statement, values);
         });
         guardStatus(exact, after);
         if (!isRecord(result) || !Array.isArray(result.rows) || typeof result.command !== "string") throw unavailable();
@@ -232,13 +248,20 @@ export class BoundedTransactions {
     } finally {
       finished = true;
       clearTimeout(timer);
+      let confirmed = false;
       try {
         if (client) {
           try { if (listening) client.off("error", stop); }
           finally { client.release(!successful || failed); }
         }
+        // A release callback can retire even a previously confirmed result.
+        if (successful && managed && !valid()) throw unavailable();
+        confirmed = successful;
       } catch { throw unavailable(); }
-      finally { settle(); }
+      finally {
+        if (managed && !confirmed) managed.failed(commitDispatched);
+        settle();
+      }
     }
   }
 }
@@ -248,6 +271,10 @@ interface OriginalBinding {
   readonly expected: Pick<AuthorityBindingOptions, "database" | "role" | "schema">;
   readonly identity: Identity;
   readonly executor: BoundedTransactions;
+  readonly policy: ProcessPolicy;
+  registration?: StrictOfficeRegistration;
+  ordinaryUsed: boolean;
+  managed?: ManagedOwnership;
   claimed: boolean;
   closed: boolean;
 }
@@ -297,6 +324,8 @@ export function claimStrictRegistration(binding: BoundOfficeAuthorityStorage, la
   return initializeStrictRegistration({
     schema: original.expected.schema, namespace: original.identity.schema_oid,
     current: () => !original.closed,
+    retire: () => original.managed?.lifecycle.close(),
+    canRelease: () => !original.managed || (!original.closed && original.executor.quiescent && original.managed.canRelease()),
     run: (readOnly, current, work) => {
       const guard = () => { if (original.closed || !current()) throw unavailable(); };
       return original.executor.run(readOnly, async db => {
@@ -307,7 +336,23 @@ export function claimStrictRegistration(binding: BoundOfficeAuthorityStorage, la
         guard(); return result;
       }, guard);
     },
-  }, local, seed);
+  }, local, seed).then(registration => {
+    // Only the exact confirmed receipt from this initialization can claim
+    // the private repository. Neither a witness nor a structural copy can.
+    original.registration = registration;
+    return registration;
+  });
+}
+
+export function claimProcessOwnership(binding: BoundOfficeAuthorityStorage, registration: StrictOfficeRegistration): OfficeProcessOwnership {
+  const original = originalBindings.get(binding);
+  if (!original || original.closed || original.managed || original.ordinaryUsed ||
+      !original.registration || original.registration !== registration ||
+      registration.state !== "owned" || !registration.witness.locallyOwned()) throw unavailable();
+  // No user callbacks, clock samples, checkout or asynchronous work until
+  // explicit start. Even references retained before this claim are fenced.
+  original.managed = createProcessOwnership(original.policy, registration);
+  return original.managed.lifecycle;
 }
 
 /** Internal/test seam; callers of the actual binding use the strict Database
@@ -319,11 +364,17 @@ export async function bindAuthorityStorage(checkout: AuthorityCheckout, options:
   try {
     if (originalDatabase !== undefined && enterpriseAuthorityCheckout(originalDatabase) !== checkout) throw unavailable();
     const { database, role, schema, issuer, roles, now, monotonicNow } = options;
+    const fixedRoles = Object.freeze({ company: roles.company.bind(roles) });
+    // Retain the clocks, including faults seen by either the actor check or
+    // the managed service. The original executor has its own independent
+    // deadline guard, also used by observation and exact removal.
+    const monotonic = guardedAuthorityClock(monotonicNow ?? (() => Math.floor(performance.now())));
+    const wall = guardedAuthorityClock(now);
     if (!Array.isArray(options.owners) || options.owners.length < 1 || options.owners.length > 2048) throw unavailable();
     const owners = Object.freeze([...options.owners]);
     if (!identifier(database) || !identifier(role) || !schemaName(schema) || !isIssuer(issuer) ||
         !owners.length || owners.length > 2048 || new Set(owners).size !== owners.length ||
-        !owners.every(id => typeof id === "string" && isCompanyId(id) && id.startsWith("oidc:" + Buffer.from(issuer).toString("base64url") + ".") && roles.company(id) === "superadmin")) throw unavailable();
+        !owners.every(id => typeof id === "string" && isCompanyId(id) && id.startsWith("oidc:" + Buffer.from(issuer).toString("base64url") + ".") && fixedRoles.company(id) === "superadmin")) throw unavailable();
     const expected = Object.freeze({ database, role, schema });
     const executor = driver = new BoundedTransactions(checkout, monotonicNow, limits);
     const receipt = await executor.run(true, async db => {
@@ -338,18 +389,39 @@ export async function bindAuthorityStorage(checkout: AuthorityCheckout, options:
       if (!same(before, after)) throw unavailable();
       return before;
     });
+    let original: OriginalBinding | undefined;
     const transactions: AuthorityTransactions = {
       transaction: work => executor.run(false, async db => {
         if (!same(await identity(db, expected), receipt)) throw unavailable();
         return work(db);
-      }),
+      }, undefined, original?.managed?.transaction),
     };
-    const repository = new PostgresOfficeAuthorityRepository(transactions, issuer, owners, now, monotonicNow);
-    const original = originalDatabase === undefined ? undefined : {
-      database: originalDatabase, expected, identity: receipt, executor, claimed: false, closed: false,
-    };
-    const binding = Object.freeze({ repository, close: () => {
-      if (original) original.closed = true;
+    const repository = new PostgresOfficeAuthorityRepository(transactions, issuer, owners, wall, monotonic);
+    if (originalDatabase) {
+      const policy = Object.freeze({ repository, roles: fixedRoles, issuer, now: wall, monotonicNow: monotonic });
+      original = { database: originalDatabase, expected, identity: receipt, executor, policy,
+        claimed: false, closed: false, ordinaryUsed: false };
+    }
+    function ordinary() {
+      if (original) {
+        if (original.managed || original.closed) throw unavailable();
+        original.ordinaryUsed = true;
+      }
+      return repository;
+    }
+    // Keep the concrete repository private. Reserve before even validating
+    // inputs (e.g. an actor clock can synchronously request a managed claim).
+    const facade = Object.freeze<OfficeAuthorityRepository>({
+      async read(subject) { return ordinary().read(subject); },
+      async readMany(subjects) { return ordinary().readMany(subjects); },
+      async recordVerifiedAdmission(subject) { return ordinary().recordVerifiedAdmission(subject); },
+      async change(input) { return ordinary().change(input); },
+    });
+    const binding = Object.freeze({ repository: facade, close: () => {
+      if (original) {
+        original.closed = true;
+        original.managed?.lifecycle.close();
+      }
       executor.close();
     } });
     if (original) originalBindings.set(binding, original);
