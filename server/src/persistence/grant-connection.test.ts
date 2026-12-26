@@ -27,8 +27,9 @@ function recordingRedis(healthy: boolean) {
     },
   });
   const end = vi.fn(async () => {});
-  const connection = { client, health: vi.fn(async () => healthy), end } as unknown as RedisStore;
-  return { connection, calls, values, end };
+  const discard = vi.fn();
+  const connection = { client, health: vi.fn(async () => healthy), end, discard } as unknown as RedisStore;
+  return { connection, calls, values, end, discard };
 }
 
 afterEach(() => {
@@ -72,8 +73,8 @@ describe("container grant selection and live-only presence", () => {
           expect(warn).toHaveBeenCalledWith(expect.stringContaining("redis.grants_fallback"));
         }
         expect(JSON.stringify(warn.mock.calls)).not.toContain(url);
-        if (mode === "unreachable") expect(fake.end).toHaveBeenCalledOnce();
-        if (healthy) expect(fake.end).not.toHaveBeenCalled();
+        expect(fake.discard).toHaveBeenCalledTimes(mode === "unreachable" ? 1 : 0);
+        expect(fake.end).not.toHaveBeenCalled();
 
         const grants = container.googleTokenStore;
         const record = { refreshToken: "test-grant", connectedAtMs: 10 };
@@ -120,11 +121,54 @@ describe("container grant selection and live-only presence", () => {
         });
         expect(exit).toHaveBeenCalledWith(0);
         expect(stop).toHaveBeenCalledOnce();
-        expect(fake.end).toHaveBeenCalledTimes(healthy || mode === "unreachable" ? 1 : 0);
+        expect(fake.end).toHaveBeenCalledTimes(healthy ? 1 : 0);
+        expect(fake.discard).toHaveBeenCalledTimes(mode === "unreachable" ? 1 : 0);
         if (healthy) expect(stop.mock.invocationCallOrder[0]).toBeLessThan(fake.end.mock.invocationCallOrder[0]);
       } finally {
         calendar.stop();
       }
     },
   );
+});
+
+
+describe("disabled actual Calendar consumer leaves Redis entirely dormant", () => {
+  it.each([
+    { label: "absent", id: undefined, secret: undefined },
+    { label: "empty", id: "", secret: "" },
+    { label: "ID only", id: "fixture-id", secret: undefined },
+    { label: "secret only", id: undefined, secret: "fixture-secret" },
+    { label: "whitespace ID", id: " \t", secret: "fixture-secret" },
+    { label: "whitespace secret", id: "fixture-id", secret: " \t" },
+    { label: "both blank", id: " ", secret: " \t" },
+  ])("does not select or contact Redis with $label Calendar credentials", async ({ id, secret }) => {
+    vi.resetModules();
+    vi.stubEnv("GOOGLE_CLIENT_ID", id);
+    vi.stubEnv("GOOGLE_CLIENT_SECRET", secret);
+    vi.stubEnv("AUTH_REQUIRED", "false");
+    const fetcher = vi.fn().mockRejectedValue(new Error("unexpected provider request"));
+    vi.stubGlobal("fetch", fetcher);
+    const factories = await import("./factories");
+    const { RedisStore } = await import("./redis");
+    const fake = recordingRedis(true);
+    const select = vi.spyOn(factories, "createGrantConnection");
+    const dial = vi.spyOn(RedisStore, "fromEnv").mockReturnValue(fake.connection);
+    const { container, initContainer } = await import("../container");
+    // Even differing caller-supplied credential strings cannot make a grant
+    // consumer exist if the actual adapter was never constructed.
+    const env = { REDIS_URL: "redis://unused-fixture.invalid", GOOGLE_CLIENT_ID: "other-fixture-id", GOOGLE_CLIENT_SECRET: "other-fixture-secret" };
+    expect(container.googleCalendar).toBeNull();
+    expect(container.googleCalConfigured).toBe(false);
+    await initContainer(env);
+    await initContainer(env);
+    expect(select).not.toHaveBeenCalled();
+    expect(dial).not.toHaveBeenCalled();
+    expect(fake.connection.health).not.toHaveBeenCalled();
+    expect(container.redis).toBeNull();
+    expect(container.shutdownResources).not.toContain(fake.connection);
+    expect(fake.calls).toEqual([]);
+    expect(fetcher).not.toHaveBeenCalled();
+    expect(fake.end).not.toHaveBeenCalled();
+    expect(fake.discard).not.toHaveBeenCalled();
+  });
 });

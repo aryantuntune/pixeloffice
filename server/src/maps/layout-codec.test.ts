@@ -154,3 +154,96 @@ describe("layout drafts", () => {
     expect(failure(b).code).toBe("FOOTPRINT_LIMIT");
   });
 });
+
+describe("strict persisted layout decoding", () => {
+  const strict = { rejectUnknownFields: true } as const;
+  function unsupported(value: unknown) {
+    try { parseBuildingDraft(value, strict); } catch (error) {
+      expect(error).toBeInstanceOf(BuildingParseError);
+      return (error as BuildingParseError).errors[0];
+    }
+    throw new Error("Expected an unsupported field");
+  }
+
+  it("rejects unknown own fields at every persisted layer without reading their values", () => {
+    for (const pick of [
+      (b: Building) => b,
+      (b: Building) => b.floors[0],
+      (b: Building) => b.floors[0].spawn,
+      (b: Building) => b.floors[0].portals[0],
+      (b: Building) => b.floors[0].furniture[0],
+      (b: Building) => b.floors[2].desks[0],
+      (b: Building) => b.floors[2].areas[0],
+      (b: Building) => b.floors[2].anchors.Lounge[0],
+      (b: Building) => b.floors[0].walls[0],
+    ]) {
+      const b = seed();
+      Object.defineProperty(pick(b), "future", { enumerable: true, get() { throw new Error("unknown value read"); } });
+      const error = unsupported(b);
+      expect(error).toMatchObject({ code: "UNSUPPORTED_FIELD", severity: "error" });
+      expect(error.path).toContain("future");
+      expect(error.message).not.toContain("unknown value read");
+    }
+    // Raw JSON can contain an own "__proto__" field without changing its prototype.
+    const b = seed();
+    Object.defineProperty(b, "__proto__", { enumerable: true, value: { unknown: true } });
+    expect(unsupported(b).path).toContain("__proto__");
+    const other = seed();
+    Object.defineProperty(other, "constructor", { enumerable: true, value: { unknown: true } });
+    expect(unsupported(other).path).toContain("constructor");
+  });
+
+  it("bounds unknown field paths and never includes unknown values or descends into their subtree", () => {
+    const b = seed();
+    const secret = "synthetic-private-value";
+    const unknown = { text: secret, self: null as unknown };
+    unknown.self = unknown;
+    const key = "x".repeat(20000) + "\u0000\n";
+    Object.defineProperty(b.floors[0].furniture[0], key, { enumerable: true, value: unknown });
+    const error = unsupported(b);
+    expect(error.code).toBe("UNSUPPORTED_FIELD");
+    expect(error.path!.length).toBeLessThan(300);
+    expect(error.path).not.toMatch(/[\u0000-\u001f\u007f]/);
+    expect(JSON.stringify(error)).not.toContain(secret);
+    const other = seed();
+    Object.defineProperty(other, "bad\n\u0000field", { enumerable: true, value: unknown });
+    expect(unsupported(other).path).not.toMatch(/[\u0000-\u001f\u007f]/);
+  });
+
+  it("preserves known defaults, order and dynamic own anchor keys while runtime sorting stays independent", () => {
+    const old = { id: " legacy / office ", floors: [{
+      id: "楼 层", width: 3, height: 3, solid: Array.from({length: 3}, () => [false, false, false]),
+      spawn: {x: 1, y: 1},
+    }] };
+    const legacy = parseBuildingDraft(old, strict);
+    expect(legacy).toEqual(parseBuildingDraft(old));
+    expect(legacy.floors[0]).toMatchObject({ name: "楼 层", index: 0, walls: [], furniture: [], areas: [], anchors: {} });
+    const b = seed();
+    b.floors.reverse();
+    expect(parseBuildingDraft(b, strict)).toEqual(b);
+    expect(parseBuilding(b, strict).floors.map(f => f.index)).toEqual([0, 1, 2]);
+    const reversedWithUnknown = structuredClone(b);
+    Object.assign(reversedWithUnknown.floors[0].furniture[0], { facing: "east" });
+    try {
+      parseBuilding(reversedWithUnknown, strict);
+      throw new Error("Expected a rejected runtime document");
+    } catch (error) {
+      expect(error).toBeInstanceOf(BuildingParseError);
+      expect((error as BuildingParseError).errors[0]).toMatchObject({
+        code: "UNSUPPORTED_FIELD", path: "building.floors[0].furniture[0].facing",
+      });
+    }
+    const floor = b.floors[0];
+    floor.anchors = Object.fromEntries([["__proto__", [{ x:1,y:1 }]], ["constructor", [{ x:2,y:1 }]]]);
+    const decoded = parseBuildingDraft(b, strict);
+    for (const key of ["__proto__","constructor"]) {
+      expect(Object.hasOwn(decoded.floors[0].anchors, key)).toBe(true);
+      expect(decoded.floors[0].anchors[key]).toEqual(floor.anchors[key]);
+    }
+    expect(decoded.floors[0].anchors).toEqual(floor.anchors);
+    // A nested unsupported record must not be hidden by sorting floor order.
+    Object.assign(floor.furniture[0], { facing: "east" });
+    expect(() => parseBuilding(b, strict)).toThrow(BuildingParseError);
+    expect(unsupported(b).path).toContain("facing");
+  });
+});

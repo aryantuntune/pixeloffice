@@ -104,6 +104,25 @@ local demo mode remains ready.
   the actual schema and process registrations before recovery. These are
   individual operation bounds, not a promise of a fixed complete boot time. A missing entry method in an otherwise locked office with
   valid durable storage can start for troubleshooting, but readiness stays 503.
+* If `SERVE_CLIENT` is enabled (`true`, `1` or `yes`, ignoring surrounding
+  whitespace and case), the requested `client/dist/index.html` must be a
+  readable nonempty regular file. Enterprise release preflight checks the
+  actual local entry; the server checks it before durable initialization and
+  again at the actual static mount before binding. A late failure exits
+  nonzero through the bounded shutdown path below, with listener admission
+  permanently cancelled for that process. Only a confirmed own registration
+  can be retired after positive transport and HTTP drain. Explicit API-only
+  deployment does not require the client build; demo and unprofiled startup
+  retain their existing fallback. This is a startup entry-file check, not
+  verification of all hashed assets, browser functionality, or monitoring
+  future changes to the immutable deployment artifact.
+* A listener bind failure (for example, an occupied port) exits nonzero. The
+  server attempts bounded shutdown and retires only its own confirmed layout
+  registration after the bind outcome and HTTP/realtime drain are confirmed.
+  If the bind outcome or drain is unconfirmed, it does not attempt to remove
+  the record. If release was dispatched but its confirmation was lost, the
+  record's actual state is unknown; verify it before recovery. Never retry an
+  uncertain release or remove another registration merely because a listen failed.
 * The container health check already calls `/api/ready`. Configure a traffic
   router or launch procedure to enforce readiness; do not use liveness as a
   traffic gate.

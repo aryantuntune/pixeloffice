@@ -30,13 +30,15 @@ function acceptsDocument(accept: string | undefined): boolean {
         (parts[0] === "*" && parts[1] !== "*") || weights.has(media)) return false;
     let weight = 1;
     const seen = new Set<string>();
-    for (const parameter of params) {
+    for (const rawParameter of params) {
       // Accept actual browser token-valued extensions. Quoted or malformed
       // ranges are not interpreted into a more permissive response.
+      // Whitespace may surround a parameter, but never its equals sign.
+      const parameter = rawParameter.trim();
       const index = parameter.indexOf("=");
       if (index < 1) return false;
-      const name = parameter.slice(0, index).trim().toLowerCase();
-      const value = parameter.slice(index + 1).trim();
+      const name = parameter.slice(0, index).toLowerCase();
+      const value = parameter.slice(index + 1);
       if (!token.test(name) || !token.test(value) || seen.has(name)) return false;
       seen.add(name);
       if (name === "q") {

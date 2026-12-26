@@ -62,7 +62,7 @@ async function reviewedMigration(driver: LayoutFixtureDriver) {
  * dedicated, disposable database. Each case writes its own random namespace.
  * Discard the test database externally when done, never guess objects to drop. */
 export async function postgresFixture(
-  url: string, wrap: (client: LayoutConnection) => LayoutConnection = client => client,
+  url: string, wrap: (client: LayoutConnection) => LayoutConnection | Promise<LayoutConnection> = client => client,
   driver: LayoutFixtureDriver = layoutDriver,
 ): Promise<LayoutFixture> {
   const config = testPostgresConfig(url);
@@ -148,9 +148,10 @@ export async function postgresFixture(
           await identity(db);
           await scope(db);
           await relations(db);
+          const wrapped = await wrap(db);
           if (failed) throw new Error();
           db.off("error", disconnect);
-          return wrap(db);
+          return wrapped;
         } catch {
           db.off("error", disconnect);
           db.release(true);

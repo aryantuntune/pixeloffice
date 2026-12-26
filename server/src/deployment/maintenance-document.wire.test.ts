@@ -104,7 +104,7 @@ describe("actual denied Node browser maintenance response",()=>{
     try {
       const positive:OutgoingHttpHeaders[]=[
         {Accept:"text/html"}, {Accept:"Text/HTML;Q=0.8, application/json;q=0.4"},
-        {Accept:"text/html;q=1.000"}, {Accept:"text/html,application/json;q=0"},
+        {Accept:"text/html;q=1.000"}, {Accept:"text/html; q=0.9 , application/json; q=0.5"}, {Accept:"text/html,application/json;q=0"},
         {Accept:"text/html;q=0.5,*/*;q=1"}, {Accept:"application/json;q=0.9,text/html"},
         {Accept:"text/html","Sec-Fetch-Dest":"document"},{Accept:"text/html","Sec-Fetch-Mode":"navigate"},browserHeaders,
       ];
@@ -114,6 +114,7 @@ describe("actual denied Node browser maintenance response",()=>{
         {Accept:"text/html;q=0,*/*;q=1"},{Accept:"text/html;q=0.000"},
         {Accept:"text/html,application/json"},{Accept:"text/html;q=0.5,application/json;q=0.9"},
         {Accept:"text/html;q=0.7,application/json;q=0.7"},{Accept:"text/html;q=NaN"},{Accept:"text/html;q=1.1"},
+        {Accept:"text/html;q =1"},{Accept:"text/html; q= 1"},{Accept:"text/html,application/json;q =0"},
         {Accept:"text/html;q=.5"},{Accept:"text/html;q=0.1234"},{Accept:"text/html;q=00"},
         {Accept:"text/html;q=0;q=1"},{Accept:"text/html;q=0.1;Q=0.2"},{Accept:"text/html;q=\"1\""},
         {Accept:"text/html;q=0,text/html"},{Accept:"text/html,text/html"},{Accept:["text/html;q=0","text/html;q=1"]},

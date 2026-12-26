@@ -78,21 +78,25 @@ The gate is rechecked during room joins, and also fails closed after restart
 when storage/admission readiness is lost. Existing connected clients are
 drained by the normal shutdown path.
 
-If the static client was actually mounted, a denied browser navigation to a
-known office document can receive a self-contained HTML maintenance page with
-an explicit **Try again** link. It is still HTTP 503 (`Retry-After: 5`, `no-store`),
-not admission, an automatic reconnect, or the application or sign-in flow.
-Only exact document GETs with explicit acceptable HTML are eligible; API-only
+When an enterprise server has mounted the static client, a denied browser
+navigation to a known office document can receive a self-contained HTML
+maintenance page with an explicit **Try again** link. It still returns HTTP 503
+(`Retry-After: 5`, `no-store`) and waits for the visitor to retry manually.
+Only exact document GETs with explicit acceptable HTML are eligible. API-only
 servers, API requests, matchmaking, upgrades, other paths and non-document
 clients retain their original blocked responses. The page never opens the
 operator's marker or discloses deployment status details. Keep routing staff
-traffic based on readiness and the verified admission response, not the
-presence of a friendly document.
+traffic based on readiness and the verified admission response.
 
 The preflight does not make provider/database calls. It checks enterprise
 admission configuration and the same strict PostgreSQL/TLS configuration
 used by the real client; actual storage readiness is evaluated after the
-candidate starts. A private CA must be available at its configured path inside
+candidate starts. If `SERVE_CLIENT` is enabled, preflight also requires the
+actual client entry to be a readable nonempty regular file before issuing the
+capability receipt and before stopping the predecessor. The actual server
+rechecks local entry availability at startup and mount before binding.
+Explicit API-only deployments remain valid; this does not certify all assets
+or browser behavior. A private CA must be available at its configured path inside
 the exact tested image for both preflight and application startup. The standalone
 launcher currently mounts only its protected admission-marker directory; it
 does not copy a host CA file into the candidate. Do not claim that it verifies schema

@@ -38,8 +38,9 @@ import { createHrRouter, type SessionUser } from "./http/hr.routes";
 import { createLiveKitRouter } from "./http/livekit.routes";
 import { requestErrorHandler } from "./http/request-error";
 import { createOfficeRateLimiter } from "./http/rate-limit";
-import { mountStaticClient, shouldServeClient } from "./http/static-client";
+import { enterpriseStaticClientError, ENTERPRISE_STATIC_CLIENT_ERROR, mountStaticClient, requiresEnterpriseStaticClient, shouldServeClient } from "./http/static-client";
 import { installShutdown } from "./lifecycle/shutdown";
+import { StartupBind } from "./lifecycle/startup-bind";
 import { emailForName } from "./integrations/hr/mock-greythr.adapter";
 import { container, initContainer } from "./container";
 import { createDeploymentReadiness, trustProxyEnabled } from "./deployment/readiness";
@@ -50,8 +51,11 @@ const PORT = readPort();
 
 async function main(): Promise<void> {
   const deployment = createDeploymentReadiness(process.env, container);
-  if (deployment.preflightErrors.length) {
-    for (const message of deployment.preflightErrors) console.error("[PixelOffice] " + message);
+  const staticPreflightError = enterpriseStaticClientError();
+  const errors = [...deployment.preflightErrors];
+  if (staticPreflightError) errors.push(staticPreflightError);
+  if (errors.length) {
+    for (const message of errors) console.error("[PixelOffice] " + message);
     process.exitCode = 1;
     return;
   }
@@ -243,7 +247,8 @@ async function main(): Promise<void> {
 
   // Static client (single-container production image). Registered LAST so the
   // SPA fallback never swallows /api routes. Off unless SERVE_CLIENT=true.
-  const staticClientMounted = shouldServeClient() && mountStaticClient(app);
+  const requiresStatic = requiresEnterpriseStaticClient();
+  const staticMounted = shouldServeClient() && mountStaticClient(app, { requireReadableEntry: requiresStatic });
 
   app.use(requestErrorHandler);
 
@@ -261,26 +266,25 @@ async function main(): Promise<void> {
   });
 
   if (process.env.OFFICE_ADMISSION_GATE_FILE !== undefined) {
-    installAdmissionServerGate(httpServer, admission, staticClientMounted);
+    // A stray marker in demo or legacy mode must keep its existing JSON refusal.
+    installAdmissionServerGate(httpServer, admission, requiresStatic && staticMounted);
   }
   gameServer.define(ROOM_NAME, OfficeRoom);
-
-  // Keep the binding visible without disclosing host addresses.
-  httpServer.listen(PORT, () => {
-    console.log(`[PixelOffice] listening on all interfaces, port ${PORT} (ws room "${ROOM_NAME}", REST under /api)`);
-  });
 
   // Graceful shutdown: broadcast a restart toast, drain Colyseus, close HTTP,
   // and end any datastore connections (best-effort), with an 8s hard-exit
   // failsafe (Reliability: recover from service restarts).
   // Colyseus 0.15 may resolve gracefullyShutdown even on an internal error.
   // The final callback runs only after rooms and transport have shut down.
+  const binding = new StartupBind();
   let drained = false;
   gameServer.onShutdown(() => { drained = true; });
-  installShutdown({
+  const shutdown = installShutdown({
     layouts: {
       beginDrain: () => container.layouts.beginDrain(),
-      transportDrained: () => drained,
+      // If a signal cancelled a pending bind without a terminal event, do
+      // not infer that no admission happened from `server.listening`.
+      transportDrained: () => drained && binding.settled,
       releaseAfterDrain: () => container.layouts.releaseAfterDrain(),
     },
     gameServer,
@@ -288,6 +292,33 @@ async function main(): Promise<void> {
     getRoom: () => container.registry.room,
     closables: container.shutdownResources,
   });
+
+  // A requested enterprise mount can fail after successful initial preflight,
+  // while durable initialization was awaiting storage. Refuse to bind and
+  // use the same real, bounded drain owner to retire only confirmed ownership.
+  if (requiresStatic && !staticMounted) {
+    binding.cancelBeforeListen();
+    console.error("[PixelOffice] " + ENTERPRISE_STATIC_CLIENT_ERROR);
+    await shutdown.startupFailure();
+    return;
+  }
+
+  // Register the drain owner before listen and await the actual Node outcome.
+  // The shared transport can consume an emitted bind error without rejecting
+  // main. A known startup failure must never become a successful boot exit.
+  const listening = await binding.listen(httpServer, PORT, () => {
+    process.exitCode = 1;
+    console.error("[PixelOffice] Server could not bind its listener; check the configured port.");
+    void shutdown.startupFailure();
+  });
+  if (!listening) {
+    await shutdown.startupFailure();
+    return;
+  }
+  if (!shutdown.started) {
+    // Keep the confirmed binding visible without disclosing host addresses.
+    console.log(`[PixelOffice] listening on all interfaces, port ${PORT} (ws room "${ROOM_NAME}", REST under /api)`);
+  }
 }
 
 void main().catch(error => {
