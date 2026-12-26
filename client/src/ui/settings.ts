@@ -13,6 +13,7 @@ import { CAMERA_ZOOM, WALK_KEY_CODES, ZOOM_MAX as ZOOM_MAX_CONST, ZOOM_MIN as ZO
 import type { FloorSyncView } from "../floor-sync";
 import { createFloorSyncControls, type FloorSyncActions } from "./floor-sync";
 import { fitCompactMenu } from "./compact-viewport";
+import { watchControlVisibility } from "./control-visibility";
 
 // v2: reset stale stored zooms so the 1.5x default takes effect for everyone.
 const ZOOM_KEY = "pixeloffice.settings.zoom.v2";
@@ -171,7 +172,10 @@ export function mountSettings(parent: HTMLElement, cb: SettingsCallbacks): Setti
 
   const floor = createFloorSyncControls(cb);
   trigger.setAttribute("aria-expanded", "false");
+  let stopWatching: (() => void) | undefined;
   function close() {
+    stopWatching?.();
+    stopWatching = undefined;
     pop.hidden = true;
     floor.collapse();
     trigger.setAttribute("aria-expanded", "false");
@@ -251,6 +255,7 @@ export function mountSettings(parent: HTMLElement, cb: SettingsCallbacks): Setti
       pop.hidden = false;
       trigger.setAttribute("aria-expanded", "true");
       fit();
+      stopWatching = watchControlVisibility(pop);
     } else close();
   });
   const onDocClick = (e: MouseEvent): void => {
@@ -284,6 +289,7 @@ export function mountSettings(parent: HTMLElement, cb: SettingsCallbacks): Setti
     renderFloorSync: floor.render,
     fitPopup: fit,
     destroy(): void {
+      stopWatching?.();
       document.removeEventListener("click", onDocClick);
       document.removeEventListener("keydown", onKey);
       window.removeEventListener("resize",fit);
