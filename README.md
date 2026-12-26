@@ -726,3 +726,30 @@ These rules are the product, not a setting — they always hold:
   an explicit click. Attendance check-in/out is always your action, never automatic.
 - **Integrations are optional.** The office keeps working if calendar, greytHR,
   Postgres, or Redis is down — every integration degrades gracefully.
+
+### Office roster and announcement scope
+
+One PixelOffice server process hosts a single office. Colyseus can create
+multiple live room instances when a room reaches its 120-connection limit;
+this is not a tenant directory or cross-process federation. The administrator's
+`GET /api/users` uses all currently welcomed sessions, counts multiple tabs
+as separate connections, and keeps simulated NPCs distinguishable. If any
+still-live room cannot supply a snapshot of the active layout revision, the
+endpoint returns 503 instead of presenting an incomplete office as complete.
+Online Google invitation candidates use the same complete snapshot and
+deduplicate human account IDs; explicitly selected participants remain explicit.
+An incomplete snapshot prevents an external whole-office invitation request;
+the in-office meeting can still be created. The private Calendar connection
+resolver retains its existing newest-room scope until its acting-account
+authorization is repaired separately (#120); authenticated HR keeps its JWT
+subject cross-check and resolves an unambiguous live human. Room/floor-local
+movements, chats, games, and meeting interactions remain scoped as before.
+
+An explicit `POST /api/broadcast` attempts one local announcement enqueue per
+welcomed human across those rooms. HTTP 202 with `{ "ok": true, "partial": true }`
+means at least one local send accepted, with known or uncertain failures among
+other recipients. A 202 without failures is still **not** a delivery
+acknowledgement; if none can be confirmed accepted, the API returns 503. Do
+not automatically resend after partial or ambiguous acceptance. The shutdown
+notice uses the same best-effort fan-out before draining the rooms. No player
+history or second mutable roster is stored in the directory.

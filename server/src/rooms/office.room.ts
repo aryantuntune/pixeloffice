@@ -153,6 +153,7 @@ export class OfficeRoom extends Room {
   /** Per-floor ambient NPC engines (each seeded from that floor's geometry). */
   private npcByFloor = new Map<string, NpcService>();
   private detachLayout?: () => void;
+  private detachLiveRoom?: () => void;
   /** Only notify sockets that already received a baseline roster. */
   private readonly welcomed = new Set<string>();
   private readonly deferredWelcomes = new Set<Client>();
@@ -225,49 +226,57 @@ export class OfficeRoom extends Room {
     if (!container.layouts.admitting || !container.admissionAllowed()) throw this.unavailableJoin();
     this.autoDispose = false;
 
-    // Construction and onCreate can straddle a publication. Admit nobody
-    // until we have read the latest snapshot AND joined the handoff.
-    this.stageLayout(container.layouts.active).apply();
-    this.detachLayout = container.layouts.register({
-      dependencies: () => this.layoutDependencies(),
-      stage: next => this.stageLayout(next),
-      resume: () => {
-        const waiting = [...this.deferredWelcomes];
-        this.deferredWelcomes.clear();
-        for (const client of waiting) this.sendWelcome(client);
-      },
-    });
-    container.registry.room = this;
+    try {
+      // Construction and onCreate can straddle a publication. Admit nobody
+      // until we have read the latest snapshot AND joined the handoff.
+      this.stageLayout(container.layouts.active).apply();
+      this.detachLayout = container.layouts.register({
+        dependencies: () => this.layoutDependencies(),
+        stage: next => this.stageLayout(next),
+        resume: () => {
+          const waiting = [...this.deferredWelcomes];
+          this.deferredWelcomes.clear();
+          for (const client of waiting) this.sendWelcome(client);
+        },
+      });
 
-    this.wireServiceListeners();
-    this.registerMessageHandlers();
+      this.wireServiceListeners();
+      this.registerMessageHandlers();
 
-    // The room is the ONLY clock reader. Services get `now` from here.
-    this.clock.setInterval(() => {
-      const now = Date.now();
-      this.expireSessions(now);
-      this.applyCallEffect(this.calls.expire(now));
-      container.presence.tick(now);
-      container.events.tick(now);
-      // Sweep expired pairing codes (privacy: nothing stale lingers in memory).
-      container.floorSync.prune();
-      if (container.layouts.paused) return;
-      // Advance ambient NPCs PER FLOOR and translate their effects to wire
-      // messages (floor-scoped). The NPC service is framework-free; the room is
-      // the only Colyseus seam. Events are floor-scoped, so each floor's NPCs
-      // only ever see events on their own floor.
-      for (const [floorId, engine] of this.npcByFloor) {
-        const floorEvents = this.activeEventsOnFloor(floorId, now);
-        this.applyNpcEffects(engine.tick(now, floorEvents), floorId);
-      }
-    }, TICK_MS);
-    // Register only a completely initialized room; the aggregate is read by
-    // the independent layout handoff, never by private call routing.
-    this.detachCalls = container.calls.register(this.calls);
+      // The room is the ONLY clock reader. Services get `now` from here.
+      this.clock.setInterval(() => {
+        const now = Date.now();
+        this.expireSessions(now);
+        this.applyCallEffect(this.calls.expire(now));
+        container.presence.tick(now);
+        container.events.tick(now);
+        // Sweep expired pairing codes (privacy: nothing stale lingers in memory).
+        container.floorSync.prune();
+        if (container.layouts.paused) return;
+        // Advance ambient NPCs PER FLOOR and translate their effects to wire
+        // messages (floor-scoped). The NPC service is framework-free; the room is
+        // the only Colyseus seam. Events are floor-scoped, so each floor's NPCs
+        // only ever see events on their own floor.
+        for (const [floorId, engine] of this.npcByFloor) {
+          const floorEvents = this.activeEventsOnFloor(floorId, now);
+          this.applyNpcEffects(engine.tick(now, floorEvents), floorId);
+        }
+      }, TICK_MS);
+      // Keep call destinations separate from the administrative directory.
+      // Register the initialized room last so either failure unwinds both.
+      this.detachCalls = container.calls.register(this.calls);
+      this.detachLiveRoom = container.registry.register(this);
+    } catch (error) {
+      // No partially initialized room can contribute to the directory.
+      try { this.onDispose(); }
+      catch { diagnostic("realtime.unavailable"); }
+      this.clock.clear();
+      throw error;
+    }
   }
 
   /** Read every dependency at the last synchronous preflight, after any
-   * pending storage locks. The admin registry only points to one room. */
+   * pending storage locks. Layout coordination remains independent. */
   private layoutDependencies(): LiveDependencies {
     const people: LiveDependencies["people"][number][] = [];
     for (const [id, p] of this.players) {
@@ -782,6 +791,8 @@ export class OfficeRoom extends Room {
   onDispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    this.detachLiveRoom?.();
+    this.detachLiveRoom = undefined;
     this.detachCalls?.();
     this.detachCalls = undefined;
     this.calls.clear();
@@ -808,10 +819,6 @@ export class OfficeRoom extends Room {
     // No shared service may retain our humans if the transport skipped leave.
     // Do not walk the global presence records or disconnect another room's tabs.
     for (const client of this.sessionClients.values()) this.onLeave(client);
-
-    if (container.registry.room === this) {
-      container.registry.room = null;
-    }
   }
 
   // -------------------------------------------------------------------------
@@ -1329,7 +1336,7 @@ export class OfficeRoom extends Room {
     this.broadcastToFloor(current, S2C.PLAYER_TELEPORTED, tp);
   }
 
-  /** Snapshot copy of every connected player (admin REST read model). */
+  /** Snapshot copy including pending players, for room-local diagnostics. */
   listPlayers(): PlayerSnapshot[] {
     return Array.from(this.players.values()).filter(p => !this.expired(p.sessionId)).map((p) => ({ ...p }));
   }
@@ -1389,13 +1396,42 @@ export class OfficeRoom extends Room {
     };
   }
 
-  /** App-wide messages (admin notices and shutdown) use the same final
-   * ownership/deadline gate as floor and private messages. Never use the
-   * transport's inherited broadcast for authenticated office data. */
-  broadcastToLive(type: string, message: unknown): void {
-    for (const client of this.sessionClients.values()) {
-      if (this.clientFor(client.sessionId) === client) this.deliver(client, type, message);
+  /** Only announced humans with the exact live client/identity are eligible
+   * for administrative snapshots and announcements. No pending/expired joins. */
+  private welcomedHuman(sessionId: string): Client | undefined {
+    const player = this.players.get(sessionId);
+    return player && !player.isNpc && this.welcomed.has(sessionId) &&
+      this.sessionUser.get(sessionId)?.userId === player.userId
+      ? this.clientFor(sessionId) : undefined;
+  }
+
+  officeSnapshot() {
+    const players: PlayerSnapshot[] = [];
+    if (!this.disposed) {
+      for (const [id, player] of this.players) {
+        if (player.isNpc || this.welcomedHuman(id)) players.push({ ...player });
+      }
     }
+    return { revision: this.layout.revision, players };
+  }
+
+  /** This reports local socket enqueue acceptance, not delivery. The final
+   * send gate rechecks ownership and expiry, and isolates per-peer failures. */
+  enqueueOfficeToast(toast: ToastPayload) {
+    let attempted = 0, accepted = 0;
+    for (const id of [...this.welcomed]) {
+      const client = this.welcomedHuman(id);
+      if (!client) continue;
+      attempted++;
+      // Colyseus can still own a closing socket. Its transport silently drops
+      // sends unless the underlying WebSocket is OPEN (1).
+      try {
+        if (client.readyState === 1 && this.deliver(client, S2C.TOAST, toast)) accepted++;
+      } catch {
+        // A failed transport state read must not skip the next recipient.
+      }
+    }
+    return { attempted, accepted };
   }
 
   // A transport failure is local to its recipient. Never log payloads or

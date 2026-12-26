@@ -24,7 +24,7 @@ interface ExternalCalendar {
 interface SchedulingServices {
   rooms: MeetingRooms;
   users: Pick<UserRepository, "invitationAddresses">;
-  online(): readonly Pick<PlayerSnapshot, "isNpc" | "userId">[];
+  online(): readonly Pick<PlayerSnapshot, "isNpc" | "userId">[] | null;
   office: OfficeCalendar;
   calendar(): ExternalCalendar | null;
   resourceEmails(): string | undefined;
@@ -100,27 +100,36 @@ export class OfficeMeetingScheduler implements MeetingScheduler {
       // Only an explicitly chosen, uniquely named room may use a name-only resource mapping.
       const roomEmail = body.roomName && rooms.choose(room.roomName, undefined, 0)
         ? resourceEmail(this.services.resourceEmails(), room.roomName) : undefined;
-      try {
-        // Freeze who was selected now. Resolve where to invite them only once
-        // the provider is ready to send, including for the everyone shortcut.
-        const people = participantIds.length ? participantIds :
-          this.services.online().filter(p => !p.isNpc).map(p => p.userId);
-        const targets = [...new Set(people)].filter(id => id !== organizer.sub);
-        let requestedAddresses = 0;
-        external = await provider.createMeeting({
-          organizerUserId: organizer.sub, title, startTime, endTime, ...room, roomEmail,
-          resolveAttendeeEmails: async () => {
-            const addresses = await this.attendees(targets, organizer.sub, roomEmail);
-            requestedAddresses = addresses.length;
-            return addresses;
-          },
-        });
-        result = { status: "created", requestedAddresses, omitted: targets.length - requestedAddresses };
-      } catch {
-        // A lost response does not tell us whether the provider created the event.
-        // Never retry the external write or claim an email invitation was sent.
-        result = { status: "unconfirmed" };
+      // Explicit selection (including an offline person) is independent of
+      // the directory. A whole-office invitation must not turn a failed
+      // snapshot into an incomplete external audience.
+      const people = participantIds.length ? participantIds :
+        this.services.online()?.filter(p => !p.isNpc).map(p => p.userId);
+      if (people === undefined) {
+        // No external write was attempted; the existing local event still
+        // uses the user's explicit audience.
         this.services.reportFallback();
+      } else {
+        try {
+          // Freeze who was selected now. Resolve where to invite them only once
+          // the provider is ready to send, including for the everyone shortcut.
+          const targets = [...new Set(people)].filter(id => id !== organizer.sub);
+          let requestedAddresses = 0;
+          external = await provider.createMeeting({
+            organizerUserId: organizer.sub, title, startTime, endTime, ...room, roomEmail,
+            resolveAttendeeEmails: async () => {
+              const addresses = await this.attendees(targets, organizer.sub, roomEmail);
+              requestedAddresses = addresses.length;
+              return addresses;
+            },
+          });
+          result = { status: "created", requestedAddresses, omitted: targets.length - requestedAddresses };
+        } catch {
+          // A lost response does not tell us whether the provider created the event.
+          // Never retry the external write or claim an email invitation was sent.
+          result = { status: "unconfirmed" };
+          this.services.reportFallback();
+        }
       }
     }
 
