@@ -55,6 +55,7 @@ export function createLogin(opts: LoginOptions): LoginHandle {
   illustration.innerHTML = `<a class="po-brand" href="/" tabindex="0" aria-label="Pixel Office home"><i class="po-mark" aria-hidden="true"></i>Pixel Office</a>
     <div class="po-entry-picture" aria-hidden="true"></div>
     <div class="po-entry-caption"><span class="po-kicker">Office studies / 01</span><strong>Golden hour</strong><small>Concept illustration</small></div>`;
+  const desktopBrand = illustration.querySelector("a")!;
   const mobileBrand = document.createElement("a");
   mobileBrand.className = "po-brand po-mobile-brand";
   mobileBrand.href = "/";
@@ -133,9 +134,17 @@ export function createLogin(opts: LoginOptions): LoginHandle {
     const viewport = window.visualViewport;
     const visible = viewport?.scale === 1 ? viewport : null;
     const height = visible?.height ?? window.innerHeight;
-    root.classList.toggle("po-short-entry", height <= 480);
+    // Remember keyboard ownership before the height change hides a link.
+    const focused = document.activeElement;
+    const short = height <= 480;
+    root.classList.toggle("po-short-entry", short);
     root.style.setProperty("--po-entry-height", height + "px");
     root.style.top = (visible?.offsetTop ?? 0) + "px";
+    if (focused === desktopBrand || focused === mobileBrand) {
+      // Width can keep the compact link visible when the keyboard closes.
+      const home = short || getComputedStyle(illustration).display === "none" ? mobileBrand : desktopBrand;
+      if (home !== focused) home.focus({ preventScroll: true });
+    }
     if (!viewport || visible) revealFocus();
   }
   function stopFitting() {

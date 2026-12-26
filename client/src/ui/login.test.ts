@@ -68,6 +68,37 @@ describe("office entry", () => {
     login.hide();
   });
 
+  it("keeps Home focused through both height changes without taking it from other controls", async () => {
+    const viewport = Object.assign(new EventTarget(), { height: 844, offsetTop: 0, scale: 1 });
+    vi.stubGlobal("visualViewport", viewport);
+    const { parent, login, onSubmit, request } = mount(false);
+    await vi.waitFor(() => expect(parent.querySelector("form")).not.toBeNull());
+    const home = parent.querySelector<HTMLAnchorElement>(".po-entry-art a")!;
+    const compact = parent.querySelector<HTMLAnchorElement>(".po-mobile-brand")!;
+    const input = parent.querySelector("input")!;
+    const resize = (height: number) => {
+      viewport.height = height;
+      viewport.dispatchEvent(new Event("resize"));
+    };
+    home.focus();
+    resize(420);
+    expect(document.activeElement).toBe(compact);
+    expect(compact.href).toBe(home.href);
+    resize(844);
+    expect(document.activeElement).toBe(home);
+    input.focus();
+    resize(420);
+    expect(document.activeElement).toBe(input);
+    resize(844);
+    expect(document.activeElement).toBe(input);
+    expect(onSubmit).not.toHaveBeenCalled();
+    expect(request).toHaveBeenCalledTimes(1);
+    login.hide();
+    home.focus();
+    resize(420);
+    expect(document.activeElement).toBe(home);
+  });
+
   it("keeps direct greytHR guidance focused on its office link after a resize", async () => {
     const viewport = Object.assign(new EventTarget(), { height: 568, offsetTop: 0, scale: 1 });
     vi.stubGlobal("visualViewport", viewport);
