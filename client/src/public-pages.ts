@@ -57,7 +57,7 @@ export function publicSeoForRoute(
 function pixelMark(): string {
   return `
     <span class="public-mark" aria-hidden="true">
-      <img src="${LOGO}" alt="" />
+      <img src="${LOGO}" width="1254" height="1254" alt="" />
     </span>
   `;
 }
@@ -111,7 +111,7 @@ function landing(): string {
             <a class="po-button" href="/app">Enter Office <span class="po-arrow" aria-hidden="true"></span></a>
           </div>
           <figure class="po-plate">
-            <div class="po-image"><img src="${GOLDEN_HOUR}" alt="An illustrated cutaway of a timber office with glass meeting rooms and a lounge at sunset." fetchpriority="high" /></div>
+            <div class="po-image"><img src="${GOLDEN_HOUR}" width="1672" height="941" alt="An illustrated cutaway of a timber office with glass meeting rooms and a lounge at sunset." fetchpriority="high" /></div>
             <figcaption><span><b>01</b> The office at golden hour</span><span>Concept illustration</span></figcaption>
           </figure>
         </section>
@@ -121,11 +121,11 @@ function landing(): string {
           <div class="po-guides">
             <article><span class="po-index">01 / Presence</span><h3>Know who's around.</h3><p>See whether a teammate is available, in a meeting, or focusing before you interrupt.</p></article>
             <article><span class="po-index">02 / Meetings</span><h3>Join on your terms.</h3><p>Choose Join when you’re ready. A meeting invitation never moves your avatar or switches on your camera.</p></article>
-            <article><span class="po-index">03 / Social spaces</span><h3>Take a break together.</h3><p>Head to a lounge for a game, or invite someone to coffee. Passing a desk doesn’t start a call.</p></article>
+            <article><span class="po-index">03 / Social spaces</span><h3>Take a break together.</h3><p>Play a game in the lounge or join your teammates for a coffee break. Passing a desk doesn’t start a call.</p></article>
           </div>
         </section>
         <section class="po-workshop po-wrap" id="studio-note" aria-labelledby="po-workshop-heading">
-          <figure><img src="${WORKPLACE_MAP}" loading="lazy" alt="Office concept illustration with a furnished lounge, meeting tables, and greenery."/><figcaption>02 / Workspace study · Concept illustration</figcaption></figure>
+          <figure><img width="1672" height="941" alt="Office concept illustration with a furnished lounge, meeting tables, and greenery."/><figcaption>02 / Workspace study · Concept illustration</figcaption></figure>
           <div><p class="po-kicker">Field guide / 02</p><h2 id="po-workshop-heading">Make room for your team.</h2><p>Map Studio lets office managers arrange floors, rooms, and furniture in a draft, then preview changes before publishing.</p>
             <a class="po-textlink" href="/studio">Open Map Studio <span class="po-arrow" aria-hidden="true"></span></a>
             <small>Management access required. With greytHR, enter the office first.</small></div>
@@ -206,7 +206,57 @@ function termsContent(): string {
   `;
 }
 
+const previews = new WeakMap<HTMLElement, IntersectionObserver>();
+
+function stopWatching(root: HTMLElement): void {
+  previews.get(root)?.disconnect();
+  previews.delete(root);
+}
+
+function landingTarget(root: HTMLElement): HTMLElement | null {
+  if (!location.hash) return null;
+  let id: string;
+  try {
+    id = decodeURIComponent(location.hash.slice(1));
+  } catch {
+    return null;
+  }
+  const target = document.getElementById(id);
+  return target !== root && root.contains(target) ? target : null;
+}
+
+function mountLanding(root: HTMLElement): void {
+  // The public module can arrive after the browser tried to resolve a fragment.
+  // Keep subsequent navigation native, including the user's history.
+  const target = landingTarget(root);
+  if (target) {
+    target.tabIndex = -1;
+    target.focus({ preventScroll: true });
+    target.scrollIntoView({ block: "start" });
+  }
+
+  const preview = root.querySelector<HTMLImageElement>(".po-workshop img")!;
+  if (!target?.closest(".po-workshop") && typeof IntersectionObserver === "function") {
+    try {
+      // The body scrolls inside a fixed html element. A viewport margin alone
+      // would still clip the preview at the body's edge.
+      const observer = new IntersectionObserver(entries => {
+        if (previews.get(root) !== observer || !entries.some(entry => entry.isIntersecting)) return;
+        stopWatching(root);
+        preview.src = WORKPLACE_MAP;
+      }, { root: document.body, rootMargin: "120px 0px" });
+      previews.set(root, observer);
+      observer.observe(preview);
+      return;
+    } catch {
+      stopWatching(root);
+    }
+  }
+  preview.src = WORKPLACE_MAP;
+}
+
 export function renderPublicPage(route: PublicRoute, root: HTMLElement): void {
+  stopWatching(root);
   document.body.classList.remove("office-route");
   document.body.classList.add("public-route");
   const seo = publicSeoForRoute(route, location.origin);
@@ -214,6 +264,7 @@ export function renderPublicPage(route: PublicRoute, root: HTMLElement): void {
   root.innerHTML = route === "landing" ? landing() : legalPage(route);
   root.classList.toggle("po-landing-root", route === "landing");
   setPublicMeta(seo);
+  if (route === "landing") mountLanding(root);
 }
 
 function setPublicMeta(seo: PublicSeo): void {

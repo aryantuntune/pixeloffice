@@ -156,18 +156,18 @@ async function main(): Promise<void> {
       users: container.users,
       companySignIn: container.companySignIn,
       // greytHR login routes — present only when greytHR login is enabled.
-      ...(container.greytHrAuth && container.greytHrLoginConfig
+      ...(container.integrationCapabilities.hrSignIn
         ? {
             greytHrLogin: {
-              service: container.greytHrAuth,
-              subdomain: container.greytHrLoginConfig.subdomain,
+              service: container.greytHrAuth!,
+              subdomain: container.greytHrLoginConfig!.subdomain,
             },
           }
         : {}),
       // Google Calendar connect flow — present only when Google OAuth creds are
       // set (else the calendar routes 404). Endpoint bases are env-overridable
       // so a local stub can stand in for Google.
-      ...(container.googleCalConfigured
+      ...(container.integrationCapabilities.googleCalendar
         ? {
             googleCalendar: {
               clientId: process.env.GOOGLE_CLIENT_ID!.trim(),
@@ -189,12 +189,9 @@ async function main(): Promise<void> {
 
   // HR / GreytHR routes. Resolves a live sessionId -> the user behind it so the
   // client can never act for someone else. ONLY mounted when greytHR is actually
-  // configured (GREYTHR_LOGIN_ENABLED). In zero-config dev there is no HR backend
-  // (no mock adapter exists), so leaving /api/hr unmounted makes GET /api/hr/status
-  // fall through to the /api 404 catch-all — which is exactly the signal the client
-  // attendance widget self-hides on (404/!ok), instead of showing a check-in
-  // button that 502s on every press.
-  if (container.hrConfigured)
+  // configured with a valid tenant. WELCOME advertises this same predicate;
+  // older clients still receive the normal JSON not-found response.
+  if (container.integrationCapabilities.attendance)
     app.use(
     "/api/hr",
     createHrRouter({
@@ -261,7 +258,8 @@ async function main(): Promise<void> {
   });
 
   if (process.env.OFFICE_ADMISSION_GATE_FILE !== undefined) {
-    installAdmissionServerGate(httpServer, admission);
+    // A stray marker in demo or legacy mode must keep its existing JSON refusal.
+    installAdmissionServerGate(httpServer, admission, requiresStatic && staticMounted);
   }
   gameServer.define(ROOM_NAME, OfficeRoom);
 

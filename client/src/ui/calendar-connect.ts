@@ -1,175 +1,141 @@
-// ---------------------------------------------------------------------------
-// "Sign in with Google to sync Workspace" HUD widget (Google Calendar
-// integration, presentation
-// only). Self-contained: mountCalendarConnect(container, opts) renders a small
-// row letting the user connect/disconnect their Google Calendar so their real
-// meetings drive their presence (and surface a Join Meet link).
-//
-// It contains NO business logic — connecting is a full-page navigation to the
-// server's OAuth entry point (an explicit human click; never auto-initiated),
-// and the connected/disconnected state mirrors what the server reports.
-//
-// OPTIONAL INTEGRATION (plan Principle 4): if GET /api/auth/google/calendar/status
-// 404s (Google not configured / routes not mounted), the widget renders NOTHING
-// and the office keeps working unchanged. Integrations are optional.
-// ---------------------------------------------------------------------------
+// Optional Google Calendar HUD widget. Only the exact WELCOME owner can
+// discover or change its connection; never infer connection from capability.
+// Connecting is an explicit same-tab OAuth navigation, not a background action.
+import { OwnedJsonRequest } from "../net/owned-json-request";
+import { absentLegacyRoute } from "../integrations/office-integrations";
 
 export interface MountCalendarConnectOptions {
-  /** Capture the owning room's token once. Never read another tab identity. */
   token?: string;
-  /** Base URL of the server REST API, e.g. "http://localhost:2567". */
   fetchBase: string;
-  /** Returns the live Colyseus sessionId (resolved server-side to the user). */
-  getSessionId(): string;
-  /** Injectable fetch for tests; defaults to window.fetch. */
+  /** Capture the room session once, not the next reconnect's ID. */
+  sessionId: string;
+  isCurrent(): boolean;
+  /** Missing only on older servers. Explicit false means no widget or request. */
+  offered?: boolean;
   fetchFn?: typeof fetch;
-}
-
-/** Server status payload. `connected` drives the rendered state; extra fields are
- *  ignored so the server can extend the response without breaking the widget. */
-interface CalendarStatusResponse {
-  connected: boolean;
+  onConnected?(): void;
+  /** Explicit navigation seam for local tests. */
+  navigate?(url: string): void;
 }
 
 export interface CalendarConnectHandle {
-  /** Re-query the server status (e.g. on reconnect). */
   refresh(): Promise<void>;
-  /** Remove the widget from the DOM. */
   destroy(): void;
 }
 
-export function mountCalendarConnect(
-  container: HTMLElement,
-  opts: MountCalendarConnectOptions,
-): CalendarConnectHandle {
-  const fetchFn = opts.fetchFn ?? ((...a: Parameters<typeof fetch>) => fetch(...a));
-  const authHeaders = (headers: Record<string, string> = {}) =>
-    opts.token ? { ...headers, Authorization: "Bearer " + opts.token } : headers;
-  const base = opts.fetchBase.replace(/\/+$/, "");
+type Status = "hidden" | "unknown" | "connected" | "disconnected";
+function connectedFlag(body: unknown): boolean | undefined {
+  return body && typeof body === "object" && "connected" in body && typeof body.connected === "boolean"
+    ? body.connected : undefined;
+}
 
-  // Root starts hidden; revealed only after a successful (non-404) status fetch.
+export function mountCalendarConnect(container: HTMLElement, opts: MountCalendarConnectOptions): CalendarConnectHandle {
+  if (opts.offered === false) return { refresh: async () => {}, destroy() {} };
+  const owner = { ...opts };
+  const base = owner.fetchBase.replace(/\/+$/, "");
+  const request = new OwnedJsonRequest(owner.fetchFn);
   const root = document.createElement("div");
   root.className = "calendar-connect";
   root.hidden = true;
-
   const row = document.createElement("div");
   row.className = "calendar-connect-row";
-
   const icon = document.createElement("span");
   icon.className = "calendar-connect-icon";
   icon.textContent = "📆";
-
   const label = document.createElement("span");
   label.className = "calendar-connect-label";
-
-  // Primary action button. In the disconnected state it reads "Sign in" and
-  // does a full-page redirect to the server's calendar OAuth entry point; in the
-  // connected state it is hidden in favour of the disconnect link.
   const connectBtn = document.createElement("button");
   connectBtn.type = "button";
   connectBtn.className = "calendar-connect-btn";
   connectBtn.textContent = "Sign in";
-
-  // Subtle disconnect affordance, shown only when connected.
   const disconnectBtn = document.createElement("button");
   disconnectBtn.type = "button";
   disconnectBtn.className = "calendar-disconnect-btn";
   disconnectBtn.textContent = "Disconnect";
-  disconnectBtn.hidden = true;
-
-  row.append(icon, label, connectBtn, disconnectBtn);
+  const checkBtn = document.createElement("button");
+  checkBtn.type = "button";
+  checkBtn.className = "calendar-connect-btn";
+  checkBtn.textContent = "Check status";
+  row.append(icon, label, connectBtn, disconnectBtn, checkBtn);
   root.append(row);
   container.appendChild(root);
 
-  let connected = false;
-  let busy = false;
-  let destroyed = false;
+  let state: Status = owner.offered === true ? "unknown" : "hidden";
+  let destroyed = false, absent = false;
+  let pending: "status" | "disconnect" | undefined;
+  let generation = 0;
+  const active = () => !destroyed && !absent && !!owner.sessionId && owner.isCurrent();
+  const owns = (value: number) => generation === value && active();
 
-  function render(): void {
-    if (connected) {
-      label.textContent = "Google Workspace synced";
-      label.classList.add("is-connected");
-      connectBtn.hidden = true;
-      disconnectBtn.hidden = false;
-      disconnectBtn.disabled = busy;
-    } else {
-      label.textContent = "Sign in with Google to sync Workspace";
-      label.classList.remove("is-connected");
-      connectBtn.hidden = false;
-      connectBtn.disabled = busy;
-      disconnectBtn.hidden = true;
-    }
+  function render() {
+    root.hidden = state === "hidden" || !active();
+    const connected = state === "connected", disconnected = state === "disconnected";
+    label.textContent = connected ? "Google Workspace connected" : disconnected ? "Sign in with Google to sync Workspace" :
+      pending ? "Checking Google Calendar…" : "Calendar status unavailable";
+    label.classList.toggle("is-connected", connected);
+    connectBtn.hidden = !disconnected;
+    disconnectBtn.hidden = !connected;
+    checkBtn.hidden = state !== "unknown";
+    for (const btn of [connectBtn, disconnectBtn, checkBtn]) btn.disabled = !!pending || !active();
   }
 
-  async function refresh(): Promise<void> {
-    const sessionId = opts.getSessionId();
-    if (!sessionId) {
-      root.hidden = true;
-      return;
-    }
-    try {
-      const res = await fetchFn(
-        `${base}/api/auth/google/calendar/status?sessionId=${encodeURIComponent(sessionId)}`,
-        { headers: authHeaders() },
-      );
-      // 404 => Google not configured / routes absent: render NOTHING.
-      if (res.status === 404 || !res.ok) {
-        root.hidden = true;
-        return;
-      }
-      const data = (await res.json()) as CalendarStatusResponse;
-      connected = Boolean(data.connected);
-      root.hidden = false;
-      render();
-    } catch {
-      // Network error / no routes -> stay hidden; office unaffected.
-      root.hidden = true;
-    }
-  }
-
-  // Connect = explicit human action: a full-page, same-tab navigation to the
-  // server's OAuth entry point (it redirects back with #calendar=connected).
-  connectBtn.addEventListener("click", () => {
-    if (busy || destroyed) return;
-    const sessionId = opts.getSessionId();
-    if (!sessionId) return;
-    location.assign(
-      `${base}/api/auth/google/calendar/connect?sessionId=${encodeURIComponent(sessionId)}`,
-    );
-  });
-
-  disconnectBtn.addEventListener("click", () => void disconnect());
-
-  async function disconnect(): Promise<void> {
-    if (busy || destroyed) return;
-    const sessionId = opts.getSessionId();
-    if (!sessionId) return;
-    busy = true;
+  async function refresh() {
+    if (!active() || pending) return;
+    const attempt = ++generation;
+    pending = "status";
     render();
-    try {
-      const res = await fetchFn(`${base}/api/auth/google/calendar/disconnect`, {
-        method: "POST",
-        headers: authHeaders({ "Content-Type": "application/json" }),
-        body: JSON.stringify({ sessionId }),
-      });
-      if (res.ok) {
-        connected = false;
-      }
-    } catch {
-      // Leave the state as-is on failure; the office keeps working regardless.
-    } finally {
-      busy = false;
-      if (!destroyed) render();
+    const reply = await request.send(
+      `${base}/api/auth/google/calendar/status?sessionId=${encodeURIComponent(owner.sessionId)}`, owner.token,
+    );
+    if (!reply || !owns(attempt)) return;
+    pending = undefined;
+    if (owner.offered === undefined && absentLegacyRoute(reply.status, reply.body)) {
+      absent = true; destroy(); return;
     }
+    const flag = reply.status === 200 ? connectedFlag(reply.body) : undefined;
+    if (flag === undefined) state = "unknown";
+    else state = flag ? "connected" : "disconnected";
+    render();
+    if (state === "connected") owner.onConnected?.();
   }
 
-  void refresh();
+  function connect() {
+    if (!active() || pending || state !== "disconnected") return;
+    const target = `${base}/api/auth/google/calendar/connect?sessionId=${encodeURIComponent(owner.sessionId)}`;
+    (owner.navigate ?? (url => location.assign(url)))(target);
+  }
 
-  return {
-    refresh,
-    destroy(): void {
-      destroyed = true;
-      root.remove();
-    },
-  };
+  async function disconnect() {
+    if (!active() || pending || state !== "connected") return;
+    const attempt = ++generation;
+    pending = "disconnect";
+    render();
+    const reply = await request.send(`${base}/api/auth/google/calendar/disconnect`, owner.token, { sessionId: owner.sessionId });
+    if (!reply || !owns(attempt)) return;
+    pending = undefined;
+    // The server may have consumed an ambiguous write; no automatic retry
+    // or optimistic connection claim. Require a fresh explicit status read.
+    state = reply.status === 200 && connectedFlag(reply.body) === false ? "disconnected" : "unknown";
+    render();
+  }
+
+  function destroy() {
+    if (destroyed) return;
+    destroyed = true;
+    generation++;
+    pending = undefined;
+    request.cancel();
+    connectBtn.removeEventListener("click", connect);
+    disconnectBtn.removeEventListener("click", disconnectClick);
+    checkBtn.removeEventListener("click", refreshClick);
+    root.remove();
+  }
+  const disconnectClick = () => void disconnect();
+  const refreshClick = () => void refresh();
+  connectBtn.addEventListener("click", connect);
+  disconnectBtn.addEventListener("click", disconnectClick);
+  checkBtn.addEventListener("click", refreshClick);
+  render();
+  void refresh();
+  return { refresh, destroy };
 }

@@ -19,7 +19,7 @@
 .po-wrap{max-width:1488px;width:calc(100% - clamp(40px,10vw,160px));margin-inline:auto}
 .po-entry :is(h1,h2,h3,p,figure),.po-entry-frame :is(h1,p){margin:0}
 .po-entry a,.po-entry-frame a{color:inherit}
-.po-entry :is(a,button):focus-visible,#login-root.po-entry-login :focus-visible{outline:var(--po-focus);outline-offset:4px}
+.po-entry :is(a,button,[tabindex="-1"]):focus-visible,#login-root.po-entry-login :focus-visible{outline:var(--po-focus);outline-offset:4px}
 .po-skip{position:absolute;left:20px;top:-8em;z-index:1;background:white;padding:10px 15px}
 .po-skip:focus{top:12px}
 .po-brand{display:inline-flex;gap:10px;align-items:center;font-weight:720;letter-spacing:-.045em;font-size:clamp(19px,1.7vw,26px);line-height:1;text-decoration:none}
@@ -47,7 +47,7 @@
 .po-intro>.po-button{margin-top:26px}
 .po-plate{border:1px solid var(--po-line);padding:9px 9px 0;background:var(--po-paper);border-radius:3px}
 .po-image{overflow:hidden;border-radius:1px;background:#b79370}
-.po-image img{display:block;width:100%;aspect-ratio:1.48;object-fit:cover;object-position:64% 48%}
+.po-image img{display:block;width:100%;height:auto;aspect-ratio:1.48;object-fit:cover;object-position:64% 48%}
 .po-plate figcaption{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:11px 2px;color:var(--po-secondary);font-size:10px;letter-spacing:.025em}
 .po-plate figcaption b{font-size:11px;color:var(--po-evergreen);padding-right:9px;margin-right:6px;border-right:1px solid var(--po-line)}
 .po-rule{display:flex;align-items:center;gap:16px}
@@ -60,7 +60,7 @@
 .po-guides p{max-width:39ch;color:var(--po-secondary);font-size:15px;line-height:1.55}
 .po-workshop{display:grid;grid-template-columns:1fr 1fr;align-items:center;gap:clamp(22px,5.4vw,86px);border-block:1px solid var(--po-line);padding-block:42px}
 .po-workshop figure{position:relative;background:var(--po-paper)}
-.po-workshop figure img{width:100%;display:block;aspect-ratio:1.76;object-fit:cover;object-position:78% center}
+.po-workshop figure img{width:100%;height:auto;display:block;aspect-ratio:1.76;object-fit:cover;object-position:78% center}
 .po-workshop figcaption{padding:7px 9px;color:var(--po-secondary);font-size:10px}
 .po-workshop h2{max-width:13ch;margin-bottom:14px}
 .po-textlink{display:inline-flex;align-items:center;gap:7px;font-weight:620;font-size:15px;text-decoration:underline;text-underline-offset:.25em}
@@ -68,21 +68,25 @@
 .po-workshop small{display:block;font-size:12px;margin-top:7px;color:var(--po-secondary)}
 .po-privacy{padding-block:50px}.po-privacy h2{margin-bottom:10px}
 .po-foot{border-top:1px solid var(--po-line);border-bottom:0;padding-block:22px;flex-wrap:wrap;font-size:13px;color:var(--po-secondary)}.po-foot>span{margin-right:auto}
-#login-root.po-entry-login{background:var(--po-parchment);color-scheme:light;padding:20px;overflow:auto;align-items:safe center;justify-content:safe center}
+#login-root.po-entry-login{background:var(--po-parchment);color-scheme:light;padding:20px;overflow:auto;align-items:safe center;justify-content:safe center;height:var(--po-entry-height,100dvh)}
 .po-entry-frame{width:min(900px,100%);min-width:0;display:grid;grid-template-columns:.88fr 1fr;background:var(--po-paper);border:1px solid var(--po-line);border-radius:8px;overflow:hidden}
 .po-entry-art{min-width:0;display:flex;flex-direction:column;background:#e8e3d3;color:var(--po-ink)}
 .po-entry-art>.po-brand{padding:24px 26px}
+/* The desktop link fills the clipped illustration header. Draw its ring inside. */
+#login-root.po-entry-login .po-entry-art>.po-brand:focus-visible{outline-offset:-7px}
 .po-entry-picture{min-height:160px;flex:1;background:#c39565 url('/pixel-office-golden-hour-og.png') 58% center /cover no-repeat}
 .po-entry-caption{padding:19px 26px 22px;display:grid;grid-template-columns:1fr auto;align-items:baseline;gap:2px 8px}
 .po-entry-caption .po-kicker{grid-column:1/-1}.po-entry-caption strong{font-size:24px;letter-spacing:-.04em}
 .po-entry-caption small{font:10px var(--po-mono);color:var(--po-secondary)}
-#login-root.po-entry-login .login-card{display:flex;flex-direction:column;justify-content:safe center;animation:none;position:relative;isolation:isolate;z-index:auto;border:0;background:var(--po-paper);border-radius:0;box-shadow:none;backdrop-filter:none;width:100%;max-width:none;max-height:calc(100dvh - 44px);padding:clamp(24px,3.3vw,50px);font-family:var(--po-font);color:var(--po-ink);overflow:auto}
+#login-root.po-entry-login .login-card{display:flex;flex-direction:column;justify-content:safe center;animation:none;position:relative;isolation:isolate;z-index:auto;border:0;background:var(--po-paper);border-radius:0;box-shadow:none;backdrop-filter:none;width:100%;max-width:none;max-height:calc(var(--po-entry-height,100dvh) - 44px);padding:clamp(24px,3.3vw,50px);font-family:var(--po-font);color:var(--po-ink);overflow:auto;scroll-padding-block:8px}
 .po-mobile-brand{display:none}
 #login-root.po-entry-login .login-title{text-shadow:none;text-align:left;letter-spacing:-.05em;font:normal clamp(32px,3.1vw,45px)/1.12 var(--po-display);color:var(--po-ink);margin:10px 0 0}
 #login-root.po-entry-login .login-subtitle{text-align:left;color:var(--po-secondary);font-size:14px;letter-spacing:normal;margin:9px 0 22px;line-height:1.5}
 #login-root.po-entry-login [data-view="problem"] .login-subtitle{border-left:3px solid #9b532d;padding-left:11px;color:#73391d}
 #login-root.po-entry-login .login-label{font:620 13px/1.4 var(--po-font);text-transform:none;letter-spacing:0;color:var(--po-ink)}
-#login-root.po-entry-login :is(.login-input,.login-select){background:#fffefa;color:var(--po-ink);font:15px/1.4 var(--po-font);border:1px solid #87958a;border-radius:var(--po-control-radius);min-height:44px;box-shadow:none}
+#login-root.po-entry-login :is(.login-input,.login-select){background:#fffefa;color:var(--po-ink);font:16px/1.4 var(--po-font);border:1px solid #87958a;border-radius:var(--po-control-radius);min-height:44px;box-shadow:none}
+#login-root.po-entry-login .login-input[aria-invalid="true"]{border-color:#944021}
+#login-root.po-entry-login .po-field-error{color:#813719;font:600 13px/1.45 var(--po-font)}
 #login-root.po-entry-login .login-input::placeholder{color:#667466}
 #login-root.po-entry-login .login-form{gap:15px}
 #login-root.po-entry-login .login-swatches{gap:9px;margin:6px 0 0}
@@ -103,9 +107,34 @@
  .po-guides{grid-template-columns:1fr;gap:21px}.po-guides p{max-width:60ch}
  .po-workshop{grid-template-columns:1fr;padding-block:25px}.po-workshop h2{max-width:none}.po-nav{min-height:62px}
  .po-nav-link{display:none}.po-nav-studio{display:inline-block}.po-nav-studio span{display:none}.po-foot{gap:14px}
- .po-entry-frame{display:block;max-width:440px}.po-entry-art{display:none}
- .po-mobile-brand{display:inline-flex;align-self:start;margin-bottom:28px;font-size:20px}
- #login-root.po-entry-login .login-card{padding:24px}
 }
-@media(max-width:420px){.po-wrap{width:calc(100% - 36px)}.po-intro h1{font-size:clamp(43px,12vw,50px)}.po-plate figcaption{font-size:9px}.po-foot>span{flex-basis:100%}#login-root.po-entry-login{padding:12px}#login-root.po-entry-login .login-card{padding:20px;max-height:calc(100dvh - 28px)}}
+.po-narrow-entry .po-entry-frame{display:block;max-width:440px}
+.po-narrow-entry .po-entry-art{display:none}
+.po-narrow-entry .po-mobile-brand{display:inline-flex;align-self:start;margin-bottom:28px;font-size:20px}
+#login-root.po-narrow-entry .login-card{padding:24px}
+@media(max-width:420px){.po-wrap{width:calc(100% - 36px)}.po-intro h1{font-size:clamp(43px,12vw,50px)}.po-plate figcaption{font-size:9px}.po-foot>span{flex-basis:100%}#login-root.po-entry-login{padding:12px}#login-root.po-entry-login .login-card{padding:20px;max-height:calc(var(--po-entry-height,100dvh) - 28px)}}
+
+/* Keep the wordmark, prompt and first action together on short screens.
+   Only the sign-in card scrolls. The wider guest form follows its tab order. */
+#login-root.po-short-entry{padding:8px}
+#login-root.po-short-entry .po-entry-frame{display:block;max-width:560px}
+#login-root.po-short-entry .po-entry-art,
+#login-root.po-short-entry .login-card>.po-kicker{display:none}
+#login-root.po-short-entry .login-card{max-height:calc(var(--po-entry-height) - 18px);padding:10px 16px}
+#login-root.po-short-entry .po-mobile-brand{display:inline-flex;align-self:start;margin:0;font-size:17px;gap:7px}
+#login-root.po-short-entry .login-title{margin:4px 0 0;font-size:26px}
+#login-root.po-short-entry .login-subtitle{margin:4px 0 9px;line-height:1.4;text-wrap:balance}
+#login-root.po-short-entry .login-form{gap:11px}
+#login-root.po-short-entry .login-destination{display:flex;align-items:center;margin-top:10px;padding:0;min-height:44px}
+@media(max-width:519px){
+  #login-root.po-short-entry .po-guest-form>label{padding-top:12px;border-top:1px solid var(--po-line)}
+}
+@media(min-width:520px){
+  #login-root.po-short-entry .login-card{display:grid;grid-template-columns:minmax(0,1fr) auto;grid-auto-rows:max-content;align-content:safe center;padding:10px 20px}
+  #login-root.po-short-entry .login-title{grid-area:1/1;margin:0}
+  #login-root.po-short-entry .po-mobile-brand{grid-area:1/2}
+  #login-root.po-short-entry .login-card>:is(.login-subtitle,div,.login-destination){grid-column:1/-1}
+  #login-root.po-short-entry .po-guest-form{display:grid;grid-template-columns:minmax(240px,1.15fr) minmax(0,1fr);column-gap:18px}
+  #login-root.po-short-entry .po-guest-form .login-submit{align-self:end;margin:0}
+}
 @media(prefers-reduced-motion:reduce){.po-entry *,.po-entry-frame *{animation:none;transition:none;scroll-behavior:auto}}

@@ -10,6 +10,9 @@ import { loadPreferences, persistLoginProfile } from "../auth/guest-preferences"
 
 export type { JoinSubmission };
 
+export const GREYTHR_STUDIO_GUIDANCE =
+  "With greytHR, sign in to the office first. Office managers can open Map Studio there.";
+
 /** Palette colors for each avatar swatch (matches the in-game avatar tints). */
 const AVATAR_COLORS: Record<AvatarId, string> = {
   ruby: "#c0392b",
@@ -49,12 +52,14 @@ export function createLogin(opts: LoginOptions): LoginHandle {
   const illustration = document.createElement("aside");
   illustration.className = "po-entry-art";
   // Static artwork only. No identity, session status, or live activity is implied.
-  illustration.innerHTML = `<a class="po-brand" href="/" aria-label="Pixel Office home"><i class="po-mark" aria-hidden="true"></i>Pixel Office</a>
+  illustration.innerHTML = `<a class="po-brand" href="/" tabindex="0" aria-label="Pixel Office home"><i class="po-mark" aria-hidden="true"></i>Pixel Office</a>
     <div class="po-entry-picture" aria-hidden="true"></div>
     <div class="po-entry-caption"><span class="po-kicker">Office studies / 01</span><strong>Golden hour</strong><small>Concept illustration</small></div>`;
+  const desktopBrand = illustration.querySelector("a")!;
   const mobileBrand = document.createElement("a");
   mobileBrand.className = "po-brand po-mobile-brand";
   mobileBrand.href = "/";
+  mobileBrand.tabIndex = 0;
   mobileBrand.setAttribute("aria-label", "Pixel Office home");
   mobileBrand.innerHTML = '<i class="po-mark" aria-hidden="true"></i>Pixel Office';
 
@@ -78,22 +83,88 @@ export function createLogin(opts: LoginOptions): LoginHandle {
   root.appendChild(frame);
   const alternate = document.createElement("a");
   alternate.className = "login-destination";
+  // WebKit can skip ordinary links when tabbing between form controls.
+  alternate.tabIndex = 0;
   alternate.href = standalone ? "/app" : "/studio";
   alternate.textContent = standalone ? "Enter office instead" : "Open Map Studio";
   card.append(alternate);
 
   // Name field
+  const nameField = document.createElement("div");
+  nameField.className = "login-label";
+  const caption = document.createElement("span");
   const nameLabel = document.createElement("label");
-  nameLabel.className = "login-label";
   nameLabel.textContent = "Display name";
+  const required = document.createElement("span");
+  required.setAttribute("aria-hidden", "true"); // conveyed through aria-required
+  required.textContent = " (required)";
+  caption.append(nameLabel, required);
   const nameInput = document.createElement("input");
+  nameLabel.htmlFor = nameInput.id = "office-display-name";
   nameInput.className = "login-input";
   nameInput.type = "text";
   nameInput.maxLength = 24;
+  nameInput.setAttribute("aria-required", "true");
   nameInput.setAttribute("autocomplete", "nickname");
   nameInput.placeholder = "Your name";
   nameInput.value = saved.guest?.name ?? "";
-  nameLabel.appendChild(nameInput);
+  nameField.append(caption, nameInput);
+
+  // Keep the error by its field and preserve the server's sign-in notice above.
+  const nameError = document.createElement("span");
+  nameError.className = "po-field-error";
+  nameError.id = "office-name-error";
+  nameError.setAttribute("role", "alert");
+  nameError.hidden = true;
+  nameField.append(nameError);
+
+  // Reuse the card's native scrolling. A focus that stays on the same input
+  // won't scroll again when validation adds a line or the keyboard opens.
+  function revealFocus() {
+    const active = document.activeElement;
+    if (!(active instanceof HTMLElement) || !card.contains(active) || card.scrollHeight <= card.clientHeight) return;
+    const target = active === nameInput && nameField.offsetHeight <= card.clientHeight ? nameField : active;
+    target.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }
+  card.addEventListener("focusin", revealFocus);
+
+  // The soft keyboard can shrink the visible area without resizing the
+  // layout viewport. Leave pinch zoom and panning under browser control.
+  function fitEntry() {
+    const viewport = window.visualViewport;
+    const visible = viewport?.scale === 1 ? viewport : null;
+    const height = visible?.height ?? window.innerHeight;
+    // Apply both breakpoints here. A width media query can hide the focused
+    // Home link and blur it before the browser delivers the resize event.
+    const focused = document.activeElement;
+    const narrow = window.innerWidth <= 760;
+    const short = height <= 480;
+    root.classList.toggle("po-narrow-entry", narrow);
+    root.classList.toggle("po-short-entry", short);
+    root.style.setProperty("--po-entry-height", height + "px");
+    root.style.top = (visible?.offsetTop ?? 0) + "px";
+    if (focused === desktopBrand || focused === mobileBrand) {
+      // Width can keep the compact link visible when the keyboard closes.
+      const home = short || narrow ? mobileBrand : desktopBrand;
+      if (home !== focused) home.focus({ preventScroll: true });
+    }
+    if (!viewport || visible) revealFocus();
+  }
+  function stopFitting() {
+    window.removeEventListener("resize", fitEntry);
+    window.visualViewport?.removeEventListener("resize", fitEntry);
+    window.visualViewport?.removeEventListener("scroll", fitEntry);
+  }
+
+  const clearNameError = () => {
+    nameError.hidden = true;
+    nameError.textContent = "";
+    nameInput.removeAttribute("aria-invalid");
+    nameInput.removeAttribute("aria-describedby");
+  };
+  nameInput.addEventListener("input", () => {
+    if (!nameError.hidden && nameInput.value.trim()) clearNameError();
+  });
 
   // Department select
   const deptLabel = document.createElement("label");
@@ -116,6 +187,8 @@ export function createLogin(opts: LoginOptions): LoginHandle {
   avatarLabel.textContent = "Avatar colour";
   const swatches = document.createElement("div");
   swatches.className = "login-swatches";
+  swatches.setAttribute("role", "group");
+  swatches.setAttribute("aria-label", avatarLabel.textContent);
 
   const swatchEls = new Map<AvatarId, HTMLButtonElement>();
   const syncSwatches = () => {
@@ -151,15 +224,19 @@ export function createLogin(opts: LoginOptions): LoginHandle {
   avatarBlock.append(avatarLabel, swatches);
 
   const form = document.createElement("form");
-  form.className = "login-form";
-  form.append(nameLabel, deptLabel, avatarBlock, submit);
+  form.className = "login-form po-guest-form";
+  form.append(nameField, deptLabel, avatarBlock, submit);
   form.addEventListener("submit", event => {
     event.preventDefault();
     if (!form.isConnected || root.style.display === "none" || current?.kind !== "methods") return;
     const name = nameInput.value.trim();
     if (!name) {
-      subtitle.textContent = "Please enter a display name.";
-      nameInput.focus();
+      nameInput.setAttribute("aria-invalid", "true");
+      nameInput.setAttribute("aria-describedby", nameError.id);
+      nameError.hidden = false;
+      nameError.textContent = "Please enter a display name.";
+      if (document.activeElement === nameInput) revealFocus();
+      else nameInput.focus();
       return;
     }
     flow.guest(current, { name, department: deptSelect.value as Department, avatarId: selectedAvatar });
@@ -237,12 +314,19 @@ export function createLogin(opts: LoginOptions): LoginHandle {
   }
 
   function show(view: SignInScreen) {
+    if (!current) {
+      window.addEventListener("resize", fitEntry);
+      window.visualViewport?.addEventListener("resize", fitEntry);
+      window.visualViewport?.addEventListener("scroll", fitEntry);
+    }
     current = view;
+    clearNameError();
     card.dataset.view = view.kind;
     resetHr();
     root.style.display = "";
     content.replaceChildren();
     card.scrollTop = 0;
+    fitEntry();
     if (view.kind === "checking" || view.kind === "joining") {
       subtitle.textContent = view.kind === "checking" ? "Checking sign-in options…" : standalone ? "Verifying management access…" : "Connecting…";
       return;
@@ -268,7 +352,7 @@ export function createLogin(opts: LoginOptions): LoginHandle {
     const { methods, note } = view;
     if (methods.type === "hr") {
       if (standalone) {
-        subtitle.textContent = "Standalone Map Studio is not yet available for greytHR sign-in. You can still enter the office.";
+        subtitle.textContent = GREYTHR_STUDIO_GUIDANCE;
         alternate.focus({ preventScroll: true });
         return;
       }
@@ -339,6 +423,7 @@ export function createLogin(opts: LoginOptions): LoginHandle {
   window.addEventListener("pagehide", () => {
     resetHr();
     if (!current || joiningOffice) return;
+    stopFitting();
     flow.suspend();
     content.replaceChildren();
     current = undefined;
@@ -351,6 +436,7 @@ export function createLogin(opts: LoginOptions): LoginHandle {
   flow.open(standalone ? studioLoginReturn(location.hash, strip, session) : loginReturn(location.hash, strip));
   return {
     hide() {
+      stopFitting();
       resetHr();
       flow.hide();
       joiningOffice = false;

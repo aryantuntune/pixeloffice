@@ -7,7 +7,7 @@
 
 import { Router, type NextFunction, type Request, type RequestHandler, type Response } from "express";
 import {
-  areaAt,
+  areaAt, presenceForWire,
   floorById,
   type Floor,
   type SocialEventType,
@@ -97,8 +97,7 @@ export function createAdminRouter(
         avatarId: p.avatarId,
         x: p.x,
         y: p.y,
-        presence: p.presence,
-        source: p.source,
+        ...presenceForWire(p),
         area: area ? area.name : "Hallway",
         // Per-player floor so an admin can disambiguate same-coordinate players
         // on different floors. Additive fields (backward-compatible).

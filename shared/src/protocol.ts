@@ -283,6 +283,15 @@ export interface BuildingSummary {
   floors: FloorSummary[];
 }
 
+/** Optional endpoint availability only, never individual provider connection,
+ * permission, credential, tenant, employee or calendar details. Missing fields
+ * support rolling deploys with older servers. */
+export interface OfficeIntegrationCapabilities {
+  hrSignIn?: boolean;
+  attendance?: boolean;
+  googleCalendar?: boolean;
+}
+
 export interface WelcomePayload {
   /** Sent only to this connection. Admin REST routes still authorize every request. */
   canManageOffice?: boolean;
@@ -290,6 +299,7 @@ export interface WelcomePayload {
   accountIdEligible?: boolean;
   /** This server confirms explicit meeting seats after checking availability. */
   confirmsMeetingSeats?: boolean;
+  integrations?: OfficeIntegrationCapabilities;
   self: PlayerSnapshot;
   /**
    * All OTHER players currently ON THE SELF PLAYER'S FLOOR (self excluded).
@@ -388,6 +398,8 @@ export interface PresencePayload {
   sessionId: string;
   state: PresenceState;
   source: PresenceSource;
+  /** Same neutral, provider-independent marker as PlayerSnapshot. */
+  presenceUnavailable?: true;
 }
 
 export interface ChatBroadcastPayload {
@@ -426,6 +438,9 @@ export interface MeetingSeatPayload {
 
 export interface MeetingEndedPayload {
   meetingId: string;
+  /** Private withdrawal: remove the old Join offer without claiming the
+   * meeting ended when a complete calendar snapshot is unavailable. */
+  unconfirmed?: true;
 }
 
 export interface ToastPayload {
