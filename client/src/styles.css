@@ -4487,10 +4487,10 @@ body.reduced-motion *::after {
   cursor: pointer;
   transition: transform 0.1s var(--ease), filter 0.15s ease;
 }
-.profile-wave-btn:hover {
+.profile-wave-btn:enabled:hover {
   filter: brightness(1.08);
 }
-.profile-wave-btn:active {
+.profile-wave-btn:enabled:active {
   transform: scale(0.97);
 }
 
@@ -4503,6 +4503,20 @@ body.reduced-motion *::after {
 .profile-call-btn {
   flex: 1;
   margin-top: 0;
+}
+.profile-call-btn:disabled {
+  background: var(--panel-2);
+  border-color: var(--border);
+  color: var(--muted);
+  cursor: default;
+  filter: grayscale(1);
+}
+.profile-call-reason {
+  margin: 6px 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text);
+  overflow-wrap: anywhere;
 }
 
 /* --------------------------- Roster ⓘ button ---------------------------- */

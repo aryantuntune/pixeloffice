@@ -486,6 +486,112 @@ describe("explicit call controls", () => {
     expect(notices()).toEqual(["Microphone or camera permission denied."]);
   });
 
+  it("keeps Calendar invitations, connection messages and individual call notices independent", () => {
+    toasts.show("Calendar connected", "meeting");
+    toasts.showInvitation("Early meeting");
+    panel.handleRing(ring(1));
+    panel.handleRing({ ...ring(2, "other", "second"), fromName: "Rue", kind: "audio" });
+    toasts.withdrawInvitation({ meetingId: "early", unconfirmed: true });
+    expect(notices()).toEqual([
+      "Calendar connected", "Morgan is video calling…", "Rue is calling…",
+      "Calendar unavailable. We can’t confirm this meeting.",
+    ]);
+    panel.handleEnded({ callId: "incoming", offerId: "first", reason: "cancelled", sequence: 3 });
+    expect(notices()).toContain("Rue is calling…");
+    expect(notices()).toContain("Calendar unavailable. We can’t confirm this meeting.");
+    expect(notices()).not.toContain("Morgan is video calling…");
+    toasts.showInvitation("Confirmed meeting");
+    toasts.clearInvitation();
+    expect(notices()).toEqual(["Calendar connected", "Rue is calling…", "Invitation from Morgan cancelled."]);
+    expect(root.querySelectorAll(".call-ring")).toHaveLength(1);
+    panel.destroy();
+    expect(notices()).toEqual(["Calendar connected", "Invitation from Morgan cancelled."]);
+    idle();
+  });
+
+  it("never lets eviction, an obsolete call owner or expiry clear a newer invitation", () => {
+    const retire = toasts.show("Old call");
+    toasts.show("One");
+    toasts.show("Two");
+    toasts.show("Three");
+    vi.advanceTimersByTime(1_000);
+    toasts.showInvitation("Meeting");
+    expect(notices()).toEqual(["One", "Two", "Three", "Meeting"]);
+    retire();
+    retire();
+    vi.advanceTimersByTime(5_251);
+    expect(notices()).toEqual(["Meeting"]);
+    toasts.showInvitation("Fresh meeting");
+    vi.advanceTimersByTime(1_000);
+    expect(notices()).toEqual(["Fresh meeting"]);
+    vi.advanceTimersByTime(5_250);
+    expect(notices()).toEqual([]);
+  });
+
+  it("explains disabled profile actions and does not dispatch until a new choice is available", () => {
+    vi.stubGlobal("CSS", { escape: (id: string) => id });
+    const store = new Store("self");
+    for (const id of ["self", "other", "bot"]) {
+      store.upsertPlayer({
+        sessionId: id, name: id, department: "Design", avatarId: "ruby", presence: "AVAILABLE", source: "SYSTEM",
+        isNpc: id === "bot",
+      } as PlayerSnapshot);
+    }
+    let shown = { ...panel.snapshot(), available: false };
+    const onCall = vi.fn(), onWave = vi.fn();
+    const profile = mountProfileCard(root, store, {
+      onWave, isNpcHidden: () => false, callSnapshot: () => shown, onCall,
+    });
+    const buttons = () => Array.from(root.querySelectorAll<HTMLButtonElement>(".profile-call-btn"));
+    const reason = () => root.querySelector<HTMLElement>(".profile-call-reason")!;
+    try {
+      profile.open("other");
+      expect(buttons()).toHaveLength(2);
+      expect(reason().hidden).toBe(false);
+      expect(reason().textContent).toMatch(/session.*support calls/i);
+      expect(reason().id).toBeTruthy();
+      for (const control of buttons()) {
+        expect(control.disabled).toBe(true);
+        expect(control.getAttribute("aria-describedby")).toBe(reason().id);
+        control.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      }
+      expect(by(".profile-card").hidden).toBe(false);
+      expect(by(".profile-wave-btn:not(.profile-call-btn)").disabled).toBe(false);
+      const old = buttons()[0];
+      shown = { ...shown, available: true, waiting: true };
+      profile.render();
+      expect(reason().textContent).toMatch(/waiting/i);
+      expect(buttons().every(b => b.disabled)).toBe(true);
+      buttons()[1].dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      expect(onCall).not.toHaveBeenCalled();
+      for (const id of ["self", "bot"]) {
+        profile.open(id);
+        expect(reason().hidden).toBe(true);
+        expect(reason().textContent).toBe("");
+        expect(by(".profile-call-btns").hidden).toBe(true);
+      }
+      profile.open("other");
+      expect(reason().hidden).toBe(false);
+      shown = panel.snapshot();
+      profile.render();
+      expect(reason().hidden).toBe(true);
+      expect(reason().textContent).toBe("");
+      expect(buttons().every(b => !b.disabled && !b.hasAttribute("aria-describedby"))).toBe(true);
+      old.dispatchEvent(new MouseEvent("click"));
+      buttons()[0].focus();
+      shown = { ...shown, waiting: true };
+      profile.render();
+      expect(document.activeElement).toBe(by(".profile-name"));
+      shown = panel.snapshot();
+      profile.render();
+      expect(document.activeElement).toBe(by(".profile-name"));
+      buttons()[1].click();
+      expect(onCall.mock.calls).toEqual([["other", "video", shown]]);
+      expect(onWave).not.toHaveBeenCalled();
+      idle();
+    } finally { profile.destroy(); }
+  });
+
   it("invalidates profile actions on target changes and binds Add to the actual active kind", () => {
     vi.stubGlobal("CSS", { escape: (id: string) => id });
     const store = new Store("self");
@@ -508,8 +614,9 @@ describe("explicit call controls", () => {
     idleButton.click();
     expect(sendInvite).toHaveBeenCalledOnce();
     const active = root.querySelectorAll<HTMLButtonElement>(".profile-call-btn");
-    expect(active.length).toBeGreaterThan(0);
-    active[active.length - 1].click();
+    expect(active).toHaveLength(1);
+    expect(active[0].textContent).toContain("Add to call");
+    active[0].click();
     expect(sendInvite).toHaveBeenLastCalledWith({
       to: "second", intent: "invite", kind: "audio", pageGeneration: 1, operationId: 2,
       expected: { callId: "live", kind: "audio", membership: "active" },

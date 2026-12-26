@@ -59,6 +59,8 @@ export interface ProfileCardHandle {
   destroy(): void;
 }
 
+let nextReasonId = 0;
+
 export function mountProfileCard(parent: HTMLElement, store: Store, cb: ProfileCardCallbacks): ProfileCardHandle {
   const card = document.createElement("div");
   card.className = "profile-card";
@@ -84,6 +86,7 @@ export function mountProfileCard(parent: HTMLElement, store: Store, cb: ProfileC
   const swatch = node("span", "profile-swatch", head);
   const nameWrap = node("div", "profile-name-wrap", head);
   const name = node("div", "profile-name", nameWrap);
+  name.tabIndex = -1;
   const bot = node("span", "profile-bot", nameWrap);
   bot.textContent = "· bot";
   const closeBtn = node("button", "profile-close", head);
@@ -99,18 +102,22 @@ export function mountProfileCard(parent: HTMLElement, store: Store, cb: ProfileC
   node("span", "profile-area-icon", area).textContent = "📍";
   const room = node("span", "profile-area-name", area);
   const calls = node("div", "profile-call-btns", card);
+  const reason = node("div", "profile-call-reason", card);
+  reason.id = "profile-call-reason-" + ++nextReasonId;
+  reason.setAttribute("role", "status");
+  reason.hidden = true;
   let rendered: { id: string; shown: CallSnapshot } | undefined;
   function call(id: string, kind: RtcCallKind, shown: CallSnapshot) {
     const btn = node("button", "profile-wave-btn profile-call-btn", calls);
     btn.type = "button";
     const active = shown.current;
-    btn.disabled = !shown.available || shown.waiting;
-    if (!shown.available) btn.title = "Call controls require an updated office.";
+    btn.disabled = !reason.hidden;
+    if (btn.disabled) btn.setAttribute("aria-describedby", reason.id);
     const media = active?.kind ?? kind;
     const icon = media === "video" ? "📹 " : "🎤 ";
     text(btn, icon + (active ? "Add to call" : kind === "video" ? "Video" : "Call"));
     btn.onclick = () => {
-      if (!btn.isConnected || calls.hidden || selected !== id || shown !== cb.callSnapshot?.()) return;
+      if (btn.disabled || !btn.isConnected || calls.hidden || selected !== id || shown !== cb.callSnapshot?.()) return;
       const target = store.get().players.get(id);
       if (!target || target.isNpc || store.get().selfId === id) return;
       cb.onCall?.(id, media, shown);
@@ -125,12 +132,19 @@ export function mountProfileCard(parent: HTMLElement, store: Store, cb: ProfileC
     close();
   };
 
+  function clearCalls(): void {
+    if (!rendered) return;
+    rendered = undefined;
+    calls.replaceChildren();
+    reason.hidden = true;
+    text(reason, "");
+  }
+
   function close(): void {
     const restore = card.contains(document.activeElement);
     const id = selected;
     selected = null;
-    rendered = undefined;
-    calls.replaceChildren();
+    clearCalls();
     card.hidden = true;
     room.textContent = "";
     if (restore && id) {
@@ -157,12 +171,25 @@ export function mountProfileCard(parent: HTMLElement, store: Store, cb: ProfileC
     area.hidden = location === null;
     const shown = cb.callSnapshot?.();
     calls.hidden = !shown || !cb.onCall || !!player.isNpc || selfId === selected;
-    if (shown && !calls.hidden && (rendered?.id !== selected || rendered.shown !== shown)) {
+    const hadFocus = calls.contains(document.activeElement);
+    if (!shown || calls.hidden) {
+      clearCalls();
+    } else if (rendered?.id !== selected || rendered.shown !== shown) {
       rendered = { id: selected, shown };
+      const message = !shown.available ? "This session doesn’t support calls."
+        : shown.waiting ? "Waiting for the office to confirm your request." : "";
+      reason.hidden = !message;
+      text(reason, message);
       calls.replaceChildren();
-      call(selected, "audio", shown);
-      call(selected, "video", shown);
+      if (shown.current) {
+        call(selected, shown.current.kind, shown);
+      } else {
+        call(selected, "audio", shown);
+        call(selected, "video", shown);
+      }
     }
+    // A changed action must never inherit a pending Enter or Space press.
+    if (hadFocus && !calls.contains(document.activeElement)) name.focus({ preventScroll: true });
     card.hidden = false;
   }
 
