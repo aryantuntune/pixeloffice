@@ -12,6 +12,7 @@
 // ---------------------------------------------------------------------------
 
 import Phaser from "phaser";
+import { bindOfficeKeys } from "./keyboard-holds";
 import { createFloorLayer, floorKeys, floorTiles } from "./floor-tiles";
 import { fitSign, portalSign, roomSign, signPlanner, signText } from "./room-signs";
 import { wallFinish } from "./wall-faces";
@@ -221,6 +222,10 @@ export class OfficeScene extends Phaser.Scene {
       right: kb.addKey(WALK_KEYS.right),
     };
     this.keyE = kb.addKey(Phaser.Input.Keyboard.KeyCodes.E);
+    bindOfficeKeys(this, [
+      this.cursors.up, this.cursors.down, this.cursors.left, this.cursors.right,
+      ...Object.values(this.wasd), this.keyE,
+    ]);
 
     // The handle can accept an initial floor now.
     this.game.events.emit("office-ready");
@@ -810,6 +815,7 @@ export class OfficeScene extends Phaser.Scene {
   apiTeleportPlayer(sessionId: string, x: number, y: number): void {
     const a = this.avatars.get(sessionId);
     if (!a) return;
+    if (sessionId === this.selfId) this.input?.keyboard?.resetKeys();
     a.stepTween?.stop();
     a.stepTween = undefined;
     a.walking = false;

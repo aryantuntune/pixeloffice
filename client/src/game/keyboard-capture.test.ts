@@ -1,21 +1,25 @@
 import { EventEmitter } from "node:events";
 import { createRequire } from "node:module";
 import { expect, it, vi } from "vitest";
+import { OfficeInputLocks } from "../input-locks";
 import { WALK_KEY_CODES } from "./constants";
 import { OfficeScene } from "./scene";
 
 // Load just Phaser's real keyboard subsystem, without booting WebGL in Node.
 const load = createRequire(import.meta.url);
+const SceneEvents = load("phaser/src/events/EventEmitter");
+const justDown = load("phaser/src/input/keyboard/keys/JustDown");
 const KeyboardManager = load("phaser/src/input/keyboard/KeyboardManager");
 const KeyboardPlugin = load("phaser/src/input/keyboard/KeyboardPlugin");
 vi.mock("phaser", () => ({ default: {
   Scene: class {},
+  Core: { Events: { HIDDEN: "hidden", VISIBLE: "visible" } },
   Scenes: { Events: { PRE_RENDER: "render", SHUTDOWN: "shutdown", DESTROY: "destroy" } },
   Cameras: { Scene2D: { Events: { PRE_RENDER: "camera" } } },
   Input: { Keyboard: { KeyCodes: { SPACE: 32, E: 69 } } },
 } }));
 
-it("leaves both Space edges to native controls while retaining walking and interaction captures", () => {
+function setup() {
   const target = new EventTarget();
   const manager = new KeyboardManager({ events: new EventEmitter() });
   manager.target = target;
@@ -25,11 +29,16 @@ it("leaves both Space edges to native controls while retaining walking and inter
   const scene = new OfficeScene();
   const camera = Object.assign(new EventEmitter(), { setZoom: vi.fn(), setBackgroundColor: vi.fn() });
   Object.assign(scene, {
-    cameras: { main: camera }, input: { keyboard }, events: new EventEmitter(), game: { events: new EventEmitter() },
+    cameras: { main: camera }, input: { keyboard }, events: new SceneEvents(), game: { events: new SceneEvents() },
     add: { graphics: vi.fn(), container: () => ({ setDepth: vi.fn().mockReturnThis(), setVisible: vi.fn() }) },
   });
   scene.setFloorPending(true);
   scene.create();
+  return { scene, keyboard, manager, target };
+}
+
+it("leaves both Space edges to native controls while retaining walking and interaction captures", () => {
+  const { scene, manager, target } = setup();
   manager.startListeners();
   try {
     for (const locked of [false, true]) {
@@ -44,4 +53,91 @@ it("leaves both Space edges to native controls while retaining walking and inter
   } finally {
     manager.stopListeners();
   }
+});
+
+const officeKeys = [...WALK_KEY_CODES, 69];
+it.each(officeKeys)("rejects a physical repeat across a floor change or stacked locks for key %i", code => {
+  const { scene, keyboard } = setup();
+  const key = keyboard.keys[code];
+  const locks = new OfficeInputLocks();
+  locks.attach(scene);
+  const repeat = () => key.onDown({ repeat: true });
+  const fresh = () => key.onDown({ repeat: false });
+  const expectReleased = () => {
+    expect(key.isDown).toBe(false);
+    expect(justDown(key)).toBe(false);
+  };
+
+  fresh(); // pressed while the first floor is unavailable
+  scene.setFloorPending(false);
+  repeat();
+  repeat();
+  expectReleased();
+
+  key.onUp({});
+  fresh();
+  repeat();
+  expect(key.isDown).toBe(true);
+  expect(justDown(key)).toBe(true);
+  expect(justDown(key)).toBe(false);
+  locks.set("chat", true);
+  locks.set("profile", true);
+  locks.set("chat", false);
+  expect(locks.locked).toBe(true);
+  repeat();
+  locks.set("profile", false);
+  repeat();
+  expectReleased();
+
+  key.onUp({});
+  fresh();
+  expect(key.isDown).toBe(true);
+  scene.setFloorPending(true);
+  repeat();
+  scene.setFloorPending(false);
+  repeat();
+  expectReleased();
+});
+
+it("keeps a second fresh direction independent and ignores peer corrections", () => {
+  const { scene, keyboard } = setup();
+  scene.setFloorPending(false);
+  const right = keyboard.keys[39], up = keyboard.keys[87];
+  right.onDown({ repeat: false });
+  scene.setInputLocked(true);
+  scene.setInputLocked(false);
+  up.onDown({ repeat: false });
+  right.onDown({ repeat: true });
+  expect(scene["pollDirection"]()).toBe("up");
+  up.onUp({});
+  expect(scene["pollDirection"]()).toBeNull();
+  right.onUp({});
+  right.onDown({ repeat: false });
+  Object.assign(scene, { selfId: "self", dustPuff: vi.fn(), placeInstant: vi.fn(), reportArea: vi.fn() });
+  for (const id of ["peer", "self"]) {
+    scene["avatars"].set(id, { snap: { sessionId: id, x: 0, y: 0 } } as never);
+    scene.apiTeleportPlayer(id, 2, 3);
+    expect(right.isDown).toBe(id === "peer");
+    right.onDown({ repeat: true });
+    expect(right.isDown).toBe(id === "peer");
+  }
+  right.onUp({});
+  right.onDown({ repeat: false });
+  expect(scene["pollDirection"]()).toBe("right");
+});
+
+it.each(["shutdown", "destroy"])("releases holds on visibility change and detaches on %s", end => {
+  const { scene, keyboard } = setup();
+  const e = keyboard.keys[69];
+  e.onDown({ repeat: false });
+  scene.game.events.emit("hidden");
+  expect(e.isDown).toBe(false);
+  e.onDown({ repeat: false });
+  scene.game.events.emit("visible");
+  e.onDown({ repeat: true });
+  expect(justDown(e)).toBe(false);
+  scene.events.emit(end);
+  expect(scene.game.events.listenerCount("hidden")).toBe(0);
+  expect(scene.game.events.listenerCount("visible")).toBe(0);
+  for (const code of officeKeys) expect(keyboard.keys[code].listenerCount("down")).toBe(0);
 });
