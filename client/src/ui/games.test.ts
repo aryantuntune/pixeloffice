@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { computeAccessibleName } from "dom-accessibility-api";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { ActiveGame, ConnectFourState, TicTacToeState } from "@pixeloffice/shared";
+import type { ActiveGame, ConnectFourState, PoolState, TicTacToeState } from "@pixeloffice/shared";
 import { mountGameOverlay, type GameOverlayHandle } from "./games";
 import { BOARD_RETRY_MS } from "./board-games";
 import type { HudCallbacks } from "./hud";
@@ -61,6 +61,119 @@ function fixture(self = "alice") {
   const header = () => dialog.querySelector<HTMLButtonElement>(".game-leave-btn")!;
   return { origin, outside, input, leave, overlay, dialog, cells, status, header };
 }
+
+describe("pool canvas gestures", () => {
+  function setup(pocketed = true, ballInHand = true, replay = false) {
+    vi.useFakeTimers();
+    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
+    vi.stubGlobal("matchMedia", () => ({ matches: true }));
+    let frame: FrameRequestCallback;
+    vi.stubGlobal("requestAnimationFrame", (run: FrameRequestCallback) => { frame = run; return 1; });
+    vi.stubGlobal("cancelAnimationFrame", vi.fn());
+    const f = fixture();
+    const state: PoolState = {
+      balls: [
+        { id: 0, kind: "cue", x: 50, y: 50, vx: 0, vy: 0, pocketed },
+        { id: 1, kind: "solid", x: 140, y: 50, vx: 0, vy: 0, pocketed: false },
+      ],
+      currentTurn: "alice", assignedGroups: {}, lastEvent: null, animating: false, ballInHand,
+    };
+    if (replay) state.trajectory = [[{ id: 0, x: 41, y: 32, pocketed: false }], state.balls];
+    const game: ActiveGame = { ...tic(11, "alice"), id: "pool", type: "pool", state };
+    f.overlay.render(game);
+    const canvas = f.dialog.querySelector("canvas")!;
+    // Half-size CSS canvas, offset from the viewport origin.
+    canvas.getBoundingClientRect = () => new DOMRect(30, 60, 322, 172);
+    function pointer(type: string, x: number, y: number, pointerId = 1) {
+      canvas.dispatchEvent(Object.assign(new MouseEvent(type, {
+        clientX: 30 + 11 + 1.5 * x, clientY: 60 + 11 + 1.5 * y, bubbles: true,
+      }), { pointerId }));
+    }
+    canvas.setPointerCapture = vi.fn();
+    canvas.releasePointerCapture = vi.fn(id => pointer("lostpointercapture", 0, 0, id));
+    function drag(x: number, y: number, endX: number, endY: number) {
+      pointer("pointerdown", x, y);
+      pointer("pointermove", endX, endY);
+      pointer("pointerup", endX, endY);
+    }
+    return { ...f, game, state, canvas, pointer, drag, tick: (t: number) => frame(t) };
+  }
+
+  it("waits for replay, describes an invalid spot, then aims from the chosen ghost after implicit capture loss", () => {
+    const f = setup(true, true, true);
+    f.drag(20, 20, 64, 60);
+    expect(f.canvas.setPointerCapture).not.toHaveBeenCalled();
+    f.tick(10);
+    f.tick(60);
+    f.drag(50, 50, 140, 50);
+    expect(f.status().textContent).toMatch(/other ball/i);
+    f.drag(50, 50, 100, 4);
+    expect(f.status().textContent).toMatch(/pocket/i);
+    f.drag(50, 50, 202, 40);
+    expect(f.status().textContent).toMatch(/rail/i);
+    f.drag(50, 50, 64, 60);
+    expect(f.input).not.toHaveBeenCalled();
+    f.drag(64, 60, 48, 72);
+    expect(f.input.mock.calls).toEqual([["pool", {
+      angleRad: Math.atan2(-12, 16), power: 0.2, cueX: 64, cueY: 60,
+    }, 11]]);
+  });
+
+  it("offers the live cue after a foul and moves it only on explicit Reposition", () => {
+    const f = setup(false);
+    const button = Array.from(f.dialog.querySelectorAll("button")).find(b => b.textContent === "Reposition")!;
+    expect(button.hidden).toBe(false);
+    button.click();
+    f.drag(50, 50, 80, 40);
+    expect(f.input).not.toHaveBeenCalled();
+    f.drag(80, 40, 52, 40);
+    expect(f.input.mock.calls).toEqual([["pool", { angleRad: 0, power: .28, cueX: 80, cueY: 40 }, 11]]);
+    expect(f.state.balls[0]).toMatchObject({ x: 50, y: 50 });
+  });
+
+  it.each(["pointercancel", "lostpointercapture", "blur", "second finger", "leave", "destroy"])(
+    "never completes a canceled shot after %s", reason => {
+      const f = setup(false, false);
+      f.pointer("pointerdown", 50, 50);
+      f.pointer("pointermove", 30, 50);
+      if (reason === "blur") window.dispatchEvent(new Event("blur"));
+      else if (reason === "leave") f.header().click();
+      else if (reason === "destroy") f.overlay.destroy();
+      else if (reason === "second finger") {
+        f.pointer("pointerdown", 90, 60, 2);
+        f.pointer("pointerup", 110, 60, 2);
+      } else f.pointer(reason, 30, 50);
+      f.pointer("pointerup", 30, 50);
+      expect(f.input).not.toHaveBeenCalled();
+      if (reason === "leave") expect(f.leave).toHaveBeenCalledWith("pool");
+    },
+  );
+
+  it("retires both placement and aim across a takeover, a rematch and a different table", () => {
+    const f = setup();
+    f.pointer("pointerdown", 44, 24);
+    f.overlay.render({ ...f.game, player2: { ...bob, sessionId: "other" }, turnId: 12 });
+    f.pointer("pointerup", 30, 20);
+    f.drag(40, 40, 60, 70);
+    f.pointer("pointerdown", 60, 70);
+    f.pointer("pointermove", 40, 60);
+    f.overlay.render({ ...f.game, turnId: 13 });
+    f.pointer("pointerup", 40, 60);
+    f.drag(50, 50, 60, 50);
+    f.overlay.render({ ...f.game, id: "other-table", turnId: 14 });
+    f.drag(60, 50, 20, 50);
+    expect(f.input).not.toHaveBeenCalled();
+    f.drag(20, 50, 10, 50);
+    expect(f.input.mock.calls).toEqual([["other-table", { angleRad: 0, power: .1, cueX: 20, cueY: 50 }, 14]]);
+  });
+
+  it("ignores a tap away from the cue, keeping ordinary shots free of placement fields", () => {
+    const f = setup(false, false);
+    f.drag(8, 50, 8, 50);
+    f.drag(50, 50, 30, 50);
+    expect(f.input.mock.calls).toEqual([["pool", { angleRad: 0, power: .2 }, 11]]);
+  });
+});
 
 describe("persistent accessible multiplayer board overlay", () => {
   it("gives all nine native cells distinct coordinate and readable state names; arrow keys navigate valid controls", () => {

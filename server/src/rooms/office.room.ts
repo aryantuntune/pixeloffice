@@ -1858,7 +1858,9 @@ export class OfficeRoom extends Room {
       return;
     }
     if (!this.allow(this.actionBuckets, client)) return;
-    this.pools.input(client.sessionId, payload, Date.now());
+    if (this.pools.input(client.sessionId, payload, Date.now()) === "invalid-placement") {
+      this.unavailable(client, "Place the cue clear of the rails, pockets and other balls. Try your shot again.");
+    }
   }
 }
 

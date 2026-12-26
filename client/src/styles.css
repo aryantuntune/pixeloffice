@@ -3792,8 +3792,46 @@ body.studio-route #hud-root {
   box-shadow: inset 0 0 0 1px rgba(31, 111, 216, 0.4);
 }
 
+.pool-turn {
+  max-width: 100%;
+}
+.pool-turn.in-hand:not([hidden]) {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  min-height: 44px;
+}
 .pool-banner {
   min-height: 18px;
+}
+.pool-turn.in-hand .pool-banner {
+  background: transparent;
+  box-shadow: none;
+  text-shadow: none;
+  padding: 0;
+  line-height: 1.4;
+  text-align: left;
+  flex: 1;
+}
+.pool-banner.invalid {
+  color: #ffcf81;
+}
+.pool-reposition {
+  padding: 8px 12px;
+  min-height: 44px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--panel-3);
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+}
+.pool-reposition:hover, .pool-reposition:focus-visible {
+  border-color: var(--accent);
+  color: var(--accent);
 }
 
 .pool-play {
@@ -4034,6 +4072,9 @@ body.studio-route #hud-root {
 }
 
 @media (max-width: 760px) {
+  .pool-turn.in-hand:not([hidden]) {
+    min-height: 58px;
+  }
   .pool-play {
     flex-direction: column;
   }
