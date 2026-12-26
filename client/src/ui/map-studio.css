@@ -404,6 +404,7 @@
   .ms-shell.ms-expanded #ms-panel { grid-column: 1 / -1; height: clamp(90px, calc(100dvh - 425px), min(39dvh, 310px)); }
   .ms-shell [data-id="inventory"] { padding: 3px 8px 3px 0; min-width: 0; }
   .ms-shell [data-id="inventory"] label { display: none; }
+  .ms-shell #ms-items:focus-visible { outline-offset: 0; }
   .ms-shell [data-id="inspector"] { padding: 10px 12px; }
   .ms-shell .ms-selection canvas { width: 48px; height: 48px; }
   .ms-shell .ms-selection h2 { font-size: 16px; }

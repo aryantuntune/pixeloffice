@@ -16,16 +16,54 @@ export function button(text: string, run: () => void) {
   return node;
 }
 
+export type PositionResult = "retained" | "retired" | undefined;
+
 interface Actions {
   sample(canvas: HTMLCanvasElement, item: Item): void;
   destinationName(id: string): string;
   pick(item: Item): void;
-  apply(point: TilePos | null): void;
+  inventory: HTMLSelectElement;
+  apply(point: TilePos | null): PositionResult;
   place(): void;
   furniture(item: Item, edit?: boolean): void;
   room(item: Item, spot?: boolean): void;
   desk(item: Item, edit: boolean): void;
   seatCount: number;
+}
+
+// A move refreshes the floor, the selection and finally the position form.
+// Capture only this submission, never a focus preference for a future render.
+function positionFocus(panel: HTMLElement, form: HTMLFormElement) {
+  const source = document.activeElement;
+  if (!(source instanceof HTMLInputElement || source instanceof HTMLButtonElement) || source.form !== form) return;
+  const name = source.name;
+  const panes = [panel.closest<HTMLElement>("#ms-panel")!, panel.closest<HTMLElement>("aside")!];
+  const offsets = panes.map(pane => pane.scrollTop);
+  return (result: PositionResult, inventory: HTMLSelectElement) => {
+    if (!result || source.isConnected || document.activeElement !== document.body) return;
+    const target = result === "retired" ? inventory : panel.querySelector("form")?.elements.namedItem(name);
+    if (!(target instanceof HTMLElement) || !target.isConnected || target.matches(":disabled") ||
+      target.closest("[hidden], [inert]") ||
+      target.checkVisibility?.({ checkOpacity: true, checkVisibilityCSS: true }) === false) return;
+    target.focus({ preventScroll: true });
+    // The neutral picker is outside the old form's scrollport. Keep the
+    // reset scroll positions of the newly visible floor summary.
+    if (result === "retired" || document.activeElement !== target) return;
+
+    // A different pane scrolls on compact screens. Preserve each position
+    // unless the new measurements would clip the control or its outline.
+    const style = getComputedStyle(target);
+    const gap = Math.max(0, (parseFloat(style.outlineWidth) || 0) + (parseFloat(style.outlineOffset) || 0));
+    panes.forEach((pane, i) => { pane.scrollTop = offsets[i]; });
+    for (const pane of panes) {
+      if (pane.scrollHeight <= pane.clientHeight) continue;
+      const box = target.getBoundingClientRect();
+      const top = pane.getBoundingClientRect().top + pane.clientTop;
+      const bottom = top + pane.clientHeight;
+      if (box.top - gap < top) pane.scrollTop += Math.floor(box.top - gap - top);
+      else if (box.bottom + gap > bottom) pane.scrollTop += Math.ceil(box.bottom + gap - bottom);
+    }
+  };
 }
 
 export function inspect(
@@ -82,6 +120,7 @@ export function inspect(
     const field = element("label", axis);
     const input = element("input");
     input.type = "number";
+    input.name = axis;
     input.required = true;
     input.min = "0";
     input.max = String(limit);
@@ -93,10 +132,15 @@ export function inspect(
   }
   const cx = coordinate("X", x, floor.width - w);
   const cy = coordinate("Y", y, floor.height - h);
-  form.append(element("button", "Apply"));
+  const apply = element("button", "Apply");
+  apply.name = "apply";
+  form.append(apply);
   form.onsubmit = e => {
     e.preventDefault();
-    actions.apply({ x: cx.valueAsNumber, y: cy.valueAsNumber });
+    if (!form.isConnected || !panel.contains(form)) return;
+    const restore = positionFocus(panel, form);
+    const result = actions.apply({ x: cx.valueAsNumber, y: cy.valueAsNumber });
+    restore?.(result, actions.inventory);
   };
   if (layer === "furniture") {
     const { kind } = floor.furniture[index];
