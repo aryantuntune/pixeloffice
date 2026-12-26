@@ -235,6 +235,39 @@ describe("compact viewport session ownership",()=>{
     expect(lock).toHaveBeenLastCalledWith(!["usable space","desktop"].includes(mode));
   });
 
+  it("requires a fresh Enter after dismissing the warning returns focus to the HUD toggle", async () => {
+    dimensionsLike(320, 240);
+    child("stack", () => rect(8, 66, 312, 230)).id = "hud-bl-stack";
+    const settings = mountSettings(hud, {
+      onZoom: vi.fn(), onReducedMotion: vi.fn(), onHideNpcs: vi.fn(),
+      onShowTour: vi.fn(), onLocationSync: vi.fn(), onLocationRequest: vi.fn(),
+    });
+    try {
+      const eye = hud.querySelector<HTMLButtonElement>(".hud-toggle-btn")!;
+      const lock = vi.fn();
+      sessions.push(mountCompactViewport(hud, game, { resizeGame: vi.fn(), onInputLock: lock }));
+      const warning = hud.querySelector<HTMLElement>(".compact-play-warning")!;
+      installBox(warning, () => rect(50, 84, 270, 156));
+      dimensionsLike(320, 240);
+      const dismiss = warning.querySelector("button")!;
+      await vi.waitFor(() => expect(dismiss.hidden).toBe(false));
+      dismiss.focus();
+      dismiss.click();
+      expect(document.activeElement).toBe(eye);
+
+      // JSDOM does not synthesize a button click from keydown. Check the
+      // browser's default action is cancelled only for the held Enter.
+      const press = (repeat: boolean) => eye.dispatchEvent(new KeyboardEvent("keydown", {
+        key: "Enter", repeat, bubbles: true, cancelable: true,
+      }));
+      expect(press(true)).toBe(false);
+      expect(press(false)).toBe(true);
+      expect(lock.mock.calls).toEqual([[true]]);
+    } finally {
+      settings.destroy();
+    }
+  });
+
   it("allows explicit dismissal with no usable space without lifting the walking lock",async()=>{
     dimensionsLike(320,240);
     const stack=child("stack",()=>rect(8,66,312,230));
