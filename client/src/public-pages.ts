@@ -1,3 +1,4 @@
+import "./public-policy.css";
 import type { PublicRoute } from "./public-routes";
 
 const YEAR = new Date().getFullYear();
@@ -54,25 +55,20 @@ export function publicSeoForRoute(
   };
 }
 
-function pixelMark(): string {
+function header(route: PublicRoute): string {
+  const home = route === "landing";
+  const links = home
+    ? `<a class="po-nav-link" href="#field-guide">Field guide</a>
+       <a class="po-nav-link po-nav-studio" href="#studio-note"><span>Map </span>Studio</a>`
+    : `<a class="po-nav-link" href="/privacy"${route === "privacy" ? ' aria-current="page"' : ""}>Privacy</a>
+       <a class="po-nav-link" href="/terms"${route === "terms" ? ' aria-current="page"' : ""}>Terms</a>`;
   return `
-    <span class="public-mark" aria-hidden="true">
-      <img src="${LOGO}" width="1254" height="1254" alt="" />
-    </span>
-  `;
-}
-
-function nav(active?: PublicRoute): string {
-  return `
-    <header class="public-nav">
-      <a class="public-brand" href="/" aria-label="Pixel Office home">
-        ${pixelMark()}
-        <span>Pixel Office</span>
-      </a>
-      <nav class="public-links" aria-label="Public navigation">
-        <a ${active === "privacy" ? 'aria-current="page"' : ""} href="/privacy">Privacy</a>
-        <a ${active === "terms" ? 'aria-current="page"' : ""} href="/terms">Terms</a>
-        <a class="public-nav-cta" href="/app">Enter office</a>
+    <a class="po-skip" href="#${home ? "office-intro" : "policy"}">Skip to content</a>
+    <header class="po-nav po-wrap">
+      <a class="po-brand" href="/" aria-label="Pixel Office home"><i class="po-mark" aria-hidden="true"></i>Pixel Office</a>
+      <nav aria-label="Main navigation">
+        ${links}
+        <a class="po-button po-button-small" href="/app">Enter Office <span class="po-arrow" aria-hidden="true"></span></a>
       </nav>
     </header>
   `;
@@ -80,11 +76,11 @@ function nav(active?: PublicRoute): string {
 
 function footer(): string {
   return `
-    <footer class="public-footer">
-      <span>&copy; ${YEAR} Pixel Office</span>
+    <footer class="po-foot po-wrap">
+      <span>© ${YEAR} Pixel Office</span>
       <a href="/privacy">Privacy</a>
       <a href="/terms">Terms</a>
-      <a href="/app">Enter office</a>
+      <a href="/app">Enter Office</a>
     </footer>
   `;
 }
@@ -93,15 +89,7 @@ function footer(): string {
 function landing(): string {
   return `
     <div class="po-entry">
-      <a class="po-skip" href="#office-intro">Skip to content</a>
-      <header class="po-nav po-wrap">
-        <a class="po-brand" href="/" aria-label="Pixel Office home"><i class="po-mark" aria-hidden="true"></i>Pixel Office</a>
-        <nav aria-label="Main navigation">
-          <a class="po-nav-link" href="#field-guide">Field guide</a>
-          <a class="po-nav-link po-nav-studio" href="#studio-note"><span>Map </span>Studio</a>
-          <a class="po-button po-button-small" href="/app">Enter Office <span class="po-arrow" aria-hidden="true"></span></a>
-        </nav>
-      </header>
+      ${header("landing")}
       <main id="office-intro">
         <section class="po-hero po-wrap" aria-labelledby="po-welcome">
           <div class="po-intro">
@@ -132,7 +120,7 @@ function landing(): string {
         </section>
         <section class="po-privacy po-wrap"><p class="po-kicker">Our ground rule</p><h2>Presence, not surveillance.</h2><p>No screenshots, activity rankings, or movement history. Your workspace is for finding people, not measuring them.</p><a class="po-textlink" href="/privacy">Read our privacy policy <span class="po-arrow" aria-hidden="true"></span></a></section>
       </main>
-      <footer class="po-foot po-wrap"><span>© ${YEAR} Pixel Office</span><a href="/privacy">Privacy</a><a href="/terms">Terms</a><a href="/app">Enter Office</a></footer>
+      ${footer()}
     </div>
   `;
 }
@@ -140,15 +128,17 @@ function landing(): string {
 function legalPage(route: "privacy" | "terms"): string {
   const isPrivacy = route === "privacy";
   return `
-    ${nav(route)}
-    <main class="public-main public-legal">
-      <article class="legal-doc">
-        <p class="legal-updated">Last updated: June 12, 2026</p>
-        <h1>${isPrivacy ? "Privacy Policy" : "Terms and Conditions"}</h1>
-        ${isPrivacy ? privacyContent() : termsContent()}
-      </article>
-    </main>
-    ${footer()}
+    <div class="po-entry po-policy">
+      ${header(route)}
+      <main id="policy" class="po-wrap" tabindex="-1">
+        <article aria-labelledby="policy-title">
+          <p class="po-kicker">Last updated: <time datetime="2026-06-12">June 12, 2026</time></p>
+          <h1 id="policy-title">${isPrivacy ? "Privacy Policy" : "Terms and Conditions"}</h1>
+          ${isPrivacy ? privacyContent() : termsContent()}
+        </article>
+      </main>
+      ${footer()}
+    </div>
   `;
 }
 
@@ -262,7 +252,7 @@ export function renderPublicPage(route: PublicRoute, root: HTMLElement): void {
   const seo = publicSeoForRoute(route, location.origin);
   document.title = seo.title;
   root.innerHTML = route === "landing" ? landing() : legalPage(route);
-  root.classList.toggle("po-landing-root", route === "landing");
+  root.classList.add("po-landing-root");
   setPublicMeta(seo);
   if (route === "landing") mountLanding(root);
 }
