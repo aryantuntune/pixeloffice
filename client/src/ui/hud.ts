@@ -20,7 +20,7 @@ import {
   type RtcCallKind,
   type RoomCallS2C,
 } from "@pixeloffice/shared";
-import type { CallSnapshot } from "../rtc/call-session";
+import { roomAudience, type CallSnapshot } from "../rtc/call-session";
 import { areaNameFor } from "../floor-display";
 import type { Store, UiState } from "./state";
 import { mountGameOverlay, type GameOverlayHandle } from "./games";
@@ -898,7 +898,7 @@ export function createHud(parent: HTMLElement, store: Store, cb: HudCallbacks): 
   let shownRoom: { room: RoomCallS2C; call?: CallSnapshot } | undefined;
   function renderRoomCall(state: UiState): void {
     const rc = state.roomCall;
-    if (!state.floor || !rc || !rc.roomName || rc.occupants.length < 2 ||
+    if (!state.floor || !rc || !rc.roomName || rc.occupants.length < (rc.callId ? 1 : 2) ||
         (rc.floorId !== null && rc.floorId !== state.floor.id)) {
       shownRoom = undefined;
       roomCallPanel.hidden = true;
@@ -908,6 +908,8 @@ export function createHud(parent: HTMLElement, store: Store, cb: HudCallbacks): 
 
     const shown = cb.callSnapshot?.();
     if (shownRoom?.room === rc && shownRoom.call === shown) return;
+    const previous = shownRoom?.room;
+    const changed = previous?.callId === rc.callId && previous?.rosterRevision !== rc.rosterRevision;
     shownRoom = { room: rc, call: shown };
     const choose = (kind: RtcCallKind) => {
       if (shown && shownRoom?.room === rc && store.get().roomCall === rc && cb.callSnapshot?.() === shown) {
@@ -926,8 +928,31 @@ export function createHud(parent: HTMLElement, store: Store, cb: HudCallbacks): 
     people.textContent = rc.occupants.map((o) => o.name).join(", ");
 
     roomCallBody.append(head, people);
+    const participants = roomAudience(rc);
+    if (participants) {
+      const audience = document.createElement("div");
+      audience.className = "room-call-audience";
+      audience.id = "room-call-audience";
+      const title = document.createElement("strong");
+      title.textContent = (rc.kind === "video" ? "Video" : "Voice") + " · " + participants.length + " in call";
+      const names = document.createElement("div");
+      names.textContent = participants.map(p => p.name).join(", ");
+      audience.append(title, names);
+      if (changed && !rc.joined) {
+        const note = document.createElement("div");
+        note.setAttribute("role", "status");
+        note.textContent = "Participants changed. Review before joining.";
+        audience.appendChild(note);
+      }
+      roomCallBody.appendChild(audience);
+    }
 
-    if (!rc.joined && (!shown?.available || shown.current || shown.waiting)) {
+    if (!rc.joined && rc.callId && !participants) {
+      const status = document.createElement("div");
+      status.className = "room-call-status";
+      status.textContent = "Call participants unavailable. Reload to check before joining.";
+      roomCallBody.appendChild(status);
+    } else if (!rc.joined && (!shown?.available || shown.current || shown.waiting)) {
       const status = document.createElement("div");
       status.className = "room-call-status";
       status.textContent = !shown?.available ? "Call controls unavailable." :
@@ -961,6 +986,7 @@ export function createHud(parent: HTMLElement, store: Store, cb: HudCallbacks): 
 
       const joinBtn = document.createElement("button");
       joinBtn.type = "button";
+      joinBtn.setAttribute("aria-describedby", "room-call-audience");
       joinBtn.className = "event-btn room-call-btn room-call-btn-join";
       joinBtn.textContent = rc.kind === "video" ? "📹 Join video call" : "📞 Join voice call";
       joinBtn.addEventListener("click", () => {

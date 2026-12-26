@@ -607,6 +607,10 @@ export interface CallEndedS2C {
  * `roomName: null` means "not in a meeting room" and clears the client's card.
  */
 export interface RoomCallS2C {
+  /** Ordered only within this receiving connection, including room clears. */
+  sequence?: number;
+  /** Actual admitted audience at rosterRevision. Never contains seat stamps or pending recipients. */
+  participants?: Array<Pick<CallParticipantInfo, "name" | "sessionId">>;
   roomName: string | null;
   floorId: string | null;
   /** Humans currently standing in that room, including the recipient. */

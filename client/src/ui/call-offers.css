@@ -15,6 +15,17 @@
   color: var(--c-text);
 }
 .call-invitations:empty { display: none; }
+.hud-room-call .room-call-audience {
+  display: grid;
+  gap: 4px;
+  padding: 8px 0;
+  border-top: 1px solid var(--border-soft);
+  font-size: 12px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+.hud-room-call .room-call-audience strong { color: #96debc; }
+.hud-room-call .room-call-audience [role="status"] { color: #ffdd9d; }
 .call-offer-recovery {
   display: flex;
   flex-wrap: wrap;

@@ -331,6 +331,8 @@ export class OfficeRoom extends Room {
         else if (this.clientFor(id) === client) failed = true;
       }
     }
+    // A room boundary can move even when every occupied tile stays valid.
+    for (const id of this.welcomed) this.refreshRoom(id);
     if (failed) throw new Error("Layout delivery incomplete");
   }
 
@@ -668,7 +670,6 @@ export class OfficeRoom extends Room {
     // Join complete: subsequent presence changes for this session broadcast.
     this.joining.delete(client.sessionId);
 
-    this.refreshRoom(client.sessionId);
     return true;
   }
 
@@ -715,6 +716,7 @@ export class OfficeRoom extends Room {
     }
     if (!this.owns(client)) return;
     this.welcomed.add(id);
+    this.refreshRoom(id);
   }
 
   onLeave(client: Client): void {
@@ -1452,30 +1454,38 @@ export class OfficeRoom extends Room {
     return area?.type === "MEETING_ROOM" ? `${floorId}\u0000${area.name}` : null;
   }
 
+  /** Check the live position as well as the membership index. During layout
+   * replacement a stale index must never disclose or admit to an old room. */
+  private currentRoom(sessionId: string): string | null {
+    const key = this.playerRoom.get(sessionId);
+    const player = this.players.get(sessionId);
+    return key && player && !player.isNpc && this.welcomed.has(sessionId) &&
+      this.clientFor(sessionId) && this.roomKeyOf(player) === key ? key : null;
+  }
+
   private roomOccupants(key: string): PlayerSnapshot[] {
     const result: PlayerSnapshot[] = [];
     for (const [sessionId, roomKey] of this.playerRoom.entries()) {
-      if (roomKey === key) {
-        const player = this.players.get(sessionId);
-        if (player && !player.isNpc) {
-          result.push(player);
-        }
-      }
+      if (roomKey === key && this.currentRoom(sessionId) === key) result.push(this.players.get(sessionId)!);
     }
     return result;
   }
 
   private sendRoomCall(sessionId: string): void {
-    const key = this.playerRoom.get(sessionId);
+    const client = this.clientFor(sessionId);
+    if (!client || !this.welcomed.has(sessionId)) return;
+    const key = this.currentRoom(sessionId);
+    const sequence = this.nextCallSequence(client);
     if (!key) {
       const payload: RoomCallS2C = {
+        sequence,
         roomName: null,
         floorId: null,
         occupants: [],
         callId: null,
         joined: false,
       };
-      this.deliver(this.clientFor(sessionId), S2C.ROOM_CALL, payload);
+      this.deliver(client, S2C.ROOM_CALL, payload);
       return;
     }
 
@@ -1485,6 +1495,8 @@ export class OfficeRoom extends Room {
     const joined = call?.participants.has(sessionId) ?? false;
 
     const payload: RoomCallS2C = {
+      sequence,
+      ...(call && { participants: this.infos(call.participants.keys()) }),
       roomName: roomName ?? null,
       floorId: floorId ?? null,
       occupants: this.infos(occupants.map((o) => o.sessionId)),
@@ -1493,12 +1505,12 @@ export class OfficeRoom extends Room {
       rosterRevision: call?.revision,
       joined,
     };
-    this.deliver(this.clientFor(sessionId), S2C.ROOM_CALL, payload);
+    this.deliver(client, S2C.ROOM_CALL, payload);
   }
 
   private refreshRoom(sessionId: string): void {
     const snap = this.players.get(sessionId);
-    if (!snap || snap.isNpc) return;
+    if (!snap || snap.isNpc || !this.welcomed.has(sessionId)) return;
 
     const newKey = this.roomKeyOf(snap);
     const oldKey = this.playerRoom.get(sessionId) ?? null;
@@ -1681,7 +1693,7 @@ export class OfficeRoom extends Room {
     if (!me || me.isNpc) return;
 
     this.performCall(client, payload, () => this.calls.join(client.sessionId, callId, {
-      key: this.playerRoom.get(client.sessionId), target: payload,
+      key: this.currentRoom(client.sessionId), target: payload,
     }));
   }
 
@@ -1695,7 +1707,7 @@ export class OfficeRoom extends Room {
     const me = this.players.get(client.sessionId);
     if (!me || me.isNpc) return;
 
-    const key = this.playerRoom.get(client.sessionId);
+    const key = this.currentRoom(client.sessionId);
     const [floor, room] = key?.split("\u0000") ?? [];
     const matched = key && payload.floorId === floor && roomName === room ? key : null;
     const occupants = matched ? this.roomOccupants(matched).map(o => o.sessionId) : [];

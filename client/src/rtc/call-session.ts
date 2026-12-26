@@ -47,6 +47,12 @@ interface Destination {
   roomName?: string;
 }
 
+/** The names and revision must arrive together before a room Join is actionable. */
+export function roomAudience(room: RoomCallS2C) {
+  return room.callId && room.kind && room.rosterRevision && room.participants?.length
+    ? room.participants : undefined;
+}
+
 function roster(people: CallParticipantInfo[]) {
   return Object.freeze(people.map(person => Object.freeze({ ...person })));
 }
@@ -217,7 +223,7 @@ export class CallSession {
   room(room: RoomCallS2C, kind: RtcCallKind, shown: CallSnapshot): boolean {
     if (shown.current || !room.roomName || !room.floorId || room.joined) return false;
     const { roomName, floorId, callId, rosterRevision } = room;
-    if (callId && (kind !== room.kind || !rosterRevision)) return false;
+    if (callId && (kind !== room.kind || !roomAudience(room))) return false;
     return this.request(shown, { kind, callId: callId ?? undefined, roomName }, command => {
       if (callId) this.events.sendJoin({ ...command, callId, kind, rosterRevision });
       else this.events.sendStart({ ...command, roomName, floorId, kind });

@@ -106,13 +106,61 @@ it("isolates the same physical room in two actual WebSocket runtimes, and refuse
     expect(rooms.get(b.room.roomId)!["calls"].get(target)).toBeUndefined();
     expect(rooms.get(b.room.roomId)!["calls"].callOf(other.room.sessionId)).toBeUndefined();
 
-    // Other eligible occupants join the first room after the original invite.
-    for (const peer of fillers) {
+    const joinRoom = (peer: Peer, revision = roomCard(peer)?.rosterRevision) => {
+      peer.room.send(C2S.CALL_JOIN, { ...next(peer), callId: target, kind: "audio", rosterRevision: revision });
+    };
+    const [first, second, third] = fillers;
+    enter(first);
+    enter(second);
+    await vi.waitFor(() => expect(roomCard(second)?.callId).toBe(target));
+    const beforeJoin = roomCard(second)!.rosterRevision;
+    joinRoom(first, beforeJoin);
+    await vi.waitFor(() => expect(state(first)?.callId).toBe(target));
+
+    // Both admitted listeners cross floors. The only person left standing
+    // here still needs the real audience, separate from the occupant list.
+    const runtime = rooms.get(a.room.roomId)!;
+    const away = container.layouts.active.building.floors.find(f => f.id !== floor.id)!;
+    for (const p of [a, first, actor]) {
+      const id = p.room.sessionId;
+      runtime["changeFloor"](runtime["clientFor"](id)!, runtime["players"].get(id)!, floor.id,
+        away.id, away.spawn.x, away.spawn.y, "down");
+    }
+    await vi.waitFor(() => {
+      expect(roomCard(second)?.occupants.map(p => p.name)).toEqual(["Second join"]);
+      expect(roomCard(second)?.participants).toEqual([
+        { sessionId: a.room.sessionId, name: "Host" }, { sessionId: first.room.sessionId, name: "First join" },
+      ]);
+      for (const p of [a, first, actor]) expect(roomCard(p)?.roomName).toBeNull();
+    });
+    expect(roomCard(other)?.participants).toEqual([{ sessionId: b.room.sessionId, name: "Other host" }]);
+    expect(state(second)).toBeUndefined();
+    joinRoom(second, beforeJoin);
+    await vi.waitFor(() => expect(latest(second, S2C.CALL_DECISION)).toMatchObject({ operationId: 1, outcome: "rejected" }));
+    expect(state(second)).toBeUndefined();
+
+    // A former occupant cannot use the old card from another physical room.
+    const revision = roomCard(second)!.rosterRevision;
+    Object.assign(runtime["players"].get(second.room.sessionId)!, floor.anchors["Meeting Room B"][0]);
+    runtime["refreshRoom"](second.room.sessionId);
+    await vi.waitFor(() => expect(roomCard(second)?.roomName).toBe("Meeting Room B"));
+    expect(roomCard(second)?.participants).toBeUndefined();
+    joinRoom(second, revision);
+    await vi.waitFor(() => expect(latest(second, S2C.CALL_DECISION)).toMatchObject({ operationId: 2, outcome: "rejected" }));
+    expect(state(second)).toBeUndefined();
+
+    for (const peer of [second, third]) {
       enter(peer);
       await vi.waitFor(() => expect(roomCard(peer)?.callId).toBe(target));
-      peer.room.send(C2S.CALL_JOIN, { ...next(peer), callId: target, kind: "audio", rosterRevision: roomCard(peer)?.rosterRevision });
+      joinRoom(peer);
       await vi.waitFor(() => expect(state(peer)?.callId).toBe(target));
     }
+    await vi.waitFor(() => expect(roomCard(second)?.participants).toHaveLength(4));
+    for (const p of [a, first, actor]) {
+      expect(roomCard(p)?.roomName).toBeNull();
+      expect(roomCard(p)?.participants).toBeUndefined();
+    }
+    expect(roomCard(prior)).toBeUndefined();
     expect(state(a)?.participants).toHaveLength(4);
     await vi.waitFor(() => expect(latest(actor, S2C.CALL_ENDED)).toMatchObject({
       callId: target, reason: "cancelled", offerId: ring(actor, target).offerId,

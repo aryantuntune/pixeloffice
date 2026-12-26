@@ -122,7 +122,10 @@ describe("admitted calls", () => {
     const open: RoomCallS2C = { ...room, callId: "room", kind: "video", rosterRevision: 4 };
     expect(session.room(open, "video", shown)).toBe(false);
     expect(session.room(open, "audio", session.snapshot())).toBe(false);
-    expect(session.room(open, "video", session.snapshot())).toBe(true);
+    expect(session.room(open, "video", session.snapshot())).toBe(false);
+    expect(events.sendJoin).not.toHaveBeenCalled();
+    expect(session.room({ ...open, participants: [{ sessionId: "outside", name: "Remote host" }] },
+      "video", session.snapshot())).toBe(true);
     expect(events.sendJoin).toHaveBeenCalledWith({
       callId: "room", kind: "video", rosterRevision: 4, expected: null, pageGeneration: 1, operationId: 2,
     });

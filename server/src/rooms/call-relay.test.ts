@@ -13,6 +13,53 @@ function accept(peer: { send: ReturnType<typeof vi.fn> }) {
   return { ...firstAction, callId, kind, offerId, rosterRevision, answer: "accept" as const };
 }
 
+it("exposes a room audience only after Welcome and clears a stale location before another send", async () => {
+  const room = new OfficeRoom();
+  room.setPatchRate(null);
+  room.onCreate();
+  const sends = vi.fn();
+  const guest = { sessionId: "newcomer", send: sends } as unknown as Client;
+  try {
+    vi.spyOn(room, "broadcast").mockImplementation(() => {});
+    for (const sessionId of ["host", "remote"]) {
+      const peer = { sessionId, send: vi.fn() } as unknown as Client;
+      room.clients.push(peer);
+      await room.onJoin(peer, { name: sessionId, department: "Design", avatarId: "ruby" });
+    }
+    room.clock.tick();
+    const floor = container.layouts.active.building.floors.find(f => f.anchors["Meeting Room A"])!;
+    const key = floor.id + "\u0000Meeting Room A";
+    const callId = room["calls"].startRoomCall("host", key, "audio", ["remote"], Date.now()).updated[0];
+    room["calls"].join("remote", callId);
+    room.clients.push(guest);
+    await room.onJoin(guest, { name: "Newcomer", department: "Design", avatarId: "ruby" });
+    const snap = room["players"].get(guest.sessionId)!;
+    Object.assign(snap, floor.anchors["Meeting Room A"][0], { floorId: floor.id });
+    room["refreshRoom"](guest.sessionId);
+    room["sendRoomCall"](guest.sessionId);
+    const cards = () => sends.mock.calls.filter(([t]) => t === S2C.ROOM_CALL);
+    expect(cards()).toEqual([]);
+    room.clock.tick();
+    expect(cards()).toHaveLength(1);
+    expect(cards()[0][1].participants).toEqual([
+      { sessionId: "host", name: "host" }, { sessionId: "remote", name: "remote" },
+    ]);
+    expect(sends.mock.calls.findIndex(([t]) => t === S2C.WELCOME)).toBeLessThan(
+      sends.mock.calls.findIndex(([t]) => t === S2C.ROOM_CALL));
+    Object.assign(snap, floor.anchors["Meeting Room B"][0]);
+    room["sendRoomCall"](guest.sessionId);
+    expect(cards().at(-1)![1].roomName).toBeNull();
+    expect(cards().at(-1)![1].participants).toBeUndefined();
+    room["handleCallJoin"](guest, { ...firstAction, callId, kind: "audio", rosterRevision: 2 });
+    expect(room["calls"].callOf(guest.sessionId)).toBeUndefined();
+  } finally {
+    room.onDispose();
+    room.clock.clear();
+    room.clock.stop();
+    vi.restoreAllMocks();
+  }
+});
+
 it("returns an exact restored-page decision privately and never relabels an existing seat as new", async () => {
   const room = new OfficeRoom();
   room.setPatchRate(null);
