@@ -1,3 +1,4 @@
+import { isLayoutStoreId } from "@pixeloffice/shared";
 import type { Building, BuildingSummary, BuildingUpdatedPayload, MovePayload, PlayerTeleportedPayload } from "@pixeloffice/shared";
 import type { Store } from "./ui/state";
 
@@ -5,6 +6,7 @@ import type { Store } from "./ui/state";
  * here and where we are. Never advance either side from the other. */
 export interface ActivePlan {
   building: Building;
+  storeId?: string;
   revision?: number;
 }
 
@@ -12,9 +14,16 @@ function validRevision(value: number) {
   return Number.isSafeInteger(value) && value > 0;
 }
 
+/** Matching names, plan IDs and revisions can describe different geometry
+ * on two independent boots. Only a new welcome may change the binding. */
+function sameStore(expected: string | undefined, received: string | undefined): boolean {
+  return expected === received && (expected === undefined || isLayoutStoreId(expected));
+}
+
 export function matchesPublication(plan: ActivePlan, expected: BuildingSummary | null): boolean {
+  if (!sameStore(expected?.storeId, plan.storeId)) return false;
   if (expected && expected.id !== plan.building.id) return false;
-  if (expected?.revision === undefined) return plan.revision === undefined;
+  if (expected?.revision === undefined) return plan.revision === undefined && plan.storeId === undefined;
   return validRevision(expected.revision) && plan.revision === expected.revision;
 }
 
@@ -23,14 +32,24 @@ export function matchesPublication(plan: ActivePlan, expected: BuildingSummary |
  * Only an explicit FLOOR_CHANGED is allowed to change a person's floor. */
 export function receivePublication(store: Store, update: BuildingUpdatedPayload): boolean {
   const { activeBuildingId, building, floor } = update;
-  const previous = store.get().building?.revision;
-  if (!activeBuildingId || (building && activeBuildingId !== building.id)) return false;
-  if (floor && floor.selfFloorId !== store.self()?.floorId) return false;
-
+  const current = store.get().building;
+  const previous = current?.revision;
   const revision = building?.revision;
+  const compatible = sameStore(current?.storeId, building?.storeId);
+  const consistent = activeBuildingId && (!building || activeBuildingId === building.id) &&
+    (!floor || floor.selfFloorId === store.self()?.floorId);
+
   if (revision !== undefined) {
-    if (!validRevision(revision) || !floor || (previous !== undefined && revision <= previous)) return false;
-  } else if (previous !== undefined) {
+    if (!validRevision(revision)) return false;
+    if (compatible && previous !== undefined && revision <= previous) return false;
+    // Another boot has an unrelated counter. Do not import its revision or
+    // roster. A later complete baseline from our own room can resume play.
+    if (!compatible || !consistent || !floor) {
+      store.requireBaseline(compatible ? revision : previous ?? 0);
+      return false;
+    }
+    if (!store.canResumeAt(revision)) return false;
+  } else if (!compatible || !consistent || previous !== undefined || store.requiresBaseline) {
     // An unversioned broadcast cannot replace a versioned baseline.
     return false;
   }

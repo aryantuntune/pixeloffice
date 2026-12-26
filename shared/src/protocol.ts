@@ -279,6 +279,8 @@ export interface FloorSummary {
 
 /** The active building, summarized for the client (floor list, ordered by index). */
 export interface BuildingSummary {
+  /** Opaque binding for one live-publishing office boot. Never an access credential. */
+  storeId?: string;
   /** Monotonic across publications, including switches to another plan. */
   revision?: number;
   id: string;
@@ -300,6 +302,8 @@ export interface WelcomePayload {
   explicitCalls?: true;
   /** Sent only to this connection. Admin REST routes still authorize every request. */
   canManageOffice?: boolean;
+  /** Manager-only draft routing on a non-publishing server. Never used for geometry. */
+  draftStoreId?: string;
   /** Eligibility for copying one's own provider ID. Only in this user's welcome. */
   accountIdEligible?: boolean;
   /** This server confirms explicit meeting seats after checking availability. */

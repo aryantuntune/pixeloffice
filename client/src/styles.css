@@ -178,6 +178,16 @@ body.studio-route #hud-root {
   image-rendering: pixelated;
 }
 
+.map-retry.map-waiting {
+  top: 50%;
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+  cursor: default;
+  text-align: center;
+  width: max-content;
+  box-sizing: border-box;
+}
+
 .map-retry {
   position: fixed;
   top: 72px;
