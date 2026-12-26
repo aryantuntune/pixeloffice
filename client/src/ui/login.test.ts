@@ -23,6 +23,68 @@ afterEach(() => {
 });
 
 describe("office entry", () => {
+  it("requests artwork only when the fitted layout includes the illustration", async () => {
+    const viewport = Object.assign(new EventTarget(), { height: 844, offsetTop: 0, scale: 1 });
+    vi.stubGlobal("innerWidth", 390);
+    vi.stubGlobal("innerHeight", 900);
+    vi.stubGlobal("visualViewport", viewport);
+    const { parent, login, request, onSubmit } = mount(false);
+    const art = () => parent.querySelector(".po-entry-art")!.hasAttribute("data-show-picture");
+    expect(art()).toBe(false);
+    await vi.waitFor(() => expect(parent.querySelector("form")).not.toBeNull());
+    expect(art()).toBe(false);
+    const fit = (width: number, height: number, scale = 1) => {
+      vi.stubGlobal("innerWidth", width);
+      Object.assign(viewport, { height, scale });
+      viewport.dispatchEvent(new Event("resize"));
+      return art();
+    };
+    expect(fit(760, 844)).toBe(false);
+    expect(fit(761, 480)).toBe(false);
+    expect(fit(761, 481)).toBe(true);
+    expect(fit(840, 380)).toBe(false);
+    expect(fit(840, 380, 2)).toBe(true); // pinch zoom keeps the layout viewport
+    expect(fit(390, 380, 2)).toBe(false);
+    expect(fit(1200, 900)).toBe(true);
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(onSubmit).not.toHaveBeenCalled();
+    login.hide();
+    expect(art()).toBe(false);
+    expect(fit(1200, 900)).toBe(false);
+    expect(fit(390, 844)).toBe(false);
+    login.recover("logout");
+    await vi.waitFor(() => expect(parent.querySelector("form")).not.toBeNull());
+    expect(art()).toBe(false);
+    expect(fit(1200, 900)).toBe(true);
+    login.hide();
+  });
+
+  it.each([false, true])("refits art on back navigation, including a joining screen (%s)", async joining => {
+    vi.stubGlobal("innerWidth", 1200);
+    vi.stubGlobal("innerHeight", 900);
+    const { parent, login, onSubmit } = mount(false);
+    await vi.waitFor(() => expect(parent.querySelector("form")).not.toBeNull());
+    if (joining) {
+      parent.querySelector("input")!.value = "Brook";
+      parent.querySelector("form")!.requestSubmit();
+      await vi.waitFor(() => expect(onSubmit).toHaveBeenCalledOnce());
+    }
+    const art = () => parent.querySelector(".po-entry-art")!.hasAttribute("data-show-picture");
+    expect(art()).toBe(true);
+    window.dispatchEvent(new PageTransitionEvent("pagehide", { persisted: true }));
+    expect(art()).toBe(false);
+    window.dispatchEvent(new Event("resize"));
+    expect(art()).toBe(false);
+    vi.stubGlobal("innerWidth", 390);
+    window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true }));
+    expect(art()).toBe(false);
+    vi.stubGlobal("innerWidth", 1200);
+    window.dispatchEvent(new Event("resize"));
+    expect(art()).toBe(true);
+    expect(onSubmit).toHaveBeenCalledTimes(joining ? 1 : 0);
+    login.hide();
+  });
+
   it("brings the guest field and its error back together when the visible area shrinks", async () => {
     const viewport = Object.assign(new EventTarget(), { height: 844, offsetTop: 0, scale: 1 });
     vi.stubGlobal("visualViewport", viewport);
