@@ -120,8 +120,8 @@ export function availablePiece(piece: FurniturePiece, unavailable: ReadonlySet<s
     : piece;
 }
 
-/** Back to front for drawing. Picking walks these same indices in reverse.
- * Ties keep the original source order. The input remains untouched. */
+/** Back to front for Phaser and Studio. Picking walks these indices in reverse.
+ * Ground art shares a layer. Equal depths retain footprint then source order. */
 export function furnitureOrder(items: readonly Furniture[]) {
   const supports = supportEdges(items);
   return items.map((item, index) => {
@@ -132,16 +132,17 @@ export function furnitureOrder(items: readonly Furniture[]) {
       cells(item, cell => { foot = Math.max(foot, supports.get(cell) ?? 0); });
       foot += 0.25;
     }
-    return { index, ground, foot };
-  }).sort((a, b) => Number(b.ground) - Number(a.ground) || a.foot - b.foot || a.index - b.index);
+    return { index, ground, foot, drawAt: item.solid ? foot : item.y * TILE };
+  }).sort((a, b) => Number(b.ground) - Number(a.ground) ||
+    (a.ground ? 0 : a.drawAt - b.drawAt) || a.foot - b.foot || a.index - b.index);
 }
 
 export function furniturePlan(items: readonly Furniture[]) {
   const variants = chooseVariants(items);
-  const pieces = furnitureOrder(items).map(({ index, ground, foot }) => {
-    const { kind, x, y, w, h, solid } = items[index];
+  const pieces = furnitureOrder(items).map(({ index, ground, foot, drawAt }) => {
+    const { kind, x, y, w, h } = items[index];
     const frame = variants.get(variantKey(kind, w, h)) ?? nativeFrame(kind);
-    return place(frame, { x: x * TILE, y: y * TILE, w: w * TILE, h: h * TILE }, foot, ground, solid ? foot : y * TILE);
+    return place(frame, { x: x * TILE, y: y * TILE, w: w * TILE, h: h * TILE }, foot, ground, drawAt);
   });
   return { pieces, variants: Array.from(variants.values()) };
 }

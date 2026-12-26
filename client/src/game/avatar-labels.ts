@@ -26,6 +26,17 @@ function panel(g: Ink, { x, y, w, h }: Box, fill: number, edge = EDGE) {
   g.fillStyle(fill).fillRect(x + 2, y + 1, w - 4, h - 2).fillRect(x + 1, y + 2, w - 2, h - 4);
 }
 
+function tick(g: Ink, { x, y, w, h }: Box, fill: number, split: boolean) {
+  // Two outlined segments distinguish Locate from Self even at 3px wide.
+  const height = split ? (h - 2) / 2 : h;
+  function segment(top: number) {
+    g.fillStyle(EDGE).fillRect(x, top, w, height);
+    g.fillStyle(fill).fillRect(x + 1, top + 1, w - 2, height - 2);
+  }
+  segment(y);
+  if (split) segment(y + height + 2);
+}
+
 /** A label belongs to exactly one sprite instance. Delayed effects are
  * replaceable slots, never looked up by a potentially reused session ID. */
 export class AvatarTag implements LabelInput {
@@ -180,8 +191,7 @@ export class AvatarTag implements LabelInput {
     const g = this.board.ink;
     const accent = this.located ? MINT : this.self ? AMBER : PAPER;
     if (!stem) {
-      g.fillStyle(EDGE).fillRect(name.x, name.y, name.w, name.h);
-      g.fillStyle(accent).fillRect(name.x + 1, name.y + 1, name.w - 2, name.h - 2);
+      tick(g, name, accent, this.located);
     } else if (p.anchor.lateral) {
       const tip = p.anchor.side > 0 ? stem.x : stem.x + stem.w - 4;
       g.fillStyle(EDGE).fillRect(stem.x, stem.y + 1, stem.w, 4).fillRect(tip, stem.y, 4, 6);
@@ -191,7 +201,10 @@ export class AvatarTag implements LabelInput {
       const tip = p.anchor.below ? stem.y : stem.y + stem.h - 4;
       g.fillStyle(EDGE).fillRect(x - 2, stem.y, 4, stem.h).fillRect(x - 3, tip, 6, 4);
       g.fillStyle(accent).fillRect(x - 1, stem.y, 2, stem.h - 1).fillRect(x - 2, tip + 1, 4, 2);
-      if (p.marker) panel(g, name, accent);
+      if (p.marker) {
+        panel(g, name, accent);
+        if (this.located) g.fillStyle(EDGE).fillRect(name.x, name.y + 3, name.w, 1);
+      }
     }
     if (!p.marker) {
       panel(g, name, this.self ? 0x173e35 : 0x223630, this.self || this.located ? accent : EDGE);

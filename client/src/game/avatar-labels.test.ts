@@ -1,6 +1,7 @@
 import { EventEmitter } from "node:events";
 import { expect, it, vi } from "vitest";
 import { PresenceState, type PlayerSnapshot } from "@pixeloffice/shared";
+import { AvatarLabels } from "./avatar-labels";
 import { BUBBLE_MS, EMOTE_MS } from "./constants";
 import { OfficeScene } from "./scene";
 
@@ -29,7 +30,7 @@ class Surface {
   setOrigin() { return this; }
   setDepth() { return this; }
   fillStyle() { return this; }
-  fillRect() { return this; }
+  fillRect(_x: number, _y: number, _w: number, _h: number) { return this; }
   setTexture() { return this; }
   setFrame() { return this; }
   play() {}
@@ -77,6 +78,23 @@ function fixture() {
   const render = () => camera.emit("camera");
   return { scene, camera, events, render, texts, timer, tween, ink };
 }
+
+it("distinguishes a solid Self tick from a split Locate tick within three pixels", () => {
+  const { scene, ink } = fixture();
+  const labels = new AvatarLabels(scene);
+  const self = labels.add("self", true, "Self", "");
+  const target = labels.add("target", false, "Target", "");
+  target.located = true;
+  const mark = { name: { x: 50, y: 30, w: 3, h: 12 }, short: true, marker: true,
+    anchor: { below: false, side: 0, rise: 0 } };
+  const rect = vi.spyOn(ink, "fillRect");
+  self.paint(mark);
+  expect(rect.mock.calls).toEqual([[50, 30, 3, 12], [51, 31, 1, 10]]);
+  rect.mockClear();
+  target.paint(mark);
+  expect(rect.mock.calls).toEqual([[50, 30, 3, 5], [51, 31, 1, 3], [50, 37, 3, 5], [51, 38, 1, 3]]);
+  labels.destroy();
+});
 
 it("projects at the current camera origin and zoom, skips idle frames and invalidates on profile changes", () => {
   const { scene, camera, render, texts, ink } = fixture();

@@ -150,6 +150,26 @@ describe("projected avatar layout", () => {
     expect(result.size).toBeGreaterThan(105);
   });
 
+  it("leaves Locate its only shoulder gap beside the sidebar, with Self first if just one fits", () => {
+    const people = Array.from({ length: 12 }, (_, i) =>
+      person(String(i), 924 + (i % 4) * 32, 280 + Math.floor(i / 4) * 32));
+    const self = people[5], locate = people[6];
+    self.self = true;
+    locate.located = true;
+    const sidebar = { x: 1004, y: 100, w: 264, h: 380 };
+    const left = { x: 938, y: 318, w: 4, h: 12 }, middle = { ...left, x: 970 };
+    const result = layoutLabels(desktop, [...people], [sidebar]);
+    verify(desktop, people, result, [sidebar]);
+    expect(result.get(self)?.name).toEqual(left);
+    expect(result.get(locate)?.name).toEqual(middle);
+    expect(layoutLabels(desktop, [...people].reverse(), [sidebar])).toEqual(result);
+
+    const single = layoutLabels(desktop, [...people], [sidebar, left]);
+    verify(desktop, people, single, [sidebar, left]);
+    expect(single.get(self)?.name).toEqual(middle);
+    expect(single.has(locate)).toBe(false);
+  });
+
   it.each(["self", "located"] as const)("keeps a visible %s tick through fractional zoom in a crowd", flag => {
     // A 1.1× view has 35px tile spacing and 26px silhouettes. Mid-tween
     // rounding can leave just 8px between shoulders. Cover both sides.

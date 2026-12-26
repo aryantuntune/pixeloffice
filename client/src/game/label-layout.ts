@@ -32,6 +32,8 @@ const within = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, 
 const center = (b: Box) => Math.round(b.x + b.w / 2);
 const right = (b: Box) => b.x + b.w;
 const bottom = (b: Box) => b.y + b.h;
+const overlaps = (a: Box, b: Box, pad: number) =>
+  a.x < right(b) + pad && right(a) > b.x - pad && a.y < bottom(b) + pad && bottom(a) > b.y - pad;
 
 /** Index silhouettes, stems and plates by local cells. Test actual rectangles
  * inside each cell, so two columns of desks can still use the gap between. */
@@ -56,8 +58,7 @@ class Occupancy {
         } else if (cell) {
           for (const r of cell) {
             if (ownColumn === r.x) continue;
-            if (b.x < right(r) + pad && right(b) > r.x - pad &&
-                b.y < bottom(r) + pad && bottom(b) > r.y - pad) return true;
+            if (overlaps(b, r, pad)) return true;
           }
         }
       }
@@ -163,7 +164,7 @@ function place(
  * between rows. Fit a narrow tick beside the shoulder instead of covering
  * a face. A taller amber/mint tick distinguishes self and Locate. */
 const tickSizes = [[4, GAP], [3, GAP], [3, 2]] as const;
-function pin(a: LabelInput, space: Occupancy): Placement | undefined {
+function shoulder(a: LabelInput, space: Occupancy, accept?: (box: Box, gap: number) => boolean): Box | undefined {
   const h = a.self || a.located ? 12 : 6;
   // At 1.1× there are nine pixels between adjacent shoulders. During a
   // zoom tween that can drop to eight. Keep at least one coloured pixel
@@ -171,12 +172,20 @@ function pin(a: LabelInput, space: Occupancy): Placement | undefined {
   for (const [w, gap] of tickSizes) {
     for (const x of [right(a.body) + gap, a.body.x - gap - w]) {
       const name = { x, y: a.body.y + 6, w, h };
-      if (space.clear(name, undefined, gap)) {
-        space.add(name);
-        return { name, anchor: above[0], marker: true, short: true };
-      }
+      if (space.clear(name, undefined, gap) && (!accept || accept(name, gap))) return name;
     }
   }
+}
+
+function pin(a: LabelInput, space: Occupancy, locate?: LabelInput): Placement | undefined {
+  // Only Self looks ahead, at most six shoulder choices per person. Leave
+  // Locate one legal option if possible, otherwise keep Self's first choice.
+  const leavesRoom = locate && ((self: Box) =>
+    !!shoulder(locate, space, (other, gap) => !overlaps(self, other, gap)));
+  const name = shoulder(a, space, leavesRoom) ?? (locate && shoulder(a, space));
+  if (!name) return;
+  space.add(name);
+  return { name, anchor: above[0], marker: true, short: true };
 }
 
 /** Stable order is independent of arrival order. The optional short plate
@@ -199,7 +208,7 @@ export function layoutLabels<T extends LabelInput>(view: Size, visible: T[], sig
       const short = a.short();
       if (short) p = fit(short, a.speech);
       if (!p && a.speech) p = fit(a.name) ?? (short && fit(short));
-      if (!p) p = fit(marker) ?? pin(a, space);
+      if (!p) p = fit(marker) ?? pin(a, space, a.self && visible[1]?.located ? visible[1] : undefined);
     }
     if (p) result.set(a, p);
   }
