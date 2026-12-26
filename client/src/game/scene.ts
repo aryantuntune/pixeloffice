@@ -12,6 +12,7 @@
 // ---------------------------------------------------------------------------
 
 import Phaser from "phaser";
+import { bindOfficeKeys } from "./keyboard-holds";
 import { createFloorLayer, floorKeys, floorTiles } from "./floor-tiles";
 import { fitSign, portalSign, roomSign, signPlanner, signText } from "./room-signs";
 import { wallFinish } from "./wall-faces";
@@ -240,6 +241,8 @@ export class OfficeScene extends Phaser.Scene {
       this.cursors.up, this.cursors.down, this.cursors.left, this.cursors.right,
       this.wasd.up, this.wasd.down, this.wasd.left, this.wasd.right,
     ];
+    // Reset an orphaned repeat before any direction observer reads it.
+    bindOfficeKeys(this, [...this.directionKeys, this.keyE], () => this.observeMovementKeys());
     for (const key of this.directionKeys) {
       key.on("down", this.observeMovementKeys, this);
       key.on("up", this.observeMovementKeys, this);
