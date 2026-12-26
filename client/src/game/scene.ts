@@ -13,7 +13,7 @@
 
 import Phaser from "phaser";
 import { createFloorLayer, floorKeys, floorTiles } from "./floor-tiles";
-import { portalSign, roomSign, signPlanner, signText } from "./room-signs";
+import { fitSign, portalSign, roomSign, signPlanner, signText } from "./room-signs";
 import { wallFinish } from "./wall-faces";
 import { InteractionPrompts } from "../interactions";
 import type { DisplayFloor } from "../floor-display";
@@ -268,7 +268,7 @@ export class OfficeScene extends Phaser.Scene {
     return obj;
   }
 
-  private drawWorld(): void {
+  private drawWorld(arrivals: FloorFrame["arrivals"] = []): void {
     const tiles = floorTiles(this.map);
     this.floorLayer = createFloorLayer(this, tiles);
     if (!this.floorLayer) {
@@ -279,7 +279,7 @@ export class OfficeScene extends Phaser.Scene {
     }
 
     // Static, floor-bound signs: nearer the top edge where space permits.
-    const signAt = signPlanner(this.map, this.portals);
+    const signAt = signPlanner(this.map, this.portals, arrivals);
     for (const a of this.map.areas) {
       const { text, letterSpacing } = roomSign(a);
       const label = this.add.text(
@@ -295,7 +295,7 @@ export class OfficeScene extends Phaser.Scene {
           padding: { x: 5, y: 2 },
         },
       );
-      const point = signAt(a, label.width);
+      const point = fitSign(label, a.w * TILE) ? signAt(a, label.width) : null;
       if (!point) { label.destroy(); continue; }
       label.setPosition(point.x, point.y).setOrigin(0.5, 0.5).setDepth(DEPTH_AREA_LABEL);
       this.track(label);
@@ -647,7 +647,7 @@ export class OfficeScene extends Phaser.Scene {
       try {
         const frame = read();
         if (!frame) return done(false);
-        this.rebuildForFloor(frame.floor, frame.self, frame.others);
+        this.rebuildForFloor(frame.floor, frame.self, frame.others, frame.arrivals);
       } catch {
         done(false);
         return;
@@ -669,7 +669,9 @@ export class OfficeScene extends Phaser.Scene {
   }
 
   /** Tear down the old floor + every avatar, then rebuild for the new floor. */
-  private rebuildForFloor(floor: Floor, self: PlayerSnapshot, others: PlayerSnapshot[]): void {
+  private rebuildForFloor(
+    floor: Floor, self: PlayerSnapshot, others: PlayerSnapshot[], arrivals: FloorFrame["arrivals"],
+  ): void {
     this.cancelLocate();
     // 1. Remove every avatar (local + remote) — they belong to the old floor.
     for (const sessionId of [...this.avatars.keys()]) this.apiRemovePlayer(sessionId);
@@ -686,7 +688,7 @@ export class OfficeScene extends Phaser.Scene {
     this.prompts = new InteractionPrompts(floor, this.cb.onInteractPrompt);
 
     // 4. Rebuild the world + camera bounds for the new floor.
-    this.drawWorld();
+    this.drawWorld(arrivals);
     this.refreshCameraBounds();
 
     // 5. Re-create the local avatar at the server-authoritative destination tile

@@ -177,6 +177,7 @@ describe("active building and scene handoff", () => {
       expect.objectContaining({ name: "Revised" }),
       expect.objectContaining({ sessionId: "self", x: 5, y: 7 }),
       [player("joined")],
+      [{ x: 32, y: 31 }],
     );
     expect(onSwap).toHaveBeenCalledWith(rebuild.mock.calls[0][0]);
     expect(camera.fadeIn).toHaveBeenCalledTimes(1);
@@ -219,6 +220,7 @@ describe("active building and scene handoff", () => {
     camera.emit("black");
     expect(rebuild).toHaveBeenCalledTimes(1);
     expect(rebuild.mock.calls[0][0].id).toBe("floor-1");
+    expect(rebuild.mock.calls[0][3]).toEqual([{ x: 19, y: 27 }, { x: 25, y: 27 }]);
   });
 
   it("cannot finish a stale transition during a replacement fetch or after disposal", async () => {
@@ -445,7 +447,8 @@ describe("versioned floor handoff", () => {
     loads[0].resolve(office, 3);
     await current;
     camera.emit("black");
-    expect(rebuild).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ x: 11, y: 14 }), [player("late")]);
+    expect(rebuild).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ x: 11, y: 14 }),
+      [player("late")], [{ x: 32, y: 31 }]);
     expect(store.get().events.size).toBe(0);
     expect(localStep(store, move)).toEqual({ ...move, layoutRevision: 3, floorId: "floor-2" });
   });
