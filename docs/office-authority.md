@@ -112,8 +112,10 @@ One three-second interval skips ticks during an outstanding round. Only
 a new positive receipt before both the old deadline and the attempted
 deadline renews ownership. An initially busy registration refuses startup.
 Later contention retains only the old proof. A busy local subject batch
-retains only earlier subject health. Neither subject reads nor owner changes
-can extend the process deadline.
+or a valid batch superseded by an owner change retains only independently
+current subject health. The obsolete result renews no deadline. A rejected
+or malformed result still retires the process. Neither subject reads nor
+owner changes can extend the process deadline.
 
 The managed service checks these independent deadlines during lease,
 handoff, operation and mutation decisions, including after callbacks.

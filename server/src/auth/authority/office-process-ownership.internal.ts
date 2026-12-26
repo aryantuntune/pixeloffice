@@ -87,9 +87,10 @@ export function createProcessOwnership(policy: ProcessPolicy, registration: Stri
       if (receipt === "busy") return !first;
       if (receipt !== "sole") return false;
       proofUntil = until;
-      // The initial real empty read is covered by the same deadline. A
-      // locally occupied later batch can only retain existing subject health.
-      return await authority.refresh() && current();
+      // Bootstrap requires its own empty read. Later local contention or
+      // supersession may retain only independently current subject health.
+      const batch = await authority.refresh("process");
+      return (batch === "renewed" || (!first && batch === "retained")) && current();
     } catch { return false; }
     finally { running = false; }
   }

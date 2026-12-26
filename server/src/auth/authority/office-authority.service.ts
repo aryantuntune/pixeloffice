@@ -46,6 +46,7 @@ type Refusal = { kind: "denied" | "unavailable" };
 export type OfficeAdmission = Refusal | { kind: "admitted"; stamp: PrivateOfficeStamp };
 export type OfficeAuthorization = Refusal | { kind: "authorized"; lease: OfficeAuthorityLease };
 export type OfficeChange = Refusal | AuthorityChangeResult;
+type RefreshOutcome = "renewed" | "retained" | "unavailable";
 
 interface Session extends PrivateOfficeStamp { expiresAt: number; expiresMono: number }
 interface Tracked {
@@ -272,8 +273,8 @@ export class OfficeAuthority {
     return Number.isFinite(this.clock().mono) && !this.closed && !this.changing && epoch === this.epoch;
   }
 
-  private renewedHealth(): void {
-    const { wall, mono } = this.clock(), until = mono + this.leaseMs;
+  private renewedHealth({ wall, mono } = this.clock()): void {
+    const until = mono + this.leaseMs;
     this.healthyAt(mono);
     if (!Number.isFinite(wall) || !Number.isSafeInteger(until)) {
       this.failClosed();
@@ -387,14 +388,21 @@ export class OfficeAuthority {
 
   /** Called by one shared integration timer, not per socket. Refresh at most
    * one bounded batch. A late refresh never renews a released or retired lease. */
-  async refresh(): Promise<boolean> {
+  refresh(): Promise<boolean>;
+  refresh(mode: "process"): Promise<RefreshOutcome>;
+  async refresh(mode?: "process"): Promise<boolean | RefreshOutcome> {
+    const report = (outcome: RefreshOutcome) => mode === "process" ? outcome : outcome === "renewed";
+    const retain = () => report(this.managed && this.ready ? "retained" : "unavailable");
     this.prune();
     // A local collision may retain existing managed health only. Never
     // renew or report a healthy bootstrap without the first durable read.
-    if (this.managed && (this.refreshing || this.changing || this.readCount >= this.maxReads)) return this.ready;
-    if (this.refreshing) return false;
+    if (this.refreshing || (this.managed && (this.changing || this.readCount >= this.maxReads))) return retain();
     const fence = this.startRead();
-    if (fence === undefined) return false;
+    if (fence === undefined) return report("unavailable");
+    // A local change advances the epoch before its storage await. A valid
+    // earlier read carries no new evidence for the changed epoch. Failure
+    // and closure also advance it, so prior health must still be current.
+    const superseded = () => this.epoch !== fence ? retain() : report("unavailable");
     this.refreshing = true;
     const snapshot = [...this.leases];
     const requested = new Set(snapshot.map(lease => lease.session.subject));
@@ -407,10 +415,13 @@ export class OfficeAuthority {
         if (!requested.has(subject)) throw new Error("Unexpected authority record");
         this.checkRecord(access, subject);
       }
-      if (!this.readCurrent(fence)) return false;
-      this.renewedHealth();
+      if (!this.readCurrent(fence)) return superseded();
+      // Hold all managed renewals until role and retirement callbacks have
+      // finished. A reentrant change can supersede even the last entry.
+      const renewals: Tracked[] | undefined = this.managed ? [] : undefined;
+      if (!renewals) this.renewedHealth();
       for (const tracked of snapshot) {
-        if (!this.readCurrent(fence)) return false;
+        if (!this.readCurrent(fence)) return superseded();
         // A lease added after this read began may have a newer durable revision.
         // Never invalidate/renew it with an older snapshot.
         if (!tracked.active || !this.leases.has(tracked)) continue;
@@ -418,22 +429,34 @@ export class OfficeAuthority {
         const { wall: now, mono } = this.clock();
         if (!row?.enabled || row.revision !== s.officeRevision || now >= s.expiresAt ||
             mono >= tracked.until || this.role(s.subject) !== s.role) this.retire(tracked, true);
-        else {
-          if (this.managed) {
-            const after = this.clock();
-            if (this.closed || this.changing || this.epoch !== fence) return false;
-            if (!tracked.active) continue;
-            if (after.mono >= tracked.until || after.wall >= s.expiresAt) { this.retire(tracked, true); continue; }
+        else if (renewals) {
+          const after = this.clock();
+          if (this.closed || this.changing || this.epoch !== fence) return superseded();
+          if (!tracked.active) continue;
+          if (after.mono >= tracked.until || after.wall >= s.expiresAt) this.retire(tracked, true);
+          else renewals.push(tracked);
+        } else tracked.until = Math.min(this.healthyUntil, tracked.expiresMono);
+      }
+      if (renewals) {
+        const at = this.clock();
+        if (this.closed || this.changing || this.epoch !== fence) return superseded();
+        // No callback between this final sample and deadline publication.
+        this.renewedHealth(at);
+        for (const tracked of renewals) {
+          if (tracked.active && at.mono < tracked.until && at.wall < tracked.session.expiresAt) {
+            tracked.until = Math.min(this.healthyUntil, tracked.expiresMono);
           }
-          tracked.until = Math.min(this.healthyUntil, tracked.expiresMono);
         }
+        return report("renewed");
       }
       // A callback for the last snapshot entry can synchronously close this
       // authority or start an owner change. Never confirm that stale refresh.
-      return this.readCurrent(fence) && this.ready && (!this.managed || (this.epoch === fence && !this.changing));
+      return report(this.readCurrent(fence) && this.ready ? "renewed" : "unavailable");
     } catch {
-      if (this.readCurrent(fence)) this.failClosed();
-      return false;
+      // A rejected or malformed receipt remains a genuine storage failure,
+      // even when a concurrent change superseded the read.
+      if (this.managed || this.readCurrent(fence)) this.failClosed();
+      return report("unavailable");
     } finally { this.refreshing = false; --this.readCount; }
   }
 

@@ -232,6 +232,96 @@ describe("private managed process lifetime", () => {
     expect(await authority.refresh()).toBe(false);
   });
 
+  it.each(["unchanged", "changed", "pending"] as const)(
+    "keeps the interval after a successful scheduled empty read superseded by a local %s change", async stage => {
+      const f = fixture(), authority = await f.open();
+      const actor = await admit(authority, owner);
+      await admit(authority, member);
+      const batch = deferred<Map<string, OfficeAccess>>(), resume = deferred<void>();
+      f.repository.readMany.mockReturnValueOnce(batch.promise);
+      f.mono(4000); await vi.advanceTimersByTimeAsync(3000);
+      expect(f.repository.readMany.mock.calls).toEqual([[[]], [[]]]);
+      if (stage === "unchanged") {
+        f.repository.change.mockResolvedValueOnce({ kind: "unchanged", access: { subject: member, enabled: true, revision: "1" } });
+      } else if (stage === "pending") {
+        const change = f.repository.change.getMockImplementation()!;
+        f.repository.change.mockImplementationOnce(async input => { await resume.promise; return change(input); });
+      }
+      const changing = authority.change(actor, member, "1", stage === "unchanged");
+      try {
+        if (stage !== "pending") expect((await changing).kind).toBe(stage);
+        batch.resolve(new Map()); await vi.advanceTimersByTimeAsync(0);
+        expect(f.lifecycle.ready).toBe(true);
+        expect(f.registration.stop).not.toHaveBeenCalled();
+        expect(vi.getTimerCount()).toBe(1);
+        resume.resolve();
+        expect((await changing).kind).toBe(stage === "unchanged" ? "unchanged" : "changed");
+        f.mono(7000); await vi.advanceTimersByTimeAsync(3000);
+        expect(f.witness.observe).toHaveBeenCalledTimes(3);
+        expect(f.repository.readMany).toHaveBeenCalledTimes(3);
+        expect(f.lifecycle.ready).toBe(true);
+      } finally { resume.resolve(); await changing; f.lifecycle.close(); }
+    });
+
+  it("a superseded positive read cannot renew an unrelated lease", async () => {
+    const f = fixture(), authority = await f.open();
+    const actor = await admit(authority, owner), auth = await authority.acquire(actor);
+    if (auth.kind !== "authorized") throw Error("Expected an active lease");
+    await admit(authority, member);
+    const batch = deferred<Map<string, OfficeAccess>>();
+    f.repository.readMany.mockReturnValueOnce(batch.promise);
+    f.mono(4000); await vi.advanceTimersByTimeAsync(3000);
+    expect((await authority.change(actor, member, "1", false)).kind).toBe("changed");
+    f.mono(9000);
+    batch.resolve(new Map([[owner, { subject: owner, enabled: true, revision: "1" }]]));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(auth.lease.current()).toBe(true);
+    f.mono(11_000);
+    expect(auth.lease.current()).toBe(false);
+    expect(f.lifecycle.ready).toBe(true); // the confirmed change independently proved health at 4000
+    f.lifecycle.close();
+  });
+
+  it.each(["read", "role", "retirement"] as const)("retains only prior health when a change starts during %s", async stage => {
+    const f = fixture(), authority = await f.open(), actor = await admit(authority, owner);
+    let changing: ReturnType<OfficeAuthority["change"]> | undefined;
+    const begin = () => { f.hooks.role = undefined; changing = authority.change(actor, member, "1", false); };
+    const auth = await authority.acquire(await admit(authority, member), stage === "retirement" ? begin : undefined);
+    expect(auth.kind).toBe("authorized");
+    const batch = deferred<Map<string, OfficeAccess>>(), resume = deferred<void>();
+    const change = f.repository.change.getMockImplementation()!;
+    f.repository.change.mockImplementationOnce(async input => { await resume.promise; return change(input); });
+    f.repository.readMany.mockReturnValueOnce(batch.promise);
+    f.mono(4000); await vi.advanceTimersByTimeAsync(3000);
+    if (stage === "read") begin();
+    if (stage === "role") f.hooks.role = begin;
+    batch.resolve(stage === "retirement" ? new Map() : new Map([[member, { subject: member, enabled: true, revision: "1" }]]));
+    await vi.advanceTimersByTimeAsync(0);
+    try {
+      expect(f.repository.change).toHaveBeenCalledOnce();
+      f.mono(10_999); expect(f.lifecycle.ready).toBe(true);
+      f.mono(11_000); expect(f.lifecycle.ready).toBe(false);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally { resume.resolve(); await changing; f.lifecycle.close(); }
+  });
+
+  it.each(["rejected", "malformed"] as const)("a %s obsolete subject result still retires the process", async fault => {
+    const f = fixture(), authority = await f.open(), actor = await admit(authority, owner);
+    await admit(authority, member);
+    const resume = deferred<void>();
+    f.repository.readMany.mockImplementationOnce(async () => {
+      await resume.promise;
+      if (fault === "rejected") throw Error("synthetic storage failure");
+      return new Map([[member, { subject: member, revision: "1", enabled: true }]]); // unexpected in an empty batch
+    });
+    f.mono(4000); await vi.advanceTimersByTimeAsync(3000);
+    expect((await authority.change(actor, member, "1", false)).kind).toBe("changed");
+    resume.resolve(); await vi.advanceTimersByTimeAsync(0);
+    expect(f.lifecycle.ready).toBe(false);
+    expect(f.registration.stop).toHaveBeenCalledOnce();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it("a managed subject failure terminates while ordinary authority can recover", async () => {
     const f = fixture(), authority = await f.open(), ordinary = new OfficeAuthority(f.policy);
     f.repository.readMany.mockRejectedValueOnce(Error("synthetic unavailable"));
