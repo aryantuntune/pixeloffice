@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { buildDefaultBuilding, TILE } from "@pixeloffice/shared";
-import { portalSign, signPlanner, signText } from "./room-signs";
+import { portalSign, roomSign, signPlanner, signText } from "./room-signs";
 
 describe("physical floor signage", () => {
   it("shortens room and lift labels at visible character boundaries", () => {
@@ -10,6 +10,16 @@ describe("physical floor signage", () => {
     expect(signText("👩🏽‍💻 Team", 2)).toBe("👩🏽‍💻…");
     expect(signText("Cafe\u0301 lounge", 5)).toBe("Cafe\u0301…");
     expect(signText("A".repeat(21) + "🌿 BC", 23)).toBe("A".repeat(21) + "🌿…");
+  });
+
+  it("keeps the starter lettering but draws Unicode room names in one shaped run", () => {
+    expect(roomSign({ name: "Meeting Room A", w: 9 })).toEqual({ text: "MEETING ROOM A", letterSpacing: 0.8 });
+    expect(roomSign({ name: "Reception", w: 2 })).toEqual({ text: "RECEP…", letterSpacing: 0.8 });
+    expect(roomSign({ name: "North Studio 👩🏽‍💻 Cafe\u0301", w: 9 })).toEqual({
+      text: "NORTH STUDIO 👩🏽‍💻 CAFE\u0301", letterSpacing: 0,
+    });
+    expect(roomSign({ name: "Cafe\u0301", w: 2 }).letterSpacing).toBe(0);
+    expect(roomSign({ name: "Meet🌿 annex", w: 2 })).toEqual({ text: "MEET🌿…", letterSpacing: 0 });
   });
 
   it("keeps all four lift signs clear of the landing, name and badge rows", () => {

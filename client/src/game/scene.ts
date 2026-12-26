@@ -13,7 +13,7 @@
 
 import Phaser from "phaser";
 import { createFloorLayer, floorKeys, floorTiles } from "./floor-tiles";
-import { portalSign, signPlanner, signText } from "./room-signs";
+import { portalSign, roomSign, signPlanner, signText } from "./room-signs";
 import { wallFinish } from "./wall-faces";
 import { InteractionPrompts } from "../interactions";
 import type { DisplayFloor } from "../floor-display";
@@ -281,21 +281,20 @@ export class OfficeScene extends Phaser.Scene {
     // Static, floor-bound signs: nearer the top edge where space permits.
     const signAt = signPlanner(this.map, this.portals);
     for (const a of this.map.areas) {
-      const title = a.name.toUpperCase();
-      const length = Math.max(2, Math.floor((a.w * TILE - 10) / 8.5));
+      const { text, letterSpacing } = roomSign(a);
       const label = this.add.text(
         (a.x + a.w / 2) * TILE,
         (a.y + 0.45) * TILE,
-        signText(title, length),
+        text,
         {
           fontFamily: "monospace",
           fontSize: "12px",
+          letterSpacing,
           color: "#24332e",
           backgroundColor: "#e9e4ce",
           padding: { x: 5, y: 2 },
         },
       );
-      label.setLetterSpacing?.(0.8);
       const point = signAt(a, label.width);
       if (!point) { label.destroy(); continue; }
       label.setPosition(point.x, point.y).setOrigin(0.5, 0.5).setDepth(DEPTH_AREA_LABEL);

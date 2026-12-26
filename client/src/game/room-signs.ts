@@ -12,6 +12,14 @@ export function signText(title: string, limit: number): string {
   return letters.length > limit ? letters.slice(0, limit - 1).join("") + "…" : title;
 }
 
+/** Phaser 3 draws each UTF-16 code unit separately when letter spacing is
+ * nonzero. Let the canvas shape Unicode names as a single run. */
+export function roomSign(area: Pick<Area, "name" | "w">) {
+  const limit = Math.max(2, Math.floor((area.w * TILE - 10) / 8.5));
+  const text = signText(area.name.toUpperCase(), limit);
+  return { text, letterSpacing: /^[ -~…]+$/.test(text) ? 0.8 : 0 };
+}
+
 /** Riders arrive beside the lift. Keep its destination just below the pad,
  * away from both the rider and the name, badge and speech above them.
  * At a bottom edge, try above that name row. Use the same reserved cells
