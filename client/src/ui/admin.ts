@@ -27,6 +27,7 @@ interface UserRow {
   name?: string;
   department?: string;
   presence?: string;
+  presenceUnavailable?: true;
   area?: string;
   isNpc?: boolean;
 }
@@ -554,7 +555,8 @@ export function createAdmin(parent: HTMLElement, options: AdminOptions) {
       const tbody = document.createElement("tbody");
       for (const r of rows) {
         const tr = document.createElement("tr");
-        [r.name, r.department, r.presence, r.area].forEach((v, index) => {
+        const presence = r.presenceUnavailable === true ? "Status unavailable" : r.presence;
+        [r.name, r.department, presence, r.area].forEach((v, index) => {
           const td = tr.insertCell();
           const mobileLabel = document.createElement("span");
           mobileLabel.className = "admin-column";

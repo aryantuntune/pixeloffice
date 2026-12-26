@@ -13,7 +13,7 @@
 
 import Phaser from "phaser";
 import { createFloorLayer, floorKeys, floorTiles } from "./floor-tiles";
-import { signPlanner } from "./room-signs";
+import { fitSign, portalSign, roomSign, signPlanner, signText } from "./room-signs";
 import { wallFinish } from "./wall-faces";
 import { InteractionPrompts } from "../interactions";
 import type { DisplayFloor } from "../floor-display";
@@ -32,6 +32,7 @@ import {
   type Portal,
 } from "@pixeloffice/shared";
 import { FloorFraming } from "./floor-camera";
+import { LocalMoveOutput } from "./local-move-output";
 import {
   BUBBLE_MAX_CHARS,
   BUBBLE_MS,
@@ -112,6 +113,7 @@ const BADGE_FOR: Record<PresenceState, string> = {
   [PresenceState.BREAK]: "☕",
   [PresenceState.AWAY]: "💤",
   [PresenceState.OFFLINE]: "",
+  [PresenceState.UNKNOWN]: "",
 };
 
 export class OfficeScene extends Phaser.Scene {
@@ -152,12 +154,15 @@ export class OfficeScene extends Phaser.Scene {
   private readonly framing = new FloorFraming();
   private locating?: { x: number; y: number; sessionId?: string; resume: Phaser.Time.TimerEvent };
   private keyE!: Phaser.Input.Keyboard.Key;
+  private readonly moveOutput = new LocalMoveOutput();
+  private directionKeys: Phaser.Input.Keyboard.Key[] = [];
 
   constructor() {
     super({ key: "office" });
   }
 
   init(data: { self: PlayerSnapshot; cb: SceneCallbacks; floor?: DisplayFloor; waitForFloor?: boolean }): void {
+    this.moveOutput.reset();
     this.selfStart = data.self;
     this.selfId = data.self.sessionId;
     this.cb = data.cb;
@@ -193,8 +198,11 @@ export class OfficeScene extends Phaser.Scene {
     this.events.on(Phaser.Scenes.Events.PRE_RENDER, this.refreshCameraBounds, this);
     // A game may be destroyed directly without a prior scene shutdown.
     this.events.once(Phaser.Scenes.Events.DESTROY, this.dropFloor, this);
+    this.events.once(Phaser.Scenes.Events.DESTROY, this.retireDirectionKeys, this);
     this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => {
       this.events.off(Phaser.Scenes.Events.DESTROY, this.dropFloor, this);
+      this.events.off(Phaser.Scenes.Events.DESTROY, this.retireDirectionKeys, this);
+      this.retireDirectionKeys();
       this.events.off(Phaser.Scenes.Events.PRE_RENDER, this.refreshCameraBounds, this);
       this.framing.reset();
       this.locating = undefined;
@@ -211,6 +219,9 @@ export class OfficeScene extends Phaser.Scene {
     // Input.
     const kb = this.input.keyboard!;
     this.cursors = kb.createCursorKeys();
+    // The cursor preset also captures Space on window, even while walking is
+    // locked. Leave native keydown/keyup activation to focused DOM controls.
+    kb.removeCapture?.(Phaser.Input.Keyboard.KeyCodes.SPACE);
     this.wasd = {
       up: kb.addKey(WALK_KEYS.up),
       down: kb.addKey(WALK_KEYS.down),
@@ -218,6 +229,14 @@ export class OfficeScene extends Phaser.Scene {
       right: kb.addKey(WALK_KEYS.right),
     };
     this.keyE = kb.addKey(Phaser.Input.Keyboard.KeyCodes.E);
+    this.directionKeys = [
+      this.cursors.up, this.cursors.down, this.cursors.left, this.cursors.right,
+      this.wasd.up, this.wasd.down, this.wasd.left, this.wasd.right,
+    ];
+    for (const key of this.directionKeys) {
+      key.on("down", this.observeMovementKeys, this);
+      key.on("up", this.observeMovementKeys, this);
+    }
 
     // The handle can accept an initial floor now.
     this.game.events.emit("office-ready");
@@ -228,31 +247,45 @@ export class OfficeScene extends Phaser.Scene {
 
     const self = this.avatars.get(this.selfId);
     const interact = Phaser.Input.Keyboard.JustDown(this.keyE);
+    const dir = this.pollDirection();
+    this.moveOutput.observe(dir);
     if (!self || self.walking) return;
     if (interact) {
+      const { x, y } = self.snap;
+      this.settleLocal(self);
+      // A synchronous correction/retirement during the idle notification
+      // cannot transfer this explicit E press to a different tile/session.
+      if (this.inputLocked || this.floorPending || this.avatars.get(this.selfId) !== self ||
+          self.snap.x !== x || self.snap.y !== y) return;
       const action = this.prompts?.actionAt(self.snap);
       if (action && "department" in action) this.game.events.emit("whiteboard-interact", action.department);
       else if (action) this.game.events.emit("lounge-game-interact", action.gameId);
       return;
     }
 
-    const dir = this.pollDirection();
-    if (!dir) return;
+    if (!dir) {
+      // A release between tween completion and this frame still owes the
+      // last committed tile its idle wire pose.
+      this.settleLocal(self);
+      return;
+    }
 
     // Any local movement input cancels a pan-to-player and snaps the camera
     // back to following the local avatar (human agency: the user is in control).
     if (this.locating) this.resumeFollowSelf();
 
-    // Face that way even if blocked (Emerald turn-in-place feel).
-    self.snap.dir = dir;
-    this.applyFacing(self);
-
     const { dx, dy } = DIR_VEC[dir];
     const nx = self.snap.x + dx;
     const ny = self.snap.y + dy;
     if (!isWalkable(this.map, nx, ny) || this.tileOccupied(nx, ny)) {
-      // Blocked: still tell the server we turned (moving:false) so others see facing.
-      this.cb.onLocalMove(self.snap.x, self.snap.y, dir, false);
+      // Keep checking the destination while held: a coworker can move away.
+      // Face the obstacle once per deliberate hold/turn, including a stop
+      // after a walking step in the same direction.
+      if (this.moveOutput.turnBlocked(self.snap.x, self.snap.y, dir)) {
+        self.snap.dir = dir;
+        this.applyFacing(self);
+        this.cb.onLocalMove(self.snap.x, self.snap.y, dir, false);
+      }
       return;
     }
 
@@ -269,7 +302,7 @@ export class OfficeScene extends Phaser.Scene {
     return obj;
   }
 
-  private drawWorld(): void {
+  private drawWorld(arrivals: FloorFrame["arrivals"] = []): void {
     const tiles = floorTiles(this.map);
     this.floorLayer = createFloorLayer(this, tiles);
     if (!this.floorLayer) {
@@ -280,24 +313,23 @@ export class OfficeScene extends Phaser.Scene {
     }
 
     // Static, floor-bound signs: nearer the top edge where space permits.
-    const signAt = signPlanner(this.map, this.portals);
+    const signAt = signPlanner(this.map, this.portals, arrivals);
     for (const a of this.map.areas) {
-      const title = a.name.toUpperCase();
-      const length = Math.max(2, Math.floor((a.w * TILE - 10) / 8.5));
+      const { text, letterSpacing } = roomSign(a);
       const label = this.add.text(
         (a.x + a.w / 2) * TILE,
         (a.y + 0.45) * TILE,
-        title.length > length ? title.slice(0, length - 1) + "…" : title,
+        text,
         {
           fontFamily: "monospace",
           fontSize: "12px",
+          letterSpacing,
           color: "#24332e",
           backgroundColor: "#e9e4ce",
           padding: { x: 5, y: 2 },
         },
       );
-      label.setLetterSpacing?.(0.8);
-      const point = signAt(a, label.width);
+      const point = fitSign(label, a.w * TILE) ? signAt(a, label.width) : null;
       if (!point) { label.destroy(); continue; }
       label.setPosition(point.x, point.y).setOrigin(0.5, 0.5).setDepth(DEPTH_AREA_LABEL);
       this.track(label);
@@ -361,11 +393,10 @@ export class OfficeScene extends Phaser.Scene {
       // Real destination data only. A compact static enamel sign sits near
       // the lift; it never creates a hotspot, changes movement, or covers a person.
       const title = p.label || p.toFloorId;
-      const short = title.length > 23 ? title.slice(0, 22) + "…" : title;
+      const short = signText(title, 23);
       const label = this.add.text(0, 0, short, { fontFamily: "sans-serif", fontSize: "10px",
         color: "#fff8df", backgroundColor: "#375249", padding: { x: 4, y: 2 } });
-      const x = Math.max(0, p.x - 3), y = Math.max(0, p.y - 1);
-      const point = signAt({ x, y, w: Math.min(7, this.map.width - x), h: Math.min(3, this.map.height - y) }, label.width);
+      const point = portalSign(signAt, this.map, p, label);
       if (!point) label.destroy();
       else this.track(label.setPosition(point.x,point.y).setOrigin(.5,.5).setDepth(DEPTH_AREA_LABEL));
     }
@@ -553,6 +584,34 @@ export class OfficeScene extends Phaser.Scene {
     return null;
   }
 
+  /** Phaser key events catch release/re-press between two render frames.
+   * The combined direction (not the physical key) defines a continuous hold. */
+  private observeMovementKeys(): void {
+    if (this.inputLocked || this.floorPending) return;
+    const dir = this.pollDirection();
+    this.moveOutput.observe(dir);
+    if (!dir) {
+      const self = this.avatars.get(this.selfId);
+      if (self) this.settleLocal(self);
+    }
+  }
+
+  private retireDirectionKeys(): void {
+    for (const key of this.directionKeys) {
+      key.off("down", this.observeMovementKeys, this);
+      key.off("up", this.observeMovementKeys, this);
+    }
+    this.directionKeys = [];
+    this.moveOutput.reset();
+  }
+
+  private settleLocal(a: Avatar): void {
+    if (this.floorPending || a.walking || this.avatars.get(this.selfId) !== a ||
+        !this.moveOutput.settle()) return;
+    this.applyFacing(a);
+    this.cb.onLocalMove(a.snap.x, a.snap.y, a.snap.dir, false);
+  }
+
   private stepLocal(a: Avatar, nx: number, ny: number, dir: Direction): void {
     this.prompts?.clear();
     a.snap.x = nx;
@@ -564,20 +623,22 @@ export class OfficeScene extends Phaser.Scene {
     const tx = nx * TILE + TILE / 2;
     const ty = ny * TILE + TILE / 2;
 
-    // Tell the server we committed a step (TILE coords on the wire).
-    this.cb.onLocalMove(nx, ny, dir, true);
-
-    a.stepTween = this.tweens.add({
+    // Install the exact committed tween before notifying the UI/network.
+    // A synchronous correction or teardown must retire this tween too.
+    this.moveOutput.commitStep(dir);
+    const tween = this.tweens.add({
       targets: a.sprite,
       x: tx,
       y: ty,
       duration: STEP_MS,
       ease: "Linear",
       onUpdate: () => {
+        if (a.stepTween !== tween || this.avatars.get(this.selfId) !== a) return;
         this.applyDepth(a);
         this.moveTags(a);
       },
       onComplete: () => {
+        if (a.stepTween !== tween || this.avatars.get(this.selfId) !== a) return;
         a.walking = false;
         a.stepTween = undefined;
         this.applyDepth(a);
@@ -585,16 +646,17 @@ export class OfficeScene extends Phaser.Scene {
         // A late stop on the old floor must not overwrite the new landing.
         if (this.floorPending) return;
         this.reportArea(a);
-        // If a movement key is still held the next update() continues walking;
-        // otherwise settle to idle and tell the server we stopped.
-        if (!this.inputLocked && this.pollDirection()) {
-          // keep walking on next update()
-        } else {
-          this.applyFacing(a);
-          this.cb.onLocalMove(a.snap.x, a.snap.y, a.snap.dir, false);
-        }
+        if (this.floorPending || this.avatars.get(this.selfId) !== a) return;
+        // Keep the wire walking pose only while meaningful input continues.
+        // The next update/key event can still settle a release at this edge.
+        const dir = this.inputLocked ? null : this.pollDirection();
+        this.moveOutput.observe(dir);
+        if (!dir) this.settleLocal(a);
       },
     });
+    a.stepTween = tween;
+    // TILE coordinates, unchanged wire shape and step tempo.
+    this.cb.onLocalMove(nx, ny, dir, true);
   }
 
   private reportArea(a: Avatar): void {
@@ -620,15 +682,26 @@ export class OfficeScene extends Phaser.Scene {
   // -------------------------------------------------------------------------
 
   setInputLocked(locked: boolean): void {
-    if (locked !== this.inputLocked) this.input.keyboard?.resetKeys();
+    if (locked === this.inputLocked) return;
     this.inputLocked = locked;
+    this.moveOutput.observe(null);
+    this.input?.keyboard?.resetKeys();
+    // The committed step (if still tweening) settles on completion; an idle
+    // render must not leave the previous wire-moving pose active behind UI.
+    if (locked) {
+      const self = this.avatars.get(this.selfId);
+      if (self) this.settleLocal(self);
+    }
   }
 
   setFloorPending(pending: boolean): void {
     // Drop key presses from both sides of a fetch/fade, including E pressed
     // while the next floor was still loading. Input may be absent at shutdown.
-    if (pending !== this.floorPending) this.input?.keyboard?.resetKeys();
-    this.floorPending = pending;
+    if (pending !== this.floorPending) {
+      this.floorPending = pending;
+      this.moveOutput.reset();
+      this.input?.keyboard?.resetKeys();
+    }
     if (pending) {
       if (this.locating) this.cancelLocate();
       this.prompts?.clear();
@@ -650,7 +723,7 @@ export class OfficeScene extends Phaser.Scene {
       try {
         const frame = read();
         if (!frame) return done(false);
-        this.rebuildForFloor(frame.floor, frame.self, frame.others);
+        this.rebuildForFloor(frame.floor, frame.self, frame.others, frame.arrivals);
       } catch {
         done(false);
         return;
@@ -672,7 +745,9 @@ export class OfficeScene extends Phaser.Scene {
   }
 
   /** Tear down the old floor + every avatar, then rebuild for the new floor. */
-  private rebuildForFloor(floor: Floor, self: PlayerSnapshot, others: PlayerSnapshot[]): void {
+  private rebuildForFloor(
+    floor: Floor, self: PlayerSnapshot, others: PlayerSnapshot[], arrivals: FloorFrame["arrivals"],
+  ): void {
     this.cancelLocate();
     // 1. Remove every avatar (local + remote) — they belong to the old floor.
     for (const sessionId of [...this.avatars.keys()]) this.apiRemovePlayer(sessionId);
@@ -689,7 +764,7 @@ export class OfficeScene extends Phaser.Scene {
     this.prompts = new InteractionPrompts(floor, this.cb.onInteractPrompt);
 
     // 4. Rebuild the world + camera bounds for the new floor.
-    this.drawWorld();
+    this.drawWorld(arrivals);
     this.refreshCameraBounds();
 
     // 5. Re-create the local avatar at the server-authoritative destination tile
@@ -710,6 +785,7 @@ export class OfficeScene extends Phaser.Scene {
   }
 
   private dropFloor(): void {
+    this.moveOutput.reset();
     this.prompts?.clear();
     this.prompts = undefined;
     this.releaseFloorLayer();
@@ -744,10 +820,14 @@ export class OfficeScene extends Phaser.Scene {
   }
 
   apiRemovePlayer(sessionId: string): void {
+    if (sessionId === this.selfId) {
+      this.moveOutput.reset();
+      this.input?.keyboard?.resetKeys();
+    }
     if (this.locating?.sessionId === sessionId) this.resumeFollowSelf();
     const a = this.avatars.get(sessionId);
     if (!a) return;
-    a.stepTween?.stop();
+    this.cancelStep(a);
     a.bubbleTimer?.remove();
     a.bubble?.destroy();
     a.emoteTimer?.remove();
@@ -766,12 +846,12 @@ export class OfficeScene extends Phaser.Scene {
     a.snap.dir = dir;
 
     if (a.snap.x === x && a.snap.y === y) {
-      // Pure facing change / stop.
+      // A duplicate moving target is not a second step or an early stop.
+      if (moving) return;
+      // Stop/facing changes can arrive before the observer's interpolation
+      // completes. Settle on the authoritative committed tile, not midway.
       a.walking = false;
-      a.stepTween?.stop();
-      a.stepTween = undefined;
-      // The stop may arrive before our interpolation finishes. Settle at
-      // the already committed tile, not partway through the previous step.
+      this.cancelStep(a);
       this.placeInstant(a, x, y);
       return;
     }
@@ -783,18 +863,20 @@ export class OfficeScene extends Phaser.Scene {
 
     const tx = x * TILE + TILE / 2;
     const ty = y * TILE + TILE / 2;
-    a.stepTween?.stop();
-    a.stepTween = this.tweens.add({
+    this.cancelStep(a);
+    const tween = this.tweens.add({
       targets: a.sprite,
       x: tx,
       y: ty,
       duration: STEP_MS,
       ease: "Linear",
       onUpdate: () => {
+        if (a.stepTween !== tween || this.avatars.get(sessionId) !== a) return;
         this.applyDepth(a);
         this.moveTags(a);
       },
       onComplete: () => {
+        if (a.stepTween !== tween || this.avatars.get(sessionId) !== a) return;
         a.stepTween = undefined;
         a.walking = false;
         this.applyDepth(a);
@@ -802,13 +884,17 @@ export class OfficeScene extends Phaser.Scene {
         if (!moving) this.applyFacing(a);
       },
     });
+    a.stepTween = tween;
   }
 
   apiTeleportPlayer(sessionId: string, x: number, y: number): void {
     const a = this.avatars.get(sessionId);
     if (!a) return;
-    a.stepTween?.stop();
-    a.stepTween = undefined;
+    if (sessionId === this.selfId) {
+      this.moveOutput.reset();
+      this.input?.keyboard?.resetKeys();
+    }
+    this.cancelStep(a);
     a.walking = false;
     // Dust puff at the departure tile and the arrival tile for a "poof" feel.
     this.dustPuff(a.snap.x, a.snap.y);
@@ -820,6 +906,12 @@ export class OfficeScene extends Phaser.Scene {
       this.lastArea = "__force__";
       this.reportArea(a);
     }
+  }
+
+  private cancelStep(a: Avatar): void {
+    const step = a.stepTween;
+    a.stepTween = undefined;
+    step?.stop();
   }
 
   private placeInstant(a: Avatar, x: number, y: number): void {

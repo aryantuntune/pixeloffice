@@ -11,16 +11,23 @@
 // callers (room, tests) always pass `nowMs`.
 // ---------------------------------------------------------------------------
 
+import { createHmac, randomBytes } from "node:crypto";
 import { EventEmitter } from "node:events";
 import {
   PresenceState,
   type JoinMeetingPayload,
   type MeetingInfo,
+  type MeetingEndedPayload,
   type PresenceSource,
 } from "@pixeloffice/shared";
 import { resolvePresence, type ManualStatus } from "./presence-engine";
-import type { CalendarAdapter } from "../integrations/calendar/calendar-adapter";
+import { readCurrentCalendar, type CalendarAdapter, type CurrentCalendar } from "../integrations/calendar/calendar-adapter";
 import type { EventService } from "../events/event.service";
+
+interface MeetingIdentity {
+  id: string;
+  origin?: symbol;
+}
 
 interface SessionRecord {
   sessionId: string;
@@ -34,7 +41,9 @@ interface SessionRecord {
   /** After WELCOME, a running all-hands can be offered independently of status. */
   welcomed: boolean;
   /** Only the current offer, copied so an adapter cannot mutate it in place. */
-  offer?: Pick<MeetingInfo, "id" | "roomName" | "roomFloorId">;
+  offer?: MeetingIdentity & Pick<MeetingInfo, "roomName" | "roomFloorId">;
+  /** Only the identity needed to reconcile a held seat. Never joinable. */
+  withdrawn?: MeetingIdentity;
   /** ID-only clicks are ambiguous after withdrawal, replacement or revision.
    * Null disables compatibility for this connection when the set fills up. */
   retiredOffers: Set<string> | null;
@@ -60,6 +69,8 @@ export interface PresenceChange {
  */
 export class PresenceService extends EventEmitter {
   private readonly records = new Map<string, SessionRecord>();
+  /** One key per calendar source, shared by all seats in this office. */
+  private readonly originKeys = new Map<symbol, Buffer>();
   private readonly awayTimeoutMs: number;
 
   constructor(
@@ -83,7 +94,7 @@ export class PresenceService extends EventEmitter {
       lastSource: "SYSTEM",
       welcomed: false,
       retiredOffers: new Set(),
-      joinedMeetingIds: new Set<string>(),
+      joinedMeetingIds: new Set(),
     });
   }
 
@@ -95,6 +106,12 @@ export class PresenceService extends EventEmitter {
    */
   markMeetingJoined(sessionId: string, meetingId: string): void {
     this.records.get(sessionId)?.joinedMeetingIds.add(meetingId);
+  }
+
+  /** A delayed legacy Leave without an ID must not release another seat. */
+  canLeaveWithoutId(sessionId: string, heldId: string): boolean {
+    const joined = this.records.get(sessionId)?.joinedMeetingIds;
+    return joined?.size === 1 && joined.has(heldId);
   }
 
   /**
@@ -137,17 +154,31 @@ export class PresenceService extends EventEmitter {
     return { state: rec.lastState, source: rec.lastSource };
   }
 
-  private readMeeting(rec: SessionRecord, nowMs: number): MeetingInfo | null {
+  private readCalendar(rec: SessionRecord, nowMs: number): CurrentCalendar {
     try {
-      return this.calendar.getCurrentMeeting(rec.userId, nowMs);
+      const result = readCurrentCalendar(this.calendar, rec.userId, nowMs);
+      const { meeting, origin } = result;
+      if (!meeting || !origin) return result;
+      // Two sources can reuse an ID and destination. Give each source's
+      // occurrence a stable opaque ID for Join, seat allocation and Leave.
+      // Keep provider IDs intact in the calendar and scheduling receipts.
+      let key = this.originKeys.get(origin);
+      if (!key) {
+        key = randomBytes(32);
+        this.originKeys.set(origin, key);
+      }
+      const id = createHmac("sha256", key).update(meeting.id).digest("base64url");
+      return { ...result, meeting: { ...meeting, id } };
     } catch {
-      return null;
+      return { meeting: null, freshness: this.calendar.readCurrentMeeting ? "unknown" : "unconnected" };
     }
   }
 
-  private offer(rec: SessionRecord, meeting: MeetingInfo | null, notify: boolean) {
+  private offer(rec: SessionRecord, calendar: CurrentCalendar, notify: boolean) {
+    const { meeting, origin } = calendar;
     const previous = rec.offer;
-    if (previous && meeting && previous.id === meeting.id &&
+    const prior = previous ?? rec.withdrawn;
+    if (previous && meeting && previous.id === meeting.id && previous.origin === origin &&
         previous.roomName === meeting.roomName && previous.roomFloorId === meeting.roomFloorId) return;
     if (previous && rec.retiredOffers) {
       // Remember no old destinations or times. Never evict an ID and
@@ -159,12 +190,21 @@ export class PresenceService extends EventEmitter {
       }
     }
     if (!meeting) {
+      if (!prior) return;
+      const unconfirmed = prior.origin && calendar.emptyOrigins
+        ? !calendar.emptyOrigins.includes(prior.origin) : calendar.freshness === "unknown";
+      if (!previous && unconfirmed) return; // already withdrawn or never offered
+      const { id: meetingId, origin } = prior;
       rec.offer = undefined;
-      if (notify && previous) this.emit("meeting-ended", { sessionId: rec.sessionId, meetingId: previous.id });
+      rec.withdrawn = unconfirmed && rec.joinedMeetingIds.has(meetingId) ? { id: meetingId, origin } : undefined;
+      if (notify) this.emit("meeting-ended", {
+        sessionId: rec.sessionId, meetingId, ...(unconfirmed && { unconfirmed: true }),
+      } satisfies MeetingEndedPayload & { sessionId: string });
       return;
     }
+    rec.withdrawn = undefined;
     const { id, roomName, roomFloorId } = meeting;
-    rec.offer = { id, roomName, roomFloorId };
+    rec.offer = { id, origin, roomName, roomFloorId };
     if (notify) this.emit("meeting-started", { sessionId: rec.sessionId, meeting });
   }
 
@@ -172,10 +212,10 @@ export class PresenceService extends EventEmitter {
   welcomeMeeting(sessionId: string, nowMs: number): MeetingInfo | null {
     const rec = this.records.get(sessionId);
     if (!rec) return null;
-    const meeting = this.readMeeting(rec, nowMs);
+    const calendar = this.readCalendar(rec, nowMs);
     rec.welcomed = true;
-    this.offer(rec, meeting, false);
-    return meeting;
+    this.offer(rec, calendar, false);
+    return calendar.meeting;
   }
 
   /** Recheck the adapter at click time, including changes between presence
@@ -184,9 +224,10 @@ export class PresenceService extends EventEmitter {
     const rec = this.records.get(sessionId);
     const seen = rec?.offer;
     if (!rec || !seen || seen.id !== request.meetingId) return null;
-    const current = this.readMeeting(rec, nowMs);
+    const calendar = this.readCalendar(rec, nowMs);
+    const current = calendar.meeting;
     if (!current || current.id !== seen.id) return null;
-    this.offer(rec, current, true);
+    this.offer(rec, calendar, true);
     if (rec.offer !== seen || !current.roomName) return null;
     const legacy = request.roomName === undefined && request.roomFloorId === undefined;
     if (legacy) return rec.retiredOffers && !rec.retiredOffers.has(seen.id) ? current : null;
@@ -200,7 +241,8 @@ export class PresenceService extends EventEmitter {
    */
   tick(nowMs: number): void {
     for (const rec of this.records.values()) {
-      const meeting = this.readMeeting(rec, nowMs);
+      const calendar = this.readCalendar(rec, nowMs);
+      const { meeting, freshness } = calendar;
       const applies = !!meeting && this.meetingApplies(rec, meeting);
 
       let inBreakEvent = false;
@@ -214,6 +256,7 @@ export class PresenceService extends EventEmitter {
         connected: true,
         manualStatus: rec.manualStatus,
         inMeeting: applies,
+        calendarUnknown: freshness === "unknown",
         inBreakEvent,
         lastActivityAt: rec.lastActivityAt,
         now: nowMs,
@@ -222,7 +265,7 @@ export class PresenceService extends EventEmitter {
 
       // An interrupted all-hands should return as an invitation even for
       // newcomers whose presence is unaffected until they choose Join.
-      this.offer(rec, applies || rec.welcomed ? meeting : null, true);
+      this.offer(rec, applies || rec.welcomed ? calendar : { ...calendar, meeting: null }, true);
 
       if (result.state !== rec.lastState || result.source !== rec.lastSource) {
         rec.lastState = result.state;

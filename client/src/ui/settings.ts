@@ -209,6 +209,11 @@ export function mountSettings(parent: HTMLElement, cb: SettingsCallbacks): Setti
     if (hidden) close();
   };
 
+  // Dismissing a compact warning can move focus here before Enter is
+  // released. Don't let that same press hide the newly uncovered controls.
+  toggleBtn.addEventListener("keydown", event => {
+    if (event.key === "Enter" && event.repeat) event.preventDefault();
+  });
   toggleBtn.addEventListener("click", (e) => {
     e.stopPropagation();
     const isHidden = !parent.classList.contains("hud-hidden");

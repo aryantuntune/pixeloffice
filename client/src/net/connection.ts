@@ -184,6 +184,19 @@ export class Connection {
     this.room.send(type, payload);
   }
 
+  /** Synchronous handoff only. The transport cannot confirm delivery. Never
+   * queue a message for a replacement room or send across session boundaries. */
+  trySend<T>(sessionId: string, type: string, payload: T): boolean {
+    const room = this.room;
+    if (!room || this.state !== "online" || room.sessionId !== sessionId || !room.connection.isOpen) return false;
+    try {
+      room.send(type, payload);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   /** Merge profile fields into the retained join options so a reconnect
    *  re-sends the edited values. No-op if not yet connected. */
   updateJoinProfile(partial: Partial<JoinOptions>): void {

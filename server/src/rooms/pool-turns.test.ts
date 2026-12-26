@@ -58,6 +58,32 @@ function solo() {
 }
 
 describe("pool transitions in the room", () => {
+  it("keeps a scratched rack until the shooter retries a legal placement on that turn", () => {
+    start();
+    room["handleJoinGame"](b, { gameId });
+    room["handleGameInput"](a, { gameId, turnId: game.turnId, input: { angleRad: -3 * Math.PI / 4, power: 0.2 } });
+    const before = structuredClone(game);
+    expect(before.state).toMatchObject({ currentTurn: b.sessionId, ballInHand: true, lastEvent: { scratch: true } });
+    const { turnId } = before;
+    const first = vi.mocked(a.send).mockClear(), second = vi.mocked(b.send).mockClear();
+    const retry = { gameId, turnId, input: { ...shot, cueX: 53, cueY: 50 } };
+    room["handleGameInput"](b, { ...retry, input: { ...shot, cueX: 140, cueY: 50 } });
+    expect(game).toEqual(before);
+    expect(first).not.toHaveBeenCalled();
+    expect(second.mock.calls).toEqual([[S2C.TOAST, { kind: "info", message: expect.stringMatching(/cue/i) }]]);
+    second.mockClear();
+    room["handleGameInput"](b, retry);
+    room["handleGameInput"](b, retry);
+    expect(game.turnId).not.toBe(turnId);
+    expect(game.state).not.toHaveProperty("trajectory");
+    expect(first.mock.calls).toEqual(second.mock.calls);
+    expect(first.mock.calls).toEqual([[S2C.GAME_UPDATE, {
+      game: { ...game, state: { ...game.state, trajectory: expect.any(Array) } },
+    }]]);
+    const replay = first.mock.calls[0][1] as { game: { state: PoolState } };
+    expect(replay.game.state.trajectory![0][0]).toMatchObject({ id: 0, x: 53, y: 50, pocketed: false });
+  });
+
   it("ignores unrelated Leave, rematch and invalid shot without interrupting an AI turn", () => {
     const activity = vi.spyOn(container.presence, "activity");
     const { fire, clear } = solo();

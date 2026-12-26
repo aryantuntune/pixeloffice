@@ -1,10 +1,11 @@
-import { floorById, parseBuilding, type Floor, type PlayerSnapshot } from "@pixeloffice/shared";
-import { displayFloor, onFloor } from "./floor-display";
+import { floorById, parseBuilding, type Floor, type PlayerSnapshot, type TilePos } from "@pixeloffice/shared";
+import { arrivalTiles, displayFloor, onFloor } from "./floor-display";
 import type { Store } from "./ui/state";
 import { matchesPublication, type ActivePlan } from "./live-floor";
 
 export interface FloorFrame {
   floor: Floor;
+  arrivals: readonly TilePos[];
   self: PlayerSnapshot;
   others: PlayerSnapshot[];
 }
@@ -114,7 +115,8 @@ export class FloorView {
       game.setActiveFloor(() => {
         const self = store.self();
         if (!current() || complete || !self || !onFloor(floor, self)) return null;
-        return { floor, self, others: store.otherPlayers().filter(p => onFloor(floor, p)) };
+        return { floor, arrivals: arrivalTiles(building, floor.id), self,
+          others: store.otherPlayers().filter(p => onFloor(floor, p)) };
       }, done);
     } catch {
       done(false);

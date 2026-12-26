@@ -17,6 +17,7 @@ export function button(text: string, run: () => void) {
 }
 
 interface Actions {
+  sample(canvas: HTMLCanvasElement, item: Item): void;
   destinationName(id: string): string;
   pick(item: Item): void;
   apply(point: TilePos | null): void;
@@ -42,14 +43,24 @@ export function inspect(
     const legend = element("div");
     legend.className = "ms-legend";
     legend.append(element("span", "Arrival point"), element("span", "Floor link"));
-    panel.append(element("h2", floor.name), summary, legend, element("p",
-      "Select an item on the plan or in the list. Drag to move it, or enter exact coordinates."));
+    panel.append(element("h2", floor.name), summary, legend);
     return;
   }
 
   const { layer, label, x, y, w, h, seat, index } = selected;
   const desc = selected.obstacle ? "Blocks movement" : layer === "area" ? "Room boundary" : "Walkable";
-  panel.append(element("h2", label), element("p", w + " × " + h + " tiles · " + desc));
+  const heading = element("div");
+  heading.className = "ms-selection";
+  const detail = element("div");
+  detail.append(element("h2", label), element("p", w + " × " + h + " tiles · " + desc));
+  if (selected.artwork.length || layer === "area" || layer === "wall") {
+    const sample = element("canvas");
+    sample.setAttribute("aria-hidden", "true");
+    actions.sample(sample, selected);
+    heading.append(sample);
+  }
+  heading.append(detail);
+  panel.append(heading);
   if (seat) {
     const desk = element("div");
     desk.className = "ms-row ms-desk-actions";
@@ -63,7 +74,10 @@ export function inspect(
     panel.append(element("p", "To " + actions.destinationName(p.toFloorId) + " at " + p.toX + ", " + p.toY));
   }
 
+  const location = element("div");
+  location.className = "ms-position";
   const form = element("form");
+  form.setAttribute("aria-label", "Tile position");
   function coordinate(axis: string, current: number, limit: number) {
     const field = element("label", axis);
     const input = element("input");
@@ -84,15 +98,6 @@ export function inspect(
     e.preventDefault();
     actions.apply({ x: cx.valueAsNumber, y: cy.valueAsNumber });
   };
-  const row = element("div");
-  row.className = "ms-row";
-  row.append(button("Move on map", actions.place));
-  if (layer !== "spawn") {
-    const remove = button("Delete", () => actions.apply(null));
-    remove.className = "ms-remove";
-    row.append(remove);
-  }
-  panel.append(form, row);
   if (layer === "furniture") {
     const { kind } = floor.furniture[index];
     if (isLooseKind(kind)) {
@@ -118,6 +123,10 @@ export function inspect(
     }
     panel.append(controls);
   }
+  const move = button("Move on map", actions.place);
+  move.title = "Move on map (M on the plan)";
+  location.append(element("h3", "Tile position"), form, move);
+  panel.append(location);
   if (layers.length > 1) {
     const list = element("div");
     list.className = "ms-layers";
@@ -128,5 +137,11 @@ export function inspect(
       list.append(pick);
     }
     panel.append(list);
+  }
+  if (layer !== "spawn") {
+    const remove = button("Delete", () => actions.apply(null));
+    remove.className = "ms-remove";
+    remove.title = "Delete " + label;
+    panel.append(remove);
   }
 }

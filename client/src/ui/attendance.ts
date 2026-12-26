@@ -50,6 +50,8 @@ function formatDuration(ms: number, withSeconds: boolean): string {
 export interface AttendanceWidgetHandle {
   /** Re-query the server status. */
   refresh(): Promise<void>;
+  /** Reset the checkout click-confirmation locally, never an attendance action. */
+  clearConfirmation(): void;
   /** Remove the widget from the DOM. */
   destroy(): void;
 }
@@ -58,6 +60,7 @@ export function mountAttendance(
   container: HTMLElement,
   opts: MountAttendanceOptions,
 ): AttendanceWidgetHandle {
+  if (opts.offered === false) return { refresh: async () => {}, clearConfirmation() {}, destroy() {} };
   const session = new AttendanceSession(opts, render);
   const pollMs = opts.pollMs ?? 20000;
 
@@ -243,6 +246,15 @@ export function mountAttendance(
 
   let current: AttendanceStatus | undefined;
   let destroyed = false;
+  let lockHeld = false;
+  const active = () => !destroyed && opts.isCurrent();
+  function syncInputLock() {
+    if (!active()) return;
+    const open = !overlay.hidden || !reconnectOverlay.hidden;
+    if (lockHeld === open) return;
+    lockHeld = open;
+    opts.onOpenChange(open);
+  }
   let feedbackTimer: number | undefined;
   // Checkout misclick guard: the button must be "armed" by a first click before
   // a second click commits, so a stray click never checks the user out.
@@ -268,7 +280,7 @@ export function mountAttendance(
       elapsed.hidden = false;
       if (elapsedTimer === undefined) {
         elapsedTimer = window.setInterval(() => {
-          if (destroyed || current !== "CHECKED_IN") return;
+          if (!active() || current !== "CHECKED_IN") return;
           elapsed.textContent = `Elapsed: ${formatDuration(Date.now() - since, true)}`;
         }, 1000);
       }
@@ -289,6 +301,8 @@ export function mountAttendance(
   }
 
   function render(): void {
+    if (!active()) return;
+    if (session.unavailableForSession) { destroy(); return; }
     const data = session.current;
     current = data?.status;
     root.hidden = session.status === "hidden";
@@ -343,22 +357,25 @@ export function mountAttendance(
   }
 
   function showFeedback(message: string, kind: "ok" | "error"): void {
+    if (!active()) return;
     feedback.textContent = message;
     feedback.dataset.kind = kind;
     if (feedbackTimer) window.clearTimeout(feedbackTimer);
     feedbackTimer = window.setTimeout(() => {
-      if (!destroyed) feedback.textContent = "";
+      if (active()) feedback.textContent = "";
     }, 4000);
   }
 
   function closeModal(): void {
+    if (!active() || overlay.hidden) return;
     overlay.hidden = true;
-    opts.onOpenChange(!reconnectOverlay.hidden);
+    syncInputLock();
     modalList.replaceChildren();
   }
 
   /** Open the location modal; resolves the chosen work-location id on confirm. */
   function openLocationModal(): void {
+    if (!active()) return;
     const source = session.current;
     const locations = source?.locations ?? [];
     if (!source || !session.canMark("check-in") || !locations.length) return;
@@ -373,14 +390,14 @@ export function mountAttendance(
       if (loc.id === preferredId) btn.classList.add("is-preferred");
       btn.textContent = loc.description;
       btn.addEventListener("click", () => {
-        if (overlay.hidden || !btn.isConnected || source !== session.current) return;
+        if (!active() || overlay.hidden || !btn.isConnected || source !== session.current) return;
         closeModal();
         void act("check-in", loc.id);
       });
       modalList.appendChild(btn);
     }
     overlay.hidden = false;
-    opts.onOpenChange(true);
+    syncInputLock();
     const focusTarget =
       modalList.querySelector<HTMLButtonElement>(".is-preferred") ??
       (modalList.firstElementChild as HTMLButtonElement | null);
@@ -389,6 +406,7 @@ export function mountAttendance(
 
   /** Arm/disarm the check-out confirmation. Auto-disarms after a short window. */
   function setCheckoutArmed(armed: boolean): void {
+    if (!active()) return;
     checkoutArmed = armed;
     if (armTimer !== undefined) {
       window.clearTimeout(armTimer);
@@ -396,7 +414,7 @@ export function mountAttendance(
     }
     if (armed) {
       armTimer = window.setTimeout(() => {
-        if (!destroyed) {
+        if (active()) {
           checkoutArmed = false;
           render();
         }
@@ -406,23 +424,24 @@ export function mountAttendance(
   }
 
   function closeReconnect(): void {
+    if (!active() || reconnectOverlay.hidden) return;
     reconnectOverlay.hidden = true;
     reconnectInput.value = "";
     reconnectError.textContent = "";
     session.cancelReconnect();
-    opts.onOpenChange(!overlay.hidden);
+    syncInputLock();
   }
 
   function openReconnect(): void {
-    if (session.status !== "expired" || session.busy || !opts.isCurrent()) return;
+    if (!active() || session.status !== "expired" || session.busy) return;
     reconnectError.textContent = "";
     reconnectOverlay.hidden = false;
-    opts.onOpenChange(true);
+    syncInputLock();
     reconnectInput.focus();
   }
 
   function submitReconnect() {
-    if (destroyed || reconnectOverlay.hidden || session.busy) return;
+    if (!active() || reconnectOverlay.hidden || session.busy) return;
     if (!reconnectInput.value) {
       reconnectError.textContent = "Password is required.";
       reconnectInput.focus();
@@ -432,7 +451,7 @@ export function mountAttendance(
     const result = session.reconnect(reconnectInput.value);
     reconnectInput.value = "";
     void result.then(error => {
-      if (error === undefined || destroyed || reconnectOverlay.hidden || !opts.isCurrent()) return;
+      if (error === undefined || !active() || reconnectOverlay.hidden) return;
       reconnectInput.value = "";
       if (error) {
         reconnectError.textContent = error;
@@ -445,8 +464,9 @@ export function mountAttendance(
   }
 
   async function act(kind: Mark, location?: number) {
+    if (!active()) return;
     const result = await session.mark(kind, location);
-    if (!result || destroyed || !opts.isCurrent()) return;
+    if (!result || !active()) return;
     if (result === "confirmed") {
       showFeedback(kind === "check-in" ? "Checked in." : "Checked out.", "ok");
     } else if (result === "expired") {
@@ -457,12 +477,14 @@ export function mountAttendance(
   }
 
   function refresh() {
-    if (destroyed || !overlay.hidden || !reconnectOverlay.hidden) return Promise.resolve();
+    if (!active() || !overlay.hidden || !reconnectOverlay.hidden) return Promise.resolve();
     return session.refresh();
   }
 
-  checkStatus.addEventListener("click", () => void session.refresh(true));
+  portalLink.addEventListener("click", event => { if (!active()) event.preventDefault(); });
+  checkStatus.addEventListener("click", () => { if (active()) void session.refresh(true); });
   checkInBtn.addEventListener("click", () => {
+    if (!active()) return;
     if (checkoutArmed) setCheckoutArmed(false);
     if (!session.canMark("check-in")) return;
     const data = session.current;
@@ -470,7 +492,7 @@ export function mountAttendance(
     else void act("check-in");
   });
   checkOutBtn.addEventListener("click", () => {
-    if (!session.canMark("check-out")) return;
+    if (!active() || !session.canMark("check-out")) return;
     // First click arms; second click within the window commits.
     if (!checkoutArmed) {
       setCheckoutArmed(true);
@@ -493,7 +515,7 @@ export function mountAttendance(
     if (event.target === reconnectOverlay) closeReconnect();
   });
   const onKeydown = (e: KeyboardEvent): void => {
-    if (e.key !== "Escape") return;
+    if (!active() || e.key !== "Escape") return;
     if (!reconnectOverlay.hidden) {
       closeReconnect();
     } else if (!overlay.hidden) {
@@ -504,13 +526,14 @@ export function mountAttendance(
   };
   window.addEventListener("keydown", onKeydown);
   const suspend = () => {
+    if (!active()) return;
     closeModal();
     closeReconnect();
     setCheckoutArmed(false);
     session.suspend();
   };
   const restore = (event: PageTransitionEvent) => {
-    if (event.persisted) {
+    if (active() && event.persisted) {
       suspend();
       void refresh();
     }
@@ -520,30 +543,38 @@ export function mountAttendance(
 
   render();
   void refresh();
-  if (pollMs > 0) {
+  if (pollMs > 0 && !session.unavailableForSession) {
     pollTimer = window.setInterval(() => {
       void refresh();
     }, pollMs);
   }
 
+  function destroy(): void {
+    if (destroyed) return;
+    // Direct callers can release only a lock they still own. The WELCOME
+    // controller separately releases its exact registration when a connection
+    // retires before isCurrent becomes true again.
+    const release = lockHeld && opts.isCurrent();
+    lockHeld = false;
+    destroyed = true;
+    session.dispose();
+    reconnectInput.value = "";
+    if (release) opts.onOpenChange(false);
+    window.removeEventListener("pagehide", suspend);
+    window.removeEventListener("pageshow", restore);
+    if (feedbackTimer) window.clearTimeout(feedbackTimer);
+    if (pollTimer !== undefined) window.clearInterval(pollTimer);
+    if (armTimer !== undefined) window.clearTimeout(armTimer);
+    window.removeEventListener("keydown", onKeydown);
+    stopTicker();
+    overlay.remove();
+    reconnectOverlay.remove();
+    root.remove();
+  }
   return {
-    refresh,
-    destroy(): void {
-      if (destroyed) return;
-      destroyed = true;
-      session.dispose();
-      reconnectInput.value = "";
-      opts.onOpenChange(false);
-      window.removeEventListener("pagehide", suspend);
-      window.removeEventListener("pageshow", restore);
-      if (feedbackTimer) window.clearTimeout(feedbackTimer);
-      if (pollTimer !== undefined) window.clearInterval(pollTimer);
-      if (armTimer !== undefined) window.clearTimeout(armTimer);
-      window.removeEventListener("keydown", onKeydown);
-      stopTicker();
-      overlay.remove();
-      reconnectOverlay.remove();
-      root.remove();
+    refresh, destroy,
+    clearConfirmation() {
+      if (active() && checkoutArmed) setCheckoutArmed(false);
     },
   };
 }
