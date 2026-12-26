@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { buildDefaultBuilding, parseBuilding, TILE, validateLayout } from "@pixeloffice/shared";
 import { arrivalTiles } from "../floor-display";
 import { fitSign, portalSign, roomSign, signPlanner, signText } from "./room-signs";
@@ -27,6 +27,22 @@ describe("physical floor signage", () => {
     expect(signText("👩🏽‍💻 Team", 2)).toBe("👩🏽‍💻…");
     expect(signText("Cafe\u0301 lounge", 5)).toBe("Cafe\u0301…");
     expect(signText("A".repeat(21) + "🌿 BC", 23)).toBe("A".repeat(21) + "🌿…");
+  });
+
+  it("fits plain CJK and emoji on engines without Segmenter but avoids guessing joined sequences", async () => {
+    vi.resetModules();
+    vi.stubGlobal("Intl", Object.create(Intl, { Segmenter: { value: undefined } }));
+    try {
+      const fallback = await import("./room-signs");
+      expect(fallback.signText("A🌿BCD", 3)).toBe("A🌿…");
+      expect(fallback.signText("🏭工程中心", 4)).toBe("🏭工程…");
+      for (const title of ["👩🏽‍💻 Team", "Cafe\u0301 lounge", "🏴‍☠️ Crew", "🇮🇳 India"]) {
+        expect(fallback.signText(title, 3)).toBe(title);
+      }
+    } finally {
+      vi.unstubAllGlobals();
+      vi.resetModules();
+    }
   });
 
   it("keeps the starter lettering but draws Unicode room names in one shaped run", () => {
@@ -101,6 +117,51 @@ describe("physical floor signage", () => {
   it("leaves a fitting label and its texture untouched", () => {
     const label = { text: "LOBBY", width: 50, setText() { throw new Error("unexpected redraw"); } };
     expect(fitSign(label, 50)).toBe(true);
+  });
+
+  it.each([
+    [6, 7], [0, 4], [13, 4],
+  ])("fits a mixed-script destination at x=%i in the actual %i-tile span", (x, cells) => {
+    const building = landing(4, 6);
+    const floor = building.floors[0];
+    const pad = floor.portals[0];
+    pad.x = x;
+    pad.label = "🏭🔧产品研发质量控制与工程技术服务中心部门🌿";
+    expect(validateLayout(building)).toEqual([]);
+    const saved = JSON.stringify(building);
+    const glyphs = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+    const label = {
+      text: signText(pad.label, 23),
+      get width() { return 8 + Array.from(glyphs.segment(this.text)).length * 10; },
+      setText(value: string) { this.text = value; },
+    };
+    expect(label.width).toBeGreaterThan(cells * TILE);
+    const plan = signPlanner(floor, floor.portals, arrivalTiles(building, floor.id));
+    const point = portalSign(plan, floor, pad, label);
+    expect(point?.y).toBe(7.5 * TILE);
+    expect(label.text).toBe(signText(pad.label, Math.floor((cells * TILE - 8) / 10)));
+    expect(label.width).toBeLessThanOrEqual(cells * TILE);
+    expect(point!.x - label.width / 2).toBeGreaterThanOrEqual(0);
+    expect(point!.x + label.width / 2).toBeLessThanOrEqual(floor.width * TILE);
+    expect(JSON.stringify(building)).toBe(saved);
+  });
+
+  it("uses a clear full row before shortening and never draws over a blocked row", () => {
+    const floor = landing(4, 6).floors[0];
+    const pad = floor.portals[0];
+    const label = {
+      text: "Workshop",
+      get width() { return this.text.length * 20; },
+      setText(value: string) { this.text = value; },
+    };
+    const obstacle = { x: 6, y: 7 };
+    const plan = signPlanner(floor, [pad, obstacle]);
+    expect(portalSign(plan, floor, pad, label)?.y).toBe(4.5 * TILE);
+    expect(label.text).toBe("Workshop");
+    expect(portalSign(plan, floor, pad, label)?.y).toBe(7.5 * TILE);
+    expect(label.text).toBe("Wor…");
+    const full = Array.from({ length: 7 }, (_, i) => [{ x: 3 + i, y: 7 }, { x: 3 + i, y: 4 }]).flat();
+    expect(portalSign(signPlanner(floor, full), floor, pad, label)).toBeNull();
   });
 
   it("uses a free upper row at an edge, or omits the sign when both rows are full", () => {

@@ -362,7 +362,7 @@ export class OfficeScene extends Phaser.Scene {
       const short = signText(title, 23);
       const label = this.add.text(0, 0, short, { fontFamily: "sans-serif", fontSize: "10px",
         color: "#fff8df", backgroundColor: "#375249", padding: { x: 4, y: 2 } });
-      const point = portalSign(signAt, this.map, p, label.width);
+      const point = portalSign(signAt, this.map, p, label);
       if (!point) label.destroy();
       else this.track(label.setPosition(point.x,point.y).setOrigin(.5,.5).setDepth(DEPTH_AREA_LABEL));
     }

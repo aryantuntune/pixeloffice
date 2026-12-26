@@ -6,8 +6,9 @@ const graphemes = typeof Intl.Segmenter === "function"
 
 function characters(title: string): string[] {
   if (graphemes) return Array.from(graphemes.segment(title), part => part.segment);
-  // If segmentation is unavailable keep an unfamiliar sequence intact.
-  return /^[ -~…]*$/.test(title) ? Array.from(title) : [title];
+  // Only split known standalone characters without Segmenter. Flags,
+  // variation selectors, modifiers, combining marks and joiners stay intact.
+  return /^[ -~…\p{Unified_Ideograph}\p{Extended_Pictographic}]*$/u.test(title) ? Array.from(title) : [title];
 }
 
 /** Keep each visible character intact, including emoji and combining marks. */
@@ -56,13 +57,23 @@ export function fitSign(label: MeasuredSign, available: number): boolean {
  * as room signs, so furnishings and other destinations always keep priority. */
 export function portalSign(
   place: ReturnType<typeof signPlanner>, map: Pick<OfficeMap, "width" | "height">,
-  pad: TilePos, widthPx: number,
+  pad: TilePos, label: MeasuredSign | number,
 ) {
   const x = Math.max(0, pad.x - 3), w = Math.min(map.width, pad.x + 4) - x;
-  for (const y of [pad.y + 1, pad.y - 2]) {
-    if (y < 0 || y >= map.height) continue;
-    const point = place({ x, y, w, h: 1 }, widthPx);
-    if (point) return point;
+  // A destination can use at most seven tiles, fewer at a map edge.
+  // Prefer either row at full width. If both are obstructed, skip down
+  // to the next smaller span. Failed placement never reserves a cell.
+  let cells = w;
+  while (cells > 0) {
+    if (typeof label !== "number" && !fitSign(label, cells * TILE)) break;
+    const width = typeof label === "number" ? label : label.width;
+    for (const y of [pad.y + 1, pad.y - 2]) {
+      if (y < 0 || y >= map.height) continue;
+      const point = place({ x, y, w, h: 1 }, width);
+      if (point) return point;
+    }
+    if (typeof label === "number") break;
+    cells = Math.ceil(width / TILE) - 1;
   }
   return null;
 }
