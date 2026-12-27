@@ -2,7 +2,10 @@ import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import express, { type RequestHandler } from "express";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
-import { presenceFromWire, PresenceState, type MeetingInfo, type PlayerSnapshot } from "@pixeloffice/shared";
+import {
+  parseBuilding, presenceFromWire, PresenceState, validateLayout,
+  type AreaType, type MeetingInfo, type PlayerSnapshot,
+} from "@pixeloffice/shared";
 import type { GoogleCreateMeetingInput } from "../integrations/calendar/google-calendar.adapter";
 import { createAdminRouter } from "./admin.routes";
 import { createOfficeRateLimiter } from "./rate-limit";
@@ -232,6 +235,59 @@ describe("admin/user meeting routes", () => {
     expect(await recovered.json()).toEqual({ ready: true });
   });
 
+  it("checks each request against the current strict-valid plan and never guesses a venue", async () => {
+    const active = container.layouts.active;
+    const snapshot = vi.spyOn(container.layouts, "active", "get");
+    const coffee = "Coffee Area";
+    function usePlan(names: string[], kind: AreaType = "COFFEE") {
+      const building = parseBuilding({
+        schemaVersion: 1, id: "office", name: "Office", entryFloorId: "level-0",
+        floors: names.map((name, index) => ({
+          id: "level-" + index, index, name: "Level " + index,
+          width: 4, height: 4, spawn: { x: 0, y: 0 }, desks: [], furniture: [], walls: [],
+          solid: Array.from({ length: 4 }, () => Array(4).fill(false)),
+          portals: names.length === 1 ? [] : [{ x: 3, y: 3, toX: 0, toY: 1, kind: "stairs",
+            toFloorId: "level-" + ((index + 1) % names.length) }],
+          areas: name ? [{ name, type: kind, x: 1, y: 1, w: 2, h: 2 }] : [],
+          anchors: name ? { [name]: [{ x: 2, y: 2 }] } : {},
+        })),
+      }, { rejectUnknownFields: true });
+      expect(validateLayout(building)).toEqual([]);
+      snapshot.mockReturnValue({ ...active, building });
+    }
+    let base: string;
+    ({ server, base } = await boot());
+    const post = (type: string) => fetch(base + "/api/events", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ type, title: "Coffee", durationMinutes: 1 }),
+    });
+    const emitted = vi.fn();
+    container.events.on("created", emitted);
+    try {
+      for (const [names, kind] of [
+        [["Staff Café"], "COFFEE"], [[""], "COFFEE"], [[coffee], "MEETING_ROOM"],
+        [["", coffee, coffee], "COFFEE"],
+      ] as const) {
+        usePlan([...names], kind);
+        const res = await post("COFFEE_BREAK");
+        expect(res.status).toBe(400);
+        expect((await res.json()).error).toMatch(/live layout.*one reachable coffee area.*Coffee Area/);
+        expect(container.events.activeEvents(Date.now())).toEqual([]);
+        expect(emitted).not.toHaveBeenCalled();
+      }
+      for (const names of [[coffee, coffee], ["", coffee]]) {
+        usePlan(names);
+        const res = await post("TEA_BREAK");
+        expect(res.status).toBe(201);
+        expect((await res.json()).event).toMatchObject({ type: "TEA_BREAK", areaName: coffee, participantIds: [] });
+      }
+      expect(emitted).toHaveBeenCalledTimes(2);
+    } finally {
+      container.events.off("created", emitted);
+      container.events.tick(Date.now() + 120_000);
+    }
+  });
+
   it("returns retry guidance without creating events during a layout decision", async () => {
     container.authConfig.authRequired = false;
     let base: string;
@@ -244,7 +300,7 @@ describe("admin/user meeting routes", () => {
       });
       expect(res.status).toBe(503);
       expect(res.headers.get("Retry-After")).toBe("1");
-      expect((await res.json()).error).toMatch(/layout is changing/);
+      expect(await res.json()).toEqual({ code: "EVENT_CREATION_PAUSED", error: expect.stringMatching(/layout is changing/) });
       expect(container.events.activeEvents(Date.now())).toEqual([]);
     } finally { hold.release(); }
   });

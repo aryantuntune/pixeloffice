@@ -10,6 +10,7 @@ import {
   type Building, type BuildingUpdatedPayload, type MeetingInfo, type PublishLayout,
 } from "@pixeloffice/shared";
 import { container, initContainer } from "../container";
+import { EventCreationPaused, EventVenueUnavailable } from "../events/event.service";
 import { SessionFloorSync } from "../location/floor-sync.service";
 import { DefaultSsidFloorResolver } from "../location/ssid-floor";
 import { VersionedLayouts } from "../maps/layout-repository";
@@ -124,6 +125,43 @@ function meeting(): MeetingInfo {
 }
 
 describe("publication with real office rooms", () => {
+  it.each([false, true])("checks the accepted venue before, during and after publication (rollback %s)", async rollback => {
+    const room = create();
+    const guest = await join(room, "venue-guest");
+    const name = "Lounge";
+    const main = plan.floors[2];
+    main.areas.find(a => a.name === name)!.name = "Garden";
+    main.anchors.Garden = main.anchors[name];
+    delete main.anchors[name];
+    const action = await draft();
+    const createEvent = () => container.events.createEvent("TEAM_GATHERING", "Tea", 1, Date.now());
+    // Saving a draft must not affect creation. An event created first
+    // protects the current dependency until its ordinary expiry.
+    const event = createEvent();
+    await expect(layouts.publish(action)).rejects.toMatchObject({ reason: "EVENT", areaName: name });
+    container.events.tick(event.endTime);
+    guest.send.mockClear();
+
+    const delay = store.delay(rollback);
+    const publication = layouts.publish(action);
+    await delay.entered;
+    try {
+      expect(createEvent).toThrow(EventCreationPaused);
+      expect(container.events.activeEvents(Date.now())).toEqual([]);
+    } finally { delay.finish(); }
+    if (rollback) await expect(publication).rejects.toThrow(LayoutStorageError);
+    else await expect(publication).resolves.toMatchObject({ applied: true });
+    if (rollback) {
+      const restored = createEvent();
+      expect(guest.send).toHaveBeenCalledWith(S2C.EVENT_CREATED, { event: restored });
+    } else {
+      expect(createEvent).toThrow(EventVenueUnavailable);
+      expect(container.events.activeEvents(Date.now())).toEqual([]);
+      expect(guest.send).not.toHaveBeenCalledWith(S2C.EVENT_CREATED, expect.anything());
+      expect(guest.send).not.toHaveBeenCalledWith(S2C.TOAST, expect.anything());
+    }
+  });
+
   it("advertises the draft-only manager binding without making the floor publishable", async () => {
     const { welcome } = await join(create(), "live");
     expect(welcome.building.storeId).toBe(layouts.publicationStoreId);

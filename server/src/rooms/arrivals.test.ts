@@ -611,10 +611,10 @@ describe("office admission, crossings and explicit seating", () => {
 
   it("does not join a full or off-floor event, then accepts the first newly vacant seat", async () => {
     const { client, snap, send } = await join();
+    const seats = main.anchors["Coffee Area"];
+    seats.forEach((p, i) => occupy(main, p, "chair" + i));
     const event = container.events.createEvent("COFFEE_BREAK", "Test", 1, Date.now());
     const payload = { eventId: event.id };
-    const seats = main.anchors[event.areaName];
-    seats.forEach((p, i) => occupy(main, p, "chair" + i));
     send.mockClear();
     const before = { ...snap };
     room["handleJoinEvent"](client, payload);
