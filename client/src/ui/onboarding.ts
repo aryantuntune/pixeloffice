@@ -139,30 +139,52 @@ export function mountOnboarding(parent: HTMLElement): OnboardingHandle {
   let destroyed = false;
   let pending: number | undefined;
   let stepIndex = 0;
-  let handoff: AbortController | undefined;
+  const doc = parent.ownerDocument;
+  let handoff: { listeners: AbortController; target?: HTMLElement } | undefined;
 
   function cancelHandoff() {
-    handoff?.abort();
+    handoff?.listeners.abort();
     handoff = undefined;
   }
 
-  // A tiny viewport can leave no usable target at all. Only defer focus
-  // that actually belonged to this tour, and yield at the next interaction.
+  function pauseFocus() {
+    cancelHandoff();
+    const listeners = new AbortController();
+    handoff = { listeners };
+    const options = { capture: true, signal: listeners.signal };
+    doc.addEventListener("pointerdown", cancelHandoff, options);
+    doc.addEventListener("keydown", cancelHandoff, options);
+    doc.addEventListener("focusin", event => {
+      if (event.target !== handoff?.target) cancelHandoff();
+    }, options);
+  }
+
+  function focusCard() {
+    callout.tabIndex = -1;
+    callout.focus({ preventScroll: true });
+  }
+
+  // A wrapping warning can cover the first fallback a frame later. Recheck
+  // only our own focus until the step returns or the user takes control.
   function handOffFocus(view: PlayRect | null) {
     if (!handoff) return;
-    const doc = parent.ownerDocument;
-    if (doc.activeElement !== doc.body && !overlay.contains(doc.activeElement)) return cancelHandoff();
+    const current = doc.activeElement;
+    if (current !== doc.body && current !== handoff.target && !overlay.contains(current)) return cancelHandoff();
+    if (current === handoff.target && visibleAnchor(handoff.target, view)) {
+      if (!overlay.hidden) cancelHandoff();
+      return;
+    }
     for (const selector of [".hud-sidebar-toggle", ".hud-toggle-btn", ".hud-status-pill"]) {
       const target = parent.querySelector<HTMLElement>(selector);
       if (!target || target.matches(":disabled") || !visibleAnchor(target, view)) continue;
-      cancelHandoff();
+      handoff.target = target;
       target.focus({ preventScroll: true });
+      if (!overlay.hidden) cancelHandoff();
       return;
     }
     if (!overlay.hidden) {
       cancelHandoff();
-      callout.tabIndex = -1;
-      callout.focus({ preventScroll: true });
+      focusCard();
     }
   }
 
@@ -187,12 +209,7 @@ export function mountOnboarding(parent: HTMLElement): OnboardingHandle {
     const hidden = parent.classList.contains("hud-hidden") || parent.classList.contains("chat-paused");
     if (hidden || !view || !safe || rectWidth(safe) < 170 || rectHeight(safe) < 98) {
       // A pause is not a Skip. Capture the owner before hiding it.
-      if (!overlay.hidden && overlay.contains(document.activeElement)) {
-        handoff = new AbortController();
-        for (const type of ["focusin", "pointerdown", "keydown"]) {
-          document.addEventListener(type, cancelHandoff, { capture: true, signal: handoff.signal });
-        }
-      }
+      if (!overlay.hidden && overlay.contains(doc.activeElement)) pauseFocus();
       if (!overlay.hidden) overlay.hidden = true;
       handOffFocus(view);
       return;
@@ -216,6 +233,15 @@ export function mountOnboarding(parent: HTMLElement): OnboardingHandle {
     callout.style.left = (left - region.left) + "px";
     callout.style.top = (top - region.top) + "px";
     handOffFocus(view);
+
+    // The step can still fit while its footer has scrolled out of view.
+    // Keep the reader on this step without scrolling the card or Team.
+    const focused = doc.activeElement;
+    if (focused === skipBtn || focused === nextBtn) {
+      const card = callout.getBoundingClientRect();
+      const action = focused.getBoundingClientRect();
+      if (action.top < card.top || action.bottom > card.bottom) focusCard();
+    }
   }
 
   function renderStep(): void {

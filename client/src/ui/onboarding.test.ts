@@ -104,6 +104,68 @@ describe("office tour", () => {
     expect(click).not.toHaveBeenCalled();
   });
 
+  function pauseOnTeam() {
+    showTeam();
+    const eye = hud.appendChild(document.createElement("button"));
+    eye.className = "hud-toggle-btn";
+    box(eye, 860, 18, 44, 44);
+    const team = find(".hud-sidebar-toggle");
+    find(".onboard-next").focus();
+    box(find(".toast-stack"), 30, 10, 900, 690);
+    guide.fit();
+    expect(document.activeElement).toBe(team);
+    return { team, eye };
+  }
+
+  it("rechecks the handed-off control if the warning settles over its center", () => {
+    const { team, eye } = pauseOnTeam();
+    const warning = find(".toast-stack");
+    const prior = document.elementFromPoint;
+    document.elementFromPoint = x => x < 850 ? warning : eye;
+    try {
+      guide.fit();
+      expect(document.activeElement).toBe(eye);
+      expect(team.getAttribute("aria-expanded")).toBe("true");
+      expect(localStorage.getItem(seen)).toBeNull();
+    } finally {
+      document.elementFromPoint = prior;
+    }
+    box(warning, 0, 0, 0, 0);
+    guide.fit();
+    expect(document.activeElement).toBe(eye);
+    expect(find(".onboard-next").textContent).toBe("Done");
+  });
+
+  it.each(["pointerdown", "keydown", "focusin"])("gives up settled focus ownership on %s", type => {
+    const { team, eye } = pauseOnTeam();
+    if (type === "focusin") { eye.focus(); team.focus(); }
+    else team.dispatchEvent(new Event(type, { bubbles: true }));
+    box(team, 1000, 20, 44, 44);
+    guide.fit();
+    expect(document.activeElement).toBe(team);
+  });
+
+  it.each([".onboard-skip", ".onboard-next"])("keeps a visible focus when %s falls below the current step", selector => {
+    const panel = showTeam();
+    const card = find(".onboard-callout");
+    const button = find(selector);
+    button.focus();
+    box(card, 180, 120, 250, 175);
+    box(button, 320, 232, 75, 44);
+    guide.fit();
+    expect(document.activeElement).toBe(button);
+    box(card, 180, 120, 250, 120);
+    guide.fit();
+    expect(document.activeElement).toBe(card);
+    expect(card.tabIndex).toBe(-1);
+    expect(card.scrollTop).toBe(0);
+    expect(panel.scrollTop).toBe(0);
+    expect(find(".onboard-next").textContent).toBe("Done");
+    expect(localStorage.getItem(seen)).toBeNull();
+    card.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    expect(localStorage.getItem(seen)).toBe("1");
+  });
+
   it("defers a neutral handoff through an empty viewport, without completing the tour", () => {
     showTeam();
     const done = find(".onboard-next");

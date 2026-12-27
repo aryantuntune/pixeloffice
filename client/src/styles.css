@@ -4277,6 +4277,10 @@ body.reduced-motion *::after {
 .onboard-skip:hover { background: var(--po-moss); }
 .onboard-next { background: var(--po-evergreen); color: var(--po-paper); }
 .onboard-next:hover { background: var(--po-deep); }
+.onboard-callout:focus-visible {
+  outline: 2px solid var(--po-evergreen);
+  outline-offset: -5px;
+}
 .onboard-btns button:focus-visible,
 #hud-root:has(.onboard-overlay[data-step="status"]:not([hidden])) .hud-status-pill:not(:focus-visible),
 #hud-root:has(.onboard-overlay[data-spot="team"]:not([hidden])) .hud-sidebar-toggle:not(:focus-visible) {
