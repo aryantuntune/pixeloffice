@@ -8,7 +8,7 @@
 // ---------------------------------------------------------------------------
 
 import { fitCompactMenu } from "./compact-viewport";
-import { bindHudMenu, bindTeamPanel } from "./hud-controls";
+import { createHudMenus, bindTeamPanel } from "./hud-controls";
 import {
   type ActiveGame,
   type MeetingInfo,
@@ -111,6 +111,7 @@ export interface HudCallbacks {
   onJoinMeeting(meeting: MeetingInfo): void;
   onLeaveMeeting(meetingId: string): void;
   onGameOpenChange?(open: boolean): void;
+  onMenuOpenChange?(open: boolean): void;
   onLeaveGame(gameId: string): void;
   onGameInput(gameId: string, input: any, turnId?: number): void;
   /** Request a pool mode change without giving up the current seat. */
@@ -208,6 +209,7 @@ export function createHud(parent: HTMLElement, store: Store, cb: HudCallbacks): 
     floorMenu.style.left = Math.max(12 - anchor.left, shift) + "px";
     floorMenu.style.maxHeight = Math.min(420, Math.max(72, window.innerHeight - anchor.bottom - 20)) + "px";
   }
+  const bindHudMenu = createHudMenus(parent, cb.onMenuOpenChange);
   const floorControl = bindHudMenu(floorWidget, floorButton, floorMenu, fitFloorMenu);
   floorWidget.append(floorButton, floorMenu);
 
@@ -240,8 +242,7 @@ export function createHud(parent: HTMLElement, store: Store, cb: HudCallbacks): 
     dot.style.background = meta.color;
     item.append(dot, document.createTextNode(`${meta.label}`));
     item.addEventListener("click", () => {
-      statusControl.close(true);
-      cb.onSetStatus(s);
+      statusControl.choose(item, () => cb.onSetStatus(s));
     });
     statusMenu.appendChild(item);
   }
@@ -258,8 +259,7 @@ export function createHud(parent: HTMLElement, store: Store, cb: HudCallbacks): 
     editItem.className = "hud-status-item hud-status-edit";
     editItem.textContent = "Edit profile";
     editItem.addEventListener("click", () => {
-      statusControl.close(true);
-      cb.onEditSelfProfile?.();
+      statusControl.choose(editItem, () => cb.onEditSelfProfile?.());
     });
     statusMenu.appendChild(editItem);
   }
@@ -581,11 +581,17 @@ export function createHud(parent: HTMLElement, store: Store, cb: HudCallbacks): 
     return floorId;
   }
 
+  // Replace only display rows when the building is refreshed. The focused
+  // camera button survives harmless renames, never a different set of exits.
+  const floorRows = document.createElement("div");
+  floorMenu.appendChild(floorRows);
+  let locateBtn: HTMLButtonElement | undefined;
   let renderedBuilding: UiState["building"] | undefined;
   let renderedFloor: UiState["floor"] | undefined;
   function renderFloorWidget(state: UiState): void {
     const { building, floor } = state;
     if (renderedBuilding === building && renderedFloor === floor) return;
+    const previous = renderedFloor;
     renderedBuilding = building;
     renderedFloor = floor;
     const currentId = store.selfFloorId();
@@ -594,10 +600,12 @@ export function createHud(parent: HTMLElement, store: Store, cb: HudCallbacks): 
     // Hide the whole widget on a single-floor / pre-multifloor server — there is
     // nothing meaningful to show or switch between.
     if (!floor || floors.length <= 1) {
-      floorMenu.replaceChildren();
+      floorControl.retire(statusPill);
+      floorRows.replaceChildren();
+      locateBtn?.remove();
+      locateBtn = undefined;
       floorButton.removeAttribute("title");
       floorButton.replaceChildren();
-      floorControl.close();
       floorButton.removeAttribute("aria-label");
       floorWidget.hidden = true;
       return;
@@ -605,6 +613,16 @@ export function createHud(parent: HTMLElement, store: Store, cb: HudCallbacks): 
     floorWidget.hidden = false;
 
     const doors = floor.portals ?? [];
+    const exits = previous?.portals ?? [];
+    if (previous?.id !== floor.id || doors.length !== exits.length || doors.some((door, i) => {
+      const old = exits[i];
+      return old.x !== door.x || old.y !== door.y || old.kind !== door.kind ||
+        old.toFloorId !== door.toFloorId || old.toX !== door.toX || old.toY !== door.toY;
+    })) {
+      floorControl.retire();
+      locateBtn?.remove();
+      locateBtn = undefined;
+    }
     const stairs = doors.some(p => p.kind === "stairs");
     const elevator = doors.some(p => p.kind === "elevator");
     const travel = stairs ? (elevator ? "an elevator or stairs" : "stairs") : "an elevator";
@@ -631,7 +649,7 @@ export function createHud(parent: HTMLElement, store: Store, cb: HudCallbacks): 
 
     // The menu lists every floor (top floor first so it reads like a lift panel),
     // marking the current one. Rows are DISPLAY ONLY — they never move the avatar.
-    floorMenu.innerHTML = "";
+    floorRows.replaceChildren();
     for (const f of [...floors].reverse()) {
       const row = document.createElement("div");
       row.className = "hud-floor-item";
@@ -649,26 +667,27 @@ export function createHud(parent: HTMLElement, store: Store, cb: HudCallbacks): 
         here.textContent = "You are here";
         row.appendChild(here);
       }
-      floorMenu.appendChild(row);
+      floorRows.appendChild(row);
     }
 
     const note = document.createElement("div");
     note.className = "hud-floor-note";
     note.textContent = instruction;
-    floorMenu.appendChild(note);
+    floorRows.appendChild(note);
 
     // Optional camera-only "locate elevator" affordance (never moves the avatar).
-    if (cb.onLocateElevator && doors.length) {
-      const locateBtn = document.createElement("button");
-      locateBtn.type = "button";
-      locateBtn.className = "hud-floor-locate";
-      locateBtn.textContent = stairs ? (elevator ? "Find the nearest exit" : "Find the stairs") : "Find the elevator";
-      locateBtn.addEventListener("click", () => {
-        floorControl.close(true);
-        cb.onLocateElevator?.();
+    if (cb.onLocateElevator && doors.length && !locateBtn) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "hud-floor-locate";
+      button.textContent = stairs ? (elevator ? "Find the nearest exit" : "Find the stairs") : "Find the elevator";
+      button.addEventListener("click", () => {
+        floorControl.choose(button, () => cb.onLocateElevator?.());
       });
-      floorMenu.appendChild(locateBtn);
+      locateBtn = button;
+      floorMenu.appendChild(button);
     }
+    if (!floorMenu.hidden) fitFloorMenu();
   }
 
   let shownPlace: PlayerSnapshot["place"];
