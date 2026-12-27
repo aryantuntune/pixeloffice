@@ -39,6 +39,14 @@ describe("measured compact play rectangle", () => {
     expect(tight).toEqual(box(0,35,50,50));
   });
 
+  it("prefers a usable short warning slot to a larger strip too shallow to scroll", () => {
+    const view = box(0,0,320,140);
+    const chat = box(4,46,208,94), recovery = box(218,8,312,52);
+    const obstacles = [chat, recovery];
+    expect(safePlayRect(view, obstacles, 96, 0)).toEqual(box(0,94,320,140));
+    expect(safePlayRect(view, obstacles, {width:96, height:72}, 0)).toEqual(box(208,52,320,140));
+  });
+
   it("selects a viable rectangle first, and the best area second (brute force small-grid oracle)", () => {
     let seed=12345;
     const next = () => { seed=(seed*1664525+1013904223)>>>0; return seed; };

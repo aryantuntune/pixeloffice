@@ -19,7 +19,12 @@ export function intersectRect(a: PlayRect, b: PlayRect): PlayRect | null {
  * The number of controls is small; no world tiles or animation frames enter
  * this computation. Prefer a region large enough for two tiles at maximum zoom,
  * then largest area. If none fits, provide a non-negative best effort. */
-export function safePlayRect(view: PlayRect, occupied: readonly PlayRect[], minimum = 128, gap = 6): PlayRect | null {
+export function safePlayRect(
+  view: PlayRect, occupied: readonly PlayRect[],
+  minimum: number | { width: number; height: number } = 128, gap = 6,
+): PlayRect | null {
+  const minWidth = typeof minimum === "number" ? minimum : minimum.width;
+  const minHeight = typeof minimum === "number" ? minimum : minimum.height;
   if (!intersectRect(view, view)) return null;
   const controls = occupied.flatMap(r => {
     if (!intersectRect(r, r)) return [];
@@ -35,7 +40,7 @@ export function safePlayRect(view: PlayRect, occupied: readonly PlayRect[], mini
   function consider(left: number, right: number, top: number, bottom: number) {
     const width = right-left, height = bottom-top;
     if (width <= 0 || height <= 0) return;
-    const fit = width >= minimum && height >= minimum;
+    const fit = width >= minWidth && height >= minHeight;
     const area = width*height;
     const distance = ((left+right)/2-cx)**2 + ((top+bottom)/2-cy)**2;
     if ((fit && !bestFit) || (fit === bestFit && (area > bestArea || (area === bestArea && distance < bestDistance)))) {
