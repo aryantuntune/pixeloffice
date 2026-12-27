@@ -3804,41 +3804,61 @@ body.studio-route #hud-root {
   .pool-over { padding: 16px 8px; }
 }
 
+/* Below 800px, the 90vw dialog can no longer fit its full 720px width. */
+@media (max-width: 799px), (orientation: landscape) and (max-height: 540px) {
+  /* Keep the power readout with the meter while the dialog scrolls. */
+  .pool-play { position: relative; padding-bottom: 22px; }
+  .pool-power-label { right: 0; bottom: 0; }
+  /* Wrap long names independently while keeping both group labels intact. */
+  .pool-scoreboard {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+    padding: 10px;
+    gap: 8px;
+    text-align: center;
+  }
+  .pool-scoreboard .game-player-badge { flex-direction: column; align-self: stretch; gap: 4px; }
+  .pool-pname { margin-block: auto; }
+  .pool-pname, .pool-banner { overflow-wrap: anywhere; }
+  .pool-group-chip { margin: 0; white-space: nowrap; }
+}
+
 /* Keep both rails and the meter reachable on short landscape screens.
    Only an active rack needs the controls beside the playing surface. */
 @media (orientation: landscape) and (max-height: 540px) {
   .game-dialog:has(.pool-canvas) {
     max-width: calc(100vw - 24px);
     max-height: calc(100dvh - 24px);
+    scroll-padding-block: 6px;
     padding: 12px;
     gap: 8px;
   }
   .game-dialog:has(.pool-canvas) .game-header { padding-bottom: 4px; }
+  .pool-chooser, .pool-over { gap: 8px; padding: 8px; }
+  .pool-choose-btn { padding-block: 8px; }
+}
+
+/* On narrower screens leave the dialog in source order. Let the dialog
+   scroll when there isn't enough height for the status and the controls. */
+@media (orientation: landscape) and (max-height: 540px) and (min-width: 560px) {
   .game-dialog:has(.pool-turn:not([hidden])) {
     display: grid;
-    grid-template-columns: clamp(162px, 24vw, 200px) minmax(0, 1fr);
-    grid-template-rows: auto auto 1fr auto;
+    grid-template-columns: clamp(200px, 30vw, 240px) minmax(0, 1fr);
+    grid-template-rows: auto auto minmax(max-content, 1fr) auto;
     width: 860px;
     height: calc(100dvh - 24px);
   }
-  .pool-play {
-    grid-area: 1 / 2 / 5 / 3;
-    position: relative;
-    padding-bottom: 22px;
-    gap: 10px;
-  }
+  .pool-play { grid-area: 1 / 2 / 5 / 3; gap: 10px; }
   .pool-table-wrap {
     min-width: 0;
     max-width: min(100%, (100dvh - 100px) * 644 / 344);
   }
   .pool-power { flex-shrink: 0; }
-  .pool-power-label { right: 0; bottom: 0; }
-  .pool-scoreboard { gap: 6px; padding: 6px; }
-  .pool-scoreboard .game-player-badge { min-width: 0; flex-direction: column; gap: 4px; }
-  .pool-pname { max-width: 100%; overflow-wrap: anywhere; }
-  .pool-group-chip { margin: 0; padding-inline: 2px; }
-  .pool-turn.in-hand:not([hidden]) { flex-direction: column; align-items: stretch; gap: 8px; }
-  .pool-turn.in-hand .pool-banner { min-height: 3lh; }
+  .pool-scoreboard { gap: 6px; padding: 4px 6px; }
+  .pool-group-chip { padding-inline: 4px; }
+  .pool-turn:not([hidden]) ~ .pool-tray { padding: 4px 6px; gap: 4px; }
+  .pool-turn.in-hand:not([hidden]) { flex-direction: column; align-items: stretch; gap: 6px; }
+  .pool-turn.in-hand .pool-banner { min-height: 2lh; }
   .pool-turn .pool-banner {
     padding: 0;
     line-height: 1.4;
@@ -3846,8 +3866,6 @@ body.studio-route #hud-root {
     background: transparent;
     box-shadow: none;
   }
-  .pool-chooser, .pool-over { gap: 8px; padding: 8px; }
-  .pool-choose-btn { padding-block: 8px; }
 }
 
 /* ---------------------------------------------------------------------------
