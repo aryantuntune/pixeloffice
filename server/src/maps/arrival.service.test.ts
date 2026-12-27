@@ -95,4 +95,20 @@ describe("reachable arrivals", () => {
     expect(arrivals.seat(floor, "Studio", 2, room(hub(2)))).toEqual(hub(1));
     expect(arrivals.seat(floor, "Studio", 0, room(hub(1), hub(2)))).toBeNull();
   });
+
+  it("needs a reachable in-area anchor, not a portal, an isolated tile or an empty marker", () => {
+    const floor = office("hub", ["S..#.", "..P#."]);
+    const name = "Coffee Area";
+    floor.areas.push({ name, type: "COFFEE", x: 2, y: 0, w: 3, h: 2 });
+    const supported = () => arrivals.hasVenue(plan(floor), name, "COFFEE", "hub");
+    expect(supported()).toBe(false);
+    floor.anchors[name] = [hub(2, 1), hub(4), hub(3), hub(1)];
+    expect(supported()).toBe(false);
+    floor.anchors[name].push(hub(2));
+    expect(supported()).toBe(true);
+    expect(arrivals.seat(floor, name, 0, room(hub(1), hub(2)))).toBeNull();
+    expect(supported()).toBe(true);
+    floor.areas.push({ ...floor.areas[0] });
+    expect(supported()).toBe(false);
+  });
 });

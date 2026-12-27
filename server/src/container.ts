@@ -59,6 +59,7 @@ import { DatabaseReadinessMonitor, type RuntimeDatabaseReadiness } from "./deplo
 import type { RedisStore } from "./persistence/redis";
 import { NpcService, mulberry32, npcConfigFromEnv } from "./npcs/npc.service";
 import { ReachableArrivals, type ArrivalService } from "./maps/arrival.service";
+import { officeFloorId } from "./maps/live-dependencies";
 import { diagnostic } from "./logging/logger";
 import { OfficeMeetingScheduler, type MeetingScheduler } from "./meetings/scheduler";
 import { OfficeMeetingRooms, type MeetingRooms } from "./maps/meeting-rooms";
@@ -123,7 +124,10 @@ const calendar: CalendarAdapter = googleCalendar
   ? new CompositeCalendarAdapter(googleCalendar, mockCalendar)
   : mockCalendar;
 const tableGames: TableGames = new OfficeTableGames();
-const events = new EventService();
+const events: EventService = new EventService((name, kind) => {
+  const building = container.layouts.active.building;
+  return arrivals.hasVenue(building, name, kind, officeFloorId(building));
+});
 const presence = new PresenceService(calendar, events);
 // Per-department collaborative whiteboards (in-memory; cleared on restart).
 const whiteboard = new WhiteboardService();
