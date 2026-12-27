@@ -31,6 +31,81 @@ function mount() {
 afterEach(() => document.body.replaceChildren());
 
 describe("Office tools on constrained screens", () => {
+  it("keeps the focused card in the resized body and cancels pending work before returning the cards", () => {
+    const { root, owner, open, close, dialog, calendar } = mount();
+    const body = dialog.querySelector<HTMLElement>(".office-tools-body")!;
+    const button = calendar.querySelector("button")!;
+    let height = 250;
+    Object.defineProperties(body, {
+      clientWidth: { value: 288 },
+      clientHeight: { get: () => height },
+      scrollHeight: { value: 286 },
+    });
+    body.getBoundingClientRect = () => new DOMRect(16, 60, 288, height);
+    button.getBoundingClientRect = () => new DOMRect(32, 286 - body.scrollTop, 114, 27);
+    button.style.outline = "none";
+    const action = vi.fn();
+    button.onclick = action;
+    const frames = new Set<FrameRequestCallback>();
+    const flush = () => {
+      const pending = [...frames];
+      frames.clear();
+      pending.forEach(cb => cb(0));
+    };
+    const observe = vi.fn(), disconnect = vi.fn();
+    let resize = () => {};
+    vi.stubGlobal("ResizeObserver", class {
+      constructor(cb: () => void) { resize = cb; }
+      observe = observe;
+      disconnect = disconnect;
+    });
+    vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => { frames.add(cb); return 1; });
+    vi.stubGlobal("cancelAnimationFrame", () => frames.clear());
+    try {
+      calendar.hidden = false;
+      owner.fitCards(true);
+      open.click();
+      expect(observe).toHaveBeenCalledWith(body);
+      button.focus();
+      const focus = vi.spyOn(button, "focus");
+      height = 172;
+      resize();
+      window.dispatchEvent(new Event("resize"));
+      expect(frames.size).toBe(1);
+      flush();
+      expect(body.scrollTop).toBe(81);
+      expect(dialog.scrollTop).toBe(0);
+      expect(root.scrollTop).toBe(0);
+      expect(document.activeElement).toBe(button);
+      expect(focus).not.toHaveBeenCalled();
+      expect(action).not.toHaveBeenCalled();
+
+      body.scrollTop = 9;
+      resize();
+      flush();
+      expect(body.scrollTop).toBe(9);
+      height = 160;
+      resize();
+      close.click();
+      expect(frames.size).toBe(0);
+      expect(disconnect).toHaveBeenCalledTimes(1);
+      expect(dialog.contains(button)).toBe(false);
+      open.click();
+      button.focus();
+      height = 120;
+      resize();
+      owner.destroy();
+      flush();
+      expect(disconnect).toHaveBeenCalledTimes(2);
+      expect(body.scrollTop).toBe(0);
+      expect(action).not.toHaveBeenCalled();
+    } finally {
+      if (dialog.isConnected) owner.destroy();
+      vi.unstubAllGlobals();
+      vi.restoreAllMocks();
+    }
+  });
+
   it("folds a clipped broadcast and leaves room for the follow label", () => {
     expect(fitsOfficeUpdate(192, 86, false)).toBe(false);
     expect(fitsOfficeUpdate(179, 300, false)).toBe(false);

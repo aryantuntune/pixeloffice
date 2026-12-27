@@ -873,9 +873,16 @@ function teardownSession(): void {
   store = null;
 }
 
-/** Full teardown when the connection is gone for good (return to login). */
+/** Full teardown before the selected recovery view. */
 function teardown(): void {
-  studio.disconnect(() => confirm("The office disconnected. Download your local map before returning to login?"));
+  studio.disconnect(
+    retry => confirm(retry
+      ? "Couldn’t prepare your map. Choose OK to try once more or Cancel to discard your unsaved edits."
+      : "The office disconnected. Your unsaved map will close. Choose OK to download a copy or Cancel to discard these edits."),
+    problem => alert(problem === "preparation-failed"
+      ? "Couldn’t prepare a copy. The map will close and your unsaved edits will be discarded."
+      : "We couldn’t confirm the download. Check your downloads for office-layout.json. The unsaved map will close."),
+  );
   teardownSession();
 }
 }

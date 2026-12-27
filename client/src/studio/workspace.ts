@@ -4,6 +4,7 @@ import {
 } from "@pixeloffice/shared";
 import type { MapStudioHandle, MapStudioOptions } from "../ui/map-studio";
 import { icon, shell } from "./chrome";
+import { requestMapDownload, type MapDownloadResult } from "./map-download";
 import { showShortcuts, workspaceMenus } from "./workspace-controls";
 import { openFurniture } from "./furniture-dialog";
 import { usableSeats } from "./desks";
@@ -836,14 +837,9 @@ export function mountWorkspace(parent: HTMLElement, options: MapStudioOptions): 
     } catch (error) { if (epoch === generation) warn(error); }
   };
   tool("import").onclick = () => { closeMenus(true); upload.click(); };
-  function exportCopy() {
-    if (!doc) return;
-    const link = element("a");
-    const url = URL.createObjectURL(new Blob([doc.export()], { type: "application/json" }));
-    link.href = url;
-    link.download = "office-layout.json";
-    link.click();
-    window.setTimeout(() => URL.revokeObjectURL(url), 1500);
+  function exportCopy(): MapDownloadResult {
+    const current = doc;
+    return current ? requestMapDownload(() => current.export()) : "preparation-failed";
   }
   tool("export").onclick = () => { closeMenus(true); if (!preview) exportCopy(); };
 
@@ -1028,6 +1024,31 @@ export function mountWorkspace(parent: HTMLElement, options: MapStudioOptions): 
     if (key === "m" && selected) setMode("place");
   };
 
+  // Teardown is best effort per resource. A failed cleanup must not strand
+  // an input lock, leave a modal up or interrupt the room's leave callback.
+  function release(dispose: () => void) {
+    try { dispose(); } catch { /* Continue with the remaining resources. */ }
+  }
+
+  function closePanels() {
+    for (const panel of [shortcuts, review, draftPanel, floorPanel, placementPanel]) {
+      if (panel) release(() => panel.close());
+    }
+    placementPanel = undefined;
+  }
+
+  function closeShell() {
+    if (!modal.open) return;
+    try { modal.close(); }
+    catch {
+      // Remove a failed native modal from the top layer. A matching owner
+      // can still deliberately reopen this document after a compatible rejoin.
+      modal.remove();
+      modal.removeAttribute("open");
+    }
+    release(() => options.onOpenChange(false));
+  }
+
   const handle: MapStudioHandle = {
     get isOpen() { return modal.open; },
     get dirty() { return doc?.dirty ?? false; },
@@ -1035,6 +1056,7 @@ export function mountWorkspace(parent: HTMLElement, options: MapStudioOptions): 
     refreshArtwork() { if (modal.open) surface.refreshArtwork(); },
     open() {
       if (destroyed || modal.open) return;
+      if (!modal.parentNode) parent.append(modal);
       modal.showModal();
       options.onOpenChange(true);
       if (!doc) void load();
@@ -1049,39 +1071,40 @@ export function mountWorkspace(parent: HTMLElement, options: MapStudioOptions): 
     },
     close() {
       if (!modal.open) return;
-      shortcuts?.close();
-      review?.close();
-      draftPanel?.close();
-      floorPanel?.close();
-      if (wall) finishWall();
-      placementPanel?.close();
-      placementPanel = undefined;
-      if (aiming) stopAiming();
-      if (link) cancelLink();
-      cancelGesture();
-      if (preview) togglePreview();
-      closeMenus();
-      drawer(false);
-      setMode("select");
       generation++;
+      closePanels();
       if (!doc) {
-        pending?.abort();
+        release(() => pending?.abort());
         pending = undefined;
       }
-      // Closing retains the local document. Navigation and logout guard unsaved work.
-      modal.close();
-      options.onOpenChange(false);
+      // Closing retains the local document. Clear transient tools before hiding.
+      release(() => {
+        if (wall) finishWall();
+        if (aiming) stopAiming();
+        if (link) cancelLink();
+        cancelGesture();
+        if (preview) togglePreview();
+        closeMenus();
+        drawer(false);
+        setMode("select");
+      });
+      closeShell();
     },
     destroy() {
+      if (destroyed) return;
       destroyed = true;
-      handle.close();
-      pending?.abort();
-      drafts.cancel();
+      generation++;
       window.removeEventListener("beforeunload", leave);
-      cancelAnimationFrame(artFrame);
-      localArt?.destroy();
-      surface.destroy();
+      // No redraw or reset needed when the whole document is retiring.
+      closePanels();
+      release(() => wallBar?.destroy());
+      closeShell();
       modal.remove();
+      release(() => pending?.abort());
+      release(() => drafts.cancel());
+      release(() => cancelAnimationFrame(artFrame));
+      release(() => localArt?.destroy());
+      release(() => surface.destroy());
     },
   };
   tool("close").onclick = handle.close;

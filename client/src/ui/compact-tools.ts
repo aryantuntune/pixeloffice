@@ -1,3 +1,5 @@
+import { watchControlVisibility } from "./control-visibility";
+
 /** Allow a five-line update with padding and the stack's top/bottom gaps.
  * Measure the available slot, never the folded stack. Using the hidden
  * stack's height would repeatedly expand and collapse it on short screens. */
@@ -116,7 +118,10 @@ export function mountOfficeTools(hud: HTMLElement, changed: () => void) {
     target?.focus({ preventScroll: true });
   }
 
+  let stopWatching: (() => void) | undefined;
   function restore() {
+    stopWatching?.();
+    stopWatching = undefined;
     for (const [element, marker] of borrowed) marker.replaceWith(element);
     borrowed.clear();
   }
@@ -134,6 +139,7 @@ export function mountOfficeTools(hud: HTMLElement, changed: () => void) {
     close.focus({ preventScroll: true });
     content.scrollTop = 0;
     newest()?.scrollIntoView({ block: "nearest" });
+    stopWatching = watchControlVisibility(dialog, undefined, content);
     changed();
   };
   dialog.onkeydown = event => {
