@@ -197,6 +197,8 @@ function placementBounds(point: TilePos, boxes: Box[]): Box {
 }
 
 export class PlanSurface {
+  /** The active pointer binding can retire an edit before the next paint. */
+  onTransform?: () => void;
   private readonly base = document.createElement("canvas");
   private readonly observer: ResizeObserver;
   private floor?: Floor;
@@ -359,6 +361,7 @@ export class PlanSurface {
   private transformed() {
     // The pointer can still be stationary while a different item moves under it.
     this.events.clearHover?.();
+    this.onTransform?.();
     this.refresh({ ...this.overlay, hovered: undefined });
   }
 
@@ -418,11 +421,15 @@ export class PlanSurface {
     }
   }
 
-  tileAt(e: MouseEvent): TilePos {
+  mapping() {
     const rect = this.canvas.getBoundingClientRect();
+    return { left: rect.left + this.left, top: rect.top + this.top, tile: this.tile };
+  }
+
+  tileAt(e: MouseEvent, { left, top, tile } = this.mapping()): TilePos {
     return {
-      x: Math.floor((e.clientX - rect.left - this.left) / this.tile),
-      y: Math.floor((e.clientY - rect.top - this.top) / this.tile),
+      x: Math.floor((e.clientX - left) / tile),
+      y: Math.floor((e.clientY - top) / tile),
     };
   }
 
@@ -434,6 +441,7 @@ export class PlanSurface {
   }
 
   destroy() {
+    this.onTransform = undefined;
     this.base.removeEventListener("contextlost", this.onBaseLost);
     this.base.removeEventListener("contextrestored", this.onBaseRestored);
     this.observer.disconnect();
