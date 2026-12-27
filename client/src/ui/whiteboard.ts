@@ -2,6 +2,7 @@ import type {
   Department, WhiteboardAckS2C, WhiteboardReadyS2C, WhiteboardClearS2C, WhiteboardRejectedS2C, WhiteboardStateChunkS2C, WhiteboardUpdateS2C,
 } from "@pixeloffice/shared";
 import { WhiteboardSession, type BoardProblem, type BoardTransport, type BoardView } from "../whiteboard-session";
+import { revealFocusedControl } from "./control-visibility";
 
 export interface WhiteboardDeps extends BoardTransport {
   onOpenChange(open: boolean): void;
@@ -38,6 +39,11 @@ function button(label: string, onClick: () => void) {
   el.type = "button";
   el.className = "wb-tool";
   el.textContent = label;
+  // Retrying can transfer focus to Close while Enter is still held.
+  el.addEventListener("keydown", event => {
+    if (event.repeat && !event.isComposing && (event.key === "Enter" || event.key === " "))
+      event.preventDefault();
+  });
   el.addEventListener("click", onClick);
   return el;
 }
@@ -73,6 +79,23 @@ export function mountWhiteboard(parent: HTMLElement, deps: WhiteboardDeps): Whit
     if (board && close()) open(board);
   });
   panel.append(status, explanation, download, retry);
+
+  // Retry reopens the same dialog synchronously. Retire observation with
+  // the view, never from a delayed close event for an earlier attempt.
+  const revealRecovery = () => {
+    if (dialog.open && active?.failed && !panel.hidden)
+      revealFocusedControl(dialog, undefined, panel);
+  };
+  // The first delivery after observe() can follow a deliberate scroll.
+  // Focus already revealed this button. Only react to a new panel size.
+  let width = 0, height = 0;
+  const resize = window.ResizeObserver ? new ResizeObserver(() => {
+    if (panel.clientWidth === width && panel.clientHeight === height) return;
+    width = panel.clientWidth;
+    height = panel.clientHeight;
+    revealRecovery();
+  }) : undefined;
+  panel.addEventListener("focusin", revealRecovery);
   const canvas = document.createElement("div");
   canvas.className = "wb-surface";
   dialog.append(header, panel, canvas);
@@ -107,6 +130,7 @@ export function mountWhiteboard(parent: HTMLElement, deps: WhiteboardDeps): Whit
       };
     },
     show(phase, problem) {
+      resize?.disconnect();
       if (phase === "closed") {
         dialog.close();
         canvas.replaceChildren();
@@ -132,7 +156,13 @@ export function mountWhiteboard(parent: HTMLElement, deps: WhiteboardDeps): Whit
       download.hidden = !copy;
       retry.hidden = !problem;
       retry.textContent = copy ? "Reload shared board" : "Retry";
-      if (problem) (copy ? download : retry).focus();
+      if (problem) {
+        // The notice owns this initial reveal, including the focus ring.
+        (copy ? download : retry).focus({ preventScroll: true });
+        width = panel.clientWidth;
+        height = panel.clientHeight;
+        resize?.observe(panel);
+      }
     },
   };
 

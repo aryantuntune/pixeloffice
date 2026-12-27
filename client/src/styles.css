@@ -4978,7 +4978,7 @@ body.reduced-motion *::after {
 }
 .wb-notice strong { display: block; font-size: 18px; }
 .wb-notice p { color: var(--muted); margin: 6px 0 14px; }
-.wb-notice button { margin: 4px; }
+.wb-notice button { margin: 4px; scroll-margin-block: 6px; }
 .wb-surface { position: relative; flex: 1; min-height: 0; }
 .wb-surface[inert] { position: absolute; inset: 0; visibility: hidden; pointer-events: none; }
 .wb-surface > div { width: 100%; height: 100%; }
