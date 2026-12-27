@@ -1,4 +1,6 @@
-import { buildDefaultBuilding, serializeBuilding, type ActiveGame, type PoolBall } from "@pixeloffice/shared";
+import {
+  buildDefaultBuilding, parseBuildingDraft, serializeBuilding, type ActiveGame, type BuildingJSON, type PoolBall,
+} from "@pixeloffice/shared";
 import "../src/styles.css";
 import "../src/atelier.css";
 import "../src/ui/map-studio.css";
@@ -15,13 +17,28 @@ function floors() {
   const plan = serializeBuilding(buildDefaultBuilding());
   const original = JSON.stringify(plan);
   let added = 0, declined = 0, unexpected = 0;
+  // A new floor has no links yet, so validate the draft schema.
+  function inspect(next: BuildingJSON, id: string | undefined) {
+    const draft = parseBuildingDraft(next);
+    const last = draft.floors.at(-1)!;
+    return {
+      office: draft.name, count: draft.floors.length, selected: last.id === id,
+      floor: last.name, index: last.index, width: last.width, height: last.height,
+      spawn: last.spawn,
+      empty: last.solid.every(row => row.every(tile => !tile)) && !Object.keys(last.anchors).length &&
+        !last.desks.length && !last.areas.length && !last.walls.length && !last.portals.length && !last.furniture.length,
+    };
+  }
+  let proposal: ReturnType<typeof inspect> | undefined;
   openFloors(shell, plan, plan.floors[0], {
-    apply() { added++; },
-    replace() { declined++; return false; },
+    apply(next, id) { added++; proposal = inspect(next, id); },
+    replace(next) { declined++; proposal = inspect(next, next.entryFloorId); return false; },
     connect() { unexpected++; },
     inspect() { unexpected++; },
   });
-  return () => ({ added, declined, unexpected, unchanged: JSON.stringify(plan) === original });
+  return () => ({
+    added, declined, unexpected, ...(proposal && { proposal }), unchanged: JSON.stringify(plan) === original,
+  });
 }
 
 function pool() {

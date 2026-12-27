@@ -25,9 +25,16 @@ export async function checkFloor(page, action) {
   assert.deepEqual(await result(page), { added: 0, declined: 0, unexpected: 0, unchanged: true });
   await page.keyboard.press("Enter");
   const fresh = await result(page);
-  assert.deepEqual(fresh, { added: Number(!create), declined: Number(create), unexpected: 0, unchanged: true });
+  assert.deepEqual(fresh, {
+    added: Number(!create), declined: Number(create), unexpected: 0, unchanged: true,
+    proposal: {
+      office: create ? "New office" : "PixelOffice HQ", count: create ? 1 : 4, selected: true,
+      floor: create ? "Ground" : "Floor 3", index: create ? 0 : 3,
+      width: 32, height: 24, spawn: { x: 16, y: 12 }, empty: true,
+    },
+  });
   assert.equal(await dialog.count(), Number(create), "a declined replacement must keep the dialog open");
-  return `held 0, fresh ${fresh.added + fresh.declined}, unchanged plan`;
+  return `held 0, fresh ${fresh.proposal.floor} 32x24, unchanged plan`;
 }
 
 function measurePool(dialog) {
@@ -35,14 +42,19 @@ function measurePool(dialog) {
     const { left, top, right, bottom } = element.getBoundingClientRect();
     return { left, top, right, bottom };
   };
-  const leftEdge = rect(dialog).left + dialog.clientLeft;
-  const rightEdge = leftEdge + dialog.clientWidth;
+  // All four fixtures should fit without a scroll. Intersect the dialog's
+  // visible client area with the viewport, including the keyboard focus ring.
+  const bounds = rect(dialog);
+  const x = bounds.left + dialog.clientLeft, y = bounds.top + dialog.clientTop;
+  const fits = (r, margin = 0) =>
+    r.left - margin >= Math.max(0, x) - 0.5 && r.top - margin >= Math.max(0, y) - 0.5 &&
+    r.right + margin <= Math.min(innerWidth, x + dialog.clientWidth) + 0.5 &&
+    r.bottom + margin <= Math.min(innerHeight, y + dialog.clientHeight) + 0.5;
   const problems = [];
   const boxes = {};
   const add = (name, node) => {
     const r = boxes[name] = rect(node);
-    if (r.left < leftEdge - 0.5 || r.right > rightEdge + 0.5 ||
-        r.right <= r.left || r.bottom <= r.top || node.scrollWidth > node.clientWidth + 1 ||
+    if (!fits(r) || r.right <= r.left || r.bottom <= r.top || node.scrollWidth > node.clientWidth + 1 ||
         getComputedStyle(node).visibility !== "visible") problems.push(name + " clipped or hidden");
   };
   const badges = [...dialog.querySelectorAll(".game-player-badge")];
@@ -59,6 +71,12 @@ function measurePool(dialog) {
   });
   const button = dialog.querySelector(".pool-reposition");
   add("button", button);
+  const style = getComputedStyle(button);
+  const width = parseFloat(style.outlineWidth);
+  if (!button.matches(":focus-visible") || !width || style.outlineStyle === "none" ||
+      !fits(boxes.button, Math.max(0, width + parseFloat(style.outlineOffset)))) {
+    problems.push("missing or clipped focus outline");
+  }
   for (const name of ["scoreboard", "turn", "tray", "canvas", "banner"]) {
     add(name, dialog.querySelector(".pool-" + name));
   }
@@ -97,7 +115,6 @@ export async function checkPool(page) {
     const button = dialog.getByRole("button", { name: label, exact: true });
     await button.waitFor();
     assert(await button.evaluate(el => el === document.activeElement), label + " missing keyboard focus");
-    await button.scrollIntoViewIfNeeded();
     await page.waitForFunction(() => !document.getAnimations().some(a => a.playState === "running" &&
       a.effect.getTiming().iterations !== Infinity));
     assert.equal(await dialog.locator(".game-player-badge").count(), 2);
