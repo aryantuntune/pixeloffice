@@ -23,6 +23,7 @@ import {
 import { roomAudience, type CallSnapshot } from "../rtc/call-session";
 import { areaNameFor } from "../floor-display";
 import { eventDisplay } from "./event-display";
+import { deviceTimeLabels, isClockTime } from "./device-time";
 import type { Store, UiState } from "./state";
 import { mountGameOverlay, type GameOverlayHandle } from "./games";
 
@@ -87,16 +88,8 @@ function timeLeftLabel(endTime: number): string {
   return `${secs}s left`;
 }
 
-const TIME_FMT = new Intl.DateTimeFormat(undefined, {
-  hour: "numeric",
-  minute: "2-digit",
-});
-
-function timeLabel(epochMs: number): string {
-  return TIME_FMT.format(new Date(epochMs));
-}
-
 function durationLabel(startTime: number, endTime: number): string {
+  if (!isClockTime(startTime) || !isClockTime(endTime)) return "Unavailable";
   const mins = Math.max(1, Math.round((endTime - startTime) / 60000));
   if (mins < 60) return `${mins}m`;
   const h = Math.floor(mins / 60);
@@ -469,11 +462,15 @@ export function createHud(parent: HTMLElement, store: Store, cb: HudCallbacks): 
 
   let detailsMeeting: MeetingInfo | null | undefined;
   let detailsBuilding: UiState["building"] | undefined;
+  let detailsStart: string | undefined;
   function renderMeetingDetails(m: MeetingInfo | null): void {
     const building = store.get().building;
-    if (detailsMeeting === m && detailsBuilding === building) return;
+    // The device clock can change while the same invitation is mounted.
+    const start = m ? deviceTimeLabels(m.startTime)[0] : undefined;
+    if (detailsMeeting === m && detailsBuilding === building && detailsStart === start) return;
     detailsMeeting = m;
     detailsBuilding = building;
+    detailsStart = start;
     meetingsBody.replaceChildren();
     if (!m) {
       const empty = document.createElement("div");
@@ -491,7 +488,7 @@ export function createHud(parent: HTMLElement, store: Store, cb: HudCallbacks): 
     const details = document.createElement("div");
     details.className = "meeting-details";
     details.append(
-      detailRow("Start", timeLabel(m.startTime)),
+      detailRow("Start", start ?? "Unavailable"),
       detailRow("Duration", durationLabel(m.startTime, m.endTime)),
       detailRow("Room", m.roomName || "Calendar only"),
       ...(m.roomFloorId ? [detailRow("Floor", floorNameFor(store.get(), m.roomFloorId))] : []),
