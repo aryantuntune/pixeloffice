@@ -2251,6 +2251,9 @@ body.studio-route #hud-root {
     background: Field;
     color: FieldText;
   }
+  .admin-field select:disabled {
+    color: revert; /* Preserve the native disabled foreground and system palette. */
+  }
 }
 
 .admin-field input:focus,
