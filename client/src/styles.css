@@ -3222,6 +3222,33 @@ body.office-route #game-root {
 #hud-root:not(.hud-hidden):has(.hud-meet-link:not([hidden])) .hud-interact-prompt:has(.hud-room-meet-link) {
   display: none !important;
 }
+.hud-interact-prompt:has(.puzzle-trigger),
+#hud-root.compact-office .hud-interact-prompt:has(.puzzle-trigger) { padding: 0; }
+.puzzle-trigger {
+  display: block;
+  width: 100%;
+  min-height: 44px;
+  padding: 6px 14px;
+  border: 0;
+  border-radius: inherit;
+  font: 600 14px/1.35 var(--po-font);
+  color: var(--po-deep);
+  background: var(--po-paper);
+  cursor: pointer;
+}
+.puzzle-trigger:hover { background: var(--po-moss); }
+.puzzle-trigger::before {
+  content: "";
+  display: inline-block;
+  vertical-align: -2px;
+  width: 12px;
+  height: 14px;
+  margin-right: 9px;
+  border-radius: 2px;
+  background: linear-gradient(90deg, var(--po-deep) 2px, var(--po-brass) 2px 4px, var(--po-evergreen) 4px);
+  box-shadow: 0 2px var(--po-line);
+}
+
 .hud-room-meet-link {
   color: var(--accent);
   text-decoration: none;
