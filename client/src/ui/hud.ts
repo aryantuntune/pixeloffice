@@ -9,6 +9,7 @@
 
 import { fitCompactMenu } from "./compact-viewport";
 import { createHudMenus, bindTeamPanel } from "./hud-controls";
+import { teamFocus } from "./team-focus";
 import {
   type ActiveGame,
   type MeetingInfo,
@@ -771,11 +772,12 @@ export function createHud(parent: HTMLElement, store: Store, cb: HudCallbacks): 
     let presence: PlayerSnapshot["presence"] | undefined;
     let previousMap: UiState["floor"] | undefined;
     let pill: HTMLElement | null = null;
-    function update(state: UiState, p: PlayerSnapshot) {
+    function update(state: UiState, p: PlayerSnapshot, beforeChange?: () => void) {
       const regroup = prior !== p || presence !== p.presence;
       const changed = prior !== p || previousMap !== state.floor;
       if (regroup) dot.style.background = PRESENCE_META[p.presence].color;
       if (changed) {
+        if (pill && prior?.department !== p.department) beforeChange?.();
         if (p.isNpc) row.dataset.npc = "true";
         else delete row.dataset.npc;
         name.textContent = id === state.selfId ? p.name + " (you)" : p.name;
@@ -786,22 +788,33 @@ export function createHud(parent: HTMLElement, store: Store, cb: HudCallbacks): 
         profile.setAttribute("aria-label", profile.title);
         const other = state.floor && p.floorId && p.floorId !== state.floor.id
           ? state.building?.floors.find(f => f.id === p.floorId) : undefined;
-        tag.textContent = other ? "· " + floorBadgeText(other.index) : "";
+        const badge = other ? "· " + floorBadgeText(other.index) : "";
+        if (tag.hidden !== !other || tag.textContent !== badge) {
+          // A wider floor number can wrap the row before the place pill updates.
+          if (pill || p.place) beforeChange?.();
+          tag.textContent = badge;
+          tag.hidden = !other;
+        }
         tag.title = other?.name ?? "";
-        tag.hidden = !other;
       }
       if (changed || place !== p.place) {
-        pill?.remove();
         const label = state.floor && p.floorId && (state.building?.floors.length ?? 0) > 1
           ? floorNameFor(state, p.floorId) : undefined;
-        pill = placePill(p.place, label);
+        const nextPill = placePill(p.place, label);
+        if (prior && pill?.textContent !== nextPill?.textContent) beforeChange?.();
+        pill?.remove();
+        pill = nextPill;
         if (pill) sub.append(pill);
       }
       if (changed || x !== p.x || y !== p.y) {
         const location = areaNameFor(state.floor, p);
         if (changed || previousArea !== location) {
           previousArea = location;
-          area.hidden = location === null || location === p.department;
+          // A place badge puts the area on a separate line. Moving
+          // between two visible names does not change the row height.
+          const hidden = location === null || location === p.department;
+          if (pill && area.hidden !== hidden) beforeChange?.();
+          area.hidden = hidden;
           const prefix = p.department + " · ";
           area.textContent = location?.startsWith(prefix) ? location.slice(prefix.length) : location ?? "";
           area.title = location ?? "";
@@ -818,13 +831,13 @@ export function createHud(parent: HTMLElement, store: Store, cb: HudCallbacks): 
     return { row, update };
   }
 
-  function renderRoster(state: UiState): void {
+  function renderRoster(state: UiState, beforeChange?: () => void): void {
     const hideNpcs = cb.isNpcHidden?.() ?? false;
-    const focused = rosterBody.contains(document.activeElement) ? document.activeElement : null;
     let regroup = false;
     for (const [id, entry] of rows) {
       const p = state.players.get(id);
       if (!p || (hideNpcs && p.isNpc)) {
+        beforeChange?.();
         entry.row.remove();
         rows.delete(id);
         regroup = true;
@@ -833,17 +846,22 @@ export function createHud(parent: HTMLElement, store: Store, cb: HudCallbacks): 
     for (const p of state.players.values()) {
       if (p.isNpc && hideNpcs) continue;
       let entry = rows.get(p.sessionId);
-      if (!entry) rows.set(p.sessionId, entry = rosterRow(p.sessionId));
-      if (entry.update(state, p)) regroup = true;
+      if (!entry) {
+        beforeChange?.();
+        rows.set(p.sessionId, entry = rosterRow(p.sessionId));
+      }
+      if (entry.update(state, p, beforeChange)) regroup = true;
     }
-    if (focused?.matches(":disabled")) rosterTitle.focus();
     if (!regroup) return;
     emptyRoster.hidden = !!rows.size;
     if (count.textContent !== String(rows.size)) count.textContent = String(rows.size);
     const players = [...state.players.values()].filter(p => rows.has(p.sessionId));
     for (const { status, section, label } of groups) {
       const bucket = players.filter(p => p.presence === status);
-      section.hidden = !bucket.length;
+      if (section.hidden !== !bucket.length) {
+        beforeChange?.();
+        section.hidden = !bucket.length;
+      }
       if (!bucket.length) continue;
       const title = GROUP_LABEL[status] + " (" + bucket.length + ")";
       if (label.data !== title) label.data = title;
@@ -852,12 +870,11 @@ export function createHud(parent: HTMLElement, store: Store, cb: HudCallbacks): 
       bucket.forEach((p, index) => {
         const entry = rows.get(p.sessionId)!;
         const at = section.children.item(index + 1);
-        if (at !== entry.row) section.insertBefore(entry.row, at);
+        if (at !== entry.row) {
+          beforeChange?.();
+          section.insertBefore(entry.row, at);
+        }
       });
-    }
-    if (focused instanceof HTMLElement && !focused.matches(":disabled")) {
-      if (!rosterBody.contains(focused)) rosterTitle.focus();
-      else if (document.activeElement !== focused) focused.focus();
     }
   }
 
@@ -1154,11 +1171,13 @@ export function createHud(parent: HTMLElement, store: Store, cb: HudCallbacks): 
     renderStatusPill(self);
     renderMeeting(state);
     renderMeetingDetails(state.myMeeting);
-    renderRoster(state);
+    const focus = teamFocus(sidebar, rosterBody, rosterTitle, sidebarToggle);
+    renderRoster(state, focus?.beforeChange);
     renderRoomCall(state);
     renderEvents(state);
 
     renderInteractPrompt(state);
+    focus?.finish();
   }
 
   // Keep a focused room action mounted through movement and status updates.
