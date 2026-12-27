@@ -593,3 +593,91 @@ describe("persistent accessible multiplayer board overlay", () => {
     expect(f.input).toHaveBeenLastCalledWith("ttt", { cellIndex: 2 }, undefined);
   });
 });
+
+describe("Pong court presentation", () => {
+  function match() {
+    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
+    vi.stubGlobal("requestAnimationFrame", vi.fn(() => 1));
+    vi.stubGlobal("cancelAnimationFrame", vi.fn());
+    const f = fixture();
+    const name = "W".repeat(24);
+    const game: ActiveGame = { type: "ping-pong", id: "table", turnId: 4,
+      player1: { ...alice, name }, player2: { ...bob, name }, status: "playing",
+      state: { paddle1Y: 160, paddle2Y: 160, ballX: 300, ballY: 200 },
+      score1: 4, score2: 2, winnerSessionId: null };
+    f.overlay.render(game);
+    return { ...f, game, name };
+  }
+
+  it("shows full names, scores and exact paddle ownership without assigning departments", () => {
+    const { dialog, overlay, header, game, name, input, leave } = match();
+    const left = dialog.querySelector(".game-player-badge.p1")!;
+    const right = dialog.querySelector(".game-player-badge.p2")!;
+    const canvas = dialog.querySelector("canvas")!;
+    expect(dialog.dataset.pong).toBe("playing");
+    expect([canvas.width, canvas.height]).toEqual([600, 400]);
+    expect(dialog.querySelector("[data-dept]")).toBeNull();
+    expect(computeAccessibleName(header())).toBe("Leave game");
+    expect(left.textContent).toContain("Left · You");
+    expect(right.textContent).toContain("Right");
+    for (const badge of [left, right]) expect(badge.textContent).toContain(name);
+    expect(left.querySelector(".game-score")!.textContent).toBe("4");
+    expect(right.querySelector(".game-score")!.textContent).toBe("2");
+
+    // Identical display names and scores must not mask a change in seat.
+    overlay.render({ ...game, player1: game.player2, player2: game.player1, turnId: 5 });
+    expect(left.textContent).not.toContain("You");
+    expect(right.textContent).toContain("Right · You");
+    expect(dialog.querySelector(".self")).toBe(right);
+    expect(dialog.querySelector("canvas")).toBe(canvas);
+    expect(document.activeElement).toBe(header());
+    expect(input).not.toHaveBeenCalled();
+    expect(leave).not.toHaveBeenCalled();
+    header().click();
+    expect(leave).toHaveBeenCalledTimes(1);
+    expect(leave).toHaveBeenCalledWith("table");
+  });
+
+  it("keeps the serve label legible outside the scaled buffer and follows the current snapshot", () => {
+    const { dialog, overlay, game, input } = match();
+    const label = dialog.querySelector(".pong-serve")!;
+    const serve = (serveIn: number) => overlay.render({ ...game, state: {
+      paddle1Y: 160, paddle2Y: 160, ballX: 300, ballY: 200, serveIn,
+    } });
+    expect(label.textContent).toBe("");
+    serve(1500);
+    expect(label.textContent).toBe("Serve in 2…");
+    const text = label.firstChild;
+    serve(1100);
+    expect(label.firstChild).toBe(text);
+    serve(850);
+    expect(label.textContent).toBe("Serve in 1…");
+    serve(0);
+    expect(label.textContent).toBe("");
+    serve(700);
+    overlay.render({ ...game, status: "gameover" });
+    expect(dialog.querySelector(".pong-serve")).toBeNull();
+    overlay.render(game);
+    expect(dialog.querySelector(".pong-serve")!.textContent).toBe("");
+    expect(input).not.toHaveBeenCalled();
+  });
+
+  it("scopes compact play to its court and clears it on result, waiting, type change and disposal", () => {
+    const { dialog, overlay, game, input, leave } = match();
+    overlay.render({ ...game, status: "gameover", winnerSessionId: "bob" });
+    expect(dialog.dataset.pong).toBe("gameover");
+    expect(dialog.querySelector(".game-over-title")).toBeTruthy();
+    overlay.render({ ...game, status: "waiting", state: null, player2: null });
+    expect(dialog.dataset.pong).toBe("waiting");
+    expect(dialog.querySelector(".p2")!.textContent).not.toContain("You");
+    expect(dialog.querySelector(".pong-canvas")).toBeNull();
+    overlay.render(tic(10, "alice"));
+    expect(dialog.hasAttribute("data-pong")).toBe(false);
+    expect(dialog.querySelector(".board-scoreboard")).toBeTruthy();
+    overlay.render(game);
+    overlay.destroy();
+    expect(dialog.hasAttribute("data-pong")).toBe(false);
+    expect(input).not.toHaveBeenCalled();
+    expect(leave).not.toHaveBeenCalled();
+  });
+});
