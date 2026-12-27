@@ -97,3 +97,69 @@ describe("MockCalendarAdapter — createMeeting validation + room assignment", (
     expect(meeting).toMatchObject({ roomName: "Meeting Room A", roomFloorId: "east" });
   });
 });
+
+describe("MockCalendarAdapter — local expiry", () => {
+  const input = { title: "Local", startsInMinutes: 0, durationMinutes: 1 };
+
+  it("treats all query times as read-only and forgets exact ends even if the clock goes back", () => {
+    const cal = new MockCalendarAdapter();
+    const first = cal.createMeeting(input, NOW);
+    const second = cal.createMeeting({ ...input, participantIds: ["a"] }, NOW);
+    const later = first.endTime + 30 * 24 * 60 * MIN;
+    expect(cal.getCurrentMeeting("a", later)).toBeNull();
+    expect(cal.activeMeetings(later)).toEqual([]);
+    expect(cal.getUpcomingMeetings("a", later)).toEqual([]);
+    cal.expire(first.endTime - 1);
+    expect(cal.getCurrentMeeting("a", NOW)).toBe(second);
+    expect(cal.activeMeetings(NOW)).toEqual([first, second]);
+
+    for (const t of [first.endTime, first.endTime, NOW]) cal.expire(t);
+    expect(cal["meetings"]).toEqual([]);
+    expect(cal.activeMeetings(NOW)).toEqual([]);
+    expect(cal.getCurrentMeeting("a", NOW)).toBeNull();
+    expect(cal.getUpcomingMeetings("a", NOW - 1)).toEqual([]);
+    expect(second).toMatchObject({ title: "Local", participantIds: ["a"], endTime: NOW + MIN });
+  });
+
+  it("keeps active, tied and future records in order across out-of-order ends", () => {
+    const cal = new MockCalendarAdapter();
+    const everyone = cal.createMeeting({ ...input, durationMinutes: 3 }, NOW);
+    const a = cal.createMeeting({ ...input, participantIds: ["a"], durationMinutes: 2 }, NOW);
+    const short = cal.createMeeting(input, NOW);
+    const b = cal.createMeeting({ ...input, participantIds: ["a"], durationMinutes: 2 }, NOW);
+    const future = cal.createMeeting({ ...input, startsInMinutes: 3 }, NOW);
+    cal.expire(short.endTime);
+    expect(cal.activeMeetings(NOW)).toEqual([everyone, a, b]);
+    expect(cal.getCurrentMeeting("a", short.endTime)).toBe(a);
+    expect(cal.getCurrentMeeting("b", short.endTime)).toBe(everyone);
+    expect(cal.getUpcomingMeetings("a", short.endTime)).toEqual([future]);
+    cal.expire(a.endTime);
+    expect(cal.getCurrentMeeting("a", NOW)).toBe(everyone);
+    cal.expire(everyone.endTime);
+    expect(cal.getCurrentMeeting("b", future.startTime)).toBe(future);
+    cal.expire(future.endTime);
+    expect(cal["meetings"]).toEqual([]);
+  });
+
+  it("cleans up on the next successful write without a running room or a background timer", () => {
+    const cal = new MockCalendarAdapter();
+    const receipt = cal.createMeeting(input, NOW);
+    const resumed = receipt.endTime + 30 * 24 * 60 * MIN;
+    const next = cal.createMeeting(input, resumed);
+    expect(cal.activeMeetings(NOW)).toEqual([]);
+    expect(cal.getCurrentMeeting("a", resumed)).toBe(next);
+    expect(receipt.id).not.toBe(next.id);
+    expect(new MockCalendarAdapter().activeMeetings(resumed)).toEqual([]);
+  });
+
+  it("skips full sweeps until an end is due and never prunes on a non-finite clock", () => {
+    const cal = new MockCalendarAdapter();
+    const receipt = cal.createMeeting(input, NOW);
+    let reads = 0;
+    Object.defineProperty(receipt, "endTime", { get: () => { reads++; return NOW + MIN; } });
+    for (const t of [NaN, Infinity, -Infinity, NOW, NOW + 1, NOW + MIN - 1]) cal.expire(t);
+    expect(reads).toBe(0);
+    cal.expire(NOW + MIN);
+    expect(cal["meetings"]).toEqual([]);
+  });
+});

@@ -130,6 +130,11 @@ Everything below is **built and working today** in the zero-config dev experienc
   addresses of online colleagues. The result reports the calendar outcome and
   any omitted guests. A created event does not confirm delivery. If a reply is
   lost, check the office and calendar before submitting again.
+- **Local meeting lifetime.** The server keeps its in-memory copy until the
+  first room tick or successful local scheduling write at or after the end time.
+  Rooms normally tick every three seconds, including when empty. With no running
+  room, cleanup waits for the next write or room tick. Calendar lookups never
+  delete meetings. Restarting clears local copies. External events are unaffected.
 - **Google Calendar integration.** Connect your calendar from the HUD; real meetings
   drive your status to `IN_MEETING` (source `CALENDAR`) and surface a Join link.
   Optional title-privacy mode shows "Busy" instead of event names.
