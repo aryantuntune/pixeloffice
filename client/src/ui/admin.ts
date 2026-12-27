@@ -365,10 +365,20 @@ export function createAdmin(parent: HTMLElement, options: AdminOptions) {
     const roomSel = document.createElement("select");
     let rooms: MeetingRoomOption[] = [];
     roomSel.disabled = true;
-    roomSel.add(new Option("Loading rooms…", ""));
 
-    const roomHint = document.createElement("span");
-    roomHint.className = "admin-status";
+    const roomFeedback = document.createElement("div");
+    roomFeedback.className = "admin-room-feedback";
+    const roomHint = statusLine();
+    roomHint.id = "meeting-room-feedback";
+    roomHint.tabIndex = -1;
+    roomSel.setAttribute("aria-describedby", roomHint.id);
+    const retryRooms = document.createElement("button");
+    retryRooms.type = "button";
+    retryRooms.className = "admin-refresh";
+    retryRooms.textContent = "Retry rooms";
+    retryRooms.hidden = true;
+    retryRooms.setAttribute("aria-describedby", roomHint.id);
+    roomFeedback.append(roomHint, retryRooms);
     const audience = createMeetingPicker(scope, options.store, manage);
 
     const submit = document.createElement("button");
@@ -378,16 +388,28 @@ export function createAdmin(parent: HTMLElement, options: AdminOptions) {
     submit.disabled = true;
 
     const status = statusLine();
+    function unavailable(message: string) {
+      roomSel.replaceChildren(new Option("Rooms unavailable", ""));
+      roomHint.className = "admin-status error";
+      roomHint.textContent = message;
+      retryRooms.hidden = false;
+      retryRooms.removeAttribute("aria-disabled");
+    }
+
     async function loadRooms(): Promise<void> {
+      if (!scope.current || !modal.open || retryRooms.getAttribute("aria-disabled") === "true") return;
+      // Keep the same focusable Retry button during a read. Only a successful
+      // response can retire it and enable scheduling on this form.
+      retryRooms.setAttribute("aria-disabled", "true");
+      roomSel.replaceChildren(new Option("Loading rooms…", ""));
+      roomHint.className = "admin-status";
+      roomHint.textContent = "You can keep editing while rooms load.";
+      const failed = "Could not load the current rooms.";
       try {
         const result = await scope.read<{ rooms: MeetingRoomOption[] }>("/api/meetings/rooms");
-        if (!result) return;
-        if (!result.ok) {
-          roomSel.replaceChildren(new Option("Rooms unavailable", ""));
-          status.className = "admin-status error";
-          status.textContent = result.error + " Reopen Meetings to retry.";
-          return;
-        }
+        if (!result || !scope.current || !modal.open) return;
+        if (!result.ok) return unavailable(result.error || failed);
+        if (!Array.isArray(result.data.rooms)) return unavailable(failed);
         rooms = result.data.rooms;
         roomHint.textContent = rooms.length
           ? "Automatic selection uses seat count. Rooms are shared and may be in use."
@@ -399,12 +421,17 @@ export function createAdmin(parent: HTMLElement, options: AdminOptions) {
         });
         roomSel.disabled = rooms.length === 0;
         submit.disabled = false;
+        const restoreFocus = document.activeElement === retryRooms;
+        retryRooms.hidden = true;
+        if (restoreFocus) (rooms.length ? roomSel : roomHint).focus();
       } catch {
-        roomSel.replaceChildren(new Option("Rooms unavailable", ""));
-        status.className = "admin-status error";
-        status.textContent = "Could not load the current rooms. Reopen Meetings to retry.";
+        if (scope.current && modal.open) unavailable(failed);
       }
     }
+    retryRooms.addEventListener("keydown", e => {
+      if (e.key === "Enter" && e.repeat && !e.isComposing) e.preventDefault();
+    });
+    retryRooms.addEventListener("click", () => { if (!retryRooms.hidden) void loadRooms(); });
     void loadRooms();
 
     form.append(
@@ -412,7 +439,7 @@ export function createAdmin(parent: HTMLElement, options: AdminOptions) {
       dateTimeWrap,
       field("Duration (minutes)", durationInput),
       field("Meeting room", roomSel),
-      roomHint,
+      roomFeedback,
       audience.root,
       submit,
     );
