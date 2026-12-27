@@ -57,12 +57,14 @@ it("ignores held activation only on outer buttons across a synchronous retry", (
 
 it("reveals only focused recovery controls even after a retired close and late reply", () => {
   const { dialog, done, panel, retry, api, fail, resize, disconnect } = fixture();
-  Object.defineProperties(panel, { clientHeight: { value: 120 }, clientWidth: { value: 300 } });
+  let height = 120;
+  Object.defineProperties(panel, { clientHeight: { get: () => height }, clientWidth: { value: 300 } });
   panel.getBoundingClientRect = () => new DOMRect(0, 90, 300, 120);
   retry.style.outlineWidth = "2px";
   retry.style.outlineOffset = "2px";
   retry.getBoundingClientRect = () => new DOMRect(90, 195 - panel.scrollTop, 70, 44);
   for (const id of [2, 3]) {
+    height = 128;
     retry.click();
     fail(id - 1);
     expect(document.activeElement).toBe(done);
@@ -73,9 +75,16 @@ it("reveals only focused recovery controls even after a retired close and late r
     panel.scrollTop = 0;
     panel.dispatchEvent(new Event("scroll"));
     expect(panel.scrollTop).toBe(0);
+    resize(); // Initial delivery for the current notice is not a resize.
+    expect(panel.scrollTop).toBe(0);
+    height = 120;
     resize();
     expect(panel.scrollTop).toBe(33);
+    panel.scrollTop = 0;
+    resize();
+    expect(panel.scrollTop).toBe(0);
     done.focus();
+    height = 110;
     panel.scrollTop = 0;
     resize();
     expect(panel.scrollTop).toBe(0);

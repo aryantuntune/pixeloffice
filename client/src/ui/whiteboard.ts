@@ -86,7 +86,15 @@ export function mountWhiteboard(parent: HTMLElement, deps: WhiteboardDeps): Whit
     if (dialog.open && active?.failed && !panel.hidden)
       revealFocusedControl(dialog, undefined, panel);
   };
-  const resize = window.ResizeObserver ? new ResizeObserver(revealRecovery) : undefined;
+  // The first delivery after observe() can follow a deliberate scroll.
+  // Focus already revealed this button. Only react to a new panel size.
+  let width = 0, height = 0;
+  const resize = window.ResizeObserver ? new ResizeObserver(() => {
+    if (panel.clientWidth === width && panel.clientHeight === height) return;
+    width = panel.clientWidth;
+    height = panel.clientHeight;
+    revealRecovery();
+  }) : undefined;
   panel.addEventListener("focusin", revealRecovery);
   const canvas = document.createElement("div");
   canvas.className = "wb-surface";
@@ -149,8 +157,11 @@ export function mountWhiteboard(parent: HTMLElement, deps: WhiteboardDeps): Whit
       retry.hidden = !problem;
       retry.textContent = copy ? "Reload shared board" : "Retry";
       if (problem) {
+        // The notice owns this initial reveal, including the focus ring.
+        (copy ? download : retry).focus({ preventScroll: true });
+        width = panel.clientWidth;
+        height = panel.clientHeight;
         resize?.observe(panel);
-        (copy ? download : retry).focus();
       }
     },
   };
