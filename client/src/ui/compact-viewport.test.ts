@@ -429,6 +429,61 @@ describe("compact viewport session ownership",()=>{
     expect(lock.mock.calls).toEqual([[true],[false]]);
   });
 
+  it.each(["pointerup", "pointercancel", "pointerenter"])(
+    "rechecks a retired nested focus target after %s without a layout pass", async event => {
+      const { notice, dismiss, join, invitation, lock, resize, settled } = await withDismissibleWarning();
+      join.focus();
+      await vi.waitFor(() => expect(notice.style.top).not.toBe(""));
+      const position = notice.style.cssText, play = currentPlay();
+      const matches = hud.matches.bind(hud);
+      const held = vi.spyOn(hud,"matches").mockImplementation(s => s === ":active" || matches(s));
+      try {
+        // Only the nested owner goes away. No resize, HUD mutation or
+        // independent layout should mask a lost focus-only update.
+        join.remove();
+        await Promise.resolve();
+        await new Promise(resolve => requestAnimationFrame(resolve));
+        expect(notice.style.cssText).toBe(position);
+      } finally {
+        held.mockRestore();
+      }
+      (event === "pointerenter" ? hud : invitation).dispatchEvent(new Event(event, {bubbles:true}));
+      await vi.waitFor(() => expect(notice.style.top).toBe(""));
+      expect(notice.hidden || dismiss.hidden).toBe(false);
+      expect(document.activeElement).toBe(document.body);
+      expect(currentPlay()).toEqual(play);
+      expect(lock.mock.calls).toEqual([[true]]);
+      expect(resize).not.toHaveBeenCalled();
+      expect(settled).not.toHaveBeenCalled();
+    },
+  );
+
+  it("keeps a deferred layout ahead of nested focus retirement and resumes only once", async () => {
+    const { notice, join, settled, resize } = await withDismissibleWarning();
+    join.focus();
+    await vi.waitFor(() => expect(notice.style.top).not.toBe(""));
+    const position = notice.style.cssText;
+    const matches = hud.matches.bind(hud);
+    const held = vi.spyOn(hud,"matches").mockImplementation(s => s === ":active" || matches(s));
+    try {
+      dimensionsLike(320,240);
+      await vi.waitFor(() => expect(settled).toHaveBeenCalled());
+      join.remove();
+      await Promise.resolve();
+      await new Promise(resolve => requestAnimationFrame(resolve));
+      expect(notice.style.cssText).toBe(position);
+    } finally {
+      held.mockRestore();
+    }
+    settled.mockClear();
+    hud.dispatchEvent(new Event("pointerup"));
+    hud.dispatchEvent(new Event("pointerenter"));
+    await vi.waitFor(() => expect(notice.style.top).toBe(""));
+    await new Promise(resolve => requestAnimationFrame(resolve));
+    expect(settled).toHaveBeenCalledTimes(1);
+    expect(resize).not.toHaveBeenCalled();
+  });
+
   it("defers a resize during a pointer press without treating a text field as keyboard focus", async () => {
     const { notice, dismiss, settled } = await withDismissibleWarning();
     const input = document.createElement("input");

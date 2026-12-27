@@ -110,7 +110,9 @@ export function mountCompactViewport(hud: HTMLElement, game: HTMLElement, option
   const focusRemoval = new MutationObserver(() => {
     if (!hud.contains(document.activeElement)) schedule("focus");
   });
-  let dismissed = false, pointerFocus = false, warningDeferred = false;
+  type WarningUpdate = "layout" | "focus";
+  let warningDeferred: WarningUpdate | undefined;
+  let dismissed = false, pointerFocus = false;
   const dismiss = document.createElement("button");
   dismiss.type = "button";
   dismiss.textContent = "Dismiss warning";
@@ -118,6 +120,7 @@ export function mountCompactViewport(hud: HTMLElement, game: HTMLElement, option
   dismiss.addEventListener("click", () => {
     if (destroyed || notice.hidden || dismiss.hidden) return;
     dismissed = true;
+    warningDeferred = undefined;
     focusRemoval.disconnect();
     notice.hidden = true;
     focusEye();
@@ -144,7 +147,7 @@ export function mountCompactViewport(hud: HTMLElement, game: HTMLElement, option
     if (hide && document.activeElement === dismiss) focusEye();
     if (hide) {
       focusRemoval.disconnect();
-      warningDeferred = false;
+      warningDeferred = undefined;
     }
     notice.hidden = hide;
     const desired = !!tools?.open || compact && (rectWidth(view) <= 0 || rectHeight(view) <= 0 || tight || overlay);
@@ -177,9 +180,17 @@ export function mountCompactViewport(hud: HTMLElement, game: HTMLElement, option
   // When no slot clears every control, give the keyboard target room
   // alongside the two HUD recovery buttons. Only the notice moves.
   function fitWarningToFocus(region: PlayRect) {
+    if (notice.hidden || dismiss.hidden) return;
+    // A nested target can disappear without a resize while a press is
+    // held. Recheck the current owner on release, preserving any full fit.
+    if (hud.matches(":active")) {
+      warningDeferred ??= "focus";
+      return;
+    }
+    warningDeferred = undefined;
     focusRemoval.disconnect();
     const target = document.activeElement;
-    if (notice.hidden || dismiss.hidden || target === dismiss || hud.matches(":active")) return;
+    if (target === dismiss) return;
     centerWarning();
     if (pointerFocus || !(target instanceof HTMLElement) || !hud.contains(target) ||
         target.closest("dialog,[hidden]") || !target.matches(":focus-visible")) return;
@@ -214,7 +225,7 @@ export function mountCompactViewport(hud: HTMLElement, game: HTMLElement, option
     if (notice.hidden) return;
     // A resize or observation can arrive between press and release. Leave
     // the dismissible notice alone until the original target is released.
-    warningDeferred = !dismiss.hidden && hud.matches(":active");
+    warningDeferred = !dismiss.hidden && hud.matches(":active") ? "layout" : undefined;
     if (warningDeferred) return;
     focusRemoval.disconnect();
     // Recheck the default centered text against every visible control.
@@ -363,9 +374,9 @@ export function mountCompactViewport(hud: HTMLElement, game: HTMLElement, option
   // A full layout takes precedence over a focus-only frame. The latter
   // must not hide Dismiss for measurement or touch the camera and menus.
   let layoutPending = false;
-  function schedule(reason: "layout" | "focus" = "layout") {
+  function schedule(reason: WarningUpdate = "layout") {
     if (destroyed) return;
-    if (reason === "layout") layoutPending = true;
+    if (reason === "layout" || warningDeferred === "layout") layoutPending = true;
     if (frame) return;
     frame = window.requestAnimationFrame(() => {
       frame = 0;
@@ -383,10 +394,10 @@ export function mountCompactViewport(hud: HTMLElement, game: HTMLElement, option
     const fallback = !notice.hidden && !dismiss.hidden;
     const pressed = fallback && hud.matches(":active");
     pointerFocus = pressed && event.type === "focusin";
-    if (fallback && !pressed) schedule(warningDeferred ? "layout" : "focus");
+    if (fallback && !pressed) schedule("focus");
   }
   function resumeWarning() {
-    if (warningDeferred) schedule();
+    if (warningDeferred) schedule(warningDeferred);
   }
   // Re-entry also covers a release outside the HUD.
   hud.addEventListener("pointerenter", resumeWarning);
