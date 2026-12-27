@@ -2,6 +2,7 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { StudioDocument, withCollision } from "./document";
 import { openFloors } from "./floor-dialog";
+import * as desks from "./desks";
 import { addFloor, blankOffice } from "./floor-edits";
 import { LAYOUT_LIMITS } from "@pixeloffice/shared";
 
@@ -61,6 +62,78 @@ function editor(overBudget = false) {
   }
   return { doc, dialog, apply, status, alert, submit, width, height, change, directSubmit };
 }
+
+it("counts only on expansion of the working layout and leaves unapplied Office fields alone", () => {
+  const scan = vi.spyOn(desks, "deskPlan");
+  try {
+    const { dialog, doc, apply } = editor();
+    const before = doc.export();
+    const tab = (name: string) => Array.from(dialog.querySelectorAll(".ms-floor-nav button"))
+      .find(b => b.textContent === name) as HTMLButtonElement;
+    expect(dialog.querySelector("details")).toBeNull();
+    tab("Office").click();
+    const summary = dialog.querySelector("summary")!;
+    expect(summary.textContent).toContain("Planned usable desk seats");
+    const details = summary.parentElement as HTMLDetailsElement;
+    expect(details.closest("form")).toBeNull();
+    expect(details.open).toBe(false);
+    const form = dialog.querySelector("form")!;
+    const name = form.querySelector("input")!;
+    name.value = "Still editing";
+    name.dispatchEvent(new Event("input", { bubbles: true }));
+    expect(scan).not.toHaveBeenCalled();
+    const submit = vi.fn();
+    form.addEventListener("submit", submit);
+    const toggle = (open: boolean) => {
+      details.open = open;
+      details.dispatchEvent(new Event("toggle"));
+    };
+    summary.focus();
+    toggle(true);
+    expect(document.activeElement).toBe(summary);
+    expect(details.textContent).toContain("Working layout");
+    expect(details.textContent).toContain("0 seats");
+    expect(details.textContent).toContain("0 · Ground");
+    expect(details.querySelector("button, input, select, form")).toBeNull();
+    toggle(false);
+    toggle(true);
+    expect(scan).toHaveBeenCalledOnce();
+    expect(submit).not.toHaveBeenCalled();
+    expect(apply).not.toHaveBeenCalled();
+    expect(name.value).toBe("Still editing");
+    expect(doc.export()).toEqual(before);
+    expect(doc.canUndo).toBe(false);
+    const confirm = vi.fn(() => false);
+    vi.stubGlobal("confirm", confirm);
+    tab("Floors").click();
+    expect(confirm).toHaveBeenCalledOnce();
+    expect(name.isConnected).toBe(true);
+  } finally {
+    scan.mockRestore();
+  }
+});
+
+it("ignores a queued disclosure event from a retired Office page", () => {
+  const { dialog } = editor();
+  const scan = vi.spyOn(desks, "deskPlan");
+  try {
+    const tab = (name: string) => (Array.from(dialog.querySelectorAll("button"))
+      .find(b => b.textContent === name) as HTMLButtonElement).click();
+    tab("Office");
+    const old = dialog.querySelector("details")!;
+    tab("Floors");
+    tab("Office");
+    old.open = true;
+    old.dispatchEvent(new Event("toggle"));
+    const current = dialog.querySelector("details")!;
+    dialog.close();
+    current.open = true;
+    current.dispatchEvent(new Event("toggle"));
+    expect(scan).not.toHaveBeenCalled();
+  } finally {
+    scan.mockRestore();
+  }
+});
 
 it("explains the inaccessible department before Apply and rejects direct submission without changing the draft", () => {
   const { doc, dialog, apply, status, alert, submit, width, height, change, directSubmit } = editor();

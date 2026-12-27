@@ -1,5 +1,5 @@
 import {
-  BuildingParseError, buildDefaultBuilding, LAYOUT_LIMITS, entryFloor, floorById, type BuildingJSON, type Floor,
+  BuildingParseError, buildDefaultBuilding, DEPARTMENTS, LAYOUT_LIMITS, entryFloor, floorById, type BuildingJSON, type Floor,
 } from "@pixeloffice/shared";
 import {
   addFloor, blankOffice, linksTo, officeSettings, orderedFloors, proposeFloorSize, removeFloor, updateFloor,
@@ -7,8 +7,9 @@ import {
 } from "./floor-edits";
 import type { LinkOptions } from "./floor-link";
 import { freshId } from "./document";
+import { deskPlan, type SeatSummary } from "./desks";
 import { button, element } from "./inspector";
-import { watchControlVisibility } from "../ui/control-visibility";
+import { revealFocusedControl, watchControlVisibility } from "../ui/control-visibility";
 import { dimension, field, row } from "./form";
 
 interface Actions {
@@ -22,6 +23,25 @@ type Page = "floor" | "links" | "office" | "new" | "add" | "copy";
 
 function quantity(count: number, singular: string) {
   return count + " " + singular + (count === 1 ? "" : "s");
+}
+
+function seatRow(name: string, summary: SeatSummary, conflict: string) {
+  const section = element("section");
+  const title = element("h3", name + " ");
+  title.append(element("span", quantity(summary.total, "seat")));
+  section.append(title);
+  if (!summary.teams) {
+    section.append(element("p", conflict));
+  } else if (summary.total) {
+    const teams = element("dl");
+    for (const team of DEPARTMENTS) {
+      const pair = element("div");
+      pair.append(element("dt", team), element("dd", String(summary.teams[team])));
+      teams.append(pair);
+    }
+    section.append(teams);
+  }
+  return section;
 }
 
 function textField(value: string): HTMLInputElement {
@@ -69,6 +89,7 @@ export function openFloors(
   error.setAttribute("role", "alert");
   dialog.append(heading, nav, body, error);
   const floors = plan ? orderedFloors(plan) : [];
+  let seats: ReturnType<typeof deskPlan> | undefined;
   let floor = active;
   let page: Page = plan ? "floor" : "new";
   let changed = false;
@@ -184,7 +205,27 @@ export function openFloors(
   }
 
   function settings(plan: BuildingJSON, selected: Floor) {
+    const details = element("details");
+    details.className = "ms-desk-plan";
+    details.append(element("summary", "Planned usable desk seats"));
+    details.ontoggle = () => {
+      if (!details.open || !parent.open || !dialog.open || !details.isConnected || !body.contains(details)) return;
+      details.ontoggle = null;
+      // Every settings page in this dialog belongs to one captured working plan.
+      seats ??= deskPlan(floors);
+      details.append(seatRow("Working layout", seats, "Team totals unavailable. Check the floors marked below."));
+      for (const level of seats.floors) {
+        details.append(seatRow(level.index + " · " + level.name, level,
+          "Team counts unavailable. More than one record claims a desk or seat."));
+      }
+      details.append(element("p", "Teams come from desk settings. Each seat needs a path from its floor’s starting point. " +
+        "Use Layout checks for routes between floors. Occupancy and building capacity are outside this estimate."));
+    };
+    body.append(details);
+
     const office = textField(plan.name);
+    // After the report, WebKit can leave part of this field outside a short dialog.
+    office.addEventListener("focus", () => revealFocusedControl(dialog));
     const entry = chooseFloor(floors, entryFloor(plan) ?? undefined);
     if (!entryFloor(plan)) entry.selectedIndex = -1;
     entry.required = true;
