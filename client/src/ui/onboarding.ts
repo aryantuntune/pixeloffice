@@ -1,4 +1,5 @@
-import { rectHeight, rectWidth, safePlayRect } from "../office-viewport";
+import { intersectRect, rectHeight, rectWidth, safePlayRect, type PlayRect } from "../office-viewport";
+import { visualRect } from "./compact-viewport";
 
 const SEEN_KEY = "pixeloffice.onboarding.seen";
 
@@ -28,6 +29,51 @@ const STEPS: Step[] = [
     body: "Open Team to find breaks and events. Choose Join to visit one.",
   },
 ];
+
+/** Require a whole heading or button. For a scrollable list we only need
+ * enough of it on screen to show meaningful content. */
+function visibleAnchor(element: HTMLElement | null, view: PlayRect | null, allowClippedList = false) {
+  if (!element || !view || element.closest("[hidden], [inert]")) return;
+  const bounds = element.getBoundingClientRect();
+  const box = intersectRect(bounds, view);
+  if (!box || bounds.left < view.left || bounds.right > view.right) return;
+  if (allowClippedList) {
+    if (rectHeight(box) < 56) return; // Avoid targeting a sliver of a scrolled card.
+  } else if (bounds.top < view.top || bounds.bottom > view.bottom) return;
+  const style = getComputedStyle(element);
+  if (style.visibility !== "visible" || style.display === "none" || style.opacity === "0") return;
+  // A current overlay, e.g. an invitation, can cover an otherwise usable anchor.
+  const doc = element.ownerDocument;
+  if (doc.elementFromPoint && !element.contains(doc.elementFromPoint(
+    box.left + rectWidth(box) / 2, box.top + rectHeight(box) / 2,
+  ))) return;
+  return box;
+}
+
+function teamStep(parent: HTMLElement, view: PlayRect, step: Step) {
+  const team = parent.querySelector<HTMLElement>(step.anchor);
+  const drawer = parent.querySelector<HTMLElement>(".hud-sidebar");
+  const open = team?.getAttribute("aria-expanded") === "true";
+  const empty = !!drawer?.querySelector(".hud-events .hud-empty");
+  if (open && drawer && !drawer.classList.contains("collapsed")) {
+    const clip = intersectRect(drawer.getBoundingClientRect(), view);
+    const heading = visibleAnchor(drawer.querySelector(".hud-events > .hud-panel-title"), clip);
+    // The heading can scroll out while several cards remain in full view.
+    const box = heading ?? visibleAnchor(drawer.querySelector(".hud-events > .hud-panel-body"), clip, true);
+    if (box) return {
+      box, spot: heading ? "events" : "cards",
+      body: empty
+        ? "No events right now. New breaks and events will appear here."
+        : "Join takes you to an event. Leave ends your participation.",
+    };
+  }
+  const box = visibleAnchor(team, view);
+  let body = step.body;
+  if (!box) body = "Team lists breaks and events under Happening now.";
+  else if (open) body = "Look for Happening now in Team to find breaks and events.";
+  else if (empty) body = "Open Team to see breaks and events when they’re available.";
+  return { box, spot: box ? "team" : "none", body };
+}
 
 function hasSeen(): boolean {
   try {
@@ -94,8 +140,7 @@ export function mountOnboarding(parent: HTMLElement): OnboardingHandle {
   let pending: number | undefined;
   let stepIndex = 0;
 
-  // Fit after the HUD settles, including late updates. The Team button
-  // stays visible even if its Events panel is collapsed or scrolled away.
+  // Refit the current step after HUD updates without opening or scrolling any panel.
   function fit() {
     if (!active || destroyed) return;
     const controls = [
@@ -110,24 +155,30 @@ export function mountOnboarding(parent: HTMLElement): OnboardingHandle {
       const box = el.getBoundingClientRect();
       return box.width && box.height ? [box] : [];
     });
-    const safe = safePlayRect(region, occupied, 148, 8);
+    const view = intersectRect(region, visualRect());
+    const safe = view && safePlayRect(view, occupied, 148, 8);
     const step = STEPS[stepIndex];
-    const anchor = step.anchor === "canvas" ? null : parent.querySelector<HTMLElement>(step.anchor);
-    const button = anchor?.getBoundingClientRect();
     const hidden = parent.classList.contains("hud-hidden") || parent.classList.contains("chat-paused");
-    if (hidden || !safe || rectWidth(safe) < 170 || rectHeight(safe) < 98) {
+    if (hidden || !view || !safe || rectWidth(safe) < 170 || rectHeight(safe) < 98) {
       // Leave room for controls and urgent notices. Resume the same step
       // when space returns. Only Skip and Done persist completion.
       if (!overlay.hidden) overlay.hidden = true;
       return;
     }
     if (overlay.hidden) overlay.hidden = false;
+    const { box: button, spot, body } = step.name === "team" ? teamStep(parent, view, step) : {
+      box: step.anchor === "canvas" ? undefined : visibleAnchor(parent.querySelector<HTMLElement>(step.anchor), view),
+      spot: step.name,
+      body: step.body,
+    };
+    if (overlay.dataset.spot !== spot) overlay.dataset.spot = spot;
+    if (bodyEl.textContent !== body) bodyEl.textContent = body;
     const width = Math.min(288, rectWidth(safe) - 8);
     callout.style.width = width + "px";
     callout.style.maxHeight = (rectHeight(safe) - 8) + "px";
     const height = callout.offsetHeight;
-    const x = button?.width ? button.right - width : (safe.left + safe.right - width) / 2;
-    const y = button?.width ? button.bottom + 12 : safe.top + 16;
+    const x = button ? button.right - width : (safe.left + safe.right - width) / 2;
+    const y = button ? button.bottom + 12 : safe.top + 16;
     const left = Math.max(safe.left + 4, Math.min(x, safe.right - width - 4));
     const top = Math.max(safe.top + 4, Math.min(y, safe.bottom - height - 4));
     callout.style.left = (left - region.left) + "px";
@@ -138,7 +189,6 @@ export function mountOnboarding(parent: HTMLElement): OnboardingHandle {
     const step = STEPS[stepIndex];
     overlay.dataset.step = step.name;
     titleEl.textContent = step.title;
-    bodyEl.textContent = step.body;
     nextBtn.textContent = stepIndex === STEPS.length - 1 ? "Done" : "Next";
     stepDots.textContent = (stepIndex + 1) + " of " + STEPS.length;
     callout.scrollTop = 0;

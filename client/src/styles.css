@@ -4279,10 +4279,20 @@ body.reduced-motion *::after {
 .onboard-next:hover { background: var(--po-deep); }
 .onboard-btns button:focus-visible,
 #hud-root:has(.onboard-overlay[data-step="status"]:not([hidden])) .hud-status-pill:not(:focus-visible),
-#hud-root:has(.onboard-overlay[data-step="team"]:not([hidden])) .hud-sidebar-toggle:not(:focus-visible) {
+#hud-root:has(.onboard-overlay[data-spot="team"]:not([hidden])) .hud-sidebar-toggle:not(:focus-visible) {
   outline: 2px solid var(--po-evergreen);
   outline-offset: 2px;
   box-shadow: 0 0 0 5px var(--po-paper);
+}
+
+#hud-root:has(.onboard-overlay[data-spot="events"]:not([hidden])) .hud-events > .hud-panel-title:not(:focus-visible) {
+  color: var(--po-deep);
+  background: var(--po-moss);
+  box-shadow: 0 0 0 3px var(--po-moss);
+}
+
+#hud-root:has(.onboard-overlay[data-spot="cards"]:not([hidden])) .hud-events > .hud-panel-body {
+  background: var(--po-moss);
 }
 
 /* ----------------- OPT-IN floor sync (Settings + badges) ---------------- */

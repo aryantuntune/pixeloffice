@@ -64,6 +64,101 @@ describe("office tour", () => {
     expect(find(".onboard-next").textContent).toBe("Done");
   });
 
+  function showTeam() {
+    const panel = document.createElement("div");
+    panel.className = "hud-sidebar";
+    const events = find(".hud-events");
+    events.hidden = false;
+    events.innerHTML = '<h2 class="hud-panel-title">Happening now</h2><div class="hud-empty">No events</div>';
+    hud.append(panel);
+    panel.append(events);
+    find(".hud-sidebar-toggle").setAttribute("aria-expanded", "true");
+    box(hud, 30, 10, 900, 690);
+    box(panel, 700, 72, 220, 322);
+    box(find(".hud-panel-title"), 714, 324, 120, 18);
+    guide.start();
+    find(".onboard-next").click();
+    find(".onboard-next").click();
+    return panel;
+  }
+
+  it("points to visible events when Team is open and never offers an empty Join", () => {
+    const panel = showTeam();
+    const spot = () => find(".onboard-overlay").dataset.spot;
+    const body = find(".onboard-body");
+    const done = find(".onboard-next");
+    done.focus();
+    expect(spot()).toBe("events");
+    expect(body.textContent).toMatch(/no events/i);
+    expect(body.textContent).not.toMatch(/Open Team|Join/);
+    find(".hud-empty").replaceWith(document.createElement("div"));
+    guide.fit();
+    expect(body.textContent).toContain("Join");
+    expect(body.textContent).not.toContain("Open Team");
+    expect(document.activeElement).toBe(done);
+    expect(panel.scrollTop).toBe(0);
+    expect(panel.hidden).toBe(false);
+  });
+
+  it("uses a visible fallback when the heading is clipped and updates on drawer changes", () => {
+    const panel = showTeam();
+    const title = find(".hud-panel-title");
+    const trigger = find(".hud-sidebar-toggle");
+    const spot = () => find(".onboard-overlay").dataset.spot;
+    box(title, 714, 388, 120, 18);
+    guide.fit();
+    expect(spot()).toBe("team");
+    expect(find(".onboard-body").textContent).not.toContain("Open Team");
+    box(title, 714, 330, 120, 18);
+    guide.fit();
+    expect(spot()).toBe("events");
+    panel.hidden = true;
+    trigger.setAttribute("aria-expanded", "false");
+    guide.fit();
+    expect(spot()).toBe("team");
+    expect(find(".onboard-body").textContent).toContain("Open Team");
+    box(trigger, 1100, 10, 60, 44);
+    guide.fit();
+    expect(spot()).toBe("none");
+    expect(find(".onboard-body").textContent).not.toContain("Open Team");
+    expect(panel.hidden).toBe(true);
+  });
+
+  it("keeps visible cards as the target when only their heading has scrolled out", () => {
+    showTeam();
+    box(find(".hud-panel-title"), 714, -60, 120, 18);
+    find(".hud-empty").remove();
+    const cards = find(".hud-events").appendChild(document.createElement("div"));
+    cards.className = "hud-panel-body";
+    box(cards, 700, -30, 220, 490);
+    guide.fit();
+    expect(find(".onboard-overlay").dataset.spot).toBe("cards");
+    expect(find(".onboard-body").textContent).toContain("Join");
+    box(cards, 700, 380, 220, 490);
+    guide.fit();
+    expect(find(".onboard-overlay").dataset.spot).toBe("team");
+  });
+
+  it("fits inside the visual viewport and suspends at zero height without completing", () => {
+    showTeam();
+    try {
+      vi.stubGlobal("visualViewport", { offsetLeft: 140, offsetTop: 90, width: 440, height: 356 });
+      guide.fit();
+      const card = find(".onboard-callout");
+      expect(find(".onboard-overlay").dataset.spot).toBe("none");
+      expect(parseFloat(card.style.left)).toBeGreaterThanOrEqual(110);
+      expect(parseFloat(card.style.top)).toBeGreaterThanOrEqual(80);
+      vi.stubGlobal("visualViewport", { offsetLeft: 0, offsetTop: 0, width: 390, height: 0 });
+      guide.fit();
+      expect(find(".onboard-overlay").hidden).toBe(true);
+      expect(localStorage.getItem(seen)).toBeNull();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    guide.fit();
+    expect(find(".onboard-overlay").dataset.spot).toBe("events");
+  });
+
   it("does not reopen after Skip, or retain a pending session timer after teardown", () => {
     guide.start();
     const skip = find(".onboard-skip");

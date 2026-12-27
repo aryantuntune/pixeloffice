@@ -326,7 +326,7 @@ export function mountCompactViewport(hud: HTMLElement, game: HTMLElement, option
     schedule();
   });
   function observeControls() {
-    const current = new Set(Array.from(hud.querySelectorAll<HTMLElement>(controls + "," + compactPopovers + "," + transientPanels + ",.onboard-overlay")));
+    const current = new Set(Array.from(hud.querySelectorAll<HTMLElement>(controls + "," + compactPopovers + "," + transientPanels + ",.onboard-overlay,.hud-events")));
     for (const el of watched) if (!current.has(el)) {
       resize.unobserve(el);
       watched.delete(el);
@@ -358,6 +358,12 @@ export function mountCompactViewport(hud: HTMLElement, game: HTMLElement, option
   function panelSettled(event: Event) {
     if (watched.has(event.target as HTMLElement)) schedule();
   }
+  // Scrolling inside Team changes the visible tour target without resizing the panel.
+  function teamScroll(event: Event) {
+    if (event.target instanceof Element && event.target.matches(".hud-sidebar") &&
+        hud.querySelector('.onboard-overlay[data-step="team"]:not([hidden])')) schedule();
+  }
+  hud.addEventListener("scroll", teamScroll, true);
   hud.addEventListener("transitionend", panelSettled);
   hud.addEventListener("animationend", panelSettled);
   function lockAfterClick() {
@@ -377,6 +383,7 @@ export function mountCompactViewport(hud: HTMLElement, game: HTMLElement, option
       viewport?.removeEventListener("resize",changeViewport);
       viewport?.removeEventListener("scroll",changeViewport);
       hud.removeEventListener("click",lockAfterClick);
+      hud.removeEventListener("scroll", teamScroll, true);
       hud.removeEventListener("transitionend", panelSettled);
       hud.removeEventListener("animationend", panelSettled);
       options.onLabelObstacles?.([]);
