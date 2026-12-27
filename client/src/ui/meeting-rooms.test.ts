@@ -137,3 +137,79 @@ it("leaves focus with someone typing and ignores retired actions and late result
   expect(send).toHaveBeenCalledTimes(4);
   admin.destroy();
 });
+
+// Model only the scrollport and the browser's post-Tab geometry. Native
+// segment ordering and painting are checked in real browsers.
+function focusFixture() {
+  const frames = new Map<number, FrameRequestCallback>();
+  let id = 0;
+  vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => { frames.set(++id, cb); return id; });
+  vi.stubGlobal("cancelAnimationFrame", (key: number) => frames.delete(key));
+  const { admin, dialog, open, button } = setup(true);
+  const { title, form } = open();
+  const panel = form.closest<HTMLElement>(".admin-panel")!;
+  const date = form.querySelector<HTMLInputElement>('[type="date"]')!;
+  const time = form.querySelector<HTMLInputElement>('[type="time"]')!;
+  Object.defineProperties(panel, { clientHeight: { value: 100 }, clientWidth: { value: 286 } });
+  panel.getBoundingClientRect = () => new DOMRect(0, 80, 286, 100);
+  for (const field of [date, time]) {
+    field.style.outlineWidth = "2px";
+    field.style.outlineOffset = "2px";
+    field.getBoundingClientRect = () => new DOMRect(14, 130 - panel.scrollTop, 120, 40);
+  }
+  function paint() {
+    const callbacks = [...frames.values()];
+    frames.clear();
+    for (const cb of callbacks) cb(0);
+  }
+  const tab = () => time.dispatchEvent(new KeyboardEvent("keydown", {
+    key: "Tab", shiftKey: true, cancelable: true, bubbles: true,
+  }));
+  return { panel, dialog, admin, date, time, title, button, open, frames, paint, tab };
+}
+
+it("reveals only the missing meeting field edge after native focus and same-field Tab", () => {
+  const { panel, admin, time, tab, paint, frames } = focusFixture();
+  const value = time.value;
+  time.focus();
+  panel.scrollTop = 55;
+  paint();
+  expect(panel.scrollTop).toBe(46);
+  panel.scrollTop = 60;
+  time.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true }));
+  time.dispatchEvent(new Event("input", { bubbles: true }));
+  panel.dispatchEvent(new Event("scroll"));
+  paint();
+  expect(panel.scrollTop).toBe(60);
+  expect(tab()).toBe(true);
+  expect(tab()).toBe(true);
+  expect(frames.size).toBe(1);
+  expect(panel.scrollTop).toBe(60);
+  paint();
+  expect(panel.scrollTop).toBe(46);
+  expect(document.activeElement).toBe(time);
+  expect(time.value).toBe(value);
+  admin.destroy();
+});
+
+it("drops a pending reveal when focus leaves and cancels it on tab change, close and teardown", () => {
+  const { panel, dialog, date, title, button, admin, frames, paint, open } = focusFixture();
+  panel.scrollTop = 60;
+  date.focus();
+  expect(frames.size).toBe(1);
+  title.focus();
+  paint();
+  expect(panel.scrollTop).toBe(60);
+  date.focus();
+  button("Events").click();
+  expect(frames.size).toBe(0);
+  button("Meetings").click();
+  dialog.querySelector<HTMLInputElement>('[type="time"]')!.focus();
+  expect(frames.size).toBe(1);
+  dialog.querySelector<HTMLButtonElement>(".admin-close")!.click();
+  expect(frames.size).toBe(0);
+  open().form.querySelector<HTMLInputElement>('[type="date"]')!.focus();
+  expect(frames.size).toBe(1);
+  admin.destroy();
+  expect(frames.size).toBe(0);
+});

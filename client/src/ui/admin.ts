@@ -8,6 +8,7 @@ import {
 import { AdminPanel, type AdminSession } from "../admin-session";
 import { meetingConfirmation } from "../meeting-audience";
 import { createMeetingPicker } from "./meeting-picker";
+import { revealFocusedControl } from "./control-visibility";
 import { EVENT_DISPLAY } from "./event-display";
 import type { Store } from "./state";
 import { readHideNpcs } from "./settings";
@@ -354,7 +355,33 @@ export function createAdmin(parent: HTMLElement, options: AdminOptions) {
       checkStart(true);
     }
 
+    // Native Tab can move between segments inside one input without
+    // focusing its host again. Let the browser finish scrolling first.
+    const hasStartFocus = () => scope.current && modal.open && form.isConnected &&
+      (document.activeElement === dateInput || document.activeElement === timeInput);
+    let revealFrame: number | undefined;
+    function scheduleReveal() {
+      if (revealFrame !== undefined || !hasStartFocus()) return;
+      revealFrame = requestAnimationFrame(() => {
+        revealFrame = undefined;
+        if (hasStartFocus()) revealFocusedControl(modal, undefined, panel);
+      });
+    }
+    const viewport = window.visualViewport;
+    const resize = window.ResizeObserver ? new ResizeObserver(scheduleReveal) : undefined;
+    resize?.observe(panel);
+    viewport?.addEventListener("resize", scheduleReveal);
+    scope.signal.addEventListener("abort", () => {
+      resize?.disconnect();
+      viewport?.removeEventListener("resize", scheduleReveal);
+      if (revealFrame !== undefined) cancelAnimationFrame(revealFrame);
+    }, { once: true });
+
     for (const input of [dateInput, timeInput]) {
+      input.addEventListener("focus", scheduleReveal);
+      input.addEventListener("keydown", event => {
+        if (event.key === "Tab" && !event.defaultPrevented) scheduleReveal();
+      });
       input.required = true;
       input.setAttribute("aria-describedby", feedback.id);
       input.addEventListener("input", onEdit);

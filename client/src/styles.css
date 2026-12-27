@@ -2271,6 +2271,7 @@ body.studio-route #hud-root {
 }
 
 .admin-datetime-picker input {
+  scroll-margin-block: 6px;
   width: 100%;
   min-width: 0;
   color-scheme: dark;
