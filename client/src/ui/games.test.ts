@@ -62,6 +62,184 @@ function fixture(self = "alice") {
   return { origin, outside, input, leave, overlay, dialog, cells, status, header };
 }
 
+describe("Pong keyboard ownership", () => {
+  function court() {
+    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
+    vi.stubGlobal("requestAnimationFrame", vi.fn(() => 1));
+    vi.stubGlobal("cancelAnimationFrame", vi.fn());
+    const f = fixture();
+    const game: ActiveGame = { id: "pong", type: "ping-pong", player1: alice, player2: bob,
+      score1: 0, score2: 0, winnerSessionId: null, status: "playing", turnId: 2,
+      state: { ballX: 320, ballY: 200, paddle1Y: 160, paddle2Y: 160 } };
+    const render = (changes: Partial<ActiveGame> = {}) => f.overlay.render({ ...game, ...changes });
+    const key = (kind: string, key: string, extra: KeyboardEventInit = {}) =>
+      document.activeElement!.dispatchEvent(new KeyboardEvent(kind, { bubbles: true, cancelable: true, key, ...extra }));
+    return { ...f, render,
+      down: (k: string, extra?: KeyboardEventInit) => key("keydown", k, extra),
+      up: (k: string, extra?: KeyboardEventInit) => key("keyup", k, extra),
+      directions: () => f.input.mock.calls.map(([_, command]) => command.dir),
+    };
+  }
+
+  it("requires a new press across waiting, a new game, a new opponent or a seat swap", () => {
+    const f = court();
+    f.render({ turnId: 1, status: "waiting", player2: null, state: null });
+    f.down("ArrowUp");
+    f.render();
+    f.down("ArrowUp", { repeat: true });
+    f.up("ArrowUp");
+    expect(f.input).not.toHaveBeenCalled();
+    for (const state of [{}, { turnId: 3 }, { turnId: 3, id: "other" },
+      { turnId: 3, id: "other", player2: { ...bob, sessionId: "next" } },
+      { turnId: 3, id: "other", player1: bob, player2: alice }]) {
+      f.render(state);
+      const count = f.input.mock.calls.length;
+      f.down("w", { repeat: true });
+      f.up("w");
+      expect(f.input).toHaveBeenCalledTimes(count);
+      f.down("w");
+      expect(f.input).toHaveBeenCalledTimes(count + 1);
+      expect(f.input).toHaveBeenLastCalledWith(state.id ?? "pong", { dir: "up" }, state.turnId ?? 2);
+      f.render(state);
+      f.down("w", { repeat: true });
+      expect(f.input).toHaveBeenCalledTimes(count + 1);
+    }
+    expect(f.directions()).toEqual(Array(5).fill("up"));
+  });
+
+  it("keeps legacy turn-less pairs playable, with no stop leaking into a replacement pair", () => {
+    const f = court();
+    f.render({ turnId: undefined });
+    expect(f.down("ArrowUp")).toBe(false);
+    expect(f.input).toHaveBeenLastCalledWith("pong", { dir: "up" }, undefined);
+    f.render();
+    window.dispatchEvent(new Event("blur"));
+    f.up("ArrowUp");
+    f.render({ player1: bob, player2: null });
+    f.down("s");
+    f.render({ player2: null });
+    f.down("s");
+    f.render();
+    f.down("s", { repeat: true });
+    f.up("s");
+    expect(f.directions()).toEqual(["up"]);
+    f.down("s");
+    f.up("s");
+    expect(f.input).toHaveBeenLastCalledWith("pong", { dir: "stop" }, 2);
+  });
+
+  it("keeps input local to the focused court and ignores an interrupted key after returning", () => {
+    const f = court();
+    f.render();
+    const focus = vi.spyOn(document, "hasFocus").mockReturnValue(false);
+    f.down("s");
+    focus.mockReturnValue(true);
+    f.dialog.setAttribute("inert", "");
+    f.down("s");
+    f.dialog.removeAttribute("inert");
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "w" }));
+    expect(f.input).not.toHaveBeenCalled();
+    f.down("w", { code: "KeyW" });
+    const editor = document.createElement("textarea");
+    f.dialog.append(editor);
+    editor.focus();
+    f.down("w", { code: "KeyW" });
+    f.header().focus();
+    f.down("w", { code: "KeyW", repeat: true });
+    f.up("w", { code: "KeyW" });
+    expect(f.directions()).toEqual(["up", "stop"]);
+    f.down("s", { code: "KeyS" });
+    f.up("Process", { code: "KeyS", isComposing: true });
+    expect(f.directions()).toEqual(["up", "stop", "down", "stop"]);
+  });
+
+  it("keeps aliases independent and gives the newest held direction precedence", () => {
+    const f = court();
+    f.render();
+    f.down("ArrowDown");
+    f.down("s", { code: "KeyS" });
+    f.up("ArrowDown");
+    expect(f.directions()).toEqual(["down"]);
+    f.down("w", { code: "KeyW" });
+    f.down("s", { repeat: true, code: "KeyS" });
+    f.up("W", { code: "KeyW", shiftKey: true });
+    expect(f.directions()).toEqual(["down", "up", "down"]);
+    f.up("S", { code: "KeyS", ctrlKey: true });
+    f.up("s", { code: "KeyS" });
+    expect(f.directions()).toEqual(["down", "up", "down", "stop"]);
+  });
+
+  it("releases once on blur or hide without resuming a held key", () => {
+    const f = court();
+    f.render();
+    const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(false);
+    f.down("ArrowUp");
+    window.dispatchEvent(new Event("blur"));
+    hidden.mockReturnValue(true);
+    document.dispatchEvent(new Event("visibilitychange"));
+    f.down("s");
+    hidden.mockReturnValue(false);
+    document.dispatchEvent(new Event("visibilitychange"));
+    window.dispatchEvent(new Event("focus"));
+    f.down("ArrowUp", { repeat: true });
+    f.up("ArrowUp");
+    expect(f.directions()).toEqual(["up", "stop"]);
+    f.down("ArrowDown");
+    hidden.mockReturnValue(true);
+    document.dispatchEvent(new Event("visibilitychange"));
+    window.dispatchEvent(new Event("blur"));
+    expect(f.directions()).toEqual(["up", "stop", "down", "stop"]);
+    expect(f.input).toHaveBeenLastCalledWith("pong", { dir: "stop" }, 2);
+  });
+
+  it("leaves shortcuts and typing alone and releases when focus exits the game", () => {
+    const f = court();
+    f.render();
+    for (const opts of [{ isComposing: true }, { ctrlKey: true }, { shiftKey: true }, { metaKey: true }, { altKey: true }]) {
+      expect(f.down("w", opts)).toBe(true);
+    }
+    f.dialog.hidden = true;
+    f.down("s");
+    f.dialog.hidden = false;
+    const editor = document.createElement("input");
+    f.dialog.append(editor);
+    editor.focus();
+    f.down("w");
+    f.outside.focus();
+    f.down("ArrowUp");
+    expect(f.input).not.toHaveBeenCalled();
+    f.header().focus();
+    f.down("w");
+    f.outside.focus();
+    f.down("ArrowDown");
+    f.up("w");
+    f.header().focus();
+    f.down("w", { repeat: true });
+    expect(f.directions()).toEqual(["up", "stop"]);
+    expect(f.leave).not.toHaveBeenCalled();
+  });
+
+  it("never forwards a stop to a departed, completed or destroyed seat", () => {
+    const f = court();
+    f.render();
+    f.down("s");
+    f.render({ status: "gameover", winnerSessionId: "bob" });
+    f.up("s");
+    f.render({ turnId: 3 });
+    f.down("ArrowUp");
+    f.render({ turnId: 4, player1: bob, player2: null, status: "waiting", state: null });
+    window.dispatchEvent(new Event("blur"));
+    f.up("ArrowUp");
+    f.render({ turnId: 5 });
+    f.down("s");
+    f.overlay.destroy();
+    window.dispatchEvent(new Event("blur"));
+    f.up("s");
+    f.down("w");
+    expect(f.directions()).toEqual(["down", "up", "down"]);
+  });
+});
+
 describe("pool canvas gestures", () => {
   function setup(pocketed = true, ballInHand = true, replay = false) {
     vi.useFakeTimers();
