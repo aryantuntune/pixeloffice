@@ -180,6 +180,38 @@ describe("Team focus across roster changes", () => {
     expect(panel.scrollTop).toBe(80);
   });
 
+  it.each([
+    ["REMOTE", "REMOTE"],
+    ["OFFICE", "OFFICE"],
+    [undefined, "REMOTE"],
+  ] as const)("measures before a floor badge can wrap from 9 to 10 (%s → %s)", (from, to) => {
+    store.get().building = {
+      ...building, floors: [...building.floors,
+        { id: "nine", index: 9, name: "West" },
+        { id: "ten", index: 10, name: "East" },
+      ],
+    };
+    const original = { ...peer, floorId: "nine", place: from };
+    store.upsertPlayer(original);
+    const { panel, join, bounds } = joining(95);
+    const badge = row().querySelector(".roster-floor")!;
+    const measured: string[] = [];
+    bounds.mockImplementation(() => {
+      measured.push(badge.textContent!);
+      const growth = badge.textContent === "· 10" ? 9 : 0;
+      return new DOMRect(8, 95 + growth + 80 - panel.scrollTop, 80, 20);
+    });
+    store.upsertPlayer({ ...original });
+    hud.render();
+    expect(measured).toEqual([]);
+    store.upsertPlayer({ ...original, floorId: "ten", place: to });
+    hud.render();
+    expect(measured).toEqual(["· 9", "· 10"]);
+    expect(panel.scrollTop).toBe(88);
+    expect(document.activeElement).toBe(join);
+    expect(callbacks.onJoinEvent).not.toHaveBeenCalled();
+  });
+
   it("checks a wrapping place badge once and ignores equivalent player snapshots", () => {
     const { bounds } = joining(90);
     store.setPlace("peer", "OFFICE");

@@ -788,10 +788,14 @@ export function createHud(parent: HTMLElement, store: Store, cb: HudCallbacks): 
         profile.setAttribute("aria-label", profile.title);
         const other = state.floor && p.floorId && p.floorId !== state.floor.id
           ? state.building?.floors.find(f => f.id === p.floorId) : undefined;
-        if (pill && tag.hidden !== !other) beforeChange?.();
-        tag.textContent = other ? "· " + floorBadgeText(other.index) : "";
+        const badge = other ? "· " + floorBadgeText(other.index) : "";
+        if (tag.hidden !== !other || tag.textContent !== badge) {
+          // A wider floor number can wrap the row before the place pill updates.
+          if (pill || p.place) beforeChange?.();
+          tag.textContent = badge;
+          tag.hidden = !other;
+        }
         tag.title = other?.name ?? "";
-        tag.hidden = !other;
       }
       if (changed || place !== p.place) {
         const label = state.floor && p.floorId && (state.building?.floors.length ?? 0) > 1
