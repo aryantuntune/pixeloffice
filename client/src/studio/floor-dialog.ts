@@ -8,6 +8,7 @@ import {
 import type { LinkOptions } from "./floor-link";
 import { freshId } from "./document";
 import { button, element } from "./inspector";
+import { watchControlVisibility } from "../ui/control-visibility";
 import { dimension, field, row } from "./form";
 
 interface Actions {
@@ -58,7 +59,7 @@ export function openFloors(
   dialog.setAttribute("aria-labelledby", "ms-floors-title");
   const title = element("h2");
   title.id = "ms-floors-title";
-  const close = button("Cancel", () => dialog.close());
+  const close = button("Cancel", dismiss);
   const heading = row(title, close);
   const nav = element("div");
   nav.className = "ms-floor-nav";
@@ -84,7 +85,7 @@ export function openFloors(
 
   function apply(next: BuildingJSON, id: string, message: string) {
     actions.apply(next, id, message);
-    dialog.close();
+    dismiss();
   }
 
   function changePage(next: Page, selected = floor) {
@@ -146,7 +147,7 @@ export function openFloors(
     const { form: fields, submit } = form(mode === "new" ? "Create local office" : title.textContent!, () => {
       const details = { name: name.value, ...size.read() };
       if (mode === "new") {
-        if (actions.replace(blankOffice(freshId("office"), office.value, details))) dialog.close();
+        if (actions.replace(blankOffice(freshId("office"), office.value, details))) dismiss();
         return;
       }
       const id = freshId("floor");
@@ -184,14 +185,14 @@ export function openFloors(
       apply(proposal(), selected.id, "Office settings saved locally. Existing players stay in place."));
     const copy = button("Make a copy", () => run(() => {
       if (!fields.reportValidity()) return;
-      if (actions.replace({ ...proposal(), id: freshId("office") })) dialog.close();
+      if (actions.replace({ ...proposal(), id: freshId("office") })) dismiss();
     }));
     const sample = button("Open starter as a local copy", () => run(() => {
       if (changed && !confirm("Discard these unapplied office settings to preview the starter?")) return;
       const next = { ...structuredClone(buildDefaultBuilding()), id: freshId("office"), name: "Daylight Workshop" };
       // The established replace path guards unsaved edits, creates an unsaved
       // StudioDocument with no live/draft revision and does not call storage.
-      if (actions.replace(next)) dialog.close();
+      if (actions.replace(next)) dismiss();
     }));
     fields.append(field("Office name", office), field("Entrance floor", entry), field("Arrival policy", policy),
       help, submit, row(copy, button("New office", () => changePage("new"))),
@@ -271,7 +272,7 @@ export function openFloors(
       label.append(paired, "Include a return trip");
       const { form: fields, submit } = form("Place on plan", () => {
         const to = floorById(plan, target.value)!;
-        dialog.close();
+        dismiss();
         actions.connect({ from: selected, to, kind: type.value === "stairs" ? "stairs" : "elevator", paired: paired.checked });
       });
       fields.append(field("Destination floor", target), field("Link type", type), label, submit);
@@ -286,7 +287,7 @@ export function openFloors(
       const label = `${from.name} (${portal.x}, ${portal.y}) → ${to?.name ?? "Missing floor"} (${portal.toX}, ${portal.toY})`;
       const pick = button(label, () => {
         if (changed && !confirm("Discard this unfinished link?")) return;
-        dialog.close();
+        dismiss();
         actions.inspect(link);
       });
       list.append(pick);
@@ -300,7 +301,29 @@ export function openFloors(
   parent.append(dialog);
   dialog.onkeydown = e => e.stopPropagation();
   dialog.oncancel = e => e.stopPropagation();
-  dialog.onclose = () => dialog.remove();
   dialog.showModal();
+  const stopWatching = watchControlVisibility(dialog);
+
+  // Native close is asynchronous. Studio can also retire its shell without
+  // receiving a close event, so watch just these owners, not the whole page.
+  const lifetime = new MutationObserver(() => {
+    if (!dialog.open || !parent.open || !dialog.isConnected || dialog.parentNode !== parent) retire();
+  });
+  lifetime.observe(dialog, { attributes: true, attributeFilter: ["open"] });
+  lifetime.observe(parent, { childList: true, attributes: true, attributeFilter: ["open"] });
+  if (parent.parentNode) lifetime.observe(parent.parentNode, { childList: true });
+
+  function retire() {
+    lifetime.disconnect();
+    stopWatching();
+  }
+  function dismiss() {
+    retire();
+    dialog.close();
+  }
+  dialog.onclose = () => {
+    retire();
+    dialog.remove();
+  };
   return dialog;
 }
