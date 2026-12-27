@@ -602,6 +602,8 @@
   padding: 12px;
   scroll-margin: 6px;
 }
+/* Native scrolling can return this summary flush with the top of the dialog. */
+.ms-shell .ms-desk-plan summary:focus-visible { outline-offset: -4px; }
 .ms-desk-plan section { padding: 12px 2px; border-bottom: 1px solid var(--rule); }
 .ms-shell .ms-desk-plan h3, .ms-desk-plan dl > div {
   display: flex;
