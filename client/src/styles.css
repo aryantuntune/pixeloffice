@@ -2276,6 +2276,10 @@ body.studio-route #hud-root {
   color-scheme: dark;
 }
 
+@media (forced-colors: active) {
+  .admin-datetime-picker input { color-scheme: light dark; }
+}
+
 @media (max-width: 440px) {
   .admin-tabs { padding: 6px 8px 0; gap: 2px; }
   .admin-tab { padding: 9px 6px; font-size: 12px; }
