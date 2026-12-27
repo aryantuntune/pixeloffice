@@ -2239,6 +2239,20 @@ body.studio-route #hud-root {
   transition: border-color 0.15s ease, box-shadow 0.15s ease;
 }
 
+/* Request a dark native face as well as light text on WebKit. */
+.admin-field select {
+  color-scheme: dark;
+  scroll-margin-block: 6px;
+}
+
+@media (forced-colors: active) {
+  .admin-field select {
+    color-scheme: light dark;
+    background: Field;
+    color: FieldText;
+  }
+}
+
 .admin-field input:focus,
 .admin-field select:focus,
 .admin-field textarea:focus {
