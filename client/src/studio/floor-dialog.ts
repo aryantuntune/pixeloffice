@@ -88,6 +88,26 @@ export function openFloors(
     dismiss();
   }
 
+  // A held Enter can follow changePage's focus into an implicit submit,
+  // or reopen a discard prompt that the user just declined.
+  function pageButton(label: string, next: Page) {
+    const pick = button(label, () => { if (next !== page) changePage(next); });
+    pick.addEventListener("keydown", requireFreshEnter);
+    return pick;
+  }
+
+  function requireFreshEnter(event: KeyboardEvent) {
+    if (event.key !== "Enter" || !event.repeat || event.isComposing || event.defaultPrevented ||
+        !dialog.open || !parent.open || !dialog.isConnected || dialog.parentElement !== parent) return;
+    const target = event.target;
+    if (!(target instanceof HTMLElement) || target.closest('dialog, [role="dialog"]') !== dialog) return;
+    const pageChange = target === event.currentTarget && target instanceof HTMLButtonElement;
+    const submit = target instanceof HTMLButtonElement && target.type === "submit" && target.form === event.currentTarget;
+    const implicit = target instanceof HTMLInputElement && target.form === event.currentTarget &&
+      (target.type === "text" || target.type === "number");
+    if (pageChange || submit || implicit) event.preventDefault();
+  }
+
   function changePage(next: Page, selected = floor) {
     if (changed && !confirm("Discard these unapplied settings?")) return false;
     changed = false;
@@ -104,6 +124,7 @@ export function openFloors(
     const submit = element("button", label);
     submit.className = "ms-primary";
     submit.type = "submit";
+    form.addEventListener("keydown", requireFreshEnter);
     form.onsubmit = e => { e.preventDefault(); run(save); };
     form.oninput = () => { changed = true; error.textContent = ""; };
     body.append(form);
@@ -122,7 +143,7 @@ export function openFloors(
       return;
     }
     for (const [key, label] of [["floor", "Floors"], ["links", "Links"], ["office", "Office"]] as const) {
-      const pick = button(label, () => { if (key !== page) changePage(key); });
+      const pick = pageButton(label, key);
       pick.setAttribute("aria-pressed", String(key === page));
       nav.append(pick);
     }
@@ -133,7 +154,7 @@ export function openFloors(
     picker.onchange = () => {
       if (!changePage(page, floorById(plan, picker.value)!)) picker.value = floor!.id;
     };
-    body.append(row(picker, button("Add floor", () => changePage("add"))));
+    body.append(row(picker, pageButton("Add floor", "add")));
     if (page === "links") connections(plan, floor);
     else edit(plan, floor);
   }
@@ -195,7 +216,7 @@ export function openFloors(
       if (actions.replace(next)) dismiss();
     }));
     fields.append(field("Office name", office), field("Entrance floor", entry), field("Arrival policy", policy),
-      help, submit, row(copy, button("New office", () => changePage("new"))),
+      help, submit, row(copy, pageButton("New office", "new")),
       element("p", "Explore Daylight Workshop as a local copy, then choose Preview to walk through it. Your saved drafts and live office stay unchanged."),
       sample);
   }
@@ -254,7 +275,7 @@ export function openFloors(
     }));
     remove.className = "ms-remove";
     fields.append(field("Floor name", name), row(field("Stack position", order)), size.fields, note, submit,
-      row(button("Duplicate floor", () => changePage("copy")), remove));
+      row(pageButton("Duplicate floor", "copy"), remove));
   }
 
   function connections(plan: BuildingJSON, selected: Floor) {

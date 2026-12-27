@@ -122,6 +122,83 @@ it("previews an aggregate tile budget conflict before Apply rather than allocati
   expect(doc.canUndo).toBe(false);
 });
 
+function enter(target: HTMLElement, options: KeyboardEventInit = {}) {
+  const event = new KeyboardEvent("keydown", {
+    key: "Enter", repeat: true, bubbles: true, cancelable: true, ...options,
+  });
+  target.dispatchEvent(event);
+  return event.defaultPrevented;
+}
+
+function action(dialog: HTMLDialogElement, name: string) {
+  return Array.from(dialog.querySelectorAll("button")).find(node => node.textContent === name)!;
+}
+
+it.each(["Add floor", "Duplicate floor", "New office"])("requires a fresh Enter for %s", label => {
+  const { doc, dialog, apply } = editor();
+  if (label === "New office") action(dialog, "Office").click();
+  const trigger = action(dialog, label);
+  trigger.focus();
+  expect(enter(trigger)).toBe(true);
+  expect(enter(trigger, { repeat: false })).toBe(false);
+  trigger.click();
+  const form = dialog.querySelector("form")!;
+  const name = form.querySelector("input")!;
+  expect(document.activeElement).toBe(name);
+  for (const control of Array.from(form.querySelectorAll<HTMLElement>("input, button[type=submit]"))) {
+    expect(enter(control)).toBe(true);
+    expect(enter(control, { repeat: false })).toBe(false);
+    expect(enter(control, { isComposing: true })).toBe(false);
+    expect(enter(control, { key: " " })).toBe(false);
+    expect(enter(control, { key: "ArrowUp" })).toBe(false);
+  }
+  expect(enter(trigger)).toBe(false); // Previous page has gone.
+  expect(dialog.open).toBe(true);
+  expect(apply).not.toHaveBeenCalled();
+  expect(doc.dirty || doc.canUndo).toBe(false);
+});
+
+it("does not reopen a declined settings prompt while Enter stays down", () => {
+  const { dialog, change } = editor();
+  const ask = vi.fn().mockReturnValueOnce(false).mockReturnValueOnce(true);
+  vi.stubGlobal("confirm", ask);
+  change("6");
+  const add = action(dialog, "Add floor");
+  const activate = (repeat: boolean) => { if (!enter(add, { repeat })) add.click(); };
+  activate(false);
+  activate(true);
+  expect(ask).toHaveBeenCalledOnce();
+  expect(dialog.querySelector("h2")!.textContent).toBe("Office layout");
+  activate(false);
+  expect(ask).toHaveBeenCalledTimes(2);
+  expect(dialog.querySelector("h2")!.textContent).toBe("Add floor");
+});
+
+it("leaves unrelated controls, nested modals and retired floor dialogs alone", () => {
+  const { dialog } = editor();
+  expect(enter(dialog.querySelector("select")!)).toBe(false);
+  expect(enter(action(dialog, "Cancel"))).toBe(false);
+  expect(enter(action(dialog, "Office"))).toBe(true);
+  action(dialog, "Office").click();
+  expect(enter(dialog.querySelector("input")!)).toBe(true);
+  expect(enter(action(dialog, "Make a copy"))).toBe(false);
+
+  const inner = document.createElement("dialog");
+  const nested = document.createElement("input");
+  inner.append(nested);
+  dialog.querySelector("form")!.append(inner);
+  inner.showModal();
+  expect(enter(nested)).toBe(false);
+  inner.remove();
+  const old = action(dialog, "New office");
+  dialog.close();
+  const next = editor();
+  expect(enter(old)).toBe(false);
+  expect(enter(action(next.dialog, "Add floor"))).toBe(true);
+  next.dialog.parentElement!.remove();
+  expect(enter(action(next.dialog, "Add floor"))).toBe(false);
+});
+
 function visibility() {
   const frames = new Map<number, FrameRequestCallback>();
   let next = 0;
