@@ -2707,7 +2707,6 @@ body.studio-route #hud-root {
 
 .attendance-widget .attendance-status,
 .attendance-widget .attendance-times,
-.attendance-widget .attendance-elapsed,
 .attendance-widget .attendance-actions,
 .attendance-widget .attendance-feedback {
   padding: 0 14px;
@@ -2792,20 +2791,32 @@ body.studio-route #hud-root {
   text-decoration: underline;
 }
 
-/* Check-in / check-out times: green for in, yellow for out (ui/attendance.ts). */
+/* A clock always has a written label, including in forced colors. */
 .attendance-times {
-  display: flex;
-  gap: 16px;
+  display: grid;
+  gap: 4px;
+  margin: 0;
   font-size: 13px;
   font-variant-numeric: tabular-nums;
 }
-.attendance-time {
+.attendance-times > div {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 2px 8px;
+}
+.attendance-times dd {
+  margin: 0;
   font-weight: 600;
 }
-.attendance-time-in {
+.attendance-time dt {
+  color: var(--muted);
+}
+.attendance-time-in dd {
   color: var(--po-evergreen);
 }
-.attendance-time-out {
+.attendance-time-out dd {
   color: #81410e;
 }
 
