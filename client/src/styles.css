@@ -3522,6 +3522,42 @@ body.studio-route #hud-root {
   }
 }
 
+/* In short landscape keep the Tic-Tac-Toe board beside the match details.
+   The normal 498px play view fits at 538px with native dialog margins. */
+@media (orientation: landscape) and (max-height: 537px) {
+  .game-dialog:has(.ttt-grid:not([hidden])) {
+    scroll-padding-block: 6px;
+
+    @media (min-width: 560px) {
+      /* Leave 272px for the names, 12px between columns and 34px around
+         the dialog. The 182px minimum fits three 44px cells plus the frame. */
+      --ttt-size: clamp(182px, min(100% - 284px, 100dvh - 34px), 320px);
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) var(--ttt-size);
+      grid-template-rows: auto auto minmax(max-content, 1fr) auto auto;
+      gap: 5px 12px;
+      padding: 8px;
+      max-width: calc(100vw - 16px);
+      max-height: calc(100dvh - 16px);
+
+      .board-content { display: contents; }
+      .ttt-grid { grid-area: 1 / 2 / 6 / 3; }
+      .game-header { padding-bottom: 4px; }
+      .board-scoreboard {
+        grid-template-columns: minmax(0, 1fr);
+        padding: 6px 8px;
+        gap: 4px;
+        text-align: center;
+      }
+      .game-player-badge { justify-content: space-between; gap: 8px; }
+      .game-player-badge.p2 { flex-direction: row-reverse; }
+      .game-score { font-size: 22px; }
+      .game-over-banner { padding-block: 6px; }
+      .game-over-stats { text-wrap: balance; }
+    }
+  }
+}
+
 /* At short landscape heights keep all six rows and the column controls
    together. The lobby and other games retain their normal flow. */
 @media (orientation: landscape) and (max-height: 540px) {
