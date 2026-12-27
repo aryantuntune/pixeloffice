@@ -48,6 +48,7 @@ afterEach(() => {
   vi.restoreAllMocks();
   Reflect.deleteProperty(HTMLDialogElement.prototype, "showModal");
   Reflect.deleteProperty(HTMLDialogElement.prototype, "close");
+  Reflect.deleteProperty(document, "elementFromPoint");
   document.body.replaceChildren();
 });
 
@@ -404,7 +405,8 @@ async function layoutWarning(compact: boolean, missingEntry = false) {
   const canvas = find<HTMLCanvasElement>(".ms-stage canvas");
   const visible = [new DOMRect(0, 0, 150, 60)] as unknown as DOMRectList;
   // Model the one CSS distinction that matters. Native viewport tests exercise the breakpoints.
-  vi.spyOn(canvas, "getClientRects").mockReturnValue(visible);
+  vi.spyOn(canvas, "getBoundingClientRect").mockReturnValue(visible[0]);
+  Object.defineProperty(document, "elementFromPoint", { configurable: true, value: () => canvas });
   vi.spyOn(row, "getClientRects").mockImplementation(() =>
     compact && drawer.getAttribute("aria-expanded") !== "true" ? [] as unknown as DOMRectList : visible);
   part("checks").click();
@@ -435,6 +437,23 @@ it("hands a hidden focused check to the plan, ignores the held Enter and accepts
   expect(key("Enter")).toBe(false);
   expect(studio.dirty).toBe(false);
   expect(fetch).not.toHaveBeenCalled();
+});
+
+it("uses the visible checks control when the plan is scrolled out and does not reopen on Enter repeat", async () => {
+  const { row, floor, drawer } = await layoutWarning(true);
+  const checks = part("checks");
+  vi.spyOn(document, "elementFromPoint").mockReturnValue(checks);
+  const press = (repeat: boolean) => document.activeElement!.dispatchEvent(
+    new KeyboardEvent("keydown", { key: "Enter", repeat, bubbles: true, cancelable: true }));
+  press(false);
+  row.click();
+  expect(floor.value).toBe("annex");
+  expect(document.activeElement).toBe(checks);
+  expect(press(true)).toBe(false);
+  expect(drawer.getAttribute("aria-expanded")).toBe("false");
+  expect(press(false)).toBe(true);
+  checks.click();
+  expect(document.activeElement).toBe(row);
 });
 
 it("keeps the original warning focused if it is still visible, including on a repeat visit", async () => {

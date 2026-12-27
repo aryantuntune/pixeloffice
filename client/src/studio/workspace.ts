@@ -278,8 +278,13 @@ export function mountWorkspace(parent: HTMLElement, options: MapStudioOptions): 
         // immediately, others still report the hidden button until next paint.
         const active = document.activeElement;
         if (focused && current() && floor === f && (active === row || active === document.body) &&
-            !row.getClientRects().length && canvas.getClientRects().length) {
-          canvas.focus({ preventScroll: true });
+            !row.getClientRects().length) {
+          // The plan can have layout boxes but be scrolled out of the short
+          // editor. Keep its warning visible and use the existing checks button.
+          const r = canvas.getBoundingClientRect();
+          const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+          const target = hit === canvas ? canvas : checks;
+          target.focus({ preventScroll: true });
         }
       });
       panel.append(row);
@@ -929,7 +934,7 @@ export function mountWorkspace(parent: HTMLElement, options: MapStudioOptions): 
     e.stopPropagation();
     if (e.key === "Enter") {
       if (!e.repeat) enterFromCheck = e.target instanceof HTMLButtonElement && part("problems").contains(e.target);
-      else if (enterFromCheck && e.target === canvas) {
+      else if (enterFromCheck && (e.target === canvas || e.target === checks)) {
         e.preventDefault();
         return;
       }
