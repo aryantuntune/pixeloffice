@@ -283,6 +283,47 @@ export function createAdmin(parent: HTMLElement, options: AdminOptions) {
 
   // --- Meetings tab ---
 
+  function watchRoomRetry(scope: AdminPanel, form: HTMLFormElement, retryRooms: HTMLButtonElement) {
+    // Only follow real resizes while this form's Retry still owns focus.
+    // An initial observer callback must not undo a deliberate scroll.
+    const viewport = window.visualViewport;
+    const size = () => [panel.clientWidth, panel.clientHeight, window.innerWidth, window.innerHeight,
+      viewport?.width, viewport?.height];
+    let previous: ReturnType<typeof size>;
+    let frame: number | undefined;
+    const ownsRetry = () => scope.current && modal.open && form.isConnected &&
+      !retryRooms.hidden && document.activeElement === retryRooms;
+    const changed = (current = size()) => current.some((value, i) => value !== previous[i]);
+    function onResize() {
+      if (frame !== undefined || !ownsRetry() || !changed()) return;
+      frame = requestAnimationFrame(() => {
+        frame = undefined;
+        if (!ownsRetry()) return;
+        const current = size();
+        if (!changed(current)) return;
+        previous = current;
+        revealFocusedControl(modal, retryRooms, panel);
+      });
+    }
+    const observer = window.ResizeObserver ? new ResizeObserver(onResize) : undefined;
+    function stopWatching() {
+      observer?.disconnect();
+      window.removeEventListener("resize", onResize);
+      viewport?.removeEventListener("resize", onResize);
+      if (frame !== undefined) cancelAnimationFrame(frame);
+      frame = undefined;
+    }
+    retryRooms.addEventListener("focus", () => {
+      if (!ownsRetry()) return;
+      previous = size();
+      observer?.observe(panel);
+      window.addEventListener("resize", onResize);
+      viewport?.addEventListener("resize", onResize);
+    });
+    retryRooms.addEventListener("blur", stopWatching);
+    scope.signal.addEventListener("abort", stopWatching, { once: true });
+  }
+
   function buildMeetingsTab(scope: AdminPanel): HTMLElement {
     const form = document.createElement("form");
     form.className = "admin-form";
@@ -427,6 +468,7 @@ export function createAdmin(parent: HTMLElement, options: AdminOptions) {
     retryRooms.hidden = true;
     retryRooms.setAttribute("aria-describedby", roomHint.id);
     roomFeedback.append(roomHint, retryRooms);
+    watchRoomRetry(scope, form, retryRooms);
     const audience = createMeetingPicker(scope, options.store, manage);
 
     const submit = document.createElement("button");
