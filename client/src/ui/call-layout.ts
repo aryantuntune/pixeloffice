@@ -38,12 +38,14 @@ export function mountCallLayout(hud: HTMLElement, dock: HTMLElement, inbox: HTML
 
   function measure() {
     frame = 0;
-    // Measuring at natural size can temporarily remove both scroll ranges.
-    // Keep each reading position unless the final layout clips keyboard focus.
-    const cardTop = profile?.scrollTop, inboxTop = inbox.scrollTop;
-    arrange();
+    // The natural layout temporarily expands the retry strip and can clamp
+    // its scroll offset. Restore each pane before revealing keyboard focus.
+    const recovery = dock.querySelector<HTMLElement>(".call-playbacks");
+    const cardTop = profile?.scrollTop, inboxTop = inbox.scrollTop, recoveryTop = recovery?.scrollTop;
+    arrange(recovery);
     if (profile && cardTop) profile.scrollTop = cardTop;
     if (inboxTop) inbox.scrollTop = inboxTop;
+    if (recoveryTop && recovery && dock.contains(recovery)) recovery.scrollTop = recoveryTop;
     revealFocus();
   }
 
@@ -63,7 +65,7 @@ export function mountCallLayout(hud: HTMLElement, dock: HTMLElement, inbox: HTML
     else if (item.bottom > view.bottom - pad) pane.scrollTop += item.bottom - view.bottom + pad;
   }
 
-  function arrange() {
+  function arrange(recovery: HTMLElement | null) {
     const active = !!dock.firstElementChild;
     const incoming = !!inbox.querySelector(":scope > :not(.call-choice-status), .call-choice-status:focus-visible");
     const opened = surface.classList.contains("profile-open");
@@ -109,7 +111,6 @@ export function mountCallLayout(hud: HTMLElement, dock: HTMLElement, inbox: HTML
     inbox.style.setProperty("--offer-width", rectWidth(offerArea) + "px");
     dock.style.setProperty("--dock-height", limit + "px");
     inbox.style.setProperty("--inbox-height", Math.max(0, rectHeight(offerArea)) + "px");
-    const recovery = dock.querySelector<HTMLElement>(".call-playbacks");
     const retries = recovery?.querySelectorAll("button").length ?? 0;
     if (compact && active) {
       // On short screens the same mic/camera/Leave controls can sit below
