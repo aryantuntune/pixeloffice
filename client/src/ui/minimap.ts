@@ -7,14 +7,14 @@ const COLLAPSE_KEY = "pixeloffice.minimap.collapsed";
 
 // Area fills — muted tints echoing the in-game floor palette. Display-only.
 const AREA_FILL: Record<AreaType, string> = {
-  RECEPTION: "#2a3340",
-  DEPARTMENT: "#1f2935",
-  MEETING_ROOM: "#26303d",
-  COFFEE: "#33301f",
-  LOUNGE: "#2c2233",
+  RECEPTION: "#536959",
+  DEPARTMENT: "#354d46",
+  MEETING_ROOM: "#43554f",
+  COFFEE: "#68583f",
+  LOUNGE: "#554b46",
 };
-const WALL_FILL = "#0a0d12";
-const BG_FILL = "#11151b";
+const WALL_FILL = "#162b23";
+const BG_FILL = "#24352d";
 
 export interface MinimapCallbacks {
   /** Pan the camera to a player (never moves the avatar). */
@@ -26,6 +26,8 @@ export interface MinimapCallbacks {
 export interface MinimapHandle {
   /** Redraw from the current store snapshot (call on every store change). */
   render(): void;
+  /** Give an explicitly reopened invitation room without changing the saved Map preference. */
+  deferForInvitation(defer: boolean): void;
   destroy(): void;
 }
 
@@ -67,6 +69,7 @@ export function mountMinimap(parent: HTMLElement, store: Store, cb: MinimapCallb
   parent.appendChild(wrap);
 
   let preference = readCollapsed();
+  let deferred = false;
   let collapsed = true;
   let current: DisplayFloor | null = null;
   let frame: MinimapFrame | undefined;
@@ -77,12 +80,12 @@ export function mountMinimap(parent: HTMLElement, store: Store, cb: MinimapCallb
     const { left, top, width, height, scale } = box;
     c.fillStyle = BG_FILL;
     c.fillRect(0, 0, width, height);
-    c.fillStyle = "#1c2530";
+    c.fillStyle = "#2c3d37";
     c.fillRect(left, top, floor.width * scale, floor.height * scale);
     // areaAt returns the first matching area. Paint it last on overlapping plans.
     for (let i = floor.areas.length - 1; i >= 0; i--) {
       const a = floor.areas[i];
-      c.fillStyle = AREA_FILL[a.type] ?? "#1c2530";
+      c.fillStyle = AREA_FILL[a.type] ?? "#2c3d37";
       c.fillRect(left + a.x * scale, top + a.y * scale, a.w * scale, a.h * scale);
     }
     c.fillStyle = WALL_FILL;
@@ -96,7 +99,8 @@ export function mountMinimap(parent: HTMLElement, store: Store, cb: MinimapCallb
     const rootWidth = Math.min(viewportWidth, parent.clientWidth || viewportWidth);
     const rootHeight = Math.min(viewportHeight, parent.clientHeight || viewportHeight);
     const compact = minimapCollapsed(undefined, viewportWidth, viewportHeight);
-    collapsed = minimapCollapsed(preference, viewportWidth, viewportHeight);
+    if (!compact) deferred = false;
+    collapsed = deferred || minimapCollapsed(preference, viewportWidth, viewportHeight);
     const top = Math.max(viewportWidth <= 820 ? 108 : 64, (topBar?.offsetHeight ?? 0) + 20);
     const usable = rootWidth > 0 && rootHeight > 0;
     const visible = usable && !collapsed && !!current && !!ctx && !!base;
@@ -160,6 +164,7 @@ export function mountMinimap(parent: HTMLElement, store: Store, cb: MinimapCallb
     render();
   }
   toggle.onclick = () => {
+    deferred = false;
     preference = !collapsed;
     writeCollapsed(preference);
     resize();
@@ -170,7 +175,17 @@ export function mountMinimap(parent: HTMLElement, store: Store, cb: MinimapCallb
     if (id) cb.onLocate(id);
   };
 
-  const observer = new ResizeObserver(resize);
+  // Opening an invitation changes the top bar height. Resizing the minimap
+  // during that delivery invalidates the compact HUD's own observed bounds.
+  let pending: number | undefined;
+  let disposed = false;
+  const observer = new ResizeObserver(() => {
+    if (disposed || pending !== undefined) return;
+    pending = window.requestAnimationFrame(() => {
+      pending = undefined;
+      if (!disposed) resize();
+    });
+  });
   if (topBar) observer.observe(topBar);
   observer.observe(parent);
   const viewport = window.visualViewport;
@@ -179,8 +194,15 @@ export function mountMinimap(parent: HTMLElement, store: Store, cb: MinimapCallb
   render();
   return {
     render,
+    deferForInvitation(defer) {
+      if (defer === deferred || (defer && collapsed)) return;
+      deferred = defer;
+      resize();
+    },
     destroy() {
+      disposed = true;
       observer.disconnect();
+      if (pending !== undefined) window.cancelAnimationFrame(pending);
       window.removeEventListener("resize", resize);
       viewport?.removeEventListener("resize", resize);
       parent.style.removeProperty("--team-top");

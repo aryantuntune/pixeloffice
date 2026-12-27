@@ -52,8 +52,8 @@ export const DEPTH_OVERLAY = 100000;
 
 // --- Background -------------------------------------------------------------
 
-export const BG_COLOR = "#0e1116";
-export const BG_COLOR_NUM = 0x0e1116;
+// Match the HUD parchment where a small floor or an edge pan ends.
+export const BG_COLOR_NUM = 0xf7f2e7;
 
 // --- Avatar palettes --------------------------------------------------------
 // GBA-style 4-tone-ish palette per avatar id. Drawing code is data-driven:

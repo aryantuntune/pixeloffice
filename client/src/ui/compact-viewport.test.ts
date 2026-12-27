@@ -103,6 +103,51 @@ describe("compact viewport session ownership",()=>{
     expect(height()).toBe("");
   });
 
+  it("defers the observed update list width until after a dock resize callback", async () => {
+    dimensionsLike(640,520);
+    const stack = child("stack", () => rect(12,220,302,420), true);
+    stack.id = "hud-bl-stack";
+    child("hud-chat", () => rect(12,426,352,500));
+    child("toast-stack", () => rect(120,66,520,66));
+    sessions.push(mountCompactViewport(hud,game,{resizeGame:vi.fn(),onInputLock:vi.fn()}));
+    const width = () => hud.style.getPropertyValue("--notice-width");
+    const original = width();
+    stack.hidden = false;
+    callbacks[0].cb([{
+      target:stack,contentRect:stack.getBoundingClientRect(),
+      borderBoxSize:[],contentBoxSize:[],devicePixelContentBoxSize:[],
+    }],{} as ResizeObserver);
+    // Resizing a shallower sibling here would cause a ResizeObserver loop error.
+    expect(width()).toBe(original);
+    await vi.waitFor(() => expect(width()).not.toBe(original));
+  });
+
+  it("fits a two-line walking warning between an invitation and Chat on a short screen", async () => {
+    dimensionsLike(320,266);
+    installBox(hud, () => rect(0,0,320,266));
+    child("hud-topbar", () => rect(8,8,312,52));
+    child("hud-invitation", () => rect(8,58,312,104));
+    child("minimap collapsed", () => rect(198,136,312,170));
+    child("hud-chat", () => rect(8,176,204,258));
+    child("admin-trigger", () => rect(238,220,312,258));
+    const lock = vi.fn();
+    sessions.push(mountCompactViewport(hud,game,{resizeGame:vi.fn(),onInputLock:lock}));
+    const notice = hud.querySelector<HTMLElement>(".compact-play-warning")!;
+    let height = 56;
+    installBox(notice, () => rect(50,103,270,103+height));
+    dimensionsLike(320,266);
+    await vi.waitFor(() => expect(notice.style.width).toBe("192px"));
+    expect(notice.style.top).toBe("140px");
+    expect(notice.style.left).toBe("96px");
+    expect(notice.querySelector("button")!.hidden).toBe(true);
+    // An enlarged warning must retain the explicit escape when it cannot fit.
+    height = 90;
+    dimensionsLike(320,266);
+    await vi.waitFor(() => expect(notice.querySelector("button")!.hidden).toBe(false));
+    expect(notice.style.width).toBe("");
+    expect(lock.mock.calls).toEqual([[true]]);
+  });
+
   it("moves the warning into free play space when it will not fit above the cards",async()=>{
     dimensionsLike(320,568);
     const top=child("hud-topbar",()=>rect(8,8,200,113));

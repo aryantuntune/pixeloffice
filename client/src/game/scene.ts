@@ -37,6 +37,7 @@ import {
 import { FloorFraming } from "./floor-camera";
 import { LocalMoveOutput } from "./local-move-output";
 import {
+  BG_COLOR_NUM,
   CAMERA_ZOOM,
   DEPTH_AREA_LABEL,
   DEPTH_ENTITY_BASE,
@@ -176,7 +177,7 @@ export class OfficeScene extends Phaser.Scene {
   private refreshCameraBounds(): void {
     if (!this.map) return;
     const camera = this.cameras.main;
-    const resized = this.framing.update(camera, this.map.width * TILE, this.map.height * TILE, this.locating);
+    const resized = this.framing.update(camera, this.map.width * TILE, this.map.height * TILE, this.locating, this.labels?.obstacles);
     if (!resized || this.locating) return;
     const self = this.avatars.get(this.selfId)?.sprite;
     if (self) camera.centerOn(self.x, self.y);
@@ -184,7 +185,7 @@ export class OfficeScene extends Phaser.Scene {
 
   create(): void {
     this.cameras.main.setZoom(CAMERA_ZOOM);
-    this.cameras.main.setBackgroundColor("#0e1116");
+    this.cameras.main.setBackgroundColor(BG_COLOR_NUM);
     this.refreshCameraBounds();
     this.events.on(Phaser.Scenes.Events.PRE_RENDER, this.refreshCameraBounds, this);
     // Camera PRE_RENDER runs after bounds, pan and follow have all settled.
