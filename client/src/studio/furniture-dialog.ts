@@ -86,9 +86,10 @@ function catalog(initial: LooseKind, select: (kind: LooseKind) => void) {
     focus(Math.max(0, Math.min(choices.length - 1, i + delta[e.key])), true);
   };
   search.onkeydown = e => {
-    if (e.key === "Enter" && !e.isComposing) {
+    if (e.defaultPrevented || e.isComposing) return;
+    if (e.key === "Enter") {
       e.preventDefault();
-      choices[0]?.click();
+      if (!e.repeat) choices[0]?.click();
     } else if (e.key === "ArrowDown") {
       e.preventDefault();
       focus(0, true);
