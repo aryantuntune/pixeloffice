@@ -456,6 +456,8 @@ export interface MeetingEndedPayload {
 export interface ToastPayload {
   message: string;
   kind: "info" | "event" | "meeting" | "broadcast";
+  /** An office announcement. Restart notices share its visual kind only. */
+  purpose?: "announcement";
   /** Presentation hint for social starts. Older servers send only the message and kind. */
   eventType?: SocialEventType;
 }

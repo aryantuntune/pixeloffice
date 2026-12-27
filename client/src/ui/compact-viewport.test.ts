@@ -149,6 +149,79 @@ describe("hiding the office controls", () => {
 });
 
 describe("compact viewport session ownership",()=>{
+  it("places the desktop announcement between a call offer and the dock without moving either one", async () => {
+    dimensionsLike(1440,900);
+    installBox(hud,()=>rect(0,0,1440,900));
+    const stack = child("toast-stack has-announcement",()=>rect(520,64,920,175));
+    const inbox = child("call-invitations",()=>rect(525,88,915,227));
+    const dock = child("call-root",()=>rect(560,557,880,790));
+    const retry = child("map-retry",()=>rect(589,72,851,115),true);
+    const resizeGame = vi.fn(), onInputLock = vi.fn();
+    const owner = mountCompactViewport(hud,game,{resizeGame,onInputLock});
+    sessions.push(owner);
+    const property = (name: string) => hud.style.getPropertyValue("--notice-" + name);
+    expect(property("top")).toBe("233px");
+    expect(property("height")).toBe("318px");
+    expect(property("center")).toBe("720px");
+    expect(property("width")).toBe("400px");
+    inbox.hidden = true;
+    await vi.waitFor(()=>expect(property("top")).toBe("64px"));
+    retry.hidden = false;
+    await vi.waitFor(()=>expect(property("top")).toBe("121px"));
+    stack.classList.remove("has-announcement");
+    await vi.waitFor(()=>expect(property("top")).toBe(""));
+    expect(dock.getAttribute("style")).toBeNull();
+    expect(inbox.getAttribute("style")).toBeNull();
+    expect(retry.getAttribute("style")).toBeNull();
+    expect(resizeGame).not.toHaveBeenCalled();
+    expect(onInputLock).not.toHaveBeenCalled();
+  });
+
+  it.each(["call-invitations", "call-root"])("reserves notice space around %s only during an announcement", async panel => {
+    dimensionsLike(740,300);
+    installBox(hud,()=>rect(0,0,740,300));
+    child("hud-topbar",()=>rect(8,8,732,52));
+    child("hud-chat",()=>rect(8,210,348,292));
+    child("minimap collapsed",()=>rect(618,170,732,204));
+    child("emote-bar",()=>rect(8,256,348,292));
+    const stack = child("toast-stack",()=>rect(106,64,506,171));
+    stack.append(document.createElement("div"));
+    let call = rect(116,56,506,195);
+    const surface = child(panel,()=>call);
+    const button = document.createElement("button");
+    surface.append(button);
+    button.focus();
+    const resizeGame = vi.fn(), onInputLock = vi.fn();
+    const owner = mountCompactViewport(hud,game,{resizeGame,onInputLock});
+    sessions.push(owner);
+    const trigger = hud.querySelector<HTMLButtonElement>(".office-tools-trigger")!;
+    const original = currentPlay();
+    resizeGame.mockClear();
+    expect(trigger.hidden).toBe(true);
+    expect(callbacks[0].observed.has(surface)).toBe(false);
+
+    stack.classList.add("has-announcement");
+    await vi.waitFor(()=>expect(trigger.hidden).toBe(false));
+    expect(trigger.getAttribute("aria-label")).toBe("Office tools and new updates");
+    expect(callbacks[0].observed.has(surface)).toBe(true);
+    expect(document.activeElement).toBe(button);
+    // A dock can move without a size change.
+    call = rect(0,56,390,195);
+    surface.style.setProperty("--panel-x","0px");
+    await vi.waitFor(()=>expect(trigger.hidden).toBe(true));
+    expect(hud.style.getPropertyValue("--notice-width")).toBe("216px");
+    call = rect(116,56,506,195);
+    surface.style.setProperty("--panel-x","116px");
+    await vi.waitFor(()=>expect(trigger.hidden).toBe(false));
+    stack.classList.remove("has-announcement");
+    await vi.waitFor(()=>expect(trigger.hidden).toBe(true));
+    expect(callbacks[0].observed.has(surface)).toBe(false);
+    expect(currentPlay()).toEqual(original);
+    expect(resizeGame).not.toHaveBeenCalled();
+    expect(onInputLock).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(button);
+  });
+
   it("reserves the full chat height for cards and the folded map, including errors and wrapped rows",()=>{
     dimensionsLike(1440,900);
     const bar=child("hud-chat",()=>rect(12,803,352,888));

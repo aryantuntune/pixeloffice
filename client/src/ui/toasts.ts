@@ -11,6 +11,7 @@ const AUTO_DISMISS_MS = 6000;
 const MAX_STACK = 4;
 
 type ToastKind = ToastPayload["kind"];
+type OfficeUpdate = "announcement" | "arrival";
 
 const KIND_ACCENT: Record<ToastKind, string> = {
   info: "#2e6fd8",
@@ -55,6 +56,9 @@ export class Toasts {
   private container: HTMLElement;
   private list = document.createElement("div");
   private latest = document.createElement("button");
+  private status = document.createElement("span");
+  private spoken?: HTMLElement;
+  private notices = new Map<HTMLElement, { update?: OfficeUpdate; fading: boolean; cancel(): void }>();
   private reading = false;
   private resize = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(() => this.fit());
 
@@ -83,7 +87,12 @@ export class Toasts {
       this.reading = false;
       this.fit();
     };
-    parent.appendChild(this.container);
+    // A single, pre-mounted polite region. The visible stack may be folded
+    // into Office tools, reflowed or scrolled without replaying a message.
+    this.status.className = "toast-status";
+    this.status.setAttribute("role", "status");
+    this.status.setAttribute("aria-atomic", "true");
+    parent.append(this.container, this.status);
   }
 
   // Align a long update at its beginning instead of showing only its last line.
@@ -115,10 +124,21 @@ export class Toasts {
     list.tabIndex = list.scrollHeight > list.clientHeight ? 0 : -1;
   }
 
-  private remove(el: HTMLElement): void {
-    if (el.parentElement !== this.list) return;
-    const restore = beforeToolUpdate(this.container, false);
+  private release(el: HTMLElement): void {
+    const notice = this.notices.get(el);
+    if (!notice) return;
+    notice.cancel();
+    this.notices.delete(el);
     el.remove();
+    if (notice.update === "announcement" && ![...this.notices.values()].some(n => n.update === "announcement")) {
+      this.container.classList.remove("has-announcement");
+    }
+  }
+
+  private remove(el: HTMLElement): void {
+    if (!this.notices.has(el)) return;
+    const restore = beforeToolUpdate(this.container, false);
+    this.release(el);
     if (this.list.childElementCount) this.fit();
     else {
       if (this.container.contains(document.activeElement)) {
@@ -154,16 +174,46 @@ export class Toasts {
     return this.append(message, kind, { eventType });
   }
 
+  receive({ message, kind, eventType, purpose }: ToastPayload): void {
+    if (purpose === "announcement" && kind === "broadcast") {
+      this.append(message, kind, { update: purpose });
+    } else {
+      this.show(message, kind, eventType);
+    }
+  }
+
+  showArrival(name: string): void {
+    // The roster still updates. Don't push a current announcement out of
+    // view, queue arrivals for later, or restart the six-second clock.
+    for (const notice of this.notices.values()) {
+      if (notice.update === "announcement" && !notice.fading) return;
+    }
+    this.append(`${name} joined the office.`, "info", { update: "arrival" });
+  }
+
+  clearOfficeUpdates(): void {
+    for (const [el, notice] of this.notices) {
+      if (notice.update) this.remove(el);
+    }
+  }
+
   private append(message: string, kind: ToastKind,
-    { invitation, eventType }: { invitation?: boolean; eventType?: ToastPayload["eventType"] }): () => void {
+    { invitation, eventType, update }: {
+      invitation?: boolean; eventType?: ToastPayload["eventType"]; update?: OfficeUpdate;
+    }): () => void {
     const restore = beforeToolUpdate(this.container, true);
     if (!this.list.childElementCount) {
       this.container.append(this.list, this.latest);
       this.resize?.observe(this.list);
     }
-    // Enforce the stack cap by evicting the oldest before adding.
-    while (this.list.childElementCount >= MAX_STACK) {
-      this.list.firstElementChild?.remove();
+    // Reuse a fading slot, then the oldest ordinary slot. If every slot
+    // holds an announcement, the next non-arrival replaces the oldest.
+    if (this.notices.size >= MAX_STACK) {
+      const entries = [...this.notices];
+      const [oldest] = entries.find(([, n]) => n.fading)
+        ?? entries.find(([, n]) => n.update !== "announcement")
+        ?? entries[0];
+      this.release(oldest);
     }
 
     const el = document.createElement("div");
@@ -178,29 +228,42 @@ export class Toasts {
 
     if (icon) el.appendChild(icon);
     el.appendChild(text);
+    if (invitation) el.classList.add("toast-invitation");
+    const remove = () => this.remove(el);
+    const cancel = () => {
+      cancelAnimationFrame(frame);
+      window.clearTimeout(timer);
+      el.onclick = null;
+      if (this.spoken === el) {
+        this.spoken = undefined;
+        this.status.textContent = "";
+      }
+    };
+    const notice = { update, fading: false, cancel };
+    this.notices.set(el, notice);
+    if (update === "announcement") this.container.classList.add("has-announcement");
+    const frame = requestAnimationFrame(() => {
+      if (notice.fading || !this.notices.has(el)) return;
+      el.classList.add("toast-in");
+      if (update === "announcement" && el.isConnected) {
+        this.spoken = el;
+        this.status.textContent = `Office announcement. ${message}`;
+      }
+    });
+    const dismiss = () => {
+      if (notice.fading || !this.notices.has(el)) return;
+      notice.fading = true;
+      cancel();
+      el.classList.remove("toast-in");
+      el.classList.add("toast-out");
+      timer = window.setTimeout(remove, 250);
+    };
+    let timer = window.setTimeout(dismiss, AUTO_DISMISS_MS);
+    el.onclick = dismiss;
     this.list.appendChild(el);
     if (this.reading) this.latest.hidden = false;
     this.fit();
     restore?.();
-
-    // Trigger slide-in on the next frame.
-    requestAnimationFrame(() => el.classList.add("toast-in"));
-
-    const dismiss = () => {
-      el.classList.remove("toast-in");
-      el.classList.add("toast-out");
-      window.setTimeout(() => this.remove(el), 250);
-    };
-    const timer = window.setTimeout(dismiss, AUTO_DISMISS_MS);
-    el.addEventListener("click", () => {
-      window.clearTimeout(timer);
-      dismiss();
-    });
-    if (invitation) el.classList.add("toast-invitation");
-    // Retire this exact notice immediately when its owner is resolved.
-    return () => {
-      window.clearTimeout(timer);
-      this.remove(el);
-    };
+    return remove;
   }
 }

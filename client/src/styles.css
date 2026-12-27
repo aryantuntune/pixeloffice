@@ -794,6 +794,12 @@ body.studio-route #hud-root {
   pointer-events: none;
 }
 .toast-stack:not(:empty) { pointer-events: auto; }
+#hud-root:not(.compact-office) > .toast-stack.has-announcement {
+  top: var(--notice-top, var(--team-top, 64px));
+  left: var(--notice-center, 50%);
+  max-width: var(--notice-width, 400px);
+  max-height: min(36%, 300px, var(--notice-height, 300px));
+}
 .toast-list {
   display: flex;
   flex-direction: column;
@@ -2553,7 +2559,7 @@ body.studio-route #hud-root {
 /* A disconnected office cannot show live presence. Keep the draft in its
    original input and expose only that control during the reconnect. */
 .hud-chat .conn-banner { display: none; }
-.chat-status:not(.chat-status--error) {
+.chat-status:not(.chat-status--error), .toast-status {
   position: absolute;
   width: 1px;
   height: 1px;

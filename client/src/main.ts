@@ -247,6 +247,7 @@ async function start(opts: JoinSubmission): Promise<void> {
   const previous = activeConn;
   activeConn = null;
   previous?.close();
+  toasts.clearOfficeUpdates();
   chat.clear();
   integrationWidgets.dispose();
   const conn = new Connection();
@@ -658,12 +659,15 @@ function openProfile(sessionId: string): void {
 // targets the current session correctly.
 // ----------------------------------------------------------------------
 function registerBridge(conn: Connection): void {
+  const ownsUpdates = () => conn === activeConn && !!store &&
+    conn.connectionState === "online" && conn.sessionId === store.get().selfId;
+
   conn.on<PlayerJoinedPayload>(S2C.PLAYER_JOINED, (payload) => {
     if (activeConn !== conn || !store) return;
     const player = playerFromWire(payload.player);
     store.upsertPlayer(player);
     if (onFloor(store.get().floor, player)) game?.addPlayer(player);
-    toasts.show(`${player.name} joined the office.`, "info");
+    if (ownsUpdates()) toasts.showArrival(player.name);
   });
 
   conn.on<PlayerLeftPayload>(S2C.PLAYER_LEFT, ({ sessionId }) => {
@@ -764,8 +768,8 @@ function registerBridge(conn: Connection): void {
     if (store.clearMeeting(ended.meetingId, ended.unconfirmed)) toasts.withdrawInvitation(ended);
   });
 
-  conn.on<ToastPayload>(S2C.TOAST, ({ message, kind, eventType }) => {
-    toasts.show(message, kind, eventType);
+  conn.on<ToastPayload>(S2C.TOAST, payload => {
+    if (ownsUpdates()) toasts.receive(payload);
   });
 
   conn.on<GameUpdatePayload>(S2C.GAME_UPDATE, ({ game }) => {
@@ -836,6 +840,7 @@ function disposeCallSurfaces(): void {
 
 /** Tear down the per-session game/HUD/store (used on reconnect + on offline). */
 function teardownSession(): void {
+  toasts.clearOfficeUpdates();
   toasts.clearInvitation();
   compactViewport?.destroy();
   compactViewport = null;
