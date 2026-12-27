@@ -2421,6 +2421,23 @@ body.studio-route #hud-root {
   color: #ff8a80;
 }
 
+/* Keep WebKit's native option width out of the panel's scrollable area.
+   The wrapper keeps the flex label from turning this into a block. */
+.admin-room-control {
+  min-width: 0;
+}
+.admin-room-control select {
+  display: inline-block;
+  width: 100%;
+  vertical-align: top;
+  text-overflow: ellipsis;
+}
+.admin-room-selection {
+  color: var(--text);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
 /* Keep Retry at the same edge as its feedback wraps between attempts. */
 .admin-room-feedback {
   display: flex;
