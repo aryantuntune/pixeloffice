@@ -86,7 +86,7 @@ export function bindPointer(view: PlanSurface, action: Actions) {
   };
   canvas.onpointerleave = () => action.highlight();
   canvas.onwheel = e => {
-    if (gesture || e.ctrlKey || e.metaKey) return;
+    if (gesture || e.ctrlKey || e.metaKey || e.deltaY === 0) return;
     action.highlight();
     e.preventDefault();
     const b = canvas.getBoundingClientRect();

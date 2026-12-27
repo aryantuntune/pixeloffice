@@ -4,7 +4,7 @@ import {
 } from "@pixeloffice/shared";
 import type { MapStudioHandle, MapStudioOptions } from "../ui/map-studio";
 import { icon, shell } from "./chrome";
-import { requestMapDownload, type MapDownloadResult } from "./map-download";
+import { exportFeedback, requestMapDownload, type MapDownloadResult } from "./map-download";
 import { showShortcuts, workspaceMenus } from "./workspace-controls";
 import { openFurniture } from "./furniture-dialog";
 import { usableSeats } from "./desks";
@@ -61,6 +61,7 @@ export function mountWorkspace(parent: HTMLElement, options: MapStudioOptions): 
   const canvas = find<HTMLCanvasElement>("canvas");
   const position = part("position");
   const hint = find("#ms-hint");
+  const fileResult = part("file-result");
   let artFrame = 0;
   const localArt = options.texture ? undefined : new LocalStudioArtwork(undefined, () => {
     if (artFrame || !modal.open) return;
@@ -114,6 +115,7 @@ export function mountWorkspace(parent: HTMLElement, options: MapStudioOptions): 
 
   function message(text: string, error = false) {
     hint.textContent = text;
+    if (fileResult.textContent) fileResult.textContent = "";
     if (preview || picking()) hint.scrollTop = 0;
     hint.classList.toggle("ms-alert", error);
   }
@@ -841,7 +843,22 @@ export function mountWorkspace(parent: HTMLElement, options: MapStudioOptions): 
     const current = doc;
     return current ? requestMapDownload(() => current.export()) : "preparation-failed";
   }
-  tool("export").onclick = () => { closeMenus(true); if (!preview) exportCopy(); };
+  tool("export").onclick = () => {
+    if (!modal.open || destroyed || preview || !doc) return;
+    closeMenus(true);
+    const current = doc;
+    const result = exportCopy();
+    if (destroyed || !modal.open || current !== doc) return;
+    // Requesting a local file does not confirm a previous save or publication.
+    const warning = publisher.unconfirmed ? " Publication unconfirmed." : interrupted ? " Save unconfirmed." : "";
+    const alert = result !== "requested" || !!warning;
+    message(exportFeedback[result] + warning, alert);
+    // In the shortest scrollable layout the File button and footer cannot
+    // fit together. Mirror this one result visually, with one live region.
+    fileResult.textContent = hint.textContent;
+    fileResult.classList.toggle("ms-alert", alert);
+    hint.scrollTop = 0;
+  };
 
   function manageDrafts() {
     if (pending || editorBusy()) return;

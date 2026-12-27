@@ -1,5 +1,6 @@
 import type { LayoutPublication } from "@pixeloffice/shared";
 import { revealFocusedControl, watchControlVisibility } from "../ui/control-visibility";
+import { exportFeedback, type MapDownloadResult } from "./map-download";
 import { freshId, type StudioDocument } from "./document";
 import type { DraftSession, DraftStore, StudioOverview } from "./drafts";
 import type { StudioPublisher } from "./publication";
@@ -8,7 +9,7 @@ import { DraftRequestError } from "./draft-http";
 import { button, element } from "./inspector";
 
 interface DraftActions {
-  exportCopy(): void;
+  exportCopy(): MapDownloadResult;
   published(note: string): void;
   accept(doc: StudioDocument, message: string): void;
   closed(interrupted: boolean): void;
@@ -98,7 +99,24 @@ export function openDrafts(
   refresh.onkeydown = e => {
     if ((catalogue || e.repeat) && (e.key === "Enter" || e.key === " ")) e.preventDefault();
   };
-  const download = button("Export JSON", actions.exportCopy);
+  // This result belongs to the explicit download. Catalogue reads, saves and
+  // publication review own the other two notices and may update them later.
+  const result = element("div");
+  result.className = "ms-export-result";
+  result.setAttribute("role", "status");
+  let exportScroll: number | undefined;
+  const download = button("Export JSON", () => {
+    if (!dialog.open || !dialog.isConnected || !doc) return;
+    const footer = document.activeElement === dialog ? dialog : visibleFooterAction();
+    const outcome = actions.exportCopy();
+    if (!dialog.open || !dialog.isConnected) return;
+    result.textContent = exportFeedback[outcome];
+    result.classList.toggle("ms-alert", outcome !== "requested");
+    keepInView(footer);
+  });
+  download.onkeydown = e => {
+    if (e.key === "Enter" && e.repeat && !e.isComposing) e.preventDefault();
+  };
   download.hidden = !doc;
 
   let reading: AbortController | undefined;
@@ -111,6 +129,7 @@ export function openDrafts(
   function retireRead() {
     reading?.abort();
     catalogue = undefined;
+    exportScroll = undefined;
     refresh.removeAttribute("aria-disabled");
   }
 
@@ -276,6 +295,10 @@ export function openDrafts(
   // before each render so a deliberate scroll or focus change wins.
   function visibleFooterAction() {
     const target = document.activeElement;
+    // WebKit leaves focus on the dialog after a pointer activation. Follow
+    // only an export made during this read, until a scroll or focus change.
+    if (target === dialog && exportScroll === dialog.scrollTop) return dialog;
+    exportScroll = undefined;
     if (target !== refresh && target !== download) return;
     const panel = dialog.getBoundingClientRect();
     const rect = target.getBoundingClientRect();
@@ -283,8 +306,11 @@ export function openDrafts(
   }
 
   function keepInView(target: Element | undefined) {
-    if (!target || target !== document.activeElement) return;
-    revealFocusedControl(dialog, refresh);
+    if (!target || target !== document.activeElement || !dialog.open || !dialog.isConnected) return;
+    if (target === dialog) {
+      download.scrollIntoView({ block: "nearest", inline: "nearest" });
+      exportScroll = catalogue ? dialog.scrollTop : undefined;
+    } else revealFocusedControl(dialog, refresh);
   }
 
   async function load() {
@@ -369,7 +395,7 @@ export function openDrafts(
   }
 
   dialog.append(group(title, close), intro,
-    summary, content, note, problem, group(download, refresh));
+    summary, content, note, problem, result, group(download, refresh));
   parent.append(dialog);
   dialog.onkeydown = e => {
     e.stopPropagation();

@@ -1,46 +1,113 @@
-/** Each disclosure contains ordinary links/buttons in their normal Tab order.
- * Only an open control needs document listeners. Capture outside activations
- * even on HUD buttons which stop bubbling to the game. */
-export function bindHudMenu(
-  wrap: HTMLElement, trigger: HTMLButtonElement, menu: HTMLElement, fit: () => void,
-) {
-  trigger.setAttribute("aria-controls", menu.id);
-  trigger.setAttribute("aria-expanded", "false");
+interface Disclosure {
+  wrap: HTMLElement;
+  trigger: HTMLButtonElement;
+  menu: HTMLElement;
+}
 
-  function close(restore = false) {
-    if (menu.hidden) return;
+/** Status and Floor share one movement lock. Switching directly between them
+ * or opening Profile must not re-enable walking even for a single callback. */
+export function createHudMenus(root: HTMLElement, changed?: (open: boolean) => void) {
+  const doc = root.ownerDocument;
+  const triggers = new Set<HTMLButtonElement>();
+  let active: Disclosure | undefined;
+
+  const available = (button: HTMLButtonElement) => root.isConnected && root.contains(button) &&
+    !button.disabled && !button.closest("[hidden], [inert], .hud-hidden");
+
+  function hide({ trigger, menu }: Disclosure) {
     menu.hidden = true;
     trigger.setAttribute("aria-expanded", "false");
-    document.removeEventListener("click", outside, true);
-    document.removeEventListener("focusin", outside, true);
-    document.removeEventListener("keydown", escape);
-    if (restore) trigger.focus({ preventScroll: true });
   }
+
+  function close(current: Disclosure, restore?: HTMLButtonElement, action?: () => void) {
+    if (current !== active) return;
+    const owned = current.wrap.contains(doc.activeElement);
+    active = undefined;
+    observer.disconnect();
+    doc.removeEventListener("click", outside, true);
+    doc.removeEventListener("focusin", outside, true);
+    doc.removeEventListener("keydown", keydown);
+    hide(current);
+    try {
+      if (owned && restore && available(restore)) restore.focus({ preventScroll: true });
+      action?.();
+    } finally {
+      if (!active) changed?.(false);
+    }
+  }
+
+  const observer = new MutationObserver(() => {
+    if (active && !available(active.trigger)) close(active);
+  });
+
   function outside(event: Event) {
-    if (!wrap.contains(event.target as Node)) close();
+    const target = event.target as Node;
+    if (!active || active.wrap.contains(target)) return;
+    // A direct click (including a click without focus) transfers the lock
+    // in toggle. Tabbing to another trigger still leaves this disclosure.
+    for (const button of triggers) {
+      if (button.contains(target) && (event.type === "click" || button.matches(":active"))) return;
+    }
+    close(active);
   }
-  function escape(event: KeyboardEvent) {
-    if (event.key !== "Escape" || event.defaultPrevented) return;
-    event.preventDefault();
-    close(true);
+
+  function keydown(event: KeyboardEvent) {
+    if (!active || event.defaultPrevented) return;
+    if (event.key === "Escape") {
+      event.preventDefault();
+      close(active, active.trigger);
+    } else if (event.key.startsWith("Arrow") && active.wrap.contains(event.target as Node)) {
+      // Let the browser scroll, without passing this key to Phaser's window listener.
+      event.stopPropagation();
+    }
   }
-  function toggle() {
-    if (!menu.hidden) return close();
-    menu.hidden = false;
-    trigger.setAttribute("aria-expanded", "true");
-    fit();
-    menu.scrollTop = 0;
-    document.addEventListener("click", outside, true);
-    document.addEventListener("focusin", outside, true);
-    document.addEventListener("keydown", escape);
-  }
-  trigger.addEventListener("click", toggle);
-  return {
-    close,
-    destroy() {
-      close();
-      trigger.removeEventListener("click", toggle);
-    },
+
+  return function bind(wrap: HTMLElement, trigger: HTMLButtonElement, menu: HTMLElement, fit: () => void) {
+    const current = { wrap, trigger, menu };
+    triggers.add(trigger);
+    trigger.setAttribute("aria-controls", menu.id);
+    trigger.setAttribute("aria-expanded", "false");
+
+    function toggle() {
+      if (!available(trigger)) return;
+      if (active === current) return close(current, trigger);
+      const previous = active;
+      if (previous) hide(previous);
+      active = current;
+      menu.hidden = false;
+      trigger.setAttribute("aria-expanded", "true");
+      if (!previous) {
+        doc.addEventListener("click", outside, true);
+        doc.addEventListener("focusin", outside, true);
+        doc.addEventListener("keydown", keydown);
+        observer.observe(root, { attributes: true, attributeFilter: ["class", "hidden", "inert"] });
+        changed?.(true);
+      }
+      fit();
+      menu.scrollTop = 0;
+    }
+    function freshPress(event: KeyboardEvent) {
+      if (event.repeat && (event.key === "Enter" || event.key === " ")) event.preventDefault();
+    }
+    trigger.addEventListener("click", toggle);
+    wrap.addEventListener("keydown", freshPress);
+    return {
+      choose(button: HTMLButtonElement, action: () => void) {
+        if (menu.contains(button) && available(button)) close(current, trigger, action);
+      },
+      retire(fallback = trigger) {
+        if (active === current) close(current, fallback);
+        else if (fallback !== trigger && doc.activeElement === trigger && available(fallback)) {
+          fallback.focus({ preventScroll: true });
+        }
+      },
+      destroy() {
+        close(current);
+        triggers.delete(trigger);
+        trigger.removeEventListener("click", toggle);
+        wrap.removeEventListener("keydown", freshPress);
+      },
+    };
   };
 }
 
