@@ -259,13 +259,33 @@ export function mountWorkspace(parent: HTMLElement, options: MapStudioOptions): 
     }
     if (doc.collision && doc.plan.schemaVersion) panel.append(element("p", "Repair the grid in the source before editing."));
     if (problems.length) panel.append(element("h3", "Layout checks"));
+    const plan = doc.plan;
     for (const issue of problems) {
-      const f = issue.floorId && floorById(doc.plan, issue.floorId);
+      const f = issue.floorId && floorById(plan, issue.floorId);
       const at = issue.tile ? " · " + issue.tile.x + ", " + issue.tile.y : "";
       const row = button((f ? f.name + at + " — " : "") + issue.message, () => {
-        if (f) goTo(f, issue.tile);
+        const current = () => !editorBusy() && doc?.plan === plan && row.isConnected && panel.contains(row);
+        if (!current()) return;
+        // Without a destination the warning itself is still the useful control.
+        if (!f) return message(issue.message, true);
+        const owned = document.activeElement === row;
+        goTo(f, issue.tile);
+        if (!current() || floor !== f) return;
         message(issue.message, true);
+        const focused = owned && document.activeElement === row;
         drawer(false);
+        // Only the compact drawer hides the row. Some engines blur it to BODY
+        // immediately, others still report the hidden button until next paint.
+        const active = document.activeElement;
+        if (focused && current() && floor === f && (active === row || active === document.body) &&
+            !row.getClientRects().length) {
+          // The plan can have layout boxes but be scrolled out of the short
+          // editor. Keep its warning visible and use the existing checks button.
+          const r = canvas.getBoundingClientRect();
+          const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+          const target = hit === canvas ? canvas : checks;
+          target.focus({ preventScroll: true });
+        }
       });
       panel.append(row);
     }
@@ -906,9 +926,19 @@ export function mountWorkspace(parent: HTMLElement, options: MapStudioOptions): 
     first?.focus();
   };
 
+  // An Enter held on a check may start repeating on the newly focused plan.
+  let enterFromCheck = false;
+  modal.onkeyup = e => { if (e.key === "Enter") enterFromCheck = false; };
   modal.onkeydown = e => {
     // Keep keyboard controls, form input and shortcuts out of Phaser and the HUD.
     e.stopPropagation();
+    if (e.key === "Enter") {
+      if (!e.repeat) enterFromCheck = e.target instanceof HTMLButtonElement && part("problems").contains(e.target);
+      else if (enterFromCheck && (e.target === canvas || e.target === checks)) {
+        e.preventDefault();
+        return;
+      }
+    }
     if (e.key === "Tab") {
       const stops = Array.from(modal.querySelectorAll<HTMLElement>(
         "button:enabled, select:enabled, input:enabled, summary, [tabindex='0']",

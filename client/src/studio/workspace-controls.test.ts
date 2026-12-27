@@ -2,6 +2,7 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { buildDefaultBuilding } from "@pixeloffice/shared";
 import { StudioDocument } from "./document";
+import { addFloor, blankOffice } from "./floor-edits";
 import { mountWorkspace } from "./workspace";
 import { HttpDraftStore } from "./draft-http";
 import { PlanSurface } from "./surface";
@@ -47,6 +48,7 @@ afterEach(() => {
   vi.restoreAllMocks();
   Reflect.deleteProperty(HTMLDialogElement.prototype, "showModal");
   Reflect.deleteProperty(HTMLDialogElement.prototype, "close");
+  Reflect.deleteProperty(document, "elementFromPoint");
   document.body.replaceChildren();
 });
 
@@ -386,6 +388,142 @@ it("keeps the current Add target with its placement preview until the user cance
   expect(document.activeElement).toBe(canvas);
   expect(studio.dirty).toBe(false);
   expect(fetch).not.toHaveBeenCalled();
+});
+
+async function layoutWarning(compact: boolean, missingEntry = false) {
+  const size = { width: 32, height: 24 };
+  const base = blankOffice("office", "Office", { ...size, name: "Ground" });
+  const imported = missingEntry ? { ...base, entryFloorId: "absent" } :
+    addFloor(base, "annex", { ...size, name: "Annex" });
+  const file = part<HTMLInputElement>("file");
+  const text = JSON.stringify(imported);
+  Object.defineProperty(file, "files", { value: [{ size: text.length, text: async () => text }] });
+  file.dispatchEvent(new Event("change"));
+  await vi.waitFor(() => expect(part("state").textContent).toBe("Imported copy"));
+
+  const drawer = part("drawer"), row = part("problems").querySelector("button")!;
+  const canvas = find<HTMLCanvasElement>(".ms-stage canvas");
+  const visible = [new DOMRect(0, 0, 150, 60)] as unknown as DOMRectList;
+  // Model the one CSS distinction that matters. Native viewport tests exercise the breakpoints.
+  vi.spyOn(canvas, "getBoundingClientRect").mockReturnValue(visible[0]);
+  Object.defineProperty(document, "elementFromPoint", { configurable: true, value: () => canvas });
+  vi.spyOn(row, "getClientRects").mockImplementation(() =>
+    compact && drawer.getAttribute("aria-expanded") !== "true" ? [] as unknown as DOMRectList : visible);
+  part("checks").click();
+  expect(document.activeElement).toBe(row);
+  return { drawer, row, canvas, floor: part<HTMLSelectElement>("floor") };
+}
+
+it("hands a hidden focused check to the plan, ignores the held Enter and accepts immediate navigation", async () => {
+  const { row, canvas, floor, drawer } = await layoutWarning(true);
+  const focus = vi.spyOn(canvas, "focus");
+  const reveal = vi.spyOn(PlanSurface.prototype, "reveal");
+  const key = (key: string, repeat = false) => document.activeElement!.dispatchEvent(
+    new KeyboardEvent("keydown", { key, repeat, bubbles: true, cancelable: true }));
+  key("Enter");
+  row.click();
+  expect(floor.value).toBe("annex");
+  expect(find("#ms-hint").textContent).toBe("No route from the entrance floor");
+  expect(drawer.getAttribute("aria-expanded")).toBe("false");
+  expect(document.activeElement).toBe(canvas);
+  expect(focus).toHaveBeenCalledWith({ preventScroll: true });
+  expect(key("Enter", true)).toBe(false);
+  expect(part("position").textContent).toBe("");
+  expect(reveal).not.toHaveBeenCalled();
+  canvas.dispatchEvent(new KeyboardEvent("keyup", { key: "Enter", bubbles: true }));
+  expect(key("ArrowRight")).toBe(false);
+  expect(part("position").textContent).toMatch(/X 17\s+Y 12/);
+  expect(reveal).toHaveBeenCalledOnce();
+  expect(key("Enter")).toBe(false);
+  expect(studio.dirty).toBe(false);
+  expect(fetch).not.toHaveBeenCalled();
+});
+
+it("uses the visible checks control when the plan is scrolled out and does not reopen on Enter repeat", async () => {
+  const { row, floor, drawer } = await layoutWarning(true);
+  const checks = part("checks");
+  vi.spyOn(document, "elementFromPoint").mockReturnValue(checks);
+  const press = (repeat: boolean) => document.activeElement!.dispatchEvent(
+    new KeyboardEvent("keydown", { key: "Enter", repeat, bubbles: true, cancelable: true }));
+  press(false);
+  row.click();
+  expect(floor.value).toBe("annex");
+  expect(document.activeElement).toBe(checks);
+  expect(press(true)).toBe(false);
+  expect(drawer.getAttribute("aria-expanded")).toBe("false");
+  expect(press(false)).toBe(true);
+  checks.click();
+  expect(document.activeElement).toBe(row);
+});
+
+it("keeps the original warning focused if it is still visible, including on a repeat visit", async () => {
+  const { row, floor } = await layoutWarning(false);
+  row.click();
+  expect(floor.value).toBe("annex");
+  expect(document.activeElement).toBe(row);
+  row.click();
+  expect(document.activeElement).toBe(row);
+});
+
+it("preserves focus for a check without a destination and leaves the list available", async () => {
+  const { row, floor, drawer } = await layoutWarning(true, true);
+  row.click();
+  expect(floor.value).toBe("ground");
+  expect(drawer.getAttribute("aria-expanded")).toBe("true");
+  expect(document.activeElement).toBe(row);
+  expect(find("#ms-hint").textContent).toBe("Choose an existing entrance floor");
+});
+
+it("does not take focus for an unfocused click or if a different control gains it during collapse", async () => {
+  const { row, canvas, drawer } = await layoutWarning(true);
+  const focus = vi.spyOn(canvas, "focus");
+  row.blur();
+  row.click();
+  expect(focus).not.toHaveBeenCalled();
+  part("checks").click();
+  const set = drawer.setAttribute.bind(drawer);
+  vi.spyOn(drawer, "setAttribute").mockImplementation((name, value) => {
+    set(name, value);
+    if (value === "false") tool("select").focus();
+  });
+  row.click();
+  expect(document.activeElement).toBe(tool("select"));
+  expect(focus).not.toHaveBeenCalled();
+});
+
+it("keeps deliberate focus changes during navigation and blocks covered checks", async () => {
+  const { row, floor, canvas } = await layoutWarning(true);
+  const focus = vi.spyOn(canvas, "focus");
+  part("shortcuts").click();
+  row.click();
+  expect(floor.value).toBe("ground");
+  find<HTMLDialogElement>(".ms-shortcuts").close();
+  row.focus();
+  const original = PlanSurface.prototype.setFloor;
+  vi.spyOn(PlanSurface.prototype, "setFloor").mockImplementationOnce(function (this: PlanSurface, next, force) {
+    original.call(this, next, force);
+    tool("select").focus();
+  });
+  row.click();
+  expect(floor.value).toBe("annex");
+  expect(document.activeElement).toBe(tool("select"));
+  expect(focus).not.toHaveBeenCalled();
+});
+
+it("recovers browser focus loss on collapse and ignores an old check in a closed workspace", async () => {
+  const { row, canvas, drawer, floor } = await layoutWarning(true);
+  const set = drawer.setAttribute.bind(drawer);
+  vi.spyOn(drawer, "setAttribute").mockImplementation((name, value) => {
+    set(name, value);
+    if (value === "false") row.blur();
+  });
+  row.click();
+  expect(document.activeElement).toBe(canvas);
+  floor.value = "ground";
+  floor.dispatchEvent(new Event("change"));
+  studio.close();
+  row.click();
+  expect(floor.value).toBe("ground");
 });
 
 it("keeps the plan focused through an inspected desk move and retains the save state after changing tools", () => {
