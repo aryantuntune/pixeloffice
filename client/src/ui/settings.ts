@@ -208,7 +208,6 @@ export function mountSettings(parent: HTMLElement, cb: SettingsCallbacks): Setti
   const toggleBtn = document.createElement("button");
   toggleBtn.type = "button";
   toggleBtn.className = "settings-trigger hud-toggle-btn";
-  toggleBtn.setAttribute("aria-label", "Toggle HUD");
   toggleBtn.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true" stroke="currentColor" fill="none"
     stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
     <path d="M2 12Q12 -2 22 12Q12 26 2 12Z"/><circle cx="12" cy="12" r="3"/>
@@ -216,20 +215,31 @@ export function mountSettings(parent: HTMLElement, cb: SettingsCallbacks): Setti
   </svg>`;
 
   const setHudHidden = (hidden: boolean) => {
+    const focused = parent.ownerDocument.activeElement;
     parent.classList.toggle("hud-hidden", hidden);
-    toggleBtn.setAttribute("aria-pressed", String(!hidden));
     toggleBtn.title = hidden ? "Show HUD" : "Hide HUD";
-    if (hidden) close();
+    toggleBtn.setAttribute("aria-label", toggleBtn.title);
+    if (!hidden) return;
+    close();
+
+    // CSS owns which groups disappear, including controls borrowed by Tools.
+    // A pointer or assistive activation need not focus the button first.
+    const current = parent.ownerDocument.activeElement;
+    if (focused && parent.contains(focused) && (current === focused || current === parent.ownerDocument.body) &&
+        getComputedStyle(focused).visibility === "hidden") {
+      toggleBtn.focus({ preventScroll: true });
+    }
   };
   setHudHidden(parent.classList.contains("hud-hidden"));
 
-  // Dismissing a compact warning can move focus here before Enter is
-  // released. Don't let that same press hide the newly uncovered controls.
+  // Hiding controls or dismissing a compact warning can move focus here
+  // before keyup. A repeat from that same press must not toggle the HUD.
   toggleBtn.addEventListener("keydown", event => {
-    if (event.key === "Enter" && event.repeat) event.preventDefault();
+    if (event.repeat && (event.key === "Enter" || event.key === " ")) event.preventDefault();
   });
   toggleBtn.addEventListener("click", (e) => {
     e.stopPropagation();
+    if (!parent.contains(toggleBtn) || toggleBtn.closest("[hidden], [inert]")) return;
     const isHidden = !parent.classList.contains("hud-hidden");
     setHudHidden(isHidden);
   });

@@ -4152,7 +4152,7 @@ body.reduced-motion *::after {
   height: 42px;
 }
 .settings-trigger svg { width: 22px; height: 22px; pointer-events: none; }
-.hud-toggle-btn[aria-pressed="true"] .eye-slash { display: none; }
+#hud-root:not(.hud-hidden) .hud-toggle-btn .eye-slash { display: none; }
 .settings-pop[hidden] {
   display: none;
 }
@@ -4917,6 +4917,9 @@ body.reduced-motion *::after {
     .settings-wrap > .settings-trigger:not(.hud-toggle-btn), .settings-pop) {
   visibility: hidden;
   pointer-events: none;
+  /* Even the reduced-motion duration can leave visibility transitioning
+     through the current key event in WebKit. Retire the whole group now. */
+  &, & * { transition-property: none; }
 }
 #hud-root.hud-hidden .hud-toggle-btn {
   color: var(--po-paper);
