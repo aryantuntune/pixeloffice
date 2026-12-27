@@ -139,6 +139,32 @@ export function mountOnboarding(parent: HTMLElement): OnboardingHandle {
   let destroyed = false;
   let pending: number | undefined;
   let stepIndex = 0;
+  let handoff: AbortController | undefined;
+
+  function cancelHandoff() {
+    handoff?.abort();
+    handoff = undefined;
+  }
+
+  // A tiny viewport can leave no usable target at all. Only defer focus
+  // that actually belonged to this tour, and yield at the next interaction.
+  function handOffFocus(view: PlayRect | null) {
+    if (!handoff) return;
+    const doc = parent.ownerDocument;
+    if (doc.activeElement !== doc.body && !overlay.contains(doc.activeElement)) return cancelHandoff();
+    for (const selector of [".hud-sidebar-toggle", ".hud-toggle-btn", ".hud-status-pill"]) {
+      const target = parent.querySelector<HTMLElement>(selector);
+      if (!target || target.matches(":disabled") || !visibleAnchor(target, view)) continue;
+      cancelHandoff();
+      target.focus({ preventScroll: true });
+      return;
+    }
+    if (!overlay.hidden) {
+      cancelHandoff();
+      callout.tabIndex = -1;
+      callout.focus({ preventScroll: true });
+    }
+  }
 
   // Refit the current step after HUD updates without opening or scrolling any panel.
   function fit() {
@@ -160,9 +186,15 @@ export function mountOnboarding(parent: HTMLElement): OnboardingHandle {
     const step = STEPS[stepIndex];
     const hidden = parent.classList.contains("hud-hidden") || parent.classList.contains("chat-paused");
     if (hidden || !view || !safe || rectWidth(safe) < 170 || rectHeight(safe) < 98) {
-      // Leave room for controls and urgent notices. Resume the same step
-      // when space returns. Only Skip and Done persist completion.
+      // A pause is not a Skip. Capture the owner before hiding it.
+      if (!overlay.hidden && overlay.contains(document.activeElement)) {
+        handoff = new AbortController();
+        for (const type of ["focusin", "pointerdown", "keydown"]) {
+          document.addEventListener(type, cancelHandoff, { capture: true, signal: handoff.signal });
+        }
+      }
       if (!overlay.hidden) overlay.hidden = true;
+      handOffFocus(view);
       return;
     }
     if (overlay.hidden) overlay.hidden = false;
@@ -183,6 +215,7 @@ export function mountOnboarding(parent: HTMLElement): OnboardingHandle {
     const top = Math.max(safe.top + 4, Math.min(y, safe.bottom - height - 4));
     callout.style.left = (left - region.left) + "px";
     callout.style.top = (top - region.top) + "px";
+    handOffFocus(view);
   }
 
   function renderStep(): void {
@@ -195,8 +228,10 @@ export function mountOnboarding(parent: HTMLElement): OnboardingHandle {
     fit();
   }
 
+  // Both Skip and Escape are explicit dismissals, just like Done.
   function finish(): void {
-    if (!active || destroyed) return;
+    if (!active || destroyed || overlay.hidden) return;
+    cancelHandoff();
     const focused = overlay.contains(document.activeElement);
     active = false;
     overlay.hidden = true;
@@ -222,6 +257,7 @@ export function mountOnboarding(parent: HTMLElement): OnboardingHandle {
   function begin() {
     if (destroyed) return;
     window.clearTimeout(pending);
+    cancelHandoff();
     active = true;
     stepIndex = 0;
     renderStep();
@@ -240,6 +276,7 @@ export function mountOnboarding(parent: HTMLElement): OnboardingHandle {
     start: begin,
     destroy() {
       destroyed = true;
+      cancelHandoff();
       window.clearTimeout(pending);
       overlay.remove();
     },

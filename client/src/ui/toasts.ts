@@ -67,11 +67,12 @@ export class Toasts {
     this.list.onkeydown = this.latest.onkeydown = scrollUpdates;
     this.list.onscroll = () => {
       const { scrollTop, clientHeight, scrollHeight } = this.list;
-      if (!clientHeight) return;
+      if (!clientHeight || this.container.closest(".office-tools")) return;
       const start = this.latestTop();
       // A tall notice's automatic first line and its end are both live.
       this.reading = Math.abs(scrollTop - start) > 1 && scrollTop < scrollHeight - clientHeight - 1;
       if (scrollTop >= start - 1) this.hideLatest();
+      else this.latest.hidden = false;
     };
     this.latest.type = "button";
     this.latest.className = "toast-latest";

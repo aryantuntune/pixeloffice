@@ -842,8 +842,8 @@ export function createHud(parent: HTMLElement, store: Store, cb: HudCallbacks): 
     }
   }
 
-  // The store also emits on every step. Only replace a card when that
-  // event changes, and tick the two countdown fields in place.
+  // Preserve a decision across unrelated updates. A new audience count is
+  // still the same Join, but joining must never focus the new Leave.
   const eventCards = new Map<string, ReturnType<typeof renderEventCard>>();
   const emptyEvents = document.createElement("div");
   emptyEvents.className = "hud-empty";
@@ -852,11 +852,13 @@ export function createHud(parent: HTMLElement, store: Store, cb: HudCallbacks): 
 
   function renderEvents(state: UiState): void {
     const { events } = state;
+    const floor = store.selfFloorId();
     let changed = false;
     const focused = document.activeElement;
     let replaceFocus: string | undefined;
     for (const [id, entry] of eventCards) {
-      if (events.get(id) === entry.event) continue;
+      const next = events.get(id);
+      if (next && entry.refresh(next, floor)) continue;
       entry.card.remove();
       eventCards.delete(id);
       if (focused === entry.btn) replaceFocus = id;
@@ -872,19 +874,22 @@ export function createHud(parent: HTMLElement, store: Store, cb: HudCallbacks): 
     sorted.forEach((event, index) => {
       let entry = eventCards.get(event.id);
       if (!entry) {
-        entry = renderEventCard(event, state.selfId);
+        entry = renderEventCard(event, state.selfId, floor);
         eventCards.set(event.id, entry);
       }
       const at = eventsBody.children.item(index);
       if (at !== entry.card) eventsBody.insertBefore(entry.card, at);
     });
-    if (replaceFocus) (eventCards.get(replaceFocus)?.btn ?? sidebarToggle).focus();
-    else if (focused instanceof HTMLElement && eventsBody.contains(focused) && document.activeElement !== focused) {
+    if (replaceFocus !== undefined) {
+      if (parent.closest("[hidden], [inert], .hud-hidden") || document.activeElement !== document.body) return;
+      if (!sidebar.hidden && eventCards.has(replaceFocus)) eventsTitle.focus();
+      else sidebarToggle.focus({ preventScroll: true });
+    } else if (focused instanceof HTMLElement && eventsBody.contains(focused) && document.activeElement !== focused) {
       focused.focus();
     }
   }
 
-  function renderEventCard(ev: SocialEvent, selfId: string) {
+  function renderEventCard(ev: SocialEvent, selfId: string, floor: string) {
     const card = document.createElement("div");
     card.className = "event-card";
     card.dataset.type = ev.type;
@@ -904,8 +909,8 @@ export function createHud(parent: HTMLElement, store: Store, cb: HudCallbacks): 
     progress.className = "event-progress";
     const fill = document.createElement("i");
     progress.appendChild(fill);
-    const total = ev.endTime - ev.startTime;
     function updateTime() {
+      const total = ev.endTime - ev.startTime;
       const text = `${ev.areaName} · ${timeLeftLabel(ev.endTime)} · ${ev.participantIds.length} joined`;
       if (meta.textContent !== text) meta.textContent = text;
       const remaining = ev.endTime - Date.now();
@@ -921,13 +926,27 @@ export function createHud(parent: HTMLElement, store: Store, cb: HudCallbacks): 
     btn.textContent = joined ? "Leave" : "Join";
     btn.setAttribute("aria-label", btn.textContent + " " + ev.title);
     btn.addEventListener("click", () => {
-      if (eventCards.get(ev.id)?.btn !== btn || store.get().events.get(ev.id) !== ev) return;
+      if (eventCards.get(ev.id)?.btn !== btn || store.get().events.get(ev.id) !== ev ||
+          store.selfFloorId() !== floor) return;
       if (joined) cb.onLeaveEvent(ev.id);
       else cb.onJoinEvent(ev.id);
     });
 
     card.append(head, meta, progress, btn);
-    return { card, btn, event: ev, updateTime };
+    function refresh(next: SocialEvent, currentFloor: string) {
+      if (floor !== currentFloor) return false;
+      if (ev === next) return true;
+      if (ev.areaName !== next.areaName || ev.type !== next.type || ev.startTime !== next.startTime ||
+          joined !== next.participantIds.includes(selfId)) return false;
+      if (ev.title !== next.title) {
+        titleEl.textContent = next.title;
+        btn.setAttribute("aria-label", btn.textContent + " " + next.title);
+      }
+      ev = next;
+      updateTime();
+      return true;
+    }
+    return { card, btn, refresh, updateTime };
   }
 
   type RoomChoice = {

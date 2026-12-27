@@ -63,6 +63,20 @@ describe("Transient office updates", () => {
     expect(document.activeElement).toBe(draft);
   });
 
+  it("offers Latest immediately on reading back, without waiting for another update", () => {
+    updates.show("Two");
+    updates.show("Three");
+    list().focus();
+    list().scrollTop = 0;
+    list().dispatchEvent(new Event("scroll"));
+    expect(latest().hidden).toBe(false);
+    expect(document.activeElement).toBe(list());
+    expect(list().scrollTop).toBe(0);
+    latest().click();
+    expect(list().scrollTop).toBe(50);
+    expect(latest().hidden).toBe(true);
+  });
+
   it("leaves a reader in place and makes returning to the latest explicit", () => {
     updates.show("Two");
     updates.show("Three");
@@ -103,6 +117,7 @@ describe("Transient office updates", () => {
     expect(list().scrollTop).toBe(100);
     list().scrollTop = 125;
     list().dispatchEvent(new Event("scroll"));
+    expect(latest().hidden).toBe(true);
     updates.show("Four", "broadcast");
     expect(list().scrollTop).toBe(125);
     expect(latest().hidden).toBe(false);

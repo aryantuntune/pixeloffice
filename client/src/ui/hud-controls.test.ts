@@ -315,11 +315,12 @@ describe("office controls", () => {
       store.upsertEvent({ ...event, participantIds: [self.sessionId] });
       hud.render();
       expect(btn("event-btn").textContent).toBe("Leave");
-      expect(document.activeElement).toBe(btn("event-btn"));
+      expect(document.activeElement).toBe(btn("hud-events").querySelector("h2"));
       join.click();
       expect(callbacks.onJoinEvent).toHaveBeenCalledTimes(1);
       const leave = btn("event-btn");
       expect(leave.getAttribute("aria-label")).toBe("Leave Coffee");
+      leave.focus();
       leave.click();
       expect(callbacks.onLeaveEvent).toHaveBeenCalledWith("coffee");
       store.removeEvent("coffee");
@@ -333,6 +334,61 @@ describe("office controls", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it.each([true, false])("retains only the same event decision (initial membership %s)", joined => {
+    const event = {
+      id: "coffee", type: "COFFEE_BREAK" as const, title: "Coffee", areaName: "Coffee Area",
+      startTime: 100, endTime: 10000, participantIds: joined ? [self.sessionId] : [],
+    };
+    store.upsertEvent(event);
+    hud.render();
+    const original = btn("event-btn");
+    original.focus();
+    store.upsertEvent({ ...event, participantIds: [...event.participantIds, "peer"], endTime: 20000 });
+    hud.render();
+    expect(btn("event-btn")).toBe(original);
+    expect(document.activeElement).toBe(original);
+    expect(btn("event-meta").textContent).toContain(joined ? "2 joined" : "1 joined");
+    store.upsertEvent({ ...event, participantIds: joined ? [] : [self.sessionId] });
+    hud.render();
+    const heading = btn("hud-events").querySelector("h2")!;
+    expect(document.activeElement).toBe(heading);
+    expect(btn("event-btn").textContent).toBe(joined ? "Join" : "Leave");
+    for (const key of ["Enter", " "]) {
+      const repeat = new KeyboardEvent("keydown", { key, repeat: true, bubbles: true, cancelable: true });
+      heading.dispatchEvent(repeat);
+      expect(repeat.defaultPrevented).toBe(true);
+      heading.dispatchEvent(new KeyboardEvent("keyup", { key, bubbles: true }));
+    }
+    original.click();
+    expect(callbacks.onJoinEvent).not.toHaveBeenCalled();
+    expect(callbacks.onLeaveEvent).not.toHaveBeenCalled();
+    btn("event-btn").click();
+    expect(joined ? callbacks.onJoinEvent : callbacks.onLeaveEvent).toHaveBeenCalledWith("coffee");
+  });
+
+  it("retires a changed destination and respects focus that left Team", () => {
+    const event = {
+      id: "gather", type: "TEAM_GATHERING" as const, title: "Meet", areaName: "Lounge",
+      startTime: 100, endTime: 200, participantIds: [],
+    };
+    store.upsertEvent(event);
+    hud.render();
+    const old = btn("event-btn");
+    old.focus();
+    store.upsertEvent({ ...event, areaName: "Library" });
+    hud.render();
+    expect(document.activeElement).toBe(btn("hud-events").querySelector("h2"));
+    old.click();
+    expect(callbacks.onJoinEvent).not.toHaveBeenCalled();
+    btn("hud-status-pill").focus();
+    store.upsertEvent({ ...event, participantIds: [self.sessionId] });
+    hud.render();
+    expect(document.activeElement).toBe(btn("hud-status-pill"));
+    store.removeEvent("gather");
+    hud.render();
+    expect(document.activeElement).toBe(btn("hud-status-pill"));
   });
 
   it("keeps the active event reachable when another starts earlier or expires", () => {

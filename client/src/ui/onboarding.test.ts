@@ -82,6 +82,79 @@ describe("office tour", () => {
     return panel;
   }
 
+  it.each([".onboard-next", ".onboard-skip"])("moves owned %s focus to Team while paused", selector => {
+    const panel = showTeam();
+    const team = find(".hud-sidebar-toggle");
+    const click = vi.fn();
+    team.onclick = click;
+    const button = find(selector);
+    button.focus();
+    box(find(".toast-stack"), 30, 10, 900, 690);
+    guide.fit();
+    expect(find(".onboard-overlay").hidden).toBe(true);
+    expect(document.activeElement).toBe(team);
+    button.click();
+    expect(localStorage.getItem(seen)).toBeNull();
+    box(find(".toast-stack"), 0, 0, 0, 0);
+    guide.fit();
+    expect(document.activeElement).toBe(team);
+    expect(find(".onboard-overlay").hidden).toBe(false);
+    expect(find(".onboard-next").textContent).toBe("Done");
+    expect(panel.scrollTop).toBe(0);
+    expect(click).not.toHaveBeenCalled();
+  });
+
+  it("defers a neutral handoff through an empty viewport, without completing the tour", () => {
+    showTeam();
+    const done = find(".onboard-next");
+    done.focus();
+    box(hud, 30, 10, 145, 86);
+    guide.fit();
+    done.blur(); // jsdom does not blur a control hidden by its ancestor.
+    expect(find(".onboard-overlay").hidden).toBe(true);
+    box(hud, 30, 10, 900, 690);
+    guide.fit();
+    expect(document.activeElement).toBe(find(".hud-sidebar-toggle"));
+    expect(done.textContent).toBe("Done");
+    expect(localStorage.getItem(seen)).toBeNull();
+  });
+
+  it.each(["focus", "pointer", "key", "destroy"])("cancels pending recovery on %s", action => {
+    showTeam();
+    const done = find(".onboard-next");
+    done.focus();
+    box(hud, 30, 10, 0, 0);
+    guide.fit();
+    done.blur();
+    if (action === "focus") {
+      const other = hud.appendChild(document.createElement("button"));
+      other.focus();
+      other.blur();
+    } else if (action === "pointer") hud.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+    else if (action === "key") document.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab" }));
+    else guide.destroy();
+    box(hud, 30, 10, 900, 690);
+    guide.fit();
+    expect(document.activeElement).toBe(document.body);
+    expect(localStorage.getItem(seen)).toBeNull();
+  });
+
+  it("leaves outside focus alone and treats Escape inside the tour as Skip", () => {
+    showTeam();
+    const other = hud.appendChild(document.createElement("button"));
+    other.focus();
+    box(hud, 30, 10, 145, 86);
+    guide.fit();
+    box(hud, 30, 10, 900, 690);
+    guide.fit();
+    expect(document.activeElement).toBe(other);
+    const skip = find(".onboard-skip");
+    skip.focus();
+    skip.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    expect(find(".onboard-overlay").hidden).toBe(true);
+    expect(localStorage.getItem(seen)).toBe("1");
+  });
+
   it("points to visible events when Team is open and never offers an empty Join", () => {
     const panel = showTeam();
     const spot = () => find(".onboard-overlay").dataset.spot;
