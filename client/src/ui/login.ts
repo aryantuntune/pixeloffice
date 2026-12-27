@@ -341,12 +341,12 @@ export function createLogin(opts: LoginOptions): LoginHandle {
     const actions = document.createElement("div");
     actions.className = "login-form";
     if (view.kind === "incompatible") {
-      subtitle.textContent = "Refresh to continue. If this message returns, contact your office admin.";
+      subtitle.textContent = "Refresh to load a newer version of the app. If this keeps happening, contact your office admin.";
       const refresh = button("Refresh office", () => {
         if (flow.canRefresh(view)) location.reload();
       });
       refresh.addEventListener("keydown", event => {
-        if (event.key === "Enter" && event.repeat) event.preventDefault();
+        if (event.repeat && (event.key === "Enter" || event.key === " ")) event.preventDefault();
       });
       actions.append(refresh);
       content.append(actions);

@@ -261,13 +261,18 @@ describe("office entry", () => {
     const status = parent.querySelector('[role="status"]')!;
     const button = parent.querySelector("button")!;
     expect(document.activeElement).toBe(status);
-    expect(status.textContent).toContain("Refresh");
+    expect(status.textContent).toContain("Refresh to load a newer version of the app");
     expect(computeAccessibleName(button)).toBe("Refresh office");
     expect(parent.querySelector("h1")?.textContent).toBe("Office update needed");
     expect(parent.querySelectorAll("button, form, a:not(.po-brand)")).toHaveLength(1);
-    const repeated = new KeyboardEvent("keydown", { bubbles: true, cancelable: true, key: "Enter", repeat: true });
-    button.dispatchEvent(repeated);
-    expect(repeated.defaultPrevented).toBe(true);
+    for (const key of ["Enter", " "]) {
+      const repeated = new KeyboardEvent("keydown", { bubbles: true, cancelable: true, key, repeat: true });
+      button.dispatchEvent(repeated);
+      expect(repeated.defaultPrevented).toBe(true);
+      const deliberate = new KeyboardEvent("keydown", { bubbles: true, cancelable: true, key });
+      button.dispatchEvent(deliberate);
+      expect(deliberate.defaultPrevented).toBe(false);
+    }
     window.dispatchEvent(new PageTransitionEvent("pagehide", { persisted: true }));
     expect(button.isConnected).toBe(false);
     window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true }));
