@@ -1,6 +1,13 @@
 export type MapDownloadProblem = "preparation-failed" | "activation-uncertain";
 export type MapDownloadResult = "requested" | MapDownloadProblem;
 
+/** Feedback for an editor that remains open. A retiring editor has a separate decision. */
+export const exportFeedback: Record<MapDownloadResult, string> = {
+  "requested": "JSON download requested.",
+  "preparation-failed": "Couldn’t prepare JSON. Try Export JSON again.",
+  "activation-uncertain": "Download uncertain. Check your downloads.",
+};
+
 /** A click requests a copy. The browser alone decides whether a file is saved. */
 export function requestMapDownload(serialize: () => string): MapDownloadResult {
   let url: string | undefined;

@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildDefaultBuilding, PresenceState, type PlayerSnapshot } from "@pixeloffice/shared";
 import { createHud } from "./hud";
 import { mountOfficeChat } from "./office-chat";
+import { OfficeInputLocks } from "../input-locks";
 import { Store } from "./state";
 
 const building = buildDefaultBuilding();
@@ -17,6 +18,7 @@ const self: PlayerSnapshot = {
 const parent = document.createElement("div");
 const btn = (name: string) => parent.querySelector<HTMLButtonElement>("." + name)!;
 const callbacks = {
+  onMenuOpenChange: vi.fn(),
   onSetStatus: vi.fn(), onJoinMeeting: vi.fn(), onLeaveMeeting: vi.fn(), onLocate: vi.fn(), onOpenProfile: vi.fn(),
   onJoinEvent: vi.fn(), onLeaveEvent: vi.fn(),
   onGameInput: vi.fn(), onLeaveGame: vi.fn(), onLocateElevator: vi.fn(),
@@ -85,6 +87,120 @@ describe("office controls", () => {
     }
     expect(callbacks.onJoinMeeting).not.toHaveBeenCalled();
     expect(callbacks.onLeaveEvent).not.toHaveBeenCalled();
+  });
+
+  it("owns one movement lock through a disclosure switch and profile handoff", () => {
+    const locks = new OfficeInputLocks();
+    const changes = vi.fn();
+    locks.attach({ setInputLocked: changes });
+    hud.destroy();
+    hud = createHud(parent, store, {
+      ...callbacks,
+      onMenuOpenChange: open => locks.set("hudMenu", open),
+      onEditSelfProfile: () => locks.set("profile", true),
+    });
+    btn("hud-status-pill").click();
+    expect(changes.mock.calls).toEqual([[false], [true]]);
+    btn("hud-floor-btn").click();
+    expect(changes.mock.calls).toEqual([[false], [true]]);
+    expect(btn("hud-status-menu").hidden).toBe(true);
+    expect(btn("hud-floor-menu").hidden).toBe(false);
+    btn("hud-status-pill").click();
+    const edit = btn("hud-status-edit");
+    edit.focus();
+    edit.click();
+    expect(btn("hud-status-menu").hidden).toBe(true);
+    expect(changes.mock.calls).toEqual([[false], [true]]);
+    locks.set("profile", false);
+    expect(changes.mock.calls).toEqual([[false], [true], [false]]);
+  });
+
+  it("keeps scrolling native, lets focus leave and respects a hidden or retired HUD", async () => {
+    const trigger = btn("hud-status-pill");
+    trigger.click();
+    const item = btn("hud-status-item");
+    item.focus();
+    const gameKey = vi.fn();
+    window.addEventListener("keydown", gameKey);
+    try {
+      const arrow = new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true });
+      item.dispatchEvent(arrow);
+      expect(arrow.defaultPrevented).toBe(false);
+      expect(gameKey).not.toHaveBeenCalled();
+    } finally { window.removeEventListener("keydown", gameKey); }
+    const outside = btn("hud-sidebar-toggle");
+    outside.focus();
+    expect(document.activeElement).toBe(outside);
+    expect(callbacks.onMenuOpenChange.mock.calls).toEqual([[true], [false]]);
+    trigger.click();
+    parent.classList.add("hud-hidden");
+    await Promise.resolve();
+    expect(btn("hud-status-menu").hidden).toBe(true);
+    trigger.click();
+    item.click();
+    expect(trigger.getAttribute("aria-expanded")).toBe("false");
+    parent.classList.remove("hud-hidden");
+    trigger.click();
+    hud.destroy();
+    item.click();
+    trigger.click();
+    expect(callbacks.onMenuOpenChange.mock.calls).toEqual([[true], [false], [true], [false], [true], [false]]);
+    expect(callbacks.onSetStatus).not.toHaveBeenCalled();
+  });
+
+  it("keeps the focused Locate button for an equivalent floor and retires a replaced destination", () => {
+    const trigger = btn("hud-floor-btn");
+    trigger.click();
+    const locate = btn("hud-floor-locate");
+    locate.focus();
+    const portals = office.portals.map(portal => ({ ...portal }));
+    store.acceptFloor({ ...office, portals, name: "Renamed" });
+    hud.render();
+    expect(btn("hud-floor-locate")).toBe(locate);
+    expect(document.activeElement).toBe(locate);
+    expect(trigger.title).toBe("Renamed");
+    expect(callbacks.onMenuOpenChange.mock.calls).toEqual([[true]]);
+    store.acceptFloor({ ...office, portals: portals.map(p => ({ ...p, x: p.x + 1 })) });
+    hud.render();
+    expect(trigger.getAttribute("aria-expanded")).toBe("false");
+    expect(document.activeElement).toBe(trigger);
+    expect(callbacks.onMenuOpenChange.mock.calls).toEqual([[true], [false]]);
+    trigger.click();
+    locate.click();
+    expect(callbacks.onLocateElevator).not.toHaveBeenCalled();
+    const fresh = btn("hud-floor-locate");
+    fresh.focus();
+    fresh.click();
+    expect(callbacks.onLocateElevator).toHaveBeenCalledOnce();
+    expect(document.activeElement).toBe(trigger);
+  });
+
+  it("moves focus off a retired floor trigger even when its disclosure is closed", () => {
+    btn("hud-floor-btn").focus();
+    store.invalidateFloor();
+    hud.render();
+    expect(document.activeElement).toBe(btn("hud-status-pill"));
+    expect(callbacks.onMenuOpenChange).not.toHaveBeenCalled();
+  });
+
+  it("releases a lost floor and returns only its own focus to the surviving status control", () => {
+    btn("hud-floor-btn").click();
+    const stale = btn("hud-floor-locate");
+    stale.focus();
+    store.invalidateFloor();
+    hud.render();
+    expect(document.activeElement).toBe(btn("hud-status-pill"));
+    expect(callbacks.onMenuOpenChange.mock.calls).toEqual([[true], [false]]);
+    stale.click();
+    expect(callbacks.onLocateElevator).not.toHaveBeenCalled();
+    store.acceptFloor(office);
+    hud.render();
+    btn("hud-floor-btn").click();
+    const outside = btn("hud-sidebar-toggle");
+    outside.focus();
+    store.invalidateFloor();
+    hud.render();
+    expect(document.activeElement).toBe(outside);
   });
 
   it("keeps one menu open, including when the outside control stops bubbling", () => {
