@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MAX_BOARD_CHUNKS, type WhiteboardElement } from "@pixeloffice/shared";
-import { WhiteboardSession, type BoardView } from "./whiteboard-session";
+import { WhiteboardSession, type BoardNotice, type BoardView } from "./whiteboard-session";
 
 const board = "Engineering";
 const one = { id: "x", version: 2, versionNonce: 80 };
@@ -13,24 +13,25 @@ const chunk = { ...position, elements: [one], chunkIndex: 0, totalChunks: 1 };
 function fixture() {
   const wire = { open: vi.fn(), confirm: vi.fn(), close: vi.fn(), clear: vi.fn(), update: vi.fn() };
   const editor = { ready: Promise.resolve(), updateScene: vi.fn(), destroy: vi.fn() };
-  const show = vi.fn();
-  const factory = vi.fn((_initial: WhiteboardElement[], _change: (elements: WhiteboardElement[]) => void) => editor);
+  const show = vi.fn(), sharing = vi.fn();
+  const factory = vi.fn((_initial: WhiteboardElement[], _change: (elements: WhiteboardElement[]) => void,
+    _refuse: (notice: BoardNotice) => void) => editor);
   let ready!: () => void;
   let fail!: () => void;
   const loading = new Promise<typeof factory>((resolve, reject) => {
     ready = () => resolve(factory);
     fail = () => reject(Error("import"));
   });
-  const view: BoardView = { show, load: () => loading };
+  const view: BoardView = { show, sharing, load: () => loading };
   const session = new WhiteboardSession(board, wire, view, 1);
   session.start();
-  return { wire, editor, factory, session, show, ready, fail };
+  return { wire, editor, factory, session, show, sharing, ready, fail };
 }
 
-async function editing() {
+async function editing(elements: WhiteboardElement[] = [one]) {
   const f = fixture();
   f.ready();
-  f.session.snapshot(chunk);
+  f.session.snapshot({ ...chunk, elements });
   await vi.advanceTimersByTimeAsync(1);
   f.session.ready(position);
   return { ...f, change: f.factory.mock.calls[0][1] };
@@ -168,6 +169,110 @@ describe("whiteboard baseline and local edits", () => {
     expect(show).toHaveBeenLastCalledWith("failed", "cleared");
     expect(JSON.parse(session.exportScene()).elements[0].version).toBe(4);
     expect(wire.update).not.toHaveBeenCalled();
+  });
+});
+
+describe("shape and text sharing", () => {
+  const image = { id: "image", type: "image", fileId: "missing", version: 3, versionNonce: 15 };
+  const text = { id: "label", type: "text", version: 1, text: "Draft" };
+
+  it("restores only the optimistic scene after a mixed change, including mutated objects and nested points", async () => {
+    const { editor, change, factory, session, wire, sharing } = await editing();
+    const seed = factory.mock.calls[0][0][0];
+    const line = { id: "line", version: 1, points: [[1, 2]] };
+    change([seed, line]);
+    seed.version++;
+    line.points[0][0] = 999;
+    line.version++;
+    const bad = [seed, line, text, image];
+    editor.updateScene.mockImplementationOnce(() => change(bad)); // renderer feedback
+    change(bad);
+    const prior = [one, { id: "line", version: 1, points: [[1, 2]] }];
+    expect(editor.updateScene.mock.calls).toEqual([[prior]]);
+    expect(sharing).toHaveBeenLastCalledWith("image");
+    expect(session.hasImages).toBe(false);
+    expect(session.hasLocalEdits).toBe(true);
+    const restored = editor.updateScene.mock.calls[0][0];
+    change(restored);
+    restored[1].points[0][1] = 999;
+    expect(JSON.parse(session.exportScene()).elements).toEqual(prior);
+    await vi.advanceTimersByTimeAsync(151);
+    expect(wire.update.mock.calls).toEqual([[{ ...batch, elements: [prior[1]] }]]);
+    session.acknowledged({ ...batch, revision: 1, action: "update", result: "applied", elements: [prior[1]] });
+    expect(session.hasLocalEdits).toBe(false);
+    expect(session.close()).toBe(true);
+  });
+
+  it("keeps an in-flight edit and newer local work, then drains both without the image", async () => {
+    const { change, wire, editor, session } = await editing();
+    const newer = { ...text, version: 2, text: "Review" };
+    change([one, text]);
+    await vi.advanceTimersByTimeAsync(151);
+    change([one, newer]);
+    change([one, { ...newer, version: 3 }, { id: "linked", version: 1, fileId: image.fileId }]);
+    expect(editor.updateScene.mock.calls).toEqual([[[one, newer]]]);
+    expect(wire.update.mock.calls).toEqual([[{ ...batch, elements: [text] }]]);
+    session.acknowledged({ ...batch, revision: 1, action: "update", result: "applied", elements: [text] });
+    await vi.advanceTimersByTimeAsync(41);
+    expect(wire.update).toHaveBeenLastCalledWith({ ...batch, operationId: 2, revision: 1, elements: [newer] });
+    session.cleared({ ...afterClear, revision: 2 });
+    expect(session.failed).toBe(true);
+    expect(JSON.parse(session.exportScene())).toMatchObject({ elements: [one, newer], files: {} });
+    expect(wire.clear).not.toHaveBeenCalled();
+  });
+
+  it("preserves historical references in the editor, exports supported work and allows deliberate removal", async () => {
+    const { change, factory, wire, editor, session } = await editing([one, image]);
+    const initial = factory.mock.calls[0][0];
+    expect(initial).toEqual([one, image]);
+    expect(session.hasImages).toBe(true);
+    for (const edit of [{ version: 4 }, { versionNonce: 20 }, { fileId: "other" }]) {
+      change([one, { ...image, ...edit }, text]);
+      expect(editor.updateScene).toHaveBeenLastCalledWith([one, image]);
+      change(initial);
+      expect(session.hasLocalEdits).toBe(false);
+    }
+    change([...initial, text]);
+    expect(JSON.parse(session.exportScene())).toMatchObject({ elements: [one, text], files: {} });
+    await vi.advanceTimersByTimeAsync(151);
+    expect(wire.update.mock.calls).toEqual([[{ ...batch, elements: [text] }]]);
+    session.acknowledged({ ...batch, revision: 1, action: "update", result: "applied", elements: [text] });
+    const removed = { id: image.id, version: 4, isDeleted: true };
+    change([one, removed, text]);
+    expect(session.hasImages).toBe(false);
+    await vi.advanceTimersByTimeAsync(151);
+    expect(wire.update).toHaveBeenLastCalledWith({ ...batch, operationId: 2, revision: 1, elements: [removed] });
+    session.acknowledged({ ...batch, revision: 2, operationId: 2, action: "update", result: "applied", elements: [removed] });
+    change([one, { ...image, version: 5 }, text]);
+    expect(editor.updateScene).toHaveBeenLastCalledWith([one, text]);
+    expect(session.hasLocalEdits).toBe(false);
+  });
+
+  it("updates missing-image messaging with peer changes and ignores the retired editor", async () => {
+    const { session, change, factory, sharing, editor, wire } = await editing([one, image]);
+    const refuse = factory.mock.calls[0][2];
+    refuse("image");
+    session.update({ ...position, revision: 1, elements: [{ id: image.id, version: 4, isDeleted: true }] });
+    expect(session.hasImages).toBe(false);
+    expect(sharing.mock.calls).toEqual([["image"], []]);
+    session.cleared({ ...afterClear, revision: 2 });
+    await vi.advanceTimersByTimeAsync(1);
+    refuse("import");
+    change([image]);
+    expect(sharing).toHaveBeenCalledTimes(2);
+    expect(editor.updateScene.mock.calls).toEqual([[[one]]]);
+    expect(session.close()).toBe(true);
+    factory.mock.calls[1][2]("image");
+    expect(sharing).toHaveBeenCalledTimes(2);
+    expect(wire.update).not.toHaveBeenCalled();
+  });
+
+  it("does not send local repairs of a historical placeholder alongside a supported edit", async () => {
+    const { change, editor, wire } = await editing([{ ...image, version: 0 }]);
+    change([{ ...image, version: 1, width: 96, height: 64 }, text]);
+    await vi.advanceTimersByTimeAsync(151);
+    expect(editor.updateScene).not.toHaveBeenCalled();
+    expect(wire.update.mock.calls).toEqual([[{ ...batch, elements: [text] }]]);
   });
 });
 

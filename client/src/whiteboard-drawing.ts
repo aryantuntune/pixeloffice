@@ -1,44 +1,66 @@
 import {
-  BOARD_LIMITS, BoardDataError, localBoardChunks, newerElement, readBoardUpdate,
+  BOARD_LIMITS, BoardDataError, isLiveBoardImage, localBoardChunks, newerElement, readBoardUpdate,
   type WhiteboardElement,
 } from "@pixeloffice/shared";
-
-type Stamp = Pick<WhiteboardElement, "version" | "versionNonce">;
 
 /** One generation of an editor. The snapshot, newer deltas and optimistic
  * local changes share a version order. Only accepted server data can win a tie. */
 export class WhiteboardDrawing {
   private readonly merged = new Map<string, WhiteboardElement>();
-  // The editor mutates element objects in place. A stamp must be a value copy.
-  private readonly stamps = new Map<string, Stamp>();
+  private readonly images = new Set<string>();
   private readonly pending = new Map<string, WhiteboardElement>();
   private queued: WhiteboardElement[][] = [];
 
   get dirty() { return this.pending.size > 0 || this.queued.length > 0; }
+  get hasImages() { return this.images.size > 0; }
 
   visible() {
-    return Array.from(this.merged.values()).filter(element => !element.isDeleted);
+    // The editor mutates its inputs in place, including nested point arrays.
+    return structuredClone(Array.from(this.merged.values()).filter(element => !element.isDeleted));
   }
 
   private merge(element: WhiteboardElement, authoritative = false) {
-    const { id, version, versionNonce } = element;
-    const prior = this.stamps.get(id);
+    const { id } = element;
+    const prior = this.merged.get(id);
     if (prior && !newerElement(element, prior) && (!authoritative || newerElement(prior, element))) return false;
-    this.stamps.set(id, { version, versionNonce });
-    this.merged.set(id, element);
-    return true;
+    // Remote records are already detached. Copy only local winners so the
+    // working diagram and pending changes survive a refused mixed insertion.
+    const record = authoritative ? element : structuredClone(element);
+    this.merged.set(id, record);
+    if (isLiveBoardImage(record)) this.images.add(id);
+    else this.images.delete(id);
+    return record;
   }
 
   seed(element: WhiteboardElement) {
     if (this.merged.has(element.id)) throw new BoardDataError("invalid");
-    this.merge(element);
+    this.merge(element, true);
   }
 
   local(elements: WhiteboardElement[]) {
+    // Excalidraw reports the entire scene. An unchanged missing image from an
+    // old board must not block unrelated drawing, text or deletion.
     for (const element of elements) {
-      if (this.merge(element)) this.pending.set(element.id, element);
+      if (!isLiveBoardImage(element)) continue;
+      const prior = this.merged.get(element.id);
+      if (!prior || !isLiveBoardImage(prior) || element.type !== prior.type ||
+          (element.fileId ?? null) !== (prior.fileId ?? null) ||
+          (element.version !== prior.version && element.version !== (prior.version || 1)) ||
+          (element.versionNonce ?? 0) !== (prior.versionNonce ?? 0)) return "unsupported";
+    }
+    let changed = false;
+    for (const element of elements) {
+      // Never send a restored placeholder, even when the editor normalizes
+      // an old zero version to its minimum of one.
+      if (isLiveBoardImage(element)) continue;
+      const record = this.merge(element);
+      if (record) {
+        this.pending.set(record.id, record);
+        changed = true;
+      }
     }
     if (this.merged.size > BOARD_LIMITS.records) throw new BoardDataError("capacity");
+    return changed ? "changed" : "unchanged";
   }
 
   remote(elements: WhiteboardElement[]) {

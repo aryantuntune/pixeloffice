@@ -5,6 +5,21 @@ shares its board across floors and office rooms on this server process. A
 department label identifies the drawing. It does not restrict access to team
 members. Keep sensitive material out of the whiteboard.
 
+Share **shapes and text only**. Paste text or copied Excalidraw shapes, or
+open an Excalidraw drawing, or insert a drawing from the library. If a file
+or selection includes an image, the board skips the whole insertion. Copy
+just the shapes and text and paste again. Opening a drawing replaces the
+current editor view. It does not clear the shared board.
+
+Use **Ctrl+V** or **⌘V** to paste. The editor's own right-click Paste
+command can separate a caption from its image before the board can check
+the selection, so that one menu command is unavailable.
+
+On an older board, a placeholder may remain where an image belongs. The
+image data is unavailable. You can still edit the surrounding drawing or
+select and delete the placeholder. Recovery downloads keep visible shapes
+and text only. They cannot restore images.
+
 The drawing lives in server memory and disappears on restart. Each shape has
 an ID, a version and a tie breaker. If two changes touch the same shape, the
 larger version wins. For matching versions the larger version nonce wins.
@@ -19,8 +34,8 @@ Treat Clear as irreversible. There is no author history or server-side undo.
   releases the keyboard and cancels the attempt.
 - If the server refuses a change, editing stops. Choose **Download copy**
   before **Reload shared board** to keep a local Excalidraw drawing. The
-  download includes the visible shapes. Binary attachments are outside
-  this protocol. Reloading reads the shared copy and discards local changes.
+  button reads **Download shapes and text** when image data is missing.
+  Reloading reads the shared copy and discards local changes.
   The office never resubmits these edits automatically.
 - If the board is full, deleting a large shape can free byte capacity.
   Deleted shapes still need an ID and version to keep late updates from

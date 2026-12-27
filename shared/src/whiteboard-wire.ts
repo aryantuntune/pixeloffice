@@ -34,6 +34,12 @@ export class BoardDataError extends Error {
 
 type Version = Pick<WhiteboardElement, "version" | "versionNonce">;
 
+/** The board carries drawing elements, never the file map used by Excalidraw.
+ * Historical references are still readable, and can be explicitly deleted. */
+export function isLiveBoardImage(element: { type?: unknown; fileId?: unknown; isDeleted?: boolean }) {
+  return !element.isDeleted && (element.type === "image" || element.fileId != null);
+}
+
 export function newerElement(next: Version, prior: Version) {
   return next.version !== prior.version ? next.version > prior.version :
     (next.versionNonce ?? 0) > (prior.versionNonce ?? 0);
