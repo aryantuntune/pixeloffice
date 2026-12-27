@@ -4,7 +4,7 @@ import { once } from "node:events";
 import { fileURLToPath } from "node:url";
 import { chromium, webkit } from "playwright";
 import { build } from "vite";
-import { checkFloor, checkPool } from "./controls.mjs";
+import { checkFloor, checkPool, checkTicTacToe } from "./controls.mjs";
 
 const engines = new Map([["chromium", chromium], ["webkit", webkit]]);
 const requested = process.argv.slice(2);
@@ -66,7 +66,8 @@ async function run(browser, viewport, check, action) {
       if (r.ok()) pending.delete(path);
       else errors.push(path + " HTTP " + r.status());
     });
-    await page.goto(origin + "/#" + (check === checkPool ? "pool" : "floors"));
+    const fixtureId = check === checkPool ? "pool" : check === checkTicTacToe ? "tic-tac-toe" : "floors";
+    await page.goto(origin + "/#" + fixtureId);
     if (pending.size) errors.push("Missing " + [...pending].join(", "));
     if (errors.length) throw Error(errors.join("; "));
     await page.waitForFunction(() => window.result && document.fonts.status === "loaded");
@@ -87,6 +88,7 @@ try {
       for (const [check, action, sizes] of [
         [checkFloor, "Add floor", [[1440, 900], [390, 844]]],
         [checkFloor, "New office", [[1440, 900], [390, 844]]],
+        [checkTicTacToe, "Tic-Tac-Toe", [[560, 320], [740, 360]]],
         [checkPool, "Pool", [[1440, 900], [390, 844], [740, 360], [640, 360]]],
       ]) {
         for (const [width, height] of sizes) {
