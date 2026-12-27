@@ -1,0 +1,59 @@
+import { buildDefaultBuilding, serializeBuilding, type ActiveGame, type PoolBall } from "@pixeloffice/shared";
+import "../src/styles.css";
+import "../src/atelier.css";
+import "../src/ui/map-studio.css";
+import { openFloors } from "../src/studio/floor-dialog";
+import { mountGameOverlay } from "../src/ui/games";
+import { Store } from "../src/ui/state";
+
+// Keep the production controls, native dialogs and browser defaults. No room or persistence.
+function floors() {
+  const shell = document.createElement("dialog");
+  shell.className = "ms-shell";
+  document.body.append(shell);
+  shell.showModal();
+  const plan = serializeBuilding(buildDefaultBuilding());
+  const original = JSON.stringify(plan);
+  let added = 0, declined = 0, unexpected = 0;
+  openFloors(shell, plan, plan.floors[0], {
+    apply() { added++; },
+    replace() { declined++; return false; },
+    connect() { unexpected++; },
+    inspect() { unexpected++; },
+  });
+  return () => ({ added, declined, unexpected, unchanged: JSON.stringify(plan) === original });
+}
+
+function pool() {
+  const root = document.createElement("div");
+  root.id = "hud-root";
+  document.body.append(root);
+  let commands = 0;
+  const count = () => { commands++; };
+  const overlay = mountGameOverlay(root, new Store("p1"), {
+    onGameInput: count, onJoinGame: count, onLeaveGame: count,
+    onSetStatus: count, onJoinEvent: count, onLeaveEvent: count, onJoinMeeting: count, onLeaveMeeting: count,
+  });
+  // A non-scratch foul late in a rack. One ball of each group and the eight remain.
+  const balls = Array.from({ length: 16 }, (_, id): PoolBall => ({
+    id, kind: id === 0 ? "cue" : id === 8 ? "eight" : id < 8 ? "solid" : "stripe",
+    x: id === 0 ? 42 : 103 + (id % 5) * 12, y: id === 0 ? 50 : 29 + Math.floor(id / 5) * 13,
+    vx: 0, vy: 0, pocketed: ![0, 7, 8, 15].includes(id),
+  }));
+  const game: ActiveGame = {
+    id: "lounge:pool", type: "pool", status: "playing", turnId: 12,
+    player1: { sessionId: "p1", avatarId: "ruby", name: "AlexandriaMontgomeryWest" },
+    player2: { sessionId: "p2", avatarId: "sapphire", name: "東京本社商品開発設計研究関係者高橋美咲テスト人" },
+    score1: 0, score2: 0, winnerSessionId: null,
+    state: {
+      balls, assignedGroups: { p1: "solid", p2: "stripe" }, currentTurn: "p1",
+      animating: false, ballInHand: true,
+      lastEvent: { potted: [], scratch: false, foul: true, firstContactId: null, reason: "foul" },
+    },
+  };
+  const original = JSON.stringify(game);
+  overlay.render(game);
+  return () => ({ commands, unchanged: JSON.stringify(game) === original });
+}
+
+Object.assign(window, { result: location.hash === "#pool" ? pool() : floors() });
