@@ -305,6 +305,41 @@ describe("admin/user meeting routes", () => {
     } finally { hold.release(); }
   });
 
+  it("returns a correctable duration error before creation and accepts the next explicit submission", async () => {
+    container.authConfig.authRequired = false;
+    let base: string;
+    ({ server, base } = await boot());
+    const post = (durationMinutes?: number | string) => fetch(base + "/api/events", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ type: "COFFEE_BREAK", title: "Coffee", durationMinutes }),
+    });
+    const created = vi.fn();
+    container.events.on("created", created);
+    try {
+      for (const minutes of [0.000001, 200_000_000_000, 1e307]) {
+        const rejected = await post(minutes);
+        expect(rejected.status).toBe(400);
+        expect((await rejected.json()).error).toMatch(/duration/i);
+      }
+      expect(created).not.toHaveBeenCalled();
+      expect(container.events.activeEvents(Date.now())).toEqual([]);
+      for (const [minutes, expected] of [["17", 17], [undefined, 15], ["", 15], [0, 15], [0.5, 0.5]] as const) {
+        const accepted = await post(minutes);
+        expect(accepted.status).toBe(201);
+        const { event } = await accepted.json();
+        expect(event.endTime - event.startTime).toBe(expected * 60_000);
+        expect(created).toHaveBeenCalledTimes(1);
+        expect(created).toHaveBeenCalledWith(event);
+        created.mockClear();
+        container.events.tick(event.endTime);
+        expect(container.events.activeEvents(Date.now())).toEqual([]);
+      }
+    } finally {
+      container.events.off("created", created);
+      container.events.tick(Infinity);
+    }
+  });
+
   it("protects the current floor-qualified room list with the same member guard as scheduling", async () => {
     container.authConfig.authRequired = true;
     let base: string;
