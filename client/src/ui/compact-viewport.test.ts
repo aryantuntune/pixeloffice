@@ -592,6 +592,9 @@ describe("compact viewport session ownership",()=>{
       expect(Number(getComputedStyle(notice).zIndex)).toBeGreaterThan(Number(getComputedStyle(top).zIndex));
       expect(Number(getComputedStyle(notice).zIndex)).toBeLessThan(Number(getComputedStyle(wrap).zIndex));
       expect(getComputedStyle(notice).pointerEvents).toBe("auto");
+      // Placement measures the warning immediately after clearing its geometry.
+      // Reduced-motion CSS still supplies a small nonzero duration.
+      expect(getComputedStyle(notice).transitionProperty).toBe("none");
       expect(lock).toHaveBeenLastCalledWith(true);
       // All deliberate visible overlays have precedence over the notice;
       // their open/close never releases the underlying geometry lock.

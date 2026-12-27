@@ -5382,6 +5382,8 @@ body.office-route:has(#game-root.compact-play) {
 
 #hud-root .compact-play-warning {
   box-sizing: border-box;
+  /* placeWarning measures the new geometry synchronously, even with reduced motion. */
+  transition-property: none;
   overflow-wrap: anywhere;
   position: absolute;
   /* A tiny viewport has no unoccupied warning-sized region. Paint the
