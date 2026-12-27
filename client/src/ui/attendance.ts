@@ -3,6 +3,7 @@
 // renders the server's response. Self-hides when the HR integration is absent.
 
 import type { AttendanceStatus } from "@pixeloffice/shared";
+import { deviceTimeLabels } from "./device-time";
 import { AttendanceSession, type AttendanceOptions, type Mark } from "../hr/attendance-session";
 import { attendanceTimes } from "../hr/attendance-times";
 import { revealFocusedControl } from "./control-visibility";
@@ -23,17 +24,6 @@ const STATUS_COLOR: Record<AttendanceStatus, string> = {
   CHECKED_IN: "#3ecf6e",
   CHECKED_OUT: "#e8a13c",
 };
-
-const TIME_FORMAT = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
-
-/** Format an epoch ms as a local clock time, e.g. "9:45 AM". */
-function formatTime(epochMs: number): string {
-  try {
-    return TIME_FORMAT.format(new Date(epochMs));
-  } catch {
-    return new Date(epochMs).toLocaleTimeString();
-  }
-}
 
 /** Format a duration, e.g. "1h 23m 45s". */
 function formatDuration(ms: number, withSeconds: boolean): string {
@@ -374,8 +364,7 @@ export function mountAttendance(
 
   /** Show the check-in/out time lines (greytHR's clock, formatted locally). */
   function renderTimes(checkInMs?: number, checkOutMs?: number): void {
-    const inText = typeof checkInMs === "number" ? formatTime(checkInMs) : undefined;
-    const outText = typeof checkOutMs === "number" ? formatTime(checkOutMs) : undefined;
+    const [inText, outText] = deviceTimeLabels(checkInMs, checkOutMs);
     checkInTime.show("Recorded check-in", inText);
     checkOutTime.show("Recorded check-out", outText);
     times.hidden = inText === undefined && outText === undefined;
