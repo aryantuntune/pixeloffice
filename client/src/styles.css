@@ -1823,6 +1823,26 @@ body.studio-route #hud-root {
   scrollbar-width: thin;
 }
 
+/* WebKit paints the closed native select independently of its CSS background. */
+.profile-overlay .login-select {
+  color-scheme: dark;
+  scroll-margin-block: 6px;
+}
+
+.profile-overlay .login-select:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+@media (forced-colors: active) {
+  .profile-overlay .login-select {
+    color-scheme: light dark;
+    color: FieldText;
+    background-color: Field;
+  }
+  .profile-overlay .login-select:focus-visible { outline-color: Highlight; }
+}
+
 .profile-overlay .profile-cancel,
 .profile-overlay .profile-logout { color: #fff; box-shadow: none; }
 .profile-overlay .profile-cancel { background: #39424f; }
