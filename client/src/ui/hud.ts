@@ -17,12 +17,12 @@ import {
   type PlayerSnapshot,
   type SetStatusPayload,
   type SocialEvent,
-  type SocialEventType,
   type RtcCallKind,
   type RoomCallS2C,
 } from "@pixeloffice/shared";
 import { roomAudience, type CallSnapshot } from "../rtc/call-session";
 import { areaNameFor } from "../floor-display";
+import { eventDisplay } from "./event-display";
 import type { Store, UiState } from "./state";
 import { mountGameOverlay, type GameOverlayHandle } from "./games";
 
@@ -49,13 +49,6 @@ const GROUP_LABEL: Record<PresenceState, string> = {
 
 /** Status options the user can pick (maps to C2S.SET_STATUS). */
 const STATUS_OPTIONS: SetStatusPayload["state"][] = ["AVAILABLE", "FOCUS", "BREAK", "AWAY"];
-
-const EVENT_EMOJI: Record<SocialEventType, string> = {
-  COFFEE_BREAK: "☕",
-  TEA_BREAK: "🫖",
-  TEAM_GATHERING: "🎉",
-  TOWN_HALL: "📣",
-};
 
 /**
  * Build the OPT-IN physical-location pill for a player, or `null` when the player
@@ -899,7 +892,7 @@ export function createHud(parent: HTMLElement, store: Store, cb: HudCallbacks): 
     head.className = "event-head";
     const emoji = document.createElement("span");
     emoji.className = "event-emoji";
-    emoji.textContent = EVENT_EMOJI[ev.type] ?? "🎉";
+    emoji.textContent = eventDisplay(ev.type)?.icon ?? "🎉";
     const titleEl = document.createElement("span");
     titleEl.className = "event-title";
     titleEl.textContent = ev.title;

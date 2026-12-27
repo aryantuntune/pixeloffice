@@ -252,10 +252,34 @@ export function mountAttendance(
     opts.onOpenChange(open);
   }
   let feedbackTimer: number | undefined;
-  // Checkout misclick guard: the button must be "armed" by a first click before
-  // a second click commits, so a stray click never checks the user out.
-  let checkoutArmed = false;
+  // Enter can repeat after focus moves. Space activates on release, which
+  // must still belong to the original button and confirmation window.
+  let spaceOwner: HTMLButtonElement | undefined;
+  function requireFreshPress(button: HTMLButtonElement) {
+    button.addEventListener("keydown", e => {
+      if (e.key !== "Enter" && e.key !== " ") return;
+      if (e.repeat) e.preventDefault();
+      else if (e.key === " " && !e.defaultPrevented) spaceOwner = button;
+    });
+    button.addEventListener("keyup", e => {
+      if (e.key !== " ") return;
+      if (spaceOwner !== button || (button === checkOutBtn && confirmationExpired())) e.preventDefault();
+      spaceOwner = undefined;
+    });
+    button.addEventListener("blur", () => {
+      if (spaceOwner === button) spaceOwner = undefined;
+    });
+  }
+  requireFreshPress(checkInBtn);
+  requireFreshPress(checkOutBtn);
+  requireFreshPress(modalCancel);
+
+  // The timer updates the label. Check the deadline independently in case
+  // a busy event loop delays that update beyond the confirmation window.
+  const confirmMs = 4000;
+  let checkoutUntil = 0;
   let armTimer: number | undefined;
+  const confirmationExpired = () => checkoutUntil > 0 && performance.now() >= checkoutUntil;
   let lastCheckInMs: number | undefined;
   let lastCheckOutMs: number | undefined;
   let elapsedTimer: number | undefined;
@@ -330,15 +354,16 @@ export function mountAttendance(
     // Check-out is a two-step confirm to prevent misclicks: the first click arms
     // it ("Confirm check out"), the second commits. Only meaningful while checked
     // in; disarm whenever the button can't act.
-    if (checkOutBtn.disabled && checkoutArmed) {
-      checkoutArmed = false;
+    if (checkOutBtn.disabled && checkoutUntil) {
+      spaceOwner = undefined;
+      checkoutUntil = 0;
       if (armTimer !== undefined) {
         window.clearTimeout(armTimer);
         armTimer = undefined;
       }
     }
-    checkOutBtn.textContent = checkoutArmed ? "Confirm check out" : "Check out";
-    checkOutBtn.classList.toggle("is-armed", checkoutArmed);
+    checkOutBtn.textContent = checkoutUntil ? "Confirm check out" : "Check out";
+    checkOutBtn.classList.toggle("is-armed", checkoutUntil > 0);
   }
 
   /** Show the check-in/out time lines (greytHR's clock, formatted locally). */
@@ -364,6 +389,7 @@ export function mountAttendance(
 
   function closeModal(): void {
     if (!active() || !overlay.open) return;
+    spaceOwner = undefined;
     overlay.close();
     syncInputLock();
     modalList.replaceChildren();
@@ -383,6 +409,7 @@ export function mountAttendance(
       const btn = document.createElement("button");
       btn.type = "button";
       btn.className = "attendance-loc-option";
+      requireFreshPress(btn);
       if (loc.id === preferredId) btn.classList.add("is-preferred");
       btn.textContent = loc.description;
       // The keyboard fallback is not a location reported by HR.
@@ -410,18 +437,16 @@ export function mountAttendance(
   /** Arm/disarm the check-out confirmation. Auto-disarms after a short window. */
   function setCheckoutArmed(armed: boolean): void {
     if (!active()) return;
-    checkoutArmed = armed;
+    spaceOwner = undefined;
+    checkoutUntil = armed ? performance.now() + confirmMs : 0;
     if (armTimer !== undefined) {
       window.clearTimeout(armTimer);
       armTimer = undefined;
     }
     if (armed) {
       armTimer = window.setTimeout(() => {
-        if (active()) {
-          checkoutArmed = false;
-          render();
-        }
-      }, 4000);
+        setCheckoutArmed(false);
+      }, confirmMs);
     }
     render();
   }
@@ -488,7 +513,7 @@ export function mountAttendance(
   checkStatus.addEventListener("click", () => { if (active()) void session.refresh(true); });
   checkInBtn.addEventListener("click", () => {
     if (!active()) return;
-    if (checkoutArmed) setCheckoutArmed(false);
+    if (checkoutUntil) setCheckoutArmed(false);
     if (!session.canMark("check-in")) return;
     const data = session.current;
     if (data?.allowLocationSelection && data.locations?.length) openLocationModal();
@@ -497,7 +522,7 @@ export function mountAttendance(
   checkOutBtn.addEventListener("click", () => {
     if (!active() || !session.canMark("check-out")) return;
     // First click arms; second click within the window commits.
-    if (!checkoutArmed) {
+    if (!checkoutUntil || confirmationExpired()) {
       setCheckoutArmed(true);
       return;
     }
@@ -518,13 +543,16 @@ export function mountAttendance(
     if (event.target === reconnectOverlay) closeReconnect();
   });
   const onKeydown = (e: KeyboardEvent): void => {
-    if (active() && e.key === "Escape" && checkoutArmed) setCheckoutArmed(false);
+    if (!active() || e.key !== "Escape") return;
+    spaceOwner = undefined;
+    if (checkoutUntil) setCheckoutArmed(false);
   };
   // A confirmation belongs to this visit. The native close event doesn't
   // bubble. Capture it before the sheet restores its original children.
   const onHostClose = (event: Event) => {
-    if (active() && checkoutArmed && event.target instanceof HTMLDialogElement && event.target.contains(root)) {
-      setCheckoutArmed(false);
+    if (active() && event.target instanceof HTMLDialogElement && event.target.contains(root)) {
+      spaceOwner = undefined;
+      if (checkoutUntil) setCheckoutArmed(false);
     }
   };
   window.addEventListener("keydown", onKeydown);
@@ -555,6 +583,7 @@ export function mountAttendance(
 
   function destroy(): void {
     if (destroyed) return;
+    spaceOwner = undefined;
     // Direct callers can release only a lock they still own. The WELCOME
     // controller separately releases its exact registration when a connection
     // retires before isCurrent becomes true again.
@@ -579,7 +608,9 @@ export function mountAttendance(
   return {
     refresh, destroy,
     clearConfirmation() {
-      if (active() && checkoutArmed) setCheckoutArmed(false);
+      if (!active()) return;
+      spaceOwner = undefined;
+      if (checkoutUntil) setCheckoutArmed(false);
     },
   };
 }

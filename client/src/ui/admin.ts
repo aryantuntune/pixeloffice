@@ -8,17 +8,10 @@ import {
 import { AdminPanel, type AdminSession } from "../admin-session";
 import { meetingConfirmation } from "../meeting-audience";
 import { createMeetingPicker } from "./meeting-picker";
+import { EVENT_DISPLAY } from "./event-display";
 import type { Store } from "./state";
 import { readHideNpcs } from "./settings";
 import { localDate, MEETING_STEP_MINUTES, MeetingStartField } from "../meeting-time";
-
-/** Friendly labels for the social event type select. */
-const EVENT_TYPE_LABELS: Record<SocialEventType, string> = {
-  COFFEE_BREAK: "Coffee Break",
-  TEA_BREAK: "Tea Break",
-  TEAM_GATHERING: "Team Gathering",
-  TOWN_HALL: "Town Hall",
-};
 
 type TabId = "events" | "meetings" | "broadcast" | "users";
 
@@ -229,7 +222,7 @@ export function createAdmin(parent: HTMLElement, options: AdminOptions) {
     for (const t of SOCIAL_EVENT_TYPES) {
       const o = document.createElement("option");
       o.value = t;
-      o.textContent = EVENT_TYPE_LABELS[t];
+      o.textContent = EVENT_DISPLAY[t].label;
       typeSel.appendChild(o);
     }
 
@@ -259,7 +252,7 @@ export function createAdmin(parent: HTMLElement, options: AdminOptions) {
 
     bindForm(scope, form, submit, status, "events", () => ({
       type: typeSel.value,
-      title: titleInput.value.trim() || EVENT_TYPE_LABELS[typeSel.value as SocialEventType],
+      title: titleInput.value.trim() || EVENT_DISPLAY[typeSel.value as SocialEventType]?.label,
       durationMinutes: Number(durationInput.value),
     }));
 

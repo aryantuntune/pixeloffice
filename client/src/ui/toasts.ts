@@ -4,6 +4,7 @@
 // ---------------------------------------------------------------------------
 
 import type { MeetingEndedPayload, ToastPayload } from "@pixeloffice/shared";
+import { eventDisplay } from "./event-display";
 import { beforeToolUpdate, scrollUpdates } from "./compact-tools";
 
 const AUTO_DISMISS_MS = 6000;
@@ -18,12 +19,37 @@ const KIND_ACCENT: Record<ToastKind, string> = {
   broadcast: "#8e44ad",
 };
 
-const KIND_ICON: Record<ToastKind, string> = {
+const KIND_ICON: Record<Exclude<ToastKind, "event">, string> = {
   info: "•",
-  event: "☕",
   meeting: "📅",
   broadcast: "📣",
 };
+
+function toastIcon(kind: ToastKind, message: string, type?: ToastPayload["eventType"]) {
+  const icon = document.createElement("span");
+  icon.className = "toast-icon";
+  if (kind !== "event") {
+    icon.textContent = KIND_ICON[kind];
+    return icon;
+  }
+
+  // Older servers may already decorate the message. Never trim a user's title.
+  const display = eventDisplay(type);
+  if (!display) return;
+  const glyph = document.createElement("span");
+  glyph.setAttribute("aria-hidden", "true");
+  glyph.textContent = display.icon;
+  icon.append(glyph);
+  // The type always comes from the payload. Avoid repeating a full label
+  // already in the copy, without mistaking e.g. "Tea Breakfast" for "Tea Break".
+  if (new RegExp("\\b" + display.label + "\\b", "i").test(message)) {
+    icon.setAttribute("aria-hidden", "true");
+  } else {
+    icon.setAttribute("role", "img");
+    icon.setAttribute("aria-label", display.label);
+  }
+  return icon;
+}
 
 export class Toasts {
   private container: HTMLElement;
@@ -114,7 +140,7 @@ export class Toasts {
 
   showInvitation(message: string): void {
     this.clearInvitation();
-    this.append(message, "meeting", true);
+    this.append(message, "meeting", { invitation: true });
   }
 
   withdrawInvitation({ unconfirmed }: MeetingEndedPayload): void {
@@ -123,11 +149,12 @@ export class Toasts {
       : "Your meeting has ended.");
   }
 
-  show(message: string, kind: ToastKind = "info"): () => void {
-    return this.append(message, kind);
+  show(message: string, kind: ToastKind = "info", eventType?: ToastPayload["eventType"]): () => void {
+    return this.append(message, kind, { eventType });
   }
 
-  private append(message: string, kind: ToastKind, invitation = false): () => void {
+  private append(message: string, kind: ToastKind,
+    { invitation, eventType }: { invitation?: boolean; eventType?: ToastPayload["eventType"] }): () => void {
     const restore = beforeToolUpdate(this.container, true);
     if (!this.list.childElementCount) {
       this.container.append(this.list, this.latest);
@@ -142,15 +169,13 @@ export class Toasts {
     el.className = "toast";
     el.style.setProperty("--toast-accent", KIND_ACCENT[kind]);
 
-    const icon = document.createElement("span");
-    icon.className = "toast-icon";
-    icon.textContent = KIND_ICON[kind];
+    const icon = toastIcon(kind, message, eventType);
 
     const text = document.createElement("span");
     text.className = "toast-text";
     text.textContent = message;
 
-    el.appendChild(icon);
+    if (icon) el.appendChild(icon);
     el.appendChild(text);
     this.list.appendChild(el);
     if (this.reading) this.latest.hidden = false;

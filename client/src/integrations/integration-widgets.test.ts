@@ -111,6 +111,137 @@ describe("real DOM optional integration widget lifecycle", () => {
     expect(vi.getTimerCount()).toBe(1);
   });
 
+  // jsdom does not synthesize the native button click. Apply that default only
+  // when the cancelable activation event reaches the browser uncanceled.
+  function activate(button: HTMLButtonElement, key: string, repeat = false, type = "keydown") {
+    const allowed = button.dispatchEvent(new KeyboardEvent(type, { key, repeat, bubbles: true, cancelable: true }));
+    if (allowed && ((key === "Enter" && type === "keydown") || (key === " " && type === "keyup"))) button.click();
+    return allowed;
+  }
+
+  it("requires a new press on the chosen location, including after canceling and reopening", async () => {
+    const fetchFn = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(attendanceStatus("employee", {
+        allowLocationSelection: true, locations: [{ id: 3, description: "Remote" }, { id: 7, description: "Office" }],
+      })).mockResolvedValueOnce(missing());
+    attendance(fetchFn);
+    await settle();
+    const get = (s: string) => parent.querySelector<HTMLButtonElement>(s)!;
+    stubDialogs(parent);
+    const start = get(".attendance-check-in");
+    activate(start, "Enter");
+    const first = get(".is-preferred");
+    expect(document.activeElement).toBe(first);
+    expect(activate(first, "Enter", true)).toBe(false);
+    expect(activate(first, " ", true)).toBe(false);
+    expect(activate(first, " ", false, "keyup")).toBe(false);
+    get(".attendance-modal-cancel:not(.attendance-reconnect-cancel)").click();
+    expect(activate(start, "Enter", true)).toBe(false);
+    expect(get(".is-preferred")).toBeNull();
+    start.click();
+    first.click();
+    const remote = get(".attendance-loc-option");
+    expect(fetchFn).toHaveBeenCalledOnce();
+    activate(remote, "Enter");
+    expect(fetchFn).toHaveBeenCalledTimes(2);
+    expect(fetchFn.mock.calls[1]![0]).toBe(base + "/api/hr/check-in");
+    expect(JSON.parse(fetchFn.mock.calls[1]![1]!.body as string).attLocation).toBe(3);
+  });
+
+  it("keeps a held Enter from confirming or rearming checkout after Escape or expiry", async () => {
+    const fetchFn = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(attendanceStatus("employee", { status: "CHECKED_IN" }))
+      .mockResolvedValueOnce(missing());
+    attendance(fetchFn);
+    await settle();
+    const button = parent.querySelector<HTMLButtonElement>(".attendance-check-out")!;
+    activate(button, "Enter");
+    await vi.advanceTimersByTimeAsync(3900);
+    expect(activate(button, "Enter", true)).toBe(false);
+    expect(button.textContent).toBe("Confirm check out");
+    await vi.advanceTimersByTimeAsync(100);
+    expect(activate(button, "Enter", true)).toBe(false);
+    expect(button.textContent).toBe("Check out");
+    activate(button, "Enter");
+    activate(button, "Escape");
+    expect(activate(button, "Enter", true)).toBe(false);
+    expect(button.textContent).toBe("Check out");
+    activate(button, "Enter");
+    expect(fetchFn).toHaveBeenCalledOnce();
+    activate(button, "Enter");
+    expect(fetchFn).toHaveBeenCalledTimes(2);
+    expect(fetchFn.mock.calls[1]![0]).toBe(base + "/api/hr/check-out");
+  });
+
+  it("expires the checkout decision even if the timer callback has not run yet", async () => {
+    const fetchFn = vi.fn<typeof fetch>().mockResolvedValueOnce(attendanceStatus("employee", { status: "CHECKED_IN" }));
+    attendance(fetchFn);
+    await settle();
+    const button = parent.querySelector<HTMLButtonElement>(".attendance-check-out")!;
+    button.click();
+    activate(button, " ");
+    const late = performance.now() + 4000;
+    const clock = vi.spyOn(performance, "now").mockReturnValue(late);
+    try {
+      expect(activate(button, " ", false, "keyup")).toBe(false);
+      button.click();
+      expect(fetchFn).toHaveBeenCalledOnce();
+      expect(button.textContent).toBe("Confirm check out");
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it("requires Space to start on the same button in the same confirmation window", async () => {
+    const fetchFn = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(attendanceStatus("employee", { status: "CHECKED_IN" }))
+      .mockResolvedValueOnce(missing());
+    attendance(fetchFn);
+    await settle();
+    const button = parent.querySelector<HTMLButtonElement>(".attendance-check-out")!;
+    button.focus();
+    activate(button, " ");
+    activate(button, "Escape");
+    expect(activate(button, " ", false, "keyup")).toBe(false);
+    activate(button, " ");
+    button.blur();
+    button.focus();
+    expect(activate(button, " ", false, "keyup")).toBe(false);
+    button.click();
+    activate(button, " ");
+    await vi.advanceTimersByTimeAsync(4000);
+    expect(activate(button, " ", false, "keyup")).toBe(false);
+    expect(button.textContent).toBe("Check out");
+    activate(button, " ");
+    expect(activate(button, " ", true)).toBe(false);
+    expect(activate(button, " ", false, "keyup")).toBe(true);
+    expect(button.textContent).toBe("Confirm check out");
+    expect(fetchFn).toHaveBeenCalledOnce();
+    activate(button, " ");
+    activate(button, " ", false, "keyup");
+    expect(fetchFn).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not carry a held activation into a replacement account or a direct check-in", async () => {
+    const oldFetch = vi.fn<typeof fetch>().mockResolvedValueOnce(attendanceStatus());
+    const old = attendance(oldFetch);
+    await settle();
+    const button = () => parent.querySelector<HTMLButtonElement>(".attendance-check-in")!;
+    const previous = button();
+    activate(previous, " ");
+    old.destroy();
+    const nextFetch = vi.fn<typeof fetch>().mockResolvedValueOnce(attendanceStatus("other")).mockResolvedValueOnce(missing());
+    attendance(nextFetch, { sessionId: "next", userId: "other" });
+    await settle();
+    previous.click();
+    expect(activate(button(), "Enter", true)).toBe(false);
+    expect(activate(button(), " ", false, "keyup")).toBe(false);
+    expect(oldFetch).toHaveBeenCalledOnce();
+    expect(nextFetch).toHaveBeenCalledOnce();
+    button().click();
+    expect(nextFetch).toHaveBeenCalledTimes(2);
+  });
+
   it("clears only the local checkout confirmation without a POST or a new status read", async () => {
     const fetchFn = vi.fn<typeof fetch>().mockResolvedValueOnce(attendanceStatus("employee", { status: "CHECKED_IN" }));
     const owner = new OfficeIntegrationWidgets(); keep({ destroy: () => owner.dispose() });

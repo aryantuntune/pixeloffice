@@ -763,8 +763,8 @@ function registerBridge(conn: Connection): void {
     if (store.clearMeeting(ended.meetingId, ended.unconfirmed)) toasts.withdrawInvitation(ended);
   });
 
-  conn.on<ToastPayload>(S2C.TOAST, ({ message, kind }) => {
-    toasts.show(message, kind);
+  conn.on<ToastPayload>(S2C.TOAST, ({ message, kind, eventType }) => {
+    toasts.show(message, kind, eventType);
   });
 
   conn.on<GameUpdatePayload>(S2C.GAME_UPDATE, ({ game }) => {

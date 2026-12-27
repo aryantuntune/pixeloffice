@@ -485,8 +485,9 @@ export class OfficeRoom extends Room {
 
       this.broadcastToFloor(floorId, S2C.EVENT_CREATED, { event });
       const toast: ToastPayload = {
-        message: `☕ ${event.title} started — join in the ${event.areaName}!`,
+        message: `${event.title} started — join in the ${event.areaName}!`,
         kind: "event",
+        eventType: event.type,
       };
       this.broadcastToFloor(floorId, S2C.TOAST, toast);
     };
