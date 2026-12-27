@@ -150,6 +150,8 @@ export const S2C = {
   EVENT_CREATED: "event-created",
   EVENT_UPDATED: "event-updated",
   EVENT_ENDED: "event-ended",
+  /** Private replacement of this session's off-floor leave controls. */
+  JOINED_EVENTS: "joined-events",
   /**
    * Sent ONLY to a player after THEIR OWN avatar stepped onto a portal tile and
    * the server moved them to another floor (human agency: never automatic). It
@@ -319,6 +321,8 @@ export interface WelcomePayload {
   players: PlayerSnapshot[];
   /** Currently active social events (scoped to the self player's floor). */
   events: SocialEvent[];
+  /** Only this session's memberships outside the visible offers. */
+  joinedEvents?: JoinedEvent[];
   /** The local user's current meeting, if one is already in progress. */
   meeting: MeetingInfo | null;
   /**
@@ -347,6 +351,15 @@ export interface FloorChangedPayload {
   players: PlayerSnapshot[];
   /** Active social events on the destination floor. */
   events: SocialEvent[];
+  joinedEvents?: JoinedEvent[];
+}
+
+/** A private Leave action. No participants, seat, floor or invitation. */
+export type JoinedEvent = Pick<SocialEvent, "id" | "title">;
+
+export interface JoinedEventsPayload {
+  sessionId: string;
+  joinedEvents: JoinedEvent[];
 }
 
 export interface PlayerJoinedPayload {

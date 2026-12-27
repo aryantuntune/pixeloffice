@@ -92,6 +92,35 @@ describe("EventService — join / leave / re-join slot stability", () => {
     svc.leave(e.id, "ghost");
     expect(updates).toEqual([]);
   });
+
+  it("projects only a member's own remote titles and captures recipients before expiry", () => {
+    const local = svc.createEvent("TOWN_HALL", "All hands", 20, NOW);
+    const other = svc.createEvent("TEA_BREAK", "Private", 20, NOW);
+    const view = (id: string, now = NOW) => svc.snapshotFor(id, now, event => event === local);
+    const updates: string[] = [];
+    svc.on("updated", (_event, id) => updates.push(id));
+    svc.join(e.id, "A", NOW);
+    svc.join(e.id, "B", NOW);
+    svc.join(other.id, "B", NOW);
+    svc.join(local.id, "A", NOW);
+    expect(view("A")).toEqual({ events: [local], joinedEvents: [{ id: e.id, title: e.title }] });
+    expect(view("B").joinedEvents).toEqual([e, other].map(({ id, title }) => ({ id, title })));
+    expect(view("C")).toEqual({ events: [local] });
+    expect(view("A", e.endTime)).toEqual({ events: [local] });
+    const expired: string[][] = [];
+    svc.on("ended", (id, former) => {
+      expect(svc.getEvent(id)).toBeNull();
+      expired.push(former);
+    });
+    svc.tick(e.endTime);
+    e.participantIds.length = 0;
+    svc.tick(e.endTime);
+    expect(expired).toEqual([["A", "B"]]);
+    svc.removeParticipant("B");
+    expect(svc.leave(other.id, "B")).toBeNull();
+    expect(updates).toEqual(["A", "B", "B", "A", "B"]);
+    expect(view("B")).toEqual({ events: [local] });
+  });
 });
 
 describe("EventService — expiry guard on join", () => {

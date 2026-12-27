@@ -634,6 +634,84 @@ describe("office admission, crossings and explicit seating", () => {
     expect(snap.presence).toBe(PresenceState.BREAK);
   });
 
+  it.each(["ordinary", "focus", "calendar"])("leaves exactly once after a lift crossing with %s precedence", async mode => {
+    const home = await join("home");
+    const member = await join("member");
+    activate({ ...plan, entryFloorId: middle.id });
+    const away = await join("away");
+    const event = container.events.createEvent("COFFEE_BREAK", "Coffee", 1, Date.now());
+    const payload = { eventId: event.id };
+    room["handleJoinEvent"](member.client, payload);
+    expect(member.snap.source).toBe("EVENT");
+    if (mode === "focus") room["handleSetStatus"](member.client, { state: "FOCUS" });
+    if (mode === "calendar") {
+      vi.spyOn(container.calendar, "getCurrentMeeting").mockReturnValue({
+        ...meeting("Cabin NW"), participantIds: [member.snap.userId],
+      });
+      container.presence.tick(Date.now());
+    }
+    const lift = main.portals[0];
+    Object.assign(member.snap, { x: lift.x - 1, y: lift.y });
+    room["handleMove"](member.client, { x: lift.x, y: lift.y, dir: "right", moving: true });
+    const crossing = member.send.mock.calls.find(([type]) => type === S2C.FLOOR_CHANGED)![1];
+    expect(crossing).toMatchObject({ selfFloorId: middle.id, events: [] });
+    expect(crossing.joinedEvents).toEqual([{ id: event.id, title: event.title }]);
+    expect(event.participantIds).toEqual(["member"]);
+    const position = { floorId: member.snap.floorId, x: member.snap.x, y: member.snap.y };
+    const before = { ...member.snap };
+    home.send.mockClear();
+    member.send.mockClear();
+    const activity = vi.spyOn(container.presence, "activity");
+    room["handleLeaveEvent"](away.client, payload);
+    room["handleLeaveEvent"](member.client, payload);
+    room["handleLeaveEvent"](member.client, payload);
+    expect(activity).toHaveBeenCalledTimes(1);
+    expect(event.participantIds).toEqual([]);
+    expect(home.send.mock.calls).toEqual([[S2C.EVENT_UPDATED, { event }]]);
+    expect(member.send.mock.calls.filter(([type]) => type === S2C.JOINED_EVENTS))
+      .toEqual([[S2C.JOINED_EVENTS, { sessionId: "member", joinedEvents: [] }]]);
+    expect(away.send.mock.calls.some(([type]) => [S2C.EVENT_CREATED, S2C.EVENT_UPDATED, S2C.EVENT_ENDED,
+      S2C.JOINED_EVENTS, S2C.TOAST].includes(type))).toBe(false);
+    expect(member.snap).toMatchObject(position);
+    if (mode === "ordinary") {
+      expect(member.snap).toMatchObject({ presence: PresenceState.AVAILABLE, source: "SYSTEM" });
+      expect(member.send.mock.calls.filter(([type]) => type === S2C.PRESENCE)).toHaveLength(1);
+    } else {
+      expect(before.source).toBe(mode === "calendar" ? "CALENDAR" : "MANUAL");
+      expect(member.snap).toEqual(before);
+      expect(member.send).not.toHaveBeenCalledWith(S2C.PRESENCE, expect.anything());
+    }
+  });
+
+  it("keeps a private Leave through a routing withdrawal and clears it on real off-floor expiry", async () => {
+    const member = await join("member");
+    const peer = await join("peer");
+    const first = container.events.createEvent("TEAM_GATHERING", "First", 1, Date.now());
+    const second = container.events.createEvent("TEAM_GATHERING", "Second", 2, Date.now());
+    for (const e of [first, second]) room["handleJoinEvent"](member.client, { eventId: e.id });
+    const next = { ...main, anchors: { ...main.anchors } };
+    delete next.anchors.Lounge;
+    const position = { ...member.snap };
+    member.send.mockClear();
+    peer.send.mockClear();
+    activate({ ...plan, floors: [lobby, middle, next] });
+    const privateViews = () => member.send.mock.calls.filter(([type]) => type === S2C.JOINED_EVENTS)
+      .map(([, payload]) => payload.joinedEvents);
+    const cards = [first, second].map(({ id, title }) => ({ id, title }));
+    expect(privateViews()).toEqual([cards]);
+    expect(member.send.mock.calls.filter(([type]) => type === S2C.EVENT_ENDED)).toHaveLength(2);
+    expect(member.snap).toEqual(position);
+    expect(container.events.isInActiveEvent("member", Date.now())).toBe(true);
+    container.events.tick(first.endTime);
+    expect(privateViews()).toEqual([cards, [cards[1]]]);
+    expect(member.snap.source).toBe("EVENT");
+    container.events.tick(second.endTime);
+    expect(privateViews()).toEqual([cards, [cards[1]], []]);
+    expect(member.snap.source).toBe("SYSTEM");
+    expect(peer.send).not.toHaveBeenCalledWith(S2C.JOINED_EVENTS, expect.anything());
+    expect(member.send).not.toHaveBeenCalledWith(S2C.PLAYER_TELEPORTED, expect.anything());
+  });
+
   it("refreshes active event routes when an area moves or its floor disappears", async () => {
     const old = await join("old");
     activate({ ...plan, entryFloorId: middle.id });

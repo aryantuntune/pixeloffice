@@ -12,6 +12,8 @@ import type {
   PresenceSource,
   PresenceState,
   SocialEvent,
+  JoinedEvent,
+  JoinedEventsPayload,
   ActiveGame,
   BuildingSummary,
   RoomCallS2C,
@@ -21,12 +23,14 @@ import type {
 } from "@pixeloffice/shared";
 import { areaNameFor, legacyMap, type DisplayFloor } from "../floor-display";
 
+export type EventCard = SocialEvent | (JoinedEvent & { leaveOnly: true });
+
 export interface UiState {
   selfId: string;
   /** Every player including self, keyed by sessionId. */
   players: Map<string, PlayerSnapshot>;
-  /** Active social events, keyed by event id. */
-  events: Map<string, SocialEvent>;
+  /** Floor offers and private Leave controls, one card per event. */
+  events: Map<string, EventCard>;
   /** The meeting the local user has been invited to (button shown), or null. */
   myMeeting: MeetingInfo | null;
   /** A confirmed seat can outlive the calendar's current invitation. */
@@ -172,7 +176,25 @@ export class Store {
   }
 
   removeEvent(eventId: string): void {
+    // EVENT_ENDED can also mean that this floor lost the offer. Only a
+    // private replacement or a fresh baseline can retire a leave-only card.
+    const card = this.state.events.get(eventId);
+    if (!card || "leaveOnly" in card) return;
     this.state.events.delete(eventId);
+    this.emit();
+  }
+
+  private applyJoinedEvents(joined: readonly JoinedEvent[]) {
+    const { events } = this.state;
+    for (const [id, event] of events) if ("leaveOnly" in event) events.delete(id);
+    for (const { id, title } of joined) {
+      if (!events.has(id)) events.set(id, { id, title, leaveOnly: true });
+    }
+  }
+
+  setJoinedEvents({ sessionId, joinedEvents }: JoinedEventsPayload): void {
+    if (this.state.selfId !== sessionId || !this.self()) return;
+    this.applyJoinedEvents(joinedEvents);
     this.emit();
   }
 
@@ -233,12 +255,15 @@ export class Store {
     for (const fn of this.gameListeners) fn(this.game);
   }
 
-  private replaceFloor(self: PlayerSnapshot, players: PlayerSnapshot[], events: SocialEvent[]): void {
+  private replaceFloor(
+    self: PlayerSnapshot, { players, events, joinedEvents = [] }: Pick<FloorChangedPayload, "players" | "events" | "joinedEvents">,
+  ): void {
     // Use fresh collections so readers cannot observe an old roster being emptied.
     const roster = new Map([[self.sessionId, { ...self }]]);
     for (const p of players) if (p.sessionId !== self.sessionId) roster.set(p.sessionId, { ...p });
     this.state.players = roster;
     this.state.events = new Map(events.map(e => [e.id, e]));
+    this.applyJoinedEvents(joinedEvents);
     this.clearGeometry();
   }
 
@@ -246,7 +271,7 @@ export class Store {
     this.requiredRevision = undefined;
     this.roomSequence = 0;
     this.state.roomCall = null;
-    this.replaceFloor(payload.self, payload.players, payload.events);
+    this.replaceFloor(payload.self, payload);
     this.state.myMeeting = payload.meeting;
     this.state.joinedMeetingId = null;
     this.state.building = payload.building ?? null;
@@ -262,11 +287,11 @@ export class Store {
       this.requiredRevision = undefined;
       this.state.building = building;
     }
-    const { selfFloorId: floorId, x, y, dir, players, events } = payload;
+    const { selfFloorId: floorId, x, y, dir } = payload;
     // The server may refresh the destination room before FLOOR_CHANGED.
     // Keep only that invitation. The HUD waits for accepted geometry to show it.
     if (this.state.roomCall?.floorId !== floorId) this.state.roomCall = null;
-    this.replaceFloor({ ...self, floorId, x, y, dir }, players, events);
+    this.replaceFloor({ ...self, floorId, x, y, dir }, payload);
     this.emit();
   }
 

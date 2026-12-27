@@ -10,6 +10,7 @@ import {
   EVENT_AREA,
   SOCIAL_EVENT_TYPES,
   type AreaType,
+  type JoinedEvent,
   type SocialEvent,
   type SocialEventType,
 } from "@pixeloffice/shared";
@@ -51,8 +52,8 @@ export function isSocialEventType(value: unknown): value is SocialEventType {
 /**
  * Emits:
  *   "created" (event: SocialEvent)
- *   "updated" (event: SocialEvent)   — on join/leave
- *   "ended"   (eventId: string)      — on expiry
+ *   "updated" (event: SocialEvent, changedSessionId: string) — on join/leave
+ *   "ended"   (eventId: string, formerMembers: readonly string[]) — on expiry
  */
 export class EventService extends EventEmitter {
   private readonly events = new Map<string, SocialEvent>();
@@ -104,6 +105,18 @@ export class EventService extends EventEmitter {
     return Array.from(this.events.values()).filter((e) => nowMs < e.endTime);
   }
 
+  /** Only a local offer may include the participant list. Derive both views
+   * in one pass from the current memberships, including unrouted events. */
+  snapshotFor(sessionId: string, nowMs: number, isLocal: (event: SocialEvent) => boolean) {
+    const events: SocialEvent[] = [];
+    const joinedEvents: JoinedEvent[] = [];
+    for (const event of this.activeEvents(nowMs)) {
+      if (isLocal(event)) events.push(event);
+      else if (event.participantIds.includes(sessionId)) joinedEvents.push({ id: event.id, title: event.title });
+    }
+    return { events, ...(joinedEvents.length > 0 && { joinedEvents }) };
+  }
+
   getEvent(eventId: string): SocialEvent | null {
     return this.events.get(eventId) ?? null;
   }
@@ -133,7 +146,7 @@ export class EventService extends EventEmitter {
     const anchorIndex = this.slots.assign(eventId, sessionId);
     if (!event.participantIds.includes(sessionId)) {
       event.participantIds.push(sessionId);
-      this.emit("updated", event);
+      this.emit("updated", event, sessionId);
     }
     return { event, anchorIndex };
   }
@@ -142,24 +155,16 @@ export class EventService extends EventEmitter {
     const event = this.events.get(eventId);
     if (!event) return null;
     const idx = event.participantIds.indexOf(sessionId);
-    if (idx !== -1) {
-      event.participantIds.splice(idx, 1);
-      this.slots.release(eventId, sessionId);
-      this.emit("updated", event);
-    }
+    if (idx === -1) return null;
+    event.participantIds.splice(idx, 1);
+    this.slots.release(eventId, sessionId);
+    this.emit("updated", event, sessionId);
     return event;
   }
 
   /** Drop a session from every event it joined (on disconnect). */
   removeParticipant(sessionId: string): void {
-    for (const event of this.events.values()) {
-      const idx = event.participantIds.indexOf(sessionId);
-      if (idx !== -1) {
-        event.participantIds.splice(idx, 1);
-        this.slots.release(event.id, sessionId);
-        this.emit("updated", event);
-      }
-    }
+    for (const id of this.events.keys()) this.leave(id, sessionId);
   }
 
   /** Is this session currently in any active (not-yet-expired) event as of `nowMs`? */
@@ -174,9 +179,10 @@ export class EventService extends EventEmitter {
   tick(nowMs: number): void {
     for (const [id, event] of this.events) {
       if (nowMs >= event.endTime) {
+        const formerMembers = [...event.participantIds];
         this.events.delete(id);
         this.slots.clearSpace(id);
-        this.emit("ended", id);
+        this.emit("ended", id, formerMembers);
       }
     }
   }
