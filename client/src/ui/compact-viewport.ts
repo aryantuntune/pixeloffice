@@ -179,12 +179,19 @@ export function mountCompactViewport(hud: HTMLElement, game: HTMLElement, option
         // for text. Prefer a smaller, readable slot before covering actions.
         const readable = (slot: PlayRect) => rectWidth(slot) >= 96 && rectHeight(slot) >= 96;
         if (safe && !readable(safe)) safe = safePlayRect(region,occupied,96);
-        if (safe && readable(safe)) {
+        // A short landscape gap may still fit the full warning. Measure the
+        // actual wrap at the available width, including larger system text.
+        let fits = false;
+        if (safe && rectWidth(safe) >= 96) {
+          property(notice,"width",Math.min(220,rectWidth(safe)));
+          fits = readable(safe) || notice.getBoundingClientRect().height <= rectHeight(safe);
+        }
+        if (safe && fits) {
           property(notice,"left",(safe.left + safe.right) / 2 - region.left);
           property(notice,"top",(safe.top + safe.bottom) / 2 - region.top);
-          property(notice,"width",Math.min(220,rectWidth(safe)));
           property(notice,"max-height",rectHeight(safe));
         } else {
+          notice.style.removeProperty("width");
           // Only explicit dismissal uncovers the actions. Walking stays paused.
           dismiss.hidden = false;
         }
@@ -198,15 +205,7 @@ export function mountCompactViewport(hud: HTMLElement, game: HTMLElement, option
     }
   }
 
-  function positionControls(view: PlayRect, region: PlayRect) {
-    const hidden = hud.classList.contains("hud-hidden");
-    const occupied = Array.from(hud.querySelectorAll<HTMLElement>(hidden ? ".hud-toggle-btn, .hud-interact-prompt" : controls))
-      .flatMap(el => {
-        if (el.closest(".office-tools")) return [];
-        const r = renderedRect(el);
-        return r ? [r] : [];
-      });
-    const safe = safePlayRect(region,occupied);
+  function fitUpdates(region: PlayRect, safe: PlayRect | null, hidden: boolean) {
     // Transient notices share the measured play area. They never resize the
     // camera or cover a primary control. No extra geometry reads on movement.
     property(hud,"--notice-center",safe ? (safe.left + safe.right) / 2 - region.left : rectWidth(region) / 2);
@@ -217,6 +216,18 @@ export function mountCompactViewport(hud: HTMLElement, game: HTMLElement, option
     const locating = !!hud.querySelector(".follow-chip:not([hidden])");
     const tooSmall = !safe || !fitsOfficeUpdate(rectWidth(safe), rectHeight(safe), locating);
     tools?.fitNotices(!hidden && (tooSmall || !!hud.querySelector(".minimap:not(.collapsed)")));
+  }
+
+  function positionControls(view: PlayRect, region: PlayRect, phase: "frame" | "resize" = "frame") {
+    const hidden = hud.classList.contains("hud-hidden");
+    const occupied = Array.from(hud.querySelectorAll<HTMLElement>(hidden ? ".hud-toggle-btn, .hud-interact-prompt" : controls))
+      .flatMap(el => {
+        if (el.closest(".office-tools")) return [];
+        const r = renderedRect(el);
+        return r ? [r] : [];
+      });
+    const safe = safePlayRect(region,occupied);
+    if (phase === "frame") fitUpdates(region, safe, hidden);
     tight = !safe || rectWidth(safe) < 128 || rectHeight(safe) < 128;
     lock(view);
     placeWarning(region,occupied,safe);
@@ -312,10 +323,11 @@ export function mountCompactViewport(hud: HTMLElement, game: HTMLElement, option
     }
     // ResizeObserver runs after the animation callbacks. Position the
     // warning with the new card bounds before this frame is painted.
-    // Game resizing stays in the coalesced frame outside the observer.
+    // Resizing the observed update list here can invalidate a shallower
+    // sibling. Like the game, it is fitted in the next scheduled frame.
     if (dockChanged && hud.classList.contains("compact-office")) {
       const view = visualRect();
-      positionControls(view,intersectRect(view,renderedRect(hud) ?? view) ?? view);
+      positionControls(view,intersectRect(view,renderedRect(hud) ?? view) ?? view,"resize");
     }
     schedule();
   });
