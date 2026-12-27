@@ -134,6 +134,21 @@ it("isolates the same physical room in two actual WebSocket runtimes, and refuse
       for (const p of [a, first, actor]) expect(roomCard(p)?.roomName).toBeNull();
     });
     expect(roomCard(other)?.participants).toEqual([{ sessionId: b.room.sessionId, name: "Other host" }]);
+    // A confirmed rename follows the admitted participant to this room's
+    // audience only. It must not renew an offer or transfer to another runtime.
+    const beforeRename = roomCard(second)!;
+    const otherBefore = roomCard(other);
+    const offerBefore = ring(actor, target);
+    const admissionBefore = state(first);
+    first.room.send(C2S.UPDATE_PROFILE, { name: "Rowan" });
+    await vi.waitFor(() => expect(roomCard(second)?.participants?.[1].name).toBe("Rowan"));
+    expect(roomCard(second)).toEqual({
+      ...beforeRename, sequence: beforeRename.sequence! + 1,
+      participants: [{ sessionId: a.room.sessionId, name: "Host" }, { sessionId: first.room.sessionId, name: "Rowan" }],
+    });
+    expect(roomCard(other)).toBe(otherBefore);
+    expect(state(first)).toBe(admissionBefore);
+    expect(ring(actor, target)).toBe(offerBefore);
     expect(state(second)).toBeUndefined();
     joinRoom(second, beforeJoin);
     await vi.waitFor(() => expect(latest(second, S2C.CALL_DECISION)).toMatchObject({ operationId: 1, outcome: "rejected" }));

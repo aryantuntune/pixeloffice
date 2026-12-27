@@ -93,10 +93,74 @@ describe("room call consent", () => {
     expect(choose).toHaveBeenCalledWith(changed, kind, snapshot);
   });
 
+  it.each(["audio", "video"])("keeps %s Start on the same people after a confirmed rename", kind => {
+    show({ ...empty, sequence: 1 });
+    const start = buttons()[kind === "audio" ? 0 : 1];
+    start.focus();
+    const occupant = root.querySelector(".room-call-people")!;
+    // A local profile edit cannot infer who is in the authorized room card.
+    store.updateProfile(me.sessionId, { name: "Optimistic", department: "Design", avatarId: "ruby" });
+    hud.render();
+    expect(occupant.textContent).toBe("Here, Host");
+    const renamed = { ...empty, sequence: 2, occupants: [{ ...me, name: "Updated" }, { ...host, name: "Updated" }] };
+    show(renamed);
+    expect(occupant.textContent).toMatch(/Updated, Updated.*share a name/);
+    expect(start.getAttribute("aria-describedby")).toBe(occupant.id);
+    expect(document.activeElement).toBe(start);
+    expect(choose).not.toHaveBeenCalled();
+    show({ ...empty, sequence: 1 });
+    expect(occupant.textContent).not.toContain("Host");
+    start.click();
+    expect(choose).toHaveBeenCalledOnce();
+    expect(choose).toHaveBeenCalledWith(renamed, kind, snapshot);
+  });
+
+  it("updates both rows in place, including remote listeners, without renewing Join or leaking identities", () => {
+    show({ ...room, sequence: 1, occupants: [me, host], participants: [host, peer] });
+    const button = join()!;
+    const people = root.querySelector(".room-call-people")!;
+    const audience = root.querySelector(".room-call-audience")!;
+    button.focus();
+    const renamed = { ...host, name: "Renamed" };
+    show({ ...room, sequence: 2, occupants: [me, renamed], participants: [renamed, peer] });
+    expect(people.textContent).toBe("Here, Renamed");
+    expect(audience.textContent).toContain("Renamed, Participant");
+    expect(audience.textContent).not.toMatch(/share a name|Participants changed/);
+    expect(document.activeElement).toBe(button);
+    const current = { ...room, sequence: 3, occupants: [me, renamed], participants: [renamed, { ...peer, name: "Here" }] };
+    show(current);
+    expect(people.textContent).toBe("Here, Renamed");
+    expect(audience.textContent).toMatch(/Renamed, Here.*share a name/);
+    expect(root.querySelector(".hud-room-call")?.innerHTML).not.toContain("sessionId");
+    expect(audience.textContent).not.toMatch(/remote|local|host/);
+    expect(document.activeElement).toBe(button);
+    expect(join()).toBe(button);
+    expect(choose).not.toHaveBeenCalled();
+    button.click();
+    expect(choose).toHaveBeenCalledOnce();
+    expect(choose).toHaveBeenCalledWith(current, room.kind, snapshot);
+  });
+
+  it("keeps a material audience change pending review through a name-only refresh", () => {
+    show(room);
+    const stale = join()!;
+    stale.focus();
+    const next = { ...room, participants: [host, peer], rosterRevision: 2 };
+    show(next);
+    const review = neutral();
+    const current = join()!;
+    show({ ...next, participants: [host, { ...peer, name: "New name" }] });
+    expect(document.activeElement).toBe(review);
+    expect(review.textContent).toContain("Review before joining");
+    expect(root.querySelector(".room-call-audience")?.textContent).toContain("Host, New name");
+    expect(join()).toBe(current);
+    stale.click();
+    expect(choose).not.toHaveBeenCalled();
+  });
+
   it.each([
     ["revision", { ...room, rosterRevision: 2 }],
     ["same names, different listeners", { ...room, participants: [{ ...host, sessionId: "new" }] }],
-    ["display name", { ...room, participants: [{ ...host, name: "Updated host" }] }],
     ["kind", { ...room, kind: "video" as const }],
     ["call", { ...room, callId: "other" }],
     ["room", { ...room, roomName: "Meeting Room B" }],
