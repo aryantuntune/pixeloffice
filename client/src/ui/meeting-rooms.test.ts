@@ -186,6 +186,69 @@ it("keeps the room error and existing edits during a single explicit retry", asy
   admin.destroy();
 });
 
+it.each([true, false])("confirms the full selected destination outside the live hint (manager %s)", async manage => {
+  const { admin, open, dialog, button, respond, failure, send } = setup(manage);
+  const { form, rooms, title } = open();
+  const detail = form.querySelector<HTMLElement>(".admin-room-selection")!;
+  const hint = form.querySelector<HTMLElement>("#meeting-room-feedback")!;
+  const change = (value: string) => {
+    rooms.value = value;
+    rooms.dispatchEvent(new Event("change", { bubbles: true }));
+  };
+  const expectNoChoice = () => {
+    expect(detail.hidden).toBe(true);
+    expect(detail.textContent).toBe("");
+  };
+  expectNoChoice();
+  await failure();
+  change("");
+  expectNoChoice();
+  expect(hint.classList.contains("error")).toBe(true);
+  button("Retry rooms").click();
+  expectNoChoice();
+  const roomName = "Meeting <b>東京</b> " + "x".repeat(80);
+  await respond({ rooms: [
+    { ...room, roomName },
+    { roomName, floorName: "North", roomFloorId: "north", floorIndex: 2, seats: 1 },
+  ] });
+  expectNoChoice();
+  const automatic = hint.textContent;
+  expect(automatic).toContain("Automatic selection");
+  rooms.focus();
+  title.value = "Review";
+  for (const index of [0, 1, 0]) {
+    change(String(index));
+    expect(rooms.selectedIndex).toBe(index + 1);
+    expect(rooms.labels?.[0].control).toBe(rooms);
+    expect(rooms.getAttribute("aria-describedby")).toBe(hint.id);
+    expect(hint.getAttribute("role")).toBe("status");
+    expect(hint.textContent).toBe("Rooms are shared and may be in use.");
+    expect(detail.hidden).toBe(false);
+    expect(detail.getAttribute("aria-hidden")).toBe("true");
+    expect(detail.textContent).toBe(rooms.options[index + 1].text);
+    expect(detail.textContent).toContain(index ? "North (2) · 1 seat" : "Ground (0) · 3 seats");
+    expect(detail.childElementCount).toBe(0);
+    expect(detail.closest('[aria-live], [role="status"], label')).toBeNull();
+    expect(detail.tabIndex).toBe(-1);
+    expect(document.activeElement).toBe(rooms);
+  }
+  change("");
+  expectNoChoice();
+  expect(hint.textContent).toBe(automatic);
+  expect(title.value).toBe("Review");
+  expect(send).toHaveBeenCalledTimes(manage ? 3 : 2);
+  change("1");
+  if (manage) button("Events").click();
+  else dialog.querySelector<HTMLButtonElement>(".admin-close")!.click();
+  change("0");
+  expectNoChoice();
+  const fresh = open();
+  await respond({ rooms: [] });
+  expect(fresh.form.querySelector<HTMLElement>(".admin-room-selection")!.hidden).toBe(true);
+  expect(fresh.form.querySelector("#meeting-room-feedback")?.textContent).toContain("No room is needed");
+  admin.destroy();
+});
+
 it("distinguishes repeated failure from a successful empty list and keeps retry focus safe", async () => {
   const { admin, open, button, failure, respond, send } = setup();
   const { form, rooms, submit } = open();

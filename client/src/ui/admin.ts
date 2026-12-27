@@ -451,12 +451,21 @@ export function createAdmin(parent: HTMLElement, options: AdminOptions) {
     durationInput.min = "1";
     durationInput.value = "30";
 
+    const roomControl = document.createElement("span");
+    roomControl.className = "admin-room-control";
     const roomSel = document.createElement("select");
+    roomControl.append(roomSel);
     let rooms: MeetingRoomOption[] = [];
     roomSel.disabled = true;
 
     const roomFeedback = document.createElement("div");
     roomFeedback.className = "admin-room-feedback";
+    const roomInfo = document.createElement("div");
+    // The native option already announces the full destination. Keep its
+    // wrapping copy outside the live hint and the implicit label.
+    const roomDetail = document.createElement("div");
+    roomDetail.className = "admin-room-selection";
+    roomDetail.setAttribute("aria-hidden", "true");
     const roomHint = statusLine();
     roomHint.id = "meeting-room-feedback";
     roomHint.tabIndex = -1;
@@ -467,7 +476,8 @@ export function createAdmin(parent: HTMLElement, options: AdminOptions) {
     retryRooms.textContent = "Retry rooms";
     retryRooms.hidden = true;
     retryRooms.setAttribute("aria-describedby", roomHint.id);
-    roomFeedback.append(roomHint, retryRooms);
+    roomInfo.append(roomDetail, roomHint);
+    roomFeedback.append(roomInfo, retryRooms);
     watchRoomRetry(scope, form, retryRooms);
     const audience = createMeetingPicker(scope, options.store, manage);
 
@@ -478,6 +488,24 @@ export function createAdmin(parent: HTMLElement, options: AdminOptions) {
     submit.disabled = true;
 
     const status = statusLine();
+    const sharedUse = "Rooms are shared and may be in use.";
+    const automatic = "Automatic selection uses seat count. " + sharedUse;
+    function clearRoomDetail() {
+      roomDetail.hidden = true;
+      roomDetail.textContent = "";
+    }
+    scope.signal.addEventListener("abort", clearRoomDetail, { once: true });
+    roomSel.addEventListener("change", () => {
+      if (!scope.current || !modal.open || roomSel.disabled) return;
+      const selected = roomSel.value !== "";
+      if (selected) {
+        roomDetail.textContent = roomSel.selectedOptions[0].textContent;
+        roomDetail.hidden = false;
+      } else clearRoomDetail();
+      const hint = selected ? sharedUse : automatic;
+      if (roomHint.textContent !== hint) roomHint.textContent = hint;
+    });
+
     function unavailable(message: string) {
       roomSel.replaceChildren(new Option("Rooms unavailable", ""));
       roomHint.className = "admin-status error";
@@ -491,6 +519,7 @@ export function createAdmin(parent: HTMLElement, options: AdminOptions) {
       // Keep the same focusable Retry button during a read. Only a successful
       // response can retire it and enable scheduling on this form.
       retryRooms.setAttribute("aria-disabled", "true");
+      clearRoomDetail();
       roomSel.replaceChildren(new Option("Loading rooms…", ""));
       roomHint.className = "admin-status";
       roomHint.textContent = "You can keep editing while rooms load.";
@@ -502,7 +531,7 @@ export function createAdmin(parent: HTMLElement, options: AdminOptions) {
         if (!Array.isArray(result.data.rooms)) return unavailable(failed);
         rooms = result.data.rooms;
         roomHint.textContent = rooms.length
-          ? "Automatic selection uses seat count. Rooms are shared and may be in use."
+          ? automatic
           : "No room is needed. Colleagues still see the meeting in the office.";
         roomSel.replaceChildren(new Option(rooms.length ? "Choose automatically" : "Calendar only · no office rooms", ""));
         rooms.forEach((room, index) => {
@@ -528,7 +557,7 @@ export function createAdmin(parent: HTMLElement, options: AdminOptions) {
       field("Title", titleInput),
       dateTimeWrap,
       field("Duration (minutes)", durationInput),
-      field("Meeting room", roomSel),
+      field("Meeting room", roomControl),
       roomFeedback,
       audience.root,
       submit,
