@@ -81,6 +81,7 @@ export const shell = `
       ${tool("preview", "Preview", true)}
     </div>
     ${tool("close", "Close studio")}
+    <span data-id="file-result" aria-hidden="true"></span>
   </header>
   <div class="ms-tools" role="group" aria-label="Plan tools">
     <div role="group" aria-label="Navigate">
