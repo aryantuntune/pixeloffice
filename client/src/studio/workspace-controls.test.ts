@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { buildDefaultBuilding } from "@pixeloffice/shared";
+import * as downloads from "./map-download";
 import { StudioDocument } from "./document";
 import { addFloor, blankOffice } from "./floor-edits";
 import { mountWorkspace } from "./workspace";
@@ -142,6 +143,45 @@ async function separateElevator() {
   apply.focus();
   return { imported, inventory, form, apply };
 }
+
+it("reports the exact File export outcome and preserves the selected edit until an explicit undo", async () => {
+  const { inventory, form } = await separateElevator();
+  form.requestSubmit();
+  inventory.selectedIndex = Array.from(inventory.options).findIndex(o => o.text.startsWith("Arrival point"));
+  inventory.dispatchEvent(new Event("change"));
+  expect(inventory.selectedIndex).toBeGreaterThan(0);
+  expect(studio.dirty).toBe(true);
+  const selected = inventory.value;
+  const files = part<HTMLDetailsElement>("files");
+  const summary = files.querySelector("summary")!;
+  const hint = find("#ms-hint");
+  const request = vi.spyOn(downloads, "requestMapDownload")
+    .mockReturnValueOnce("preparation-failed").mockReturnValueOnce("activation-uncertain")
+    .mockReturnValueOnce("requested");
+  for (const [i, text] of ["Couldn’t prepare", "Check your downloads", "JSON download requested."].entries()) {
+    files.open = true;
+    tool("export").focus();
+    tool("export").click();
+    expect(hint.textContent).toContain(text);
+    expect(hint.classList.contains("ms-alert")).toBe(i < 2);
+    expect(part("file-result").getAttribute("aria-hidden")).toBe("true");
+    expect(part("file-result").textContent).toBe(hint.textContent);
+    expect(part("file-result").classList.contains("ms-alert")).toBe(i < 2);
+    expect(document.activeElement).toBe(summary);
+    expect(files.open).toBe(false);
+    expect(request).toHaveBeenCalledTimes(i + 1);
+    expect(studio.dirty).toBe(true);
+    expect(inventory.value).toBe(selected);
+    expect(tool("undo").disabled).toBe(false);
+  }
+  expect(new Set(request.mock.calls.map(([serialize]) => serialize())).size).toBe(1);
+  tool("undo").click();
+  expect(tool("redo").disabled).toBe(false);
+  expect(part("file-result").textContent).toBe("");
+  studio.close();
+  tool("export").click();
+  expect(request).toHaveBeenCalledTimes(3);
+});
 
 it("returns to the object picker when an accepted move attaches loose elevator art to a portal", async () => {
   const { imported, inventory, form, apply } = await separateElevator();
