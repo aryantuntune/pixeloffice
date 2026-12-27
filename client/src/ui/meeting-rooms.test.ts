@@ -48,6 +48,103 @@ function setup(manage = false) {
   return { admin, dialog, button, send, pending, open, failure, respond };
 }
 
+// The first ResizeObserver delivery and a manual scroll are not resizes.
+async function retainedRetry() {
+  let resize = () => {};
+  const disconnect = vi.fn();
+  vi.stubGlobal("ResizeObserver", class {
+    constructor(callback: () => void) { resize = callback; }
+    observe() {}
+    disconnect = disconnect;
+  });
+  const frames = new Map<number, FrameRequestCallback>();
+  let next = 0;
+  vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => { frames.set(++next, cb); return next; });
+  vi.stubGlobal("cancelAnimationFrame", (id: number) => frames.delete(id));
+  const fixture = setup(true);
+  const { form, title, rooms } = fixture.open();
+  await fixture.failure();
+  const retry = fixture.button("Retry rooms");
+  const panel = form.closest<HTMLElement>(".admin-panel")!;
+  let height = 300;
+  Object.defineProperties(panel, { clientHeight: { get: () => height }, clientWidth: { value: 288 } });
+  panel.getBoundingClientRect = () => new DOMRect(0, 90, 288, height);
+  retry.style.outlineWidth = "2px";
+  retry.style.outlineOffset = "2px";
+  retry.getBoundingClientRect = () => new DOMRect(90, 280 - panel.scrollTop, 100, 36);
+  retry.focus();
+  retry.click();
+  expect(retry.getAttribute("aria-disabled")).toBe("true");
+  const size = (h: number) => { height = h; resize(); };
+  function paint() {
+    const scheduled = [...frames.values()];
+    frames.clear();
+    for (const frame of scheduled) frame(0);
+  }
+  return { ...fixture, panel, retry, title, rooms, size, paint, frames, disconnect };
+}
+
+it("reveals a busy Retry only for actual size changes and preserves a deliberate scroll", async () => {
+  const { admin, panel, size, paint, frames, retry, pending } = await retainedRetry();
+  size(300);
+  expect(frames.size).toBe(0);
+  size(120);
+  size(100);
+  expect(frames.size).toBe(1);
+  paint();
+  expect(panel.scrollTop).toBe(130);
+  expect(document.activeElement).toBe(retry);
+  expect(pending).toHaveLength(1);
+  panel.scrollTop = 0;
+  panel.dispatchEvent(new Event("scroll"));
+  size(100);
+  paint();
+  expect(panel.scrollTop).toBe(0);
+  size(25);
+  paint();
+  expect(panel.scrollTop).toBe(186);
+  size(26);
+  paint();
+  expect(panel.scrollTop).toBe(186);
+  admin.destroy();
+});
+
+it("drops queued Retry work on handoff, unrelated focus and form retirement", async () => {
+  const { admin, size, panel, paint, frames, title, retry, rooms, respond, disconnect } = await retainedRetry();
+  size(120);
+  title.focus();
+  paint();
+  expect(panel.scrollTop).toBe(0);
+  size(110);
+  expect(frames.size).toBe(0);
+  retry.focus();
+  size(100);
+  expect(frames.size).toBe(1);
+  await respond({ rooms: [room] });
+  paint();
+  expect(document.activeElement).toBe(rooms);
+  expect(panel.scrollTop).toBe(0);
+  admin.destroy();
+  expect(disconnect).toHaveBeenCalled();
+  size(90);
+  expect(frames.size).toBe(0);
+});
+
+it("retires a queued resize before replacing a pending form on the same panel", async () => {
+  const { admin, size, frames, button, disconnect, dialog } = await retainedRetry();
+  size(120);
+  expect(frames.size).toBe(1);
+  button("Events").click();
+  expect(frames.size).toBe(0);
+  expect(disconnect).toHaveBeenCalled();
+  button("Meetings").click();
+  dialog.dispatchEvent(new Event("close"));
+  size(100);
+  expect(frames.size).toBe(0);
+  expect(dialog.open).toBe(true);
+  admin.destroy();
+});
+
 it("keeps the room error and existing edits during a single explicit retry", async () => {
   const { admin, open, button, pending, send, failure, respond } = setup(true);
   const { form, title, rooms, submit } = open();
