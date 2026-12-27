@@ -37,6 +37,9 @@ export function createAdmin(parent: HTMLElement, options: AdminOptions) {
   const { manage } = options;
   let destroyed = false;
   let active: AdminPanel | undefined;
+  let eventDraft: { type: string; title: string; duration: string } | undefined;
+  let announcement: string | undefined;
+  let keepDraft: (() => void) | undefined;
 
   const trigger = document.createElement("button");
   trigger.type = "button";
@@ -71,11 +74,14 @@ export function createAdmin(parent: HTMLElement, options: AdminOptions) {
     if (active?.posting) options.onInterrupted();
     active?.dispose();
     active = undefined;
+    keepDraft = undefined;
     panel.replaceChildren();
   }
 
   function close() {
     if (!modal.open && !active) return;
+    eventDraft = undefined;
+    announcement = undefined;
     clearPanel();
     modal.close();
     options.onOpenChange(false);
@@ -84,6 +90,7 @@ export function createAdmin(parent: HTMLElement, options: AdminOptions) {
 
   trigger.addEventListener("click", () => {
     if (destroyed || modal.open || !options.isCurrent()) return;
+    if (active) close(); // A native close event may still be queued.
     modal.showModal();
     options.onOpenChange(true);
     showTab(manage ? "events" : "meetings");
@@ -120,6 +127,9 @@ export function createAdmin(parent: HTMLElement, options: AdminOptions) {
       b.classList.toggle("active", tid === id);
       b.setAttribute("aria-pressed", String(tid === id));
     }
+    // A writable form can still be edited. Pending, confirmed and uncertain
+    // submissions must never become fresh drafts when the operator returns.
+    if (active?.writable) keepDraft?.();
     clearPanel();
     active = new AdminPanel(options);
     if (id === "events") panel.append(buildEventsTab(active));
@@ -195,7 +205,10 @@ export function createAdmin(parent: HTMLElement, options: AdminOptions) {
         tab === "events" ? "Event created." : partial
           ? "Broadcast partially accepted. Some recipients may not receive it. Delivery is unconfirmed."
           : "Broadcast request accepted. Delivery is unconfirmed.";
-      if (!scope.writable) scope.dispose();
+      if (!scope.writable) {
+        keepDraft = undefined;
+        scope.dispose();
+      }
       if (result.ok) {
         const again = document.createElement("button");
         again.type = "button";
@@ -235,7 +248,15 @@ export function createAdmin(parent: HTMLElement, options: AdminOptions) {
     const durationInput = document.createElement("input");
     durationInput.type = "number";
     durationInput.min = "1";
-    durationInput.value = "15";
+    durationInput.value = eventDraft?.duration ?? "15";
+    if (eventDraft) {
+      typeSel.value = eventDraft.type;
+      titleInput.value = eventDraft.title;
+      eventDraft = undefined;
+    }
+    keepDraft = () => {
+      eventDraft = { type: typeSel.value, title: titleInput.value, duration: durationInput.value };
+    };
 
     const submit = document.createElement("button");
     submit.type = "submit";
@@ -521,6 +542,9 @@ export function createAdmin(parent: HTMLElement, options: AdminOptions) {
     msgInput.placeholder = "Announcement to everyone in the office";
     msgInput.maxLength = 200;
     msgInput.rows = 3;
+    msgInput.value = announcement ?? "";
+    announcement = undefined;
+    keepDraft = () => { announcement = msgInput.value; };
 
     const submit = document.createElement("button");
     submit.type = "submit";
