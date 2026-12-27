@@ -293,6 +293,10 @@ export class AvatarLabels {
     this.invalidate();
   }
 
+  /** Stable until an observed panel really moves. The camera uses the
+   * same measured boxes when a Locate lands behind a desktop control. */
+  get obstacles(): readonly Box[] { return this.panels; }
+
   setPanels(next: Box[]) {
     if (next.length === this.panels.length && next.every((b, i) => {
       const old = this.panels[i];

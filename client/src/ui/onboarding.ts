@@ -1,19 +1,11 @@
-// ---------------------------------------------------------------------------
-// First-join onboarding tour. Three sequential tooltip callouts anchored to:
-//   1. the canvas centre — "Walk with WASD / arrows" (auto-advances on the
-//      user's first movement, so the hint proves itself)
-//   2. the status pill — "Set your status here"
-//   3. the events panel — "Join what's happening"
-// Each has Next / Skip. Gated by a localStorage flag so it only shows on the
-// first ever join; re-armable from Settings ("Show tour again"). Pure UI: it
-// observes a movement signal (notifyMoved) and renders hints — no game logic.
-// ---------------------------------------------------------------------------
+import { rectHeight, rectWidth, safePlayRect } from "../office-viewport";
 
 const SEEN_KEY = "pixeloffice.onboarding.seen";
 
-type Anchor = "canvas" | ".hud-status-pill" | ".hud-events";
+type Anchor = "canvas" | ".hud-status-pill" | ".hud-sidebar-toggle";
 
 interface Step {
+  name: "walk" | "status" | "team";
   anchor: Anchor;
   title: string;
   body: string;
@@ -21,19 +13,19 @@ interface Step {
 
 const STEPS: Step[] = [
   {
-    anchor: "canvas",
+    name: "walk", anchor: "canvas",
     title: "Move around",
-    body: "Walk with WASD or the arrow keys. Try it now — give it a step!",
+    body: "Use WASD or the arrow keys to take a step.",
   },
   {
-    anchor: ".hud-status-pill",
+    name: "status", anchor: ".hud-status-pill",
     title: "Your status",
     body: "Set Available, Focus, Break or Away here. Meetings update it for you.",
   },
   {
-    anchor: ".hud-events",
+    name: "team", anchor: ".hud-sidebar-toggle",
     title: "Happening now",
-    body: "Coffee breaks and gatherings show up here. Click Join to walk over.",
+    body: "Open Team to find breaks and events. Choose Join to visit one.",
   },
 ];
 
@@ -56,6 +48,8 @@ export interface OnboardingHandle {
   /** Signal that the local avatar moved — auto-advances step 1. Safe to call
    *  every move; only acts while the tour is on its first step. */
   notifyMoved(): void;
+  /** Refit after compact controls, Team and notifications settle. */
+  fit(): void;
   /** Force-start the tour (Settings "Show tour again"), ignoring the seen flag. */
   start(): void;
   destroy(): void;
@@ -68,9 +62,12 @@ export function mountOnboarding(parent: HTMLElement): OnboardingHandle {
 
   const callout = document.createElement("div");
   callout.className = "onboard-callout";
+  callout.setAttribute("role", "region");
+  callout.setAttribute("aria-label", "Office tour");
 
   const titleEl = document.createElement("div");
   titleEl.className = "onboard-title";
+  titleEl.setAttribute("aria-live", "polite");
   const bodyEl = document.createElement("div");
   bodyEl.className = "onboard-body";
   const footer = document.createElement("div");
@@ -93,111 +90,107 @@ export function mountOnboarding(parent: HTMLElement): OnboardingHandle {
   parent.appendChild(overlay);
 
   let active = false;
+  let destroyed = false;
+  let pending: number | undefined;
   let stepIndex = 0;
 
-  function anchorRect(anchor: Anchor): DOMRect | null {
-    if (anchor === "canvas") {
-      // Centre on the game canvas if present, else the viewport.
-      const canvas = document.querySelector<HTMLCanvasElement>("#game-root canvas");
-      if (canvas) return canvas.getBoundingClientRect();
-      return new DOMRect(0, 0, window.innerWidth, window.innerHeight);
+  // Fit after the HUD settles, including late updates. The Team button
+  // stays visible even if its Events panel is collapsed or scrolled away.
+  function fit() {
+    if (!active || destroyed) return;
+    const controls = [
+      ".hud-topbar", ".hud-invitation", ".hud-sidebar", ".settings-wrap", ".settings-pop",
+      ".hud-status-menu", ".hud-floor-menu", ".toast-stack", ".follow-chip", ".minimap",
+      "#hud-bl-stack", ".hud-chat", ".hud-interact-prompt", ".admin-trigger", ".ms-trigger",
+      ".compact-play-warning", ".call-panel", ".call-invitations", ".profile-card",
+    ];
+    const region = parent.getBoundingClientRect();
+    const occupied = Array.from(parent.querySelectorAll<HTMLElement>(controls.join(","))).flatMap(el => {
+      if (el.hidden || getComputedStyle(el).visibility === "hidden") return [];
+      const box = el.getBoundingClientRect();
+      return box.width && box.height ? [box] : [];
+    });
+    const safe = safePlayRect(region, occupied, 148, 8);
+    const step = STEPS[stepIndex];
+    const anchor = step.anchor === "canvas" ? null : parent.querySelector<HTMLElement>(step.anchor);
+    const button = anchor?.getBoundingClientRect();
+    const hidden = parent.classList.contains("hud-hidden") || parent.classList.contains("chat-paused");
+    if (hidden || !safe || rectWidth(safe) < 170 || rectHeight(safe) < 98) {
+      // Leave room for controls and urgent notices. Resume the same step
+      // when space returns. Only Skip and Done persist completion.
+      if (!overlay.hidden) overlay.hidden = true;
+      return;
     }
-    const el = document.querySelector<HTMLElement>(anchor);
-    return el ? el.getBoundingClientRect() : null;
-  }
-
-  function positionCallout(step: Step): void {
-    const rect = anchorRect(step.anchor);
-    const cw = callout.offsetWidth || 260;
-    const ch = callout.offsetHeight || 120;
-    const margin = 14;
-    let left: number;
-    let top: number;
-    callout.classList.remove("arrow-up", "arrow-right");
-
-    if (!rect || step.anchor === "canvas") {
-      // Centre of the screen.
-      left = window.innerWidth / 2 - cw / 2;
-      top = window.innerHeight / 2 - ch / 2;
-    } else if (step.anchor === ".hud-status-pill") {
-      // Below the pill, right-aligned to it.
-      left = rect.right - cw;
-      top = rect.bottom + margin;
-      callout.classList.add("arrow-up");
-    } else {
-      // Events panel: to the LEFT of the panel.
-      left = rect.left - cw - margin;
-      top = rect.top;
-      callout.classList.add("arrow-right");
-    }
-
-    // Clamp into the viewport.
-    left = Math.max(margin, Math.min(left, window.innerWidth - cw - margin));
-    top = Math.max(margin, Math.min(top, window.innerHeight - ch - margin));
-    callout.style.left = `${left}px`;
-    callout.style.top = `${top}px`;
+    if (overlay.hidden) overlay.hidden = false;
+    const width = Math.min(288, rectWidth(safe) - 8);
+    callout.style.width = width + "px";
+    callout.style.maxHeight = (rectHeight(safe) - 8) + "px";
+    const height = callout.offsetHeight;
+    const x = button?.width ? button.right - width : (safe.left + safe.right - width) / 2;
+    const y = button?.width ? button.bottom + 12 : safe.top + 16;
+    const left = Math.max(safe.left + 4, Math.min(x, safe.right - width - 4));
+    const top = Math.max(safe.top + 4, Math.min(y, safe.bottom - height - 4));
+    callout.style.left = (left - region.left) + "px";
+    callout.style.top = (top - region.top) + "px";
   }
 
   function renderStep(): void {
     const step = STEPS[stepIndex];
+    overlay.dataset.step = step.name;
     titleEl.textContent = step.title;
     bodyEl.textContent = step.body;
     nextBtn.textContent = stepIndex === STEPS.length - 1 ? "Done" : "Next";
-    stepDots.innerHTML = "";
-    STEPS.forEach((_, i) => {
-      const d = document.createElement("span");
-      d.className = "onboard-dot" + (i === stepIndex ? " on" : "");
-      stepDots.appendChild(d);
-    });
-    // Position after layout so offsetWidth/Height are accurate.
-    requestAnimationFrame(() => positionCallout(step));
+    stepDots.textContent = (stepIndex + 1) + " of " + STEPS.length;
+    callout.scrollTop = 0;
+    fit();
   }
 
   function finish(): void {
+    if (!active || destroyed) return;
+    const focused = overlay.contains(document.activeElement);
     active = false;
     overlay.hidden = true;
     markSeen();
-    window.removeEventListener("resize", onResize);
-  }
-
-  function advance(): void {
-    if (stepIndex >= STEPS.length - 1) {
-      finish();
-      return;
+    if (focused) {
+      const anchor = STEPS[stepIndex].anchor;
+      parent.querySelector<HTMLElement>(anchor === "canvas" ? ".settings-trigger:not(.hud-toggle-btn)" : anchor)
+        ?.focus({ preventScroll: true });
     }
-    stepIndex += 1;
-    renderStep();
   }
 
-  const onResize = (): void => {
-    if (active) positionCallout(STEPS[stepIndex]);
-  };
-
-  nextBtn.addEventListener("click", advance);
+  nextBtn.addEventListener("click", () => {
+    if (!active || destroyed || overlay.hidden) return;
+    if (stepIndex === STEPS.length - 1) finish();
+    else { stepIndex++; renderStep(); }
+  });
   skipBtn.addEventListener("click", finish);
+  overlay.addEventListener("keydown", e => {
+    if (e.key === "Escape") { e.preventDefault(); finish(); }
+    if (e.repeat && e.key === "Enter") e.preventDefault();
+  });
 
-  function begin(): void {
+  function begin() {
+    if (destroyed) return;
+    window.clearTimeout(pending);
     active = true;
     stepIndex = 0;
-    overlay.hidden = false;
-    window.addEventListener("resize", onResize);
     renderStep();
   }
 
-  // Auto-start on first ever join (deferred so the HUD anchors exist).
-  if (!hasSeen()) {
-    setTimeout(begin, 600);
-  }
+  if (!hasSeen()) pending = window.setTimeout(begin, 600);
 
   return {
-    notifyMoved(): void {
-      if (active && stepIndex === 0) advance();
+    notifyMoved() {
+      if (active && stepIndex === 0 && !destroyed) {
+        stepIndex++;
+        renderStep();
+      }
     },
-    start(): void {
-      begin();
-    },
-    destroy(): void {
-      window.removeEventListener("resize", onResize);
+    fit,
+    start: begin,
+    destroy() {
+      destroyed = true;
+      window.clearTimeout(pending);
       overlay.remove();
     },
   };

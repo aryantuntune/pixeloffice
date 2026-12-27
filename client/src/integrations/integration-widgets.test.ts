@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { stubDialogs } from "../ui/dialog-fixture";
 import { mountAttendance } from "../ui/attendance";
 import { mountCalendarConnect } from "../ui/calendar-connect";
 import { OfficeIntegrationWidgets } from "./office-integrations";
@@ -153,6 +154,7 @@ describe("real DOM optional integration widget lifecycle", () => {
         onOpenChange, fetchFn: oldFetch,
       }),
     }, lockSink);
+    stubDialogs(parent);
     await settle();
     parent.querySelector<HTMLButtonElement>(retiredKind === "location"
       ? ".attendance-check-in" : ".attendance-reconnect-banner-btn")!.click();
@@ -181,11 +183,12 @@ describe("real DOM optional integration widget lifecycle", () => {
     }, lockSink);
     expect(locks.locked).toBe(false);
     expect(retiredLocation.isConnected).toBe(false);
+    stubDialogs(parent);
     await settle();
     parent.querySelector<HTMLButtonElement>(".attendance-check-in")!.click();
     expect(locks.locked).toBe(true);
-    const nextOverlay = parent.querySelector<HTMLElement>(".attendance-modal-overlay:not(.attendance-reconnect-overlay)")!;
-    expect(nextOverlay.hidden).toBe(false);
+    const nextOverlay = parent.querySelector<HTMLDialogElement>(".attendance-modal-overlay:not(.attendance-reconnect-overlay)")!;
+    expect(nextOverlay.open).toBe(true);
 
     cancel.click(); reconnectCancel.click(); retiredLocation.click(); retiredReconnect.click();
     staleOption?.click();
@@ -195,12 +198,13 @@ describe("real DOM optional integration widget lifecycle", () => {
     retired.destroy(); retired.clearConfirmation(); await retired.refresh();
     await settle();
     expect(locks.locked).toBe(true);
-    expect(nextOverlay.hidden).toBe(false);
+    expect(nextOverlay.open).toBe(true);
     expect(oldFetch).toHaveBeenCalledOnce();
     expect(nextFetch).toHaveBeenCalledOnce();
     expect(observe.mock.calls.map(([locked]) => locked)).toEqual([false, true, false, true]);
 
     nextOverlay.querySelector<HTMLButtonElement>(".attendance-modal-cancel")!.click();
+    expect(nextOverlay.open).toBe(false);
     expect(locks.locked).toBe(false);
     expect(observe.mock.calls.map(([locked]) => locked)).toEqual([false, true, false, true, false]);
     owner.dispose();

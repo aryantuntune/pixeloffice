@@ -64,6 +64,41 @@ describe("actual minimap preference lifecycle",()=>{
     viewport(1440,900);
     expect(toggle.getAttribute("aria-expanded")).toBe("false");
   });
+  it("batches bar measurements outside observer delivery and retires a queued resize on teardown", () => {
+    let changed!: () => void;
+    vi.stubGlobal("ResizeObserver", class {
+      constructor(cb: () => void) { changed = cb; }
+      observe() {}
+      disconnect() {}
+    });
+    const frames = new Map<number, FrameRequestCallback>();
+    let id = 0;
+    vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => {
+      frames.set(++id, callback);
+      return id;
+    });
+    vi.stubGlobal("cancelAnimationFrame", (n: number) => frames.delete(n));
+    const { handle, toggle } = mount();
+    // Change the available region without dispatching a window resize.
+    width = 1440;
+    height = 900;
+    changed();
+    changed();
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(frames.size).toBe(1);
+    const frame = frames.get(id)!;
+    frames.clear();
+    frame(0);
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    expect(localStorage.getItem(key)).toBeNull();
+    changed();
+    expect(frames.size).toBe(1);
+    handle.destroy();
+    expect(frames.size).toBe(0);
+    changed();
+    expect(frames.size).toBe(0);
+  });
+
   it("loads old explicit '0' and '1' choices after a reconnect",()=>{
     localStorage.setItem(key,"0");
     const first=mount();

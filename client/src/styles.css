@@ -236,534 +236,346 @@ body.studio-route #hud-root {
   pointer-events: none;
 }
 
-/* Panel slide-in on boot. Each region eases in from its own edge. */
-.hud-layer .hud-topbar {
-  animation: slide-down 0.5s var(--ease) both;
+/* Share the entry palette without changing games or modal dialogs. */
+#hud-root {
+  --hud-shadow: 0 2px 0 rgb(39 46 34 / 14%), 0 4px 14px rgb(39 46 34 / 12%);
+  --hud-radius: 8px;
 }
-.hud-layer .hud-sidebar {
-  animation: slide-right 0.55s var(--ease) both;
-  animation-delay: 0.06s;
+:is(.hud-topbar, .hud-sidebar, .hud-chat, .settings-wrap, .minimap, .toast-stack,
+    .follow-chip, .hud-interact-prompt, .admin-trigger, .ms-trigger, .compact-play-warning, .attendance-widget, .attendance-modal-overlay, .calendar-connect) {
+  --font: var(--po-font);
+  --text: var(--po-ink);
+  --muted: var(--po-secondary);
+  --accent: var(--po-evergreen);
+  --accent-2: var(--po-evergreen);
+  --panel: var(--po-paper);
+  --panel-2: var(--po-parchment);
+  --panel-3: var(--po-moss);
+  --border: var(--po-line);
+  --border-soft: #e1ddcf;
+  --focus-color: var(--po-evergreen);
+  --shadow: var(--hud-shadow);
+  font: 14px/1.4 var(--po-font);
+  color: var(--po-ink);
+  color-scheme: light;
 }
-#hud-root > .hud-chat {
-  animation: slide-up 0.55s var(--ease) both;
-  animation-delay: 0.1s;
+/* An author display:flex rule otherwise overrides the browser's hidden rule. */
+#hud-root :is(.hud-topbar, .hud-sidebar) [hidden],
+#hud-root .hud-sidebar[hidden] { display: none; }
+:is(.hud-topbar, .hud-sidebar, .settings-wrap, .hud-chat, .minimap, .hud-interact-prompt)
+  :is(button, a, input):focus-visible,
+:is(.admin-trigger, .ms-trigger):focus-visible {
+  outline: 2px solid var(--po-deep);
+  outline-offset: 1px;
+  box-shadow: 0 0 0 4px var(--po-paper);
 }
-
-@keyframes slide-down {
-  from { opacity: 0; transform: translateY(-14px); }
-  to   { opacity: 1; transform: translateY(0); }
-}
-@keyframes slide-up {
-  from { opacity: 0; transform: translateY(14px); }
-  to   { opacity: 1; transform: translateY(0); }
-}
-@keyframes slide-right {
-  from { opacity: 0; transform: translateX(18px); }
-  to   { opacity: 1; transform: translateX(0); }
-}
-
-/* ----------------------------- Top bar ---------------------------------- */
 
 .hud-topbar {
   position: absolute;
   top: 12px;
   left: 12px;
-  /* Reserve room on the right for the persistent Settings gear + HUD eye toggle (80px + gap + margin). */
-  right: 104px;
-  /* Sit ABOVE the sidebar so the status / floor dropdowns overlay the TEAM panel
-     instead of being trapped behind it. Both regions establish their own
-     stacking context (the boot slide-in animations leave a `transform`, which
-     creates one), and the sidebar is a later sibling — so without an explicit
-     order it paints on top and clips the dropdowns. The bar only occupies the
-     top strip, so raising it never blocks the sidebar's panels below it. */
+  right: 108px;
   z-index: 40;
   display: flex;
-  align-items: center;
-  gap: 12px;
-  /* Wrap rather than overflow when the bar is too narrow to fit logo + area +
-     floor widget + status + meeting buttons (e.g. <=768px). */
   flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
 }
-
-.hud-logo {
-  font-weight: 700;
-  font-size: 18px;
-  letter-spacing: 1.5px;
-  color: var(--accent);
-  text-shadow: 1px 1px 0 #0a0d12, 2px 2px 0 rgba(0, 0, 0, 0.5);
-  background: linear-gradient(180deg, rgba(24, 32, 44, 0.85), rgba(16, 21, 29, 0.88));
-  padding: 7px 14px;
-  border-radius: var(--radius-sm);
-  border: 1px solid rgba(255, 255, 255, 0.08);
-  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.08);
-  backdrop-filter: blur(14px) saturate(160%);
-  -webkit-backdrop-filter: blur(14px) saturate(160%);
-  transition: transform 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease;
+.hud-location, .hud-status-pill, .hud-sidebar-toggle, .hud-invitation,
+.hud-status-menu, .hud-floor-menu, .hud-sidebar, .settings-trigger, .minimap,
+.hud-chat-input, .emote-btn, .attendance-widget, .calendar-connect, .ms-trigger, .admin-trigger, .follow-chip,
+.hud-interact-prompt, .toast {
+  border: 1px solid var(--po-line);
+  border-radius: var(--hud-radius);
+  background: var(--po-paper);
+  color: var(--po-ink);
+  box-shadow: var(--hud-shadow);
 }
-.hud-logo:hover {
-  border-color: var(--accent);
-  box-shadow: 0 0 16px rgba(62, 207, 110, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.12);
+.hud-location, .hud-logo, .hud-invitation, .hud-status-pill,
+.hud-floor-btn, .hud-status-item, .hud-floor-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
 }
-
+.hud-location { min-width: 0; min-height: 42px; max-width: 100%; gap: 0; }
+.hud-logo { flex: none; padding: 0 13px; font-size: 17px; font-weight: 720; letter-spacing: -.5px; }
+.hud-logo .po-mark { flex: none; transform: scale(.8); margin: 0 -2px; }
 .hud-area {
-  max-width: min(240px, 24vw);
+  border-left: 1px solid var(--po-line);
+  padding: 0 12px;
+  max-width: min(18vw, 208px);
+  font-weight: 600;
+}
+.hud-area, .hud-floor-label, .hud-meeting-btn, .follow-chip {
+  overflow: hidden;
   white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.hud-floor, .hud-status { position: relative; min-width: 0; }
+.hud-status { margin-left: auto; display: flex; align-items: center; gap: 8px; }
+.hud-self-place, .hud-self-place .place-pill { min-width: 0; max-width: 100%; }
+.hud-self-place .place-pill, .roster-sub .place-pill {
+  display: block;
   overflow: hidden;
   text-overflow: ellipsis;
-  background: rgba(16, 21, 29, 0.78);
-  border: 1px solid rgba(255, 255, 255, 0.08);
-  border-radius: var(--radius-sm);
-  padding: 7px 14px;
-  font-size: 13px;
-  font-weight: 500;
-  color: var(--text);
-  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.25), inset 0 1px 0 rgba(255, 255, 255, 0.06);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
 }
-
-.hud-status {
-  position: relative;
-  margin-left: auto;
-}
-
-/* Status pill: tinted toward the presence color (~14% alpha) with glassmorphism. */
-.hud-status-pill {
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  background: color-mix(in srgb, var(--pill-color, var(--accent-2)) 14%, rgba(18, 24, 33, 0.85));
-  border: 1px solid color-mix(in srgb, var(--pill-color, rgba(255, 255, 255, 0.14)) 40%, rgba(255, 255, 255, 0.08));
-  color: var(--text);
-  border-radius: 999px;
-  padding: 7px 15px;
-  font-family: var(--font);
-  font-size: 13px;
-  font-weight: 600;
+.roster-sub .place-pill { max-width: 45%; }
+.hud-topbar :is(button, a), .settings-trigger {
+  font: 600 13px/1.35 var(--po-font);
   cursor: pointer;
-  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.08);
-  backdrop-filter: blur(14px) saturate(160%);
-  -webkit-backdrop-filter: blur(14px) saturate(160%);
-  transition: transform 0.15s var(--ease), background 0.18s ease, border-color 0.18s ease, box-shadow 0.18s ease;
 }
-.hud-status-pill:hover {
-  background: color-mix(in srgb, var(--pill-color, var(--accent-2)) 24%, rgba(25, 33, 45, 0.9));
-  border-color: color-mix(in srgb, var(--pill-color, #fff) 50%, rgba(255, 255, 255, 0.2));
-  transform: translateY(-1px);
-  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.4), 0 0 14px color-mix(in srgb, var(--pill-color, var(--accent-2)) 28%, transparent);
-}
-.hud-status-pill:active {
-  transform: translateY(0) scale(0.98);
-}
-.hud-status-pill .hud-dot {
-  position: relative;
-  box-shadow: 0 0 8px currentColor;
-}
-
-.hud-caret {
-  color: var(--muted);
-  font-size: 10px;
-}
-
-.hud-status-menu {
-  position: absolute;
-  top: 112%;
-  right: 0;
-  min-width: 172px;
-  background: rgba(18, 24, 33, 0.92);
-  border: 1px solid rgba(255, 255, 255, 0.1);
-  border-radius: 12px;
-  padding: 6px;
-  box-shadow: 0 12px 36px -4px rgba(0, 0, 0, 0.65), inset 0 1px 0 rgba(255, 255, 255, 0.1);
-  backdrop-filter: blur(16px) saturate(160%);
-  -webkit-backdrop-filter: blur(16px) saturate(160%);
-  z-index: 30;
-  animation: menu-pop 0.14s var(--ease) both;
-}
-
-@keyframes menu-pop {
-  from { opacity: 0; transform: translateY(-6px) scale(0.97); }
-  to   { opacity: 1; transform: translateY(0) scale(1); }
-}
-
-.hud-status-item {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  width: 100%;
+.hud-status-pill, .hud-sidebar-toggle { min-height: 42px; padding: 0 12px; }
+.hud-floor-btn, .hud-status-item, .hud-floor-locate, .hud-meeting-dismiss-btn {
   background: transparent;
-  border: none;
-  color: var(--text);
-  padding: 8px 10px;
-  border-radius: 7px;
-  font-family: var(--font);
-  font-size: 13px;
-  cursor: pointer;
-  text-align: left;
-  transition: background 0.12s ease;
+  border: 0;
+  border-radius: var(--po-control-radius);
+  color: inherit;
 }
-
-.hud-status-item:hover {
-  background: var(--panel-2);
-}
-.hud-status-item:active {
-  background: var(--panel-3);
-}
-
-.hud-status-note {
-  border-top: 1px solid var(--border-soft);
-  margin-top: 4px;
-  padding: 8px 10px 7px;
-  font-size: 11px;
-  line-height: 1.35;
-  color: var(--muted);
-}
-
-.hud-status-note[hidden] {
-  display: none;
-}
-
-/* Separator + "Edit profile" entry appended below the status options. */
-.hud-status-divider {
-  height: 1px;
-  margin: 4px 6px;
-  background: var(--border-soft);
-}
-.hud-status-edit {
-  color: var(--muted);
-  font-weight: 600;
-}
-.hud-status-edit:hover {
-  color: var(--text);
-}
-
-.hud-meeting-btn {
-  background: linear-gradient(180deg, #ef6258, #e5544b);
-  color: #fff;
-  border: 1px solid #b53b34;
-  border-radius: 999px;
-  padding: 8px 16px;
-  font-family: var(--font);
-  font-size: 13px;
-  font-weight: 700;
-  letter-spacing: 0.3px;
-  cursor: pointer;
-  box-shadow: var(--shadow);
-  transition: transform 0.12s var(--ease), filter 0.15s ease;
-}
-.hud-meeting-btn:hover {
-  filter: brightness(1.08);
-  transform: translateY(-1px);
-}
-.hud-meeting-btn:active {
-  transform: translateY(0) scale(0.97);
-}
-
-.hud-meeting-btn.joined {
-  background: var(--panel-2);
-  color: var(--muted);
-  border-color: var(--border);
-  cursor: pointer;
-  box-shadow: none;
-}
-.hud-meeting-btn.joined:hover {
-  filter: none;
-  background: var(--panel-3);
-  color: var(--text);
-}
-
-.hud-meeting-btn.pulse {
-  animation: pulse 1.5s ease-in-out infinite;
-}
-
-@keyframes pulse {
-  0%,
-  100% {
-    box-shadow: 0 0 0 0 rgba(229, 84, 75, 0.55), var(--shadow);
-  }
-  50% {
-    box-shadow: 0 0 0 10px rgba(229, 84, 75, 0), var(--shadow);
-  }
-}
-.hud-meeting-dismiss-btn {
-  background: rgba(18, 24, 33, 0.85);
-  border: 1px solid rgba(255, 255, 255, 0.12);
-  color: var(--muted);
-  width: 28px;
-  height: 28px;
-  border-radius: var(--r-pill, 999px);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  font-size: 13px;
-  cursor: pointer;
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.25);
-  backdrop-filter: blur(8px);
-  transition: background 0.15s ease, color 0.15s ease, transform 0.15s ease, border-color 0.15s ease;
-}
-.hud-meeting-dismiss-btn:hover {
-  background: rgba(239, 98, 88, 0.25);
-  border-color: rgba(239, 98, 88, 0.6);
-  color: #ff6b6b;
-  transform: scale(1.1);
-}
-.hud-meeting-dismiss-btn:active {
-  transform: scale(0.95);
-}
-
-/* --------------------------- Floor indicator ---------------------------- */
-/* Display-only floor switcher (hud.ts renderFloorWidget). NOT a teleport — the
-   user changes floors by walking into an elevator (human-agency rule). The menu
-   reads like a small lift panel; the current floor is highlighted. */
-
-.hud-floor {
-  position: relative;
-}
-.hud-floor[hidden] {
-  display: none;
-}
-
-.hud-floor-btn {
-  max-width: min(244px, 68vw);
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  background: rgba(14, 17, 22, 0.7);
-  border: 1px solid var(--border);
-  color: var(--text);
-  border-radius: var(--radius-sm);
-  padding: 6px 11px;
-  font-family: var(--font);
-  font-size: 13px;
-  font-weight: 600;
-  cursor: pointer;
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04);
-  transition: transform 0.12s var(--ease), background 0.15s ease, border-color 0.15s ease;
-}
-.hud-floor-btn:hover {
-  background: var(--panel-2);
-  border-color: color-mix(in srgb, var(--accent-2) 45%, var(--border));
-  transform: translateY(-1px);
-}
-.hud-floor-btn:active {
-  transform: translateY(0) scale(0.98);
-}
-
-.hud-floor-icon {
-  font-size: 13px;
-  line-height: 1;
-  opacity: 0.9;
-}
-
-/* Square floor badge ("G" / "1" / "2") — reads like a lift button. */
+.hud-floor-btn { padding: 0 12px; max-width: 100%; min-height: 40px; gap: 6px; }
+.hud-floor-label { max-width: 128px; }
 .hud-floor-badge {
-  overflow: hidden;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 20px;
-  max-width: 56px;
-  padding-inline: 3px;
-  height: 20px;
-  flex: 0 0 auto;
-  border-radius: 6px;
-  font-size: 11px;
-  font-weight: 800;
-  letter-spacing: 0.3px;
-  color: #07200f;
-  background: linear-gradient(180deg, #4ad97d, var(--accent));
-  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.25);
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  background: var(--po-moss);
+  color: var(--po-deep);
+  min-width: 23px;
+  height: 23px;
+  padding-inline: 4px;
+  border-radius: 4px;
+  font: 700 12px var(--po-mono);
 }
-
-.hud-floor-label {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  font-size: 12px;
-  color: var(--muted);
-  white-space: nowrap;
+.hud-caret { color: var(--po-secondary); font-size: 12px; }
+.hud-topbar :is(button, a):hover, .hud-topbar [aria-expanded="true"],
+.settings-trigger:hover, .settings-trigger[aria-expanded="true"],
+.admin-trigger:hover, .ms-trigger:hover { background: var(--po-moss); color: var(--po-deep); }
+.hud-sidebar-toggle[aria-expanded="true"] { border-color: var(--po-evergreen); }
+.hud-invitation { padding: 3px; gap: 3px; min-width: 0; max-width: 100%; }
+.hud-invitation:not(:has(> :not([hidden]))) { display: none; }
+.hud-meeting-btn, .hud-meet-link, .hud-meeting-dismiss-btn {
+  min-height: 34px;
+  padding: 6px 10px;
+  border-radius: var(--po-control-radius);
 }
+.hud-meeting-btn, .hud-floor-locate { color: white; background: var(--po-evergreen); border: 0; }
+.hud-topbar .hud-meeting-btn:hover, .hud-topbar .hud-floor-locate:hover {
+  background: var(--po-deep); color: white;
+}
+.hud-meeting-btn { min-width: 0; max-width: min(27vw, 300px); }
+.hud-meeting-btn.joined { color: #84311f; background: #fbe6dc; }
+.hud-topbar .hud-meeting-btn.joined:hover { color: #71230e; background: #f6d6c6; }
+.hud-meet-link { text-decoration: none; color: var(--po-deep); white-space: nowrap; }
+.hud-meeting-dismiss-btn { flex: none; min-width: 34px; }
 
-.hud-floor-menu {
+.hud-status-menu, .hud-floor-menu {
   position: absolute;
-  width: min(304px, 100vw - 24px);
+  top: calc(100% + 7px);
+  z-index: 1;
+  padding: 5px;
   overflow-y: auto;
   overscroll-behavior: contain;
-  top: 118%;
-  left: 0;
-  min-width: 200px;
-  background: var(--panel);
-  border: 1px solid var(--border);
-  border-radius: 10px;
-  padding: 6px;
-  box-shadow: var(--shadow-lg);
-  z-index: 25;
-  animation: menu-pop 0.14s var(--ease) both;
-}
-.hud-floor-menu[hidden] {
-  display: none;
-}
-
-.hud-floor-item {
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  padding: 8px 9px;
-  border-radius: 7px;
-  font-size: 13px;
-  color: var(--text);
-}
-.hud-floor-item .hud-floor-badge {
-  color: var(--muted);
-  background: var(--panel-3);
-  box-shadow: inset 0 0 0 1px var(--border);
-}
-.hud-floor-item.current {
-  background: color-mix(in srgb, var(--accent) 12%, var(--panel-2));
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 40%, transparent);
-}
-.hud-floor-item.current .hud-floor-badge {
-  color: #07200f;
-  background: linear-gradient(180deg, #4ad97d, var(--accent));
-  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.25);
-}
-
-.hud-floor-item-name {
-  min-width: 0;
-  overflow-wrap: anywhere;
-  flex: 1 1 auto;
-  font-weight: 600;
-}
-
-.hud-floor-here {
-  font-size: 10px;
-  text-transform: uppercase;
-  letter-spacing: 0.6px;
-  color: var(--accent);
-  flex: 0 0 auto;
-}
-
-.hud-floor-note {
-  border-top: 1px solid var(--border-soft);
-  margin-top: 4px;
-  padding: 8px 9px 4px;
-  font-size: 11px;
-  line-height: 1.4;
-  color: var(--muted);
-}
-
-.hud-floor-locate {
-  width: 100%;
-  margin-top: 6px;
-  background: var(--panel-2);
-  border: 1px solid var(--border);
-  color: var(--text);
-  border-radius: 7px;
-  padding: 8px;
-  font-family: var(--font);
-  font-size: 12px;
-  font-weight: 600;
-  cursor: pointer;
-  transition: background 0.12s ease, transform 0.1s var(--ease), border-color 0.12s ease;
-}
-.hud-floor-locate:hover {
-  background: var(--panel-3);
-  border-color: color-mix(in srgb, var(--accent-2) 45%, var(--border));
-  transform: translateY(-1px);
-}
-.hud-floor-locate:active {
-  transform: translateY(0) scale(0.98);
-}
-
-/* Per-row floor tag in the roster sub-line (cross-floor entries only). */
-.roster-floor {
-  flex: 0 0 auto;
-  font-size: 10px;
-  font-weight: 700;
-  color: var(--accent-2);
-  white-space: nowrap;
-}
-
-/* Re-enable pointer events for the floor widget's interactive children
-   (the HUD root is click-transparent by default). */
-#hud-root .hud-floor-btn,
-#hud-root .hud-floor-menu,
-#hud-root .hud-floor-locate {
   pointer-events: auto;
+  max-height: min(420px, calc(100dvh - 72px));
 }
+.hud-status-menu { right: 0; width: 220px; }
+.hud-floor-menu { left: 0; width: 304px; }
+.hud-status-item, .hud-floor-item { padding: 8px 10px; width: 100%; min-height: 40px; }
+.hud-status-divider { margin: 5px; border-top: 1px solid var(--po-line); }
+.hud-status-note, .hud-floor-note { padding: 9px 10px; font-size: 13px; color: var(--po-secondary); }
+.hud-floor-item.current { background: var(--po-moss); border-radius: 5px; font-weight: 650; }
+.hud-floor-item.current .hud-floor-badge { color: white; background: var(--po-evergreen); }
+.hud-floor-item-name { min-width: 0; overflow-wrap: anywhere; }
+.hud-floor-here { margin-left: auto; flex: none; font-size: 12px; color: var(--po-deep); }
+.hud-floor-locate { width: 100%; min-height: 40px; }
 
-/* ----------------------------- Sidebar ---------------------------------- */
-
+/* One scrollable rail. Team uses the available height. When there is no
+   invitation/event, the summary costs just one line. */
 .hud-sidebar {
   position: absolute;
   top: var(--team-top, 64px);
   right: 12px;
   width: 264px;
-  /* Below the top bar (see .hud-topbar z-index) so top-bar dropdowns overlay it. */
   z-index: 30;
   display: flex;
   flex-direction: column;
-  gap: 12px;
   max-height: calc(100% - var(--team-top, 64px) - var(--team-bottom, 264px));
   overflow-y: auto;
-  scrollbar-width: thin;
+  overscroll-behavior: contain;
+  pointer-events: auto;
+  --c-accent: var(--po-evergreen);
+  --c-text-muted: var(--po-secondary);
+  --c-text: var(--po-ink);
 }
-
-/* Narrow-viewport drawer toggle. Hidden on desktop; the @media block below
-   reveals it and turns the sidebar into an off-canvas drawer. */
-.hud-sidebar-toggle {
-  position: absolute;
-  top: 64px;
-  right: 12px;
-  width: 40px;
-  height: 40px;
-  display: none;
-  align-items: center;
-  justify-content: center;
-  font-size: 18px;
-  line-height: 1;
-  border-radius: 999px;
-  border: 1px solid var(--border);
-  background: linear-gradient(180deg, rgba(26, 33, 43, 0.96), rgba(20, 26, 34, 0.96));
-  color: var(--text);
-  box-shadow: var(--shadow);
-  backdrop-filter: blur(8px);
-  -webkit-backdrop-filter: blur(8px);
-  cursor: pointer;
-  z-index: 26;
-}
-.hud-sidebar-toggle:hover {
-  border-color: var(--accent-2);
-}
-
-/* One consistent panel recipe: radius / border / blur / soft top-light. */
-.hud-panel {
-  background: linear-gradient(180deg, rgba(24, 31, 41, 0.85), rgba(15, 20, 27, 0.88));
-  border: 1px solid rgba(255, 255, 255, 0.08);
-  border-radius: var(--radius);
-  box-shadow: 0 12px 36px -4px rgba(0, 0, 0, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.09);
+.hud-sidebar .hud-panel {
   display: flex;
   flex-direction: column;
-  min-height: 0;
-  backdrop-filter: blur(16px) saturate(160%);
-  -webkit-backdrop-filter: blur(16px) saturate(160%);
-  transition: border-color 0.2s ease, box-shadow 0.2s ease;
-}
-.hud-panel:hover {
-  border-color: rgba(255, 255, 255, 0.14);
-  box-shadow: 0 14px 40px -4px rgba(0, 0, 0, 0.65), inset 0 1px 0 rgba(255, 255, 255, 0.12);
-}
-
-.hud-roster {
-  min-height: 124px;
-  flex: 1 1 auto;
-}
-
-.hud-events {
-  min-height: 84px;
-}
-.hud-meetings {
   flex: 0 0 auto;
+  overflow-wrap: anywhere;
 }
+.hud-sidebar .hud-panel + .hud-panel { border-top: 1px solid var(--po-line); }
+.hud-sidebar:focus-visible {
+  outline: 2px solid var(--po-deep);
+  outline-offset: 2px;
+}
+.hud-sidebar .hud-panel-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin: 0;
+  padding: 10px 13px 4px;
+  font: 680 14px/1.35 var(--po-font);
+}
+.hud-roster .hud-panel-title { padding: 3px 13px 0 8px; flex-wrap: wrap; }
+.hud-roster .hud-panel-title:focus-visible,
+.hud-events .hud-panel-title:focus-visible {
+  outline: 2px solid var(--po-deep);
+  outline-offset: -4px;
+}
+.hud-roster-toggle {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  background: transparent;
+  border: 0;
+  border-radius: 4px;
+  color: var(--po-ink);
+  font: 550 21px/1.15 var(--po-display);
+  letter-spacing: -.5px;
+  padding: 5px;
+  min-height: 40px;
+  cursor: pointer;
+}
+.hud-roster-toggle:hover { background: var(--po-moss); }
+.hud-events-jump {
+  border: 0;
+  border-radius: 4px;
+  font: 620 13px var(--po-font);
+  color: var(--po-deep);
+  background: var(--po-moss);
+  min-height: 34px;
+  padding: 5px 9px;
+  cursor: pointer;
+}
+.hud-events-jump:hover { color: white; background: var(--po-evergreen); }
+#hud-root.compact-office .hud-events-jump { min-height: 42px; }
+.hud-roster-toggle span {
+  color: var(--po-secondary);
+  font: 620 13px var(--po-font);
+  letter-spacing: normal;
+}
+.hud-roster-toggle::after {
+  content: "";
+  height: 6px;
+  width: 6px;
+  border-right: 1.5px solid currentColor;
+  border-bottom: 1.5px solid currentColor;
+  transform: translateY(-2px) rotate(45deg);
+  margin: 0 4px;
+}
+.hud-roster-toggle[aria-expanded=false]::after { transform: rotate(-45deg); }
+.hud-panel-body { padding: 6px 8px 8px; }
+.hud-sidebar { scroll-padding-block: 6px; }
+.hud-roster .hud-panel-body { padding-top: 3px; }
+.hud-sidebar :focus-visible { scroll-margin-block: 5px; }
+.hud-sidebar .event-card:last-child { margin-bottom: 0; }
+.hud-team-paused { display: none; }
+.hud-sidebar :is(.hud-meetings, .hud-events):has(.hud-empty) {
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  padding: 11px 12px;
+}
+.hud-sidebar .hud-panel:has(.hud-empty):not(.hud-roster) :is(.hud-panel-title, .hud-panel-body) {
+  padding: 0; font-size: 13px;
+}
+.hud-empty { color: var(--po-secondary); font-size: 12px; }
+.hud-roster .hud-empty { padding: 8px; }
+.presence-dot {
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  flex: none;
+  box-shadow: inset 0 0 0 1px rgb(32 51 39 / 38%);
+}
+.roster-group-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  background: var(--po-parchment);
+  color: var(--po-secondary);
+  font: 650 12px/1.4 var(--po-font);
+  padding: 5px 7px;
+  border-radius: 4px;
+}
+.roster-group + .roster-group { margin-top: 6px; }
+.roster-row { display: flex; align-items: center; border-radius: 5px; }
+.roster-row:hover, .roster-row:focus-within { background: var(--po-moss); }
+.roster-row.locate-flash { box-shadow: inset 3px 0 var(--po-brass); background: #fbebc9; }
+.roster-locate {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1;
+  min-width: 0;
+  min-height: 46px;
+  font: inherit;
+  text-align: left;
+  color: inherit;
+  background: transparent;
+  border: 0;
+  border-radius: 4px;
+  padding: 4px 7px;
+  cursor: pointer;
+}
+.roster-locate:disabled { cursor: default; }
+.roster-name, .roster-info { display: block; min-width: 0; }
+.roster-info { flex: 1 1 auto; }
+.roster-name, .roster-area {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.roster-name { font-size: 13px; font-weight: 650; }
+.roster-sub {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  color: var(--po-secondary);
+}
+.roster-floor, .roster-sub .dept-chip { flex: none; }
+.roster-sub:has(.place-pill) { flex-wrap: wrap; row-gap: 2px; }
+.roster-sub:has(.place-pill) .roster-area:not([hidden]) {
+  order: 1;
+  flex-basis: 100%;
+}
+.roster-sub .dept-chip {
+  font: 600 11px/1.45 var(--po-font);
+  letter-spacing: normal;
+  padding: 1px 5px;
+  border-radius: 3px;
+  color: var(--po-ink);
+  background: color-mix(in srgb, var(--chip-color, var(--po-moss)) 32%, var(--po-paper));
+  box-shadow: none;
+}
+.roster-info-btn {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 36px;
+  color: var(--po-secondary);
+  background: transparent;
+  border: 0;
+  border-radius: 4px;
+  font-size: 17px;
+  cursor: pointer;
+}
+.roster-info-btn:hover { color: var(--po-deep); background: var(--po-paper); }
 
 .hud-games-launcher {
   flex: 0 0 auto;
@@ -804,117 +616,6 @@ body.studio-route #hud-root {
   line-height: 1;
 }
 
-.hud-panel-title {
-  margin: 0;
-  padding: 11px 14px;
-  font-size: 11px;
-  text-transform: uppercase;
-  letter-spacing: 1.4px;
-  color: var(--muted);
-  border-bottom: 1px solid var(--border-soft);
-}
-
-.hud-panel-body {
-  padding: 8px;
-  overflow-y: auto;
-}
-
-.presence-dot {
-  position: relative;
-  display: inline-block;
-  width: 9px;
-  height: 9px;
-  border-radius: 50%;
-  flex: 0 0 auto;
-  box-shadow: 0 0 0 2px rgba(0, 0, 0, 0.25), 0 0 6px 0 currentColor;
-}
-
-.roster-group {
-  margin-bottom: 8px;
-}
-
-.roster-group-head {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  font-size: 11px;
-  text-transform: uppercase;
-  letter-spacing: 0.6px;
-  color: var(--muted);
-  padding: 6px 6px 4px;
-}
-
-.roster-row {
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  padding: 7px 8px;
-  border-radius: var(--radius-sm);
-  transition: background 0.12s ease, transform 0.12s ease;
-}
-
-.roster-row:hover {
-  background: var(--panel-2);
-  transform: translateX(-2px);
-}
-
-/* Ambient office NPCs: slightly dimmed so real teammates read first. */
-.roster-row[data-npc="true"] {
-  opacity: 0.62;
-}
-.roster-row[data-npc="true"]:hover {
-  opacity: 0.85;
-}
-
-.roster-locate {
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  flex: 1;
-  min-width: 0;
-  font: inherit;
-  text-align: left;
-  color: inherit;
-  background: transparent;
-  border: 0;
-  padding: 0;
-  cursor: pointer;
-}
-.roster-locate:disabled, .roster-row:has(.roster-locate:disabled) { cursor: default; }
-.roster-locate:focus-visible, .minimap-toggle:focus-visible {
-  outline: 2px solid var(--accent-2);
-  outline-offset: -2px;
-}
-.roster-name, .roster-info { display: block; }
-.roster-info {
-  min-width: 0;
-  flex: 1 1 auto;
-}
-
-.roster-name {
-  font-size: 13px;
-  font-weight: 600;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.roster-sub {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 11px;
-  color: var(--muted);
-  margin-top: 2px;
-}
-
-.roster-area {
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-/* Department chip — colored to match the in-game carpet tint of that dept. */
 .dept-chip {
   flex: 0 0 auto;
   padding: 1px 7px;
@@ -931,14 +632,6 @@ body.studio-route #hud-root {
 .dept-chip[data-dept="Design"]      { --chip-color: var(--dept-design); }
 .dept-chip[data-dept="HR"]          { --chip-color: var(--dept-hr); }
 
-.hud-empty {
-  font-size: 12px;
-  color: var(--muted);
-  padding: 14px 10px;
-  text-align: center;
-  opacity: 0.85;
-}
-
 /* ----------------------------- Meetings --------------------------------- */
 
 .meeting-card {
@@ -946,6 +639,17 @@ body.studio-route #hud-root {
   border: 1px solid var(--border);
   border-radius: 9px;
   padding: 10px;
+}
+
+.hud-meeting-reopen {
+  margin: 0 8px 8px;
+  min-height: 44px;
+  color: var(--po-deep);
+  background: var(--po-moss);
+  border: 1px solid var(--po-line);
+  border-radius: 7px;
+  font: 620 13px var(--po-font);
+  cursor: pointer;
 }
 
 .meeting-title {
@@ -960,10 +664,11 @@ body.studio-route #hud-root {
 }
 
 .meeting-detail {
-  display: flex;
-  justify-content: space-between;
-  gap: 10px;
-  font-size: 11px;
+  display: grid;
+  grid-template-columns: minmax(4.5em, auto) minmax(0, 1fr);
+  align-items: baseline;
+  gap: 8px;
+  font-size: 12px;
   color: var(--muted);
 }
 
@@ -987,7 +692,6 @@ body.studio-route #hud-root {
   transition: transform 0.12s var(--ease), border-color 0.15s ease;
 }
 .event-card:hover {
-  transform: translateY(-1px);
   border-color: var(--border);
   border-left-color: var(--event-accent, var(--accent-2));
 }
@@ -1007,7 +711,7 @@ body.studio-route #hud-root {
 }
 
 .event-meta {
-  font-size: 11px;
+  font-size: 12px;
   color: var(--muted);
   margin: 5px 0 9px;
 }
@@ -1049,8 +753,8 @@ body.studio-route #hud-root {
 }
 
 .event-btn.join {
-  background: linear-gradient(180deg, #4ad97d, #3ecf6e);
-  color: #08210f;
+  background: var(--po-evergreen);
+  color: white;
 }
 
 .event-btn.leave {
@@ -1064,125 +768,87 @@ body.studio-route #hud-root {
   background: var(--panel-3);
 }
 
-/* ------------------------------ Chat ------------------------------------ */
-
-.hud-chat {
-  position: absolute;
-  left: 12px;
-  bottom: 12px;
-  width: 340px;
-  max-width: 60vw;
-}
-
+.hud-chat { position: absolute; left: 12px; bottom: 12px; width: 340px; max-width: 60vw; }
 .hud-chat-input {
   width: 100%;
-  background: rgba(22, 28, 36, 0.94);
-  border: 1px solid var(--border);
-  border-radius: 999px;
-  padding: 11px 16px;
-  color: var(--text);
-  font-family: var(--font);
-  font-size: 13px;
-  outline: none;
-  backdrop-filter: blur(8px);
-  -webkit-backdrop-filter: blur(8px);
-  box-shadow: var(--shadow);
-  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+  height: 40px;
+  padding: 9px 13px;
+  font: 14px var(--po-font);
 }
+.hud-chat-input::placeholder { color: var(--po-secondary); opacity: 1; }
+.hud-chat-input:focus { border-color: var(--po-evergreen); }
 
-.hud-chat-input::placeholder {
-  color: var(--muted);
-}
-
-.hud-chat-input:focus {
-  border-color: var(--accent-2);
-  box-shadow: var(--shadow), 0 0 0 3px rgba(46, 111, 216, 0.2);
-}
-
-/* ----------------------------- Toasts ----------------------------------- */
-
+/* Notices and Locate share the free area, instead of floating over the
+   controls. Leave room for a persistent Locate label at the far edge. */
 .toast-stack {
   position: absolute;
-  top: 14px;
+  z-index: 29;
+  top: var(--team-top, 64px);
   left: 50%;
   transform: translateX(-50%);
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  z-index: 30;
+  width: min(400px, 100% - 580px);
+  max-height: min(36%, 300px);
+  gap: 6px;
   pointer-events: none;
 }
-
-/* A calendar notice and the Join control can arrive in the same update.
-   Use the HUD's measured row height, including when the controls wrap. */
-.toast-stack:has(.toast-invitation) {
-  top: var(--compact-team-top, var(--team-top, 64px));
-  width: min(400px, calc(100% - 32px));
-}
-/* Leave the desktop Team panel and its gutters clear on small laptops.
-   Half of the 400px stack extends to the right of its center. */
-#hud-root:not(.compact-office) .toast-stack:has(.toast-invitation) {
-  left: min(50%, calc(100% - 264px - 24px - 200px));
-}
-/* On compact screens Team starts at this same height. Leave room for
-   its 40px toggle and keep an expanded roster above transient notices. */
-#hud-root.compact-office .toast-stack:has(.toast-invitation) {
-  left: 12px;
-  right: 56px;
-  margin-inline: auto;
-  width: auto;
-  max-width: 400px;
-  transform: none;
-  z-index: 24;
-}
-.toast-stack:has(.toast-invitation) .toast {
-  min-width: 0;
-  overflow-wrap: anywhere;
-}
-
-.toast {
+.toast-stack:not(:empty) { pointer-events: auto; }
+.toast-list {
   display: flex;
-  align-items: center;
-  gap: 12px;
-  min-width: 240px;
-  max-width: 400px;
-  background: linear-gradient(180deg, rgba(24, 32, 44, 0.9), rgba(16, 21, 29, 0.94));
-  border: 1px solid rgba(255, 255, 255, 0.09);
-  border-left: 4px solid var(--toast-accent, var(--accent-2));
-  border-radius: 12px;
-  padding: 12px 16px;
-  font-size: 13px;
-  font-weight: 500;
-  box-shadow: 0 12px 32px -4px rgba(0, 0, 0, 0.6), inset 0 1px 0 rgba(255, 255, 255, 0.08);
-  backdrop-filter: blur(16px) saturate(160%);
-  -webkit-backdrop-filter: blur(16px) saturate(160%);
-  opacity: 0;
-  transform: translateY(-12px) scale(0.96);
-  transition: opacity 0.25s cubic-bezier(0.16, 1, 0.3, 1), transform 0.25s cubic-bezier(0.16, 1, 0.3, 1);
+  flex-direction: column;
+  gap: 6px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
+.toast-list:focus-visible, .toast-latest:focus-visible {
+  outline: 2px solid var(--po-deep);
+  outline-offset: 1px;
+  box-shadow: 0 0 0 4px var(--po-paper);
+}
+.toast-latest, .office-tools-latest {
+  flex: none;
+  align-self: center;
+  padding: 6px 12px;
+  min-height: 34px;
+  border-radius: 6px;
+  border: 0;
+  font: 650 13px var(--po-font);
+  background: var(--po-evergreen);
+  color: white;
   cursor: pointer;
 }
-.toast:hover {
-  transform: translateY(-2px) scale(1.02);
-  box-shadow: 0 16px 36px -4px rgba(0, 0, 0, 0.7), inset 0 1px 0 rgba(255, 255, 255, 0.12);
-}
-
-.toast-in {
-  opacity: 1;
-  transform: translateY(0) scale(1);
-}
-
-.toast-out {
+.toast {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  border-left: 4px solid var(--toast-accent, var(--po-evergreen));
+  padding: 10px 12px;
+  font: 500 14px/1.45 var(--po-font);
+  cursor: pointer;
+  overflow-wrap: anywhere;
   opacity: 0;
-  transform: translateY(-12px) scale(0.96);
+  transform: translateY(-4px);
+  transition: transform .16s ease, opacity .15s ease;
 }
-
-.toast-icon {
-  flex: 0 0 auto;
-  filter: drop-shadow(0 0 6px var(--toast-accent, transparent));
-}
-
-.toast-text {
-  min-width: 0;
+.toast-in { opacity: 1; transform: none; }
+.toast-out { opacity: 0; pointer-events: none; }
+.toast-icon { flex: none; }
+.toast-text { min-width: 0; }
+.follow-chip[hidden] { display: none; }
+.follow-chip {
+  position: absolute;
+  left: 50%;
+  bottom: var(--office-follow-bottom, 110px);
+  transform: translateX(-50%);
+  max-width: min(360px, 100% - 580px);
+  padding: 7px 12px;
+  font-size: 13px;
+  font-weight: 600;
+  z-index: 26;
+  pointer-events: none;
 }
 
 /* ---------------------------- Public pages ------------------------------ */
@@ -2413,48 +2079,17 @@ body.studio-route #hud-root {
 
 /* ------------------------------ Admin ----------------------------------- */
 
-.admin-trigger {
+.admin-trigger, .ms-trigger {
   position: absolute;
   right: 12px;
   bottom: 12px;
-  background: var(--panel);
-  border: 1px solid var(--border);
-  color: var(--text);
-  border-radius: 10px;
-  padding: 9px 14px;
-  font-family: var(--font);
-  font-size: 13px;
-  font-weight: 600;
-  cursor: pointer;
-  box-shadow: var(--shadow);
-  transition: transform 0.12s var(--ease), background 0.15s ease;
-}
-.admin-trigger:hover {
-  background: var(--panel-2);
-  transform: translateY(-1px);
-}
-.admin-trigger:active {
-  transform: translateY(0) scale(0.97);
-}
-
-/* Map Studio dev/admin trigger — docks bottom-right, stacked directly above the
-   "⚙ Admin" button (which is at bottom:12, ~38px tall). Both are admin chrome,
-   so they share the bottom-right corner; the minimap sits above the pair. */
-.ms-trigger {
-  cursor: pointer;
-  background: var(--panel-2);
-  color: var(--text);
-  box-shadow: var(--elev-1);
-  font: 600 13px var(--font);
-  border-radius: var(--r-sm);
-  border: 1px solid var(--border);
-  padding: 10px 14px;
-  position: fixed;
-  right: 12px;
-  bottom: 58px;
   z-index: 16;
+  min-height: 38px;
+  padding: 7px 12px;
+  font: 650 13px/1.35 var(--po-font);
+  cursor: pointer;
 }
-
+.ms-trigger { bottom: 58px; }
 .admin-modal::backdrop {
   background: rgba(5, 7, 10, 0.62);
   backdrop-filter: blur(3px);
@@ -3004,7 +2639,9 @@ body.studio-route #hud-root {
 }
 
 .attendance-header .hud-panel-title {
-  border-bottom: 0;
+  margin: 0;
+  padding: 10px 14px;
+  font-size: 14px;
   flex: 1 1 auto;
 }
 
@@ -3078,7 +2715,7 @@ body.studio-route #hud-root {
 }
 
 .attendance-feedback[data-kind="error"] {
-  color: #e5544b;
+  color: #922e28;
 }
 
 .attendance-portal-link {
@@ -3106,26 +2743,31 @@ body.studio-route #hud-root {
   font-weight: 600;
 }
 .attendance-time-in {
-  color: #3ecf6e;
+  color: var(--po-evergreen);
 }
 .attendance-time-out {
-  color: #e8a13c;
+  color: #81410e;
 }
 
 /* Work-location modal (opened on check-in). */
-.attendance-modal-overlay {
+.attendance-modal-overlay::backdrop {
+  background: rgb(19 34 29 / 45%);
+}
+.attendance-modal-overlay[open] {
   position: fixed;
-  inset: 0;
+  inset: var(--office-visible-top, 0px) auto auto var(--office-visible-left, 0px);
+  margin: 0;
+  border: none;
+  background: transparent;
+  width: var(--office-visible-width, 100vw);
+  height: var(--office-visible-height, 100dvh);
+  max-width: none;
+  max-height: none;
   z-index: 1000;
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 16px;
-  background: rgba(8, 12, 18, 0.62);
-  backdrop-filter: blur(3px);
-}
-.attendance-modal-overlay[hidden] {
-  display: none;
+  padding: 12px;
 }
 .attendance-modal {
   max-height: 100%;
@@ -3134,9 +2776,10 @@ body.studio-route #hud-root {
   overflow-wrap: anywhere;
   width: 100%;
   max-width: 340px;
-  padding: 20px;
-  background: var(--panel, #1a1f27);
-  border: 1px solid rgba(255, 255, 255, 0.12);
+  padding: 16px;
+  scroll-padding: 10px;
+  background: var(--po-paper);
+  border: 1px solid var(--po-line);
   border-radius: 14px;
   box-shadow: 0 18px 48px rgba(0, 0, 0, 0.5);
   animation: attendance-modal-in 140ms ease-out;
@@ -3155,8 +2798,9 @@ body.studio-route #hud-root {
   margin-bottom: 14px;
   font-size: 16px;
   font-weight: 700;
-  color: var(--text, #e8edf2);
+  color: var(--po-ink);
 }
+.attendance-modal :is(button, input) { min-height: 44px; }
 .attendance-modal-list {
   display: flex;
   flex-direction: column;
@@ -3164,6 +2808,7 @@ body.studio-route #hud-root {
 }
 .attendance-loc-option {
   display: flex;
+  overflow-wrap: anywhere;
   align-items: center;
   justify-content: space-between;
   padding: 12px 14px;
@@ -3171,34 +2816,35 @@ body.studio-route #hud-root {
   font-size: 14px;
   font-weight: 600;
   text-align: left;
-  color: var(--text, #e8edf2);
-  background: rgba(255, 255, 255, 0.05);
-  border: 1px solid rgba(255, 255, 255, 0.12);
+  color: var(--po-ink);
+  background: var(--po-parchment);
+  border: 1px solid var(--po-line);
   border-radius: 10px;
   cursor: pointer;
   transition: background 120ms ease, border-color 120ms ease, transform 80ms ease;
 }
 .attendance-loc-option:hover {
-  background: rgba(62, 207, 110, 0.14);
-  border-color: rgba(62, 207, 110, 0.55);
+  background: var(--po-moss);
+  border-color: var(--po-evergreen);
 }
 .attendance-loc-option:active {
   transform: scale(0.99);
 }
-.attendance-loc-option:focus-visible {
-  outline: 2px solid #3ecf6e;
+.attendance-modal :is(button, input):focus-visible {
+  outline: 2px solid var(--po-evergreen);
   outline-offset: 1px;
 }
 .attendance-loc-option.is-preferred {
-  border-color: rgba(62, 207, 110, 0.5);
+  border-color: var(--po-evergreen);
 }
-.attendance-loc-option.is-preferred::after {
-  content: "Current";
+.attendance-loc-current {
+  flex: none;
+  margin-left: 8px;
   font-size: 11px;
   font-weight: 700;
   text-transform: uppercase;
   letter-spacing: 0.04em;
-  color: #3ecf6e;
+  color: var(--po-evergreen);
 }
 .attendance-modal-cancel {
   width: 100%;
@@ -3207,22 +2853,22 @@ body.studio-route #hud-root {
   font: inherit;
   font-size: 13px;
   font-weight: 600;
-  color: var(--text-muted, #9aa3ad);
+  color: var(--po-secondary);
   background: transparent;
-  border: 1px solid rgba(255, 255, 255, 0.12);
+  border: 1px solid var(--po-line);
   border-radius: 10px;
   cursor: pointer;
 }
 .attendance-modal-cancel:hover {
-  color: var(--text, #e8edf2);
-  border-color: rgba(255, 255, 255, 0.28);
+  color: var(--po-ink);
+  border-color: var(--po-evergreen);
 }
 
 /* Check-out "armed" confirm state (misclick guard, ui/attendance.ts). */
 .attendance-btn.attendance-check-out.is-armed:not(:disabled) {
   background: rgba(232, 161, 60, 0.16);
   border-color: #e8a13c;
-  color: #e8a13c;
+  color: #763a09;
   animation: attendance-arm-pulse 1.1s ease-in-out infinite;
 }
 @keyframes attendance-arm-pulse {
@@ -3243,7 +2889,7 @@ body.studio-route #hud-root {
   gap: 8px;
   padding: 8px 10px;
   font-size: 12px;
-  color: #e8a13c;
+  color: #763a09;
   background: rgba(232, 161, 60, 0.12);
   border: 1px solid rgba(232, 161, 60, 0.4);
   border-radius: 8px;
@@ -3280,7 +2926,7 @@ body.studio-route #hud-root {
   margin-bottom: 14px;
   font-size: 13px;
   line-height: 1.45;
-  color: var(--text-muted, #9aa3ad);
+  color: var(--po-secondary);
 }
 .attendance-reconnect-form {
   display: flex;
@@ -3292,20 +2938,19 @@ body.studio-route #hud-root {
   padding: 10px 12px;
   font: inherit;
   font-size: 14px;
-  color: var(--text, #e8edf2);
-  background: rgba(255, 255, 255, 0.05);
-  border: 1px solid rgba(255, 255, 255, 0.14);
+  color: var(--po-ink);
+  background: var(--po-parchment);
+  border: 1px solid var(--po-line);
   border-radius: 10px;
   box-sizing: border-box;
 }
 .attendance-reconnect-input:focus {
-  outline: none;
-  border-color: var(--accent, #3ecf6e);
+  border-color: var(--po-evergreen);
 }
 .attendance-reconnect-error {
   min-height: 14px;
   font-size: 12px;
-  color: #e5544b;
+  color: #9f3028;
 }
 .attendance-reconnect-buttons {
   display: flex;
@@ -3314,6 +2959,12 @@ body.studio-route #hud-root {
 }
 .attendance-reconnect-submit {
   width: 100%;
+  flex: auto;
+  background: var(--po-deep);
+  color: var(--po-paper);
+}
+.attendance-reconnect-submit:hover:not(:disabled) {
+  background: var(--po-evergreen);
 }
 .attendance-reconnect-cancel {
   margin-top: 0;
@@ -3329,41 +2980,9 @@ body.studio-route #hud-root {
 }
 
 /* ---------------------------------------------------------------------------
-   "Open Meet" anchor — sits next to the Join Meeting button in the top bar. A
-   distinct external-call affordance (opens Meet in a new tab) themed to read as
-   secondary to the primary room-join button.
---------------------------------------------------------------------------- */
-.hud-meet-link {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 8px 14px;
-  border-radius: 999px;
-  border: 1px solid var(--border);
-  background: var(--panel-2);
-  color: var(--text);
-  font-family: var(--font);
-  font-size: 13px;
-  font-weight: 700;
-  letter-spacing: 0.3px;
-  text-decoration: none;
-  cursor: pointer;
-  box-shadow: var(--shadow);
-  transition: transform 0.12s var(--ease), filter 0.15s ease, background 0.12s ease;
-}
-.hud-meet-link:hover {
-  background: var(--panel-3);
-  filter: brightness(1.05);
-  transform: translateY(-1px);
-}
-.hud-meet-link:active {
-  transform: translateY(0) scale(0.97);
-}
-/* Inline-flex otherwise keeps withdrawn meeting controls visible and focusable. */
-.hud-meeting-dismiss-btn[hidden],
-.hud-meet-link[hidden] {
-  display: none;
-}
+   Invitation actions use flex alignment when present. Keep withdrawn
+   choices out of the layout and the keyboard order. */
+.hud-invitation > [hidden] { display: none; }
 
 /* ---------------------------------------------------------------------------
    "Connect Google Calendar" widget — a compact row pinned above the attendance
@@ -3375,13 +2994,7 @@ body.studio-route #hud-root {
      card. The stack owns anchoring/spacing — no self-positioning (the old fixed
      `bottom` offset overlapped the attendance card when both were shown). */
   width: 264px;
-  max-width: calc(100vw - 24px);
-  background: linear-gradient(180deg, rgba(26, 33, 43, 0.94), rgba(20, 26, 34, 0.94));
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  box-shadow: var(--shadow), inset 0 1px 0 rgba(255, 255, 255, 0.04);
-  backdrop-filter: blur(8px);
-  -webkit-backdrop-filter: blur(8px);
+  max-width: 100%;
   padding: 10px 12px;
 }
 
@@ -3457,22 +3070,25 @@ body.studio-route #hud-root {
 
 .hud-interact-prompt {
   position: absolute;
-  bottom: 80px;
+  bottom: 22px;
   left: 50%;
   transform: translateX(-50%);
-  background: rgba(22, 28, 36, 0.95);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  padding: 10px 20px;
-  color: var(--accent);
-  font-family: var(--font);
+  max-width: calc(100% - 720px);
+  padding: 9px 12px;
+  color: var(--po-deep);
   font-size: 13px;
-  font-weight: 700;
-  box-shadow: 0 0 16px rgba(62, 207, 110, 0.25), var(--shadow);
-  animation: prompt-slide 0.3s var(--ease) both;
+  font-weight: 650;
+  overflow-wrap: anywhere;
   z-index: 20;
 }
-
+@media (max-width: 1060px) {
+  .hud-interact-prompt { left: calc(50% + 100px); max-width: calc(100% - 544px); }
+}
+/* Keep the in-room destination available when the HUD is hidden or the
+   invitation dismissed. A station prompt still takes precedence. */
+#hud-root:not(.hud-hidden):has(.hud-meet-link:not([hidden])) .hud-interact-prompt:has(.hud-room-meet-link) {
+  display: none !important;
+}
 .hud-room-meet-link {
   color: var(--accent);
   text-decoration: none;
@@ -3480,11 +3096,6 @@ body.studio-route #hud-root {
 
 .hud-room-meet-link:hover {
   color: var(--accent-2);
-}
-
-@keyframes prompt-slide {
-  from { opacity: 0; transform: translate(-50%, 10px); }
-  to   { opacity: 1; transform: translate(-50%, 0); }
 }
 
 .hud-game-overlay-container {
@@ -4150,81 +3761,6 @@ body.studio-route #hud-root {
   width: 100%;
 }
 
-/* Narrow viewports: condense the top bar so it fits without overflowing into
-   the sidebar. Drop the verbose area label, tighten gaps, and let the status /
-   meeting controls sit on their own wrapped row; push the sidebar top down so a
-   wrapped top bar never collides with the roster header. */
-@media (max-width: 820px) {
-  .hud-topbar {
-    gap: 8px;
-  }
-  .hud-area {
-    display: none;
-  }
-  .hud-sidebar {
-    top: var(--team-top, 108px);
-  }
-}
-
-/* Phone / narrow widths: the fixed 264px sidebar would cover the canvas, the
-   top-left controls and the bottom-left chat. Turn it into a right-docked
-   off-canvas drawer that slides fully off-screen when collapsed (the default,
-   set in hud.ts), revealing the toggle FAB so the play area + chat stay clear.
-   The sidebar caps its width so it never spans the whole viewport. */
-@media (max-width: 620px) {
-  .hud-sidebar-toggle {
-    display: flex;
-  }
-  .hud-sidebar {
-    width: min(280px, 86vw);
-    /* Sit above the toggle/canvas while open; the FAB lives just left of it. */
-    z-index: 25;
-    transition: transform 0.25s var(--ease), opacity 0.2s ease;
-    /* The boot slide-right animation uses fill-mode `both`, whose end frame
-       (transform:none; opacity:1) would otherwise win over the collapsed
-       transform below. Disable it here so the drawer state controls position. */
-    animation: none !important;
-  }
-  /* Collapsed: slide off the right edge and disable interaction so taps fall
-     through to the game/chat beneath. */
-  .hud-sidebar.collapsed {
-    visibility: hidden;
-    transform: translateX(calc(100% + 24px));
-    opacity: 0;
-    pointer-events: none;
-  }
-  /* When the drawer is open, nudge its FAB to the drawer's left edge so it
-     stays tappable as a close affordance instead of hiding behind the panel. */
-  .hud-sidebar:not(.collapsed) ~ .hud-sidebar-toggle {
-    right: calc(min(280px, 86vw) + 8px);
-  }
-
-  /* Compact the top bar so it doesn't wrap into a tall stack that eats the
-     canvas. The status pill's `margin-left:auto` (which pushes it to the far
-     right on wide screens) would otherwise force it onto its own lonely wrapped
-     row; reset it so controls pack left-to-right. Shrink the logo + button
-     padding and let the bar wrap to at most a compact two rows. */
-  .hud-topbar {
-    gap: 6px;
-    right: 52px;
-  }
-  .hud-status {
-    margin-left: 0;
-  }
-  .hud-logo {
-    font-size: 14px;
-    letter-spacing: 0.8px;
-    padding: 6px 10px;
-  }
-  .hud-meeting-btn,
-  .hud-meet-link,
-  .hud-status-pill,
-  .hud-floor-btn {
-    padding: 6px 11px;
-    font-size: 12px;
-  }
-}
-
 @media (max-width: 760px) {
   .pool-turn.in-hand:not([hidden]) {
     min-height: 58px;
@@ -4364,20 +3900,9 @@ body.reduced-motion *::after {
   justify-content: center;
   font-size: 18px;
   line-height: 1;
-  background: rgba(22, 28, 36, 0.94);
-  border: 1px solid var(--border);
-  border-radius: 10px;
   cursor: pointer;
-  box-shadow: var(--shadow);
-  backdrop-filter: blur(8px);
-  -webkit-backdrop-filter: blur(8px);
-  transition: transform 0.12s var(--ease), background 0.15s ease, border-color 0.15s ease;
 }
-.emote-btn:hover {
-  background: var(--panel-2);
-  border-color: var(--accent-2);
-  transform: translateY(-2px);
-}
+.emote-btn:hover { background: var(--po-moss); border-color: var(--po-evergreen); }
 .emote-btn:active {
   transform: translateY(0) scale(0.94);
 }
@@ -4545,72 +4070,6 @@ body.reduced-motion *::after {
   }
 }
 
-/* --------------------------- Roster ⓘ button ---------------------------- */
-
-.roster-row {
-  cursor: pointer;
-}
-.roster-info-btn {
-  flex: 0 0 auto;
-  background: transparent;
-  border: none;
-  color: var(--muted);
-  font-size: 13px;
-  cursor: pointer;
-  padding: 2px 4px;
-  border-radius: 6px;
-  opacity: 0;
-  transition: opacity 0.12s ease, color 0.12s ease, background 0.12s ease;
-}
-@media (hover: none) {
-  .roster-row .roster-info-btn { opacity: 1; }
-}
-.roster-row:focus-within .roster-info-btn,
-.roster-row:hover .roster-info-btn {
-  opacity: 1;
-}
-.roster-info-btn:hover {
-  color: var(--text);
-  background: var(--panel-3);
-}
-.roster-info-btn:focus-visible {
-  opacity: 1;
-}
-
-/* Locate flash: briefly highlight the row the camera panned to. */
-.roster-row.locate-flash {
-  animation: locate-flash 1.2s var(--ease);
-}
-@keyframes locate-flash {
-  0%   { background: rgba(46, 111, 216, 0.55); }
-  100% { background: transparent; }
-}
-
-/* ----------------------------- Follow chip ------------------------------ */
-
-.follow-chip[hidden] {
-  display: none;
-}
-.follow-chip {
-  position: absolute;
-  left: 50%;
-  bottom: 64px;
-  transform: translateX(-50%);
-  background: rgba(20, 26, 34, 0.94);
-  border: 1px solid var(--accent-2);
-  color: var(--text);
-  border-radius: 999px;
-  padding: 7px 14px;
-  font-size: 12px;
-  font-weight: 600;
-  box-shadow: var(--shadow);
-  backdrop-filter: blur(8px);
-  -webkit-backdrop-filter: blur(8px);
-  z-index: 30;
-  pointer-events: none;
-  animation: slide-up 0.3s var(--ease) both;
-}
-
 /* ------------------------------- Minimap -------------------------------- */
 
 .minimap {
@@ -4618,13 +4077,7 @@ body.reduced-motion *::after {
   right: 12px;
   bottom: 104px;
   z-index: 15;
-  background: linear-gradient(180deg, rgba(26, 33, 43, 0.96), rgba(20, 26, 34, 0.96));
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  box-shadow: var(--shadow), inset 0 1px 0 rgba(255, 255, 255, 0.04);
   overflow: hidden;
-  backdrop-filter: blur(8px);
-  -webkit-backdrop-filter: blur(8px);
 }
 .minimap.beside { right: 288px; }
 @media (max-width: 620px) {
@@ -4664,16 +4117,13 @@ body.reduced-motion *::after {
 }
 .minimap-toggle {
   background: transparent;
-  border: none;
-  border-bottom: 1px solid var(--border-soft);
-  color: var(--muted);
-  font-size: 11px;
+  border: 0;
+  color: var(--po-deep);
+  font: 600 12px/1.2 var(--po-font);
   cursor: pointer;
-  line-height: 1;
 }
-.minimap-toggle:hover {
-  color: var(--text);
-}
+.minimap-toggle:hover { background: var(--po-moss); }
+.minimap .minimap-toggle:focus-visible { outline-offset: -3px; }
 .minimap-canvas {
   display: block;
   cursor: pointer;
@@ -4696,37 +4146,18 @@ body.reduced-motion *::after {
   z-index: 50;
 }
 .settings-trigger {
-  background: rgba(18, 24, 33, 0.82);
-  border: 1px solid rgba(255, 255, 255, 0.09);
-  color: var(--text);
-  border-radius: var(--radius-sm);
-  width: 36px;
-  height: 34px;
-  font-size: 15px;
-  cursor: pointer;
-  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.3), inset 0 1px 0 rgba(255, 255, 255, 0.06);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
-  transition: transform 0.15s var(--ease), background 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease;
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 42px;
 }
-.settings-trigger:hover {
-  background: rgba(28, 37, 50, 0.9);
-  border-color: rgba(255, 255, 255, 0.2);
-  transform: translateY(-1px);
-  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.4), inset 0 1px 0 rgba(255, 255, 255, 0.1);
-}
-.hud-toggle-btn {
-  font-size: 16px;
-}
-.hud-toggle-btn:hover {
-  border-color: var(--c-info);
-  box-shadow: 0 0 12px rgba(46, 111, 216, 0.3), inset 0 1px 0 rgba(255, 255, 255, 0.1);
-}
+.settings-trigger svg { width: 22px; height: 22px; pointer-events: none; }
+.hud-toggle-btn[aria-pressed="true"] .eye-slash { display: none; }
 .settings-pop[hidden] {
   display: none;
 }
 .settings-pop {
-  --settings-link: color-mix(in srgb, var(--accent-2), white 50%);
+  --settings-link: var(--po-deep);
   position: absolute;
   top: 120%;
   right: calc(264px + 24px);
@@ -4739,9 +4170,9 @@ body.reduced-motion *::after {
   border: 1px solid var(--border);
   border-radius: 10px;
   padding: 12px;
-  box-shadow: var(--shadow-lg);
+  box-shadow: var(--hud-shadow);
   z-index: 55;
-  animation: menu-pop 0.14s var(--ease) both;
+  pointer-events: auto;
 }
 
 /* On narrow viewports there's no room left of the sidebar — fall back to
@@ -4800,88 +4231,58 @@ body.reduced-motion *::after {
 
 /* ----------------------------- Onboarding ------------------------------- */
 
-.onboard-overlay[hidden] {
-  display: none;
-}
+.onboard-overlay[hidden] { display: none; }
 .onboard-overlay {
-  position: fixed;
+  position: absolute;
   inset: 0;
   z-index: 65;
   pointer-events: none;
-  background: rgba(5, 7, 10, 0.35);
 }
 .onboard-callout {
   position: absolute;
-  width: 260px;
-  background: var(--panel);
-  border: 1px solid var(--accent-2);
-  border-radius: var(--radius);
-  box-shadow: var(--shadow-lg);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  color: var(--po-ink);
+  background: var(--po-paper);
+  border: 1px solid var(--po-evergreen);
+  border-radius: var(--po-control-radius);
+  box-shadow: var(--hud-shadow);
   padding: 14px;
+  font: 500 14px/1.4 var(--po-font);
   pointer-events: auto;
-  animation: card-rise 0.2s var(--ease) both;
 }
 .onboard-title {
-  font-size: 14px;
+  font-size: 16px;
   font-weight: 700;
-  margin-bottom: 6px;
-  color: var(--accent);
+  margin-bottom: 4px;
+  color: var(--po-deep);
 }
-.onboard-body {
-  font-size: 12px;
-  color: var(--text);
-  line-height: 1.5;
-  margin-bottom: 12px;
-}
-.onboard-footer {
+.onboard-footer, .onboard-btns {
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
 }
-.onboard-dots {
-  display: flex;
-  gap: 5px;
-}
-.onboard-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--border);
-}
-.onboard-dot.on {
-  background: var(--accent-2);
-}
-.onboard-btns {
-  display: flex;
-  gap: 8px;
-}
-.onboard-skip {
-  background: transparent;
-  border: none;
-  color: var(--muted);
-  font-family: var(--font);
-  font-size: 12px;
-  cursor: pointer;
-  padding: 6px 8px;
-  border-radius: 7px;
-}
-.onboard-skip:hover {
-  color: var(--text);
-  background: var(--panel-2);
-}
-.onboard-next {
-  background: linear-gradient(180deg, #3d84ee, var(--accent-2));
-  color: #fff;
-  border: 1px solid #2459b0;
-  border-radius: 7px;
-  padding: 6px 14px;
-  font-family: var(--font);
-  font-size: 12px;
-  font-weight: 700;
+.onboard-footer { justify-content: space-between; margin-top: 12px; }
+.onboard-dots { color: var(--po-secondary); font-size: 13px; }
+.onboard-btns button {
+  border: 1px solid transparent;
+  border-radius: var(--po-control-radius);
+  min-height: 44px;
+  padding: 4px 12px;
+  font: 650 14px/1.3 var(--po-font);
   cursor: pointer;
 }
-.onboard-next:hover {
-  filter: brightness(1.08);
+.onboard-skip { color: var(--po-deep); background: transparent; }
+.onboard-skip:hover { background: var(--po-moss); }
+.onboard-next { background: var(--po-evergreen); color: var(--po-paper); }
+.onboard-next:hover { background: var(--po-deep); }
+.onboard-btns button:focus-visible,
+#hud-root:has(.onboard-overlay[data-step="status"]:not([hidden])) .hud-status-pill:not(:focus-visible),
+#hud-root:has(.onboard-overlay[data-step="team"]:not([hidden])) .hud-sidebar-toggle:not(:focus-visible) {
+  outline: 2px solid var(--po-evergreen);
+  outline-offset: 2px;
+  box-shadow: 0 0 0 5px var(--po-paper);
 }
 
 /* ----------------- OPT-IN floor sync (Settings + badges) ---------------- */
@@ -5382,45 +4783,53 @@ body.reduced-motion *::after {
   border-color: transparent;
 }
 
-/* Meeting room quick call panel in HUD sidebar */
-.hud-room-call[hidden] { display: none; }
-.hud-room-call {
-  flex: 0 0 auto;
-  display: flex;
-  flex-direction: column;
-  gap: var(--sp-2);
-}
+/* Room decisions belong to the light Team panel. Invitations use a separate dock. */
+.hud-room-call .hud-panel-body { padding: 0 12px 12px; }
 .room-call-head {
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 600;
-  color: var(--c-accent);
+  color: var(--po-evergreen);
 }
-.room-call-people {
-  font-size: 12px;
-  color: var(--c-text-muted);
+.room-call-people, .room-call-status, .room-call-closed {
+  color: var(--po-secondary);
+  font: 400 13px/1.4 var(--po-font);
+}
+.room-call-closed { flex-basis: 100%; margin: 0 0 3px 5px; }
+.room-call-status { margin-top: 6px; }
+.room-call-audience {
+  display: grid;
+  gap: 3px;
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border-soft);
+  font-size: 13px;
   line-height: 1.4;
 }
-.room-call-btns {
-  display: flex;
-  flex-direction: column;
-  gap: var(--sp-1);
-  margin-top: var(--sp-1);
+.room-call-audience strong { color: var(--po-deep); }
+.room-call-audience [role="status"] {
+  margin-top: 3px;
+  padding: 6px 8px;
+  border-radius: 4px;
+  font-weight: 600;
+  color: #713d12;
+  background: #fbebc9;
 }
+.room-call-btns { display: grid; gap: 6px; margin-top: 8px; }
 .room-call-btn {
-  width: 100%;
-  justify-content: center;
-  font-size: 12px;
+  min-height: 36px;
   padding: 6px 10px;
+  font-size: 13px;
+  color: var(--po-deep);
+  background: var(--po-moss);
 }
-.room-call-btn-join {
-  background: var(--c-accent);
-  color: var(--c-accent-ink);
-}
-.room-call-status {
-  font-size: 12px;
-  font-style: italic;
-  color: var(--c-text-muted);
-  padding: 4px 0;
+.room-call-btn-join { color: #fff; background: var(--po-evergreen); }
+#hud-root.compact-office .room-call-btn { min-height: 44px; }
+/* Changing participants or withdrawing a choice returns focus to context. */
+.hud-room-call [tabindex="-1"]:focus-visible,
+.room-call-closed:focus-visible,
+.hud-room-call .room-call-btn:focus-visible {
+  outline: 2px solid var(--po-deep);
+  outline-offset: 2px;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -5487,85 +4896,19 @@ body.reduced-motion *::after {
   .wb-tool { min-height: 44px; }
 }
 
-/* Full screen / HUD hide mode with smooth glide & fade */
-.hud-layer > .hud-topbar,
-.hud-layer > .hud-sidebar,
-.hud-layer > .hud-sidebar-toggle,
-#hud-root > .hud-chat,
-.emote-bar,
-#hud-bl-stack,
-.minimap,
-.admin-trigger,
-.ms-trigger,
-.settings-wrap > .settings-trigger {
-  transition: transform 0.35s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.25s ease, background 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease;
-}
-
-#hud-root.hud-hidden > .hud-layer > .hud-topbar,
-#hud-root.hud-hidden .hud-topbar {
-  animation: none !important;
-  transform: translateY(-40px) !important;
-  opacity: 0 !important;
-  pointer-events: none !important;
-}
-#hud-root.hud-hidden > .hud-layer > .hud-sidebar,
-#hud-root.hud-hidden > .hud-layer > .hud-sidebar-toggle,
-#hud-root.hud-hidden .hud-sidebar,
-#hud-root.hud-hidden .hud-sidebar-toggle {
+/* Hidden controls must also leave Tab order. The eye is the way back.
+   The call dock, dialogs and transient interaction prompt are independent. */
+#hud-root.hud-hidden :is(.hud-topbar, .hud-sidebar, .hud-chat, .emote-bar,
+    #hud-bl-stack, .minimap, .admin-trigger, .ms-trigger,
+    .settings-wrap > .settings-trigger:not(.hud-toggle-btn), .settings-pop) {
   visibility: hidden;
-  animation: none !important;
-  transform: translateX(360px) !important;
-  opacity: 0 !important;
-  pointer-events: none !important;
+  pointer-events: none;
 }
-#hud-root.hud-hidden .emote-bar,
-#hud-root.hud-hidden .hud-chat {
-  visibility: hidden;
-  animation: none !important;
-  transform: translateY(40px) !important;
-  opacity: 0 !important;
-  pointer-events: none !important;
-}
-#hud-root.hud-hidden > #hud-bl-stack,
-#hud-root.hud-hidden #hud-bl-stack {
-  transform: translateY(40px) !important;
-  opacity: 0 !important;
-  pointer-events: none !important;
-}
-#hud-root.hud-hidden > .minimap,
-#hud-root.hud-hidden .minimap {
-  visibility: hidden;
-  transform: scale(0.7) translateY(40px) !important;
-  opacity: 0 !important;
-  pointer-events: none !important;
-}
-#hud-root.hud-hidden > .admin-trigger,
-#hud-root.hud-hidden > .ms-trigger,
-#hud-root.hud-hidden .admin-trigger,
-#hud-root.hud-hidden .ms-trigger {
-  transform: translateY(40px) !important;
-  opacity: 0 !important;
-  pointer-events: none !important;
-}
-#hud-root.hud-hidden > .settings-wrap > .settings-trigger:not(.hud-toggle-btn),
-#hud-root.hud-hidden .settings-wrap > .settings-trigger:not(.hud-toggle-btn) {
-  transform: translateY(-40px) !important;
-  opacity: 0 !important;
-  pointer-events: none !important;
-}
-#hud-root.hud-hidden > .settings-wrap > .settings-pop,
-#hud-root.hud-hidden .settings-pop {
-  display: none !important;
-}
-#hud-root.hud-hidden > .settings-wrap > .hud-toggle-btn,
 #hud-root.hud-hidden .hud-toggle-btn {
-  background: rgba(18, 24, 33, 0.94);
-  border-color: #3d84ee;
-  color: #fff;
-  box-shadow: 0 0 16px rgba(61, 132, 238, 0.55), 0 4px 12px rgba(0, 0, 0, 0.4), inset 0 1px 0 rgba(255, 255, 255, 0.2);
-  transform: scale(1.05);
+  color: var(--po-paper);
+  background: var(--po-deep);
+  border-color: var(--po-paper);
 }
-
 
 .login-destination {
   display: block;
@@ -5606,48 +4949,132 @@ body.reduced-motion *::after {
 #hud-root.compact-office {
   --office-above-chat: max(94px, calc(var(--office-chat-height, 0px) + 14px));
 }
+body.office-route:has(#game-root.compact-play) {
+  background-color: var(--po-parchment);
+  background-image: radial-gradient(#d9d2c2 .8px, transparent 1px);
+  background-size: 16px 16px;
+}
 #hud-root.compact-office .hud-topbar {
-  animation: none;
   left: 8px;
   top: 8px;
-  right: 96px;
+  right: 108px;
   gap: 6px;
 }
 #hud-root.compact-office .hud-area { display: none; }
-#hud-root.compact-office .hud-status { margin-left: 0; }
-#hud-root.compact-office .hud-floor { max-width: 100%; min-width: 0; }
-#hud-root.compact-office .hud-floor-btn { max-width: 100%; }
-#hud-root.compact-office .settings-wrap { top: 8px; right: 8px; }
+/* Keep the current place visible without adding a toolbar row or repeating
+   the floor name. The full label remains in the floor menu and Team. */
+.compact-office .hud-location { max-width: max(50px, calc(100% - 186px)); }
+#hud-root.compact-office .hud-self-place:not([hidden]) {
+  position: absolute;
+  left: 50%;
+  bottom: 4px;
+  transform: translateX(-50%);
+  pointer-events: none;
+}
+#hud-root.compact-office .hud-self-place .place-floor { display: none; }
+#hud-root.compact-office .hud-self-place:not([hidden]) + .hud-status-pill { padding-bottom: 16px; }
+#hud-root.compact-office .hud-floor-btn { padding-inline: 7px; gap: 4px; }
+#hud-root.compact-office .settings-wrap { top: 8px; right: 8px; gap: 6px; }
+#hud-root.compact-office :is(.hud-status-pill, .hud-sidebar-toggle) { padding-inline: 9px; gap: 6px; }
+#hud-root.compact-office :is(.settings-trigger, .hud-status-pill, .hud-sidebar-toggle) { min-height: 44px; }
+#hud-root.compact-office .settings-trigger { width: 44px; }
+#hud-root.compact-office .hud-floor-btn { min-height: 42px; }
+#hud-root.compact-office :is(.hud-status-item, .hud-floor-locate) { min-height: 44px; }
+#hud-root.compact-office .hud-invitation {
+  padding-block: 0;
+  width: max-content;
+  max-width: calc(100% + 100px);
+  flex-shrink: 0;
+}
+#hud-root.compact-office .hud-meeting-btn { max-width: min(60vw, 360px); }
+#hud-root.compact-office :is(.hud-meeting-btn, .hud-meet-link, .hud-meeting-dismiss-btn, .hud-roster-toggle) {
+  min-height: 44px;
+}
+#hud-root.compact-office .hud-meeting-dismiss-btn { min-width: 44px; }
+.hud-meet-link:not([hidden]) { display: inline-flex; align-items: center; }
 #hud-root.compact-office .hud-sidebar {
   top: var(--compact-team-top, 64px);
   right: 8px;
-  width: min(280px, max(1px, calc(100% - 64px)));
+  width: min(310px, max(1px, 100% - 16px));
   max-height: max(0px, calc(100% - var(--compact-team-top, 64px) - 8px));
-  animation: none;
-  transition: none;
-  z-index: 25;
+  z-index: 32;
 }
-#hud-root.compact-office .hud-sidebar.collapsed {
+#hud-root.compact-office .hud-team-paused {
+  display: inline;
+  color: var(--po-secondary);
+  font: 550 12px/1.4 var(--po-font);
+  letter-spacing: normal;
+}
+#hud-root.compact-office .roster-info-btn { width: 44px; height: 44px; }
+#hud-root.compact-office .event-card {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  column-gap: 8px;
+  align-items: center;
+}
+#hud-root.compact-office .event-card .event-btn {
+  grid-area: 1 / 2 / 4 / 3;
+  min-width: 58px;
+  min-height: 44px;
+}
+#hud-root.compact-office .event-progress { margin-bottom: 0; }
+#hud-root.compact-office :is(.toast-stack, .follow-chip) {
+  left: var(--notice-center, 50%);
+  max-width: min(400px, var(--notice-width, 100%) - 16px);
+}
+#hud-root.compact-office.map-over-invitation:has(.minimap:not(.collapsed)) .hud-invitation:not(:focus-within) {
   visibility: hidden;
-  transform: translateX(calc(100% + 24px));
-  opacity: 0;
-  pointer-events: none;
 }
-#hud-root.compact-office .hud-sidebar-toggle {
-  display: flex;
-  top: var(--compact-team-top, 64px);
-  right: 8px;
-  transition: none;
+#hud-root.compact-office .toast-stack {
+  top: var(--notice-top, var(--compact-team-top, 64px));
+  width: 100%;
+  max-height: max(0px, min(300px, var(--notice-height, 100%) - 12px));
 }
-#hud-root.compact-office .hud-sidebar:not(.collapsed) ~ .hud-sidebar-toggle {
-  right: calc(min(280px, max(1px, 100% - 64px)) + 12px);
+#hud-root.compact-office:has(.follow-chip:not([hidden])) > .toast-stack {
+  max-height: max(0px, min(300px, var(--notice-height, 100%) - 64px));
 }
+#hud-root.compact-office .follow-chip { bottom: var(--notice-bottom, 132px); }
+#hud-root.compact-office .toast { font-size: 13px; }
+#hud-root.compact-office:has(.hud-sidebar:not(.collapsed), .minimap:not(.collapsed)) .follow-chip {
+  visibility: hidden;
+}
+#hud-root.compact-office .hud-topbar { container: hud-toolbar / inline-size; }
+@container hud-toolbar (max-width: 520px) {
+  .hud-logo .hud-brand-name { display: none; }
+  .hud-logo { padding-inline: 7px; }
+}
+@container hud-toolbar (max-width: 360px) {
+  .hud-location:has(.hud-floor:not([hidden])) .hud-logo { display: none; }
+  .hud-invitation { flex-basis: calc(100% + 100px); }
+  #hud-root.compact-office .hud-meeting-btn { flex: 1; max-width: none; }
+}
+/* Reserve space for Team and the longest status. Keep the full floor name
+   in the floor menu and accessible label even when only its badge fits. */
+@container hud-toolbar (max-width: 410px) {
+  .compact-office .hud-location { max-width: max(50px, calc(100% - 182px)); }
+}
+@container hud-toolbar (max-width: 290px) {
+  .compact-office .hud-location { max-width: max(50px, calc(100% - 168px)); }
+  .hud-status-pill .hud-caret { display: none; }
+}
+@container hud-toolbar (max-width: 268px) {
+  .hud-floor-label { display: none; }
+}
+@container hud-toolbar (max-width: 230px) {
+  #hud-root.compact-office :is(.hud-status-pill, .hud-sidebar-toggle) { padding-inline: 6px; gap: 4px; }
+  #hud-root.compact-office .hud-floor-btn { padding-inline: 5px; gap: 2px; }
+}
+@container hud-toolbar (max-width: 190px) {
+  .hud-status-pill { overflow-wrap: anywhere; max-width: 100%; }
+}
+
 #hud-root.compact-office .hud-interact-prompt {
   animation: none;
   top: var(--compact-team-top, 64px);
   bottom: auto;
   left: 8px;
-  right: 56px;
+  right: 8px;
+  max-width: none;
   transform: none;
   padding: 8px 10px;
   text-align: center;
@@ -5698,6 +5125,8 @@ body.reduced-motion *::after {
   pointer-events: auto;
 }
 #hud-root.compact-office #hud-bl-stack :is(.calendar-connect,.attendance-widget) {
+  flex: none;
+  max-height: none;
   width: 100%;
   max-width: 100%;
   overflow-wrap: anywhere;
@@ -5705,6 +5134,109 @@ body.reduced-motion *::after {
 #hud-root.compact-office.hud-hidden :is(.hud-topbar,.hud-chat,#hud-bl-stack,.admin-trigger,.ms-trigger) {
   visibility: hidden;
 }
+/* On a short screen, keep one scroll area and a visible exit. The existing
+   cards and transient notices move here only on an explicit open. */
+#hud-root.fold-office-cards > #hud-bl-stack:not(:has(.attendance-modal-overlay[open])),
+#hud-root.fold-office-notices > :is(.toast-stack,.follow-chip) { display: none; }
+.office-tools-trigger {
+  position: relative;
+  width: 44px;
+  min-height: 34px;
+  color: var(--po-deep);
+  font: 650 12px/1.25 var(--po-font);
+  background: var(--po-paper);
+  border: 1px solid var(--po-line);
+  border-radius: var(--hud-radius);
+  box-shadow: var(--hud-shadow);
+  cursor: pointer;
+}
+.office-tools-trigger.has-updates {
+  background: var(--po-deep);
+  color: var(--po-paper);
+}
+.office-tools-trigger.has-updates::after {
+  content: "";
+  position: absolute;
+  right: 3px;
+  top: 3px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #ffcf82;
+}
+.office-tools {
+  position: fixed;
+  inset: var(--office-visible-top, 0px)
+    calc(100vw - var(--office-visible-left, 0px) - var(--office-visible-width, 100vw))
+    calc(100dvh - var(--office-visible-top, 0px) - var(--office-visible-height, 100dvh))
+    var(--office-visible-left, 0px);
+  width: min(360px, var(--office-visible-width, 100vw) - 16px);
+  max-height: calc(var(--office-visible-height, 100dvh) - 16px);
+  margin: auto;
+  border: 1px solid var(--po-line);
+  border-radius: 12px;
+  background: var(--po-parchment);
+  color: var(--po-ink);
+  font: 14px/1.4 var(--po-font);
+  padding: 0;
+  overflow: hidden;
+  pointer-events: auto;
+}
+.office-tools[open] { display: flex; flex-direction: column; }
+.office-tools::backdrop { background: rgb(19 34 29 / 45%); }
+.office-tools header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  background: var(--po-paper);
+  border-bottom: 1px solid var(--po-line);
+  padding: 4px 8px 4px 16px;
+}
+.office-tools h2 { font-size: 16px; margin: 0; }
+.office-tools-close {
+  min-height: 44px;
+  padding: 0 12px;
+  color: var(--po-deep);
+  background: var(--po-moss);
+  border: 0;
+  border-radius: 7px;
+  font-weight: 650;
+  cursor: pointer;
+}
+.office-tools :is(button,a,input):focus-visible {
+  outline: 2px solid var(--po-evergreen);
+  outline-offset: 2px;
+}
+.office-tools-body {
+  padding: 10px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scroll-padding: 10px;
+}
+.office-tools-body:focus-visible {
+  outline: 2px solid var(--po-evergreen);
+  outline-offset: -2px;
+}
+.office-tools .toast-list { overflow: visible; }
+.office-tools .toast-latest { display: none; }
+#hud-root .office-tools[open] :is(#hud-bl-stack,.toast-stack,.follow-chip) {
+  position: static;
+  transform: none;
+  width: 100%;
+  max-width: 100%;
+  max-height: none;
+  overflow: visible;
+  visibility: visible;
+}
+#hud-root .office-tools[open] #hud-bl-stack :is(.calendar-connect,.attendance-widget) {
+  width: 100%;
+  max-width: 100%;
+  max-height: none;
+  overflow: visible;
+}
+#hud-root .office-tools[open] .attendance-btn { min-height: 44px; }
+.office-tools .follow-chip:not([hidden]), .office-tools .toast-stack:not(:empty) { margin-bottom: 8px; }
+
 #hud-root .compact-play-warning {
   box-sizing: border-box;
   overflow-wrap: anywhere;

@@ -1,0 +1,464 @@
+// @vitest-environment jsdom
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { buildDefaultBuilding, PresenceState, type PlayerSnapshot } from "@pixeloffice/shared";
+import { createHud } from "./hud";
+import { mountOfficeChat } from "./office-chat";
+import { Store } from "./state";
+
+const building = buildDefaultBuilding();
+const office = building.floors.find(f => f.areas.some(a => a.name === "Engineering"))!;
+const area = office.areas.find(a => a.name === "Engineering")!;
+const self: PlayerSnapshot = {
+  sessionId: "self", userId: "guest", name: "Riley", avatarId: "ruby", department: "Engineering",
+  dir: "down", x: area.x + 1, y: area.y + 1, floorId: office.id,
+  presence: PresenceState.AVAILABLE, source: "SYSTEM",
+};
+
+const parent = document.createElement("div");
+const btn = (name: string) => parent.querySelector<HTMLButtonElement>("." + name)!;
+const callbacks = {
+  onSetStatus: vi.fn(), onJoinMeeting: vi.fn(), onLeaveMeeting: vi.fn(), onLocate: vi.fn(), onOpenProfile: vi.fn(),
+  onJoinEvent: vi.fn(), onLeaveEvent: vi.fn(),
+  onGameInput: vi.fn(), onLeaveGame: vi.fn(), onLocateElevator: vi.fn(),
+};
+function escape(el: HTMLElement) {
+  el.focus();
+  el.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+}
+let store: Store, hud: ReturnType<typeof createHud>;
+beforeEach(() => {
+  vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
+  parent.id = "hud-root";
+  document.body.appendChild(parent);
+  store = new Store(self.sessionId);
+  store.welcome({ self, building, meeting: null, players: [], events: [] });
+  store.acceptFloor(office);
+  hud = createHud(parent, store, callbacks);
+});
+afterEach(() => {
+  hud.destroy();
+  parent.remove();
+  parent.className = "";
+  vi.clearAllMocks();
+  vi.unstubAllGlobals();
+});
+
+describe("office controls", () => {
+  it.each([
+    ["hud-status-pill", "hud-status-menu", "hud-status-item"],
+    ["hud-floor-btn", "hud-floor-menu", "hud-floor-locate"],
+  ])("reports and releases %s without an action on Escape", (triggerClass, menuClass, itemClass) => {
+    const trigger = btn(triggerClass);
+    expect(trigger.getAttribute("aria-expanded")).toBe("false");
+    trigger.click();
+    expect(trigger.getAttribute("aria-expanded")).toBe("true");
+    expect(btn(menuClass).hidden).toBe(false);
+    escape(btn(itemClass));
+    expect(btn(menuClass).hidden).toBe(true);
+    expect(trigger.getAttribute("aria-expanded")).toBe("false");
+    expect(document.activeElement).toBe(trigger);
+    expect(callbacks.onSetStatus).not.toHaveBeenCalled();
+    expect(callbacks.onLocateElevator).not.toHaveBeenCalled();
+  });
+
+  it("requires a fresh activation after Show invitation or an event changes the focused action", () => {
+    store.setMeeting({
+      id: "m", title: "Review", startTime: 1, endTime: 2, participantIds: [], roomName: "Review room",
+      meetLink: "https://meet.example.test/held",
+    });
+    store.upsertEvent({
+      id: "coffee", type: "COFFEE_BREAK", title: "Coffee", areaName: "Coffee Area",
+      startTime: 1, endTime: 2, participantIds: [self.sessionId],
+    });
+    hud.render();
+    btn("hud-meeting-dismiss-btn").click();
+    btn("hud-meeting-reopen").click();
+    expect(document.activeElement).toBe(btn("hud-meeting-btn"));
+    for (const name of ["hud-meeting-btn", "hud-meet-link", "event-btn"]) {
+      const el = btn(name);
+      const press = (key: string, repeat: boolean) =>
+        el.dispatchEvent(new KeyboardEvent("keydown", { key, repeat, bubbles: true, cancelable: true }));
+      expect(press("Enter", true)).toBe(false);
+      expect(press(" ", true)).toBe(false);
+      expect(press("ArrowDown", true)).toBe(true);
+      expect(press("Enter", false)).toBe(true);
+    }
+    expect(callbacks.onJoinMeeting).not.toHaveBeenCalled();
+    expect(callbacks.onLeaveEvent).not.toHaveBeenCalled();
+  });
+
+  it("keeps one menu open, including when the outside control stops bubbling", () => {
+    const status = btn("hud-status-pill"), floor = btn("hud-floor-btn");
+    status.click();
+    floor.click();
+    expect(status.getAttribute("aria-expanded")).toBe("false");
+    expect(btn("hud-status-menu").hidden).toBe(true);
+    const other = document.createElement("button");
+    other.onclick = ev => ev.stopPropagation();
+    parent.append(other);
+    other.click();
+    expect(floor.getAttribute("aria-expanded")).toBe("false");
+    other.remove();
+  });
+
+  it("returns focus to the trigger after a choice and sends the chosen status once", () => {
+    const trigger = btn("hud-status-pill");
+    trigger.click();
+    const item = btn("hud-status-item");
+    item.focus();
+    item.click();
+    expect(document.activeElement).toBe(trigger);
+    expect(trigger.getAttribute("aria-expanded")).toBe("false");
+    expect(callbacks.onSetStatus).toHaveBeenCalledTimes(1);
+  });
+
+  it("folds the desktop list independently and keeps the compact drawer accessible", () => {
+    const toggle = btn("hud-sidebar-toggle"), panel = btn("hud-sidebar");
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    toggle.click();
+    expect(panel.hidden).toBe(true);
+    parent.classList.add("compact-office");
+    hud.fitMenus();
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    toggle.click();
+    expect(panel.hidden).toBe(false);
+    escape(btn("roster-info-btn"));
+    expect(document.activeElement).toBe(toggle);
+    expect(panel.hidden).toBe(true);
+    toggle.click();
+    btn("roster-locate").click();
+    expect(callbacks.onLocate).toHaveBeenCalledWith(self.sessionId);
+    expect(panel.hidden).toBe(true);
+    parent.classList.remove("compact-office");
+    hud.fitMenus();
+    expect(panel.hidden).toBe(true);
+  });
+
+  it("lets Tab leave compact Team without focusing a covered control or stealing focus back", () => {
+    const toggle = btn("hud-sidebar-toggle"), panel = btn("hud-sidebar");
+    const composer = mountOfficeChat(parent, vi.fn());
+    const send = vi.fn(() => true);
+    composer.welcome({}, self.userId);
+    composer.ready(send);
+    const chat = btn("hud-chat-input");
+    parent.classList.add("compact-office");
+    hud.fitMenus();
+    toggle.focus();
+    toggle.click();
+    // A neutral region keeps Tab in Team even when an invitation follows
+    // the toolbar button. A held Enter cannot activate a person's row.
+    expect(document.activeElement).toBe(panel);
+    expect(panel.getAttribute("role")).toBe("region");
+    btn("roster-locate").focus();
+    expect(panel.hidden).toBe(false);
+    chat.focus();
+    expect(panel.hidden).toBe(true);
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(document.activeElement).toBe(chat);
+    expect(send).not.toHaveBeenCalled();
+    expect(callbacks.onLocate).not.toHaveBeenCalled();
+
+    toggle.click();
+    btn("roster-info-btn").focus();
+    toggle.focus();
+    expect(panel.hidden).toBe(false);
+    btn("hud-status-pill").focus();
+    expect(panel.hidden).toBe(true);
+    expect(document.activeElement).toBe(btn("hud-status-pill"));
+
+    parent.classList.remove("compact-office");
+    hud.fitMenus();
+    expect(panel.hidden).toBe(false);
+    btn("roster-info-btn").focus();
+    chat.focus();
+    expect(panel.hidden).toBe(false);
+    composer.clear();
+    composer.bar.remove();
+  });
+
+  it("keeps focus with the same coworker through regrouping and retires controls on departure", () => {
+    const peer = { ...self, name: "Morgan", userId: "peer", sessionId: "peer" };
+    store.upsertPlayer(peer);
+    hud.render();
+    const row = parent.querySelector<HTMLElement>('[data-session="peer"]')!;
+    const profile = row.querySelector<HTMLButtonElement>(".roster-info-btn")!;
+    const locate = row.querySelector<HTMLButtonElement>(".roster-locate")!;
+    profile.focus();
+    store.setPresence("peer", PresenceState.FOCUS, "MANUAL");
+    hud.render();
+    expect(document.activeElement).toBe(profile);
+    expect(profile.closest(".roster-group")?.textContent).toContain("Focus");
+    store.removePlayer("peer");
+    hud.render();
+    expect(document.activeElement).toBe(btn("hud-roster").querySelector("h2"));
+    profile.click();
+    locate.click();
+    expect(callbacks.onOpenProfile).not.toHaveBeenCalled();
+    expect(callbacks.onLocate).not.toHaveBeenCalled();
+
+    store.upsertPlayer(peer);
+    hud.render();
+    btn("hud-status-pill").focus();
+    store.removePlayer("peer");
+    hud.render();
+    expect(document.activeElement).toBe(btn("hud-status-pill"));
+  });
+
+  it("lets people skip the roster to reach calls and events without a nested scroll area", () => {
+    const toggle = btn("hud-roster-toggle");
+    const list = document.getElementById(toggle.getAttribute("aria-controls")!)!;
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    toggle.focus();
+    toggle.click();
+    expect(list.hidden).toBe(true);
+    store.upsertPlayer({ ...self, userId: "peer", sessionId: "peer" });
+    hud.render();
+    expect(toggle.textContent).toContain("2");
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(list.hidden).toBe(true);
+    expect(document.activeElement).toBe(toggle);
+    expect(list.contains(btn("hud-events"))).toBe(false);
+    toggle.click();
+    expect(list.hidden).toBe(false);
+    expect(list.querySelectorAll(".roster-row")).toHaveLength(2);
+  });
+
+  it("offers an event shortcut above a long team without joining or retaining a stale action", () => {
+    const jump = btn("hud-events-jump");
+    expect(jump.hidden).toBe(true);
+    const coffee = {
+      id: "coffee", type: "COFFEE_BREAK" as const, title: "Coffee", areaName: "Coffee Area",
+      startTime: 10, endTime: 300, participantIds: [],
+    };
+    store.upsertEvent(coffee);
+    hud.render();
+    expect(jump.hidden).toBe(false);
+    expect(jump.textContent).toBe("1 event");
+    jump.click();
+    expect(document.activeElement).toBe(btn("hud-events").querySelector("h2"));
+    expect(callbacks.onJoinEvent).not.toHaveBeenCalled();
+    store.upsertEvent({ ...coffee, id: "another" });
+    hud.render();
+    expect(jump.textContent).toBe("2 events");
+    jump.focus();
+    store.removeEvent("coffee");
+    store.removeEvent("another");
+    hud.render();
+    expect(jump.hidden).toBe(true);
+    expect(document.activeElement).toBe(btn("hud-roster").querySelector("h2"));
+    jump.click();
+    expect(callbacks.onJoinEvent).not.toHaveBeenCalled();
+  });
+
+  it("avoids a repeated department while retaining the full accessible location", () => {
+    expect(btn("roster-area").hidden).toBe(true);
+    expect(btn("roster-locate").getAttribute("aria-label")).toContain("Engineering");
+    store.teleportPlayer(self.sessionId, 0, 0);
+    hud.render();
+    expect(btn("roster-area").hidden).toBe(false);
+  });
+
+  it("leaves unchanged toolbar, Team and invitation elements alone during a step in the same area", () => {
+    store.setMeeting({
+      id: "one", title: "Review", roomName: "Meeting Room A", startTime: 1, endTime: 2,
+      participantIds: ["guest"], meetLink: "https://meet.example.test/local",
+    });
+    store.setPlace(self.sessionId, "OFFICE");
+    store.upsertPlayer({ ...self, sessionId: "peer", name: "Kai" });
+    hud.render();
+    const updates = new MutationObserver(() => {});
+    updates.observe(parent, { subtree: true, childList: true, attributes: true, characterData: true });
+    try {
+      for (let i = 0; i < 12; i++) {
+        store.movePlayer("peer", area.x + 2 + i % 2, self.y, "right", true);
+        hud.render();
+      }
+      expect(updates.takeRecords().length).toBe(0);
+      store.setPlace(self.sessionId, "REMOTE");
+      hud.render();
+      expect(btn("hud-self-place").textContent).toContain("Remote");
+      expect(btn("hud-status").contains(btn("hud-self-place"))).toBe(true);
+      store.setPlace(self.sessionId, undefined);
+      hud.render();
+      expect(btn("hud-self-place").hidden).toBe(true);
+    } finally {
+      updates.disconnect();
+    }
+  });
+
+  it("keeps focus and event cards through countdown ticks and ordinary office traffic", () => {
+    hud.destroy();
+    vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
+    try {
+      const startTime = Date.now();
+      const event = {
+        id: "coffee", type: "COFFEE_BREAK" as const, title: "Coffee", areaName: "Coffee Area",
+        startTime, endTime: startTime + 60_000, participantIds: [],
+      };
+      store.upsertEvent(event);
+      hud = createHud(parent, store, callbacks);
+      const join = btn("event-btn");
+      expect(join.getAttribute("aria-label")).toBe("Join Coffee");
+      const pillText = btn("hud-status-pill").firstChild;
+      const initial = btn("event-meta").textContent;
+      join.focus();
+      vi.advanceTimersByTime(2_000);
+      expect(btn("event-meta").textContent).not.toBe(initial);
+      expect(document.activeElement).toBe(join);
+      store.upsertPlayer({ ...self, sessionId: "peer", name: "Rae" });
+      store.movePlayer("peer", 1, 2, "right", true);
+      hud.render();
+      expect(document.activeElement).toBe(join);
+      expect(btn("hud-status-pill").firstChild).toBe(pillText);
+      join.click();
+      expect(callbacks.onJoinEvent).toHaveBeenCalledWith("coffee");
+      store.upsertEvent({ ...event, participantIds: [self.sessionId] });
+      hud.render();
+      expect(btn("event-btn").textContent).toBe("Leave");
+      expect(document.activeElement).toBe(btn("event-btn"));
+      join.click();
+      expect(callbacks.onJoinEvent).toHaveBeenCalledTimes(1);
+      const leave = btn("event-btn");
+      expect(leave.getAttribute("aria-label")).toBe("Leave Coffee");
+      leave.click();
+      expect(callbacks.onLeaveEvent).toHaveBeenCalledWith("coffee");
+      store.removeEvent("coffee");
+      hud.render();
+      leave.click();
+      expect(callbacks.onLeaveEvent).toHaveBeenCalledTimes(1);
+      expect(btn("hud-events").textContent).toContain("No events");
+      expect(btn("hud-sidebar-toggle")).toBe(document.activeElement);
+      hud.destroy();
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps the active event reachable when another starts earlier or expires", () => {
+    const event = {
+      id: "tea", type: "TEA_BREAK" as const, title: "Tea", areaName: "Coffee Area",
+      startTime: 200, endTime: 500, participantIds: [],
+    };
+    store.upsertEvent(event);
+    hud.render();
+    const original = btn("event-btn");
+    original.focus();
+    store.upsertEvent({ ...event, id: "first", startTime: 100, title: "First" });
+    hud.render();
+    expect(btn("event-title").textContent).toBe("First");
+    expect(document.activeElement).toBe(original);
+    store.removeEvent("first");
+    hud.render();
+    expect(document.activeElement).toBe(original);
+    original.click();
+    expect(callbacks.onJoinEvent).toHaveBeenCalledWith("tea");
+  });
+
+  it("keeps the focused room link through office traffic and retires a replaced destination", () => {
+    const m = {
+      id: "room", title: "Review", roomName: area.name, roomFloorId: office.id, startTime: 1, endTime: 2,
+      participantIds: ["guest"], meetLink: "https://meet.example.test/one",
+    };
+    store.setMeeting(m);
+    hud.render();
+    const inRoom = btn("hud-room-meet-link");
+    inRoom.focus();
+    store.upsertPlayer({ ...self, sessionId: "peer", userId: "peer" });
+    hud.render();
+    expect(document.activeElement).toBe(inRoom);
+    expect(btn("hud-room-meet-link")).toBe(inRoom);
+    expect(inRoom.getAttribute("href")).toBe(m.meetLink);
+    const banner = btn("hud-meet-link");
+    store.setMeeting({ ...m, meetLink: "https://meet.example.test/two" });
+    hud.render();
+    expect(document.activeElement).toBe(btn("hud-status-pill"));
+    expect(inRoom.hasAttribute("href")).toBe(false);
+    expect(banner.hasAttribute("href")).toBe(false);
+    expect(btn("hud-room-meet-link").getAttribute("href")).toBe("https://meet.example.test/two");
+    const current = btn("hud-room-meet-link");
+    current.focus();
+    store.setInteractPrompt("Press E to play");
+    hud.render();
+    expect(current.hasAttribute("href")).toBe(false);
+    expect(btn("hud-interact-prompt").textContent).toBe("Press E to play");
+    expect(document.activeElement).toBe(btn("hud-status-pill"));
+    expect(callbacks.onJoinMeeting).not.toHaveBeenCalled();
+  });
+
+  it("retires stale invitation actions when a seat or meeting changes", () => {
+    const m = {
+      id: "room", title: "Review", roomName: area.name, startTime: 1, endTime: 2,
+      participantIds: ["guest"], meetLink: "https://meet.example.test/one",
+    };
+    store.setMeeting(m);
+    hud.render();
+    const join = btn("hud-meeting-btn");
+    join.focus();
+    store.setMeetingSeat(m.id, true);
+    hud.render();
+    expect(document.activeElement).toBe(btn("hud-status-pill"));
+    expect(btn("hud-meeting-btn")).not.toBe(join);
+    join.click();
+    expect(callbacks.onLeaveMeeting).not.toHaveBeenCalled();
+    expect(callbacks.onJoinMeeting).not.toHaveBeenCalled();
+    const leave = btn("hud-meeting-btn");
+    const link = btn("hud-meet-link");
+    link.focus();
+    store.clearMeeting(m.id);
+    hud.render();
+    expect(document.activeElement).toBe(btn("hud-status-pill"));
+    expect(link.hasAttribute("href")).toBe(false);
+    leave.click();
+    expect(callbacks.onLeaveMeeting).not.toHaveBeenCalled();
+  });
+
+  it("can reveal a dismissed invitation from Meetings without joining or visiting the external provider", () => {
+    const invitation = {
+      id: "one", title: "Review", roomName: "Meeting Room A", startTime: 1, endTime: 2,
+      participantIds: ["guest"], meetLink: "https://meet.example.test/local",
+    };
+    store.setMeeting(invitation);
+    hud.render();
+    btn("hud-meeting-dismiss-btn").click();
+    const reopen = btn("hud-meeting-reopen");
+    expect(reopen.hidden).toBe(false);
+    reopen.focus();
+    hud.render();
+    expect(document.activeElement).toBe(reopen);
+    reopen.click();
+    expect(btn("hud-meeting-btn").hidden).toBe(false);
+    expect(btn("hud-meet-link").hidden).toBe(false);
+    expect(document.activeElement).toBe(btn("hud-meeting-btn"));
+    expect(callbacks.onJoinMeeting).not.toHaveBeenCalled();
+    expect(callbacks.onLeaveMeeting).not.toHaveBeenCalled();
+    store.clearMeeting("one");
+    hud.render();
+    reopen.click();
+    expect(btn("hud-meeting-btn").hidden).toBe(true);
+    expect(btn("hud-meet-link").hidden).toBe(true);
+  });
+
+  it("dismisses only the meeting banner, keeping details without accepting an invitation", () => {
+    expect(btn("hud-meeting-dismiss-btn").hidden).toBe(true);
+    const invitation = {
+      id: "one", title: "Review", roomName: "Meeting Room A", startTime: 1, endTime: 2,
+      participantIds: ["guest"], meetLink: "https://meet.example.test/local",
+    };
+    store.setMeeting(invitation);
+    hud.render();
+    const dismiss = btn("hud-meeting-dismiss-btn");
+    expect(dismiss.hidden).toBe(false);
+    dismiss.focus();
+    dismiss.click();
+    hud.render();
+    expect(dismiss.hidden).toBe(true);
+    expect(btn("hud-meet-link").hidden).toBe(true);
+    expect(btn("hud-meetings").textContent).toContain("Review");
+    expect(document.activeElement).toBe(btn("hud-status-pill"));
+    expect(callbacks.onJoinMeeting).not.toHaveBeenCalled();
+    store.setMeeting({ ...invitation, id: "two" });
+    hud.render();
+    expect(dismiss.hidden).toBe(false);
+  });
+});

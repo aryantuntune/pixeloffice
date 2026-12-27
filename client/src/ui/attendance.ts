@@ -163,15 +163,13 @@ export function mountAttendance(
   container.appendChild(root);
 
   // Location modal (opened on check-in when greytHR offers a choice).
-  const overlay = document.createElement("div");
+  const overlay = document.createElement("dialog");
   overlay.className = "attendance-modal-overlay";
-  overlay.hidden = true;
+  overlay.setAttribute("aria-label", "Select work location");
+  overlay.oncancel = event => { event.preventDefault(); closeModal(); };
 
   const modal = document.createElement("div");
   modal.className = "attendance-modal";
-  modal.setAttribute("role", "dialog");
-  modal.setAttribute("aria-modal", "true");
-  modal.setAttribute("aria-label", "Select work location");
 
   const modalTitle = document.createElement("div");
   modalTitle.className = "attendance-modal-title";
@@ -191,15 +189,13 @@ export function mountAttendance(
 
   // Reconnect modal (opened when greytHR's session has expired). Lets the user
   // re-enter ONLY their greytHR password and stay in the office — no logout.
-  const reconnectOverlay = document.createElement("div");
+  const reconnectOverlay = document.createElement("dialog");
   reconnectOverlay.className = "attendance-modal-overlay attendance-reconnect-overlay";
-  reconnectOverlay.hidden = true;
+  reconnectOverlay.setAttribute("aria-label", "Reconnect greytHR");
+  reconnectOverlay.oncancel = event => { event.preventDefault(); closeReconnect(); };
 
   const reconnectModal = document.createElement("div");
   reconnectModal.className = "attendance-modal attendance-reconnect-modal";
-  reconnectModal.setAttribute("role", "dialog");
-  reconnectModal.setAttribute("aria-modal", "true");
-  reconnectModal.setAttribute("aria-label", "Reconnect greytHR");
 
   const reconnectTitle = document.createElement("div");
   reconnectTitle.className = "attendance-modal-title";
@@ -250,7 +246,7 @@ export function mountAttendance(
   const active = () => !destroyed && opts.isCurrent();
   function syncInputLock() {
     if (!active()) return;
-    const open = !overlay.hidden || !reconnectOverlay.hidden;
+    const open = overlay.open || reconnectOverlay.open;
     if (lockHeld === open) return;
     lockHeld = open;
     opts.onOpenChange(open);
@@ -367,8 +363,8 @@ export function mountAttendance(
   }
 
   function closeModal(): void {
-    if (!active() || overlay.hidden) return;
-    overlay.hidden = true;
+    if (!active() || !overlay.open) return;
+    overlay.close();
     syncInputLock();
     modalList.replaceChildren();
   }
@@ -389,14 +385,21 @@ export function mountAttendance(
       btn.className = "attendance-loc-option";
       if (loc.id === preferredId) btn.classList.add("is-preferred");
       btn.textContent = loc.description;
+      // The keyboard fallback is not a location reported by HR.
+      if (loc.id === source.workLocationId) {
+        const current = document.createElement("span");
+        current.className = "attendance-loc-current";
+        current.textContent = "Current";
+        btn.append(current);
+      }
       btn.addEventListener("click", () => {
-        if (!active() || overlay.hidden || !btn.isConnected || source !== session.current) return;
+        if (!active() || !overlay.open || !btn.isConnected || source !== session.current) return;
         closeModal();
         void act("check-in", loc.id);
       });
       modalList.appendChild(btn);
     }
-    overlay.hidden = false;
+    overlay.showModal();
     syncInputLock();
     const focusTarget =
       modalList.querySelector<HTMLButtonElement>(".is-preferred") ??
@@ -424,8 +427,8 @@ export function mountAttendance(
   }
 
   function closeReconnect(): void {
-    if (!active() || reconnectOverlay.hidden) return;
-    reconnectOverlay.hidden = true;
+    if (!active() || !reconnectOverlay.open) return;
+    reconnectOverlay.close();
     reconnectInput.value = "";
     reconnectError.textContent = "";
     session.cancelReconnect();
@@ -435,13 +438,13 @@ export function mountAttendance(
   function openReconnect(): void {
     if (!active() || session.status !== "expired" || session.busy) return;
     reconnectError.textContent = "";
-    reconnectOverlay.hidden = false;
+    reconnectOverlay.showModal();
     syncInputLock();
     reconnectInput.focus();
   }
 
   function submitReconnect() {
-    if (!active() || reconnectOverlay.hidden || session.busy) return;
+    if (!active() || !reconnectOverlay.open || session.busy) return;
     if (!reconnectInput.value) {
       reconnectError.textContent = "Password is required.";
       reconnectInput.focus();
@@ -451,7 +454,7 @@ export function mountAttendance(
     const result = session.reconnect(reconnectInput.value);
     reconnectInput.value = "";
     void result.then(error => {
-      if (error === undefined || !active() || reconnectOverlay.hidden) return;
+      if (error === undefined || !active() || !reconnectOverlay.open) return;
       reconnectInput.value = "";
       if (error) {
         reconnectError.textContent = error;
@@ -477,7 +480,7 @@ export function mountAttendance(
   }
 
   function refresh() {
-    if (!active() || !overlay.hidden || !reconnectOverlay.hidden) return Promise.resolve();
+    if (!active() || overlay.open || reconnectOverlay.open) return Promise.resolve();
     return session.refresh();
   }
 
@@ -515,16 +518,17 @@ export function mountAttendance(
     if (event.target === reconnectOverlay) closeReconnect();
   });
   const onKeydown = (e: KeyboardEvent): void => {
-    if (!active() || e.key !== "Escape") return;
-    if (!reconnectOverlay.hidden) {
-      closeReconnect();
-    } else if (!overlay.hidden) {
-      closeModal();
-    } else if (checkoutArmed) {
+    if (active() && e.key === "Escape" && checkoutArmed) setCheckoutArmed(false);
+  };
+  // A confirmation belongs to this visit. The native close event doesn't
+  // bubble. Capture it before the sheet restores its original children.
+  const onHostClose = (event: Event) => {
+    if (active() && checkoutArmed && event.target instanceof HTMLDialogElement && event.target.contains(root)) {
       setCheckoutArmed(false);
     }
   };
   window.addEventListener("keydown", onKeydown);
+  window.addEventListener("close", onHostClose, true);
   const suspend = () => {
     if (!active()) return;
     closeModal();
@@ -566,6 +570,7 @@ export function mountAttendance(
     if (pollTimer !== undefined) window.clearInterval(pollTimer);
     if (armTimer !== undefined) window.clearTimeout(armTimer);
     window.removeEventListener("keydown", onKeydown);
+    window.removeEventListener("close", onHostClose, true);
     stopTicker();
     overlay.remove();
     reconnectOverlay.remove();

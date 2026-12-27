@@ -103,7 +103,11 @@ export function mountSettings(parent: HTMLElement, cb: SettingsCallbacks): Setti
   trigger.type = "button";
   trigger.className = "settings-trigger";
   trigger.setAttribute("aria-label", "Settings");
-  trigger.textContent = "⚙";
+  trigger.title = "Settings";
+  trigger.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true" stroke="currentColor" fill="none"
+    stroke-width="1.8" stroke-linecap="round">
+    <path d="M3 7h3m6 0h9M3 17h9m6 0h3"/><circle cx="9" cy="7" r="3"/><circle cx="15" cy="17" r="3"/>
+  </svg>`;
 
   const pop = document.createElement("div");
   pop.className = "settings-pop";
@@ -171,6 +175,8 @@ export function mountSettings(parent: HTMLElement, cb: SettingsCallbacks): Setti
   npcField.append(npcText, npcInput);
 
   const floor = createFloorSyncControls(cb);
+  pop.id = "office-settings";
+  trigger.setAttribute("aria-controls", pop.id);
   trigger.setAttribute("aria-expanded", "false");
   let stopWatching: (() => void) | undefined;
   function close() {
@@ -203,15 +209,19 @@ export function mountSettings(parent: HTMLElement, cb: SettingsCallbacks): Setti
   toggleBtn.type = "button";
   toggleBtn.className = "settings-trigger hud-toggle-btn";
   toggleBtn.setAttribute("aria-label", "Toggle HUD");
-  toggleBtn.textContent = "👁";
-  toggleBtn.title = "Hide HUD (Full Screen)";
+  toggleBtn.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true" stroke="currentColor" fill="none"
+    stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M2 12Q12 -2 22 12Q12 26 2 12Z"/><circle cx="12" cy="12" r="3"/>
+    <path class="eye-slash" d="M4 4l16 16"/>
+  </svg>`;
 
   const setHudHidden = (hidden: boolean) => {
     parent.classList.toggle("hud-hidden", hidden);
-    toggleBtn.textContent = hidden ? "👁‍🗨" : "👁";
-    toggleBtn.title = hidden ? "Show HUD" : "Hide HUD (Full Screen)";
+    toggleBtn.setAttribute("aria-pressed", String(!hidden));
+    toggleBtn.title = hidden ? "Show HUD" : "Hide HUD";
     if (hidden) close();
   };
+  setHudHidden(parent.classList.contains("hud-hidden"));
 
   // Dismissing a compact warning can move focus here before Enter is
   // released. Don't let that same press hide the newly uncovered controls.
@@ -258,7 +268,7 @@ export function mountSettings(parent: HTMLElement, cb: SettingsCallbacks): Setti
       stopWatching = watchControlVisibility(pop);
     } else close();
   });
-  const onDocClick = (e: MouseEvent): void => {
+  const onOutside = (e: Event): void => {
     if (!pop.hidden && !wrap.contains(e.target as Node)) close();
   };
   const onKey = (e: KeyboardEvent): void => {
@@ -267,7 +277,8 @@ export function mountSettings(parent: HTMLElement, cb: SettingsCallbacks): Setti
       trigger.focus();
     }
   };
-  document.addEventListener("click", onDocClick);
+  document.addEventListener("click", onOutside, true);
+  document.addEventListener("focusin", onOutside, true);
   document.addEventListener("keydown", onKey);
   const visual = window.visualViewport;
   window.addEventListener("resize",fit);
@@ -290,7 +301,8 @@ export function mountSettings(parent: HTMLElement, cb: SettingsCallbacks): Setti
     fitPopup: fit,
     destroy(): void {
       stopWatching?.();
-      document.removeEventListener("click", onDocClick);
+      document.removeEventListener("click", onOutside, true);
+      document.removeEventListener("focusin", onOutside, true);
       document.removeEventListener("keydown", onKey);
       window.removeEventListener("resize",fit);
       visual?.removeEventListener("resize",fit);

@@ -1,21 +1,26 @@
 import { compactMenu, compactOffice, intersectRect, rectHeight, rectWidth, safePlayRect, type PlayRect } from "../office-viewport";
+import { fitsOfficeUpdate, mountOfficeTools } from "./compact-tools";
 
 interface CompactOptions {
   resizeGame(): void;
   onInputLock(locked: boolean): void;
-  /** The full-size desktop canvas extends under the fixed control panels. */
+  /** Panels overlapping the canvas in canvas-local CSS pixels. */
   onLabelObstacles?(rects: PlayRect[]): void;
   /** Open HUD menus must use the final measured anchor, including position-only changes. */
   onSettled?(): void;
+  onInvitationPriority?(deferMap: boolean): void;
 }
 
 const controls = [
-  ".hud-topbar", ".settings-wrap", ".hud-sidebar-toggle", ".hud-sidebar",
+  ".hud-topbar", ".hud-invitation", ".settings-wrap", ".hud-sidebar-toggle", ".hud-sidebar",
   ".hud-chat", "#hud-bl-stack", ".minimap", ".admin-trigger", ".ms-trigger", ".hud-interact-prompt",
 ].join(",");
+const transientPanels = ".toast-stack,.follow-chip,.onboard-callout";
 const compactPopovers = ".hud-floor-menu,.hud-status-menu,.settings-pop";
 const visibleProperties = ["--office-visible-left", "--office-visible-top", "--office-visible-width", "--office-visible-height"];
-const viewportProperties = [...visibleProperties, "--compact-team-top"];
+const viewportProperties = [
+  ...visibleProperties, "--compact-team-top", "--notice-top", "--notice-center", "--notice-width", "--notice-height", "--notice-bottom",
+];
 const playProperties = ["--office-play-left", "--office-play-top", "--office-play-width", "--office-play-height"];
 
 export function visualRect(): PlayRect {
@@ -94,6 +99,7 @@ export function mountCompactViewport(hud: HTMLElement, game: HTMLElement, option
   let applied: PlayRect | null = null;
   const chat = hud.querySelector<HTMLInputElement>(".hud-chat-input");
   const chatHint = chat?.placeholder ?? "";
+  const tools = mountOfficeTools(hud, () => { lock(); schedule(); });
   const notice = document.createElement("p");
   notice.className = "compact-play-warning";
   notice.setAttribute("role","status");
@@ -128,10 +134,10 @@ export function mountCompactViewport(hud: HTMLElement, game: HTMLElement, option
     // open map, Team drawer or anchored menu. Closing the overlay restores
     // the notice without releasing the separate tight/zero-size lock.
     if (!compact || !tight) dismissed = false;
-    const hide = !compact || !tight || overlay || dismissed;
+    const hide = !compact || !tight || overlay || dismissed || !!tools?.open;
     if (hide && document.activeElement === dismiss) focusEye();
     notice.hidden = hide;
-    const desired = compact && (rectWidth(view) <= 0 || rectHeight(view) <= 0 || tight || overlay);
+    const desired = !!tools?.open || compact && (rectWidth(view) <= 0 || rectHeight(view) <= 0 || tight || overlay);
     if (desired !== locked) {
       locked = desired;
       options.onInputLock(locked);
@@ -196,10 +202,21 @@ export function mountCompactViewport(hud: HTMLElement, game: HTMLElement, option
     const hidden = hud.classList.contains("hud-hidden");
     const occupied = Array.from(hud.querySelectorAll<HTMLElement>(hidden ? ".hud-toggle-btn, .hud-interact-prompt" : controls))
       .flatMap(el => {
+        if (el.closest(".office-tools")) return [];
         const r = renderedRect(el);
         return r ? [r] : [];
       });
     const safe = safePlayRect(region,occupied);
+    // Transient notices share the measured play area. They never resize the
+    // camera or cover a primary control. No extra geometry reads on movement.
+    property(hud,"--notice-center",safe ? (safe.left + safe.right) / 2 - region.left : rectWidth(region) / 2);
+    property(hud,"--notice-width",safe ? rectWidth(safe) : 0);
+    property(hud,"--notice-top",safe ? safe.top - region.top + 6 : 0);
+    property(hud,"--notice-height",safe ? rectHeight(safe) : 0);
+    property(hud,"--notice-bottom",safe ? region.bottom - safe.bottom + 6 : 0);
+    const locating = !!hud.querySelector(".follow-chip:not([hidden])");
+    const tooSmall = !safe || !fitsOfficeUpdate(rectWidth(safe), rectHeight(safe), locating);
+    tools?.fitNotices(!hidden && (tooSmall || !!hud.querySelector(".minimap:not(.collapsed)")));
     tight = !safe || rectWidth(safe) < 128 || rectHeight(safe) < 128;
     lock(view);
     placeWarning(region,occupied,safe);
@@ -212,6 +229,9 @@ export function mountCompactViewport(hud: HTMLElement, game: HTMLElement, option
     const compact = compactOffice(rectWidth(view),rectHeight(view));
     hud.classList.toggle("compact-office",compact);
     if (!compact) {
+      tools?.fitCards(false);
+      tools?.fitNotices(false);
+      hud.classList.remove("map-over-invitation");
       if (chat) chat.placeholder = chatHint;
       viewportProperties.forEach(name => hud.style.removeProperty(name));
       tight = false;
@@ -219,8 +239,8 @@ export function mountCompactViewport(hud: HTMLElement, game: HTMLElement, option
       apply(null);
       options.onSettled?.();
       const panels = hud.classList.contains("hud-hidden")
-        ? ".hud-toggle-btn,.hud-interact-prompt,.toast-stack"
-        : controls + "," + compactPopovers + ",.toast-stack";
+        ? ".hud-toggle-btn,.hud-interact-prompt," + transientPanels
+        : controls + "," + compactPopovers + "," + transientPanels;
       options.onLabelObstacles?.(Array.from(hud.querySelectorAll<HTMLElement>(panels))
         .map(renderedRect).filter((r): r is PlayRect => !!r));
       return;
@@ -237,6 +257,23 @@ export function mountCompactViewport(hud: HTMLElement, game: HTMLElement, option
       return r ? [r.bottom] : [];
     }));
     property(hud,"--compact-team-top",Math.max(0,Math.min(rectHeight(region)-44,top-region.top+8)));
+    // The invitation wraps beyond the toolbar on phones. A deliberate Map
+    // expansion owns the full collapse button until the map closes.
+    const map = renderedRect(hud.querySelector<HTMLElement>(".minimap:not(.collapsed)"));
+    const invite = hud.querySelector<HTMLElement>(".hud-invitation:has(> :not([hidden]))");
+    const focused = !!invite?.contains(document.activeElement);
+    const overlap = !!(map && invite && intersectRect(map, invite.getBoundingClientRect()));
+    // Team's “Show invitation” explicitly chose this destination. Keep
+    // focus there even if the previously expanded Map reappears under it.
+    const reveal = overlap && focused;
+    if (!invite || reveal) options.onInvitationPriority?.(reveal);
+    hud.classList.toggle("map-over-invitation", overlap && !reveal);
+    const chatTop = renderedRect(hud.querySelector<HTMLElement>(".hud-chat"))?.top ?? region.bottom;
+    // Preserve room for the full attendance header and an unobscured play
+    // area. An expanded Map may otherwise sit on top of keyboard actions.
+    const narrow = rectWidth(region) < 500;
+    tools?.fitCards(rectWidth(region) < 380 || rectHeight(region) <= 500 ||
+      chatTop - top < (narrow ? 400 : 280) || (narrow && !!map));
     const safe = positionControls(view,region);
     // Even a transient zero-size viewport never gives Phaser negative
     // dimensions or presents an offscreen walking surface as usable.
@@ -245,8 +282,16 @@ export function mountCompactViewport(hud: HTMLElement, game: HTMLElement, option
     // A position-only move need not fire ResizeObserver. Refit after the
     // root's new CSS positions are assigned and measured, before paint.
     options.onSettled?.();
-    // The compact canvas already fits the measured free rectangle.
-    options.onLabelObstacles?.([]);
+    // Permanent controls already sit outside compact play. The tour and
+    // transient notices float inside it and must not cover a name.
+    options.onLabelObstacles?.(Array.from(hud.querySelectorAll<HTMLElement>(transientPanels)).flatMap(el => {
+      const box = renderedRect(el);
+      if (!box || !safe || !intersectRect(box,safe) || el.closest(".office-tools")) return [];
+      return [{
+        left: box.left - safe.left, right: box.right - safe.left,
+        top: box.top - safe.top, bottom: box.bottom - safe.top,
+      }];
+    }));
   }
 
   function schedule() {
@@ -281,7 +326,7 @@ export function mountCompactViewport(hud: HTMLElement, game: HTMLElement, option
     schedule();
   });
   function observeControls() {
-    const current = new Set(Array.from(hud.querySelectorAll<HTMLElement>(controls + "," + compactPopovers + ",.toast-stack")));
+    const current = new Set(Array.from(hud.querySelectorAll<HTMLElement>(controls + "," + compactPopovers + "," + transientPanels + ",.onboard-overlay")));
     for (const el of watched) if (!current.has(el)) {
       resize.unobserve(el);
       watched.delete(el);
@@ -296,7 +341,7 @@ export function mountCompactViewport(hud: HTMLElement, game: HTMLElement, option
     for (const el of current) {
       // Movement never polls DOM. Element box size changes or explicit
       // visibility/open state changes are sufficient for another measurement.
-      mutations.observe(el,{attributes:true,attributeFilter:["class","hidden"]});
+      mutations.observe(el,{attributes:true,attributeFilter:["class","hidden","data-step"]});
     }
   }
   resize.observe(hud);
@@ -335,7 +380,8 @@ export function mountCompactViewport(hud: HTMLElement, game: HTMLElement, option
       hud.removeEventListener("transitionend", panelSettled);
       hud.removeEventListener("animationend", panelSettled);
       options.onLabelObstacles?.([]);
-      hud.classList.remove("compact-office");
+      tools?.destroy();
+      hud.classList.remove("compact-office","map-over-invitation");
       if (chat) chat.placeholder = chatHint;
       viewportProperties.forEach(name => hud.style.removeProperty(name));
       hud.style.removeProperty("--office-chat-height");
