@@ -1,3 +1,4 @@
+import { closePanel, ownPanel } from "./panel-lifetime";
 import { BuildingParseError, type Floor, type TilePos } from "@pixeloffice/shared";
 import { dimension, field, row, selectField } from "./form";
 import { button, element } from "./inspector";
@@ -31,7 +32,7 @@ export function openPlacementDialog(
   dialog.setAttribute("aria-label", config.title);
   const { floor, origin } = config;
   const form = element("form");
-  const cancel = button("Cancel", () => dialog.close());
+  const cancel = button("Cancel", () => closePanel(dialog));
   const status = element("p");
   status.className = "ms-alert";
   status.setAttribute("role", "alert");
@@ -109,7 +110,7 @@ export function openPlacementDialog(
         const placement = config.place!();
         if (method.value === "exact") actions.accept(placement.place({ x: x.valueAsNumber, y: y.valueAsNumber }));
         else {
-          dialog.close();
+          closePanel(dialog);
           actions.aim(placement, (at, drawn) => {
             if (drawn && config.resize) {
               config.resize(drawn);
@@ -123,7 +124,7 @@ export function openPlacementDialog(
           return;
         }
       }
-      dialog.close();
+      closePanel(dialog);
     } catch (error) {
       warn(error);
       status.scrollIntoView({ block: "nearest" });
@@ -131,10 +132,10 @@ export function openPlacementDialog(
   };
   dialog.onkeydown = e => e.stopPropagation();
   dialog.oncancel = e => e.stopPropagation();
-  dialog.onclose = () => { if (!dialog.open) dialog.remove(); };
   function show() {
     if (!dialog.isConnected) parent.append(dialog);
     dialog.showModal();
+    ownPanel(dialog);
     if (dialog.dataset.step === "browse") focusCatalog();
     else focusOptions();
     fields.scrollTop = 0;

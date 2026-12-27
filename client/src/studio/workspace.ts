@@ -1,3 +1,4 @@
+import { closePanel, ownPanel } from "./panel-lifetime";
 import {
   BuildingParseError, LAYOUT_LIMITS, entryFloor, floorById,
   type BuildingValidationError, type Floor, type TilePos,
@@ -531,7 +532,7 @@ export function mountWorkspace(parent: HTMLElement, options: MapStudioOptions): 
     header.className = "ms-floor-row";
     const heading = element("h2", "Add to floor");
     heading.id = "ms-add-heading";
-    header.append(heading, button("Cancel", () => dialog.close()));
+    header.append(heading, button("Cancel", () => closePanel(dialog)));
     dialog.append(header);
     for (const [label, note, symbol, open] of [
       ["Room or area", "Meeting rooms, cabins and shared spaces", "room", openRooms],
@@ -540,7 +541,7 @@ export function mountWorkspace(parent: HTMLElement, options: MapStudioOptions): 
     ] as const) {
       const item = button("", () => {
         if (!dialog.open || placementPanel !== dialog) return;
-        dialog.close();
+        closePanel(dialog);
         configure(open);
       });
       item.innerHTML = icon(symbol);
@@ -549,10 +550,9 @@ export function mountWorkspace(parent: HTMLElement, options: MapStudioOptions): 
     }
     dialog.onkeydown = event => event.stopPropagation();
     dialog.oncancel = event => event.stopPropagation();
-    dialog.onclose = () => {
+    ownPanel(dialog, () => {
       if (placementPanel === dialog) placementPanel = undefined;
-      dialog.remove();
-    };
+    });
     modal.append(dialog);
     dialog.showModal();
   };
@@ -866,7 +866,7 @@ export function mountWorkspace(parent: HTMLElement, options: MapStudioOptions): 
     generation++;
     cancelGesture();
     setMode("select");
-    draftPanel = openDrafts(modal, storage, drafts, publisher, {
+    const opened = openDrafts(modal, storage, drafts, publisher, {
       exportCopy,
       published: note => message(note),
       accept(next, note) {
@@ -877,12 +877,14 @@ export function mountWorkspace(parent: HTMLElement, options: MapStudioOptions): 
         message(note);
       },
       closed(uncertain) {
+        if (draftPanel !== opened) return;
         draftPanel = undefined;
         if (uncertain) interrupted = true;
         if (publisher.unconfirmed) message("Publication unconfirmed. Check the live version in Drafts.", true);
         else if (interrupted) message("Save unconfirmed. Export a copy and check the latest draft before saving again.", true);
       },
     });
+    draftPanel = opened;
   }
   tool("drafts").onclick = manageDrafts;
   tool("drafts").setAttribute("aria-haspopup", "dialog");
@@ -1048,10 +1050,13 @@ export function mountWorkspace(parent: HTMLElement, options: MapStudioOptions): 
   }
 
   function closePanels() {
-    for (const panel of [shortcuts, review, draftPanel, floorPanel, placementPanel]) {
-      if (panel) release(() => panel.close());
+    const children = [shortcuts, review, floorPanel, placementPanel];
+    shortcuts = review = floorPanel = placementPanel = undefined;
+    const currentDrafts = draftPanel;
+    for (const panel of children) {
+      if (panel) release(() => closePanel(panel));
     }
-    placementPanel = undefined;
+    if (currentDrafts) release(currentDrafts.close);
   }
 
   function closeShell() {
