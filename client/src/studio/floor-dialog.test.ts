@@ -21,6 +21,7 @@ afterEach(() => {
   Reflect.deleteProperty(HTMLDialogElement.prototype, "close");
   Reflect.deleteProperty(HTMLElement.prototype, "scrollIntoView");
   document.body.replaceChildren();
+  vi.unstubAllGlobals();
 });
 
 function editor(overBudget = false) {
@@ -38,6 +39,7 @@ function editor(overBudget = false) {
   const doc = new StudioDocument(plan);
   const parent = document.createElement("dialog");
   document.body.append(parent);
+  parent.showModal();
   const apply = vi.fn((next: typeof plan) => doc.apply(next));
   const dialog = openFloors(parent, doc.plan, doc.plan.floors[0], {
     apply, replace: vi.fn(), connect: vi.fn(), inspect: vi.fn(),
@@ -118,4 +120,82 @@ it("previews an aggregate tile budget conflict before Apply rather than allocati
   expect(apply).not.toHaveBeenCalled();
   expect(doc.plan).toBe(before);
   expect(doc.canUndo).toBe(false);
+});
+
+function visibility() {
+  const frames = new Map<number, FrameRequestCallback>();
+  let next = 0;
+  vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => {
+    frames.set(++next, cb);
+    return next;
+  });
+  vi.stubGlobal("cancelAnimationFrame", (id: number) => frames.delete(id));
+  const disconnect = vi.fn();
+  vi.stubGlobal("ResizeObserver", class {
+    observe() {}
+    disconnect = disconnect;
+  });
+  const flush = () => {
+    const callbacks = [...frames.values()];
+    frames.clear();
+    callbacks.forEach(cb => cb(0));
+  };
+  const resize = () => window.dispatchEvent(new Event("resize"));
+  return { frames, disconnect, flush, resize };
+}
+
+it("scrolls only enough to reveal the same Floor control and leaves manual reading alone", () => {
+  const { resize, flush } = visibility();
+  const { dialog, submit, apply, doc } = editor();
+  let height = 480;
+  Object.defineProperties(dialog, {
+    clientWidth: { value: 350 }, clientHeight: { get: () => height },
+  });
+  dialog.getBoundingClientRect = () => new DOMRect(10, 10, 350, height);
+  submit.getBoundingClientRect = () => new DOMRect(12, 296 - dialog.scrollTop, 160, 40);
+  submit.style.outlineWidth = "2px";
+  submit.style.outlineOffset = "2px";
+  submit.focus();
+  resize();
+  flush();
+  expect(dialog.scrollTop).toBe(0);
+  height = 200;
+  resize();
+  flush();
+  expect(dialog.scrollTop).toBe(130);
+  expect(document.activeElement).toBe(submit);
+  dialog.scrollTop = 17;
+  resize();
+  flush();
+  expect(dialog.scrollTop).toBe(17);
+  expect(apply).not.toHaveBeenCalled();
+  expect(doc.dirty || doc.canUndo).toBe(false);
+});
+
+it.each(["close", "remove", "owner", "owner close"] as const)("retires only the old floor watcher on %s", async path => {
+  const { resize, frames, disconnect, flush } = visibility();
+  const { dialog, submit } = editor();
+  submit.focus();
+  resize();
+  expect(frames.size).toBe(1);
+  const pending = [...frames.values()][0];
+  if (path === "owner") dialog.parentElement!.remove();
+  else if (path === "owner close") (dialog.parentElement as HTMLDialogElement).close();
+  else if (path === "remove") dialog.remove();
+  else dialog.close(); // The test double changes open without dispatching close.
+  await Promise.resolve();
+  expect(disconnect).toHaveBeenCalledOnce();
+  expect(frames.size).toBe(0);
+  const next = editor();
+  next.submit.focus();
+  pending(0);
+  expect(document.activeElement).toBe(next.submit);
+  expect(next.dialog.scrollTop).toBe(0);
+  resize();
+  expect(frames.size).toBe(1);
+  flush();
+  next.dialog.dispatchEvent(new Event("close"));
+  expect(disconnect).toHaveBeenCalledTimes(2);
+  resize();
+  expect(frames.size).toBe(0);
 });
