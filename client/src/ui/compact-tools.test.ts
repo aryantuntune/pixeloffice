@@ -55,6 +55,28 @@ describe("Office tools on constrained screens", () => {
     owner.destroy();
   });
 
+  it.each(["Enter", " "])("keeps a held %j from following focus between Tools and Close", key => {
+    const { owner, open, close, attendance, checkout } = mount();
+    attendance.hidden = false;
+    owner.fitCards(true);
+    const keydown = (target: HTMLElement, repeat: boolean) =>
+      target.dispatchEvent(new KeyboardEvent("keydown", { key, repeat, bubbles: true, cancelable: true }));
+
+    open.focus();
+    expect(keydown(open, false)).toBe(true);
+    open.click();
+    expect(document.activeElement).toBe(close);
+    expect(keydown(close, true)).toBe(false);
+    expect(keydown(checkout, true)).toBe(true); // borrowed controls retain their own input policy
+    expect(owner.open).toBe(true);
+    expect(keydown(close, false)).toBe(true);
+    close.click();
+    expect(document.activeElement).toBe(open);
+    expect(keydown(open, true)).toBe(false);
+    expect(owner.open).toBe(false);
+    owner.destroy();
+  });
+
   it("returns focus and restores the same session, order and listeners after a manual close", () => {
     const { owner, root, cards, open, close, checkout, attendance, changed, dialog } = mount();
     attendance.hidden = false;

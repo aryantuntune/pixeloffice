@@ -69,6 +69,13 @@ export function mountOfficeTools(hud: HTMLElement, changed: () => void) {
   latest.textContent = "Latest";
   latest.setAttribute("aria-label", "Show latest office update");
   latest.hidden = true;
+  // Focus moves between Tools and Close. A held key must not activate
+  // the next control, including Close when a focused update expires.
+  for (const button of [trigger, close, latest]) {
+    button.onkeydown = event => {
+      if (event.repeat && (event.key === "Enter" || event.key === " ")) event.preventDefault();
+    };
+  }
   header.append(heading, latest, close);
   const content = document.createElement("div");
   content.className = "office-tools-body";
