@@ -37,6 +37,38 @@ function consoleView() {
 }
 
 describe("unsent fields in one open console", () => {
+  it.each([
+    [400, { error: "Check the live layout for Coffee Area." }],
+    [503, { code: "EVENT_CREATION_PAUSED", error: "Office layout is changing." }],
+  ] as const)("preserves a correctable event draft and focuses a %i rejection", async (status, response) => {
+    const view = consoleView();
+    view.event().type.value = "TEA_BREAK";
+    view.event().title.value = "  午後の休憩  ";
+    view.event().duration.value = "007";
+    view.request.mockResolvedValueOnce(Response.json(response, { status }));
+    view.submit();
+    await vi.waitFor(() => expect(view.status()).toBe(response.error));
+    expect(document.activeElement).toBe(view.modal.querySelector(".admin-status.error"));
+    expect(view.modal.querySelector("fieldset")!.disabled).toBe(false);
+    view.tab("Broadcast");
+    view.tab("Events");
+    const { type, title, duration } = view.event();
+    expect([type.value, title.value, duration.value]).toEqual(["TEA_BREAK", "  午後の休憩  ", "007"]);
+    expect(view.request).toHaveBeenCalledOnce();
+    view.destroy();
+  });
+
+  it("does not make an unknown service failure retryable", async () => {
+    const view = consoleView();
+    view.request.mockResolvedValueOnce(Response.json({ error: "Unconfirmed" }, { status: 503 }));
+    view.submit();
+    await vi.waitFor(() => expect(view.status()).toMatch(/confirmation/));
+    expect(view.modal.querySelector("fieldset")!.disabled).toBe(true);
+    view.submit();
+    expect(view.request).toHaveBeenCalledOnce();
+    view.destroy();
+  });
+
   it("restores raw values across real switches without retaining hidden panels or writing", () => {
     const view = consoleView();
     const { tab, modal, request } = view;

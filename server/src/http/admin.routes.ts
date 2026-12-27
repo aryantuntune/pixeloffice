@@ -15,7 +15,7 @@ import {
 } from "@pixeloffice/shared";
 import { container } from "../container";
 import { createDeploymentReadiness, type DeploymentReadiness } from "../deployment/readiness";
-import { EventCreationPaused, isSocialEventType } from "../events/event.service";
+import { EventCreationPaused, EventVenueUnavailable, isSocialEventType } from "../events/event.service";
 import { bearerToken, createAdminGuard, requireAuth, sessionOf } from "../auth/middleware";
 import { MeetingRequestError } from "../meetings/scheduler";
 
@@ -131,8 +131,10 @@ export function createAdminRouter(
       const event = container.events.createEvent(type, title, durationMinutes, Date.now());
       res.status(201).json({ event });
     } catch (error) {
-      if (!(error instanceof EventCreationPaused)) throw error;
-      res.set("Retry-After", "1").status(503).json({ error: error.message });
+      if (error instanceof EventVenueUnavailable) res.status(400).json({ error: error.message });
+      else if (error instanceof EventCreationPaused) {
+        res.set("Retry-After", "1").status(503).json({ code: "EVENT_CREATION_PAUSED", error: error.message });
+      } else throw error;
     }
   });
 
