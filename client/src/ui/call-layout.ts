@@ -50,7 +50,7 @@ export function mountCallLayout(hud: HTMLElement, dock: HTMLElement, inbox: HTML
   function revealFocus() {
     const target = document.activeElement;
     if (!(target instanceof HTMLElement) || !hud.contains(target) || !target.matches(":focus-visible")) return;
-    const pane = surface.contains(target) ? target.closest<HTMLElement>(".profile-card, .call-invitations") :
+    const pane = surface.contains(target) ? target.closest<HTMLElement>(".profile-card, .call-invitations, .call-playbacks") :
       hud.style.getPropertyValue("--call-team-height") && target.closest<HTMLElement>(".hud-sidebar");
     if (!pane || target === pane) return;
     const view = pane.getBoundingClientRect(), item = target.getBoundingClientRect();
@@ -69,7 +69,7 @@ export function mountCallLayout(hud: HTMLElement, dock: HTMLElement, inbox: HTML
     const opened = surface.classList.contains("profile-open");
     if (!active && !incoming && !opened) {
       limitTeam();
-      surface.classList.remove("with-team", "controls-only", "narrow-strip", "is-stacked", "is-obscured", "split-choices");
+      surface.classList.remove("with-team", "controls-only", "narrow-strip", "is-stacked", "is-obscured", "split-choices", "playback-strip");
       return;
     }
     if (opened && !profile) {
@@ -88,7 +88,7 @@ export function mountCallLayout(hud: HTMLElement, dock: HTMLElement, inbox: HTML
     const compact = !opened && hud.classList.contains("compact-office") && !hud.classList.contains("hud-hidden");
     const drawer = compact ? visible(".hud-sidebar:not(.collapsed)") : undefined;
     surface.classList.toggle("with-team", !!drawer);
-    surface.classList.remove("is-stacked", "controls-only");
+    surface.classList.remove("is-stacked", "controls-only", "playback-strip");
     const bounds = surface.getBoundingClientRect();
     surface.classList.toggle("is-obscured", !bounds.width || !bounds.height);
     if (!bounds.width || !bounds.height) return limitTeam();
@@ -109,17 +109,29 @@ export function mountCallLayout(hud: HTMLElement, dock: HTMLElement, inbox: HTML
     inbox.style.setProperty("--offer-width", rectWidth(offerArea) + "px");
     dock.style.setProperty("--dock-height", limit + "px");
     inbox.style.setProperty("--inbox-height", Math.max(0, rectHeight(offerArea)) + "px");
+    const recovery = dock.querySelector<HTMLElement>(".call-playbacks");
+    const retries = recovery?.querySelectorAll("button").length ?? 0;
     if (compact && active) {
       // On short screens the same mic/camera/Leave controls can sit below
       // a separately scrollable inbox without hiding the Team button.
       const reserve = incoming ? inbox.getBoundingClientRect().height + 4 : 0;
-      if (drawer || narrow || limit < 136 || (reserve && dock.getBoundingClientRect().height + reserve > limit)) {
+      // A second rejection can arrive while the browser still measures
+      // the previous row. Reserve at least one complete 54px row, or the
+      // list's 120px scroll cap for multiple peers.
+      const height = retries > 1 ? 120 : retries ? Math.max(54, recovery!.offsetHeight) : 0;
+      const minimum = height ? 192 + height : 136;
+      if (drawer || narrow || limit < minimum || (reserve && dock.getBoundingClientRect().height + reserve > limit)) {
         // Focus the group before hiding a header tool. A held activation
         // must never land on the microphone, camera or Leave.
         if (dock.contains(document.activeElement) && document.activeElement?.closest(".call-panel-header")) {
           dock.focus({ preventScroll: true });
         }
         surface.classList.add("controls-only");
+        // Retain a complete incoming choice and the existing safety controls.
+        // The smallest docks have room for only one row of actions.
+        if (height && (narrow || limit < 56 + height + (incoming ? 52 : 0))) {
+          surface.classList.add("playback-strip");
+        }
         if (incoming && !room.offerArea) {
           inbox.style.setProperty("--inbox-height", Math.max(0, limit - dock.getBoundingClientRect().height - 4) + "px");
         }
@@ -128,6 +140,7 @@ export function mountCallLayout(hud: HTMLElement, dock: HTMLElement, inbox: HTML
     function stack() {
       const focused = document.activeElement;
       surface.classList.add("is-stacked");
+      if (opened && retries) surface.classList.add("playback-strip");
       // The compact strip hides the header tools. Leave keyboard focus on
       // the profile, never on an invisible toggle or a different action.
       if (opened && focused?.closest(".call-panel-header") && dock.contains(focused)) {

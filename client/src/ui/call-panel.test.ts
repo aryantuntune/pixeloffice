@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
 import type { CallRingS2C, CallStateS2C, PlayerSnapshot, RtcCallKind } from "@pixeloffice/shared";
-import { clearMedia, fakeMedia, FakePeerConnection, settle } from "../rtc/media.fixture";
+import { clearMedia, delayed, fakeMedia, FakePeerConnection, FakeTrack, settle } from "../rtc/media.fixture";
 import { startRingtone, stopRingtone } from "../rtc/call-audio";
 import { mountCallPanel, type CallPanelHandle } from "./call-panel";
 import { mountProfileCard } from "./profile-card";
@@ -70,6 +70,42 @@ describe("explicit call controls", () => {
     panel.destroy();
     root.remove();
     clearMedia();
+  });
+
+  it("retries only local playback and retires it on a new membership in the same session", async () => {
+    start();
+    await settle();
+    const old = FakePeerConnection.instances[0];
+    const track = old.ontrack!;
+    const receive = () => track.call(old as unknown as RTCPeerConnection, { track: new FakeTrack() } as unknown as RTCTrackEvent);
+    const attempt = delayed<void>();
+    const play = vi.mocked(HTMLMediaElement.prototype.play);
+    play.mockRejectedValueOnce(new DOMException("Playback unavailable", "NotAllowedError"))
+      .mockReturnValueOnce(attempt.promise);
+    const calls = [media.capture, media.request, sendInvite, sendAnswer, sendSignal, sendLeave];
+    const counts = calls.map(fn => fn.mock.calls.length);
+    receive();
+    await settle();
+    const retry = by(".call-playback-retry");
+    expect(retry.getAttribute("aria-label")).toBe("Retry playback for Robin");
+    retry.focus();
+    retry.click();
+    receive(); // A track update on this exact stream is not another attempt.
+    expect(play).toHaveBeenCalledTimes(2);
+    expect(calls.map(fn => fn.mock.calls.length)).toEqual(counts);
+    const replacement = state(2, "active");
+    replacement.participants[1].membership = "replacement";
+    panel.handleState(replacement);
+    expect(retry.isConnected).toBe(false);
+    expect(document.activeElement).toBe(by(".call-root"));
+    expect(old.close).toHaveBeenCalledOnce();
+    attempt.reject(new Error("old peer"));
+    receive();
+    await settle();
+    expect(play).toHaveBeenCalledTimes(2);
+    expect(by(".call-playback-retry")).toBeNull();
+    expect(media.capture).toHaveBeenCalledOnce();
+    expect(sendLeave).not.toHaveBeenCalled();
   });
 
   it("keeps the exact Accept button and focus through unrelated additions, revisions and withdrawals", () => {

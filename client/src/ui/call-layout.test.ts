@@ -35,6 +35,53 @@ function prepare() {
 afterEach(() => { document.body.replaceChildren(); vi.unstubAllGlobals(); });
 
 describe("call surface lifecycle", () => {
+  it("fits the same recovery control above the safety buttons or next to them under pressure", () => {
+    const { layout, hud, dock, inbox, visual, tick } = prepare();
+    hud.className = "compact-office";
+    const surface = layout.surface;
+    surface.classList.remove("profile-open");
+    const list = dock.appendChild(document.createElement("div"));
+    list.className = "call-playbacks";
+    vi.spyOn(list, "offsetHeight", "get").mockReturnValue(54);
+    vi.spyOn(dock, "getBoundingClientRect").mockImplementation(() => new DOMRect(0, 0, 320,
+      surface.classList.contains("playback-strip") ? 48 : surface.classList.contains("controls-only") ? 110 : 150));
+    const fit = (height: number) => {
+      visual.height = height;
+      layout.schedule();
+      tick();
+    };
+    fit(166);
+    expect(surface.classList.contains("controls-only")).toBe(false);
+    const retry = list.appendChild(document.createElement("button"));
+    retry.focus();
+    fit(166);
+    expect(surface.classList.contains("controls-only")).toBe(true);
+    expect(surface.classList.contains("playback-strip")).toBe(false);
+    const second = list.appendChild(document.createElement("button"));
+    // The second player is blocked before the first row has been remeasured.
+    fit(166);
+    expect(surface.classList.contains("playback-strip")).toBe(true);
+    expect(document.activeElement).toBe(retry);
+    second.remove();
+    inbox.appendChild(document.createElement("button"));
+    vi.spyOn(inbox, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 310, 85));
+    fit(166);
+    expect(surface.classList.contains("playback-strip")).toBe(true);
+    expect(parseFloat(inbox.style.getPropertyValue("--inbox-height"))).toBeGreaterThanOrEqual(85);
+    expect(document.activeElement).toBe(retry);
+    inbox.replaceChildren();
+    fit(80);
+    expect(surface.classList.contains("playback-strip")).toBe(true);
+    fit(540);
+    expect(surface.classList.contains("playback-strip")).toBe(false);
+    expect(surface.classList.contains("controls-only")).toBe(false);
+    expect(document.activeElement).toBe(retry);
+    retry.remove();
+    fit(166);
+    expect(surface.classList.contains("controls-only")).toBe(false);
+    layout.destroy();
+  });
+
   it("coalesces geometry, follows a reduced visual viewport and retires all its observers", () => {
     const { layout, visual, resize, schedule, cancel, observe, disconnect, bounds, tick } = prepare();
     const invalidate = () => {

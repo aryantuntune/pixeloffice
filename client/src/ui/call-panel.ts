@@ -19,6 +19,7 @@ import { CallSession, type CallActions, type CallSnapshot } from "../rtc/call-se
 import type { CallOffer } from "../rtc/call-offers";
 import "./call-offers.css";
 import { mountCallLayout } from "./call-layout";
+import { mountPeerPlayback } from "./call-playback";
 import { CallManager } from "../rtc/call-manager";
 import { startRingtone, stopRingtone, playJoinTone, playLeaveTone } from "../rtc/call-audio";
 
@@ -46,6 +47,7 @@ interface PeerTile {
   tile: HTMLElement;
   video: HTMLVideoElement;
   caption: HTMLElement;
+  playback?: ReturnType<typeof mountPeerPlayback>;
 }
 
 export function mountCallPanel(parent: HTMLElement, deps: CallPanelDeps): CallPanelHandle {
@@ -66,6 +68,8 @@ export function mountCallPanel(parent: HTMLElement, deps: CallPanelDeps): CallPa
   let ringing = false;
   let call: CallStateS2C | null = null;
   const tiles = new Map<string, PeerTile>();
+  const playback = document.createElement("div");
+  playback.className = "call-playbacks";
   let localStream: MediaStream | null = null;
   let selfVideo: HTMLVideoElement | undefined;
   let dock: ReturnType<typeof createDock> | undefined;
@@ -78,24 +82,23 @@ export function mountCallPanel(parent: HTMLElement, deps: CallPanelDeps): CallPa
     sendSignal: (to, data, stamp) => deps.sendSignal({ to, data, ...stamp }),
     events: {
       onRemoteStream(peerId, stream) {
+        if (!call || destroyed || manager.failedPeer(peerId)) return;
         let entry = tiles.get(peerId);
         if (!entry) {
           entry = createPeerTile(peerId);
           tiles.set(peerId, entry);
         }
         if (entry.video.srcObject !== stream) {
+          entry.playback?.destroy();
           entry.video.srcObject = stream;
-          void entry.video.play().catch(() => {});
+          entry.playback = mountPeerPlayback(entry.video, stream, getPeerName(peerId), {
+            list: playback, dock: root, schedule: layout.schedule,
+          });
         }
         render();
       },
       onRemoteGone(peerId) {
-        const entry = tiles.get(peerId);
-        if (entry) {
-          entry.video.srcObject = null;
-          entry.tile.remove();
-          tiles.delete(peerId);
-        }
+        removePeer(peerId);
         render();
       },
       onLocalStream(stream, _kind) {
@@ -140,17 +143,24 @@ export function mountCallPanel(parent: HTMLElement, deps: CallPanelDeps): CallPa
           if (call) releaseTiles();
           playJoinTone();
         }
-        for (const [id, entry] of tiles) {
+        for (const id of tiles.keys()) {
           if (next.participants.some(p => p.sessionId === id)) continue;
-          entry.video.srcObject = null;
-          entry.tile.remove();
-          tiles.delete(id);
+          removePeer(id);
         }
       }
       call = next;
       render();
     },
   });
+
+  function removePeer(id: string): void {
+    const entry = tiles.get(id);
+    if (!entry) return;
+    entry.playback?.destroy();
+    entry.video.srcObject = null;
+    entry.tile.remove();
+    tiles.delete(id);
+  }
 
   function releaseTiles(): void {
     layout.cancelGesture();
@@ -163,8 +173,7 @@ export function mountCallPanel(parent: HTMLElement, deps: CallPanelDeps): CallPa
     if (selfVideo) selfVideo.srcObject = null;
     selfVideo = undefined;
     localStream = null;
-    for (const entry of tiles.values()) entry.video.srcObject = null;
-    tiles.clear();
+    for (const id of tiles.keys()) removePeer(id);
   }
 
   const hide = () => session.suspend();
@@ -372,6 +381,9 @@ export function mountCallPanel(parent: HTMLElement, deps: CallPanelDeps): CallPa
       grid.appendChild(preview.tile);
     }
 
+    // The audio player and even the entire tile grid can be hidden in a
+    // compact dock. Recovery stays next to the existing safety controls.
+    panel.append(playback);
     const controls = box(panel, "call-controls");
     const mic = button(controls, "call-btn call-btn-mic", () => manager.setMicEnabled(!manager.wantsMic()));
     const camera = video ? button(controls, "call-btn call-btn-cam", () => {
@@ -403,6 +415,7 @@ export function mountCallPanel(parent: HTMLElement, deps: CallPanelDeps): CallPa
           tiles.set(peer.sessionId, entry);
         }
         entry.caption.textContent = manager.failedPeer(peer.sessionId) ? peer.name + " · Disconnected" : peer.name;
+        entry.playback?.rename(peer.name);
         if (entry.tile.parentElement !== grid) grid.insertBefore(entry.tile, preview?.tile ?? null);
       }
       if (selfToggle && preview) {
