@@ -186,6 +186,13 @@ describe("compact viewport session ownership",()=>{
     sessions.push(mountCompactViewport(hud,game,{resizeGame,onInputLock:vi.fn()}));
     const height = () => hud.style.getPropertyValue("--notice-height");
     expect(height()).toBe("281px");
+    // Both the stack and this passive label outlive the main HUD.
+    hud.classList.add("hud-hidden");
+    chip.hidden = true;
+    await vi.waitFor(()=>expect(height()).toBe("426px"));
+    chip.hidden = false;
+    await vi.waitFor(()=>expect(height()).toBe("281px"));
+    hud.classList.remove("hud-hidden");
     chip.hidden = true;
     await vi.waitFor(()=>expect(height()).toBe("426px"));
     chip.hidden = false;

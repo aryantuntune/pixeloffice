@@ -295,7 +295,8 @@ export function mountCompactViewport(hud: HTMLElement, game: HTMLElement, option
       // Refit their desktop positions when it returns them to the HUD.
       if (tools?.open) return;
       const chip = hud.querySelector<HTMLElement>(":scope > .follow-chip:not([hidden])");
-      if (chip && !hidden) {
+      // Hiding the main HUD leaves the follow label and updates visible.
+      if (chip) {
         const box = hud.classList.contains("fold-office-notices") ? chip.getBoundingClientRect() : renderedRect(chip);
         if (box) occupied.push(box);
       }
