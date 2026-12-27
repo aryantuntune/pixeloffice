@@ -81,7 +81,7 @@ import { LiveRoomDirectory } from "./rooms/live-room-directory";
 
 // --- Synchronous, framework-free services (shared by REST + room) ----------
 const meetingRooms: MeetingRooms = new OfficeMeetingRooms(() => layouts.active.building);
-const mockCalendar = new MockCalendarAdapter();
+const mockCalendar = new MockCalendarAdapter(() => Date.now());
 
 // --- Google Calendar: real adapter only when OAuth creds are present --------
 // Mirrors the GreytHR env-gate. When GOOGLE_CLIENT_ID + GOOGLE_CLIENT_SECRET are

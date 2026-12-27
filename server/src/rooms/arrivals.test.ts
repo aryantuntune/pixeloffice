@@ -13,6 +13,31 @@ import { OfficeRoom } from "./office.room";
 
 beforeAll(() => initContainer({}));
 
+it("retires a local invitation on the existing room interval even with no sessions", () => {
+  const room = new OfficeRoom();
+  room.setPatchRate(null);
+  const intervals = vi.spyOn(room.clock, "setInterval");
+  try {
+    room.onCreate();
+    const now = Date.now();
+    const local = container.mockCalendar;
+    const invite = local.createMeeting({ title: "Idle", startsInMinutes: 0, durationMinutes: 1 }, now);
+    expect(intervals).toHaveBeenCalledOnce();
+    const tick = intervals.mock.calls[0][0];
+    const clock = vi.spyOn(Date, "now").mockReturnValue(invite.endTime - 1);
+    tick();
+    expect(local.activeMeetings(now)).toContain(invite);
+    clock.mockReturnValue(invite.endTime);
+    tick();
+    expect(local.activeMeetings(now)).not.toContain(invite);
+  } finally {
+    room.onDispose();
+    room.clock.clear();
+    room.clock.stop();
+    vi.restoreAllMocks();
+  }
+});
+
 const profile = { name: "Example", department: "Design", avatarId: "ruby" };
 const meeting = (roomName: string): MeetingInfo => ({
   id: "test-meeting", title: "Discussion", startTime: Date.now() - 30_000,
@@ -266,8 +291,11 @@ describe("office admission, crossings and explicit seating", () => {
         expect(container.presence.meetingForJoin(client.sessionId, request, invite.endTime - 1)).toEqual(welcome.meeting);
         expect(send).not.toHaveBeenCalledWith(S2C.MEETING_ENDED, expect.anything());
 
+        local.expire(invite.endTime);
         container.presence.tick(invite.endTime);
+        local.expire(invite.endTime + 1);
         container.presence.tick(invite.endTime + 1);
+        container.presence.tick(invite.endTime - 1);
         expect(send.mock.calls.filter(([kind]) => kind === S2C.MEETING_ENDED)).toEqual([
           [S2C.MEETING_ENDED, { meetingId: request.meetingId }],
         ]);
