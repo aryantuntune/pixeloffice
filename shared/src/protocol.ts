@@ -13,6 +13,7 @@ import type {
   PresenceSource,
   PresenceState,
   SocialEvent,
+  SocialEventType,
   ActiveGame,
   WhiteboardElement,
 } from "./types";
@@ -455,6 +456,8 @@ export interface MeetingEndedPayload {
 export interface ToastPayload {
   message: string;
   kind: "info" | "event" | "meeting" | "broadcast";
+  /** Presentation hint for social starts. Older servers send only the message and kind. */
+  eventType?: SocialEventType;
 }
 
 export interface JoinGamePayload {
