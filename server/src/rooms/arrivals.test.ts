@@ -1,7 +1,7 @@
 import { ErrorCode, type Client } from "colyseus";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import {
-  buildDefaultBuilding, FloorNavigation, PresenceState, S2C,
+  buildDefaultBuilding, FloorNavigation, PresenceState, S2C, SOCIAL_EVENT_TYPES,
   type Building, type Floor, type MeetingInfo, type PlayerSnapshot, type TilePos, type WelcomePayload,
 } from "@pixeloffice/shared";
 import { Store } from "../../../client/src/ui/state";
@@ -558,6 +558,27 @@ describe("office admission, crossings and explicit seating", () => {
     expect(mark).not.toHaveBeenCalled();
     expect(room["meetingSlots"].spaceFor(client.sessionId)).toBeUndefined();
     expect(send.mock.calls.map(([type]) => type)).toEqual([S2C.TOAST]);
+  });
+
+  it.each(SOCIAL_EVENT_TYPES)("announces %s once on the event floor and preserves title text", async type => {
+    const local = await join("local");
+    activate({ ...plan, entryFloorId: middle.id });
+    const other = await join("other");
+    expect(local.snap.floorId).toBe(main.id);
+    expect(other.snap.floorId).toBe(middle.id);
+    const before = [{ ...local.snap }, { ...other.snap }];
+    local.send.mockClear();
+    other.send.mockClear();
+
+    const title = "☕ Design <team> & guests!";
+    const event = container.events.createEvent(type, title, 1, Date.now());
+    expect(local.send.mock.calls).toEqual([
+      [S2C.EVENT_CREATED, { event }],
+      [S2C.TOAST, { kind: "event", eventType: type, message: `${title} started — join in the ${event.areaName}!` }],
+    ]);
+    expect(other.send).not.toHaveBeenCalled();
+    expect([local.snap, other.snap]).toEqual(before);
+    expect(event.participantIds).toEqual([]);
   });
 
   it("does not join a full or off-floor event, then accepts the first newly vacant seat", async () => {
