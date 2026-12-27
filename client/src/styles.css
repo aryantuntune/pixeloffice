@@ -4445,6 +4445,12 @@ body.reduced-motion *::after {
   accent-color: var(--accent-2);
   cursor: pointer;
 }
+.settings-bot-note:not(:empty) {
+  margin: -6px 0 12px;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--muted);
+}
 .settings-tour-link {
   background: transparent;
   border: none;

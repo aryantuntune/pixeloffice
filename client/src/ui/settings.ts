@@ -4,7 +4,8 @@
 //   • camera zoom slider (1.0–2.0) → game.setZoom
 //   • reduced-motion toggle → body.reduced-motion class (CSS) + game.setReducedMotion
 //   • hide-NPCs toggle → game.setNpcVisibility + filter roster + minimap dots
-// All three persist in localStorage and are applied on boot. A "Show tour" link
+// Local storage is best effort. The mounted controls own this tab's choices
+// across reconnects and apply them on every boot. A "Show tour" link
 // re-arms the onboarding tour. Pure preferences UI: it stores/forwards intents
 // through callbacks; no presence/meeting business logic lives here.
 // ---------------------------------------------------------------------------
@@ -40,10 +41,10 @@ export interface SettingsCallbacks extends FloorSyncActions {
 }
 
 export interface SettingsHandle {
-  /** Re-apply the persisted values to the game/body (call after each (re)boot
+  /** Re-apply the current values to the game/body (call after each (re)boot
    *  since the game handle is recreated). Does NOT toggle the popover. */
   applyToGame(): void;
-  /** Current persisted values (used to seed minimap/roster NPC filtering). */
+  /** Effective choices, even when storage is unavailable. */
   values(): SettingsValues;
   renderFloorSync(view: Readonly<FloorSyncView>): void;
   fitPopup(): void;
@@ -60,40 +61,32 @@ export function prefersReducedMotion(saved: string | null, system: boolean): boo
   return saved === "1" || (saved !== "0" && system);
 }
 
-function readValues(): SettingsValues {
-  const read = (k: string): string | null => {
-    try {
-      return localStorage.getItem(k);
-    } catch {
-      return null;
-    }
-  };
-  return {
-    zoom: clampZoom(Number(read(ZOOM_KEY) ?? ZOOM_DEFAULT)),
-    reducedMotion: prefersReducedMotion(read(MOTION_KEY), window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false),
-    hideNpcs: read(HIDE_NPC_KEY) === "1",
-  };
-}
-
-function write(key: string, value: string): void {
+/** A missing preference is normal. An unavailable store can lose changes on reload. */
+function read(key: string): string | null | undefined {
   try {
-    localStorage.setItem(key, value);
+    return localStorage.getItem(key);
   } catch {
-    /* private mode — preference just won't persist */
+    return undefined;
   }
 }
 
-/** Read-only accessor used by other widgets (minimap/roster) without mounting. */
-export function readHideNpcs(): boolean {
+function write(key: string, value: string): boolean {
   try {
-    return localStorage.getItem(HIDE_NPC_KEY) === "1";
+    localStorage.setItem(key, value);
+    return true;
   } catch {
     return false;
   }
 }
 
 export function mountSettings(parent: HTMLElement, cb: SettingsCallbacks): SettingsHandle {
-  const state = readValues();
+  const savedBots = read(HIDE_NPC_KEY);
+  const state: SettingsValues = {
+    zoom: clampZoom(Number(read(ZOOM_KEY) ?? ZOOM_DEFAULT)),
+    reducedMotion: prefersReducedMotion(read(MOTION_KEY) ?? null, window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false),
+    hideNpcs: savedBots === "1",
+  };
+  let destroyed = false;
   // Apply the reduced-motion body class immediately on mount so CSS animations
   // are suppressed from the first paint when the user previously opted in.
   document.body.classList.toggle("reduced-motion", state.reducedMotion);
@@ -159,20 +152,34 @@ export function mountSettings(parent: HTMLElement, cb: SettingsCallbacks): Setti
   motionField.append(motionText, motionInput);
 
   // --- Hide NPCs toggle ---------------------------------------------------
-  const npcField = document.createElement("label");
-  npcField.className = "settings-field settings-toggle";
+  const npcField = document.createElement("div");
+  const npcLabel = document.createElement("label");
+  npcLabel.className = "settings-field settings-toggle";
   const npcText = document.createElement("span");
   npcText.className = "settings-label";
   npcText.textContent = "Hide office bots";
   const npcInput = document.createElement("input");
   npcInput.type = "checkbox";
   npcInput.checked = state.hideNpcs;
+  const npcNote = document.createElement("div");
+  npcNote.id = "office-bot-storage";
+  npcNote.className = "settings-bot-note";
+  npcNote.setAttribute("role", "status");
+  function describeStorage(available: boolean) {
+    npcNote.textContent = available ? "" : "Bot visibility may reset on reload.";
+    if (available) npcInput.removeAttribute("aria-describedby");
+    else npcInput.setAttribute("aria-describedby", npcNote.id);
+  }
+  describeStorage(savedBots !== undefined);
   npcInput.addEventListener("change", () => {
+    if (destroyed || !parent.contains(npcInput)) return;
     state.hideNpcs = npcInput.checked;
-    write(HIDE_NPC_KEY, state.hideNpcs ? "1" : "0");
+    const saved = write(HIDE_NPC_KEY, state.hideNpcs ? "1" : "0");
+    describeStorage(saved && savedBots !== undefined);
     cb.onHideNpcs(state.hideNpcs);
   });
-  npcField.append(npcText, npcInput);
+  npcLabel.append(npcText, npcInput);
+  npcField.append(npcLabel, npcNote);
 
   const floor = createFloorSyncControls(cb);
   pop.id = "office-settings";
@@ -300,6 +307,7 @@ export function mountSettings(parent: HTMLElement, cb: SettingsCallbacks): Setti
 
   return {
     applyToGame(): void {
+      if (destroyed) return;
       cb.onZoom(state.zoom);
       cb.onReducedMotion(state.reducedMotion);
       cb.onHideNpcs(state.hideNpcs);
@@ -310,6 +318,7 @@ export function mountSettings(parent: HTMLElement, cb: SettingsCallbacks): Setti
     renderFloorSync: floor.render,
     fitPopup: fit,
     destroy(): void {
+      destroyed = true;
       stopWatching?.();
       document.removeEventListener("click", onOutside, true);
       document.removeEventListener("focusin", onOutside, true);
