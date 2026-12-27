@@ -194,6 +194,45 @@ it.each(["closed", "detached", "retired", "disabled", "inert", "hidden", "transp
   },
 );
 
+it("only scrolls for an action still in the delegated body and owned by this dialog at paint", () => {
+  const { host, view, button, field, resize, bounds, flush, click } = panel();
+  stop!();
+  const body = button.parentElement!;
+  Object.defineProperties(body, {
+    clientWidth: { value: 300 },
+    clientHeight: { value: 130 },
+    clientTop: { value: 1 },
+  });
+  body.getBoundingClientRect = () => bounds(59, 132);
+  button.getBoundingClientRect = () => bounds(179 - body.scrollTop, 30);
+  stop = watchControlVisibility(host, undefined, body);
+  const fit = (height: number) => {
+    view.height = height;
+    resize();
+    flush();
+  };
+  fit(60); // The visible viewport ends where the body starts.
+  expect(body.scrollTop).toBe(0);
+  fit(180);
+  expect(body.scrollTop).toBe(33);
+  expect(host.scrollTop).toBe(0);
+
+  // The same dialog's fixed header and a nested dialog own their focus.
+  host.prepend(field);
+  field.focus();
+  fit(150);
+  const inner = document.createElement("dialog");
+  body.append(inner);
+  inner.open = true;
+  inner.append(button);
+  button.focus();
+  fit(110);
+  expect(body.scrollTop).toBe(33);
+  expect(host.scrollTop).toBe(0);
+  expect(document.activeElement).toBe(button);
+  expect(click).not.toHaveBeenCalled();
+});
+
 it("retires the exact observer and pending frame even if the browser delivers a late callback", () => {
   const { host, box, frames, resize, view, notify, disconnect } = panel();
   box.height = 100;
