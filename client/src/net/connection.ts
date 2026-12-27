@@ -17,7 +17,7 @@
 
 import { Client, ErrorCode, Room } from "colyseus.js";
 import {
-  ROOM_NAME, OFFICE_SESSION_EXPIRED_CLOSE_CODE,
+  ROOM_NAME, OFFICE_SESSION_EXPIRED_CLOSE_CODE, OFFICE_UPDATE_REQUIRED_JOIN_CODE,
   type JoinOptions,
 } from "@pixeloffice/shared";
 
@@ -110,6 +110,7 @@ export class Connection {
   private retrying = false;
   private rejected = false;
   private expired = false;
+  private incompatible = false;
 
   private readonly visible = () => {
     if (document.visibilityState !== "visible" || this.state !== "reconnecting" || this.retrying) return;
@@ -117,6 +118,7 @@ export class Connection {
     void this.tryReconnect();
   };
 
+  get updateRequired(): boolean { return this.incompatible; }
   get authRejected(): boolean { return this.rejected; }
   get sessionExpired(): boolean { return this.expired; }
 
@@ -139,8 +141,9 @@ export class Connection {
     this.closedByUser = false;
     this.rejected = false;
     this.expired = false;
+    this.incompatible = false;
     this.setState("connecting");
-    const room = await this.client.joinOrCreate(ROOM_NAME, this.joinPayload());
+    const room = await this.joinOffice();
     // close() may have been called while the join was in flight; honour it
     // instead of resurrecting a connection the caller already abandoned.
     if (this.closedByUser) {
@@ -240,9 +243,23 @@ export class Connection {
   // Internals
   // -------------------------------------------------------------------------
 
-  private joinPayload(): JoinOptions & { token?: string } {
-    const base = this.joinOptions as JoinOptions;
-    return this.authToken ? { ...base, token: this.authToken } : { ...base };
+  private async joinOffice(): Promise<Room> {
+    // Only a fully compatible build may declare a layout version. Profile
+    // edits and retained sign-in options must never supply that declaration.
+    const { name, department, avatarId } = this.joinOptions!;
+    const options: JoinOptions & { token?: string } = { name, department, avatarId };
+    if (this.authToken) options.token = this.authToken;
+    try {
+      return await this.client.joinOrCreate(ROOM_NAME, options);
+    } catch (error) {
+      // The numeric join error arrives before a generic socket close.
+      // Stop timers and visibility retries before notifying the UI.
+      if (!this.closedByUser && describeJoinError(error).code === OFFICE_UPDATE_REQUIRED_JOIN_CODE) {
+        this.incompatible = true;
+        this.close();
+      }
+      throw error;
+    }
   }
 
   private attachRoomLifecycle(room: Room): void {
@@ -308,7 +325,7 @@ export class Connection {
     if (this.closedByUser || this.retrying || this.room || !this.joinOptions) return;
     this.retrying = true;
     try {
-      const room = await this.client.joinOrCreate(ROOM_NAME, this.joinPayload());
+      const room = await this.joinOffice();
       // close() may have fired while the join awaited — do not resurrect it.
       if (this.closedByUser) {
         try {

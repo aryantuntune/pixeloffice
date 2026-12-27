@@ -68,6 +68,64 @@ describe("connection recovery", () => {
     expect(isRejectedJoin(null)).toBe(false);
   });
 
+  it.each(["initial", "timer", "visibility"])("stops an incompatible %s join before notifying callers", async trigger => {
+    const previous = room("previous");
+    const refused = { code: 4412, message: "untrusted" };
+    const removed = vi.spyOn(document, "removeEventListener");
+    const conn = new Connection({ baseDelayMs: 15 });
+    const offline = vi.fn(), errors = vi.fn();
+    conn.onState(state => {
+      if (state === "offline") offline(conn.updateRequired, conn.authRejected, conn.sessionExpired);
+    });
+    conn.onError(errors);
+    if (trigger !== "initial") {
+      join.mockResolvedValueOnce(previous);
+      await conn.connect(profile, "original");
+      previous.disconnect();
+    }
+    join.mockRejectedValueOnce(refused);
+    if (trigger === "initial") await expect(conn.connect(profile, "original")).rejects.toBe(refused);
+    if (trigger === "visibility") document.dispatchEvent(new Event("visibilitychange"));
+    await vi.advanceTimersByTimeAsync(50);
+    for (let i = 0; i < 5; i++) document.dispatchEvent(new Event("visibilitychange"));
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(isRejectedJoin(refused)).toBe(false);
+    expect(conn.connectionState).toBe("offline");
+    expect(offline.mock.calls).toEqual([[true, false, false]]);
+    expect(errors).not.toHaveBeenCalled();
+    expect(join).toHaveBeenCalledTimes(trigger === "initial" ? 1 : 2);
+    expect(removed).toHaveBeenCalledWith("visibilitychange", expect.any(Function));
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("does not treat a message, close event or a numeric string as an incompatible join", async () => {
+    const first = room("first"), last = room("last");
+    join.mockResolvedValueOnce(first)
+      .mockRejectedValueOnce({ code: "4412", message: "Please refresh the office to continue." })
+      .mockRejectedValueOnce(new Error("4412"))
+      .mockResolvedValueOnce(last);
+    const conn = new Connection({ baseDelayMs: 5 });
+    await conn.connect(profile);
+    first.disconnect(4412);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(join).toHaveBeenCalledTimes(4);
+    expect(conn.updateRequired).toBe(false);
+    expect(conn.sessionId).toBe("last");
+    conn.close();
+  });
+
+  it("does not surface an initial refusal after its owner closed", async () => {
+    const conn = new Connection();
+    let reject!: (reason: unknown) => void;
+    join.mockReturnValueOnce(new Promise((_, no) => { reject = no; }));
+    const attempt = conn.connect(profile);
+    conn.close();
+    reject({ code: 4412 });
+    await expect(attempt).rejects.toMatchObject({ code: 4412 });
+    expect(conn.updateRequired).toBe(false);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it("stops automatic retries and detaches the visibility listener on definitive refusal", async () => {
     const first = room("first");
     join.mockResolvedValueOnce(first).mockRejectedValueOnce({ code: ErrorCode.AUTH_FAILED });
@@ -107,6 +165,21 @@ describe("connection recovery", () => {
     expect(removed).toHaveBeenCalledWith("visibilitychange", expect.any(Function));
   });
 
+  it("does not take a layout version from login or edited profile data", async () => {
+    const first = room("first"), next = room("next");
+    join.mockResolvedValueOnce(first).mockResolvedValueOnce(next);
+    const conn = new Connection({ baseDelayMs: 10 });
+    await conn.connect({ ...profile, liveLayoutVersion: 42 }, "signed");
+    conn.updateJoinProfile({ name: "Changed", liveLayoutVersion: 17 });
+    first.disconnect();
+    await vi.advanceTimersByTimeAsync(50);
+    expect(join.mock.calls).toEqual([
+      ["office", { ...profile, token: "signed" }],
+      ["office", { ...profile, name: "Changed", token: "signed" }],
+    ]);
+    conn.close();
+  });
+
   it("continues transient retries, resends the current profile and ignores obsolete room errors", async () => {
     const first = room("first"), second = room("second");
     join.mockResolvedValueOnce(first).mockRejectedValueOnce(new Error("network"))
@@ -127,7 +200,7 @@ describe("connection recovery", () => {
     expect(second.leave).toHaveBeenCalledOnce();
   });
 
-  it.each(["success", "auth", "network"])("coalesces visibility events and ignores late %s after close", async outcome => {
+  it.each(["success", "auth", "network", "update"])("coalesces visibility events and ignores late %s after close", async outcome => {
     const first = room("first"), late = room("late");
     let resolve!: (result: typeof late) => void;
     let reject!: (reason: unknown) => void;
@@ -141,12 +214,14 @@ describe("connection recovery", () => {
     expect(join).toHaveBeenCalledTimes(2);
     conn.close();
     if (outcome === "success") resolve(late);
+    else if (outcome === "update") reject({ code: 4412 });
     else reject(outcome === "auth" ? { code: ErrorCode.AUTH_FAILED } : new Error("network"));
     await vi.advanceTimersByTimeAsync(10_000);
     expect(conn.connectionState).toBe("offline");
     expect(conn.authRejected).toBe(false);
     expect(error).not.toHaveBeenCalled();
     expect(vi.getTimerCount()).toBe(0);
+    expect(conn.updateRequired).toBe(false);
     expect(late.leave).toHaveBeenCalledTimes(outcome === "success" ? 1 : 0);
   });
 });

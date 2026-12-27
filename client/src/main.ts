@@ -101,6 +101,9 @@ export function bootOffice(): void {
 const gameRoot = document.getElementById("game-root")!;
 const hudRoot = document.getElementById("hud-root")!;
 const loginRoot = document.getElementById("login-root")!;
+// Persistent settings and tour controls must not receive keyboard focus
+// behind sign-in or the update screen. Only a fresh welcome releases them.
+hudRoot.inert = true;
 
 // Bottom-left widget stack. The calendar-connect + attendance cards are
 // independently mounted (and self-hide when their integration is absent), but
@@ -261,12 +264,16 @@ async function start(opts: JoinSubmission): Promise<void> {
     chat.clear();
     floorSync.reset(false);
     teardown();
+    hudRoot.inert = true;
     login.recover(reason, opts.token, linkedHr);
   }
 
   conn.onState(state => {
     if (conn !== activeConn) return;
-    if (state === "offline") return finish(conn.sessionExpired ? "expired" : conn.authRejected ? "rejected" : "interrupted");
+    if (state === "offline") {
+      if (conn.updateRequired) return finish("incompatible");
+      return finish(conn.sessionExpired ? "expired" : conn.authRejected ? "rejected" : "interrupted");
+    }
     if (state === "reconnecting") {
       // No previous presence, actions or game input while waiting for a fresh
       // office. Keep only the local draft and the suspended Studio workspace.
@@ -625,6 +632,7 @@ async function boot(
   floorSync.connected(selfId, token ? welcome.self.userId : undefined, networkCheck(serverHttpBase(), token));
 
   login.hide();
+  hudRoot.inert = false;
 
 }
 
