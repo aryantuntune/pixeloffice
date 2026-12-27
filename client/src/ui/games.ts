@@ -21,6 +21,7 @@ import {
   PONG_PADDLE_2_FACE,
 } from "@pixeloffice/shared";
 import type { Store } from "./state";
+import { PongControls } from "../pong-controls";
 import { PongPaddles } from "../pong-paddles";
 import { PoolControls } from "../pool-controls";
 import type { HudCallbacks } from "./hud";
@@ -218,7 +219,7 @@ interface PongView {
 }
 
 function mountPongView(
-  dialog: HTMLElement,
+  dialog: HTMLDialogElement,
   store: Store,
   callbacks: HudCallbacks,
   leave: () => void,
@@ -275,49 +276,32 @@ function mountPongView(
   let snap: PongState | null = null;
   let snapAt = 0;
   const paddles = new PongPaddles();
-  let lastPongDir: "up" | "down" | "stop" = "stop";
   let rafId: number | null = null;
   let lastStatus: string | null = null;
   let lastScoreStr = "";
 
-  const handleKeyDown = (e: KeyboardEvent) => {
-    if (!currentGame || currentGame.status !== "playing") return;
-    const selfId = store.get().selfId;
-    const isP1 = currentGame.player1?.sessionId === selfId;
-    const isP2 = currentGame.player2?.sessionId === selfId;
-    if (!isP1 && !isP2) return;
-
-    let dir: "up" | "down" | null = null;
-    if (e.key === "ArrowUp" || e.key === "w" || e.key === "W") {
-      dir = "up";
-    } else if (e.key === "ArrowDown" || e.key === "s" || e.key === "S") {
-      dir = "down";
-    }
-
-    if (dir && dir !== lastPongDir) {
-      lastPongDir = dir;
-      callbacks.onGameInput(currentGame.id, { dir }, currentGame.turnId);
-    }
+  const keys = new PongControls((id, dir, turnId) => callbacks.onGameInput(id, { dir }, turnId));
+  const interrupt = () => keys.interrupt();
+  const typing = (target: EventTarget | null) => target instanceof HTMLElement &&
+    (target.isContentEditable || !!target.closest("input, textarea, select, [role=textbox]"));
+  const onKeyDown = (event: KeyboardEvent) => {
+    if (event.defaultPrevented || document.hidden || !document.hasFocus() || !dialog.open ||
+        !dialog.contains(document.activeElement) || dialog.closest("[hidden], [inert], [aria-hidden=true]") ||
+        dialog.checkVisibility?.({ checkOpacity: true, checkVisibilityCSS: true }) === false ||
+        typing(event.target) || typing(document.activeElement)) return;
+    if (keys.press(event)) event.preventDefault();
   };
-
-  const stopPaddle = () => {
-    if (!currentGame || lastPongDir === "stop") return;
-    lastPongDir = "stop";
-    callbacks.onGameInput(currentGame.id, { dir: "stop" }, currentGame.turnId);
+  const onKeyUp = (event: KeyboardEvent) => keys.release(event);
+  const onFocusOut = (event: FocusEvent) => {
+    const next = event.relatedTarget;
+    if (!(next instanceof Node) || !dialog.contains(next) || typing(next)) interrupt();
   };
-  const handleKeyUp = (e: KeyboardEvent) => {
-    if (!currentGame) return;
-    if (
-      ((e.key === "ArrowUp" || e.key === "w" || e.key === "W") && lastPongDir === "up") ||
-      ((e.key === "ArrowDown" || e.key === "s" || e.key === "S") && lastPongDir === "down")
-    ) {
-      stopPaddle();
-    }
-  };
-
-  window.addEventListener("keydown", handleKeyDown);
-  window.addEventListener("keyup", handleKeyUp);
-  window.addEventListener("blur", stopPaddle);
+  const onVisibility = () => { if (document.hidden) interrupt(); };
+  dialog.addEventListener("keydown", onKeyDown);
+  dialog.addEventListener("keyup", onKeyUp);
+  dialog.addEventListener("focusout", onFocusOut);
+  document.addEventListener("visibilitychange", onVisibility);
+  window.addEventListener("blur", interrupt);
 
   const ctx = canvas.getContext("2d");
 
@@ -382,11 +366,10 @@ function mountPongView(
 
   return {
     update(game: ActiveGame) {
-      const fresh = game.status !== "playing" || currentGame?.status !== "playing" || currentGame.turnId !== game.turnId;
+      keys.update(game, store.get().selfId);
       currentGame = game;
       snapAt = performance.now();
       snap = paddles.receive(game, snapAt);
-      if (fresh) lastPongDir = "stop";
       if (snap && game.status === "playing") {
         if (rafId === null) rafId = requestAnimationFrame(draw);
       } else {
@@ -451,9 +434,12 @@ function mountPongView(
         cancelAnimationFrame(rafId);
         rafId = null;
       }
-      window.removeEventListener("keydown", handleKeyDown);
-      window.removeEventListener("keyup", handleKeyUp);
-      window.removeEventListener("blur", stopPaddle);
+      keys.retire();
+      dialog.removeEventListener("keydown", onKeyDown);
+      dialog.removeEventListener("keyup", onKeyUp);
+      dialog.removeEventListener("focusout", onFocusOut);
+      document.removeEventListener("visibilitychange", onVisibility);
+      window.removeEventListener("blur", interrupt);
       header.remove();
       scoreboard.remove();
       content.remove();
