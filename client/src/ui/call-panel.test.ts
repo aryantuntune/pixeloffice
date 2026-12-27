@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
 import type { CallRingS2C, CallStateS2C, PlayerSnapshot, RtcCallKind } from "@pixeloffice/shared";
-import { clearMedia, fakeMedia, FakePeerConnection, settle } from "../rtc/media.fixture";
+import { clearMedia, delayed, fakeMedia, FakePeerConnection, FakeTrack, settle } from "../rtc/media.fixture";
 import { startRingtone, stopRingtone } from "../rtc/call-audio";
 import { mountCallPanel, type CallPanelHandle } from "./call-panel";
 import { mountProfileCard } from "./profile-card";
@@ -619,6 +619,67 @@ describe("explicit call controls", () => {
     expect(sendLeave).toHaveBeenCalledWith({ callId: "live", membership: "active" });
     expect(sendLeave).toHaveBeenCalledOnce();
     expect(root.querySelectorAll(".call-tile")).toHaveLength(0);
+  });
+
+  it("follows the mesh's exact stream and retires its video listeners when a seat is replaced", async () => {
+    media.preferences.set("pixeloffice.camera.enabled", "false");
+    start("video");
+    await settle();
+    const peer = () => by(".call-tile:not(.call-tile-self) .call-video-fallback");
+    const video = root.querySelector("video")!;
+    const old = FakePeerConnection.instances[0], track = old.ontrack!;
+    const receive = (item: FakeTrack) => track.call(old as unknown as RTCPeerConnection,
+      { track: item } as unknown as RTCTrackEvent);
+    const calls = [media.capture, media.request, sendInvite, sendAnswer, sendSignal, sendLeave];
+    const counts = calls.map(fn => fn.mock.calls.length);
+    receive(new FakeTrack());
+    expect(peer().textContent).toBe("No video");
+    const source = video.srcObject;
+    const incoming = new FakeTrack("video");
+    incoming.muted = true;
+    receive(incoming);
+    expect(peer().textContent).toBe("No video");
+    incoming.muted = false;
+    incoming.onunmute!();
+    expect(peer().textContent).toBe("Waiting for video");
+    expect(video.srcObject).toBe(source);
+    expect(HTMLMediaElement.prototype.play).toHaveBeenCalledTimes(2); // Preview and peer.
+    expect(calls.map(fn => fn.mock.calls.length)).toEqual(counts);
+    const next = state(2, "active", 1, "video");
+    next.participants[1].membership = "new-seat";
+    panel.handleState(next);
+    expect(old.close).toHaveBeenCalledOnce();
+    expect(video.srcObject).toBeNull();
+    expect(video.isConnected).toBe(false);
+    incoming.end();
+    receive(new FakeTrack());
+    expect(peer().textContent).toBe("Waiting for media");
+    expect(HTMLMediaElement.prototype.play).toHaveBeenCalledTimes(2);
+    expect(media.capture).toHaveBeenCalledOnce();
+    expect(sendLeave).not.toHaveBeenCalled();
+  });
+
+  it("keeps the preview truthful while the user cancels a delayed local camera", async () => {
+    media.preferences.set("pixeloffice.camera.enabled", "false");
+    start("video");
+    await settle();
+    const camera = by(".call-btn-cam"), label = by(".call-tile-self .call-video-fallback");
+    const gate = delayed<void>(), acquire = media.capture.getMockImplementation()!;
+    media.capture.mockImplementationOnce(async constraints => { await gate.promise; return acquire(constraints); });
+    expect(label.textContent).toBe("Camera off");
+    camera.focus();
+    camera.click();
+    expect(label.textContent).toBe("Starting camera");
+    expect(camera.textContent).toBe("Cancel video");
+    camera.click();
+    expect(label.textContent).toBe("Camera off");
+    gate.resolve();
+    await settle();
+    expect(document.activeElement).toBe(camera);
+    expect(label.textContent).toBe("Camera off");
+    expect(media.capture).toHaveBeenCalledTimes(2);
+    expect(HTMLMediaElement.prototype.play).toHaveBeenCalledOnce();
+    expect(sendLeave).not.toHaveBeenCalled();
   });
 
   it("invalidates profile actions on target changes and binds Add to the actual active kind", () => {
