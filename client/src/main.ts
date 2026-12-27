@@ -92,9 +92,6 @@ import { mountCallPanel, type CallPanelHandle } from "./ui/call-panel";
 import { mountWhiteboard, type WhiteboardHandle } from "./ui/whiteboard";
 
 export function bootOffice(): void {
-  if (typeof Notification !== "undefined" && Notification.permission === "default") {
-    void Notification.requestPermission();
-  }
   document.body.classList.remove("public-route");
   document.body.classList.add("office-route");
 
@@ -244,6 +241,7 @@ async function start(opts: JoinSubmission): Promise<void> {
   // A relogin (after going offline) builds a fresh Connection; close the old one
   // so its retained handlers/room/client do not linger across cycles.
   floorSync.reset();
+  settings?.desktopPopups.disconnect();
   const previous = activeConn;
   activeConn = null;
   previous?.close();
@@ -490,12 +488,12 @@ async function boot(
   // of the next room's session. Missing flags retain legacy discovery; false
   // mounts no DOM, handlers, timer, or requests for that feature.
   const policy = integrationPolicy(welcome.integrations);
-  const ownsIntegrations = () => activeConn === conn && store === localStore &&
+  const ownsWelcome = () => activeConn === conn && store === localStore &&
     conn.connectionState === "online" && conn.sessionId === welcome.self.sessionId;
   integrationWidgets.replace(policy, {
     calendar: () => mountCalendarConnect(bottomLeftStack, {
       fetchBase: serverHttpBase(), sessionId: welcome.self.sessionId, token,
-      offered: policy.googleCalendar, isCurrent: ownsIntegrations,
+      offered: policy.googleCalendar, isCurrent: ownsWelcome,
       onConnected: () => {
         if (returnedFromCalendarConnect && !calendarToastShown) {
           calendarToastShown = true;
@@ -506,7 +504,7 @@ async function boot(
     attendance: onOpenChange => mountAttendance(bottomLeftStack, {
       fetchBase: serverHttpBase(), userId: welcome.self.userId, sessionId: welcome.self.sessionId,
       token, review: attendanceReview, offered: policy.attendance, hrSignInOffered: policy.hrSignIn,
-      isCurrent: ownsIntegrations, onOpenChange,
+      isCurrent: ownsWelcome, onOpenChange,
     }),
   }, open => inputLocks.set("attendance", open));
 
@@ -622,6 +620,7 @@ async function boot(
   // Re-apply persisted settings to the freshly-built game handle every boot
   // (the game is recreated on each WELCOME, so zoom/motion/NPC must be re-pushed).
   settings.applyToGame();
+  settings.desktopPopups.connect(ownsWelcome);
 
   floorSync.connected(selfId, token ? welcome.self.userId : undefined, networkCheck(serverHttpBase(), token));
 
@@ -708,8 +707,9 @@ function registerBridge(conn: Connection): void {
   // emoting player's avatar. No local echo needed — this single path covers
   // self + everyone (presence, not surveillance: ephemeral, nothing stored).
   conn.on<EmoteBroadcastPayload>(S2C.EMOTE, ({ sessionId, emote }) => {
+    if (conn !== activeConn || !store || conn.connectionState !== "online" || conn.sessionId !== selfId) return;
     game?.showEmote(sessionId, emote);
-    const player = store?.get().players.get(sessionId);
+    const player = store.get().players.get(sessionId);
     if (player && sessionId !== selfId) {
       const typeKey = String(emote).toUpperCase();
       const action =
@@ -720,10 +720,7 @@ function registerBridge(conn: Connection): void {
       
       const msg = `${player.name} ${action}`;
       toasts.show(msg, "info");
-      
-      if (typeof Notification !== "undefined" && Notification.permission === "granted") {
-        new Notification("PixelOffice", { body: msg });
-      }
+      settings?.desktopPopups.reaction(msg);
     }
   });
 
@@ -836,6 +833,7 @@ function disposeCallSurfaces(): void {
 
 /** Tear down the per-session game/HUD/store (used on reconnect + on offline). */
 function teardownSession(): void {
+  settings?.desktopPopups.disconnect();
   toasts.clearInvitation();
   compactViewport?.destroy();
   compactViewport = null;
