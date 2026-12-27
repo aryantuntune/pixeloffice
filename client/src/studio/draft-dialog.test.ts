@@ -57,6 +57,61 @@ function setup() {
   return { store, session, actions, open };
 }
 
+it("keeps native values and exposes the distinguishing end of long names in both pickers", async () => {
+  const { open, store } = setup();
+  const prefix = "W".repeat(119);
+  const first = { id: "north", name: prefix + "A", draftRevision: 3, publishedRevision: null, active: false };
+  const second = { ...first, id: "south", name: prefix + "B" };
+  store.overview.mockResolvedValue({ ...overview, maps: [...overview.maps, first, second] });
+  store.history.mockResolvedValue([version, { ...version, name: first.name, revision: 2 },
+    { ...version, name: second.name, revision: 3 }]);
+  open();
+  await idle();
+
+  const [history, plans] = Array.from(document.querySelectorAll("select"));
+  const details = document.querySelectorAll(".ms-choice");
+  expect(details[0].textContent).toBe("");
+  expect(details[1].textContent).toBe("Draft 1 · Live · ID west");
+  const choose = (picker: HTMLSelectElement, index: number) => {
+    picker.focus();
+    picker.selectedIndex = index;
+    picker.dispatchEvent(new Event("change", { bubbles: true }));
+    expect(document.activeElement).toBe(picker);
+  };
+  for (const [i, plan] of [first, second].entries()) {
+    choose(plans, i + 1);
+    const draft = plan.name + " · Draft 3";
+    expect(plans.value).toBe(plan.id);
+    expect(plans.options[plans.selectedIndex].textContent).toBe(draft);
+    expect(details[1].textContent).toBe(draft + " · ID " + plan.id);
+    expect(details[1].firstElementChild?.getAttribute("aria-hidden")).toBe("true");
+    expect(document.querySelector(".ms-plan-id")?.hasAttribute("aria-hidden")).toBe(false);
+
+    choose(history, i + 1);
+    const publication = "Version " + (i + 2) + " · " + plan.name;
+    expect(history.value).toBe(String(i + 1));
+    expect(history.options[history.selectedIndex].textContent).toBe(publication);
+    expect(details[0].textContent).toBe(publication);
+    expect(details[1].textContent).toBe(draft + " · ID " + plan.id);
+  }
+  expect(store.overview).toHaveBeenCalledTimes(1);
+  expect(store.history).toHaveBeenCalledTimes(1);
+  for (const action of [store.draft, store.save, store.restore, store.publish]) expect(action).not.toHaveBeenCalled();
+});
+
+it("clears the prior caption and ID when a refreshed catalogue is empty", async () => {
+  const { open, store } = setup();
+  open();
+  await idle();
+  expect(document.querySelector(".ms-plan-id")?.textContent).toBe("ID west");
+  store.overview.mockResolvedValue({ ...overview, maps: [] });
+  button("Refresh list").click();
+  await idle();
+  expect(button("Open draft").disabled).toBe(true);
+  expect(document.querySelector(".ms-plan-id")).toBeNull();
+  expect(document.querySelector(".ms-choice")?.textContent).toBe("");
+});
+
 it("keeps a single focusable refresh through both catalogue reads and admits a new click after settlement", async () => {
   const { open, store } = setup();
   open();

@@ -33,6 +33,31 @@ function field(label: string, control: HTMLInputElement | HTMLSelectElement) {
   return box;
 }
 
+/** Keep different names with the same prefix distinguishable when
+ * the closed picker clips its label. The heading already shows the
+ * current name in full. Keep the native option as its accessible value. */
+function selectedChoice(select: HTMLSelectElement, withPlanId = false) {
+  const caption = element("p");
+  caption.className = "ms-choice";
+  const show = () => {
+    const option = select.options[select.selectedIndex];
+    const summary = option?.dataset.summary ?? option?.textContent;
+    caption.replaceChildren();
+    if (!option || !summary) return;
+    const label = element("span", summary);
+    label.setAttribute("aria-hidden", "true");
+    caption.append(label);
+    if (withPlanId) {
+      const identity = element("span", "ID " + option.value);
+      identity.className = "ms-plan-id";
+      caption.append(" · ", identity);
+    }
+  };
+  select.addEventListener("change", show);
+  show();
+  return caption;
+}
+
 /** A short-lived view of the server catalogue. Only explicit actions can
  * replace the plan, advance a revision or send any writes. */
 export function openDrafts(
@@ -198,27 +223,28 @@ export function openDrafts(
     const select = element("select");
     for (const plan of overview.maps) {
       const live = overview.activeId === plan.id && overview.activeDraftRevision === plan.draftRevision;
-      const option = new Option(plan.name + " · Draft " + plan.draftRevision + (live ? " · Live" : ""), plan.id);
+      const detail = "Draft " + plan.draftRevision + (live ? " · Live" : "");
+      const option = new Option(plan.name + " · " + detail, plan.id);
+      if (plan.id === doc?.plan.id && plan.name === doc.plan.name) option.dataset.summary = detail;
       option.selected = plan.id === doc?.plan.id;
       select.add(option);
     }
-    const identity = element("p");
-    identity.className = "ms-plan-id";
-    function identify() { identity.textContent = "ID " + select.value; }
-    select.onchange = identify;
-    identify();
     const open = button("Open draft", () => {
       if (doc?.dirty && !confirm("Replace your unsaved edits with this saved draft?")) return;
       void run(() => session.open(select.value, overview.storeId));
     });
     open.disabled = !select.options.length;
-    content.append(group(field("Saved plans", select), open), identity);
+    content.append(group(field("Saved plans", select), open), selectedChoice(select, true));
   }
 
   function history(versions: LayoutPublication[], storeId: string) {
     if (!versions.length || !source?.base?.draftRevision) return;
     const select = element("select");
-    versions.forEach((v, i) => select.add(new Option("Version " + v.revision + " · " + v.name, String(i))));
+    versions.forEach((v, i) => {
+      const option = new Option("Version " + v.revision + " · " + v.name, String(i));
+      if (v.name === doc?.plan.name) option.dataset.summary = "";
+      select.add(option);
+    });
     const restore = button("Restore as draft", () => {
       const version = versions[select.selectedIndex];
       if (!version || !confirm("Replace saved draft " + source.base?.draftRevision +
@@ -227,7 +253,7 @@ export function openDrafts(
       void run(() => session.restore(version, storeId), true);
     });
     restore.dataset.replace = "";
-    versionsPanel.append(group(field("Published versions for this plan", select), restore));
+    versionsPanel.append(group(field("Published versions for this plan", select), restore), selectedChoice(select));
   }
 
   function review(list: StudioOverview) {
