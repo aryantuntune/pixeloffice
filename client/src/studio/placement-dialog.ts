@@ -71,6 +71,16 @@ export function openPlacementDialog(
     split.className = "ms-split";
     split.append(catalog.panel, form);
     dialog.append(split);
+    // Both panes can receive focus on a wide screen. If the layout narrows,
+    // keep the pane the user actually reached, including through ordinary Tab.
+    split.addEventListener("focusin", event => {
+      const target = event.target;
+      if (!dialog.open || !parent.open || dialog.parentElement !== parent ||
+          !(target instanceof HTMLElement) || document.activeElement !== target ||
+          target.closest("dialog") !== dialog) return;
+      if (catalog.panel.contains(target)) dialog.dataset.step = "browse";
+      else if (form.contains(target)) dialog.dataset.step = "options";
+    });
     catalog.browse.onclick = () => {
       dialog.dataset.step = "browse";
       focusCatalog();

@@ -71,6 +71,68 @@ it("does not manually pick a result on repeated, composing or already consumed E
   expect(dialog.dataset.step).toBe("options");
 });
 
+it("tracks the reached pane without changing the selection, field values or focus", () => {
+  const { dialog, search, item, actions } = open();
+  const quantity = dialog.querySelector<HTMLInputElement>("form input:enabled")!;
+  const cancel = dialog.querySelector<HTMLButtonElement>(".ms-floor-row > button")!;
+  quantity.focus();
+  expect(dialog.dataset.step).toBe("options");
+  quantity.value = "2";
+  quantity.dispatchEvent(new Event("input", { bubbles: true }));
+  cancel.focus();
+  expect(dialog.dataset.step).toBe("options");
+  search.focus();
+  expect(dialog.dataset.step).toBe("browse");
+  search.value = "chair";
+  search.dispatchEvent(new Event("input", { bubbles: true }));
+  expect(document.activeElement).toBe(search);
+  const card = dialog.querySelector<HTMLButtonElement>(".ms-shelf button[tabindex='0']")!;
+  expect(card.textContent).toBe(item.textContent);
+  const submit = dialog.querySelector<HTMLButtonElement>("form .ms-primary")!;
+  submit.focus();
+  expect(dialog.dataset.step).toBe("options");
+  expect(document.activeElement).toBe(submit);
+  card.focus();
+  expect(dialog.dataset.step).toBe("browse");
+  expect(document.activeElement).toBe(card);
+  expect(search.value).toBe("chair");
+  expect(quantity.value).toBe("2");
+  expect(actions.aim).not.toHaveBeenCalled();
+  expect(actions.accept).not.toHaveBeenCalled();
+});
+
+it("keeps the chosen stage through header, nested, retired and unrelated focus", () => {
+  const { parent, dialog, search, item, actions } = open();
+  item.click();
+  expect(dialog.dataset.step).toBe("options");
+  const nested = document.createElement("dialog");
+  const other = document.createElement("input");
+  nested.append(other);
+  dialog.querySelector(".ms-library")!.append(nested);
+  nested.showModal();
+  other.focus();
+  search.dispatchEvent(new FocusEvent("focusin", { bubbles: true }));
+  expect(dialog.dataset.step).toBe("options");
+  nested.remove();
+  const sibling = document.createElement("button");
+  parent.append(sibling);
+  sibling.focus();
+  expect(dialog.dataset.step).toBe("options");
+  search.focus();
+  expect(dialog.dataset.step).toBe("browse");
+  item.click();
+  parent.open = false;
+  search.focus();
+  expect(dialog.dataset.step).toBe("options");
+  parent.open = true;
+  sibling.focus();
+  dialog.open = false;
+  search.focus();
+  expect(dialog.dataset.step).toBe("options");
+  expect(actions.aim).not.toHaveBeenCalled();
+  expect(actions.accept).not.toHaveBeenCalled();
+});
+
 it("leaves native Space, selection, editing and other placement forms alone", () => {
   const { parent, item, dialog, actions } = open();
   expect(key(item, { key: " ", repeat: true })).toBe(false);
