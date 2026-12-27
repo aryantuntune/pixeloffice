@@ -78,10 +78,13 @@ export function createMapStudio(parent: HTMLElement, options: MapStudioOptions):
       if (destroyed) return;
       destroyed = true;
       opening = undefined;
-      workspace?.destroy();
+      const retired = workspace;
       workspace = undefined;
       trigger.removeEventListener("click", handle.open);
       trigger.remove();
+      // Internal cleanup can throw or start another editor. This launcher
+      // must already be unreachable in either case.
+      retired?.destroy();
     },
   };
   trigger.addEventListener("click", handle.open);

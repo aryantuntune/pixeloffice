@@ -4,6 +4,9 @@ import { buildDefaultBuilding } from "@pixeloffice/shared";
 import { StudioDocument } from "./document";
 import { addFloor, blankOffice } from "./floor-edits";
 import { mountWorkspace } from "./workspace";
+import * as workspace from "./workspace";
+import { StudioSession } from "./session";
+import { createMapStudio } from "../ui/map-studio";
 import { HttpDraftStore } from "./draft-http";
 import { PlanSurface } from "./surface";
 
@@ -616,4 +619,110 @@ it("keeps publication gated and requires a separate decision after a stored draf
   expect(button("Publish draft 2")).toBeUndefined();
   expect(fetch).not.toHaveBeenCalled();
   expect(studio.dirty).toBe(false);
+});
+
+it.each(["workspace", "surface", "modal", "lock"])("retires the real launcher and editor after a local %s failure", async where => {
+  studio.destroy(); // Replace the shared editor fixture with an actual lazy launcher.
+  const session = new StudioSession();
+  const onOpenChange = vi.fn((open: boolean) => {
+    if (!open && where === "lock") throw new Error("release");
+  });
+  const mount = () => createMapStudio(document.body, {
+    storage: { base: "", token: null }, texture, onOpenChange,
+  });
+  const replace = () => session.welcome({}, "next", true)(mount);
+  const real = workspace.mountWorkspace;
+  vi.spyOn(workspace, "mountWorkspace").mockImplementationOnce((parent, options) => {
+    const instance = real(parent, options);
+    if (where === "workspace") {
+      const destroy = instance.destroy;
+      instance.destroy = () => { destroy(); throw new Error("teardown"); };
+    }
+    return instance;
+  });
+  session.welcome({}, "first", true)(mount);
+  const first = session.current!;
+  const trigger = find<HTMLButtonElement>(".ms-trigger");
+  const unbind = vi.spyOn(trigger, "removeEventListener");
+  trigger.click();
+  await vi.waitFor(() => expect(part("state").textContent).toBe("Live v1"));
+  const dialog = find<HTMLDialogElement>(".ms-shell");
+  if (where === "modal") Object.defineProperty(dialog, "close", { value() { throw new Error("close"); } });
+  const release = PlanSurface.prototype.destroy;
+  const surface = vi.spyOn(PlanSurface.prototype, "destroy").mockImplementationOnce(function (this: PlanSurface) {
+    release.call(this);
+    replace();
+    if (where === "surface") throw new Error("surface");
+  });
+  const recovery = document.createElement("button");
+  document.body.append(recovery);
+  session.disconnect(() => false, vi.fn());
+  recovery.focus();
+  expect(surface).toHaveBeenCalledOnce();
+  expect(onOpenChange.mock.calls).toEqual([[true], [false]]);
+  expect(trigger.isConnected).toBe(false);
+  expect(unbind).toHaveBeenCalledWith("click", first.open);
+  expect(dialog.isConnected).toBe(false);
+  expect(document.querySelectorAll(".ms-trigger")).toHaveLength(1);
+  expect(document.querySelector(".ms-shell")).toBeNull();
+  expect(first.isOpen).toBe(false);
+  expect(first.exportCopy()).toBe("preparation-failed");
+  first.destroy();
+  trigger.click();
+  await vi.dynamicImportSettled();
+  expect(document.activeElement).toBe(recovery);
+  expect(session.current).not.toBe(first);
+  session.current!.open();
+  await vi.waitFor(() => expect(session.current?.isOpen).toBe(true));
+  expect(document.querySelectorAll(".ms-shell")).toHaveLength(1);
+  session.clear();
+});
+
+it("drops a pending lazy open without stealing recovery focus from its replacement", async () => {
+  studio.destroy();
+  const options = { storage: { base: "", token: null }, texture, onOpenChange: vi.fn() };
+  const first = createMapStudio(document.body, options);
+  const old = find<HTMLButtonElement>(".ms-trigger");
+  old.click();
+  expect(old.getAttribute("aria-busy")).toBe("true");
+  first.destroy();
+  const second = createMapStudio(document.body, options);
+  const next = find<HTMLButtonElement>(".ms-trigger");
+  next.focus();
+  await vi.dynamicImportSettled();
+  expect(document.activeElement).toBe(next);
+  expect(old.isConnected).toBe(false);
+  expect(document.querySelectorAll(".ms-trigger")).toHaveLength(1);
+  expect(document.querySelector(".ms-shell")).toBeNull();
+  expect(options.onOpenChange).not.toHaveBeenCalled();
+  second.destroy();
+});
+
+it("detaches a broken modal during suspension and reopens only on request", async () => {
+  studio.destroy();
+  const session = new StudioSession(), owner = {}, onOpenChange = vi.fn();
+  const mount = () => createMapStudio(document.body, {
+    storage: { base: "", token: null }, texture, onOpenChange,
+  });
+  session.welcome(owner, "one", true)(mount);
+  const launcher = session.current!;
+  launcher.open();
+  await vi.waitFor(() => expect(part("state").textContent).toBe("Live v1"));
+  const modal = find<HTMLDialogElement>(".ms-shell");
+  Object.defineProperty(modal, "close", { configurable: true, value() { throw new Error("close"); } });
+  expect(() => session.suspend()).not.toThrow();
+  expect(modal.isConnected).toBe(false);
+  expect(launcher.isOpen).toBe(false);
+  expect(onOpenChange.mock.calls).toEqual([[true], [false]]);
+  launcher.open();
+  expect(modal.isConnected).toBe(false);
+  session.welcome(owner, "one", true)(mount);
+  expect(modal.isConnected).toBe(false);
+  Reflect.deleteProperty(modal, "close");
+  launcher.open();
+  expect(find(".ms-shell")).toBe(modal);
+  expect(launcher.isOpen).toBe(true);
+  expect(session.current).toBe(launcher);
+  session.clear();
+  expect(modal.isConnected).toBe(false);
 });
