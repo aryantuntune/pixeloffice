@@ -532,6 +532,32 @@ match its own wire notification. Use the separate provider-stub Calendar smoke
 for the integration path; ordinary smoke never treats an external ID or a
 same-title notification as proof of local creation.
 
+### Optional browser checks
+
+After `npm ci`, run these from the repository root. The first command downloads
+the two Playwright engines. Install just Chromium for the default run.
+
+```bash
+npx playwright install --only-shell chromium webkit
+npm run test:browser                     # Chromium
+npm run test:browser -- webkit           # WebKit
+npm run test:browser -- chromium webkit  # both
+```
+
+The runner builds a small in-memory Vite fixture and serves it on an ephemeral
+loopback port. It uses real Floor Manager and Pool controls with synthetic data.
+Hold Enter through Add floor and New office, then release and press again.
+Only the new press should propose a change. The fixture discards all proposals.
+The Pool check tabs to Reposition and tests both it and Keep position at nine
+points, including the bottom edge, with long names and a full late-game tray.
+It sends no game input.
+
+Each result names the engine, viewport and control. A missing engine or resource,
+page error or failed check exits nonzero. An ordinary install, `npm test`, the
+app build and CI never download or launch browsers for this pilot. It does not
+need an office server or account and saves no screenshots. Use original captures
+for visual review. Browser viewport tests do not establish physical touch behavior.
+
 ### Optional PostgreSQL repository tests
 
 The normal test run uses an in-memory repository and a recording database
