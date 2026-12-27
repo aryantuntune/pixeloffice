@@ -2413,6 +2413,27 @@ body.studio-route #hud-root {
   color: #ff8a80;
 }
 
+/* Keep Retry at the same edge as its feedback wraps between attempts. */
+.admin-room-feedback {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  overflow-wrap: anywhere;
+}
+
+.admin-room-feedback .admin-refresh {
+  flex: none;
+  scroll-margin-block: 6px;
+}
+
+.admin-room-feedback .admin-refresh[aria-disabled="true"] {
+  background: var(--panel-2);
+  color: var(--muted);
+  cursor: progress;
+  transform: none;
+}
+
 .admin-users-bar {
   display: flex;
   justify-content: space-between;
