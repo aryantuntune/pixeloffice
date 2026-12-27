@@ -63,6 +63,8 @@ export interface CreateGameOptions {
   /** Legacy geometry may arrive up front. Otherwise defer drawing until the first accepted frame. */
   floor?: DisplayFloor;
   waitForFloor?: boolean;
+  /** Read at scene start in case the preference changed while Phaser booted. */
+  initialReducedMotion?(): boolean;
   onLocalMove(x: number, y: number, dir: Direction, moving: boolean): void;
   onAreaChange?(areaName: string): void; // local player entered a named area ("Hallway" when none)
   onInteractPrompt?(prompt: string | null, gameId?: string): void;
@@ -119,7 +121,10 @@ export function createOfficeGame(opts: CreateGameOptions): Promise<OfficeGameHan
     // + callbacks so init() always receives its data.
     game.events.once(Phaser.Core.Events.READY, () => {
       game.scene.add("office", scene, false);
-      game.scene.start("office", { self: opts.self, cb: callbacks, floor: opts.floor, waitForFloor: opts.waitForFloor });
+      game.scene.start("office", {
+        self: opts.self, cb: callbacks, floor: opts.floor, waitForFloor: opts.waitForFloor,
+        reducedMotion: opts.initialReducedMotion?.(),
+      });
     });
   });
 }

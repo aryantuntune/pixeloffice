@@ -4071,9 +4071,11 @@ body.office-route #game-root {
    animation/transition while keeping the layout and final states intact.
 --------------------------------------------------------------------------- */
 @media (prefers-reduced-motion: reduce) {
-  *,
-  *::before,
-  *::after {
+  /* Only an explicit office choice can opt HUD effects back in. Public,
+     sign-in and Map Studio (including the in-office editor) keep OS rules. */
+  :where(:not(#hud-root.allow-office-motion *), .ms-trigger, .ms-shell, .ms-shell *),
+  :where(:not(#hud-root.allow-office-motion *), .ms-trigger, .ms-shell, .ms-shell *)::before,
+  :where(:not(#hud-root.allow-office-motion *), .ms-trigger, .ms-shell, .ms-shell *)::after {
     animation-duration: 0.001ms !important;
     animation-iteration-count: 1 !important;
     transition-duration: 0.001ms !important;
@@ -4433,6 +4435,13 @@ body.reduced-motion *::after {
 .settings-label {
   font-size: 12px;
   color: var(--text);
+}
+.settings-motion-source {
+  margin-left: auto;
+  margin-right: 6px;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--muted);
 }
 .settings-slider {
   width: 100%;
@@ -5077,7 +5086,7 @@ body.reduced-motion *::after {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .call-ring, .call-panel { animation: none; }
+  :is(.call-ring, .call-panel):not(#hud-root.allow-office-motion *) { animation: none; }
 }
 /* The immersive whiteboard and its connection/unsaved-change notices. */
 .wb-overlay {

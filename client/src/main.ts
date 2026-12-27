@@ -356,12 +356,28 @@ async function boot(
     toast: (m) => toasts.show(m, "info"),
   });
 
+  // Settings belong to this tab and outlive the game handles. Mount before
+  // Phaser so even a legacy welcome draws its first frame with current motion.
+  const preferences = settings ??= mountSettings(hudRoot, {
+    onZoom: (zoom) => game?.setZoom(zoom),
+    onReducedMotion: (on) => game?.setReducedMotion(on),
+    onHideNpcs: (hidden) => {
+      game?.setNpcVisibility(!hidden);
+      hud?.render();
+      minimap?.render();
+      profileCard?.render();
+    },
+    onLocationSync: enabled => floorSync.enable(enabled),
+    onLocationRequest: kind => floorSync.request(kind),
+    onShowTour: () => onboarding?.start(),
+  });
   // Boot the Phaser game (it owns/controls the local avatar).
   const localGame: OfficeGameHandle = await createOfficeGame({
     parent: gameRoot,
     self: welcome.self,
     floor: initial ?? undefined,
     waitForFloor: !initial,
+    initialReducedMotion: () => preferences.values().reducedMotion,
     onLocalMove: (x, y, dir, moving) => {
       if (store !== localStore || activeConn !== conn || conn.connectionState !== "online" ||
           conn.sessionId !== selfId) return;
@@ -591,25 +607,6 @@ async function boot(
   // A legacy single-floor server provides neither field nor a geometry route.
   if (!localStore.get().floor) void floorView.show("welcome");
 
-  // Settings popover + onboarding tour mount ONCE and persist across reconnects
-  // and read the LIVE game handle lazily through the `game` ref,
-  // so a reconnect that rebuilds the game keeps them working.
-  if (!settings) {
-    settings = mountSettings(hudRoot, {
-      onZoom: (zoom) => game?.setZoom(zoom),
-      onReducedMotion: (on) => game?.setReducedMotion(on),
-      onHideNpcs: (hidden) => {
-        game?.setNpcVisibility(!hidden);
-        // Roster + minimap read readHideNpcs() live; re-render to reflect it.
-        hud?.render();
-        minimap?.render();
-        profileCard?.render();
-      },
-      onLocationSync: enabled => floorSync.enable(enabled),
-      onLocationRequest: kind => floorSync.request(kind),
-      onShowTour: () => onboarding?.start(),
-    });
-  }
   if (!onboarding) {
     onboarding = mountOnboarding(hudRoot);
   }
@@ -627,9 +624,9 @@ async function boot(
     onInvitationPriority: defer => minimap?.deferForInvitation(defer),
     onSettled: () => { localHud.fitMenus(); settings?.fitPopup(); onboarding?.fit(); calls.fit(); },
   });
-  // Re-apply persisted settings to the freshly-built game handle every boot
+  // Re-apply current settings to the freshly-built game handle every boot
   // (the game is recreated on each WELCOME, so zoom/motion/NPC must be re-pushed).
-  settings.applyToGame();
+  preferences.applyToGame();
 
   floorSync.connected(selfId, token ? welcome.self.userId : undefined, networkCheck(serverHttpBase(), token));
 

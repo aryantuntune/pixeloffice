@@ -4,7 +4,8 @@
 //   • camera zoom slider (1.0–2.0) → game.setZoom
 //   • reduced-motion toggle → body.reduced-motion class (CSS) + game.setReducedMotion
 //   • hide-NPCs toggle → game.setNpcVisibility + filter roster + minimap dots
-// All three persist in localStorage and are applied on boot. A "Show tour" link
+// Local storage is best effort. The mounted controls own this tab's choices
+// across reconnects and apply them on every boot. A "Show tour" link
 // re-arms the onboarding tour. Pure preferences UI: it stores/forwards intents
 // through callbacks; no presence/meeting business logic lives here.
 // ---------------------------------------------------------------------------
@@ -40,10 +41,10 @@ export interface SettingsCallbacks extends FloorSyncActions {
 }
 
 export interface SettingsHandle {
-  /** Re-apply the persisted values to the game/body (call after each (re)boot
+  /** Re-apply the current values to the game/body (call after each (re)boot
    *  since the game handle is recreated). Does NOT toggle the popover. */
   applyToGame(): void;
-  /** Current persisted values (used to seed minimap/roster NPC filtering). */
+  /** Effective choices, even when storage is unavailable. */
   values(): SettingsValues;
   renderFloorSync(view: Readonly<FloorSyncView>): void;
   fitPopup(): void;
@@ -55,31 +56,25 @@ function clampZoom(z: number): number {
   return Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, z));
 }
 
-/** An explicit preference wins; otherwise the first render follows the OS. */
+/** An explicit preference wins. Missing and invalid values follow the OS. */
 export function prefersReducedMotion(saved: string | null, system: boolean): boolean {
   return saved === "1" || (saved !== "0" && system);
 }
 
-function readValues(): SettingsValues {
-  const read = (k: string): string | null => {
-    try {
-      return localStorage.getItem(k);
-    } catch {
-      return null;
-    }
-  };
-  return {
-    zoom: clampZoom(Number(read(ZOOM_KEY) ?? ZOOM_DEFAULT)),
-    reducedMotion: prefersReducedMotion(read(MOTION_KEY), window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false),
-    hideNpcs: read(HIDE_NPC_KEY) === "1",
-  };
+function read(key: string): string | null {
+  try {
+    return localStorage.getItem(key);
+  } catch {
+    return null;
+  }
 }
 
-function write(key: string, value: string): void {
+function write(key: string, value: string): boolean {
   try {
     localStorage.setItem(key, value);
+    return true;
   } catch {
-    /* private mode — preference just won't persist */
+    return false;
   }
 }
 
@@ -93,10 +88,15 @@ export function readHideNpcs(): boolean {
 }
 
 export function mountSettings(parent: HTMLElement, cb: SettingsCallbacks): SettingsHandle {
-  const state = readValues();
-  // Apply the reduced-motion body class immediately on mount so CSS animations
-  // are suppressed from the first paint when the user previously opted in.
-  document.body.classList.toggle("reduced-motion", state.reducedMotion);
+  const saved = read(MOTION_KEY);
+  let choice: "0" | "1" | null = saved === "0" || saved === "1" ? saved : null;
+  const media = choice === null ? window.matchMedia?.("(prefers-reduced-motion: reduce)") : undefined;
+  const state: SettingsValues = {
+    zoom: clampZoom(Number(read(ZOOM_KEY) ?? ZOOM_DEFAULT)),
+    reducedMotion: prefersReducedMotion(choice, media?.matches ?? false),
+    hideNpcs: read(HIDE_NPC_KEY) === "1",
+  };
+  let destroyed = false;
 
   // Trigger button in the top bar.
   const trigger = document.createElement("button");
@@ -145,18 +145,51 @@ export function mountSettings(parent: HTMLElement, cb: SettingsCallbacks): Setti
   const motionField = document.createElement("label");
   motionField.className = "settings-field settings-toggle";
   const motionText = document.createElement("span");
+  motionText.id = "office-motion-label";
   motionText.className = "settings-label";
   motionText.textContent = "Reduce motion";
+  const source = document.createElement("span");
+  source.id = "office-motion-source";
+  source.className = "settings-motion-source";
   const motionInput = document.createElement("input");
   motionInput.type = "checkbox";
-  motionInput.checked = state.reducedMotion;
-  motionInput.addEventListener("change", () => {
-    state.reducedMotion = motionInput.checked;
-    write(MOTION_KEY, state.reducedMotion ? "1" : "0");
+  motionInput.setAttribute("aria-labelledby", motionText.id);
+  motionInput.setAttribute("aria-describedby", source.id);
+  function renderMotion(persisted = true) {
+    motionInput.checked = state.reducedMotion;
+    source.textContent = choice === null
+      ? (media ? "Follows system" : "Default")
+      : (persisted ? "Office setting" : "This tab only");
     document.body.classList.toggle("reduced-motion", state.reducedMotion);
+    parent.classList.toggle("allow-office-motion", choice === "0");
+  }
+  renderMotion();
+  function systemChanged() {
+    if (destroyed || choice !== null || !media || state.reducedMotion === media.matches) return;
+    state.reducedMotion = media.matches;
+    renderMotion();
+    cb.onReducedMotion(state.reducedMotion);
+  }
+  let stopSystem: (() => void) | undefined;
+  if (choice === null && media) {
+    if (media.addEventListener) {
+      media.addEventListener("change", systemChanged);
+      stopSystem = () => media.removeEventListener("change", systemChanged);
+    } else if (media.addListener) {
+      media.addListener(systemChanged);
+      stopSystem = () => media.removeListener(systemChanged);
+    }
+  }
+  motionInput.addEventListener("change", () => {
+    if (destroyed || !parent.contains(motionInput)) return;
+    state.reducedMotion = motionInput.checked;
+    choice = state.reducedMotion ? "1" : "0";
+    stopSystem?.();
+    stopSystem = undefined;
+    renderMotion(write(MOTION_KEY, choice));
     cb.onReducedMotion(state.reducedMotion);
   });
-  motionField.append(motionText, motionInput);
+  motionField.append(motionText, source, motionInput);
 
   // --- Hide NPCs toggle ---------------------------------------------------
   const npcField = document.createElement("label");
@@ -300,8 +333,9 @@ export function mountSettings(parent: HTMLElement, cb: SettingsCallbacks): Setti
 
   return {
     applyToGame(): void {
-      cb.onZoom(state.zoom);
+      if (destroyed) return;
       cb.onReducedMotion(state.reducedMotion);
+      cb.onZoom(state.zoom);
       cb.onHideNpcs(state.hideNpcs);
     },
     values(): SettingsValues {
@@ -310,6 +344,11 @@ export function mountSettings(parent: HTMLElement, cb: SettingsCallbacks): Setti
     renderFloorSync: floor.render,
     fitPopup: fit,
     destroy(): void {
+      if (destroyed) return;
+      destroyed = true;
+      stopSystem?.();
+      parent.classList.remove("allow-office-motion");
+      document.body.classList.remove("reduced-motion");
       stopWatching?.();
       document.removeEventListener("click", onOutside, true);
       document.removeEventListener("focusin", onOutside, true);
