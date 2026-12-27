@@ -17,7 +17,7 @@ describe("profile calls", () => {
   let root: HTMLElement, profile: ProfileCardHandle, store: Store, shown: CallSnapshot;
   const buttons = () => Array.from(root.querySelectorAll<HTMLButtonElement>(".profile-call-btn"));
   const status = () => root.querySelector<HTMLElement>(".profile-call-status");
-  const send = vi.fn(() => true), lock = vi.fn();
+  const send = vi.fn(() => true), lock = vi.fn(), onWave = vi.fn();
   beforeEach(() => {
     vi.stubGlobal("CSS", { escape: (id: string) => id });
     vi.clearAllMocks();
@@ -29,10 +29,44 @@ describe("profile calls", () => {
     store.upsertPlayer(player("peer"));
     shown = { current: null, available: true, waiting: false };
     profile = mountProfileCard(root, store, {
-      onCall: send, callSnapshot: () => shown, onOpenChange: lock, isNpcHidden: () => false, onWave: vi.fn(),
+      onCall: send, callSnapshot: () => shown, onOpenChange: lock, isNpcHidden: () => false, onWave,
     });
   });
   afterEach(() => { profile.destroy(); root.remove(); vi.unstubAllGlobals(); });
+
+  it.each([".roster-info-btn", ".hud-sidebar-toggle"])("does not re-activate %s while returning from Wave", selector => {
+    profile.open("peer");
+    if (selector === ".hud-sidebar-toggle") root.querySelector(".roster-row")!.remove();
+    const wave = root.querySelector<HTMLButtonElement>(".profile-wave-btn:not(.profile-call-btn)")!;
+    const trigger = root.querySelector<HTMLButtonElement>(selector)!;
+    const enter = (repeat: boolean) => trigger.dispatchEvent(new KeyboardEvent("keydown", {
+      key: "Enter", repeat, bubbles: true, cancelable: true,
+    }));
+    wave.focus();
+    wave.click();
+    expect(document.activeElement).toBe(trigger);
+    expect(enter(true)).toBe(false);
+    expect(enter(false)).toBe(true);
+    trigger.blur();
+    expect(enter(true)).toBe(true);
+    expect(onWave).toHaveBeenCalledOnce();
+  });
+
+  it("distinguishes a public floor wave from a private call and requires deliberate activation", () => {
+    profile.open("peer");
+    const wave = root.querySelector<HTMLButtonElement>(".profile-wave-btn:not(.profile-call-btn)")!;
+    expect(wave.textContent).toContain("Wave to this floor");
+    for (const key of ["Enter", " "]) {
+      const event = new KeyboardEvent("keydown", { key, repeat: true, bubbles: true, cancelable: true });
+      expect(wave.dispatchEvent(event)).toBe(false);
+    }
+    expect(onWave).not.toHaveBeenCalled();
+    wave.click();
+    expect(onWave).toHaveBeenCalledOnce();
+    expect(send).not.toHaveBeenCalled();
+    wave.click();
+    expect(onWave).toHaveBeenCalledOnce();
+  });
 
   it.each(["audio", "video"] as const)("renders live %s pending, membership and withdrawal", kind => {
     profile.open("peer");

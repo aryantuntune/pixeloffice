@@ -17,6 +17,7 @@ import {
 } from "@pixeloffice/shared";
 import type { Store } from "./state";
 import type { CallSnapshot } from "../rtc/call-session";
+import { preventHeldReaction } from "./emote-bar";
 import { areaNameFor } from "../floor-display";
 
 // Avatar swatch colors — mirror the in-game palette order (AVATAR_IDS) so the
@@ -193,9 +194,11 @@ export function mountProfileCard(parent: HTMLElement, store: Store, cb: ProfileC
   }
   const wave = node("button", "profile-wave-btn", card);
   wave.type = "button";
-  wave.textContent = "👋 Wave";
+  wave.textContent = "👋 Wave to this floor";
+  wave.onkeydown = preventHeldReaction;
   wave.onclick = () => {
-    if (selected && visiblePlayer(selected)) cb.onWave();
+    if (destroyed || !selected || !wave.isConnected || wave.closest("[hidden], [inert], .hud-hidden")) return;
+    if (visiblePlayer(selected)) cb.onWave();
     close();
   };
 
@@ -214,10 +217,20 @@ export function mountProfileCard(parent: HTMLElement, store: Store, cb: ProfileC
     return style.visibility !== "hidden" && style.display !== "none";
   }
 
+  // Holding Enter on Wave can continue on the button that regains focus.
+  // Guard only that return target and only while it keeps focus.
+  let waveReturn: HTMLElement | undefined;
+  function clearWaveReturn(): void {
+    waveReturn?.removeEventListener("keydown", preventHeldReaction);
+    waveReturn?.removeEventListener("blur", clearWaveReturn);
+    waveReturn = undefined;
+  }
+
   // Explicit dismissal ends the whole interaction. A roster or floor change
   // retires only the card: Mute and the incoming choices can still be live.
   function close(restoreFrom: HTMLElement | null = owner): void {
     if (!selected) return;
+    const fromWave = document.activeElement === wave;
     const focused = restoreFrom && (restoreFrom.contains(document.activeElement) || document.activeElement === document.body);
     const origin = hud.querySelector<HTMLElement>('.roster-row[data-session="' + CSS.escape(selected) + '"] .roster-info-btn');
     selected = null;
@@ -236,6 +249,12 @@ export function mountProfileCard(parent: HTMLElement, store: Store, cb: ProfileC
       const destination = canFocus(origin) ? origin : canFocus(fallback) ? fallback :
         hud.querySelector<HTMLElement>(".hud-status-pill");
       destination?.focus({ preventScroll: true });
+      if (fromWave && destination && document.activeElement === destination && !destroyed) {
+        clearWaveReturn();
+        waveReturn = destination;
+        destination.addEventListener("keydown", preventHeldReaction);
+        destination.addEventListener("blur", clearWaveReturn);
+      }
     }
     cb.onOpenChange?.(false);
   }
@@ -315,6 +334,7 @@ export function mountProfileCard(parent: HTMLElement, store: Store, cb: ProfileC
     close: () => close(card),
     destroy() {
       destroyed = true;
+      clearWaveReturn();
       close(null);
       card.remove();
     },

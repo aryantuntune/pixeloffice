@@ -79,6 +79,7 @@ import { mountOfficeChat } from "./ui/office-chat";
 import { mountAttendance } from "./ui/attendance";
 import { mountCalendarConnect } from "./ui/calendar-connect";
 import { integrationPolicy, linkedHrForOfficeLogout, OfficeIntegrationWidgets } from "./integrations/office-integrations";
+import { showEmoteFeedback } from "./emote-feedback";
 import { mountEmoteBar, type EmoteBarHandle } from "./ui/emote-bar";
 import { mountProfileCard, type ProfileCardHandle } from "./ui/profile-card";
 import { mountMinimap, type MinimapHandle } from "./ui/minimap";
@@ -217,28 +218,6 @@ function renderFollowChip(): void {
   if (followChip.textContent !== label) followChip.textContent = label;
   followChip.hidden = false;
 }
-
-/** True when a modal/popover/typed field would swallow a 1-4 keypress. */
-function emoteKeysBlocked(): boolean {
-  if (inputLocks.locked) return true;
-  const ae = document.activeElement as HTMLElement | null;
-  if (ae && (ae.tagName === "INPUT" || ae.tagName === "TEXTAREA" || ae.isContentEditable)) {
-    return true;
-  }
-  // Also check overlays that do not use input locks.
-  return !!document.querySelector(
-    ".settings-pop:not([hidden]), .profile-card:not([hidden]), .onboard-overlay:not([hidden])",
-  );
-}
-
-// Global keys-1-4 → emote. Registered ONCE (module scope); defers to the live
-// emoteBar handle and the focus/modal guard above so it never fires while typing.
-window.addEventListener("keydown", (e) => {
-  if (e.key < "1" || e.key > "4") return;
-  if (e.ctrlKey || e.metaKey || e.altKey) return;
-  if (!emoteBar || emoteKeysBlocked()) return;
-  emoteBar.triggerIndex(Number(e.key) - 1);
-});
 
 async function start(opts: JoinSubmission): Promise<void> {
   // A relogin (after going offline) builds a fresh Connection; close the old one
@@ -518,8 +497,11 @@ async function boot(
   // welcome owns the HUD, including when a previous boot finished late.
   chat.ready(text => activeConn === conn && store === localStore &&
     conn.trySend(welcome.self.sessionId, C2S.CHAT, { text }));
+  const sendEmote = (emote: Emote) => activeConn === conn && store === localStore &&
+    conn.trySend(welcome.self.sessionId, C2S.EMOTE, { emote });
   emoteBar = mountEmoteBar(chat.bar, {
-    onEmote: (emote: Emote) => conn.send(C2S.EMOTE, { emote }),
+    onEmote: sendEmote,
+    keysBlocked: () => inputLocks.locked,
   });
 
   // Per-department Excalidraw whiteboard (per session). Opened by walking to a
@@ -551,7 +533,7 @@ async function boot(
       inputLocks.set("profileCard", open);
       calls.fit();
     },
-    onWave: () => conn.send(C2S.EMOTE, { emote: "WAVE" }),
+    onWave: () => sendEmote("WAVE"),
     onCall: calls.invite,
     callSnapshot: calls.snapshot,
     isNpcHidden: () => readHideNpcs(),
@@ -705,24 +687,13 @@ function registerBridge(conn: Connection): void {
   // Emote broadcast (includes the sender): the game pops a bubble over the
   // emoting player's avatar. No local echo needed — this single path covers
   // self + everyone (presence, not surveillance: ephemeral, nothing stored).
-  conn.on<EmoteBroadcastPayload>(S2C.EMOTE, ({ sessionId, emote }) => {
-    game?.showEmote(sessionId, emote);
-    const player = store?.get().players.get(sessionId);
-    if (player && sessionId !== selfId) {
-      const typeKey = String(emote).toUpperCase();
-      const action =
-        typeKey === "WAVE" ? "waved 👋" :
-        typeKey === "THUMB" ? "gave a thumbs up 👍" :
-        typeKey === "COFFEE" ? "wants a coffee break ☕" :
-        typeKey === "HEART" ? "sent a heart ❤️" : "sent an emote";
-      
-      const msg = `${player.name} ${action}`;
-      toasts.show(msg, "info");
-      
-      if (typeof Notification !== "undefined" && Notification.permission === "granted") {
-        new Notification("PixelOffice", { body: msg });
-      }
-    }
+  conn.on<EmoteBroadcastPayload>(S2C.EMOTE, payload => {
+    if (activeConn !== conn || !store || !game ||
+        conn.connectionState !== "online" || conn.sessionId !== selfId) return;
+    const { players, floor } = store.get();
+    const player = players.get(payload.sessionId);
+    if (!player || !onFloor(floor, player)) return;
+    showEmoteFeedback(payload, player.name, selfId, game, toasts);
   });
 
   conn.on<EventCreatedPayload>(S2C.EVENT_CREATED, ({ event }) => {

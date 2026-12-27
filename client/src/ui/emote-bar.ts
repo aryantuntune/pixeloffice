@@ -1,66 +1,74 @@
-// ---------------------------------------------------------------------------
-// Emote bar. Four small emoji buttons docked beside the chat input. Clicking a
-// button (or pressing keys 1-4 — wired globally in main.ts so it can defer to
-// chat-focus/modal state) sends C2S.EMOTE. We never echo locally: the game-side
-// bubble appears when S2C.EMOTE comes back from the server (one code path for
-// self + everyone). No business logic here — it just forwards an explicit user
-// intent through a callback (human-agency rule).
-// ---------------------------------------------------------------------------
-
+// Reactions belong to the current HUD. Buttons share the same deliberate send
+// as the number keys. Only the server's broadcast produces an avatar bubble.
 import { EMOTES, EMOTE_EMOJI, type Emote } from "@pixeloffice/shared";
+import { EMOTE_TEXT } from "../emote-feedback";
 
 export interface EmoteBarCallbacks {
-  /** Send the chosen emote to the server (C2S.EMOTE). */
-  onEmote(emote: Emote): void;
+  /** False when the owning session can no longer send. Never queue a reaction. */
+  onEmote(emote: Emote): boolean;
+  keysBlocked(): boolean;
 }
 
 export interface EmoteBarHandle {
-  /** Trigger the emote at index (0..3) as if its button was clicked. Used by the
-   *  global keys-1-4 handler in main.ts. No-op for an out-of-range index. */
-  triggerIndex(index: number): void;
   destroy(): void;
 }
 
-/** Stable mapping of keys 1-4 → emote, shared with the global key handler. */
-export function emoteForIndex(index: number): Emote | null {
-  return EMOTES[index] ?? null;
+/** Leave the first native click (and Space release) to the browser. */
+export function preventHeldReaction(event: KeyboardEvent): void {
+  if (event.repeat && (event.key === "Enter" || event.key === " ")) event.preventDefault();
+}
+
+function editing(target: EventTarget | null): boolean {
+  return target instanceof HTMLElement && (target.isContentEditable ||
+    !!target.closest("input, textarea, select, [contenteditable]:not([contenteditable=false])"));
 }
 
 export function mountEmoteBar(parent: HTMLElement, cb: EmoteBarCallbacks): EmoteBarHandle {
   const bar = document.createElement("div");
   bar.className = "emote-bar";
+  let destroyed = false;
 
-  const buttons: HTMLButtonElement[] = [];
-  EMOTES.forEach((emote, i) => {
+  const actions = EMOTES.map((emote, i) => {
     const btn = document.createElement("button");
     btn.type = "button";
     btn.className = "emote-btn";
     btn.textContent = EMOTE_EMOJI[emote];
-    btn.title = `${emote.replace("_", " ").toLowerCase()} (press ${i + 1})`;
-    btn.setAttribute("aria-label", `Send ${emote} emote`);
-    btn.addEventListener("click", () => fire(btn, emote));
-    buttons.push(btn);
+    const label = EMOTE_TEXT[emote].label;
+    btn.title = `${label} (press ${i + 1})`;
+    btn.setAttribute("aria-label", `Send reaction to this floor: ${label}`);
+    btn.setAttribute("aria-keyshortcuts", String(i + 1));
+    btn.addEventListener("keydown", preventHeldReaction);
+    const send = () => {
+      if (destroyed || !btn.isConnected || btn.matches(":disabled") ||
+          btn.closest("[hidden], [inert], .hud-hidden")) return;
+      if (!cb.onEmote(emote)) return;
+      // Restart the tiny press animation only for a live send.
+      btn.classList.remove("emote-pop");
+      void btn.offsetWidth;
+      btn.classList.add("emote-pop");
+    };
+    btn.addEventListener("click", send);
     bar.appendChild(btn);
+    return send;
   });
 
-  function fire(btn: HTMLButtonElement, emote: Emote): void {
-    cb.onEmote(emote);
-    // Tiny press feedback (CSS handles the keyframe; reduced-motion disables it).
-    btn.classList.remove("emote-pop");
-    // Reflow so re-adding the class restarts the animation.
-    void btn.offsetWidth;
-    btn.classList.add("emote-pop");
+  function onKey(event: KeyboardEvent): void {
+    if (!/^[1-4]$/.test(event.key) || event.repeat || event.defaultPrevented ||
+        event.altKey || event.ctrlKey || event.metaKey || event.shiftKey ||
+        event.isComposing || event.keyCode === 229) return;
+    if (cb.keysBlocked() || editing(event.target) || editing(document.activeElement)) return;
+    if (document.querySelector(
+      "dialog[open], .settings-pop:not([hidden]), .profile-card:not([hidden]), .onboard-overlay:not([hidden])",
+    )) return;
+    actions[Number(event.key) - 1]?.();
   }
 
   parent.appendChild(bar);
-
+  window.addEventListener("keydown", onKey);
   return {
-    triggerIndex(index: number): void {
-      const emote = emoteForIndex(index);
-      const btn = buttons[index];
-      if (emote && btn) fire(btn, emote);
-    },
     destroy(): void {
+      destroyed = true;
+      window.removeEventListener("keydown", onKey);
       bar.remove();
     },
   };
