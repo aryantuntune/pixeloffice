@@ -8,8 +8,14 @@ export function puzzleAction(layer: HTMLElement, lounge: Area, onOpenChange: (op
   button.type = "button";
   button.className = "puzzle-trigger";
   button.setAttribute("aria-haspopup", "dialog");
-  const label = "Puzzle book · Solo, local";
-  button.textContent = label;
+  const divider = document.createElement("span");
+  divider.className = "puzzle-divider";
+  divider.textContent = " · ";
+  const kind = document.createElement("span");
+  kind.className = "puzzle-kind";
+  kind.textContent = "Solo, local";
+  const showLabel = () => button.replaceChildren("Puzzle book", divider, kind);
+  showLabel();
   let book: PuzzleBook | undefined;
   let retired = false;
 
@@ -21,14 +27,14 @@ export function puzzleAction(layer: HTMLElement, lounge: Area, onOpenChange: (op
       const cancel = () => { cancelled = true; };
       button.addEventListener("blur", cancel);
       button.setAttribute("aria-disabled", "true");
-      button.textContent = "Opening puzzle book…";
+      button.textContent = "Opening…";
       try {
         const { createPuzzleBook } = await import("./puzzle-book");
-        button.textContent = label;
+        showLabel();
         if (cancelled || retired || !button.isConnected || document.activeElement !== button) return;
         book = createPuzzleBook(layer, button, onOpenChange);
       } catch {
-        button.textContent = "Couldn’t open puzzle book · Retry";
+        button.textContent = "Puzzle unavailable · Retry";
         return;
       } finally {
         button.removeEventListener("blur", cancel);
