@@ -593,6 +593,42 @@
 .ms-shell .ms-floors form .ms-return { display: flex; align-items: center; gap: 8px; color: var(--ink); cursor: pointer; }
 .ms-shell .ms-return input { width: 17px; min-height: 0; height: 17px; margin: 0; accent-color: var(--mint); cursor: pointer; }
 .ms-floors [role="alert"]:empty { display: none; }
+
+.ms-desk-plan { margin-bottom: 16px; }
+.ms-shell .ms-desk-plan summary {
+  display: list-item;
+  list-style-position: inside;
+  min-height: 44px;
+  padding: 12px;
+  scroll-margin: 6px;
+}
+/* Native scrolling can return this summary flush with the top of the dialog. */
+.ms-shell .ms-desk-plan summary:focus-visible { outline-offset: -4px; }
+.ms-desk-plan section { padding: 12px 2px; border-bottom: 1px solid var(--rule); }
+.ms-shell .ms-desk-plan h3, .ms-desk-plan dl > div {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 8px;
+}
+.ms-shell .ms-desk-plan h3 {
+  margin: 0;
+  color: var(--ink);
+  font: 640 14px/1.4 var(--po-font);
+  letter-spacing: normal;
+  text-transform: none;
+}
+.ms-desk-plan + form :is(input, select, button) { scroll-margin-block: 6px; }
+.ms-desk-plan section:first-of-type h3 { font-size: 16px; }
+.ms-desk-plan h3 span { flex: none; color: var(--mint); font-variant-numeric: tabular-nums; }
+.ms-shell .ms-desk-plan dl {
+  grid-template-columns: repeat(auto-fit, minmax(min(136px, 100%), 1fr));
+  gap: 3px 24px;
+  margin-top: 6px;
+  font-size: 13px;
+}
+.ms-shell .ms-desk-plan dd { font-size: 13px; }
+.ms-desk-plan section p { color: var(--warn); margin-top: 4px; }
 .ms-floors form .ms-floor-row button { flex: 1; padding-inline: 6px; }
 .ms-floors h3 { margin-top: 20px; }
 .ms-floors .ms-route-list { display: grid; gap: 6px; }
