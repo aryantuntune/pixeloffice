@@ -69,6 +69,85 @@ afterEach(()=>{
   vi.restoreAllMocks();
 });
 
+describe("hiding the office controls", () => {
+  const mount = () => mountSettings(hud, {
+    onZoom: vi.fn(), onReducedMotion: vi.fn(), onHideNpcs: vi.fn(),
+    onShowTour: vi.fn(), onLocationSync: vi.fn(), onLocationRequest: vi.fn(),
+  });
+  const eye = () => hud.querySelector<HTMLButtonElement>(".hud-toggle-btn")!;
+
+  it("moves focus from a disappearing control to Show HUD, including an open Settings panel", () => {
+    const settings = mount();
+    try {
+      const toggle = eye();
+      const gear = hud.querySelector<HTMLButtonElement>('[aria-label="Settings"]')!;
+      const popup = hud.querySelector<HTMLElement>(".settings-pop")!;
+      const bar = child("hud-topbar", () => rect(12, 12, 300, 54));
+      const status = document.createElement("button");
+      bar.append(status);
+      // jsdom does not perform the native focus fixup or keyboard traversal.
+      const css = document.createElement("style");
+      css.textContent = ".hud-hidden :is(.hud-topbar, .settings-pop) { visibility: hidden; }";
+      hud.append(css);
+      for (const target of [status, popup.querySelector("input")!]) {
+        if (target !== status) gear.click();
+        target.focus();
+        expect(document.activeElement).toBe(target);
+        toggle.click();
+        expect(document.activeElement).toBe(toggle);
+        expect(toggle.getAttribute("aria-label")).toBe("Show HUD");
+        expect(toggle.hasAttribute("aria-pressed")).toBe(false);
+        for (const key of ["Enter", " "]) {
+          const press = (repeat: boolean) => new KeyboardEvent("keydown", { key, repeat, cancelable: true, bubbles: true });
+          expect(toggle.dispatchEvent(press(true))).toBe(false);
+          expect(toggle.dispatchEvent(press(false))).toBe(true);
+        }
+        expect(popup.hidden).toBe(true);
+        expect(gear.getAttribute("aria-expanded")).toBe("false");
+        toggle.click();
+        expect(toggle.getAttribute("aria-label")).toBe("Hide HUD");
+        expect(document.activeElement).toBe(toggle);
+      }
+    } finally { settings.destroy(); }
+  });
+
+  it("leaves independent prompts and dialogs alone and ignores a retired toggle after a rebuild", () => {
+    const first = mount();
+    const old = eye();
+    const prompt = document.createElement("button");
+    prompt.className = "hud-interact-prompt";
+    const dialog = document.createElement("dialog");
+    dialog.open = true;
+    const action = document.createElement("button");
+    dialog.append(action);
+    hud.append(prompt, dialog);
+    try {
+      for (const target of [prompt, action]) {
+        target.focus();
+        old.click();
+        expect(document.activeElement).toBe(target);
+        old.click();
+        expect(document.activeElement).toBe(target);
+      }
+      old.click();
+    } finally { first.destroy(); }
+    const rebuilt = mount();
+    try {
+      const toggle = eye();
+      expect(toggle.getAttribute("aria-label")).toBe("Show HUD");
+      old.click();
+      expect(hud.classList.contains("hud-hidden")).toBe(true);
+      hud.setAttribute("inert", "");
+      toggle.click();
+      expect(hud.classList.contains("hud-hidden")).toBe(true);
+      hud.removeAttribute("inert");
+      toggle.click();
+      expect(hud.classList.contains("hud-hidden")).toBe(false);
+      expect(toggle.getAttribute("aria-label")).toBe("Hide HUD");
+    } finally { rebuilt.destroy(); }
+  });
+});
+
 describe("compact viewport session ownership",()=>{
   it("reserves the full chat height for cards and the folded map, including errors and wrapped rows",()=>{
     dimensionsLike(1440,900);
