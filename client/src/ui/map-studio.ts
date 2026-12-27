@@ -1,3 +1,4 @@
+import type { MapDownloadResult } from "../studio/map-download";
 import type { StudioRoom } from "../studio/session";
 import type { Sprite } from "../studio/surface";
 import type { DraftAccessGuard } from "../studio/draft-http";
@@ -5,7 +6,7 @@ import type { DraftAccessGuard } from "../studio/draft-http";
 export interface MapStudioHandle {
   open(): void;
   close(): void;
-  exportCopy(): void;
+  exportCopy(): MapDownloadResult;
   refreshArtwork(): void;
   destroy(): void;
   readonly isOpen: boolean;
@@ -66,7 +67,7 @@ export function createMapStudio(parent: HTMLElement, options: MapStudioOptions):
         trigger.removeAttribute("aria-busy");
       });
     },
-    exportCopy() { workspace?.exportCopy(); },
+    exportCopy() { return workspace?.exportCopy() ?? "preparation-failed"; },
     refreshArtwork() { workspace?.refreshArtwork(); },
     close() {
       opening = undefined;
@@ -77,10 +78,13 @@ export function createMapStudio(parent: HTMLElement, options: MapStudioOptions):
       if (destroyed) return;
       destroyed = true;
       opening = undefined;
-      workspace?.destroy();
+      const retired = workspace;
       workspace = undefined;
       trigger.removeEventListener("click", handle.open);
       trigger.remove();
+      // Internal cleanup can throw or start another editor. This launcher
+      // must already be unreachable in either case.
+      retired?.destroy();
     },
   };
   trigger.addEventListener("click", handle.open);

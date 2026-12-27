@@ -1,4 +1,5 @@
 import type { StudioLauncher } from "../ui/map-studio";
+import type { MapDownloadProblem, MapDownloadResult } from "./map-download";
 
 /** The launcher survives a same-account reconnect. Its admission never does. */
 export interface StudioRoom {
@@ -45,17 +46,40 @@ export class StudioSession {
     };
   }
 
-  disconnect(offerDownload: () => boolean): void {
-    if (this.current?.dirty && offerDownload()) this.current.exportCopy();
-    this.clear();
+  /** Terminal only. Retire this admission before entering any browser prompt.
+   * A reentrant welcome owns its own workspace and pending boot. */
+  disconnect(offer: (retry: boolean) => boolean, notify: (problem: MapDownloadProblem) => void): void {
+    const entry = this.detach();
+    if (!entry) return;
+    const replaced = () => !!(this.owner || this.pending);
+    try {
+      if (!entry.dirty || replaced()) return;
+      for (const retry of [false, true]) {
+        if (!offer(retry) || replaced()) return;
+        let result: MapDownloadResult;
+        try { result = entry.exportCopy(); }
+        catch { result = "activation-uncertain"; }
+        if (result === "requested" || replaced()) return;
+        if (!retry && result === "preparation-failed") continue;
+        notify(result);
+        return;
+      }
+    } catch {
+      // Unavailable browser prompts must not prevent recovery or trigger a download.
+    } finally {
+      try { entry.destroy(); } catch { /* Already detached. Continue terminal teardown. */ }
+    }
   }
 
   clear(): void {
+    this.detach()?.destroy();
+  }
+
+  private detach(): StudioLauncher | undefined {
     this.pending = undefined;
-    if (this.owner) {
-      this.owner.room.current = undefined;
-      this.owner.entry.destroy();
-    }
+    const previous = this.owner;
     this.owner = undefined;
+    if (previous) previous.room.current = undefined;
+    return previous?.entry;
   }
 }
