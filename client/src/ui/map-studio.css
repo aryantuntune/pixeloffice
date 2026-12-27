@@ -581,6 +581,14 @@
 .ms-shell .ms-floors form { display: flex; flex-direction: column; align-items: stretch; gap: 14px; margin-bottom: 0; }
 .ms-shell .ms-floors form label { font: 500 13px/1.35 var(--po-font); }
 .ms-floors form select { display: block; max-width: 100%; width: 100%; margin-top: 6px; }
+/* Limit this to Floor Manager. Placement forms share .ms-floors. A block
+   select with a long selection can widen WebKit's dialog scroll area. */
+.ms-floors:has(> .ms-floor-nav) form select {
+  display: inline-block;
+  vertical-align: top;
+  scroll-margin-block: 6px;
+  text-overflow: ellipsis;
+}
 .ms-shell .ms-floors form p { margin: 0; }
 .ms-shell .ms-floors form .ms-return { display: flex; align-items: center; gap: 8px; color: var(--ink); cursor: pointer; }
 .ms-shell .ms-return input { width: 17px; min-height: 0; height: 17px; margin: 0; accent-color: var(--mint); cursor: pointer; }
