@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
-import { afterEach, describe, expect, it, vi } from "vitest";
-import { type BuildingJSON, type Floor } from "@pixeloffice/shared";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { buildDefaultBuilding, type BuildingJSON, type Floor, type StudioActive } from "@pixeloffice/shared";
 import { compareLayouts } from "./comparison";
-import { renderComparison } from "./comparison-dialog";
+import { StudioDocument } from "./document";
+import { openComparison, renderComparison } from "./comparison-dialog";
 
 // Geometry and highlighting are checked with the real changedTiles in
 // comparison.test.ts. JSDOM exercises real DOM/text/pagination, not pixels.
@@ -23,6 +24,148 @@ function office(): BuildingJSON {
 afterEach(() => {
   vi.restoreAllMocks();
   document.body.replaceChildren();
+});
+
+describe("Compare with live refresh", () => {
+  beforeEach(() => {
+    // jsdom has no modal top layer. Real focus and hit testing run in the browser.
+    Object.defineProperties(HTMLDialogElement.prototype, {
+      showModal: { configurable: true, value(this: HTMLDialogElement) { this.open = true; } },
+      close: { configurable: true, value(this: HTMLDialogElement) {
+        this.open = false;
+        this.dispatchEvent(new Event("close"));
+      } },
+    });
+  });
+  afterEach(() => {
+    Reflect.deleteProperty(HTMLDialogElement.prototype, "showModal");
+    Reflect.deleteProperty(HTMLDialogElement.prototype, "close");
+  });
+
+  function setup() {
+    const parent = document.createElement("dialog");
+    document.body.append(parent);
+    parent.showModal();
+    const building = new StudioDocument(buildDefaultBuilding()).plan;
+    const draft = structuredClone(building);
+    draft.floors[0].name = "Workshop";
+    draft.floors[1].name = "Lounge";
+    const live: StudioActive = { building, revision: 2, draftRevision: 1, id: building.id, name: building.name,
+      storageMode: "memory", storeId: "482df86e-b246-40ab-a7cf-b44598b8f6e6" };
+    const inspect = vi.fn();
+    const queue: { signal: AbortSignal; read: (snapshot: StudioActive) => void; fail: () => void }[] = [];
+    const storage = {
+      active: (signal: AbortSignal) => new Promise<StudioActive>((read, reject) => {
+        queue.push({ signal, read, fail: () => reject(Error("offline")) });
+      }),
+    };
+    function open() {
+      const dialog = openComparison(parent, draft, draft.floors[0].id, { texture: () => null, storage }, inspect);
+      const refresh = dialog.querySelector<HTMLButtonElement>(".ms-review-status button")!;
+      const close = dialog.querySelector<HTMLButtonElement>(".ms-review-header button")!;
+      const ready = () => vi.waitFor(() => expect(dialog.querySelector("[role=status]")?.textContent)
+        .not.toMatch(/Reading/));
+      return { dialog, refresh, close, ready };
+    }
+    return { live, draft, queue, inspect, open, ...open() };
+  }
+
+  it("retains the native action for success, failure and retry without stealing focus from Close", async () => {
+    const { live, draft, queue, refresh, close, dialog, ready } = setup();
+    expect(refresh.disabled).toBe(false);
+    expect(refresh.getAttribute("aria-disabled")).toBe("true");
+    refresh.focus();
+    refresh.click();
+    expect(queue).toHaveLength(1);
+    queue[0].read(live);
+    await ready();
+    expect(document.activeElement).toBe(refresh);
+    expect(refresh.hasAttribute("aria-disabled")).toBe(false);
+    refresh.click();
+    expect(refresh.disabled).toBe(false);
+    expect(refresh.getAttribute("aria-disabled")).toBe("true");
+    queue[1].fail();
+    await ready();
+    expect(dialog.textContent).toContain("Couldn’t compare");
+    expect(document.activeElement).toBe(refresh);
+    refresh.click();
+    close.focus();
+    queue[2].read({ ...live, building: draft });
+    await ready();
+    expect(dialog.textContent).toContain("No layout changes");
+    expect(document.activeElement).toBe(close);
+    expect(dialog.querySelector(".ms-review-status button")).toBe(refresh);
+    expect(refresh.hasAttribute("aria-disabled")).toBe(false);
+    close.click();
+  });
+
+  it("ignores repeated keys and a pointer gesture started busy, even if it ends after settlement", async () => {
+    const { live, queue, refresh, close, ready } = setup();
+    const key = (key: string, repeat = false) => refresh.dispatchEvent(
+      new KeyboardEvent("keydown", { key, repeat, bubbles: true, cancelable: true }));
+    const down = () => refresh.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, cancelable: true }));
+    const pointerClick = () => refresh.dispatchEvent(new MouseEvent("click", { detail: 1, bubbles: true }));
+    refresh.focus();
+    expect(key("Enter")).toBe(false);
+    expect(key(" ")).toBe(false);
+    expect(key("Tab")).toBe(true);
+    expect(down()).toBe(false);
+    queue[0].read(live);
+    await ready();
+    pointerClick();
+    expect(key("Enter", true)).toBe(false);
+    expect(key(" ", true)).toBe(false);
+    expect(queue).toHaveLength(1);
+    expect(key(" ")).toBe(true);
+    refresh.click(); // Native keyboard / assistive activation has no pointer press.
+    refresh.click();
+    expect(queue).toHaveLength(2);
+    queue[1].read(live);
+    await ready();
+    expect(down()).toBe(true);
+    pointerClick();
+    expect(queue).toHaveLength(3);
+    close.click();
+  });
+
+  it("keeps the selected floor on refresh and shows it in the plan only on request", async () => {
+    const { draft, live, dialog, inspect, queue, ready, refresh } = setup();
+    queue[0].read(live);
+    await ready();
+    const selected = () => dialog.querySelector("select")!;
+    selected().value = draft.floors[1].id;
+    selected().dispatchEvent(new Event("change"));
+    const canvas = dialog.querySelector("canvas")!;
+    refresh.click();
+    expect(canvas.width).toBe(0);
+    queue[1].read(live);
+    await ready();
+    expect(selected().value).toBe(draft.floors[1].id);
+    expect(inspect).not.toHaveBeenCalled();
+    dialog.querySelector<HTMLButtonElement>(".ms-review-picker button")!.click();
+    expect(inspect).toHaveBeenCalledOnce();
+    expect(inspect).toHaveBeenCalledWith(draft.floors[1]);
+    expect(dialog.isConnected).toBe(false);
+  });
+
+  it("cancels on close and retires stale callbacks without starting or touching a newer read", async () => {
+    const { queue, refresh, close, dialog, live, open } = setup();
+    close.click();
+    expect(queue[0].signal.aborted).toBe(true);
+    const replacement = open();
+    replacement.refresh.focus();
+    refresh.click();
+    expect(queue).toHaveLength(2);
+    queue[0].read(live);
+    await Promise.resolve();
+    expect(dialog.querySelector("canvas")).toBeNull();
+    expect(replacement.refresh.getAttribute("aria-disabled")).toBe("true");
+    expect(document.activeElement).toBe(replacement.refresh);
+    queue[1].read(live);
+    await replacement.ready();
+    expect(replacement.dialog.textContent).toContain("Live revision 2");
+    replacement.close.click();
+  });
 });
 
 describe("retained item order comparison details", () => {

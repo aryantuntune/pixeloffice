@@ -169,7 +169,24 @@ export function openComparison(parent: HTMLDialogElement, plan: BuildingJSON, fl
   const status = element("span");
   status.setAttribute("role", "status");
   const body = group("body");
-  const refresh = button("Refresh", () => void load());
+  const refresh = element("button", "Refresh");
+  refresh.type = "button";
+  let reading = false;
+  let busyPress = false;
+  const current = () => dialog.open && dialog.isConnected && parent.open;
+
+  // Space and pointer clicks can finish after a read settles. Check the
+  // press as well as the activation. Keyboard and AT clicks stand alone.
+  refresh.onkeydown = event => {
+    if ((reading || event.repeat) && (event.key === "Enter" || event.key === " ")) event.preventDefault();
+  };
+  refresh.addEventListener("pointerdown", event => {
+    busyPress = reading;
+    if (reading && document.activeElement === refresh) event.preventDefault();
+  });
+  refresh.onclick = event => {
+    if (!(event.detail > 0 && busyPress)) void load();
+  };
   dialog.append(group("header", title, close), group("status", status, refresh), body);
   parent.append(dialog);
   dialog.onkeydown = event => event.stopPropagation();
@@ -181,26 +198,31 @@ export function openComparison(parent: HTMLDialogElement, plan: BuildingJSON, fl
   };
 
   async function load() {
+    if (reading || !current()) return;
+    reading = true;
+    refresh.setAttribute("aria-disabled", "true");
     const selected = body.querySelector("select")?.value ?? floorId;
     removePictures(body);
     dialog.scrollTop = 0;
     status.textContent = "Reading the live office…";
-    refresh.disabled = true;
     try {
       const result = await request.run(plan);
-      if (!result || !dialog.open) return;
+      if (!result || !current()) return;
       status.textContent = "Live revision " + result.revision + " → Your draft";
       renderComparison(body, result.changes, selected, options.texture, floor => {
         dialog.close();
         inspect(floor);
       });
     } catch {
-      if (!dialog.open) return;
+      if (!current()) return;
       removePictures(body);
       status.textContent = "Couldn’t compare with the live office.";
       body.append(element("p", "Your draft is unchanged. Check your connection and try again."));
     } finally {
-      refresh.disabled = false;
+      if (current()) {
+        reading = false;
+        refresh.removeAttribute("aria-disabled");
+      }
     }
   }
   dialog.showModal();
