@@ -1,0 +1,23 @@
+export type MapDownloadProblem = "preparation-failed" | "activation-uncertain";
+export type MapDownloadResult = "requested" | MapDownloadProblem;
+
+/** A click requests a copy. The browser alone decides whether a file is saved. */
+export function requestMapDownload(serialize: () => string): MapDownloadResult {
+  let url: string | undefined;
+  let activating = false;
+  try {
+    const link = document.createElement("a");
+    url = URL.createObjectURL(new Blob([serialize()], { type: "application/json" }));
+    link.href = url;
+    link.download = "office-layout.json";
+    activating = true;
+    link.click();
+    return "requested";
+  } catch {
+    // An activation can throw after passing the request to the browser.
+    return activating ? "activation-uncertain" : "preparation-failed";
+  } finally {
+    const allocated = url;
+    if (allocated !== undefined) window.setTimeout(() => URL.revokeObjectURL(allocated), 1500);
+  }
+}

@@ -4,6 +4,7 @@ import {
 } from "@pixeloffice/shared";
 import type { MapStudioHandle, MapStudioOptions } from "../ui/map-studio";
 import { icon, shell } from "./chrome";
+import { requestMapDownload, type MapDownloadResult } from "./map-download";
 import { showShortcuts, workspaceMenus } from "./workspace-controls";
 import { openFurniture } from "./furniture-dialog";
 import { usableSeats } from "./desks";
@@ -836,14 +837,9 @@ export function mountWorkspace(parent: HTMLElement, options: MapStudioOptions): 
     } catch (error) { if (epoch === generation) warn(error); }
   };
   tool("import").onclick = () => { closeMenus(true); upload.click(); };
-  function exportCopy() {
-    if (!doc) return;
-    const link = element("a");
-    const url = URL.createObjectURL(new Blob([doc.export()], { type: "application/json" }));
-    link.href = url;
-    link.download = "office-layout.json";
-    link.click();
-    window.setTimeout(() => URL.revokeObjectURL(url), 1500);
+  function exportCopy(): MapDownloadResult {
+    const current = doc;
+    return current ? requestMapDownload(() => current.export()) : "preparation-failed";
   }
   tool("export").onclick = () => { closeMenus(true); if (!preview) exportCopy(); };
 
