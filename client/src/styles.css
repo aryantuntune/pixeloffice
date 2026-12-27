@@ -5245,6 +5245,11 @@ body.office-route:has(#game-root.compact-play) {
   overflow: visible;
   visibility: visible;
 }
+/* Tools borrows the compact Locate chip. Here the full name can use more rows. */
+#hud-root .office-tools[open] .follow-chip {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
 #hud-root .office-tools[open] #hud-bl-stack :is(.calendar-connect,.attendance-widget) {
   width: 100%;
   max-width: 100%;
