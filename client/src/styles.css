@@ -3502,6 +3502,49 @@ body.studio-route #hud-root {
   }
 }
 
+/* At short landscape heights keep all six rows and the column controls
+   together. The lobby and other games retain their normal flow. */
+@media (orientation: landscape) and (max-height: 540px) {
+  .game-dialog:has(.c4-container:not([hidden])) {
+    /* Even in the scrolling fallback leave room for the Leave button ring. */
+    scroll-padding-block: 6px;
+
+    @media (min-width: 560px) {
+      /* Reserve 34px for the dialog, 14px for the group edges, 42px for
+         controls and 2px for rounding. Keep buttons at least 32px wide
+         and leave 220px for names plus a 12px gutter. */
+      --board-width: min(100% - 232px, (100dvh - 92px) * 7 / 6 + 14px);
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) clamp(282px, var(--board-width), 418px);
+      grid-template-rows: auto auto minmax(max-content, 1fr) auto auto;
+      gap: 6px 12px;
+      padding: 8px;
+      width: 780px;
+      max-width: calc(100vw - 16px);
+      max-height: calc(100dvh - 16px);
+
+      .board-content { display: contents; }
+      .c4-container {
+        grid-area: 1 / 2 / 6 / 3;
+        --c4-inset: 5px;
+        --c4-gap: 5px;
+        padding: 6px;
+        gap: 6px;
+      }
+      .board-scoreboard {
+        grid-template-columns: minmax(0, 1fr);
+        padding: 8px;
+        gap: 4px;
+        text-align: center;
+      }
+      .game-player-badge { justify-content: space-between; gap: 8px; }
+      .game-player-badge.p2 { flex-direction: row-reverse; }
+      .game-score { font-size: 22px; }
+      .game-over-stats { text-wrap: balance; }
+    }
+  }
+}
+
 .game-over-banner {
   display: flex;
   flex-direction: column;
