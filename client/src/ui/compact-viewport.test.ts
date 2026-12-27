@@ -149,6 +149,51 @@ describe("hiding the office controls", () => {
 });
 
 describe("compact viewport session ownership",()=>{
+  it("leaves a settled desktop notice untouched and releases its fit when the last obstacle leaves", async () => {
+    dimensionsLike(1440,900);
+    hud.classList.add("desktop-session");
+    const stack = child("toast-stack has-announcement",()=>rect(520,474,920,774));
+    const inbox = child("call-invitations",()=>rect(525,88,915,468));
+    const onSettled = vi.fn();
+    sessions.push(mountCompactViewport(hud,game,{resizeGame:vi.fn(),onInputLock:vi.fn(),onSettled}));
+    const fitted = ["top","center","width","height","bottom"].map(key => "--notice-"+key);
+    const values = () => fitted.map(key => hud.style.getPropertyValue(key));
+    const previous = values();
+    expect(previous[0]).toBe("474px");
+    const changes = vi.fn();
+    const classes = new MutationObserver(changes);
+    classes.observe(hud, { attributes: true, attributeFilter: ["class"] });
+    const removed = vi.spyOn(hud.style,"removeProperty");
+    const written = vi.spyOn(hud.style,"setProperty");
+    onSettled.mockClear();
+    stack.dispatchEvent(new Event("transitionend",{bubbles:true}));
+    await vi.waitFor(()=>expect(onSettled).toHaveBeenCalled());
+    classes.disconnect();
+    expect(changes).not.toHaveBeenCalled();
+    expect(values()).toEqual(previous);
+    expect(removed.mock.calls.filter(([key])=>fitted.includes(key))).toEqual([]);
+    expect(written.mock.calls.filter(([key])=>fitted.includes(key))).toEqual([]);
+    inbox.remove();
+    await vi.waitFor(()=>expect(values()).toEqual(["","","","",""]));
+  });
+
+  it("fits a desktop announcement above the current follow label without moving the camera", async () => {
+    dimensionsLike(1440,900);
+    child("toast-stack has-announcement",()=>rect(520,474,920,774));
+    child("call-invitations",()=>rect(525,88,915,468));
+    const chip = child("follow-chip",()=>rect(540,761,900,790));
+    const resizeGame = vi.fn();
+    sessions.push(mountCompactViewport(hud,game,{resizeGame,onInputLock:vi.fn()}));
+    const height = () => hud.style.getPropertyValue("--notice-height");
+    expect(height()).toBe("281px");
+    chip.hidden = true;
+    await vi.waitFor(()=>expect(height()).toBe("426px"));
+    chip.hidden = false;
+    await vi.waitFor(()=>expect(height()).toBe("281px"));
+    expect(chip.style.cssText).toBe("");
+    expect(resizeGame).not.toHaveBeenCalled();
+  });
+
   it("places the desktop announcement between a call offer and the dock without moving either one", async () => {
     dimensionsLike(1440,900);
     installBox(hud,()=>rect(0,0,1440,900));

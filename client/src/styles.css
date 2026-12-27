@@ -5348,7 +5348,11 @@ body.office-route:has(#game-root.compact-play) {
 /* On a short screen, keep one scroll area and a visible exit. The existing
    cards and transient notices move here only on an explicit open. */
 #hud-root.fold-office-cards > #hud-bl-stack:not(:has(.attendance-modal-overlay[open])),
-#hud-root.fold-office-notices > :is(.toast-stack,.follow-chip) { display: none; }
+#hud-root.fold-office-notices > .toast-stack,
+#hud-root.compact-office.fold-office-notices > .follow-chip { display: none; }
+/* Keep the desktop label measurable while folded. Losing its box would
+   immediately free the same space and toggle Tools back off. */
+#hud-root:not(.compact-office).fold-office-notices > .follow-chip { visibility: hidden; }
 .office-tools-trigger {
   position: relative;
   width: 44px;

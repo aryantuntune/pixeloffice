@@ -1,5 +1,5 @@
 import { compactMenu, compactOffice, intersectRect, rectHeight, rectWidth, safePlayRect, type PlayRect } from "../office-viewport";
-import { fitsOfficeUpdate, mountOfficeTools } from "./compact-tools";
+import { fitsOfficeUpdate, minimumUpdateSlot, mountOfficeTools } from "./compact-tools";
 
 interface CompactOptions {
   resizeGame(): void;
@@ -19,9 +19,8 @@ const transientPanels = ".toast-stack,.follow-chip,.onboard-callout";
 const announcementObstacles = ".call-root,.call-invitations,.map-retry";
 const compactPopovers = ".hud-floor-menu,.hud-status-menu,.settings-pop";
 const visibleProperties = ["--office-visible-left", "--office-visible-top", "--office-visible-width", "--office-visible-height"];
-const viewportProperties = [
-  ...visibleProperties, "--compact-team-top", "--notice-top", "--notice-center", "--notice-width", "--notice-height", "--notice-bottom",
-];
+const viewportProperties = [...visibleProperties, "--compact-team-top"];
+const noticeProperties = ["--notice-top", "--notice-center", "--notice-width", "--notice-height", "--notice-bottom"];
 const playProperties = ["--office-play-left", "--office-play-top", "--office-play-width", "--office-play-height"];
 
 export function visualRect(): PlayRect {
@@ -279,7 +278,10 @@ export function mountCompactViewport(hud: HTMLElement, game: HTMLElement, option
       ? Array.from(hud.querySelectorAll<HTMLElement>(announcementObstacles)).map(renderedRect).filter((r): r is PlayRect => !!r)
       : [];
     if (desktop) {
+      // Removing and reapplying fitted properties on each measurement
+      // restarts transitions on the observed stack, even at rest.
       if (!obstacles.length) {
+        noticeProperties.forEach(name => hud.style.removeProperty(name));
         tools?.fitNotices(false);
         return;
       }
@@ -289,7 +291,16 @@ export function mountCompactViewport(hud: HTMLElement, game: HTMLElement, option
       const top = region.top + (parseFloat(hud.style.getPropertyValue("--team-top")) || 64);
       const occupied = Array.from(hud.querySelectorAll<HTMLElement>(controls))
         .filter(el => !el.closest(".office-tools")).map(renderedRect).filter((r): r is PlayRect => !!r);
-      safe = safePlayRect({ left: center - 200, right: center + 200, top, bottom: region.bottom }, occupied.concat(obstacles));
+      // The dialog temporarily borrows both the stack and the follow label.
+      // Refit their desktop positions when it returns them to the HUD.
+      if (tools?.open) return;
+      const chip = hud.querySelector<HTMLElement>(":scope > .follow-chip:not([hidden])");
+      if (chip && !hidden) {
+        const box = hud.classList.contains("fold-office-notices") ? chip.getBoundingClientRect() : renderedRect(chip);
+        if (box) occupied.push(box);
+      }
+      safe = safePlayRect({ left: center - 200, right: center + 200, top, bottom: region.bottom },
+        occupied.concat(obstacles), minimumUpdateSlot);
     } else if (safe && obstacles.length) {
       safe = safePlayRect(safe, obstacles);
     }
@@ -326,7 +337,9 @@ export function mountCompactViewport(hud: HTMLElement, game: HTMLElement, option
     hud.classList.toggle("compact-office",compact);
     if (!compact) {
       tools?.fitCards(false);
-      hud.classList.remove("map-over-invitation");
+      // An unconditional remove also mutates an unchanged class attribute,
+      // which our HUD observer would schedule as another full layout.
+      hud.classList.toggle("map-over-invitation",false);
       if (chat) chat.placeholder = chatHint;
       viewportProperties.forEach(name => hud.style.removeProperty(name));
       tight = false;
@@ -534,7 +547,7 @@ export function mountCompactViewport(hud: HTMLElement, game: HTMLElement, option
       tools?.destroy();
       hud.classList.remove("compact-office","map-over-invitation");
       if (chat) chat.placeholder = chatHint;
-      viewportProperties.forEach(name => hud.style.removeProperty(name));
+      [...viewportProperties, ...noticeProperties].forEach(name => hud.style.removeProperty(name));
       hud.style.removeProperty("--office-chat-height");
       notice.remove();
       if (locked) options.onInputLock(false);
