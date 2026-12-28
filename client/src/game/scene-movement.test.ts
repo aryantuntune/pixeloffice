@@ -6,18 +6,7 @@ import { TILE } from "./constants";
 // Exercise the actual OfficeScene input/collision/remote update methods with
 // only the rendering clock, keyboard state and drawing surfaces substituted.
 // A real Chromium/Colyseus fixture separately checks the transport and pixels.
-vi.mock("phaser", () => ({
-  default: {
-    Scene: class {},
-    Input: { Keyboard: {
-      JustDown: (key: { justDown: boolean }) => {
-        const value = key.justDown;
-        key.justDown = false;
-        return value;
-      },
-    } },
-  },
-}));
+vi.mock("phaser", () => ({ default: { Scene: class {} } }));
 import { OfficeScene } from "./scene";
 
 class Visual {
@@ -87,12 +76,13 @@ function fixture() {
     onAreaChange: vi.fn(), onInteractPrompt: vi.fn(),
   };
   scene.init({ self: snapshot, floor, cb: callbacks });
-  const key = () => ({ isDown: false, justDown: false });
+  const key = () => ({ isDown: false, repeats: 0 });
   const keys = () => ({ up: key(), down: key(), left: key(), right: key() });
   const cursors = keys(), wasd = keys(), keyE = key();
   const resetKeys = vi.fn(() => {
     for (const k of [...Object.values(cursors), ...Object.values(wasd), keyE]) {
-      k.isDown = k.justDown = false;
+      k.isDown = false;
+      k.repeats = 0;
     }
   });
   const add = vi.fn((value: TweenInput) => {
@@ -214,7 +204,9 @@ describe("OfficeScene stock client output and pose lifecycle", () => {
   it("explicit interaction settles a previously committed step before any further move", () => {
     const f = fixture();
     f.press("right"); f.scene.update(); f.tweens[0].finish();
-    f.keyE.justDown = true;
+    f.keyE.isDown = true;
+    f.keyE.repeats = 1;
+    f.scene["pressInteraction"]();
     f.scene.update(); // no station in this fixture
     expect(f.moves).toEqual([[3, 2, "right", true], [3, 2, "right", false]]);
     expect(f.events.emit).not.toHaveBeenCalled();
