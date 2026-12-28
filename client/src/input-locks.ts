@@ -1,4 +1,5 @@
-type Reason = "studio" | "whiteboard" | "chat" | "game" | "profile" | "profileCard" | "admin" | "attendance" | "compactHud" | "hudMenu";
+type Reason = "studio" | "whiteboard" | "chat" | "game" | "profile" | "profileCard" | "admin" | "attendance"
+  | "compactHud" | "hudMenu" | "teamFind";
 interface GameInput { setInputLocked(locked: boolean): void }
 
 /** Independent overlays can close in any order. Only Studio outlives a session. */

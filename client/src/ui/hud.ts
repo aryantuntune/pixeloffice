@@ -9,6 +9,7 @@
 
 import { fitCompactMenu } from "./compact-viewport";
 import { createHudMenus, bindTeamPanel } from "./hud-controls";
+import { createTeamFind } from "./team-find";
 import { teamFocus } from "./team-focus";
 import {
   type ActiveGame,
@@ -106,6 +107,7 @@ export interface HudCallbacks {
   onLeaveMeeting(meetingId: string): void;
   onGameOpenChange?(open: boolean): void;
   onMenuOpenChange?(open: boolean): void;
+  onTeamFindFocus?(active: boolean): void;
   onLeaveGame(gameId: string): void;
   onGameInput(gameId: string, input: any, turnId?: number): void;
   /** Request a pool mode change without giving up the current seat. */
@@ -335,13 +337,17 @@ export function createHud(parent: HTMLElement, store: Store, cb: HudCallbacks): 
   const paused = document.createElement("span");
   paused.className = "hud-team-paused";
   paused.textContent = "Walking paused";
-  rosterTitle.append(rosterToggle, paused);
+  const find = createTeamFind(parent, () => showMatches(), cb.onTeamFindFocus);
+  rosterTitle.append(rosterToggle, find.toggle, paused);
   const rosterBody = document.createElement("div");
   rosterBody.className = "hud-panel-body";
   rosterBody.id = "team-people";
+  rosterBody.append(find.search);
   rosterToggle.setAttribute("aria-controls", rosterBody.id);
   rosterToggle.addEventListener("click", () => {
     rosterBody.hidden = !rosterBody.hidden;
+    find.toggle.hidden = rosterBody.hidden;
+    if (rosterBody.hidden) find.close(rosterToggle);
     rosterToggle.setAttribute("aria-expanded", String(!rosterBody.hidden));
   });
   rosterPanel.append(rosterTitle, rosterBody);
@@ -413,7 +419,7 @@ export function createHud(parent: HTMLElement, store: Store, cb: HudCallbacks): 
   sidebarToggle.type = "button";
   sidebarToggle.className = "hud-sidebar-toggle";
   sidebarToggle.textContent = "Team";
-  const team = bindTeamPanel(parent, sidebarToggle, sidebar);
+  const team = bindTeamPanel(parent, sidebarToggle, sidebar, () => find.close(sidebarToggle));
   topBar.append(location, statusWrap, sidebarToggle, invitation);
 
   // Showing an invitation or accepting an event can transfer focus to
@@ -752,7 +758,8 @@ export function createHud(parent: HTMLElement, store: Store, cb: HudCallbacks): 
     profile.type = "button";
     profile.className = "roster-info-btn";
     profile.innerHTML = '<svg viewBox="0 0 18 18" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="9" cy="9" r="7"/><path d="M9 8v5M9 5v1.6"/></svg>';
-    const current = () => rows.get(id)?.row === row && store.get().players.has(id) && row.isConnected;
+    const current = () => rows.get(id)?.row === row && store.get().players.has(id) && row.isConnected &&
+      !row.closest("[hidden], [inert], .hud-hidden");
     profile.onclick = () => { if (current()) cb.onOpenProfile?.(id); };
     locate.onclick = () => {
       if (locate.disabled || !current()) return;
@@ -781,7 +788,7 @@ export function createHud(parent: HTMLElement, store: Store, cb: HudCallbacks): 
         name.title = name.textContent;
         chip.dataset.dept = p.department;
         chip.textContent = p.department;
-        profile.title = "Open " + p.name + "'s profile";
+        profile.title = "Open profile for " + name.textContent + ", " + p.department;
         profile.setAttribute("aria-label", profile.title);
         const other = state.floor && p.floorId && p.floorId !== state.floor.id
           ? state.building?.floors.find(f => f.id === p.floorId) : undefined;
@@ -816,7 +823,9 @@ export function createHud(parent: HTMLElement, store: Store, cb: HudCallbacks): 
           area.textContent = location?.startsWith(prefix) ? location.slice(prefix.length) : location ?? "";
           area.title = location ?? "";
           locate.disabled = !cb.onLocate || location === null;
-          locate.title = location === null ? p.name : "Locate " + p.name + " in " + location;
+          const who = name.textContent + ", " + p.department;
+          locate.title = locate.disabled ? "Locate unavailable for " + who :
+            "Locate " + who + (hidden ? "" : " · " + area.textContent);
           locate.setAttribute("aria-label", locate.title);
         }
       }
@@ -828,9 +837,45 @@ export function createHud(parent: HTMLElement, store: Store, cb: HudCallbacks): 
     return { row, update };
   }
 
+  function showMatches(beforeChange?: () => void) {
+    const counts = new Map<PresenceState, number>();
+    let shown = 0;
+    const players = store.get().players;
+    for (const [id, { row }] of rows) {
+      const p = players.get(id);
+      const match = !!p && find.matches(p.name, p.department);
+      if (row.hidden === match) {
+        beforeChange?.();
+        row.hidden = !match;
+      }
+      if (match) {
+        shown++;
+        counts.set(p.presence, (counts.get(p.presence) ?? 0) + 1);
+      }
+    }
+    for (const { status, section, label } of groups) {
+      const size = counts.get(status) ?? 0;
+      if (section.hidden !== !size) {
+        beforeChange?.();
+        section.hidden = !size;
+      }
+      const title = GROUP_LABEL[status] + " (" + size + ")";
+      if (label.data !== title) label.data = title;
+    }
+    emptyRoster.hidden = shown !== 0;
+    if (!shown) emptyRoster.textContent = rows.size ? "No matches." : "No one here yet.";
+    find.report(shown, rows.size);
+  }
+
+  let roster: UiState["players"] | undefined;
   function renderRoster(state: UiState, beforeChange?: () => void): void {
     const hideNpcs = cb.isNpcHidden?.() ?? false;
-    let regroup = false;
+    // WELCOME and floor replacement start a fresh view, even on the same floor.
+    let regroup = state.players !== roster;
+    if (regroup) {
+      roster = state.players;
+      find.retire(rosterTitle);
+    }
     for (const [id, entry] of rows) {
       const p = state.players.get(id);
       if (!p || (hideNpcs && p.isNpc)) {
@@ -850,18 +895,12 @@ export function createHud(parent: HTMLElement, store: Store, cb: HudCallbacks): 
       if (entry.update(state, p, beforeChange)) regroup = true;
     }
     if (!regroup) return;
-    emptyRoster.hidden = !!rows.size;
+    showMatches(beforeChange);
     if (count.textContent !== String(rows.size)) count.textContent = String(rows.size);
     const players = [...state.players.values()].filter(p => rows.has(p.sessionId));
-    for (const { status, section, label } of groups) {
+    for (const { status, section } of groups) {
       const bucket = players.filter(p => p.presence === status);
-      if (section.hidden !== !bucket.length) {
-        beforeChange?.();
-        section.hidden = !bucket.length;
-      }
       if (!bucket.length) continue;
-      const title = GROUP_LABEL[status] + " (" + bucket.length + ")";
-      if (label.data !== title) label.data = title;
       bucket.sort((a, b) => Number(b.sessionId === state.selfId) - Number(a.sessionId === state.selfId)
         || a.name.localeCompare(b.name));
       bucket.forEach((p, index) => {
@@ -1168,7 +1207,7 @@ export function createHud(parent: HTMLElement, store: Store, cb: HudCallbacks): 
     renderStatusPill(self);
     renderMeeting(state);
     renderMeetingDetails(state.myMeeting);
-    const focus = teamFocus(sidebar, rosterBody, rosterTitle, sidebarToggle);
+    const focus = teamFocus(sidebar, rosterBody, rosterTitle, sidebarToggle, find.field);
     renderRoster(state, focus?.beforeChange);
     renderRoomCall(state);
     renderEvents(state);
@@ -1231,7 +1270,7 @@ export function createHud(parent: HTMLElement, store: Store, cb: HudCallbacks): 
       const row = rosterBody.querySelector<HTMLElement>(
         `.roster-row[data-session="${CSS.escape(sessionId)}"]`,
       );
-      if (!row) return;
+      if (!row || row.hidden) return;
       row.classList.remove("locate-flash");
       void row.offsetWidth; // restart the animation
       row.classList.add("locate-flash");
@@ -1243,6 +1282,7 @@ export function createHud(parent: HTMLElement, store: Store, cb: HudCallbacks): 
       window.clearInterval(timerId);
       eventCards.clear();
       unsubscribeGame();
+      find.retire();
       team.destroy();
       statusControl.destroy();
       floorControl.destroy();
