@@ -484,6 +484,87 @@ describe("compact viewport session ownership",()=>{
     expect(resize).not.toHaveBeenCalled();
   });
 
+  it("keeps the wrapped row fit stable and restores ordinary spacing at full clearance", async () => {
+    dimensionsLike(320, 240);
+    const tight = () => hud.hasAttribute("data-tight-rows");
+    const invitation = child("hud-invitation", () => rect(20, 66, tight() ? 204 : 302, 112));
+    invitation.append(document.createElement("button"));
+    let y = 119; // Seven pixels leave only three beyond the outline.
+    child("minimap collapsed", () => tight() ? rect(212, 66, 302, 100) : rect(188, y, 302, y + 34));
+    const dock = child("hud-chat", () => rect(20, 155, 202, 216));
+    const input = document.createElement("input");
+    dock.append(input);
+    input.value = "local draft";
+    input.focus();
+    input.setSelectionRange(2, 7);
+    const settled = vi.fn();
+    sessions.push(mountCompactViewport(hud, game, { resizeGame: vi.fn(), onInputLock: vi.fn(), onSettled: settled }));
+    expect(hud.dataset.tightRows).toBe("invitation");
+    dock.scrollTop = 12;
+    dimensionsLike(320, 240);
+    await vi.waitFor(() => expect(settled).toHaveBeenCalledTimes(2));
+    expect(tight()).toBe(true);
+    expect(dock.scrollTop).toBe(12);
+    expect(document.activeElement).toBe(input);
+    expect([input.selectionStart, input.selectionEnd, input.value]).toEqual([2, 7, "local draft"]);
+    y++;
+    dimensionsLike(320, 240);
+    await vi.waitFor(() => expect(tight()).toBe(false));
+  });
+
+  it("budgets for a wrapped invitation without exposing its controls or its empty row", async () => {
+    dimensionsLike(320, 240);
+    let bottom = 134;
+    const measuring = () => hud.hasAttribute("data-measure-invitation");
+    const row = child("hud-invitation", () => measuring() ? rect(20, 66, 288, bottom) : rect(0, 0, 0, 0));
+    const join = document.createElement("button");
+    join.hidden = true;
+    row.append(join);
+    child("hud-chat", () => rect(20, 139, 204, 216));
+    const settled = vi.fn();
+    sessions.push(mountCompactViewport(hud, game, { resizeGame: vi.fn(), onInputLock: vi.fn(), onSettled: settled }));
+    const limit = () => hud.style.getPropertyValue("--compact-dock-top");
+    expect(hud.dataset.tightRows).toBe("invitation");
+    expect(limit()).toBe("134px"); // Row bottom relative to the inset HUD, plus the gap.
+    expect(measuring()).toBe(false);
+    expect(join.hidden).toBe(true);
+    expect(row.getBoundingClientRect().height).toBe(0);
+    bottom = 152;
+    dimensionsLike(320, 240);
+    await vi.waitFor(() => expect(settled).toHaveBeenCalledTimes(2));
+    expect(limit()).toBe("152px");
+    bottom = 130;
+    dimensionsLike(320, 240);
+    await vi.waitFor(() => expect(hud.dataset.tightRows).toBeUndefined());
+    expect(measuring()).toBe(false);
+    expect(limit()).toBe("");
+    expect(join.hidden).toBe(true);
+  });
+
+  it("defers a row change through a press and refits on release outside the HUD", async () => {
+    dimensionsLike(300, 240);
+    const top = child("hud-invitation", () => rect(20, 112, 276, 158), true);
+    top.append(document.createElement("button"));
+    child("hud-chat", () => rect(20, 120, 182, 216));
+    const settled = vi.fn();
+    const session = mountCompactViewport(hud, game, { resizeGame: vi.fn(), onInputLock: vi.fn(), onSettled: settled });
+    sessions.push(session);
+    const matches = hud.matches.bind(hud);
+    const pressed = vi.spyOn(hud, "matches").mockImplementation(s => s === ":active" || matches(s));
+    top.hidden = false;
+    await vi.waitFor(() => expect(settled).toHaveBeenCalledTimes(2));
+    expect(hud.dataset.tightRows).toBeUndefined();
+    pressed.mockRestore();
+    document.body.dispatchEvent(new Event("pointerup", { bubbles: true }));
+    await vi.waitFor(() => expect(hud.dataset.tightRows).toBe("invitation"));
+    session.destroy();
+    expect(hud.dataset.tightRows).toBeUndefined();
+    settled.mockClear();
+    window.dispatchEvent(new Event("pointercancel"));
+    await new Promise(resolve => requestAnimationFrame(resolve));
+    expect(settled).not.toHaveBeenCalled();
+  });
+
   it("defers a resize during a pointer press without treating a text field as keyboard focus", async () => {
     const { notice, dismiss, settled } = await withDismissibleWarning();
     const input = document.createElement("input");

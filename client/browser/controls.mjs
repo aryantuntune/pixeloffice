@@ -2,6 +2,84 @@ import assert from "node:assert/strict";
 
 const result = page => page.evaluate(() => window.result());
 
+export async function checkCompactOffice(page) {
+  const frame = () => page.evaluate(() => new Promise(done =>
+    requestAnimationFrame(() => requestAnimationFrame(() => done()))));
+  await frame();
+  const dismiss = page.getByRole("button", { name: "Dismiss warning" });
+  await dismiss.click();
+  // A later invitation must not change what is under a held press.
+  const invitation = async value => {
+    await page.evaluate(value => window.showInvitation(value), value);
+    await frame();
+  };
+  const positions = () => page.evaluate(() =>
+    [...document.querySelectorAll(".hud-chat-input,.minimap-toggle,.settings-trigger")].map(el => {
+      const { x, y, width, height } = el.getBoundingClientRect();
+      return [x, y, width, height];
+    }));
+  await invitation("none");
+  const row = page.locator(".hud-invitation");
+  assert.equal(await row.isVisible(), false, "the reserved area stays unpainted");
+  const empty = await positions();
+  assert.equal(empty.length, 4, "chat, Map, eye and Settings");
+  const input = page.locator(".hud-chat-input");
+  const box = await input.boundingBox();
+  assert(box);
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.down();
+  try {
+    await invitation("both");
+    assert(await input.evaluate(el => {
+      const r = el.getBoundingClientRect();
+      return document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2) === el;
+    }), "chat stays uncovered during the press");
+  } finally {
+    await page.mouse.up();
+  }
+  await frame();
+  assert.equal(await row.getByRole("link", { name: "Open Meet" }).isVisible(), true);
+  assert.deepEqual(await positions(), empty, "long title and external link");
+  await invitation("none");
+  assert.deepEqual(await positions(), empty, "after retirement");
+  await invitation("short");
+  assert.deepEqual(await positions(), empty, "short invitation");
+  const eye = page.getByRole("button", { name: "Hide HUD" });
+  const targets = ".hud-chat-input,.emote-btn,.office-tools-trigger,.hud-floor-btn,.hud-status-pill," +
+    ".hud-sidebar-toggle,.hud-meeting-btn,.hud-meeting-dismiss-btn,.admin-trigger,.ms-trigger,.minimap-toggle,.settings-trigger";
+  for (const key of ["Tab", "Shift+Tab"]) {
+    const buttons = page.locator(targets).filter({ visible: true });
+    const count = await buttons.count();
+    assert.equal(count, 16, "chat, four emotes, Tools, three navigation controls, two meeting controls, two launchers, Map, eye and Settings");
+    await eye.focus();
+    const reached = new Set();
+    for (let i = 0; i < count + 3 && reached.size < count; i++) {
+      await page.keyboard.press(key);
+      await frame();
+      const hit = await buttons.evaluateAll(elements => {
+        const el = document.activeElement, index = elements.indexOf(el);
+        if (index < 0) return; // Tab may traverse the browser chrome.
+        const box = el.getBoundingClientRect(), style = getComputedStyle(el);
+        const gap = Math.max(2, parseFloat(style.outlineOffset) + parseFloat(style.outlineWidth));
+        const port = el.closest(".hud-chat")?.getBoundingClientRect();
+        const clear = !port || box.top - gap >= port.top && box.bottom + gap <= port.bottom;
+        const points = [box.left + 7, box.x + box.width / 2, box.right - 7].flatMap(x =>
+          [box.top + 6, box.y + box.height / 2, box.bottom - 6].map(y => document.elementFromPoint(x, y)));
+        return { index, name: el.className, clear, hits: points.filter(point => el.contains(point)).length };
+      });
+      if (!hit) continue;
+      assert.equal(hit.hits, 9, key + " on " + hit.name);
+      assert(hit.clear, key + " clipped " + hit.name);
+      reached.add(hit.index);
+    }
+    const missing = await buttons.evaluateAll((items, visited) =>
+      items.filter((_, i) => !visited.includes(i)).map(el => el.className), [...reached]);
+    assert.deepEqual(missing, [], key + " missed a control");
+  }
+  assert.deepEqual(await result(page), { actions: 0, locked: true });
+  return "all controls reachable with the meeting invitation still open";
+}
+
 export async function checkFloor(page, action) {
   const create = action === "New office";
   const dialog = page.locator(".ms-floors[open]");

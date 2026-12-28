@@ -1,9 +1,15 @@
 import {
-  buildDefaultBuilding, parseBuildingDraft, serializeBuilding, type ActiveGame, type BuildingJSON, type PoolBall,
+  buildDefaultBuilding, parseBuildingDraft, PresenceState, serializeBuilding, type ActiveGame, type BuildingJSON, type PoolBall,
 } from "@pixeloffice/shared";
 import "../src/styles.css";
 import "../src/atelier.css";
 import "../src/ui/map-studio.css";
+import { createHud } from "../src/ui/hud";
+import { mountCompactViewport } from "../src/ui/compact-viewport";
+import { mountOfficeChat } from "../src/ui/office-chat";
+import { mountEmoteBar } from "../src/ui/emote-bar";
+import { mountSettings } from "../src/ui/settings";
+import { mountMinimap } from "../src/ui/minimap";
 import { openFloors } from "../src/studio/floor-dialog";
 import { mountGameOverlay } from "../src/ui/games";
 import { Store } from "../src/ui/state";
@@ -86,6 +92,70 @@ function ticTacToe(): ActiveGame {
   };
 }
 
-const result = location.hash === "#pool" ? showGame(pool())
+function compactOffice() {
+  document.body.className = "office-route";
+  const game = document.createElement("div"), root = document.createElement("div");
+  game.id = "game-root";
+  root.id = "hud-root";
+  document.body.append(game, root);
+  const building = buildDefaultBuilding(), floor = building.floors.find(f => f.index === 2)!;
+  const store = new Store("self");
+  store.welcome({
+    self: {
+      sessionId: "self", userId: "p1", name: "Riley", department: "Engineering", avatarId: "ruby",
+      x: 1, y: 1, dir: "down", floorId: floor.id, presence: PresenceState.AVAILABLE, source: "SYSTEM",
+    },
+    building, players: [], events: [], meeting: null,
+  });
+  store.acceptFloor(floor);
+  let actions = 0, locked = false;
+  const count = () => { actions++; };
+  // Keep Tools available throughout both passes. The ordinary toast
+  // expires after six seconds, which would change the tab order mid-test.
+  const notices = document.createElement("div");
+  notices.className = "toast-stack";
+  const tip = document.createElement("div");
+  tip.className = "toast toast-invitation";
+  tip.textContent = "Studio review is starting in Studio. Choose Join to attend.";
+  notices.append(tip);
+  root.append(notices);
+  const chat = mountOfficeChat(root, () => {});
+  chat.welcome({}, null);
+  chat.ready(() => { count(); return false; });
+  const hud = createHud(root, store, {
+    onJoinMeeting: count, onLeaveMeeting: count, onJoinEvent: count, onLeaveEvent: count,
+    onSetStatus: count, onGameInput: count, onLeaveGame: count,
+  });
+  mountEmoteBar(chat.bar, { onEmote: count });
+  const settings = mountSettings(root, {
+    onZoom: count, onReducedMotion: count, onHideNpcs: count, onShowTour: count,
+    onLocationSync: count, onLocationRequest: count,
+  });
+  // Same launcher labels and production styles, without loading either editor.
+  for (const [kind, title] of [["admin", "\u{1F6E0} Admin"], ["ms", "Map Studio"]]) {
+    const trigger = document.createElement("button");
+    trigger.className = kind + "-trigger";
+    trigger.textContent = title;
+    trigger.onclick = count;
+    root.append(trigger);
+  }
+  const map = mountMinimap(root, store, { onLocate: count, isNpcHidden: () => false });
+  store.subscribe(() => { hud.render(); map.render(); });
+  mountCompactViewport(root, game, {
+    resizeGame() {}, onInputLock: active => { locked = active; },
+    onSettled: () => { hud.fitMenus(); settings.fitPopup(); },
+  });
+  const showInvitation = (kind: "none" | "short" | "both") => store.setMeeting(kind === "none" ? null : {
+    id: kind, startTime: 1, endTime: 2, participantIds: [], roomName: "Studio",
+    title: kind === "short" ? "Studio review" : "Planning the next workshop with all engineering teams",
+    meetLink: kind === "both" ? "https://example.invalid/meeting" : undefined,
+  });
+  Object.assign(window, { showInvitation });
+  showInvitation("short");
+  return () => ({ actions, locked });
+}
+
+const result = location.hash === "#compact" ? compactOffice()
+  : location.hash === "#pool" ? showGame(pool())
   : location.hash === "#tic-tac-toe" ? showGame(ticTacToe()) : floors();
 Object.assign(window, { result });
