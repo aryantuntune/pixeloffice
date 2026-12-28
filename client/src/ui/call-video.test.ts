@@ -253,7 +253,7 @@ describe("video tile presentation", () => {
   );
 
   it("keeps the existing disconnected caption on voice calls without a video fallback", () => {
-    start(state(1, "voice"));
+    start(state(1, "audio"));
     failed.add("a");
     events.onRemoteGone("a");
     expect(peer().querySelector(".call-tile-name")?.textContent).toBe("Ada · Disconnected");
