@@ -565,6 +565,28 @@ app build and CI never download or launch browsers for this pilot. It does not
 need an office server or account and saves no screenshots. Use original captures
 for visual review. Browser viewport tests do not establish physical touch behavior.
 
+#### Reviewing an office screenshot on Windows
+
+The optional checks above do not render the full office map.
+In [one headless Chromium run](https://github.com/aryantuntune/pixeloffice/issues/403#issuecomment-8149785829),
+expanding **Pair a Wi-Fi helper** in Settings left transparent pixels in the PNG
+where the map should be opaque. The same view looked intact in another Chrome
+version and with Canvas 2D. The cause and the effect in an interactive browser
+remain unconfirmed.
+
+If a capture shows a blank patch, keep the original PNG. In a disposable local
+office with synthetic data, compare the same scene in a second browser or
+renderer. Include the closed and expanded disclosure, both ends of the settings
+list and the view after dismissing it. Stop before requesting a pairing code.
+Record the browser channel and version, renderer, viewport, device scale and
+the menu’s visible and scrollable heights.
+
+Check the patch in the original file. A transparent pixel can look black against
+a dark background. Report partial and zero alpha separately from opaque black,
+and say when the PNG has no alpha channel. Attach the failure alongside the
+matched control. Verify the live view independently before proposing a change
+to the renderer or layout.
+
 ### Optional PostgreSQL repository tests
 
 The normal test run uses an in-memory repository and a recording database
