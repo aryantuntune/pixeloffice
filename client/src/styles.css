@@ -5292,6 +5292,28 @@ body.office-route:has(#game-root.compact-play) {
   white-space: normal;
   overflow-wrap: anywhere;
 }
+/* Retain the exact normal-flow text metrics for the camera and warning.
+   Only the single visible, noninteractive label can leave this box. */
+#hud-root.compact-office .hud-interact-prompt[data-station-reserve] {
+  border-color: transparent;
+  background: none;
+  box-shadow: none;
+}
+#hud-root.compact-office .hud-interact-prompt[data-station-reserve]::before {
+  content: attr(data-station-reserve);
+  visibility: hidden;
+}
+#hud-root.compact-office .hud-interact-prompt[data-station-reserve] > .station-hint {
+  position: absolute;
+  box-sizing: border-box;
+  padding: inherit;
+  border: 1px solid var(--po-line);
+  border-radius: inherit;
+  background: var(--po-paper);
+  box-shadow: var(--hud-shadow);
+  transition: none !important;
+  pointer-events: none;
+}
 #hud-root.compact-office:has(.hud-sidebar:not(.collapsed)) .hud-interact-prompt {
   visibility: hidden;
 }

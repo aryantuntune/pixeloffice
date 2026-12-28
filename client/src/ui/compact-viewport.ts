@@ -17,6 +17,8 @@ const controls = [
 ].join(",");
 const transientPanels = ".toast-stack,.follow-chip,.onboard-callout";
 const compactPopovers = ".hud-floor-menu,.hud-status-menu,.settings-pop";
+export const stationObstacles = [controls, compactPopovers, transientPanels, ".hud-toggle-btn",
+  ".compact-play-warning", ".office-tools-trigger", ".map-retry"].join(",");
 const visibleProperties = ["--office-visible-left", "--office-visible-top", "--office-visible-width", "--office-visible-height"];
 const viewportProperties = [
   ...visibleProperties, "--compact-team-top", "--notice-top", "--notice-center", "--notice-width", "--notice-height", "--notice-bottom",
@@ -34,7 +36,7 @@ export function visualRect(): PlayRect {
   return { left, top, right: left + width, bottom: top + height };
 }
 
-function renderedRect(el: HTMLElement | null): PlayRect | null {
+export function renderedRect(el: HTMLElement | null): PlayRect | null {
   if (!el || el.hidden) return null;
   const css = window.getComputedStyle(el);
   if (css.display === "none" || css.visibility === "hidden" || css.opacity === "0") return null;
@@ -449,7 +451,10 @@ export function mountCompactViewport(hud: HTMLElement, game: HTMLElement, option
     for (const el of current) {
       // Movement never polls DOM. Element box size changes or explicit
       // visibility/open state changes are sufficient for another measurement.
-      mutations.observe(el,{attributes:true,attributeFilter:["class","hidden","data-step"]});
+      // A replacement station can have the same size. Ignore fitting styles
+      // and the hidden sizing text so the adjustment cannot trigger itself.
+      mutations.observe(el, { attributes: true, attributeFilter: ["class","hidden","data-step"],
+        childList: el.classList.contains("hud-interact-prompt") });
     }
   }
   resize.observe(hud);

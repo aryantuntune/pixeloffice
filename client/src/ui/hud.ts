@@ -1180,17 +1180,28 @@ export function createHud(parent: HTMLElement, store: Store, cb: HudCallbacks): 
   // Keep a focused room action mounted through movement and status updates.
   let roomInvitation: MeetingInfo | null = null;
   let displayedPrompt: string | null = null;
+  let stationId: string | null = null;
+  let stationFloor: UiState["floor"] = null;
   function renderInteractPrompt(state: UiState): void {
     const prompt = state.floor ? state.interactPrompt : null;
     const m = state.myMeeting;
     const room = !prompt && state.floor && m?.roomName && m.meetLink && state.selfArea === m.roomName &&
       (m.roomFloorId === undefined || m.roomFloorId === store.selfFloorId()) ? m : null;
-    if (room === roomInvitation && prompt === displayedPrompt) return;
+    if (room === roomInvitation && prompt === displayedPrompt &&
+        (!prompt || (stationId === state.interactGameId && stationFloor === state.floor))) return;
     if (promptEl.contains(document.activeElement)) statusPill.focus({ preventScroll: true });
     promptEl.querySelector("a")?.removeAttribute("href");
     roomInvitation = room;
     displayedPrompt = prompt;
-    promptEl.textContent = prompt ?? "";
+    stationId = prompt ? state.interactGameId : null;
+    stationFloor = prompt ? state.floor : null;
+    delete promptEl.dataset.stationReserve;
+    if (prompt) {
+      const label = document.createElement("span");
+      label.className = "station-hint";
+      label.textContent = prompt;
+      promptEl.replaceChildren(label);
+    } else promptEl.replaceChildren();
     if (room?.meetLink) {
       const anchor = createMeetLink("hud-room-meet-link");
       anchor.href = room.meetLink;

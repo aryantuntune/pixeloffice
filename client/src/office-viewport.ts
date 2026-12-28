@@ -13,6 +13,35 @@ export function intersectRect(a: PlayRect, b: PlayRect): PlayRect | null {
     ? result : null;
 }
 
+/** Visit each clear band between padded HUD edges in viewport coordinates.
+ * The camera and passive station label can choose different bands without
+ * ever using one another's fitted position as an input. */
+export function forEachOpenBand(
+  view: PlayRect, occupied: readonly PlayRect[], gap: number,
+  consider: (left: number, right: number, top: number, bottom: number) => void,
+) {
+  if (!intersectRect(view, view)) return;
+  const controls = occupied.flatMap(r => {
+    if (!intersectRect(r, r)) return [];
+    const padded = intersectRect(view, {
+      left: Math.floor(r.left - gap), top: Math.floor(r.top - gap),
+      right: Math.ceil(r.right + gap), bottom: Math.ceil(r.bottom + gap),
+    });
+    return padded ? [padded] : [];
+  });
+  const edges = [...new Set([view.left, view.right, ...controls.flatMap(c => [c.left, c.right])])].sort((a,b) => a-b);
+  for (let i=0; i<edges.length-1; i++) for (let j=i+1; j<edges.length; j++) {
+    const left = edges[i], right = edges[j];
+    const intervals = controls.filter(c => c.left < right && c.right > left).sort((a,b) => a.top-b.top);
+    let y = view.top;
+    for (const c of intervals) {
+      if (c.top > y) consider(left,right,y,c.top);
+      y = Math.max(y,c.bottom);
+    }
+    if (y < view.bottom) consider(left,right,y,view.bottom);
+  }
+}
+
 /** Work in CSS pixels. Search horizontal intervals bounded by the viewport or
  * the padded control edges, and the vertical gaps in each interval. A single
  * empty rectangle keeps both the camera and its pointer mapping conventional.
@@ -25,16 +54,6 @@ export function safePlayRect(
 ): PlayRect | null {
   const minWidth = typeof minimum === "number" ? minimum : minimum.width;
   const minHeight = typeof minimum === "number" ? minimum : minimum.height;
-  if (!intersectRect(view, view)) return null;
-  const controls = occupied.flatMap(r => {
-    if (!intersectRect(r, r)) return [];
-    const padded = intersectRect(view, {
-      left: Math.floor(r.left - gap), top: Math.floor(r.top - gap),
-      right: Math.ceil(r.right + gap), bottom: Math.ceil(r.bottom + gap),
-    });
-    return padded ? [padded] : [];
-  });
-  const edges = [...new Set([view.left, view.right, ...controls.flatMap(c => [c.left, c.right])])].sort((a,b) => a-b);
   let best: PlayRect | null = null, bestFit = false, bestArea = -1, bestDistance = Infinity;
   const cx = (view.left + view.right) / 2, cy = (view.top + view.bottom) / 2;
   function consider(left: number, right: number, top: number, bottom: number) {
@@ -47,16 +66,7 @@ export function safePlayRect(
       best = { left, right, top, bottom }; bestFit = fit; bestArea = area; bestDistance = distance;
     }
   }
-  for (let i=0; i<edges.length-1; i++) for (let j=i+1; j<edges.length; j++) {
-    const left = edges[i], right = edges[j];
-    const intervals = controls.filter(c => c.left < right && c.right > left).sort((a,b) => a.top-b.top);
-    let y = view.top;
-    for (const c of intervals) {
-      if (c.top > y) consider(left,right,y,c.top);
-      y = Math.max(y,c.bottom);
-    }
-    if (y < view.bottom) consider(left,right,y,view.bottom);
-  }
+  forEachOpenBand(view, occupied, gap, consider);
   return best;
 }
 
