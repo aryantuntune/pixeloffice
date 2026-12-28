@@ -1,10 +1,9 @@
 import {
-  buildDefaultBuilding, parseBuildingDraft, serializeBuilding, type ActiveGame, type BuildingJSON, type PoolBall,
+  buildDefaultBuilding, parseBuildingDraft, PresenceState, serializeBuilding, type ActiveGame, type BuildingJSON, type PoolBall,
 } from "@pixeloffice/shared";
 import "../src/styles.css";
 import "../src/atelier.css";
 import "../src/ui/map-studio.css";
-import { PresenceState } from "@pixeloffice/shared";
 import { createHud } from "../src/ui/hud";
 import { mountCompactViewport } from "../src/ui/compact-viewport";
 import { mountOfficeChat } from "../src/ui/office-chat";
@@ -146,9 +145,13 @@ function compactOffice() {
     resizeGame() {}, onInputLock: active => { locked = active; },
     onSettled: () => { hud.fitMenus(); settings.fitPopup(); },
   });
-  store.setMeeting({
-    id: "test", title: "Studio review", startTime: 1, endTime: 2, participantIds: [], roomName: "Studio",
+  const showInvitation = (kind: "none" | "short" | "both") => store.setMeeting(kind === "none" ? null : {
+    id: kind, startTime: 1, endTime: 2, participantIds: [], roomName: "Studio",
+    title: kind === "short" ? "Studio review" : "Planning the next workshop with all engineering teams",
+    meetLink: kind === "both" ? "https://example.invalid/meeting" : undefined,
   });
+  Object.assign(window, { showInvitation });
+  showInvitation("short");
   return () => ({ actions, locked });
 }
 

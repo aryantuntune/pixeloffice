@@ -8,6 +8,42 @@ export async function checkCompactOffice(page) {
   await frame();
   const dismiss = page.getByRole("button", { name: "Dismiss warning" });
   await dismiss.click();
+  // A later invitation must not change what is under a held press.
+  const invitation = async value => {
+    await page.evaluate(value => window.showInvitation(value), value);
+    await frame();
+  };
+  const positions = () => page.evaluate(() =>
+    [...document.querySelectorAll(".hud-chat-input,.minimap-toggle,.settings-trigger")].map(el => {
+      const { x, y, width, height } = el.getBoundingClientRect();
+      return [x, y, width, height];
+    }));
+  await invitation("none");
+  const row = page.locator(".hud-invitation");
+  assert.equal(await row.isVisible(), false, "the reserved area stays unpainted");
+  const empty = await positions();
+  assert.equal(empty.length, 4, "chat, Map, eye and Settings");
+  const input = page.locator(".hud-chat-input");
+  const box = await input.boundingBox();
+  assert(box);
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.down();
+  try {
+    await invitation("both");
+    assert(await input.evaluate(el => {
+      const r = el.getBoundingClientRect();
+      return document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2) === el;
+    }), "chat stays uncovered during the press");
+  } finally {
+    await page.mouse.up();
+  }
+  await frame();
+  assert.equal(await row.getByRole("link", { name: "Open Meet" }).isVisible(), true);
+  assert.deepEqual(await positions(), empty, "long title and external link");
+  await invitation("none");
+  assert.deepEqual(await positions(), empty, "after retirement");
+  await invitation("short");
+  assert.deepEqual(await positions(), empty, "short invitation");
   const eye = page.getByRole("button", { name: "Hide HUD" });
   const targets = ".hud-chat-input,.emote-btn,.office-tools-trigger,.hud-floor-btn,.hud-status-pill," +
     ".hud-sidebar-toggle,.hud-meeting-btn,.hud-meeting-dismiss-btn,.admin-trigger,.ms-trigger,.minimap-toggle,.settings-trigger";
@@ -24,7 +60,7 @@ export async function checkCompactOffice(page) {
         const el = document.activeElement, index = elements.indexOf(el);
         if (index < 0) return; // Tab may traverse the browser chrome.
         const box = el.getBoundingClientRect(), style = getComputedStyle(el);
-        const gap = Math.max(0, parseFloat(style.outlineOffset) + parseFloat(style.outlineWidth));
+        const gap = Math.max(2, parseFloat(style.outlineOffset) + parseFloat(style.outlineWidth));
         const port = el.closest(".hud-chat")?.getBoundingClientRect();
         const clear = !port || box.top - gap >= port.top && box.bottom + gap <= port.bottom;
         const points = [box.left + 7, box.x + box.width / 2, box.right - 7].flatMap(x =>

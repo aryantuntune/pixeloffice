@@ -489,7 +489,7 @@ describe("compact viewport session ownership",()=>{
     const tight = () => hud.hasAttribute("data-tight-rows");
     const invitation = child("hud-invitation", () => rect(20, 66, tight() ? 204 : 302, 112));
     invitation.append(document.createElement("button"));
-    let y = 115; // Three pixels leave the outline against the invitation.
+    let y = 119; // Seven pixels leave only three beyond the outline.
     child("minimap collapsed", () => tight() ? rect(212, 66, 302, 100) : rect(188, y, 302, y + 34));
     const dock = child("hud-chat", () => rect(20, 155, 202, 216));
     const input = document.createElement("input");
@@ -510,6 +510,35 @@ describe("compact viewport session ownership",()=>{
     y++;
     dimensionsLike(320, 240);
     await vi.waitFor(() => expect(tight()).toBe(false));
+  });
+
+  it("budgets for a wrapped invitation without exposing its controls or its empty row", async () => {
+    dimensionsLike(320, 240);
+    let bottom = 134;
+    const measuring = () => hud.hasAttribute("data-measure-invitation");
+    const row = child("hud-invitation", () => measuring() ? rect(20, 66, 288, bottom) : rect(0, 0, 0, 0));
+    const join = document.createElement("button");
+    join.hidden = true;
+    row.append(join);
+    child("hud-chat", () => rect(20, 139, 204, 216));
+    const settled = vi.fn();
+    sessions.push(mountCompactViewport(hud, game, { resizeGame: vi.fn(), onInputLock: vi.fn(), onSettled: settled }));
+    const limit = () => hud.style.getPropertyValue("--compact-dock-top");
+    expect(hud.dataset.tightRows).toBe("invitation");
+    expect(limit()).toBe("134px"); // Row bottom relative to the inset HUD, plus the gap.
+    expect(measuring()).toBe(false);
+    expect(join.hidden).toBe(true);
+    expect(row.getBoundingClientRect().height).toBe(0);
+    bottom = 152;
+    dimensionsLike(320, 240);
+    await vi.waitFor(() => expect(settled).toHaveBeenCalledTimes(2));
+    expect(limit()).toBe("152px");
+    bottom = 130;
+    dimensionsLike(320, 240);
+    await vi.waitFor(() => expect(hud.dataset.tightRows).toBeUndefined());
+    expect(measuring()).toBe(false);
+    expect(limit()).toBe("");
+    expect(join.hidden).toBe(true);
   });
 
   it("defers a row change through a press and refits on release outside the HUD", async () => {

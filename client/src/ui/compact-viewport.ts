@@ -22,7 +22,7 @@ export const stationObstacles = [controls, compactPopovers, transientPanels, ".h
   ".compact-play-warning", ".office-tools-trigger", ".map-retry"].join(",");
 const visibleProperties = ["--office-visible-left", "--office-visible-top", "--office-visible-width", "--office-visible-height"];
 const viewportProperties = [
-  ...visibleProperties, "--compact-team-top", "--notice-top", "--notice-center", "--notice-width", "--notice-height", "--notice-bottom",
+  ...visibleProperties, "--compact-team-top", "--compact-dock-top", "--notice-top", "--notice-center", "--notice-width", "--notice-height", "--notice-bottom",
 ];
 const playProperties = ["--office-play-left", "--office-play-top", "--office-play-width", "--office-play-height"];
 
@@ -335,16 +335,37 @@ export function mountCompactViewport(hud: HTMLElement, game: HTMLElement, option
     if ((wasTight || resumed) && dock) property(hud,"--office-chat-height",Math.ceil(dock.getBoundingClientRect().height));
     const boxes = (selector: string) => Array.from(hud.querySelectorAll<HTMLElement>(selector))
       .map(renderedRect).filter((r): r is PlayRect => !!r);
-    const upper = boxes(".hud-location,.hud-status,.hud-sidebar-toggle,.hud-invitation,.settings-wrap");
-    const lower = boxes(".hud-chat,.minimap.collapsed,.ms-trigger,.admin-trigger");
-    const collision = upper.some(r => lower.some(box =>
-      intersectRect({left:r.left-4, right:r.right+4, top:r.top-4, bottom:r.bottom+4},box)));
-    if (collision) {
-      hud.dataset.tightRows = hud.querySelector(".hud-invitation > :not([hidden])") ? "invitation" : "dock";
-      if (dock) {
-        if (scroll) dock.scrollTop = scroll;
-        property(hud,"--office-chat-height",Math.ceil(dock.getBoundingClientRect().height));
+    const row = hud.querySelector<HTMLElement>(".hud-invitation");
+    // Include the maximum title width, the real link and Dismiss, even
+    // before a meeting arrives. Never unhide controls for measurement.
+    const measureRow = row !== null && !row.hidden && row.childElementCount > 0;
+    hud.toggleAttribute("data-measure-invitation", measureRow);
+    try {
+      const upper = boxes(".hud-location,.hud-status,.hud-sidebar-toggle,.settings-wrap");
+      const invitation = measureRow ? row.getBoundingClientRect() : null;
+      const reserved = invitation && intersectRect(invitation, invitation);
+      if (reserved) upper.push(reserved);
+      const lower = boxes(".hud-chat,.minimap.collapsed,.ms-trigger,.admin-trigger");
+      // The ordinary focus surround extends four pixels. Leave four
+      // more between groups with keyboard focus on either one.
+      const gap = 8;
+      const collision = upper.some(r => lower.some(box =>
+        intersectRect({ left: r.left - gap, right: r.right + gap, top: r.top - gap, bottom: r.bottom + gap }, box)));
+      if (!collision || !reserved) hud.style.removeProperty("--compact-dock-top");
+      if (!collision) return;
+      hud.dataset.tightRows = reserved ? "invitation" : "dock";
+      if (reserved && row) {
+        // The dense toolbar can wrap differently. Reserve its real lower
+        // edge for the dock only. Team and walking use visible panels.
+        const bottom = row.getBoundingClientRect().bottom - hud.getBoundingClientRect().top;
+        property(hud, "--compact-dock-top", Math.max(0, bottom + gap));
       }
+    } finally {
+      hud.removeAttribute("data-measure-invitation");
+    }
+    if (dock) {
+      if (scroll) dock.scrollTop = scroll;
+      property(hud,"--office-chat-height",Math.ceil(dock.getBoundingClientRect().height));
     }
   }
 
@@ -452,7 +473,8 @@ export function mountCompactViewport(hud: HTMLElement, game: HTMLElement, option
     if (!(target instanceof HTMLElement) || !target.matches(":focus-visible") || hud.matches(":active")) return;
     const dock = target.closest<HTMLElement>(".hud-chat");
     if (!dock || !hud.contains(dock) || dock.scrollHeight <= dock.clientHeight) return;
-    const reveal = measureControlReveal(dock, target);
+    // The paper backing extends 2px even when the outline is inset.
+    const reveal = measureControlReveal(dock, target, 2);
     if (reveal?.offset) dock.scrollTop += reveal.offset;
   }
   function warningFocus(event: FocusEvent) {
