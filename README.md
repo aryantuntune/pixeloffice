@@ -130,6 +130,11 @@ Everything below is **built and working today** in the zero-config dev experienc
   addresses of online colleagues. The result reports the calendar outcome and
   any omitted guests. A created event does not confirm delivery. If a reply is
   lost, check the office and calendar before submitting again.
+- **Local meeting lifetime.** The server keeps its in-memory copy until the
+  first room tick or successful local scheduling write at or after the end time.
+  Rooms normally tick every three seconds, including when empty. With no running
+  room, cleanup waits for the next write or room tick. Calendar lookups never
+  delete meetings. Restarting clears local copies. External events are unaffected.
 - **Google Calendar integration.** Connect your calendar from the HUD; real meetings
   drive your status to `IN_MEETING` (source `CALENDAR`) and surface a Join link.
   Optional title-privacy mode shows "Busy" instead of event names.
@@ -531,6 +536,34 @@ Each creation requires HTTP 201 and the returned authoritative office ID to
 match its own wire notification. Use the separate provider-stub Calendar smoke
 for the integration path; ordinary smoke never treats an external ID or a
 same-title notification as proof of local creation.
+
+### Optional browser checks
+
+After `npm ci`, run these from the repository root. The first command downloads
+the two Playwright engines. Install just Chromium for the default run.
+
+```bash
+npx playwright install --only-shell chromium webkit
+npm run test:browser                     # Chromium
+npm run test:browser -- webkit           # WebKit
+npm run test:browser -- chromium webkit  # both
+```
+
+The runner builds a small in-memory Vite fixture and serves it on an ephemeral
+loopback port. It uses real Floor Manager, Tic-Tac-Toe and Pool controls with synthetic data.
+Hold Enter through Add floor and New office, then release and press again.
+Only the new press should propose a change. The fixture discards all proposals.
+The Tic-Tac-Toe check moves focus to the last square in short landscape and tests
+all nine squares, the focus ring, Leave, scores and turn together.
+The Pool check tabs to Reposition and tests both it and Keep position at nine
+points, including the bottom edge, with long names and a full late-game tray.
+It sends no game input.
+
+Each result names the engine, viewport and control. A missing engine or resource,
+page error or failed check exits nonzero. An ordinary install, `npm test`, the
+app build and CI never download or launch browsers for this pilot. It does not
+need an office server or account and saves no screenshots. Use original captures
+for visual review. Browser viewport tests do not establish physical touch behavior.
 
 ### Optional PostgreSQL repository tests
 

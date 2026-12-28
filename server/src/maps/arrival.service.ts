@@ -1,6 +1,6 @@
 import {
-  FloorNavigation, entryFloor, floorById,
-  type Building, type Floor, type MeetingInfo, type PlayerSnapshot, type TilePos,
+  FloorNavigation, areaAt, entryFloor, floorById,
+  type AreaType, type Building, type Floor, type MeetingInfo, type PlayerSnapshot, type TilePos,
 } from "@pixeloffice/shared";
 
 export interface Arrival extends TilePos {
@@ -20,6 +20,7 @@ export interface ArrivalService {
   land(floor: Floor, target: TilePos, room: Occupancy): Arrival | null;
   returnHome(building: Building, home: Arrival, room: Occupancy): Arrival | null;
   areaFloor(building: Building, name: string, preferred: string): Floor | null;
+  hasVenue(building: Building, name: string, kind: AreaType, preferred: string): boolean;
   meetingFloor(building: Building, meeting: MeetingInfo, preferred: string): Floor | null;
   seat(floor: Floor, name: string, index: number, room: Occupancy): Arrival | null;
 }
@@ -98,6 +99,18 @@ export class ReachableArrivals implements ArrivalService {
       matches++;
     }
     return matches === 1 ? candidate : null;
+  }
+
+  hasVenue(building: Building, name: string, kind: AreaType, preferred: string): boolean {
+    // Resolve first, exactly like projection and publication. A wrong kind on
+    // the preferred floor must not redirect an invitation to a namesake.
+    const floor = this.areaFloor(building, name, preferred);
+    if (!floor) return false;
+    const matches = floor.areas.filter(area => area.name === name);
+    if (matches.length !== 1 || matches[0].type !== kind) return false;
+    const nav = this.navigation(floor);
+    // Occupancy is room-local and transient. Only Join checks it.
+    return floor.anchors[name].some(({ x, y }) => nav.canStand(x, y) && areaAt(floor, x, y) === matches[0]);
   }
 
   seat(floor: Floor, name: string, index: number, room: Occupancy): Arrival | null {

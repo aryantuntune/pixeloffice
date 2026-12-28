@@ -1,0 +1,174 @@
+import assert from "node:assert/strict";
+
+const result = page => page.evaluate(() => window.result());
+
+export async function checkFloor(page, action) {
+  const create = action === "New office";
+  const dialog = page.locator(".ms-floors[open]");
+  const button = name => dialog.getByRole("button", { name, exact: true });
+  if (create) await button("Office").click();
+  const field = dialog.getByLabel(create ? "Office name" : "Floor name", { exact: true });
+  await button(action).focus();
+  await page.keyboard.down("Enter");
+  try {
+    await field.waitFor();
+    const start = await field.elementHandle(); // Require the same input, even if the form re-renders.
+    assert(await start.evaluate(el => el === document.activeElement), "creation field did not receive focus");
+    // Keep the key down across the transition. Playwright sends native repeats.
+    await page.keyboard.down("Enter");
+    await page.keyboard.down("Enter");
+    assert.deepEqual(await result(page), { added: 0, declined: 0, unexpected: 0, unchanged: true });
+    assert(await start.evaluate(el => el === document.activeElement), "repeat moved focus");
+  } finally {
+    await page.keyboard.up("Enter");
+  }
+  assert.deepEqual(await result(page), { added: 0, declined: 0, unexpected: 0, unchanged: true });
+  await page.keyboard.press("Enter");
+  const fresh = await result(page);
+  assert.deepEqual(fresh, {
+    added: Number(!create), declined: Number(create), unexpected: 0, unchanged: true,
+    proposal: {
+      office: create ? "New office" : "PixelOffice HQ", count: create ? 1 : 4, selected: true,
+      floor: create ? "Ground" : "Floor 3", index: create ? 0 : 3,
+      width: 32, height: 24, spawn: { x: 16, y: 12 }, empty: true,
+    },
+  });
+  assert.equal(await dialog.count(), Number(create), "a declined replacement must keep the dialog open");
+  return `held 0, fresh ${fresh.proposal.floor} 32x24, unchanged plan`;
+}
+
+function measureGame(dialog, game) {
+  const rect = element => {
+    const { left, top, right, bottom } = element.getBoundingClientRect();
+    return { left, top, right, bottom };
+  };
+  // These fixtures should fit without a scroll. Intersect the dialog's
+  // visible client area with the viewport, including the keyboard focus ring.
+  const bounds = rect(dialog);
+  const x = bounds.left + dialog.clientLeft, y = bounds.top + dialog.clientTop;
+  const fits = (r, margin = 0) =>
+    r.left - margin >= Math.max(0, x) - 0.5 && r.top - margin >= Math.max(0, y) - 0.5 &&
+    r.right + margin <= Math.min(innerWidth, x + dialog.clientWidth) + 0.5 &&
+    r.bottom + margin <= Math.min(innerHeight, y + dialog.clientHeight) + 0.5;
+  const problems = [];
+  const boxes = {};
+  const add = (name, node) => {
+    const r = boxes[name] = rect(node);
+    if (!fits(r) || r.right <= r.left || r.bottom <= r.top || node.scrollWidth > node.clientWidth + 1 ||
+        getComputedStyle(node).visibility !== "visible") problems.push(name + " clipped or hidden");
+  };
+  if (dialog.scrollWidth > dialog.clientWidth + 1) problems.push("horizontal scroll");
+  if (game === "tic-tac-toe") {
+    for (const name of ["header", "leave-btn", "scoreboard", "turn-info"]) {
+      add(name, dialog.querySelector(".game-" + name));
+    }
+    dialog.querySelectorAll(".game-avatar-icon, .game-score").forEach((node, i) => add("player" + i, node));
+    const cells = [...dialog.querySelectorAll(".ttt-cell")];
+    const last = cells[8];
+    if (cells.length !== 9 || !last?.matches(":focus-visible")) problems.push("End missed last square");
+    cells.forEach((cell, i) => {
+      add("cell" + i, cell);
+      const r = boxes["cell" + i];
+      if (r.right - r.left < 44 || r.bottom - r.top < 44) problems.push("small square " + i);
+      if (cell === last) {
+        const s = getComputedStyle(cell);
+        const ring = parseFloat(s.outlineWidth) + parseFloat(s.outlineOffset);
+        if (!ring || s.outlineStyle === "none" || !fits(r, ring)) problems.push("missing or clipped ring");
+      }
+      for (const x of [r.left + 6, (r.left + r.right) / 2, r.right - 6]) {
+        for (const y of [r.top + 6, (r.top + r.bottom) / 2, r.bottom - 6]) {
+          if (!cell.contains(document.elementFromPoint(x, y))) {
+            problems.push("blocked square " + i);
+            return;
+          }
+        }
+      }
+    });
+    return { problems, boxes };
+  }
+  const badges = [...dialog.querySelectorAll(".game-player-badge")];
+  badges.forEach((badge, i) => {
+    add("badge" + i, badge);
+    add("name" + i, badge.querySelector(".pool-pname"));
+    add("group" + i, badge.querySelector(".pool-group-chip"));
+    const b = boxes["badge" + i];
+    for (const key of ["name" + i, "group" + i]) {
+      const child = boxes[key];
+      if (child.left < b.left - 0.5 || child.right > b.right + 0.5 ||
+          child.top < b.top - 0.5 || child.bottom > b.bottom + 0.5) problems.push(key + " outside badge");
+    }
+  });
+  const button = dialog.querySelector(".pool-reposition");
+  add("button", button);
+  const style = getComputedStyle(button);
+  const width = parseFloat(style.outlineWidth);
+  if (!button.matches(":focus-visible") || !width || style.outlineStyle === "none" ||
+      !fits(boxes.button, Math.max(0, width + parseFloat(style.outlineOffset)))) {
+    problems.push("missing or clipped focus outline");
+  }
+  for (const name of ["scoreboard", "turn", "tray", "canvas", "banner"]) {
+    add(name, dialog.querySelector(".pool-" + name));
+  }
+  add("versus", dialog.querySelector(".game-vs"));
+  // Test independent siblings and their painted contents. A fixed-height parent
+  // can look fine while a descendant extends into another button.
+  function separate(...names) {
+    for (const [i, key] of names.entries()) for (const other of names.slice(i + 1)) {
+      const a = boxes[key], b = boxes[other];
+      if (Math.min(a.right, b.right) - Math.max(a.left, b.left) > 0.5 &&
+          Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > 0.5) {
+        problems.push(key + " overlaps " + other);
+      }
+    }
+  }
+  separate("badge0", "badge1", "versus");
+  separate("scoreboard", "turn", "tray", "canvas");
+  separate("name0", "group0", "versus", "name1", "group1", "button", "banner", "tray", "canvas");
+  const { left, right, top, bottom } = boxes.button;
+  for (const x of [left + 7, (left + right) / 2, right - 7]) {
+    for (const y of [top + 2, (top + bottom) / 2, bottom - 2]) {
+      const hit = document.elementFromPoint(x, y);
+      if (!button.contains(hit)) problems.push(`(${x}, ${y}) hits ${hit?.className ?? "nothing"}`);
+    }
+  }
+  return { problems, boxes };
+}
+
+function waitForLayout(page) {
+  return page.waitForFunction(() => !document.getAnimations().some(a => a.playState === "running" &&
+    a.effect.getTiming().iterations !== Infinity));
+}
+
+export async function checkTicTacToe(page) {
+  const dialog = page.locator(".game-dialog[open]");
+  await dialog.getByRole("button", { name: "Leave game" }).focus();
+  await page.keyboard.press("Tab");
+  await page.keyboard.press("End");
+  await waitForLayout(page);
+  const { problems, boxes } = await dialog.evaluate(measureGame, "tic-tac-toe");
+  assert(!problems.length, problems.join(", ") + " " + JSON.stringify(boxes));
+  assert.deepEqual(await result(page), { commands: 0, unchanged: true });
+  return "End, 9 full squares, 81 hits, visible Leave, scores and turn";
+}
+
+export async function checkPool(page) {
+  const dialog = page.locator(".game-dialog[open]");
+  await dialog.getByRole("button", { name: "Leave game" }).focus();
+  await page.keyboard.press("Tab");
+  const report = [];
+  for (const label of ["Reposition", "Keep position"]) {
+    const button = dialog.getByRole("button", { name: label, exact: true });
+    await button.waitFor();
+    assert(await button.evaluate(el => el === document.activeElement), label + " missing keyboard focus");
+    await waitForLayout(page);
+    assert.equal(await dialog.locator(".game-player-badge").count(), 2);
+    assert.equal(await dialog.locator(".pool-tray-ball").count(), 12);
+    assert.deepEqual(await dialog.locator(".pool-group-chip").allTextContents(), ["● Solids", "◍ Stripes"]);
+    const { problems, boxes } = await dialog.evaluate(measureGame, "pool");
+    assert(!problems.length, label + " " + problems.join(", ") + " " + JSON.stringify(boxes));
+    report.push(label + " bottom " + boxes.button.bottom.toFixed(1) + ", 9 hits");
+    if (label === "Reposition") await page.keyboard.press("Enter");
+  }
+  assert.deepEqual(await result(page), { commands: 0, unchanged: true });
+  return report.join(" / ");
+}

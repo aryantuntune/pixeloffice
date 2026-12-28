@@ -46,22 +46,64 @@ export function deskDefaults(desk?: Desk): DeskOptions {
   };
 }
 
-/** Physical seats, not live occupancy. A repeated or isolated seat does not
- * create capacity. A lone decoration is not a desk. */
-export function usableSeats(floor: Floor) {
+type TeamCounts = Record<Department, number>;
+export interface SeatSummary {
+  total: number;
+  teams: TeamCounts | null;
+}
+
+function emptyCounts(): TeamCounts {
+  return { Engineering: 0, Product: 0, Design: 0, HR: 0 };
+}
+
+/** Preserve the Inspector's physical count even when multiple records
+ * claim the same furniture or seat and attribution would depend on order. */
+function floorSeats(floor: Floor): SeatSummary {
   const nav = new FloorNavigation(floor);
+  const bodies = new Map<number, { kind: FurnitureKind; repeated: boolean; claimed: boolean }>();
+  for (const f of floor.furniture) {
+    if (!isDeskBody(f.kind) || f.w !== 2 || f.h !== 1 || !f.solid) continue;
+    const key = f.y * floor.width + f.x;
+    // The last qualifying body at a coordinate determines eligibility.
+    bodies.set(key, { kind: f.kind, repeated: bodies.has(key), claimed: false });
+  }
+
   const used = new Set<number>();
-  const bodies = new Map(floor.furniture.filter(f => isDeskBody(f.kind) && f.w === 2 && f.h === 1 && f.solid)
-    .map(f => [f.y * floor.width + f.x, f.kind]));
+  const teams = emptyCounts();
+  let ambiguous = false;
   for (const desk of floor.desks) {
     if (!seatOf(desk) || !nav.canStand(desk.seatX, desk.seatY)) continue;
-    const key = desk.y * floor.width + desk.x;
-    const body = bodies.get(key);
-    if (!body || (body !== "desk" && body !== colors[desk.department][0])) continue;
-    bodies.delete(key);
-    used.add(desk.seatY * floor.width + desk.seatX);
+    const body = bodies.get(desk.y * floor.width + desk.x);
+    if (!body || (body.kind !== "desk" && body.kind !== colors[desk.department][0])) continue;
+    const seat = desk.seatY * floor.width + desk.seatX;
+    if (body.repeated || body.claimed || used.has(seat)) ambiguous = true;
+    if (body.claimed) continue;
+    // The first valid claim consumes the body even if that seat was counted.
+    body.claimed = true;
+    if (used.has(seat)) continue;
+    used.add(seat);
+    teams[desk.department]++;
   }
-  return used.size;
+  return { total: used.size, teams: ambiguous ? null : teams };
+}
+
+export function usableSeats(floor: Floor) {
+  return floorSeats(floor).total;
+}
+
+/** Count each level independently, in the same order as the floor picker. */
+export function deskPlan(floors: readonly Floor[]) {
+  let total = 0;
+  let teams: TeamCounts | null = emptyCounts();
+  const rows = [];
+  for (const floor of floors) {
+    const seats = floorSeats(floor);
+    total += seats.total;
+    if (!seats.teams) teams = null;
+    else if (teams) for (const team of DEPARTMENTS) teams[team] += seats.teams[team];
+    rows.push({ index: floor.index, name: floor.name, ...seats });
+  }
+  return { total, teams, floors: rows };
 }
 
 export function deskFootprint(options: DeskOptions) {

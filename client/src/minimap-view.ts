@@ -15,7 +15,7 @@ const MARGIN = 5; // 3.2px self marker plus outline and anti-aliasing
 const HEAD = 34; // 32px header and the two outer borders
 const BOTTOM = 104; // keep the two admin controls clear
 const GAP = 10;
-const TEAM = 180;
+const TEAM = 320; // Header, presence group, three full rows and two empty summaries.
 
 export interface MinimapFrame {
   width: number;
@@ -38,9 +38,13 @@ export function minimapFrame(
   // Short desktop windows put the map next to Team. On phones Team is
   // a drawer and replaces the minimap while the drawer is open.
   const drawer = compactOffice(viewport.width, viewport.height);
-  const beside = !drawer && available < TEAM + 64;
-  const budget = available - (drawer || beside ? 0 : TEAM);
-  const width = Math.max(48, Math.min(drawer && folded ? 112 : 176, Math.floor(viewport.width) - 26));
+  // A side map must clear a 3-tile corridor at the camera centre even
+  // at 2x zoom. Below that width keep a shorter map underneath Team.
+  const besideWidth = Math.floor(viewport.width / 2) - 96 - 288 - 2; // rail, gutter and borders
+  const beside = !drawer && available < TEAM + 64 && besideWidth >= 112;
+  const budget = drawer || beside ? available : Math.max(64, available - TEAM);
+  const limit = beside ? Math.min(176, besideWidth) : drawer && folded ? 112 : 176;
+  const width = Math.max(48, Math.min(limit, Math.floor(viewport.width) - 26));
   const max = Math.max(20, Math.min(152, Math.floor(budget)));
   const height = Math.min(max, Math.max(36, Math.ceil((width - 2 * MARGIN) * floor.height / floor.width) + 2 * MARGIN));
   const scale = Math.min((width - 2 * MARGIN) / floor.width, (height - 2 * MARGIN) / floor.height);

@@ -1,7 +1,46 @@
 import type { Floor } from "./layout-model";
-import { isWalkable, type TilePos } from "./map";
+import { isWalkable, type OfficeMap, type TilePos } from "./map";
 
 const STEPS = [[0, -1], [1, 0], [0, 1], [-1, 0]] as const;
+
+/**
+ * Shortest cardinal path on one collision grid. Ambient walkers stay on the
+ * same floor even on portal tiles. People use FloorNavigation below instead.
+ * Return a stack (pop the next step), [] at a valid target, or null if cut off.
+ * Each tile enters the queue once at most, regardless of the detour length.
+ */
+export function ambientRoute(map: OfficeMap, start: TilePos, target: TilePos): TilePos[] | null {
+  if (!isWalkable(map, start.x, start.y) || !isWalkable(map, target.x, target.y)) return null;
+  const { width, height } = map;
+  const first = start.y * width + start.x;
+  const last = target.y * width + target.x;
+  if (first === last) return [];
+
+  const parent = new Int32Array(width * height).fill(-1);
+  parent[first] = first;
+  const queue = [first];
+  for (let i = 0; i < queue.length; i++) {
+    const current = queue[i];
+    const x = current % width;
+    const y = Math.floor(current / width);
+    for (const [dx, dy] of STEPS) {
+      const nx = x + dx, ny = y + dy;
+      if (!isWalkable(map, nx, ny)) continue;
+      const next = ny * width + nx;
+      if (parent[next] !== -1) continue;
+      parent[next] = current;
+      if (next === last) {
+        const steps: TilePos[] = [];
+        for (let at = last; at !== first; at = parent[at]) {
+          steps.push({ x: at % width, y: Math.floor(at / width) });
+        }
+        return steps;
+      }
+      queue.push(next);
+    }
+  }
+  return null;
+}
 
 /** Build once per immutable floor revision. Crossing a portal ends a walk,
  *  so a route that would need to walk through one cannot reach the far side. */

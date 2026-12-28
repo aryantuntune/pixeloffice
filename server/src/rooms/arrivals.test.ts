@@ -1,7 +1,7 @@
 import { ErrorCode, type Client } from "colyseus";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import {
-  buildDefaultBuilding, FloorNavigation, PresenceState, S2C,
+  buildDefaultBuilding, FloorNavigation, PresenceState, S2C, SOCIAL_EVENT_TYPES,
   type Building, type Floor, type MeetingInfo, type PlayerSnapshot, type TilePos, type WelcomePayload,
 } from "@pixeloffice/shared";
 import { Store } from "../../../client/src/ui/state";
@@ -12,6 +12,31 @@ import { indexFloors } from "../maps/office-floors";
 import { OfficeRoom } from "./office.room";
 
 beforeAll(() => initContainer({}));
+
+it("retires a local invitation on the existing room interval even with no sessions", () => {
+  const room = new OfficeRoom();
+  room.setPatchRate(null);
+  const intervals = vi.spyOn(room.clock, "setInterval");
+  try {
+    room.onCreate();
+    const now = Date.now();
+    const local = container.mockCalendar;
+    const invite = local.createMeeting({ title: "Idle", startsInMinutes: 0, durationMinutes: 1 }, now);
+    expect(intervals).toHaveBeenCalledOnce();
+    const tick = intervals.mock.calls[0][0];
+    const clock = vi.spyOn(Date, "now").mockReturnValue(invite.endTime - 1);
+    tick();
+    expect(local.activeMeetings(now)).toContain(invite);
+    clock.mockReturnValue(invite.endTime);
+    tick();
+    expect(local.activeMeetings(now)).not.toContain(invite);
+  } finally {
+    room.onDispose();
+    room.clock.clear();
+    room.clock.stop();
+    vi.restoreAllMocks();
+  }
+});
 
 const profile = { name: "Example", department: "Design", avatarId: "ruby" };
 const meeting = (roomName: string): MeetingInfo => ({
@@ -266,8 +291,11 @@ describe("office admission, crossings and explicit seating", () => {
         expect(container.presence.meetingForJoin(client.sessionId, request, invite.endTime - 1)).toEqual(welcome.meeting);
         expect(send).not.toHaveBeenCalledWith(S2C.MEETING_ENDED, expect.anything());
 
+        local.expire(invite.endTime);
         container.presence.tick(invite.endTime);
+        local.expire(invite.endTime + 1);
         container.presence.tick(invite.endTime + 1);
+        container.presence.tick(invite.endTime - 1);
         expect(send.mock.calls.filter(([kind]) => kind === S2C.MEETING_ENDED)).toEqual([
           [S2C.MEETING_ENDED, { meetingId: request.meetingId }],
         ]);
@@ -560,12 +588,33 @@ describe("office admission, crossings and explicit seating", () => {
     expect(send.mock.calls.map(([type]) => type)).toEqual([S2C.TOAST]);
   });
 
+  it.each(SOCIAL_EVENT_TYPES)("announces %s once on the event floor and preserves title text", async type => {
+    const local = await join("local");
+    activate({ ...plan, entryFloorId: middle.id });
+    const other = await join("other");
+    expect(local.snap.floorId).toBe(main.id);
+    expect(other.snap.floorId).toBe(middle.id);
+    const before = [{ ...local.snap }, { ...other.snap }];
+    local.send.mockClear();
+    other.send.mockClear();
+
+    const title = "☕ Design <team> & guests!";
+    const event = container.events.createEvent(type, title, 1, Date.now());
+    expect(local.send.mock.calls).toEqual([
+      [S2C.EVENT_CREATED, { event }],
+      [S2C.TOAST, { kind: "event", eventType: type, message: `${title} started — join in the ${event.areaName}!` }],
+    ]);
+    expect(other.send).not.toHaveBeenCalled();
+    expect([local.snap, other.snap]).toEqual(before);
+    expect(event.participantIds).toEqual([]);
+  });
+
   it("does not join a full or off-floor event, then accepts the first newly vacant seat", async () => {
     const { client, snap, send } = await join();
+    const seats = main.anchors["Coffee Area"];
+    seats.forEach((p, i) => occupy(main, p, "chair" + i));
     const event = container.events.createEvent("COFFEE_BREAK", "Test", 1, Date.now());
     const payload = { eventId: event.id };
-    const seats = main.anchors[event.areaName];
-    seats.forEach((p, i) => occupy(main, p, "chair" + i));
     send.mockClear();
     const before = { ...snap };
     room["handleJoinEvent"](client, payload);

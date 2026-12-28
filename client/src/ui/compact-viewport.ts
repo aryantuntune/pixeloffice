@@ -1,21 +1,28 @@
 import { compactMenu, compactOffice, intersectRect, rectHeight, rectWidth, safePlayRect, type PlayRect } from "../office-viewport";
+import { fitsOfficeUpdate, mountOfficeTools } from "./compact-tools";
 
 interface CompactOptions {
   resizeGame(): void;
   onInputLock(locked: boolean): void;
-  /** The full-size desktop canvas extends under the fixed control panels. */
+  /** Panels overlapping the canvas in canvas-local CSS pixels. */
   onLabelObstacles?(rects: PlayRect[]): void;
   /** Open HUD menus must use the final measured anchor, including position-only changes. */
   onSettled?(): void;
+  onInvitationPriority?(deferMap: boolean): void;
 }
 
 const controls = [
-  ".hud-topbar", ".settings-wrap", ".hud-sidebar-toggle", ".hud-sidebar",
+  ".hud-topbar", ".hud-invitation", ".settings-wrap", ".hud-sidebar-toggle", ".hud-sidebar",
   ".hud-chat", "#hud-bl-stack", ".minimap", ".admin-trigger", ".ms-trigger", ".hud-interact-prompt",
 ].join(",");
+const transientPanels = ".toast-stack,.follow-chip,.onboard-callout";
 const compactPopovers = ".hud-floor-menu,.hud-status-menu,.settings-pop";
+export const stationObstacles = [controls, compactPopovers, transientPanels, ".hud-toggle-btn",
+  ".compact-play-warning", ".office-tools-trigger", ".map-retry"].join(",");
 const visibleProperties = ["--office-visible-left", "--office-visible-top", "--office-visible-width", "--office-visible-height"];
-const viewportProperties = [...visibleProperties, "--compact-team-top"];
+const viewportProperties = [
+  ...visibleProperties, "--compact-team-top", "--notice-top", "--notice-center", "--notice-width", "--notice-height", "--notice-bottom",
+];
 const playProperties = ["--office-play-left", "--office-play-top", "--office-play-width", "--office-play-height"];
 
 export function visualRect(): PlayRect {
@@ -29,7 +36,7 @@ export function visualRect(): PlayRect {
   return { left, top, right: left + width, bottom: top + height };
 }
 
-function renderedRect(el: HTMLElement | null): PlayRect | null {
+export function renderedRect(el: HTMLElement | null): PlayRect | null {
   if (!el || el.hidden) return null;
   const css = window.getComputedStyle(el);
   if (css.display === "none" || css.visibility === "hidden" || css.opacity === "0") return null;
@@ -94,12 +101,20 @@ export function mountCompactViewport(hud: HTMLElement, game: HTMLElement, option
   let applied: PlayRect | null = null;
   const chat = hud.querySelector<HTMLInputElement>(".hud-chat-input");
   const chatHint = chat?.placeholder ?? "";
+  const tools = mountOfficeTools(hud, () => { lock(); schedule(); });
   const notice = document.createElement("p");
   notice.className = "compact-play-warning";
   notice.setAttribute("role","status");
   notice.hidden = true;
   notice.textContent = "Walking paused. Use the eye button to hide the HUD.";
-  let dismissed = false;
+  // Removing a focused child may omit focusout in WebKit. Watch only
+  // its parent chain while the warning is displaced. No subtree polling.
+  const focusRemoval = new MutationObserver(() => {
+    if (!hud.contains(document.activeElement)) schedule("focus");
+  });
+  type WarningUpdate = "layout" | "focus";
+  let warningDeferred: WarningUpdate | undefined;
+  let dismissed = false, pointerFocus = false;
   const dismiss = document.createElement("button");
   dismiss.type = "button";
   dismiss.textContent = "Dismiss warning";
@@ -107,6 +122,8 @@ export function mountCompactViewport(hud: HTMLElement, game: HTMLElement, option
   dismiss.addEventListener("click", () => {
     if (destroyed || notice.hidden || dismiss.hidden) return;
     dismissed = true;
+    warningDeferred = undefined;
+    focusRemoval.disconnect();
     notice.hidden = true;
     focusEye();
   });
@@ -128,10 +145,14 @@ export function mountCompactViewport(hud: HTMLElement, game: HTMLElement, option
     // open map, Team drawer or anchored menu. Closing the overlay restores
     // the notice without releasing the separate tight/zero-size lock.
     if (!compact || !tight) dismissed = false;
-    const hide = !compact || !tight || overlay || dismissed;
+    const hide = !compact || !tight || overlay || dismissed || !!tools?.open;
     if (hide && document.activeElement === dismiss) focusEye();
+    if (hide) {
+      focusRemoval.disconnect();
+      warningDeferred = undefined;
+    }
     notice.hidden = hide;
-    const desired = compact && (rectWidth(view) <= 0 || rectHeight(view) <= 0 || tight || overlay);
+    const desired = !!tools?.open || compact && (rectWidth(view) <= 0 || rectHeight(view) <= 0 || tight || overlay);
     if (desired !== locked) {
       locked = desired;
       options.onInputLock(locked);
@@ -154,11 +175,64 @@ export function mountCompactViewport(hud: HTMLElement, game: HTMLElement, option
     options.resizeGame();
   }
 
+  function centerWarning() {
+    for (const name of ["top","left","width","max-height"]) notice.style.removeProperty(name);
+  }
+
+  // When no slot clears every control, give the keyboard target room
+  // alongside the two HUD recovery buttons. Only the notice moves.
+  function fitWarningToFocus(region: PlayRect) {
+    if (notice.hidden || dismiss.hidden) return;
+    // A nested target can disappear without a resize while a press is
+    // held. Recheck the current owner on release, preserving any full fit.
+    if (hud.matches(":active")) {
+      warningDeferred ??= "focus";
+      return;
+    }
+    warningDeferred = undefined;
+    focusRemoval.disconnect();
+    const target = document.activeElement;
+    if (target === dismiss) return;
+    centerWarning();
+    if (pointerFocus || !(target instanceof HTMLElement) || !hud.contains(target) ||
+        target.closest("dialog,[hidden]") || !target.matches(":focus-visible")) return;
+    const box = renderedRect(target), centered = renderedRect(notice);
+    if (!box || !centered || !intersectRect(box,region)) return;
+    const style = getComputedStyle(target);
+    const gap = Math.max(4, (parseFloat(style.outlineWidth) || 0) + (parseFloat(style.outlineOffset) || 0));
+    const focus = { left: box.left-gap, top: box.top-gap, right: box.right+gap, bottom: box.bottom+gap };
+    if (!intersectRect(focus,centered)) return;
+    const priority = [focus];
+    for (const button of Array.from(hud.querySelectorAll<HTMLElement>(".hud-toggle-btn,.settings-wrap"))) {
+      const rect = renderedRect(button);
+      if (rect) priority.push(rect);
+    }
+    // A 44px Dismiss action, margins and padding fit in a shorter
+    // scrollport than the text's minimum readable width.
+    const minimum = { width: 96, height: 72 };
+    const slot = safePlayRect(region, priority, minimum, 0);
+    // Keep the existing scrollable escape if there is no usable alternative.
+    if (!slot || rectWidth(slot) < minimum.width || rectHeight(slot) < minimum.height) return;
+    // Direct HUD children already trigger a full layout.
+    for (let parent = target.parentElement; parent && parent !== hud; parent = parent.parentElement) {
+      focusRemoval.observe(parent,{childList:true});
+    }
+    property(notice,"left",(slot.left + slot.right) / 2 - region.left);
+    property(notice,"top",(slot.top + slot.bottom) / 2 - region.top);
+    property(notice,"width",Math.min(220,rectWidth(slot)));
+    property(notice,"max-height",rectHeight(slot));
+  }
+
   function placeWarning(region: PlayRect, occupied: PlayRect[], safe: PlayRect | null) {
     if (notice.hidden) return;
+    // A resize or observation can arrive between press and release. Leave
+    // the dismissible notice alone until the original target is released.
+    warningDeferred = !dismiss.hidden && hud.matches(":active") ? "layout" : undefined;
+    if (warningDeferred) return;
+    focusRemoval.disconnect();
     // Recheck the default centered text against every visible control.
     // Calendar and attendance may be absent, hidden or off to one side.
-    for (const name of ["top","left","width","max-height"]) notice.style.removeProperty(name);
+    centerWarning();
     const focused = document.activeElement === dismiss;
     dismiss.hidden = true;
     const box = renderedRect(notice);
@@ -173,14 +247,21 @@ export function mountCompactViewport(hud: HTMLElement, game: HTMLElement, option
         // for text. Prefer a smaller, readable slot before covering actions.
         const readable = (slot: PlayRect) => rectWidth(slot) >= 96 && rectHeight(slot) >= 96;
         if (safe && !readable(safe)) safe = safePlayRect(region,occupied,96);
-        if (safe && readable(safe)) {
+        // A short landscape gap may still fit the full warning. Measure the
+        // actual wrap at the available width, including larger system text.
+        let fits = false;
+        if (safe && rectWidth(safe) >= 96) {
+          property(notice,"width",Math.min(220,rectWidth(safe)));
+          fits = readable(safe) || notice.getBoundingClientRect().height <= rectHeight(safe);
+        }
+        if (safe && fits) {
           property(notice,"left",(safe.left + safe.right) / 2 - region.left);
           property(notice,"top",(safe.top + safe.bottom) / 2 - region.top);
-          property(notice,"width",Math.min(220,rectWidth(safe)));
           property(notice,"max-height",rectHeight(safe));
         } else {
-          // Only explicit dismissal uncovers the actions. Walking stays paused.
+          notice.style.removeProperty("width");
           dismiss.hidden = false;
+          if (!focused) fitWarningToFocus(region);
         }
       }
     }
@@ -192,14 +273,29 @@ export function mountCompactViewport(hud: HTMLElement, game: HTMLElement, option
     }
   }
 
-  function positionControls(view: PlayRect, region: PlayRect) {
+  function fitUpdates(region: PlayRect, safe: PlayRect | null, hidden: boolean) {
+    // Transient notices share the measured play area. They never resize the
+    // camera or cover a primary control. No extra geometry reads on movement.
+    property(hud,"--notice-center",safe ? (safe.left + safe.right) / 2 - region.left : rectWidth(region) / 2);
+    property(hud,"--notice-width",safe ? rectWidth(safe) : 0);
+    property(hud,"--notice-top",safe ? safe.top - region.top + 6 : 0);
+    property(hud,"--notice-height",safe ? rectHeight(safe) : 0);
+    property(hud,"--notice-bottom",safe ? region.bottom - safe.bottom + 6 : 0);
+    const locating = !!hud.querySelector(".follow-chip:not([hidden])");
+    const tooSmall = !safe || !fitsOfficeUpdate(rectWidth(safe), rectHeight(safe), locating);
+    tools?.fitNotices(!hidden && (tooSmall || !!hud.querySelector(".minimap:not(.collapsed)")));
+  }
+
+  function positionControls(view: PlayRect, region: PlayRect, phase: "frame" | "resize" = "frame") {
     const hidden = hud.classList.contains("hud-hidden");
     const occupied = Array.from(hud.querySelectorAll<HTMLElement>(hidden ? ".hud-toggle-btn, .hud-interact-prompt" : controls))
       .flatMap(el => {
+        if (el.closest(".office-tools")) return [];
         const r = renderedRect(el);
         return r ? [r] : [];
       });
     const safe = safePlayRect(region,occupied);
+    if (phase === "frame") fitUpdates(region, safe, hidden);
     tight = !safe || rectWidth(safe) < 128 || rectHeight(safe) < 128;
     lock(view);
     placeWarning(region,occupied,safe);
@@ -212,6 +308,9 @@ export function mountCompactViewport(hud: HTMLElement, game: HTMLElement, option
     const compact = compactOffice(rectWidth(view),rectHeight(view));
     hud.classList.toggle("compact-office",compact);
     if (!compact) {
+      tools?.fitCards(false);
+      tools?.fitNotices(false);
+      hud.classList.remove("map-over-invitation");
       if (chat) chat.placeholder = chatHint;
       viewportProperties.forEach(name => hud.style.removeProperty(name));
       tight = false;
@@ -219,8 +318,8 @@ export function mountCompactViewport(hud: HTMLElement, game: HTMLElement, option
       apply(null);
       options.onSettled?.();
       const panels = hud.classList.contains("hud-hidden")
-        ? ".hud-toggle-btn,.hud-interact-prompt,.toast-stack"
-        : controls + "," + compactPopovers + ",.toast-stack";
+        ? ".hud-toggle-btn,.hud-interact-prompt," + transientPanels
+        : controls + "," + compactPopovers + "," + transientPanels;
       options.onLabelObstacles?.(Array.from(hud.querySelectorAll<HTMLElement>(panels))
         .map(renderedRect).filter((r): r is PlayRect => !!r));
       return;
@@ -237,6 +336,23 @@ export function mountCompactViewport(hud: HTMLElement, game: HTMLElement, option
       return r ? [r.bottom] : [];
     }));
     property(hud,"--compact-team-top",Math.max(0,Math.min(rectHeight(region)-44,top-region.top+8)));
+    // The invitation wraps beyond the toolbar on phones. A deliberate Map
+    // expansion owns the full collapse button until the map closes.
+    const map = renderedRect(hud.querySelector<HTMLElement>(".minimap:not(.collapsed)"));
+    const invite = hud.querySelector<HTMLElement>(".hud-invitation:has(> :not([hidden]))");
+    const focused = !!invite?.contains(document.activeElement);
+    const overlap = !!(map && invite && intersectRect(map, invite.getBoundingClientRect()));
+    // Team's “Show invitation” explicitly chose this destination. Keep
+    // focus there even if the previously expanded Map reappears under it.
+    const reveal = overlap && focused;
+    if (!invite || reveal) options.onInvitationPriority?.(reveal);
+    hud.classList.toggle("map-over-invitation", overlap && !reveal);
+    const chatTop = renderedRect(hud.querySelector<HTMLElement>(".hud-chat"))?.top ?? region.bottom;
+    // Preserve room for the full attendance header and an unobscured play
+    // area. An expanded Map may otherwise sit on top of keyboard actions.
+    const narrow = rectWidth(region) < 500;
+    tools?.fitCards(rectWidth(region) < 380 || rectHeight(region) <= 500 ||
+      chatTop - top < (narrow ? 400 : 280) || (narrow && !!map));
     const safe = positionControls(view,region);
     // Even a transient zero-size viewport never gives Phaser negative
     // dimensions or presents an offscreen walking surface as usable.
@@ -245,14 +361,52 @@ export function mountCompactViewport(hud: HTMLElement, game: HTMLElement, option
     // A position-only move need not fire ResizeObserver. Refit after the
     // root's new CSS positions are assigned and measured, before paint.
     options.onSettled?.();
-    // The compact canvas already fits the measured free rectangle.
-    options.onLabelObstacles?.([]);
+    // Permanent controls already sit outside compact play. The tour and
+    // transient notices float inside it and must not cover a name.
+    options.onLabelObstacles?.(Array.from(hud.querySelectorAll<HTMLElement>(transientPanels)).flatMap(el => {
+      const box = renderedRect(el);
+      if (!box || !safe || !intersectRect(box,safe) || el.closest(".office-tools")) return [];
+      return [{
+        left: box.left - safe.left, right: box.right - safe.left,
+        top: box.top - safe.top, bottom: box.bottom - safe.top,
+      }];
+    }));
   }
 
-  function schedule() {
-    if (destroyed || frame) return;
-    frame = window.requestAnimationFrame(() => { frame = 0; measure(); });
+  // A full layout takes precedence over a focus-only frame. The latter
+  // must not hide Dismiss for measurement or touch the camera and menus.
+  let layoutPending = false;
+  function schedule(reason: WarningUpdate = "layout") {
+    if (destroyed) return;
+    if (reason === "layout" || warningDeferred === "layout") layoutPending = true;
+    if (frame) return;
+    frame = window.requestAnimationFrame(() => {
+      frame = 0;
+      if (layoutPending) {
+        layoutPending = false;
+        measure();
+      } else {
+        const view = visualRect();
+        fitWarningToFocus(intersectRect(view,renderedRect(hud) ?? view) ?? view);
+      }
+    });
   }
+  function warningFocus(event: FocusEvent) {
+    // Text inputs can match :focus-visible even during a pointer press.
+    const fallback = !notice.hidden && !dismiss.hidden;
+    const pressed = fallback && hud.matches(":active");
+    pointerFocus = pressed && event.type === "focusin";
+    if (fallback && !pressed) schedule("focus");
+  }
+  function resumeWarning() {
+    if (warningDeferred) schedule(warningDeferred);
+  }
+  // Re-entry also covers a release outside the HUD.
+  hud.addEventListener("pointerenter", resumeWarning);
+  hud.addEventListener("pointerup", resumeWarning, true);
+  hud.addEventListener("pointercancel", resumeWarning, true);
+  hud.addEventListener("focusin", warningFocus);
+  hud.addEventListener("focusout", warningFocus);
   const resize = new ResizeObserver(entries => {
     if (destroyed) return;
     // The error and emote rows can wrap. Raise adjacent controls before
@@ -267,10 +421,11 @@ export function mountCompactViewport(hud: HTMLElement, game: HTMLElement, option
     }
     // ResizeObserver runs after the animation callbacks. Position the
     // warning with the new card bounds before this frame is painted.
-    // Game resizing stays in the coalesced frame outside the observer.
+    // Resizing the observed update list here can invalidate a shallower
+    // sibling. Like the game, it is fitted in the next scheduled frame.
     if (dockChanged && hud.classList.contains("compact-office")) {
       const view = visualRect();
-      positionControls(view,intersectRect(view,renderedRect(hud) ?? view) ?? view);
+      positionControls(view,intersectRect(view,renderedRect(hud) ?? view) ?? view,"resize");
     }
     schedule();
   });
@@ -281,7 +436,7 @@ export function mountCompactViewport(hud: HTMLElement, game: HTMLElement, option
     schedule();
   });
   function observeControls() {
-    const current = new Set(Array.from(hud.querySelectorAll<HTMLElement>(controls + "," + compactPopovers + ",.toast-stack")));
+    const current = new Set(Array.from(hud.querySelectorAll<HTMLElement>(controls + "," + compactPopovers + "," + transientPanels + ",.onboard-overlay,.hud-events")));
     for (const el of watched) if (!current.has(el)) {
       resize.unobserve(el);
       watched.delete(el);
@@ -296,7 +451,10 @@ export function mountCompactViewport(hud: HTMLElement, game: HTMLElement, option
     for (const el of current) {
       // Movement never polls DOM. Element box size changes or explicit
       // visibility/open state changes are sufficient for another measurement.
-      mutations.observe(el,{attributes:true,attributeFilter:["class","hidden"]});
+      // A replacement station can have the same size. Ignore fitting styles
+      // and the hidden sizing text so the adjustment cannot trigger itself.
+      mutations.observe(el, { attributes: true, attributeFilter: ["class","hidden","data-step"],
+        childList: el.classList.contains("hud-interact-prompt") });
     }
   }
   resize.observe(hud);
@@ -313,6 +471,12 @@ export function mountCompactViewport(hud: HTMLElement, game: HTMLElement, option
   function panelSettled(event: Event) {
     if (watched.has(event.target as HTMLElement)) schedule();
   }
+  // Scrolling inside Team changes the visible tour target without resizing the panel.
+  function teamScroll(event: Event) {
+    if (event.target instanceof Element && event.target.matches(".hud-sidebar") &&
+        hud.querySelector('.onboard-overlay[data-step="team"]:not([hidden])')) schedule();
+  }
+  hud.addEventListener("scroll", teamScroll, true);
   hud.addEventListener("transitionend", panelSettled);
   hud.addEventListener("animationend", panelSettled);
   function lockAfterClick() {
@@ -326,16 +490,24 @@ export function mountCompactViewport(hud: HTMLElement, game: HTMLElement, option
       if (destroyed) return;
       destroyed = true;
       if (frame) window.cancelAnimationFrame(frame);
+      focusRemoval.disconnect();
       resize.disconnect();
       mutations.disconnect();
       window.removeEventListener("resize",changeViewport);
       viewport?.removeEventListener("resize",changeViewport);
       viewport?.removeEventListener("scroll",changeViewport);
+      hud.removeEventListener("pointerenter", resumeWarning);
+      hud.removeEventListener("pointerup", resumeWarning, true);
+      hud.removeEventListener("pointercancel", resumeWarning, true);
+      hud.removeEventListener("focusin", warningFocus);
+      hud.removeEventListener("focusout", warningFocus);
       hud.removeEventListener("click",lockAfterClick);
+      hud.removeEventListener("scroll", teamScroll, true);
       hud.removeEventListener("transitionend", panelSettled);
       hud.removeEventListener("animationend", panelSettled);
       options.onLabelObstacles?.([]);
-      hud.classList.remove("compact-office");
+      tools?.destroy();
+      hud.classList.remove("compact-office","map-over-invitation");
       if (chat) chat.placeholder = chatHint;
       viewportProperties.forEach(name => hud.style.removeProperty(name));
       hud.style.removeProperty("--office-chat-height");
