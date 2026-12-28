@@ -8,6 +8,7 @@
 // ---------------------------------------------------------------------------
 
 import { fitCompactMenu } from "./compact-viewport";
+import { createStationHint } from "./station-hint";
 import { createHudMenus, bindTeamPanel } from "./hud-controls";
 import { createTeamFind } from "./team-find";
 import { teamFocus } from "./team-focus";
@@ -138,6 +139,7 @@ export interface HudHandle {
   /** Render once from the current store snapshot (called on every change). */
   render(): void;
   refreshRoomCall(): void;
+  setStationPaused(paused: boolean): void;
   /** Briefly flash a roster row (used by Locate so the user sees who they
    *  panned to). No-op if the row is not currently rendered. */
   flashRow(sessionId: string): void;
@@ -1219,6 +1221,8 @@ export function createHud(parent: HTMLElement, store: Store, cb: HudCallbacks): 
   // Keep a focused room action mounted through movement and status updates.
   let roomInvitation: MeetingInfo | null = null;
   let displayedPrompt: string | null = null;
+  let stationPaused = false;
+  let station: ReturnType<typeof createStationHint> | undefined;
   let stationId: string | null = null;
   let stationFloor: UiState["floor"] = null;
   function renderInteractPrompt(state: UiState): void {
@@ -1235,11 +1239,10 @@ export function createHud(parent: HTMLElement, store: Store, cb: HudCallbacks): 
     stationId = prompt ? state.interactGameId : null;
     stationFloor = prompt ? state.floor : null;
     delete promptEl.dataset.stationReserve;
-    if (prompt) {
-      const label = document.createElement("span");
-      label.className = "station-hint";
-      label.textContent = prompt;
-      promptEl.replaceChildren(label);
+    station = prompt ? createStationHint(prompt) : undefined;
+    if (station) {
+      station.setPaused(stationPaused);
+      promptEl.replaceChildren(station.label);
     } else promptEl.replaceChildren();
     if (room?.meetLink) {
       const anchor = createMeetLink("hud-room-meet-link");
@@ -1265,6 +1268,10 @@ export function createHud(parent: HTMLElement, store: Store, cb: HudCallbacks): 
   render();
   return {
     render,
+    setStationPaused(paused) {
+      stationPaused = paused;
+      station?.setPaused(paused);
+    },
     refreshRoomCall: () => renderRoomCall(store.get()),
     flashRow(sessionId: string): void {
       const row = rosterBody.querySelector<HTMLElement>(
@@ -1279,6 +1286,9 @@ export function createHud(parent: HTMLElement, store: Store, cb: HudCallbacks): 
     fitMenus,
     destroy(): void {
       shownRoom = undefined;
+      station = undefined;
+      delete promptEl.dataset.stationReserve;
+      promptEl.replaceChildren();
       window.clearInterval(timerId);
       eventCards.clear();
       unsubscribeGame();

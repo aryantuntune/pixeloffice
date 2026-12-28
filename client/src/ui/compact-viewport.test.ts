@@ -359,6 +359,30 @@ describe("compact viewport session ownership",()=>{
     expect(lock).toHaveBeenLastCalledWith(!["usable space","desktop"].includes(mode));
   });
 
+  it.each(["width", "height"])("reports only tight transitions across the 128px %s boundary", async axis => {
+    const report = vi.fn(), lock = vi.fn();
+    let size = 127;
+    installBox(hud, () => axis === "width" ? rect(0,0,size,300) : rect(0,0,300,size));
+    const handle = mountCompactViewport(hud,game,{resizeGame:vi.fn(),onInputLock:lock,onTightChange:report});
+    sessions.push(handle);
+    for (const next of [127,128,129,128,127]) {
+      size = next;
+      dimensionsLike(320,320);
+      await vi.waitFor(() => {
+        const play = currentPlay();
+        expect(axis === "width" ? play.right - play.left : play.bottom - play.top).toBe(next);
+        expect(report).toHaveBeenLastCalledWith(next < 128);
+      });
+    }
+    dimensionsLike(1440,900);
+    await vi.waitFor(() => expect(report).toHaveBeenLastCalledWith(false));
+    dimensionsLike(320,320);
+    await vi.waitFor(() => expect(report).toHaveBeenLastCalledWith(true));
+    handle.destroy();
+    expect(report.mock.calls.flat()).toEqual([true,false,true,false,true,false]);
+    expect(lock.mock.calls).toEqual(report.mock.calls);
+  });
+
   async function withDismissibleWarning() {
     dimensionsLike(320,240);
     installBox(hud, () => rect(0,0,320,240));
@@ -375,7 +399,8 @@ describe("compact viewport session ownership",()=>{
     child("admin-trigger", () => rect(238,194,312,232));
     child("settings-wrap", () => rect(218,8,312,52));
     const lock = vi.fn(), resize = vi.fn(), settled = vi.fn();
-    const controller = mountCompactViewport(hud,game,{resizeGame:resize,onInputLock:lock,onSettled:settled});
+    const tight = vi.fn();
+    const controller = mountCompactViewport(hud,game,{resizeGame:resize,onInputLock:lock,onSettled:settled,onTightChange:tight});
     sessions.push(controller);
     const notice = hud.querySelector<HTMLElement>(".compact-play-warning")!;
     const dismiss = notice.querySelector("button")!;
@@ -384,8 +409,16 @@ describe("compact viewport session ownership",()=>{
     await vi.waitFor(() => expect(dismiss.hidden).toBe(false));
     resize.mockClear();
     settled.mockClear();
-    return { notice, dismiss, join, invitation, lock, resize, settled, controller };
+    return { notice, dismiss, join, invitation, lock, resize, settled, controller, tight };
   }
+
+  it("keeps the station pause when the warning is dismissed", async () => {
+    const { notice, dismiss, tight, lock } = await withDismissibleWarning();
+    dismiss.click();
+    expect(notice.hidden).toBe(true);
+    expect(tight.mock.calls).toEqual([[true]]);
+    expect(lock.mock.calls).toEqual([[true]]);
+  });
 
   it("keeps keyboard focus clear of a dismissible warning without changing the play area", async () => {
     const { notice, dismiss, join, lock, resize, settled } = await withDismissibleWarning();

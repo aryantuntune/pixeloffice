@@ -623,6 +623,7 @@ async function boot(
   compactViewport = mountCompactViewport(hudRoot, gameRoot, {
     resizeGame: () => localGame.refreshViewport(),
     onInputLock: open => inputLocks.set("compactHud", open),
+    onTightChange: localHud.setStationPaused,
     onLabelObstacles: rects => localGame.setLabelObstacles(rects),
     onInvitationPriority: defer => minimap?.deferForInvitation(defer),
     onSettled: () => { localHud.fitMenus(); settings?.fitPopup(); onboarding?.fit(); calls.fit(); },
