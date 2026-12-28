@@ -233,10 +233,14 @@ function emoteKeysBlocked(): boolean {
 
 // Global keys-1-4 → emote. Registered ONCE (module scope); defers to the live
 // emoteBar handle and the focus/modal guard above so it never fires while typing.
+let blockedEmoteRepeats = new Set<string>();
 window.addEventListener("keydown", (e) => {
   if (e.key < "1" || e.key > "4") return;
   if (e.ctrlKey || e.metaKey || e.altKey) return;
   if (!emoteBar || emoteKeysBlocked()) return;
+  // A fresh digit must not re-enable a different one held across Find.
+  if (e.repeat && blockedEmoteRepeats.has(e.key)) return;
+  blockedEmoteRepeats.delete(e.key);
   emoteBar.triggerIndex(Number(e.key) - 1);
 });
 
@@ -449,6 +453,11 @@ async function boot(
       if (!welcome.confirmsMeetingSeats) localStore.setMeetingSeat(meetingId, false);
     },
     onGameOpenChange: open => inputLocks.set("game", open),
+    onMenuOpenChange: open => inputLocks.set("hudMenu", open),
+    onTeamFindFocus: active => {
+      if (active) blockedEmoteRepeats = new Set(["1", "2", "3", "4"]);
+      inputLocks.set("teamFind", active);
+    },
     onLeaveGame: (gameId) => conn.send(C2S.LEAVE_GAME, { gameId }),
     onGameInput: (gameId, input, turnId) => conn.send(C2S.GAME_INPUT, { gameId, input, turnId }),
     onJoinGame: (gameId, mode, turnId) => conn.send(C2S.JOIN_GAME, { gameId, mode, turnId }),
@@ -615,7 +624,8 @@ async function boot(
     resizeGame: () => localGame.refreshViewport(),
     onInputLock: open => inputLocks.set("compactHud", open),
     onLabelObstacles: rects => localGame.setLabelObstacles(rects),
-    onSettled: () => { localHud.fitMenus(); settings?.fitPopup(); calls.fit(); },
+    onInvitationPriority: defer => minimap?.deferForInvitation(defer),
+    onSettled: () => { localHud.fitMenus(); settings?.fitPopup(); onboarding?.fit(); calls.fit(); },
   });
   // Re-apply persisted settings to the freshly-built game handle every boot
   // (the game is recreated on each WELCOME, so zoom/motion/NPC must be re-pushed).
@@ -762,8 +772,8 @@ function registerBridge(conn: Connection): void {
     if (store.clearMeeting(ended.meetingId, ended.unconfirmed)) toasts.withdrawInvitation(ended);
   });
 
-  conn.on<ToastPayload>(S2C.TOAST, ({ message, kind }) => {
-    toasts.show(message, kind);
+  conn.on<ToastPayload>(S2C.TOAST, ({ message, kind, eventType }) => {
+    toasts.show(message, kind, eventType);
   });
 
   conn.on<GameUpdatePayload>(S2C.GAME_UPDATE, ({ game }) => {
@@ -864,9 +874,16 @@ function teardownSession(): void {
   store = null;
 }
 
-/** Full teardown when the connection is gone for good (return to login). */
+/** Full teardown before the selected recovery view. */
 function teardown(): void {
-  studio.disconnect(() => confirm("The office disconnected. Download your local map before returning to login?"));
+  studio.disconnect(
+    retry => confirm(retry
+      ? "Couldn’t prepare your map. Choose OK to try once more or Cancel to discard your unsaved edits."
+      : "The office disconnected. Your unsaved map will close. Choose OK to download a copy or Cancel to discard these edits."),
+    problem => alert(problem === "preparation-failed"
+      ? "Couldn’t prepare a copy. The map will close and your unsaved edits will be discarded."
+      : "We couldn’t confirm the download. Check your downloads for office-layout.json. The unsaved map will close."),
+  );
   teardownSession();
 }
 }

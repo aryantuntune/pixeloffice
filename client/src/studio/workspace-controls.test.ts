@@ -1,8 +1,13 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { buildDefaultBuilding } from "@pixeloffice/shared";
+import * as downloads from "./map-download";
 import { StudioDocument } from "./document";
+import { addFloor, blankOffice } from "./floor-edits";
 import { mountWorkspace } from "./workspace";
+import * as workspace from "./workspace";
+import { StudioSession } from "./session";
+import { createMapStudio } from "../ui/map-studio";
 import { HttpDraftStore } from "./draft-http";
 import { PlanSurface } from "./surface";
 
@@ -47,6 +52,7 @@ afterEach(() => {
   vi.restoreAllMocks();
   Reflect.deleteProperty(HTMLDialogElement.prototype, "showModal");
   Reflect.deleteProperty(HTMLDialogElement.prototype, "close");
+  Reflect.deleteProperty(document, "elementFromPoint");
   document.body.replaceChildren();
 });
 
@@ -137,6 +143,45 @@ async function separateElevator() {
   apply.focus();
   return { imported, inventory, form, apply };
 }
+
+it("reports the exact File export outcome and preserves the selected edit until an explicit undo", async () => {
+  const { inventory, form } = await separateElevator();
+  form.requestSubmit();
+  inventory.selectedIndex = Array.from(inventory.options).findIndex(o => o.text.startsWith("Arrival point"));
+  inventory.dispatchEvent(new Event("change"));
+  expect(inventory.selectedIndex).toBeGreaterThan(0);
+  expect(studio.dirty).toBe(true);
+  const selected = inventory.value;
+  const files = part<HTMLDetailsElement>("files");
+  const summary = files.querySelector("summary")!;
+  const hint = find("#ms-hint");
+  const request = vi.spyOn(downloads, "requestMapDownload")
+    .mockReturnValueOnce("preparation-failed").mockReturnValueOnce("activation-uncertain")
+    .mockReturnValueOnce("requested");
+  for (const [i, text] of ["Couldn’t prepare", "Check your downloads", "JSON download requested."].entries()) {
+    files.open = true;
+    tool("export").focus();
+    tool("export").click();
+    expect(hint.textContent).toContain(text);
+    expect(hint.classList.contains("ms-alert")).toBe(i < 2);
+    expect(part("file-result").getAttribute("aria-hidden")).toBe("true");
+    expect(part("file-result").textContent).toBe(hint.textContent);
+    expect(part("file-result").classList.contains("ms-alert")).toBe(i < 2);
+    expect(document.activeElement).toBe(summary);
+    expect(files.open).toBe(false);
+    expect(request).toHaveBeenCalledTimes(i + 1);
+    expect(studio.dirty).toBe(true);
+    expect(inventory.value).toBe(selected);
+    expect(tool("undo").disabled).toBe(false);
+  }
+  expect(new Set(request.mock.calls.map(([serialize]) => serialize())).size).toBe(1);
+  tool("undo").click();
+  expect(tool("redo").disabled).toBe(false);
+  expect(part("file-result").textContent).toBe("");
+  studio.close();
+  tool("export").click();
+  expect(request).toHaveBeenCalledTimes(3);
+});
 
 it("returns to the object picker when an accepted move attaches loose elevator art to a portal", async () => {
   const { imported, inventory, form, apply } = await separateElevator();
@@ -388,6 +433,142 @@ it("keeps the current Add target with its placement preview until the user cance
   expect(fetch).not.toHaveBeenCalled();
 });
 
+async function layoutWarning(compact: boolean, missingEntry = false) {
+  const size = { width: 32, height: 24 };
+  const base = blankOffice("office", "Office", { ...size, name: "Ground" });
+  const imported = missingEntry ? { ...base, entryFloorId: "absent" } :
+    addFloor(base, "annex", { ...size, name: "Annex" });
+  const file = part<HTMLInputElement>("file");
+  const text = JSON.stringify(imported);
+  Object.defineProperty(file, "files", { value: [{ size: text.length, text: async () => text }] });
+  file.dispatchEvent(new Event("change"));
+  await vi.waitFor(() => expect(part("state").textContent).toBe("Imported copy"));
+
+  const drawer = part("drawer"), row = part("problems").querySelector("button")!;
+  const canvas = find<HTMLCanvasElement>(".ms-stage canvas");
+  const visible = [new DOMRect(0, 0, 150, 60)] as unknown as DOMRectList;
+  // Model the one CSS distinction that matters. Native viewport tests exercise the breakpoints.
+  vi.spyOn(canvas, "getBoundingClientRect").mockReturnValue(visible[0]);
+  Object.defineProperty(document, "elementFromPoint", { configurable: true, value: () => canvas });
+  vi.spyOn(row, "getClientRects").mockImplementation(() =>
+    compact && drawer.getAttribute("aria-expanded") !== "true" ? [] as unknown as DOMRectList : visible);
+  part("checks").click();
+  expect(document.activeElement).toBe(row);
+  return { drawer, row, canvas, floor: part<HTMLSelectElement>("floor") };
+}
+
+it("hands a hidden focused check to the plan, ignores the held Enter and accepts immediate navigation", async () => {
+  const { row, canvas, floor, drawer } = await layoutWarning(true);
+  const focus = vi.spyOn(canvas, "focus");
+  const reveal = vi.spyOn(PlanSurface.prototype, "reveal");
+  const key = (key: string, repeat = false) => document.activeElement!.dispatchEvent(
+    new KeyboardEvent("keydown", { key, repeat, bubbles: true, cancelable: true }));
+  key("Enter");
+  row.click();
+  expect(floor.value).toBe("annex");
+  expect(find("#ms-hint").textContent).toBe("No route from the entrance floor");
+  expect(drawer.getAttribute("aria-expanded")).toBe("false");
+  expect(document.activeElement).toBe(canvas);
+  expect(focus).toHaveBeenCalledWith({ preventScroll: true });
+  expect(key("Enter", true)).toBe(false);
+  expect(part("position").textContent).toBe("");
+  expect(reveal).not.toHaveBeenCalled();
+  canvas.dispatchEvent(new KeyboardEvent("keyup", { key: "Enter", bubbles: true }));
+  expect(key("ArrowRight")).toBe(false);
+  expect(part("position").textContent).toMatch(/X 17\s+Y 12/);
+  expect(reveal).toHaveBeenCalledOnce();
+  expect(key("Enter")).toBe(false);
+  expect(studio.dirty).toBe(false);
+  expect(fetch).not.toHaveBeenCalled();
+});
+
+it("uses the visible checks control when the plan is scrolled out and does not reopen on Enter repeat", async () => {
+  const { row, floor, drawer } = await layoutWarning(true);
+  const checks = part("checks");
+  vi.spyOn(document, "elementFromPoint").mockReturnValue(checks);
+  const press = (repeat: boolean) => document.activeElement!.dispatchEvent(
+    new KeyboardEvent("keydown", { key: "Enter", repeat, bubbles: true, cancelable: true }));
+  press(false);
+  row.click();
+  expect(floor.value).toBe("annex");
+  expect(document.activeElement).toBe(checks);
+  expect(press(true)).toBe(false);
+  expect(drawer.getAttribute("aria-expanded")).toBe("false");
+  expect(press(false)).toBe(true);
+  checks.click();
+  expect(document.activeElement).toBe(row);
+});
+
+it("keeps the original warning focused if it is still visible, including on a repeat visit", async () => {
+  const { row, floor } = await layoutWarning(false);
+  row.click();
+  expect(floor.value).toBe("annex");
+  expect(document.activeElement).toBe(row);
+  row.click();
+  expect(document.activeElement).toBe(row);
+});
+
+it("preserves focus for a check without a destination and leaves the list available", async () => {
+  const { row, floor, drawer } = await layoutWarning(true, true);
+  row.click();
+  expect(floor.value).toBe("ground");
+  expect(drawer.getAttribute("aria-expanded")).toBe("true");
+  expect(document.activeElement).toBe(row);
+  expect(find("#ms-hint").textContent).toBe("Choose an existing entrance floor");
+});
+
+it("does not take focus for an unfocused click or if a different control gains it during collapse", async () => {
+  const { row, canvas, drawer } = await layoutWarning(true);
+  const focus = vi.spyOn(canvas, "focus");
+  row.blur();
+  row.click();
+  expect(focus).not.toHaveBeenCalled();
+  part("checks").click();
+  const set = drawer.setAttribute.bind(drawer);
+  vi.spyOn(drawer, "setAttribute").mockImplementation((name, value) => {
+    set(name, value);
+    if (value === "false") tool("select").focus();
+  });
+  row.click();
+  expect(document.activeElement).toBe(tool("select"));
+  expect(focus).not.toHaveBeenCalled();
+});
+
+it("keeps deliberate focus changes during navigation and blocks covered checks", async () => {
+  const { row, floor, canvas } = await layoutWarning(true);
+  const focus = vi.spyOn(canvas, "focus");
+  part("shortcuts").click();
+  row.click();
+  expect(floor.value).toBe("ground");
+  find<HTMLDialogElement>(".ms-shortcuts").close();
+  row.focus();
+  const original = PlanSurface.prototype.setFloor;
+  vi.spyOn(PlanSurface.prototype, "setFloor").mockImplementationOnce(function (this: PlanSurface, next, force) {
+    original.call(this, next, force);
+    tool("select").focus();
+  });
+  row.click();
+  expect(floor.value).toBe("annex");
+  expect(document.activeElement).toBe(tool("select"));
+  expect(focus).not.toHaveBeenCalled();
+});
+
+it("recovers browser focus loss on collapse and ignores an old check in a closed workspace", async () => {
+  const { row, canvas, drawer, floor } = await layoutWarning(true);
+  const set = drawer.setAttribute.bind(drawer);
+  vi.spyOn(drawer, "setAttribute").mockImplementation((name, value) => {
+    set(name, value);
+    if (value === "false") row.blur();
+  });
+  row.click();
+  expect(document.activeElement).toBe(canvas);
+  floor.value = "ground";
+  floor.dispatchEvent(new Event("change"));
+  studio.close();
+  row.click();
+  expect(floor.value).toBe("ground");
+});
+
 it("keeps the plan focused through an inspected desk move and retains the save state after changing tools", () => {
   const floor = part<HTMLSelectElement>("floor");
   floor.value = "floor-2";
@@ -478,4 +659,110 @@ it("keeps publication gated and requires a separate decision after a stored draf
   expect(button("Publish draft 2")).toBeUndefined();
   expect(fetch).not.toHaveBeenCalled();
   expect(studio.dirty).toBe(false);
+});
+
+it.each(["workspace", "surface", "modal", "lock"])("retires the real launcher and editor after a local %s failure", async where => {
+  studio.destroy(); // Replace the shared editor fixture with an actual lazy launcher.
+  const session = new StudioSession();
+  const onOpenChange = vi.fn((open: boolean) => {
+    if (!open && where === "lock") throw new Error("release");
+  });
+  const mount = () => createMapStudio(document.body, {
+    storage: { base: "", token: null }, texture, onOpenChange,
+  });
+  const replace = () => session.welcome({}, "next", true)(mount);
+  const real = workspace.mountWorkspace;
+  vi.spyOn(workspace, "mountWorkspace").mockImplementationOnce((parent, options) => {
+    const instance = real(parent, options);
+    if (where === "workspace") {
+      const destroy = instance.destroy;
+      instance.destroy = () => { destroy(); throw new Error("teardown"); };
+    }
+    return instance;
+  });
+  session.welcome({}, "first", true)(mount);
+  const first = session.current!;
+  const trigger = find<HTMLButtonElement>(".ms-trigger");
+  const unbind = vi.spyOn(trigger, "removeEventListener");
+  trigger.click();
+  await vi.waitFor(() => expect(part("state").textContent).toBe("Live v1"));
+  const dialog = find<HTMLDialogElement>(".ms-shell");
+  if (where === "modal") Object.defineProperty(dialog, "close", { value() { throw new Error("close"); } });
+  const release = PlanSurface.prototype.destroy;
+  const surface = vi.spyOn(PlanSurface.prototype, "destroy").mockImplementationOnce(function (this: PlanSurface) {
+    release.call(this);
+    replace();
+    if (where === "surface") throw new Error("surface");
+  });
+  const recovery = document.createElement("button");
+  document.body.append(recovery);
+  session.disconnect(() => false, vi.fn());
+  recovery.focus();
+  expect(surface).toHaveBeenCalledOnce();
+  expect(onOpenChange.mock.calls).toEqual([[true], [false]]);
+  expect(trigger.isConnected).toBe(false);
+  expect(unbind).toHaveBeenCalledWith("click", first.open);
+  expect(dialog.isConnected).toBe(false);
+  expect(document.querySelectorAll(".ms-trigger")).toHaveLength(1);
+  expect(document.querySelector(".ms-shell")).toBeNull();
+  expect(first.isOpen).toBe(false);
+  expect(first.exportCopy()).toBe("preparation-failed");
+  first.destroy();
+  trigger.click();
+  await vi.dynamicImportSettled();
+  expect(document.activeElement).toBe(recovery);
+  expect(session.current).not.toBe(first);
+  session.current!.open();
+  await vi.waitFor(() => expect(session.current?.isOpen).toBe(true));
+  expect(document.querySelectorAll(".ms-shell")).toHaveLength(1);
+  session.clear();
+});
+
+it("drops a pending lazy open without stealing recovery focus from its replacement", async () => {
+  studio.destroy();
+  const options = { storage: { base: "", token: null }, texture, onOpenChange: vi.fn() };
+  const first = createMapStudio(document.body, options);
+  const old = find<HTMLButtonElement>(".ms-trigger");
+  old.click();
+  expect(old.getAttribute("aria-busy")).toBe("true");
+  first.destroy();
+  const second = createMapStudio(document.body, options);
+  const next = find<HTMLButtonElement>(".ms-trigger");
+  next.focus();
+  await vi.dynamicImportSettled();
+  expect(document.activeElement).toBe(next);
+  expect(old.isConnected).toBe(false);
+  expect(document.querySelectorAll(".ms-trigger")).toHaveLength(1);
+  expect(document.querySelector(".ms-shell")).toBeNull();
+  expect(options.onOpenChange).not.toHaveBeenCalled();
+  second.destroy();
+});
+
+it("detaches a broken modal during suspension and reopens only on request", async () => {
+  studio.destroy();
+  const session = new StudioSession(), owner = {}, onOpenChange = vi.fn();
+  const mount = () => createMapStudio(document.body, {
+    storage: { base: "", token: null }, texture, onOpenChange,
+  });
+  session.welcome(owner, "one", true)(mount);
+  const launcher = session.current!;
+  launcher.open();
+  await vi.waitFor(() => expect(part("state").textContent).toBe("Live v1"));
+  const modal = find<HTMLDialogElement>(".ms-shell");
+  Object.defineProperty(modal, "close", { configurable: true, value() { throw new Error("close"); } });
+  expect(() => session.suspend()).not.toThrow();
+  expect(modal.isConnected).toBe(false);
+  expect(launcher.isOpen).toBe(false);
+  expect(onOpenChange.mock.calls).toEqual([[true], [false]]);
+  launcher.open();
+  expect(modal.isConnected).toBe(false);
+  session.welcome(owner, "one", true)(mount);
+  expect(modal.isConnected).toBe(false);
+  Reflect.deleteProperty(modal, "close");
+  launcher.open();
+  expect(find(".ms-shell")).toBe(modal);
+  expect(launcher.isOpen).toBe(true);
+  expect(session.current).toBe(launcher);
+  session.clear();
+  expect(modal.isConnected).toBe(false);
 });

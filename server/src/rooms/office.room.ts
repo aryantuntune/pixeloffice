@@ -270,6 +270,7 @@ export class OfficeRoom extends Room {
         const now = Date.now();
         this.expireSessions(now);
         this.applyCallEffect(this.calls.expire(now));
+        container.mockCalendar.expire(now);
         container.presence.tick(now);
         container.events.tick(now);
         // Sweep expired pairing codes (privacy: nothing stale lingers in memory).
@@ -485,8 +486,9 @@ export class OfficeRoom extends Room {
 
       this.broadcastToFloor(floorId, S2C.EVENT_CREATED, { event });
       const toast: ToastPayload = {
-        message: `☕ ${event.title} started — join in the ${event.areaName}!`,
+        message: `${event.title} started — join in the ${event.areaName}!`,
         kind: "event",
+        eventType: event.type,
       };
       this.broadcastToFloor(floorId, S2C.TOAST, toast);
     };

@@ -57,6 +57,16 @@ export function openPlacementDialog(
   if (catalog) {
     dialog.classList.add("ms-catalog");
     dialog.dataset.step = "browse";
+    // A held Enter follows focus into the next step. Stop its native click
+    // or implicit submit before the new target handles it, in either direction.
+    dialog.addEventListener("keydown", e => {
+      if (e.key !== "Enter" || !e.repeat || e.isComposing) return;
+      const target = e.target;
+      if (target === catalog.browse || target === submit || target instanceof HTMLInputElement ||
+          (target instanceof HTMLButtonElement && catalog.panel.contains(target))) {
+        e.preventDefault();
+      }
+    }, true);
     const split = element("div");
     split.className = "ms-split";
     split.append(catalog.panel, form);

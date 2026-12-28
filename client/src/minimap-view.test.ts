@@ -34,6 +34,27 @@ describe("minimap projection", () => {
     },
   );
 
+  it("keeps a short desktop roster readable next to the map", () => {
+    const short = { ...wide, width: 1024, height: 560 };
+    const frame = minimapFrame(base, short);
+    expect(frame.beside).toBe(true);
+    expect(short.height - short.top - frame.sidebarBottom).toBeGreaterThanOrEqual(320);
+    expect(minimapFrame(base, { ...short, height: 720 }).beside).toBe(false);
+  });
+
+  it("keeps the local avatar and its next full tile clear on short desktops", () => {
+    for (const width of [821, 888, 960, 1024, 1140, 1280]) {
+      for (const height of [501, 540, 600]) {
+        const frame = minimapFrame(base, { ...wide, width, height });
+        // Side by side uses 288 CSS px for the rail, margin and gutter.
+        const leftEdge = width - (frame.beside ? 288 : 12) - frame.width - 2;
+        expect(leftEdge).toBeGreaterThanOrEqual(width / 2 + 96);
+        expect(frame.width).toBeGreaterThanOrEqual(112);
+        expect(height - wide.top - frame.sidebarBottom).toBeGreaterThanOrEqual(160);
+      }
+    }
+  });
+
   it("leaves room for Team and frees more space when folded", () => {
     const normal = minimapFrame(base, wide);
     expect(normal.beside).toBe(false);

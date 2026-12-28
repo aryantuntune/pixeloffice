@@ -3,6 +3,7 @@ import { buildDefaultBuilding } from "@pixeloffice/shared";
 import { blankOffice } from "./floor-edits";
 import { PlanSurface, type Guide } from "./surface";
 import { itemsFor } from "./items";
+import { bindPointer } from "./pointer";
 
 afterEach(() => { vi.unstubAllGlobals(); });
 
@@ -78,6 +79,41 @@ function walkSurface(texture: () => HTMLCanvasElement | null = () => null) {
   }
   return { view, canvas, controls, render, resize: () => resize(), paint: () => paint(0), ctx };
 }
+
+it("only consumes wheel events with vertical motion and zooms about the local pointer", () => {
+  const { view } = walkSurface();
+  const canvas = view.canvas;
+  const bounds = vi.fn(() => ({ left: 14, top: 38 }));
+  Object.assign(canvas, { getBoundingClientRect: bounds, focus: vi.fn(), setPointerCapture: vi.fn() });
+  const zoom = vi.spyOn(view, "zoom");
+  const highlight = vi.fn();
+  bindPointer(view, {
+    mode: () => "pan", highlight, draw: vi.fn(), hit: vi.fn(), hover: vi.fn(),
+    select: vi.fn(), drop: vi.fn(), cancel: vi.fn(),
+  });
+  function wheel(deltaX: number, deltaY: number, modifiers: WheelEventInit = {}) {
+    const preventDefault = vi.fn();
+    canvas.onwheel!({ clientX: 117, clientY: 203, deltaX, deltaY, preventDefault, ...modifiers } as unknown as WheelEvent);
+    return preventDefault;
+  }
+
+  for (const x of [120, -120, 0]) expect(wheel(x, 0)).not.toHaveBeenCalled();
+  expect(wheel(0, 1, { ctrlKey: true })).not.toHaveBeenCalled();
+  expect(wheel(0, -1, { metaKey: true })).not.toHaveBeenCalled();
+  for (const effect of [highlight, zoom, bounds, canvas.focus]) expect(effect).not.toHaveBeenCalled();
+
+  for (const [x, y] of [[0, -120], [0, 120], [24, -.25], [-24, .25]]) {
+    expect(wheel(x, y)).toHaveBeenCalledOnce();
+    expect(zoom).toHaveBeenLastCalledWith(y < 0, 103, 165);
+  }
+  expect(highlight).toHaveBeenCalledTimes(4);
+  canvas.onpointerdown!({ clientX: 117, clientY: 203, button: 0, isPrimary: true, pointerId: 1 } as PointerEvent);
+  highlight.mockClear();
+  expect(wheel(0, 120)).not.toHaveBeenCalled();
+  expect(highlight).not.toHaveBeenCalled();
+  expect(zoom).toHaveBeenCalledTimes(4);
+  view.destroy();
+});
 
 it("keeps the current edit visible on a manually zoomed plan only when a resize clips it", () => {
   const { view, canvas, controls, resize, paint, ctx } = walkSurface();

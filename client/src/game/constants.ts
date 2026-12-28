@@ -10,9 +10,12 @@ import { TILE } from "@pixeloffice/shared";
 export { TILE };
 
 // Phaser indexes keyboard events by keyCode, independent of the active layout.
-// Its createCursorKeys() handles 37–40. Share the remaining bindings with the HUD.
+// Keep the scene and HUD on the same set of walking keys.
+export const ARROW_KEYS = { left: 37, up: 38, right: 39, down: 40 } as const;
 export const WALK_KEYS = { up: 87, left: 65, down: 83, right: 68 } as const; // W A S D
-export const WALK_KEY_CODES: ReadonlySet<number> = new Set([37, 38, 39, 40, ...Object.values(WALK_KEYS)]);
+export const WALK_KEY_CODES: ReadonlySet<number> = new Set([
+  ...Object.values(ARROW_KEYS), ...Object.values(WALK_KEYS),
+]);
 
 // --- Timing -----------------------------------------------------------------
 
@@ -52,8 +55,8 @@ export const DEPTH_OVERLAY = 100000;
 
 // --- Background -------------------------------------------------------------
 
-export const BG_COLOR = "#0e1116";
-export const BG_COLOR_NUM = 0x0e1116;
+// Match the HUD parchment where a small floor or an edge pan ends.
+export const BG_COLOR_NUM = 0xf7f2e7;
 
 // --- Avatar palettes --------------------------------------------------------
 // GBA-style 4-tone-ish palette per avatar id. Drawing code is data-driven:

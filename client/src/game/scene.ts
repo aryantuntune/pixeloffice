@@ -37,6 +37,8 @@ import {
 import { FloorFraming } from "./floor-camera";
 import { LocalMoveOutput } from "./local-move-output";
 import {
+  ARROW_KEYS,
+  BG_COLOR_NUM,
   CAMERA_ZOOM,
   DEPTH_AREA_LABEL,
   DEPTH_ENTITY_BASE,
@@ -126,9 +128,9 @@ export class OfficeScene extends Phaser.Scene {
   private cb!: SceneCallbacks;
   private prompts?: InteractionPrompts;
 
-  private cursors!: Phaser.Types.Input.Keyboard.CursorKeys;
-  private wasd!: Record<"up" | "down" | "left" | "right", Phaser.Input.Keyboard.Key>;
-  /** While true the local avatar ignores keyboard (chat input focused). */
+  private cursors!: Record<Direction, Phaser.Input.Keyboard.Key>;
+  private wasd!: Record<Direction, Phaser.Input.Keyboard.Key>;
+  /** While another control owns input, the local avatar ignores key presses. */
   private inputLocked = false;
   private floorPending = false;
   private finishFade?: () => void;
@@ -176,7 +178,7 @@ export class OfficeScene extends Phaser.Scene {
   private refreshCameraBounds(): void {
     if (!this.map) return;
     const camera = this.cameras.main;
-    const resized = this.framing.update(camera, this.map.width * TILE, this.map.height * TILE, this.locating);
+    const resized = this.framing.update(camera, this.map.width * TILE, this.map.height * TILE, this.locating, this.labels?.obstacles);
     if (!resized || this.locating) return;
     const self = this.avatars.get(this.selfId)?.sprite;
     if (self) camera.centerOn(self.x, self.y);
@@ -184,7 +186,7 @@ export class OfficeScene extends Phaser.Scene {
 
   create(): void {
     this.cameras.main.setZoom(CAMERA_ZOOM);
-    this.cameras.main.setBackgroundColor("#0e1116");
+    this.cameras.main.setBackgroundColor(BG_COLOR_NUM);
     this.refreshCameraBounds();
     this.events.on(Phaser.Scenes.Events.PRE_RENDER, this.refreshCameraBounds, this);
     // Camera PRE_RENDER runs after bounds, pan and follow have all settled.
@@ -224,19 +226,18 @@ export class OfficeScene extends Phaser.Scene {
       this.reportArea(self);
     }
 
-    // Input.
+    // Phaser's captures cancel browser defaults on window, even when a form
+    // owns input. Observe only office keys and leave native editing intact.
     const kb = this.input.keyboard!;
-    this.cursors = kb.createCursorKeys();
-    // The cursor preset also captures Space on window, even while walking is
-    // locked. Leave native keydown/keyup activation to focused DOM controls.
-    kb.removeCapture?.(Phaser.Input.Keyboard.KeyCodes.SPACE);
-    this.wasd = {
-      up: kb.addKey(WALK_KEYS.up),
-      down: kb.addKey(WALK_KEYS.down),
-      left: kb.addKey(WALK_KEYS.left),
-      right: kb.addKey(WALK_KEYS.right),
-    };
-    this.keyE = kb.addKey(Phaser.Input.Keyboard.KeyCodes.E);
+    const directions = (codes: Record<Direction, number>) => ({
+      up: kb.addKey(codes.up, false),
+      down: kb.addKey(codes.down, false),
+      left: kb.addKey(codes.left, false),
+      right: kb.addKey(codes.right, false),
+    });
+    this.cursors = directions(ARROW_KEYS);
+    this.wasd = directions(WALK_KEYS);
+    this.keyE = kb.addKey(Phaser.Input.Keyboard.KeyCodes.E, false);
     this.directionKeys = [
       this.cursors.up, this.cursors.down, this.cursors.left, this.cursors.right,
       this.wasd.up, this.wasd.down, this.wasd.left, this.wasd.right,

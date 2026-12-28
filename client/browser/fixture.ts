@@ -1,0 +1,91 @@
+import {
+  buildDefaultBuilding, parseBuildingDraft, serializeBuilding, type ActiveGame, type BuildingJSON, type PoolBall,
+} from "@pixeloffice/shared";
+import "../src/styles.css";
+import "../src/atelier.css";
+import "../src/ui/map-studio.css";
+import { openFloors } from "../src/studio/floor-dialog";
+import { mountGameOverlay } from "../src/ui/games";
+import { Store } from "../src/ui/state";
+
+// Keep the production controls, native dialogs and browser defaults. No room or persistence.
+function floors() {
+  const shell = document.createElement("dialog");
+  shell.className = "ms-shell";
+  document.body.append(shell);
+  shell.showModal();
+  const plan = serializeBuilding(buildDefaultBuilding());
+  const original = JSON.stringify(plan);
+  let added = 0, declined = 0, unexpected = 0;
+  // A new floor has no links yet, so validate the draft schema.
+  function inspect(next: BuildingJSON, id: string | undefined) {
+    const draft = parseBuildingDraft(next);
+    const last = draft.floors.at(-1)!;
+    return {
+      office: draft.name, count: draft.floors.length, selected: last.id === id,
+      floor: last.name, index: last.index, width: last.width, height: last.height,
+      spawn: last.spawn,
+      empty: last.solid.every(row => row.every(tile => !tile)) && !Object.keys(last.anchors).length &&
+        !last.desks.length && !last.areas.length && !last.walls.length && !last.portals.length && !last.furniture.length,
+    };
+  }
+  let proposal: ReturnType<typeof inspect> | undefined;
+  openFloors(shell, plan, plan.floors[0], {
+    apply(next, id) { added++; proposal = inspect(next, id); },
+    replace(next) { declined++; proposal = inspect(next, next.entryFloorId); return false; },
+    connect() { unexpected++; },
+    inspect() { unexpected++; },
+  });
+  return () => ({
+    added, declined, unexpected, ...(proposal && { proposal }), unchanged: JSON.stringify(plan) === original,
+  });
+}
+
+function showGame(game: ActiveGame) {
+  const root = document.createElement("div");
+  root.id = "hud-root";
+  document.body.append(root);
+  let commands = 0;
+  const count = () => { commands++; };
+  const overlay = mountGameOverlay(root, new Store("p1"), {
+    onGameInput: count, onJoinGame: count, onLeaveGame: count,
+    onSetStatus: count, onJoinEvent: count, onLeaveEvent: count, onJoinMeeting: count, onLeaveMeeting: count,
+  });
+  const original = JSON.stringify(game);
+  overlay.render(game);
+  return () => ({ commands, unchanged: JSON.stringify(game) === original });
+}
+
+function pool(): ActiveGame {
+  // A non-scratch foul late in a rack. One ball of each group and the eight remain.
+  const balls = Array.from({ length: 16 }, (_, id): PoolBall => ({
+    id, kind: id === 0 ? "cue" : id === 8 ? "eight" : id < 8 ? "solid" : "stripe",
+    x: id === 0 ? 42 : 103 + (id % 5) * 12, y: id === 0 ? 50 : 29 + Math.floor(id / 5) * 13,
+    vx: 0, vy: 0, pocketed: ![0, 7, 8, 15].includes(id),
+  }));
+  return {
+    id: "lounge:pool", type: "pool", status: "playing", turnId: 12,
+    player1: { sessionId: "p1", avatarId: "ruby", name: "AlexandriaMontgomeryWest" },
+    player2: { sessionId: "p2", avatarId: "sapphire", name: "東京本社商品開発設計研究関係者高橋美咲テスト人" },
+    score1: 0, score2: 0, winnerSessionId: null,
+    state: {
+      balls, assignedGroups: { p1: "solid", p2: "stripe" }, currentTurn: "p1",
+      animating: false, ballInHand: true,
+      lastEvent: { potted: [], scratch: false, foul: true, firstContactId: null, reason: "foul" },
+    },
+  };
+}
+
+function ticTacToe(): ActiveGame {
+  return {
+    id: "lounge:tic-tac-toe", type: "tic-tac-toe", status: "playing", turnId: 5,
+    player1: { sessionId: "p1", avatarId: "ruby", name: "AlexandriaMontgomeryWest" },
+    player2: { sessionId: "p2", avatarId: "sapphire", name: "東京本社商品開発設計研究関係者高橋美咲テスト人" },
+    score1: 0, score2: 0, winnerSessionId: null,
+    state: { turn: "p1", board: ["X", "", "O", "", "X", "O", "", "", ""] },
+  };
+}
+
+const result = location.hash === "#pool" ? showGame(pool())
+  : location.hash === "#tic-tac-toe" ? showGame(ticTacToe()) : floors();
+Object.assign(window, { result });

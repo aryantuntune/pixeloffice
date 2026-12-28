@@ -1,0 +1,113 @@
+// Local, opt-in browser checks. Build only the fixture, never start the office.
+import { createServer } from "node:http";
+import { once } from "node:events";
+import { fileURLToPath } from "node:url";
+import { chromium, webkit } from "playwright";
+import { build } from "vite";
+import { checkFloor, checkPool, checkTicTacToe } from "./controls.mjs";
+
+const engines = new Map([["chromium", chromium], ["webkit", webkit]]);
+const requested = process.argv.slice(2);
+if (!requested.length) requested.push("chromium");
+if (requested.some(name => !engines.has(name))) throw Error("Use chromium or webkit");
+
+async function fixture() {
+  const { output } = await build({
+    root: fileURLToPath(new URL(".", import.meta.url)),
+    configFile: false, envFile: false, publicDir: false, logLevel: "warn",
+    build: {
+      write: false, target: "es2022", cssCodeSplit: false,
+      rollupOptions: {
+        input: fileURLToPath(new URL("fixture.ts", import.meta.url)),
+        output: { entryFileNames: "fixture.js", assetFileNames: "fixture.[ext]" },
+      },
+    },
+  });
+  const js = output.find(file => file.fileName === "fixture.js")?.code;
+  const css = output.find(file => file.fileName === "fixture.css")?.source;
+  if (!js || !css || output.length !== 2) throw Error("Expected exactly one fixture script and stylesheet");
+  const html = `<!doctype html><meta charset="utf-8"><link rel="icon" href="data:,">
+    <link rel="stylesheet" href="/fixture.css"><script type="module" src="/fixture.js"></script><body>`;
+  return new Map([["/", ["text/html", html]], ["/fixture.css", ["text/css", css]],
+    ["/fixture.js", ["text/javascript", js]]]);
+}
+
+const start = performance.now();
+const resources = await fixture();
+const server = createServer((req, res) => {
+  const asset = req.method === "GET" && resources.get(req.url);
+  if (!asset) return res.writeHead(404).end();
+  res.writeHead(200, {
+    "Content-Type": asset[0] + "; charset=utf-8",
+    "Content-Security-Policy": "connect-src 'none'",
+  }).end(asset[1]);
+});
+server.listen(0, "127.0.0.1");
+await once(server, "listening");
+const origin = "http://127.0.0.1:" + server.address().port;
+
+async function run(browser, viewport, check, action) {
+  const context = await browser.newContext({ viewport, serviceWorkers: "block", reducedMotion: "reduce" });
+  try {
+    context.setDefaultTimeout(5000);
+    const errors = [];
+    const pending = new Set(resources.keys());
+    await context.route("**/*", route => {
+      const url = new URL(route.request().url());
+      if (url.origin === origin && !url.search && resources.has(url.pathname)) return route.continue();
+      errors.push("Unexpected resource " + url.pathname);
+      return route.abort();
+    });
+    const page = await context.newPage();
+    page.on("pageerror", e => errors.push(e.message));
+    page.on("requestfailed", r => errors.push("Failed to load " + new URL(r.url()).pathname));
+    page.on("response", r => {
+      const path = new URL(r.url()).pathname;
+      if (r.ok()) pending.delete(path);
+      else errors.push(path + " HTTP " + r.status());
+    });
+    const fixtureId = check === checkPool ? "pool" : check === checkTicTacToe ? "tic-tac-toe" : "floors";
+    await page.goto(origin + "/#" + fixtureId);
+    if (pending.size) errors.push("Missing " + [...pending].join(", "));
+    if (errors.length) throw Error(errors.join("; "));
+    await page.waitForFunction(() => window.result && document.fonts.status === "loaded");
+    const report = await check(page, action);
+    if (errors.length) throw Error(errors.join("; "));
+    return report;
+  } finally {
+    await context.close();
+  }
+}
+
+try {
+  for (const engine of new Set(requested)) {
+    const browser = await engines.get(engine).launch({ timeout: 15000 }).catch(cause => {
+      throw Error(`Cannot launch ${engine}. Install it with npx playwright install ${engine}`, { cause });
+    });
+    try {
+      for (const [check, action, sizes] of [
+        [checkFloor, "Add floor", [[1440, 900], [390, 844]]],
+        [checkFloor, "New office", [[1440, 900], [390, 844]]],
+        [checkTicTacToe, "Tic-Tac-Toe", [[560, 320], [740, 360]]],
+        [checkPool, "Pool", [[1440, 900], [390, 844], [740, 360], [640, 360]]],
+      ]) {
+        for (const [width, height] of sizes) {
+          const label = `${engine} ${width}x${height} ${action}`;
+          try {
+            const report = await run(browser, { width, height }, check, action);
+            console.log("PASS", label, report);
+          } catch (error) {
+            console.error("FAIL", label, error);
+            process.exitCode = 1;
+          }
+        }
+      }
+    } finally {
+      await browser.close();
+    }
+  }
+} finally {
+  server.close();
+  server.closeAllConnections();
+  console.log("Browser checks took", Math.round(performance.now() - start), "ms");
+}
