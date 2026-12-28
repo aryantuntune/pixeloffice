@@ -559,6 +559,10 @@ The Pool check tabs to Reposition and tests both it and Keep position at nine
 points, including the bottom edge, with long names and a full late-game tray.
 It sends no game input.
 
+The call layout check uses inert buttons and the real positioning code. It checks
+the Leave outline, all three buttons and a separate drag on the resize
+handle. It does not create a call or request a device.
+
 Each result names the engine, viewport and control. A missing engine or resource,
 page error or failed check exits nonzero. An ordinary install, `npm test`, the
 app build and CI never download or launch browsers for this pilot. It does not

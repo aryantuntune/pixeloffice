@@ -4,6 +4,8 @@ import {
 import "../src/styles.css";
 import "../src/atelier.css";
 import "../src/ui/map-studio.css";
+import { mountCallLayout } from "../src/ui/call-layout";
+import { compactOffice } from "../src/office-viewport";
 import { openFloors } from "../src/studio/floor-dialog";
 import { mountGameOverlay } from "../src/ui/games";
 import { Store } from "../src/ui/state";
@@ -39,6 +41,36 @@ function floors() {
   return () => ({
     added, declined, unexpected, ...(proposal && { proposal }), unchanged: JSON.stringify(plan) === original,
   });
+}
+
+// Exercise the placement controller and CSS with inert controls. There is no
+// call session, device, media element or signaling in this fixture.
+function callDock() {
+  const hud = document.createElement("div");
+  hud.id = "hud-root";
+  hud.classList.toggle("compact-office", compactOffice(innerWidth, innerHeight));
+  document.body.append(hud);
+  const dock = document.createElement("div");
+  dock.className = "call-root";
+  dock.innerHTML = `
+    <div class="call-panel">
+      <div class="call-panel-header">Video call · 2 people</div>
+      <div class="call-tiles is-1on1"></div>
+      <div class="call-controls">
+        <button class="call-btn call-btn-mic">🎤 Mute</button>
+        <button class="call-btn call-btn-cam">📹 Camera on</button>
+        <button class="call-btn call-btn-hangup">✖ Leave</button>
+      </div>
+      <div class="call-resize-handle"></div>
+    </div>`;
+  const pressed: string[] = [];
+  dock.querySelectorAll("button").forEach(button => {
+    button.onclick = () => pressed.push(button.textContent ?? "");
+  });
+  const inbox = document.createElement("section");
+  inbox.className = "call-invitations";
+  mountCallLayout(hud, dock, inbox).schedule();
+  return () => pressed;
 }
 
 function showGame(game: ActiveGame) {
@@ -86,6 +118,7 @@ function ticTacToe(): ActiveGame {
   };
 }
 
-const result = location.hash === "#pool" ? showGame(pool())
+const result = location.hash === "#call-dock" ? callDock()
+  : location.hash === "#pool" ? showGame(pool())
   : location.hash === "#tic-tac-toe" ? showGame(ticTacToe()) : floors();
 Object.assign(window, { result });
