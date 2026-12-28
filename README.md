@@ -550,11 +550,14 @@ npm run test:browser -- chromium webkit  # both
 ```
 
 The runner builds a small in-memory Vite fixture and serves it on an ephemeral
-loopback port. It uses real Floor Manager, Tic-Tac-Toe and Pool controls with synthetic data.
+loopback port. It uses real Floor Manager, Tic-Tac-Toe, Pong and Pool controls with synthetic data.
 Hold Enter through Add floor and New office, then release and press again.
 Only the new press should propose a change. The fixture discards all proposals.
 The Tic-Tac-Toe check moves focus to the last square in short landscape and tests
 all nine squares, the focus ring, Leave, scores and turn together.
+The Pong check resizes one open game through nine viewports down to 320 × 240
+and back to desktop. It checks the full court, scores, keyboard focus and Leave
+with identical long names, and verifies resizing sends no game input.
 The Pool check tabs to Reposition and tests both it and Keep position at nine
 points, including the bottom edge, with long names and a full late-game tray.
 It sends no game input.
