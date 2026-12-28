@@ -237,7 +237,7 @@ function atStation(target: { gameId: string } | { department: string } = { gameI
   scene.game.events.on("lounge-game-interact", (id: string) => sent("game", id));
   scene.game.events.on("whiteboard-interact", (id: string) => sent("board", id));
   const key = keyboard.keys[69];
-  const down = (repeat = false) => key.onDown({ repeat });
+  const down = (repeat = false, event = {}) => key.onDown({ ...event, repeat });
   const up = () => key.onUp({});
   const tap = () => { down(); up(); };
   return { scene, sent, self, onLocalMove, actionAt, down, up, tap };
@@ -374,6 +374,24 @@ it("ignores a changed self without consuming a peer correction as a reset", () =
 it("never repeats the interaction when the handler re-enters the scene", () => {
   const f = atStation();
   f.sent.mockImplementationOnce(() => f.scene.update());
+  f.tap();
+  f.scene.update();
+  expect(f.sent).toHaveBeenCalledTimes(1);
+});
+
+it.each([
+  ["an active composition", { isComposing: true }],
+  ["a text input", { target: { tagName: "INPUT" } }],
+  ["a text area", { target: { tagName: "TEXTAREA" } }],
+  ["editable content", { target: { isContentEditable: true } }],
+] as const)("keeps E in %s even without a modal input lock", (_, event) => {
+  const f = atStation();
+  f.down(false, event);
+  f.down(true);
+  f.up();
+  f.scene.update();
+  expect(f.sent).not.toHaveBeenCalled();
+  expect(f.onLocalMove).not.toHaveBeenCalled();
   f.tap();
   f.scene.update();
   expect(f.sent).toHaveBeenCalledTimes(1);

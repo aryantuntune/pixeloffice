@@ -76,7 +76,7 @@ function fixture() {
     onAreaChange: vi.fn(), onInteractPrompt: vi.fn(),
   };
   scene.init({ self: snapshot, floor, cb: callbacks });
-  const key = () => ({ isDown: false, repeats: 0 });
+  const key = () => ({ isDown: false, repeats: 0, originalEvent: { target: null } });
   const keys = () => ({ up: key(), down: key(), left: key(), right: key() });
   const cursors = keys(), wasd = keys(), keyE = key();
   const resetKeys = vi.fn(() => {

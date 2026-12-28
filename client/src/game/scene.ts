@@ -571,6 +571,10 @@ export class OfficeScene extends Phaser.Scene {
   // movement. It cannot acquire a new prompt while waiting for that frame.
   private pressInteraction(): void {
     if (!this.keyE.isDown || this.keyE.repeats !== 1 || this.inputLocked || this.floorPending || this.interaction) return;
+    // The native edit owns this key even when it has no office input lock.
+    const event = this.keyE.originalEvent;
+    const target = event.target as HTMLElement | null;
+    if (event.isComposing || target?.isContentEditable || target?.tagName === "INPUT" || target?.tagName === "TEXTAREA") return;
     const self = this.avatars.get(this.selfId);
     if (self && !self.walking) this.interaction = { self, action: this.prompts?.actionAt(self.snap) };
   }
