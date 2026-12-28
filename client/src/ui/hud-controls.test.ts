@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { buildDefaultBuilding, PresenceState, type PlayerSnapshot } from "@pixeloffice/shared";
+import { buildDefaultBuilding, PresenceState, type PlayerSnapshot, type SocialEvent } from "@pixeloffice/shared";
 import { createHud } from "./hud";
 import { mountOfficeChat } from "./office-chat";
 import { OfficeInputLocks } from "../input-locks";
@@ -116,10 +116,11 @@ describe("Team focus across roster changes", () => {
   });
 
   function joining(top: number, growth = 34) {
-    store.upsertEvent({
+    const event: SocialEvent = {
       id: "event", title: "Coffee", type: "COFFEE_BREAK", areaName: "Coffee Area",
       startTime: 1, endTime: 60_000, participantIds: [],
-    });
+    };
+    store.upsertEvent(event);
     hud.render();
     const join = btn("event-btn"), panel = btn("hud-sidebar");
     Object.defineProperties(panel, {
@@ -139,7 +140,7 @@ describe("Team focus across roster changes", () => {
       store.setPresence("peer", PresenceState.FOCUS, "MANUAL");
       hud.render();
     };
-    return { panel, join, bounds, regroup };
+    return { panel, join, bounds, regroup, event };
   }
 
   it.each([
@@ -240,8 +241,8 @@ describe("Team focus across roster changes", () => {
   });
 
   it("does not scroll to a replacement decision", () => {
-    const { panel, join, regroup } = joining(90);
-    store.upsertEvent({ ...store.get().events.get("event")!, participantIds: [self.sessionId] });
+    const { panel, join, regroup, event } = joining(90);
+    store.upsertEvent({ ...event, participantIds: [self.sessionId] });
     regroup();
     expect(join.isConnected).toBe(false);
     expect(document.activeElement).toBe(btn("hud-events").querySelector("h2"));
