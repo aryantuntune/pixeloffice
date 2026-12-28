@@ -1,6 +1,7 @@
 import type { ActiveGame, ConnectFourState, GamePlayer, TicTacToeState } from "@pixeloffice/shared";
 import type { Store } from "./state";
 import type { HudCallbacks } from "./hud";
+import { measureControlReveal, revealFocusedControl } from "./control-visibility";
 
 export const BOARD_RETRY_MS = 4_000;
 type BoardType = "tic-tac-toe" | "connect-four";
@@ -46,8 +47,10 @@ export function mountBoardView(
     parent?.append(element);
     return element;
   };
-  const text = (element: HTMLElement, value: string) => {
-    if (element.textContent !== value) element.textContent = value;
+  const text = (element: HTMLElement, value: string, beforeChange?: () => void) => {
+    if (element.textContent === value) return;
+    beforeChange?.();
+    element.textContent = value;
   };
   const attr = (element: HTMLElement, key: string, value: string) => {
     if (element.getAttribute(key) !== value) element.setAttribute(key, value);
@@ -72,11 +75,11 @@ export function mountBoardView(
     const points = node("span", "game-score");
     root.append(...(first ? [name, points] : [points, name]));
     const placeholder = first ? "Empty" : "Waiting...";
-    return (player: GamePlayer | null, score: number, self: string) => {
+    return (player: GamePlayer | null, score: number, self: string, beforeChange: () => void) => {
       const mine = !!self && player?.sessionId === self;
+      text(name, (player?.name ?? placeholder) + " (" + mark + ")" + (mine ? " ·\u00a0You" : ""), beforeChange);
+      text(points, String(score), beforeChange);
       root.classList.toggle("self", mine);
-      text(name, (player?.name ?? placeholder) + " (" + mark + ")" + (mine ? " ·\u00a0You" : ""));
-      text(points, String(score));
     };
   }
   const updateFirst = badge(true, ttt ? "X" : "Red");
@@ -269,8 +272,19 @@ export function mountBoardView(
     const seated = owner(next);
     const self = store.get().selfId;
     const isMyTurn = seated && current?.turn === self && next.status === "playing";
-    updateFirst(next.player1, next.score1, self);
-    updateSecond(next.player2, next.score2, self);
+    // A name can wrap without resizing the dialog. Measure once, just
+    // before the first visible change, and respect an existing scroll.
+    let measured = false;
+    let visibleAt: number | undefined;
+    function beforeScoreChange() {
+      if (measured) return;
+      measured = true;
+      if (focused?.matches("button:enabled:focus-visible") && document.hasFocus() &&
+          focused.closest("dialog") === dialog && !focused.closest('[aria-disabled="true"]') &&
+          measureControlReveal(dialog, focused)?.visible) visibleAt = dialog.scrollTop;
+    }
+    updateFirst(next.player1, next.score1, self, beforeScoreChange);
+    updateSecond(next.player2, next.score2, self, beforeScoreChange);
 
     const playing = next.status === "playing";
     const ended = next.status === "gameover";
@@ -352,6 +366,10 @@ export function mountBoardView(
       preferred = -1;
       status.focus();
     } else preferred = -1;
+
+    if (visibleAt !== undefined && !destroyed && document.activeElement === focused && dialog.scrollTop === visibleAt) {
+      revealFocusedControl(dialog);
+    }
   }
   return {
     id, type,

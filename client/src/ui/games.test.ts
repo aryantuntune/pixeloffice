@@ -480,6 +480,71 @@ describe("persistent accessible multiplayer board overlay", () => {
       expect(f.leave).not.toHaveBeenCalled();
     });
 
+    function focusedBoard() {
+      const f = fixture();
+      f.overlay.render(game);
+      const button = f.cells()[2];
+      button.focus();
+      button.style.outlineWidth = "2px";
+      button.style.outlineOffset = "2px";
+      const focus = vi.spyOn(button, "focus");
+      const port = f.dialog;
+      Object.defineProperties(port, { clientHeight: { value: 200 }, clientWidth: { value: 300 } });
+      port.scrollTop = 10;
+      vi.spyOn(port, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 300, 200));
+      const rect = vi.spyOn(button, "getBoundingClientRect").mockImplementation(() => {
+        const wrapped = port.querySelector(".board-scoreboard")!.textContent!.includes("Long");
+        return new DOMRect(90, (wrapped ? 170 : 164) - port.scrollTop, 36, 38);
+      });
+      const rename = { ...game, player2: { ...bob, name: "Long name" } };
+      return { ...f, button, focus, rect, rename };
+    }
+
+    it("keeps a newly clipped focus ring visible without refocusing or following duplicate updates", () => {
+      const f = focusedBoard();
+      f.overlay.render(game);
+      expect(f.rect).not.toHaveBeenCalled();
+      f.overlay.render(f.rename);
+      // The button still fits at 198px. Only two pixels of outline are missing.
+      expect(f.dialog.scrollTop).toBe(12);
+      expect(document.activeElement).toBe(f.button);
+      expect(f.focus).not.toHaveBeenCalled();
+      expect(f.input).not.toHaveBeenCalled();
+      expect(f.leave).not.toHaveBeenCalled();
+      f.rect.mockClear();
+      f.dialog.scrollTop = 0;
+      f.overlay.render(f.rename);
+      expect(f.rect).not.toHaveBeenCalled();
+      expect(f.dialog.scrollTop).toBe(0);
+    });
+
+    it("leaves an already clipped button and an intervening scroll alone", () => {
+      const f = focusedBoard();
+      f.dialog.scrollTop = 4;
+      f.overlay.render(f.rename);
+      expect(f.dialog.scrollTop).toBe(4);
+      f.overlay.render(game);
+      f.dialog.scrollTop = 10;
+      const name = f.dialog.querySelectorAll(".game-avatar-icon")[1];
+      const text = Object.getOwnPropertyDescriptor(Node.prototype, "textContent")!;
+      Object.defineProperty(name, "textContent", {
+        get: () => text.get!.call(name),
+        set(value) { text.set!.call(name, value); f.dialog.scrollTop = 7; },
+      });
+      f.overlay.render(f.rename);
+      expect(f.dialog.scrollTop).toBe(7);
+      expect(f.focus).not.toHaveBeenCalled();
+    });
+
+    it("defers to the existing focus handoff when a rename also retires the control", () => {
+      const f = focusedBoard();
+      f.overlay.render({ ...f.rename, turnId: 3, state: { ...game.state!, turn: "bob" } });
+      expect(f.button.disabled).toBe(true);
+      expect(document.activeElement).toBe(f.status());
+      expect(f.dialog.scrollTop).toBe(10);
+      expect(f.focus).not.toHaveBeenCalled();
+    });
+
     it("tracks a seat change, the outcome and empty positions in the same view", () => {
       const f = fixture("bob");
       const names = () => Array.from(f.dialog.querySelectorAll(".game-avatar-icon"), el => el.textContent);
