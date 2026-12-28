@@ -314,6 +314,10 @@ applying the stroke. Undo reverses one entire stroke.
   unsaved changes. **Import JSON** accepts files up to 4 MiB and checks them
   before replacement. Unrecognized fields are reported so an import cannot
   silently remove them. Keep your source file until you have reviewed any edits.
+- **File → Download floor picture (PNG)** saves a picture of the current working
+  floor, including unsaved edits. It shows the entire floor at any zoom, with
+  the floor name, tile dimensions and room names where they fit. The picture
+  excludes people and editor controls. Use **Export JSON** for an editable copy.
 
 The editor keeps local changes in memory. Preview, import and export make
 no server writes. Save or export before leaving the tab or changing accounts.

@@ -2,6 +2,7 @@ import {
   FloorNavigation, TILE, type Floor, type Furniture, type Portal, type TilePos,
 } from "@pixeloffice/shared";
 import { floorKeys, floorTiles } from "../game/floor-tiles";
+import { fitSign, signPlanner } from "../game/room-signs";
 import { wallFinish } from "../game/wall-faces";
 import { TEX } from "../game/textures";
 import { canPaintVariant, paintFurniture } from "../game/furniture-art";
@@ -139,6 +140,44 @@ function paintBase(
   } finally {
     for (const art of temporary) art.width = 0;
   }
+}
+
+/** Use the editor's room treatment. On a static picture, reserve an open
+ * span clear of furniture and links and fit whole graphemes to the sign. */
+function roomNames(c: CanvasRenderingContext2D, floor: Floor, t: number, picture = false) {
+  const place = picture ? signPlanner(floor, floor.portals) : undefined;
+  c.textAlign = "center";
+  c.font = "600 " + Math.min(14, Math.max(10, t * .52)) + "px system-ui";
+  for (const area of floor.areas) {
+    const limit = area.w * t - 6;
+    if (limit < 35) continue;
+    let text = area.name;
+    let x = (area.x + area.w / 2) * t, y = (area.y + .5) * t;
+    if (place) {
+      const label = {
+        get text() { return text; },
+        get width() { return c.measureText(text).width; },
+        setText(value: string) { text = value; },
+      };
+      if (!fitSign(label, limit)) continue;
+      const point = place(area, (label.width + 6) * TILE / t);
+      if (!point) continue;
+      x = point.x * t / TILE;
+      y = point.y * t / TILE;
+    }
+    c.lineWidth = 4;
+    c.lineJoin = "round";
+    c.strokeStyle = "#151a21ed";
+    c.fillStyle = "#fff9ee";
+    c.strokeText(text, x, y + 3, limit);
+    c.fillText(text, x, y + 3, limit);
+  }
+}
+
+/** Clean plan marks only. Include walk links even without elevator art. */
+export function pictureMarks(c: CanvasRenderingContext2D, floor: Floor, tile: number) {
+  roomNames(c, floor, tile, true);
+  for (const link of floor.portals) walkLink(c, link, tile);
 }
 
 /** Preview also needs to depict links with no associated furniture. */
@@ -530,21 +569,7 @@ export class PlanSurface {
         c.fillRect(x * t, y * t, t, t);
       }));
     }
-    if (guides.has("rooms") && t >= 8) {
-      c.textAlign = "center";
-      c.font = "600 " + Math.min(14, Math.max(10, t * .52)) + "px system-ui";
-      for (const area of floor.areas) {
-        const x = (area.x + area.w / 2) * t, y = (area.y + .5) * t;
-        const limit = area.w * t - 6;
-        if (limit < 35) continue;
-        c.lineWidth = 4;
-        c.lineJoin = "round";
-        c.strokeStyle = "#151a21ed";
-        c.fillStyle = "#fff9ee";
-        c.strokeText(area.name, x, y + 3, limit);
-        c.fillText(area.name, x, y + 3, limit);
-      }
-    }
+    if (guides.has("rooms") && t >= 8) roomNames(c, floor, t);
     if (guides.has("seats")) {
       for (const desk of floor.desks) badge({ x: desk.seatX, y: desk.seatY }, "#ffe77d", .32);
       for (const points of Object.values(floor.anchors)) for (const p of points) badge(p, "#fceeff", .23);
