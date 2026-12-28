@@ -13,14 +13,14 @@ export function intersectRect(a: PlayRect, b: PlayRect): PlayRect | null {
     ? result : null;
 }
 
-/** Work in CSS pixels. Search horizontal intervals bounded by the viewport or
- * the padded control edges, and the vertical gaps in each interval. A single
- * empty rectangle keeps both the camera and its pointer mapping conventional.
- * The number of controls is small; no world tiles or animation frames enter
- * this computation. Prefer a region large enough for two tiles at maximum zoom,
- * then largest area. If none fits, provide a non-negative best effort. */
-export function safePlayRect(view: PlayRect, occupied: readonly PlayRect[], minimum = 128, gap = 6): PlayRect | null {
-  if (!intersectRect(view, view)) return null;
+/** Visit each clear band between padded HUD edges in viewport coordinates.
+ * The camera and passive station label can choose different bands without
+ * ever using one another's fitted position as an input. */
+export function forEachOpenBand(
+  view: PlayRect, occupied: readonly PlayRect[], gap: number,
+  consider: (left: number, right: number, top: number, bottom: number) => void,
+) {
+  if (!intersectRect(view, view)) return;
   const controls = occupied.flatMap(r => {
     if (!intersectRect(r, r)) return [];
     const padded = intersectRect(view, {
@@ -30,18 +30,6 @@ export function safePlayRect(view: PlayRect, occupied: readonly PlayRect[], mini
     return padded ? [padded] : [];
   });
   const edges = [...new Set([view.left, view.right, ...controls.flatMap(c => [c.left, c.right])])].sort((a,b) => a-b);
-  let best: PlayRect | null = null, bestFit = false, bestArea = -1, bestDistance = Infinity;
-  const cx = (view.left + view.right) / 2, cy = (view.top + view.bottom) / 2;
-  function consider(left: number, right: number, top: number, bottom: number) {
-    const width = right-left, height = bottom-top;
-    if (width <= 0 || height <= 0) return;
-    const fit = width >= minimum && height >= minimum;
-    const area = width*height;
-    const distance = ((left+right)/2-cx)**2 + ((top+bottom)/2-cy)**2;
-    if ((fit && !bestFit) || (fit === bestFit && (area > bestArea || (area === bestArea && distance < bestDistance)))) {
-      best = { left, right, top, bottom }; bestFit = fit; bestArea = area; bestDistance = distance;
-    }
-  }
   for (let i=0; i<edges.length-1; i++) for (let j=i+1; j<edges.length; j++) {
     const left = edges[i], right = edges[j];
     const intervals = controls.filter(c => c.left < right && c.right > left).sort((a,b) => a.top-b.top);
@@ -52,6 +40,33 @@ export function safePlayRect(view: PlayRect, occupied: readonly PlayRect[], mini
     }
     if (y < view.bottom) consider(left,right,y,view.bottom);
   }
+}
+
+/** Work in CSS pixels. Search horizontal intervals bounded by the viewport or
+ * the padded control edges, and the vertical gaps in each interval. A single
+ * empty rectangle keeps both the camera and its pointer mapping conventional.
+ * The number of controls is small; no world tiles or animation frames enter
+ * this computation. Prefer a region large enough for two tiles at maximum zoom,
+ * then largest area. If none fits, provide a non-negative best effort. */
+export function safePlayRect(
+  view: PlayRect, occupied: readonly PlayRect[],
+  minimum: number | { width: number; height: number } = 128, gap = 6,
+): PlayRect | null {
+  const minWidth = typeof minimum === "number" ? minimum : minimum.width;
+  const minHeight = typeof minimum === "number" ? minimum : minimum.height;
+  let best: PlayRect | null = null, bestFit = false, bestArea = -1, bestDistance = Infinity;
+  const cx = (view.left + view.right) / 2, cy = (view.top + view.bottom) / 2;
+  function consider(left: number, right: number, top: number, bottom: number) {
+    const width = right-left, height = bottom-top;
+    if (width <= 0 || height <= 0) return;
+    const fit = width >= minWidth && height >= minHeight;
+    const area = width*height;
+    const distance = ((left+right)/2-cx)**2 + ((top+bottom)/2-cy)**2;
+    if ((fit && !bestFit) || (fit === bestFit && (area > bestArea || (area === bestArea && distance < bestDistance)))) {
+      best = { left, right, top, bottom }; bestFit = fit; bestArea = area; bestDistance = distance;
+    }
+  }
+  forEachOpenBand(view, occupied, gap, consider);
   return best;
 }
 

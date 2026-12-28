@@ -359,6 +359,152 @@ describe("compact viewport session ownership",()=>{
     expect(lock).toHaveBeenLastCalledWith(!["usable space","desktop"].includes(mode));
   });
 
+  async function withDismissibleWarning() {
+    dimensionsLike(320,240);
+    installBox(hud, () => rect(0,0,320,240));
+    child("hud-topbar", () => rect(8,8,312,52));
+    const invitation = child("hud-invitation", () => rect(8,58,312,104));
+    const join = document.createElement("button");
+    join.style.outline = "2px solid black";
+    join.style.outlineOffset = "2px";
+    installBox(join, () => rect(12,59,261,103));
+    invitation.append(join);
+    child("minimap collapsed", () => rect(198,110,312,144));
+    child("hud-chat", () => rect(8,150,204,232));
+    child("ms-trigger", () => rect(224,152,312,190));
+    child("admin-trigger", () => rect(238,194,312,232));
+    child("settings-wrap", () => rect(218,8,312,52));
+    const lock = vi.fn(), resize = vi.fn(), settled = vi.fn();
+    const controller = mountCompactViewport(hud,game,{resizeGame:resize,onInputLock:lock,onSettled:settled});
+    sessions.push(controller);
+    const notice = hud.querySelector<HTMLElement>(".compact-play-warning")!;
+    const dismiss = notice.querySelector("button")!;
+    installBox(notice, () => dismiss.hidden ? rect(50,92,270,148) : rect(50,67,270,173));
+    dimensionsLike(320,240);
+    await vi.waitFor(() => expect(dismiss.hidden).toBe(false));
+    resize.mockClear();
+    settled.mockClear();
+    return { notice, dismiss, join, invitation, lock, resize, settled, controller };
+  }
+
+  it("keeps keyboard focus clear of a dismissible warning without changing the play area", async () => {
+    const { notice, dismiss, join, lock, resize, settled } = await withDismissibleWarning();
+    const play = currentPlay();
+    join.focus();
+    await vi.waitFor(() => {
+      const center = parseFloat(notice.style.top), height = parseFloat(notice.style.maxHeight);
+      expect(center - height / 2).toBeGreaterThanOrEqual(107);
+      expect(center + height / 2).toBeLessThanOrEqual(240);
+    });
+    expect(document.activeElement).toBe(join);
+    expect(dismiss.hidden).toBe(false);
+    const position = notice.style.cssText;
+    dismiss.focus();
+    await new Promise(resolve => requestAnimationFrame(resolve));
+    expect(document.activeElement).toBe(dismiss);
+    expect(notice.style.cssText).toBe(position);
+    join.focus();
+    join.blur();
+    await vi.waitFor(() => expect(notice.style.top).toBe(""));
+    expect(notice.hidden).toBe(false);
+    expect(currentPlay()).toEqual(play);
+    expect(resize).not.toHaveBeenCalled();
+    expect(settled).not.toHaveBeenCalled();
+    expect(lock.mock.calls).toEqual([[true]]);
+  });
+
+  it("resets after a nested target retires without focusout and cancels queued work on destroy", async () => {
+    const { notice, join, invitation, lock, settled, controller } = await withDismissibleWarning();
+    join.focus();
+    await vi.waitFor(() => expect(notice.style.top).not.toBe(""));
+    join.remove();
+    await vi.waitFor(() => expect(notice.style.top).toBe(""));
+    expect(settled).not.toHaveBeenCalled();
+    invitation.append(join);
+    expect(lock.mock.calls).toEqual([[true]]);
+    join.focus();
+    controller.destroy();
+    await new Promise(resolve => requestAnimationFrame(resolve));
+    expect(notice.isConnected).toBe(false);
+    expect(lock.mock.calls).toEqual([[true],[false]]);
+  });
+
+  it.each(["pointerup", "pointercancel", "pointerenter"])(
+    "rechecks a retired nested focus target after %s without a layout pass", async event => {
+      const { notice, dismiss, join, invitation, lock, resize, settled } = await withDismissibleWarning();
+      join.focus();
+      await vi.waitFor(() => expect(notice.style.top).not.toBe(""));
+      const position = notice.style.cssText, play = currentPlay();
+      const matches = hud.matches.bind(hud);
+      const held = vi.spyOn(hud,"matches").mockImplementation(s => s === ":active" || matches(s));
+      try {
+        // Only the nested owner goes away. No resize, HUD mutation or
+        // independent layout should mask a lost focus-only update.
+        join.remove();
+        await Promise.resolve();
+        await new Promise(resolve => requestAnimationFrame(resolve));
+        expect(notice.style.cssText).toBe(position);
+      } finally {
+        held.mockRestore();
+      }
+      (event === "pointerenter" ? hud : invitation).dispatchEvent(new Event(event, {bubbles:true}));
+      await vi.waitFor(() => expect(notice.style.top).toBe(""));
+      expect(notice.hidden || dismiss.hidden).toBe(false);
+      expect(document.activeElement).toBe(document.body);
+      expect(currentPlay()).toEqual(play);
+      expect(lock.mock.calls).toEqual([[true]]);
+      expect(resize).not.toHaveBeenCalled();
+      expect(settled).not.toHaveBeenCalled();
+    },
+  );
+
+  it("keeps a deferred layout ahead of nested focus retirement and resumes only once", async () => {
+    const { notice, join, settled, resize } = await withDismissibleWarning();
+    join.focus();
+    await vi.waitFor(() => expect(notice.style.top).not.toBe(""));
+    const position = notice.style.cssText;
+    const matches = hud.matches.bind(hud);
+    const held = vi.spyOn(hud,"matches").mockImplementation(s => s === ":active" || matches(s));
+    try {
+      dimensionsLike(320,240);
+      await vi.waitFor(() => expect(settled).toHaveBeenCalled());
+      join.remove();
+      await Promise.resolve();
+      await new Promise(resolve => requestAnimationFrame(resolve));
+      expect(notice.style.cssText).toBe(position);
+    } finally {
+      held.mockRestore();
+    }
+    settled.mockClear();
+    hud.dispatchEvent(new Event("pointerup"));
+    hud.dispatchEvent(new Event("pointerenter"));
+    await vi.waitFor(() => expect(notice.style.top).toBe(""));
+    await new Promise(resolve => requestAnimationFrame(resolve));
+    expect(settled).toHaveBeenCalledTimes(1);
+    expect(resize).not.toHaveBeenCalled();
+  });
+
+  it("defers a resize during a pointer press without treating a text field as keyboard focus", async () => {
+    const { notice, dismiss, settled } = await withDismissibleWarning();
+    const input = document.createElement("input");
+    installBox(input, () => rect(8,150,204,194));
+    hud.querySelector(".hud-chat")!.append(input);
+    const matches = hud.matches.bind(hud);
+    const pressed = vi.spyOn(hud, "matches").mockImplementation(s => s === ":active" || matches(s));
+    dimensionsLike(320,240);
+    input.focus();
+    await new Promise(resolve => requestAnimationFrame(resolve));
+    expect(notice.style.top).toBe("");
+    expect(document.activeElement).toBe(input);
+    pressed.mockRestore();
+    settled.mockClear();
+    input.dispatchEvent(new Event("pointercancel", {bubbles:true}));
+    await vi.waitFor(() => expect(settled).toHaveBeenCalledTimes(1));
+    expect(notice.style.top).toBe("");
+    expect(dismiss.hidden).toBe(false);
+    expect(document.activeElement).toBe(input);
+  });
+
   it("requires a fresh Enter after dismissing the warning returns focus to the HUD toggle", async () => {
     dimensionsLike(320, 240);
     child("stack", () => rect(8, 66, 312, 230)).id = "hud-bl-stack";
@@ -713,6 +859,31 @@ describe("compact viewport session ownership",()=>{
     sessions[0].destroy();
     expect(field.placeholder).toBe("Say something… (Enter to send)");
     expect(field.value).toBe("unsent");
+  });
+
+  it("keeps the measured game root instantaneous when entering and leaving compact play", () => {
+    // Phaser reads the parent synchronously. Even the reduced-motion duration
+    // can defer a layout transition in WebKit until after that read.
+    const rule = sheet.match(/body\.office-route #game-root\s*\{[^}]+\}/)?.[0];
+    const style = document.createElement("style");
+    style.textContent = "* { transition-property: all; transition-duration: 0.001ms; }\n" + (rule ?? "");
+    document.head.append(style);
+    const canvas = document.createElement("canvas");
+    game.append(canvas);
+    document.body.classList.add("office-route");
+    try {
+      for (const compact of [false, true, false]) {
+        game.classList.toggle("compact-play", compact);
+        expect(getComputedStyle(game).transitionProperty).toBe("none");
+        expect(getComputedStyle(canvas).transitionProperty).toBe("all");
+        expect(getComputedStyle(hud).transitionProperty).toBe("all");
+      }
+      document.body.classList.remove("office-route");
+      expect(getComputedStyle(game).transitionProperty).toBe("all");
+    } finally {
+      document.body.classList.remove("office-route");
+      style.remove();
+    }
   });
 
   it("disables the exact compact HUD glide transition on measured controls, but not desktop",()=>{

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach,beforeEach,describe,expect,it,vi } from "vitest";
-import { buildDefaultBuilding, PresenceState } from "@pixeloffice/shared";
+import { buildDefaultBuilding, PRESENCE_META, PresenceState } from "@pixeloffice/shared";
 import { Store } from "./state";
 import { mountMinimap, type MinimapHandle } from "./minimap";
 
@@ -19,10 +19,16 @@ beforeEach(()=>{
   vi.spyOn(window,"innerWidth","get").mockImplementation(()=>width);
   vi.spyOn(window,"innerHeight","get").mockImplementation(()=>height);
   // Actual minimap layout and toggle; JSDOM only stubs the painting context.
+  const contexts = new WeakMap<HTMLCanvasElement, CanvasRenderingContext2D>();
   vi.spyOn(HTMLCanvasElement.prototype,"getContext").mockImplementation(function(this:HTMLCanvasElement) {
-    return new Proxy({canvas:this} as unknown as CanvasRenderingContext2D,{
-      get:(obj,name)=>Reflect.has(obj,name)?Reflect.get(obj,name):()=>{},
-    }) as any;
+    let ctx = contexts.get(this);
+    if (!ctx) {
+      ctx = new Proxy({ canvas: this } as unknown as CanvasRenderingContext2D, {
+        get: (obj, name) => Reflect.has(obj, name) ? Reflect.get(obj, name) : () => {},
+      });
+      contexts.set(this, ctx);
+    }
+    return ctx;
   });
   viewport(390,844);
 });
@@ -41,8 +47,44 @@ function mount() {
   const parent=document.createElement("div"); document.body.append(parent);
   const handle=mountMinimap(parent,store,{onLocate:vi.fn(),isNpcHidden:()=>false});
   handles.push(handle);
-  return {handle,toggle:parent.querySelector<HTMLButtonElement>(".minimap-toggle")!};
+  return {
+    handle, store,
+    canvas: parent.querySelector("canvas")!,
+    toggle: parent.querySelector<HTMLButtonElement>(".minimap-toggle")!,
+  };
 }
+
+it("separates peer markers from the floor while keeping bot fills subdued and self last", () => {
+  const { toggle, store, canvas } = mount();
+  const self = store.self()!;
+  store.upsertPlayer({ ...self, sessionId: "bot", isNpc: true, presence: PresenceState.FOCUS });
+  store.upsertPlayer({ ...self, sessionId: "peer", presence: PresenceState.IN_MEETING });
+  const ctx = canvas.getContext("2d")!;
+  const fills: [typeof ctx.fillStyle, number][] = [];
+  const strokes: [typeof ctx.strokeStyle, number, number][] = [];
+  let radius = 0;
+  ctx.save = vi.fn();
+  ctx.restore = vi.fn();
+  ctx.arc = (_x, _y, r) => { radius = r; };
+  ctx.fill = () => fills.push([ctx.fillStyle, ctx.globalAlpha]);
+  ctx.stroke = () => strokes.push([ctx.strokeStyle, ctx.globalAlpha, radius + ctx.lineWidth / 2]);
+
+  toggle.click();
+
+  expect(fills).toEqual([
+    [PRESENCE_META.FOCUS.color, 0.5],
+    [PRESENCE_META.IN_MEETING.color, 1],
+    [PRESENCE_META.AVAILABLE.color, 1],
+  ]);
+  expect(strokes).toEqual([
+    ["#fff8e4", 0.95, expect.closeTo(2.6)],
+    ["#fff8e4", 1, expect.closeTo(2.6)],
+    ["#ffffff", 1, expect.closeTo(3.9)],
+  ]);
+  expect(ctx.save).toHaveBeenCalledOnce();
+  expect(ctx.restore).toHaveBeenCalledOnce();
+});
+
 describe("actual minimap preference lifecycle",()=>{
   it("defaults folded only on compact, changes default on rotation, persists only explicit button choices",()=>{
     const {toggle}=mount();

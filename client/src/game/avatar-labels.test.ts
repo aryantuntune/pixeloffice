@@ -65,7 +65,6 @@ function fixture() {
   Object.assign(scene, {
     cameras: { main: camera }, events, game: { events: new EventEmitter() },
     input: { keyboard: {
-      createCursorKeys: () => ({ up: key(), down: key(), left: key(), right: key() }),
       addKey: key, resetKeys: vi.fn(),
     } },
     add: { graphics: () => ink, container: image, image, sprite: image,
