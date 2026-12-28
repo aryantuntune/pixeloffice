@@ -80,6 +80,11 @@
 .call-surfaces:is(.is-stacked, .controls-only) button:focus-visible {
   outline-offset: -3px;
 }
+/* Placement reads these bounds in the same frame. Even the tiny global
+   reduced-motion duration can leave WebKit measuring the last size or position. */
+.call-surfaces > :is(.call-root, .call-invitations) {
+  transition-property: none;
+}
 .call-surfaces > .call-invitations {
   width: min(390px, var(--offer-width, 100%));
   max-height: min(380px, var(--inbox-height, 100%));
