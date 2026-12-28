@@ -139,3 +139,13 @@
   #login-root.po-short-entry .po-guest-form .login-submit{align-self:end;margin:0}
 }
 @media(prefers-reduced-motion:reduce){.po-entry *,.po-entry-frame *{animation:none;transition:none;scroll-behavior:auto}}
+
+/* A secondary, static shipped-office example, not an office entry action. */
+.po-workshop .po-starter{border-top:1px solid var(--po-line);margin-top:16px;padding-top:8px;min-width:0}
+.po-starter summary{cursor:pointer;color:var(--po-evergreen);font-weight:620;font-size:15px;line-height:1.5;padding:8px 0;overflow-wrap:anywhere}
+.po-entry .po-starter summary:focus-visible{outline:var(--po-focus);outline-offset:4px}
+.po-starter-status{color:var(--po-secondary);font-size:14px;line-height:1.5;padding:10px 0}
+.po-workshop .po-starter-figure{width:min(100%,408px);min-width:0;margin:8px 0 0;padding:10px;border:1px solid var(--po-line);background:var(--po-paper)}
+.po-starter-figure canvas{display:block;width:100%;height:auto;aspect-ratio:4 / 3;image-rendering:pixelated}
+.po-starter-figure figcaption{font:600 13px/1.45 var(--po-font);letter-spacing:normal;padding:8px 0 0;overflow-wrap:anywhere}
+.po-starter-figure figcaption span{display:block;font-weight:400;margin-top:3px}
