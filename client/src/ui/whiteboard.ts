@@ -87,7 +87,8 @@ function offerClosingCopy(session: WhiteboardSession) {
 /** The overlay owns only presentation, focus and the lazy React island. */
 export function mountWhiteboard(parent: HTMLElement, deps: WhiteboardDeps): WhiteboardHandle {
   let active: WhiteboardSession | undefined;
-  let copyRequested = false;
+  let recovered: WhiteboardSession | undefined;
+  let editableCopy: HTMLButtonElement | undefined;
   let attemptId = 0;
   let nextBoard: Department | undefined;
   const dialog = document.createElement("dialog");
@@ -97,13 +98,20 @@ export function mountWhiteboard(parent: HTMLElement, deps: WhiteboardDeps): Whit
   header.className = "wb-header";
   const title = document.createElement("strong");
   title.id = "wb-title";
+  const heading = document.createElement("div");
+  heading.className = "wb-heading";
+  const receipt = document.createElement("div");
+  receipt.id = "wb-export-status";
+  receipt.setAttribute("aria-live", "polite");
+  receipt.setAttribute("aria-atomic", "true");
+  heading.append(title, receipt);
   const clear = button("Clear board", () => {
     if (confirm("Clear this whiteboard for everyone on the team?")) active?.requestClear();
   });
   clear.classList.add("wb-clear");
   const done = button("Close (done)", () => close());
   done.classList.add("wb-done");
-  header.append(title, clear, done);
+  header.append(heading, clear, done);
   const panel = document.createElement("section");
   panel.className = "wb-notice";
   const status = document.createElement("strong");
@@ -134,6 +142,19 @@ export function mountWhiteboard(parent: HTMLElement, deps: WhiteboardDeps): Whit
   panel.addEventListener("focusin", revealRecovery);
   const canvas = document.createElement("div");
   canvas.className = "wb-surface";
+  // SDK 0.18 still opens a hidden image dialog with this shortcut when
+  // saveAsImage is off. Leave text, file saving and other controls alone.
+  const command = /Mac|iPod|iPhone|iPad/.test(navigator.platform) ? "metaKey" : "ctrlKey";
+  canvas.addEventListener("keydown", event => {
+    if (!editableCopy || !dialog.open || canvas.inert || event.defaultPrevented || event.isComposing ||
+        event.altKey || !event.shiftKey || !event[command] || event.key.toLowerCase() !== "e" ||
+        !(event.target instanceof HTMLElement) || event.target.isContentEditable ||
+        event.target.closest("input, textarea, select, [role=textbox]") ||
+        event.target.closest("dialog, [role=dialog]") !== dialog) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (!event.repeat) receipt.textContent = "Image export unavailable. Use Download editable copy.";
+  }, true);
   dialog.append(header, panel, canvas);
   dialog.addEventListener("cancel", event => {
     event.preventDefault();
@@ -141,14 +162,42 @@ export function mountWhiteboard(parent: HTMLElement, deps: WhiteboardDeps): Whit
   });
   parent.append(dialog);
 
+  // Each editing view gets its own action, even when Clear replaces the
+  // drawing inside one session. A normal copy never settles later recovery.
+  function showExport(session?: WhiteboardSession) {
+    editableCopy?.remove();
+    editableCopy = undefined;
+    receipt.hidden = !session;
+    receipt.textContent = session ? "Local .excalidraw file. May include unconfirmed edits." : "";
+    if (!session) return;
+    const control = button("Download editable copy", () => {
+      if (editableCopy !== control || !control.isConnected || !dialog.open || canvas.inert) return;
+      control.focus({ preventScroll: true });
+      if (editableCopy !== control) return;
+      const pending = session.hasLocalEdits;
+      const result = requestCopy(session);
+      if (editableCopy !== control) return;
+      receipt.textContent = result === "preparation-failed" ? "Couldn’t prepare a copy. Try again."
+        : result === "activation-uncertain" ? "Download uncertain. Check your downloads."
+        : pending ? "Download requested with unconfirmed edits."
+        : "Download requested. Check your downloads.";
+    });
+    control.classList.add("wb-export");
+    control.setAttribute("aria-describedby", receipt.id);
+    clear.before(control);
+    editableCopy = control;
+  }
+
   function save() {
-    if (!active) return;
-    const result = requestCopy(active);
+    const session = active;
+    if (!session?.failed || !session.hasLocalEdits || !dialog.open || panel.hidden || download.hidden) return;
+    const result = requestCopy(session);
+    if (active !== session) return;
     // Keep the live result next to its button on short screens. Move the
     // explanation, leaving the focused button and live region in place.
     if (status.nextElementSibling === explanation) status.before(explanation);
     if (result === "requested") {
-      copyRequested = true;
+      recovered = session;
       status.textContent = "Download requested. Check your downloads.";
     } else if (result === "activation-uncertain") {
       status.textContent = "Download uncertain. Check your downloads.";
@@ -177,7 +226,9 @@ export function mountWhiteboard(parent: HTMLElement, deps: WhiteboardDeps): Whit
     },
     show(phase, problem) {
       resize?.disconnect();
+      showExport(phase === "editing" ? active : undefined);
       if (phase === "closed") {
+        recovered = undefined;
         dialog.close();
         canvas.replaceChildren();
         deps.onOpenChange(false);
@@ -214,7 +265,7 @@ export function mountWhiteboard(parent: HTMLElement, deps: WhiteboardDeps): Whit
 
   function close(force = false) {
     if (!active) return true;
-    if (active.hasLocalEdits && !copyRequested) {
+    if (active.hasLocalEdits && recovered !== active) {
       if (force) {
         offerClosingCopy(active);
       } else if (active.failed && !confirm("Discard this local copy and any unsaved changes?")) return false;
@@ -229,7 +280,6 @@ export function mountWhiteboard(parent: HTMLElement, deps: WhiteboardDeps): Whit
       if (!active?.failed) nextBoard = board;
       return;
     }
-    copyRequested = false;
     if (status.previousElementSibling === explanation) status.after(explanation);
     title.textContent = board + " Whiteboard";
     active = new WhiteboardSession(board, deps, view, ++attemptId);

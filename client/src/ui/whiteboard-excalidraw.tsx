@@ -58,6 +58,7 @@ export function createBoardIsland(container: HTMLElement, opts: BoardIslandOpts)
       <Excalidraw
         initialData={{ elements: opts.initialElements as never, scrollToContent: true }}
         handleKeyboardGlobally={false}
+        UIOptions={{ canvasActions: { export: false, saveAsImage: false } }}
         excalidrawAPI={(a) => {
           api = a as unknown as ExcalidrawApi;
           sceneUpdater.setApi(api);

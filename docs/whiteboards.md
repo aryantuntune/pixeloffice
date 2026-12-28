@@ -11,6 +11,16 @@ larger version wins. For matching versions the larger version nonce wins.
 Clearing the board removes the drawing and all deletion markers for everyone.
 Treat Clear as irreversible. There is no author history or server-side undo.
 
+## Download an editable copy
+
+While editing, choose **Download editable copy** to request a local
+`.excalidraw` file of the current drawing. Check your browser’s downloads
+for the file. It can include edits still awaiting confirmation. Downloading
+doesn’t save changes to the shared board. If a sync problem appears later,
+use **Download copy** again to keep your latest changes.
+
+The file is for shapes and text. It does not include image attachments.
+
 ## If a drawing does not sync
 
 - The editor and **Clear board** wait for a complete drawing and a positive
