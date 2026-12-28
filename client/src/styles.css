@@ -5029,6 +5029,9 @@ body.reduced-motion *::after {
 
 /* Room decisions belong to the light Team panel. Invitations use a separate dock. */
 .hud-room-call .hud-panel-body { padding: 0 12px 12px; }
+/* Team already preserves the focused action through a name reflow.
+   A second, browser-rounded anchor adjustment can clip its outline. */
+.hud-sidebar:has(.room-call-btn:focus) { overflow-anchor: none; }
 .room-call-people, .room-call-audience { overflow-wrap: anywhere; }
 .room-call-head {
   font-size: 13px;

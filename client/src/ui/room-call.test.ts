@@ -141,6 +141,47 @@ describe("room call consent", () => {
     expect(choose).toHaveBeenCalledWith(current, room.kind, snapshot);
   });
 
+  it.each([
+    { collapsed: false, moved: false, top: 70, delta: 53 },
+    { collapsed: true, moved: false, top: 70, delta: 53 },
+    { collapsed: false, moved: true, top: 70, delta: 35 },
+    { collapsed: false, moved: false, top: 79, delta: 0 }, // user already scrolled past the ring
+  ])("preserves Join through reflow (collapsed $collapsed, moved $moved, top $top)", ({ collapsed, moved, top, delta }) => {
+    show({ ...room, occupants: moved ? [me] : [me, host], participants: [host, peer] });
+    const panel = root.querySelector<HTMLElement>(".hud-sidebar")!;
+    root.querySelector<HTMLElement>("#team-people")!.hidden = collapsed;
+    Object.defineProperties(panel, { clientWidth: { value: 220 }, clientHeight: { value: 120 } });
+    panel.getBoundingClientRect = () => new DOMRect(0, 0, 220, 120);
+    panel.scrollTop = 80;
+    const button = join()!;
+    button.style.outlineWidth = "2px";
+    button.style.outlineOffset = "2px";
+    button.focus();
+    const people = root.querySelector(".room-call-people")!;
+    const names = root.querySelector(".room-call-audience")!;
+    const bounds = vi.fn(() => {
+      const growth = (people.textContent!.includes("Participant") ? 18 : 0) +
+        (names.textContent!.includes("share a name") ? 37 : 0);
+      return new DOMRect(8, top + growth + 80 - panel.scrollTop, 120, 44);
+    });
+    button.getBoundingClientRect = bounds;
+    const renamed = { ...host, name: peer.name };
+    const update = { ...room, occupants: moved ? [me] : [me, renamed], participants: [renamed, peer] };
+    show(update);
+    expect(panel.scrollTop).toBe(80 + delta);
+    expect(document.activeElement).toBe(button);
+    expect(bounds).toHaveBeenCalledTimes(delta ? 2 : 1);
+
+    const peopleText = people.firstChild, nameText = names.querySelector("div")!.firstChild;
+    bounds.mockClear();
+    show({ ...update, sequence: 7 });
+    expect(bounds).not.toHaveBeenCalled();
+    expect(people.firstChild).toBe(peopleText);
+    expect(names.querySelector("div")!.firstChild).toBe(nameText);
+    expect(join()).toBe(button);
+    expect(choose).not.toHaveBeenCalled();
+  });
+
   it("keeps a material audience change pending review through a name-only refresh", () => {
     show(room);
     const stale = join()!;

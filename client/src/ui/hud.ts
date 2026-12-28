@@ -1045,7 +1045,7 @@ export function createHud(parent: HTMLElement, store: Store, cb: HudCallbacks): 
       a?.current?.kind === b?.current?.kind);
   }
 
-  function renderRoomCall(state: UiState): void {
+  function renderRoomCall(state: UiState, beforeChange?: () => void): void {
     const rc = state.roomCall;
     if (!state.floor || !rc || !rc.roomName || rc.occupants.length < (rc.callId ? 1 : 2) ||
         (rc.floorId !== null && rc.floorId !== state.floor.id)) {
@@ -1083,9 +1083,17 @@ export function createHud(parent: HTMLElement, store: Store, cb: HudCallbacks): 
       return other !== undefined && other !== sessionId;
     });
     const note = ambiguous ? " · Different people share a name." : "";
-    head.textContent = `${rc.roomName} · ${rc.occupants.length} here`;
-    people.textContent = rc.occupants.map(o => o.name).join(", ") + (participants ? "" : note);
-    if (participants && names) names.textContent = participants.map(p => p.name).join(", ") + note;
+    const heading = `${rc.roomName} · ${rc.occupants.length} here`;
+    const occupants = rc.occupants.map(o => o.name).join(", ") + (participants ? "" : note);
+    const listeners = participants ? participants.map(p => p.name).join(", ") + note : undefined;
+    // A room snapshot may arrive after the Team roster has already settled.
+    // Measure before either row wraps, including when People is collapsed.
+    if (keep && (head.textContent !== heading || people.textContent !== occupants || names?.textContent !== listeners)) {
+      beforeChange?.();
+    }
+    if (head.textContent !== heading) head.textContent = heading;
+    if (people.textContent !== occupants) people.textContent = occupants;
+    if (names && listeners !== undefined && names.textContent !== listeners) names.textContent = listeners;
     if (keep) {
       // The same controls must send the latest authoritative packet and snapshot.
       keep.room = rc;
@@ -1221,8 +1229,8 @@ export function createHud(parent: HTMLElement, store: Store, cb: HudCallbacks): 
     renderMeeting(state);
     renderMeetingDetails(state.myMeeting);
     const focus = teamFocus(sidebar, rosterBody, rosterTitle, sidebarToggle, find.field);
-    renderRoster(state, focus?.beforeChange);
-    renderRoomCall(state);
+    renderRoster(state, rosterBody.hidden ? undefined : focus?.beforeChange);
+    renderRoomCall(state, focus?.beforeChange);
     renderEvents(state);
 
     renderInteractPrompt(state);

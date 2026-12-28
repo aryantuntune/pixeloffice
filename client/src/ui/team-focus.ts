@@ -10,7 +10,7 @@ function visibleFallback(node: HTMLElement): boolean {
   return available(node) && node.checkVisibility?.({ checkOpacity: true, checkVisibilityCSS: true }) !== false;
 }
 
-/** One synchronous HUD render. Only the first actual roster layout change
+/** One synchronous HUD render. Only the first visible Team layout change
  * needs a measurement. No deferred work can follow a user's next scroll. */
 export function teamFocus(
   sidebar: HTMLElement, roster: HTMLElement, heading: HTMLElement, trigger: HTMLButtonElement, search: HTMLInputElement,
@@ -25,7 +25,7 @@ export function teamFocus(
   let visibleAt: number | undefined;
 
   function beforeChange() {
-    if (measured || roster.hidden || doc.activeElement !== action) return;
+    if (measured || doc.activeElement !== action) return;
     measured = true;
     if (measureControlReveal(sidebar, action)?.visible) visibleAt = sidebar.scrollTop;
   }
