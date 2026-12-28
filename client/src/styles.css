@@ -173,6 +173,12 @@ body.studio-route #hud-root {
   z-index: 0;
 }
 
+/* Phaser measures this box in the same pass that sets its bounds. Even a
+   reduced-motion transition can leave WebKit reporting the previous size. */
+body.office-route #game-root {
+  transition-property: none;
+}
+
 #game-root canvas {
   display: block;
   image-rendering: pixelated;
@@ -447,6 +453,42 @@ body.studio-route #hud-root {
   cursor: pointer;
 }
 .hud-roster-toggle:hover { background: var(--po-moss); }
+.team-find-toggle, .team-find-clear {
+  min-height: 34px;
+  border: 1px solid var(--po-line);
+  border-radius: 5px;
+  background: transparent;
+  color: var(--po-deep);
+  font: 620 13px var(--po-font);
+  cursor: pointer;
+}
+.team-find-toggle { min-width: 50px; padding: 4px 7px; }
+.team-find-toggle:hover, .team-find-clear:hover { background: var(--po-moss); }
+.team-find-toggle[aria-expanded=true] { border-color: var(--po-evergreen); }
+.team-find { display: flex; align-items: center; gap: 6px; padding: 3px 1px 8px; }
+.team-find input {
+  flex: 1;
+  min-width: 0;
+  min-height: 36px;
+  padding: 5px 8px;
+  font: 14px var(--po-font);
+  background: #fff;
+  color: var(--po-ink);
+  border: 1px solid var(--po-line);
+  border-radius: 5px;
+}
+.team-find input::placeholder { color: var(--po-secondary); }
+.team-find input::-webkit-search-cancel-button { display: none; }
+.team-find-clear { width: 34px; font: 20px/1 var(--po-font); }
+.team-find-count {
+  color: var(--po-secondary);
+  font: 600 12px var(--po-font);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+#hud-root.compact-office :is(.team-find-toggle, .team-find-clear, .team-find input) { min-height: 44px; }
+#hud-root.compact-office .team-find-clear { width: 44px; }
+#hud-root.compact-office .team-find input { font-size: 16px; }
 .hud-events-jump {
   border: 0;
   border-radius: 4px;
@@ -1823,6 +1865,26 @@ body.studio-route #hud-root {
   scrollbar-width: thin;
 }
 
+/* WebKit paints the closed native select independently of its CSS background. */
+.profile-overlay .login-select {
+  color-scheme: dark;
+  scroll-margin-block: 6px;
+}
+
+.profile-overlay .login-select:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+@media (forced-colors: active) {
+  .profile-overlay .login-select {
+    color-scheme: light dark;
+    color: FieldText;
+    background-color: Field;
+  }
+  .profile-overlay .login-select:focus-visible { outline-color: Highlight; }
+}
+
 .profile-overlay .profile-cancel,
 .profile-overlay .profile-logout { color: #fff; box-shadow: none; }
 .profile-overlay .profile-cancel { background: #39424f; }
@@ -2707,7 +2769,6 @@ body.studio-route #hud-root {
 
 .attendance-widget .attendance-status,
 .attendance-widget .attendance-times,
-.attendance-widget .attendance-elapsed,
 .attendance-widget .attendance-actions,
 .attendance-widget .attendance-feedback {
   padding: 0 14px;
@@ -2792,20 +2853,32 @@ body.studio-route #hud-root {
   text-decoration: underline;
 }
 
-/* Check-in / check-out times: green for in, yellow for out (ui/attendance.ts). */
+/* A clock always has a written label, including in forced colors. */
 .attendance-times {
-  display: flex;
-  gap: 16px;
+  display: grid;
+  gap: 4px;
+  margin: 0;
   font-size: 13px;
   font-variant-numeric: tabular-nums;
 }
-.attendance-time {
+.attendance-times > div {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 2px 8px;
+}
+.attendance-times dd {
+  margin: 0;
   font-weight: 600;
 }
-.attendance-time-in {
+.attendance-time dt {
+  color: var(--muted);
+}
+.attendance-time-in dd {
   color: var(--po-evergreen);
 }
-.attendance-time-out {
+.attendance-time-out dd {
   color: #81410e;
 }
 
@@ -3499,6 +3572,42 @@ body.studio-route #hud-root {
     --c4-inset: 6px;
     --c4-gap: 4px;
     padding: 8px;
+  }
+}
+
+/* In short landscape keep the Tic-Tac-Toe board beside the match details.
+   The normal 498px play view fits at 538px with native dialog margins. */
+@media (orientation: landscape) and (max-height: 537px) {
+  .game-dialog:has(.ttt-grid:not([hidden])) {
+    scroll-padding-block: 6px;
+
+    @media (min-width: 560px) {
+      /* Leave 272px for the names, 12px between columns and 34px around
+         the dialog. The 182px minimum fits three 44px cells plus the frame. */
+      --ttt-size: clamp(182px, min(100% - 284px, 100dvh - 34px), 320px);
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) var(--ttt-size);
+      grid-template-rows: auto auto minmax(max-content, 1fr) auto auto;
+      gap: 5px 12px;
+      padding: 8px;
+      max-width: calc(100vw - 16px);
+      max-height: calc(100dvh - 16px);
+
+      .board-content { display: contents; }
+      .ttt-grid { grid-area: 1 / 2 / 6 / 3; }
+      .game-header { padding-bottom: 4px; }
+      .board-scoreboard {
+        grid-template-columns: minmax(0, 1fr);
+        padding: 6px 8px;
+        gap: 4px;
+        text-align: center;
+      }
+      .game-player-badge { justify-content: space-between; gap: 8px; }
+      .game-player-badge.p2 { flex-direction: row-reverse; }
+      .game-score { font-size: 22px; }
+      .game-over-banner { padding-block: 6px; }
+      .game-over-stats { text-wrap: balance; }
+    }
   }
 }
 
@@ -5227,6 +5336,28 @@ body.office-route:has(#game-root.compact-play) {
   white-space: normal;
   overflow-wrap: anywhere;
 }
+/* Retain the exact normal-flow text metrics for the camera and warning.
+   Only the single visible, noninteractive label can leave this box. */
+#hud-root.compact-office .hud-interact-prompt[data-station-reserve] {
+  border-color: transparent;
+  background: none;
+  box-shadow: none;
+}
+#hud-root.compact-office .hud-interact-prompt[data-station-reserve]::before {
+  content: attr(data-station-reserve);
+  visibility: hidden;
+}
+#hud-root.compact-office .hud-interact-prompt[data-station-reserve] > .station-hint {
+  position: absolute;
+  box-sizing: border-box;
+  padding: inherit;
+  border: 1px solid var(--po-line);
+  border-radius: inherit;
+  background: var(--po-paper);
+  box-shadow: var(--hud-shadow);
+  transition: none !important;
+  pointer-events: none;
+}
 #hud-root.compact-office:has(.hud-sidebar:not(.collapsed)) .hud-interact-prompt {
   visibility: hidden;
 }
@@ -5390,6 +5521,8 @@ body.office-route:has(#game-root.compact-play) {
 
 #hud-root .compact-play-warning {
   box-sizing: border-box;
+  /* placeWarning measures the new geometry synchronously, even with reduced motion. */
+  transition-property: none;
   overflow-wrap: anywhere;
   position: absolute;
   /* A tiny viewport has no unoccupied warning-sized region. Paint the
@@ -5415,6 +5548,8 @@ body.office-route:has(#game-root.compact-play) {
 #hud-root .compact-play-warning button {
   width: 100%;
   min-height: 44px;
+  /* Leave the Dismiss focus ring inside a short, scrollable warning. */
+  scroll-margin-block: 6px;
   margin-top: 6px;
   border-radius: 6px;
   border: 1px solid var(--border);
