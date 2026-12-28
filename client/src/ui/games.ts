@@ -91,6 +91,8 @@ export function mountGameOverlay(
     if (shown || destroyed || !dialog.isConnected) return;
     shown = true;
     dialog.showModal();
+    // The initial snapshot was applied while the dialog was still closed.
+    poolView?.requestPaint();
   }
 
   let activeGameId: string | null = null;
@@ -140,9 +142,7 @@ export function mountGameOverlay(
       const generation = ++renderGeneration;
       activeGameId = game.id;
 
-      // --- POOL: a persistent, self-animating view ------------------------
-      // Pool owns its own DOM subtree + canvas + animation loop, so it must
-      // survive the per-frame updates, as do the keyed board controls.
+      // Keep the table, replay and pointer capture across renders.
       if (game.type === "pool") {
         disposePongView();
         disposeBoardView();
@@ -453,17 +453,16 @@ function mountPongView(
 // from PoolState, (b) replays the per-shot `trajectory` for smooth motion then
 // settles on the authoritative rest `balls`, (c) captures a click-drag aim +
 // power on the local player's turn and sends a PoolShotInput via onGameInput,
-// and (d) lets the player re-spot the cue when ballInHand. It owns a persistent
-// DOM subtree + a requestAnimationFrame loop, so the overlay keeps it alive
-// across re-renders instead of rebuilding it every frame (which would kill the
-// animation + drag).
+// and (d) lets the player re-spot the cue when ballInHand. Only an active
+// trajectory needs more than one paint per change.
 // ===========================================================================
 
 interface PoolView {
   cancelGesture(): void;
+  requestPaint(): void;
   /** Apply a fresh ActiveGame snapshot (called on every render). */
   update(game: ActiveGame): void;
-  /** Tear down the loop + listeners + DOM. */
+  /** Retire pending work and listeners. */
   destroy(): void;
 }
 
@@ -493,7 +492,7 @@ const POOL_BALL_COLORS: Record<number, string> = {
 };
 
 function mountPoolView(
-  dialog: HTMLElement,
+  dialog: HTMLDialogElement,
   store: Store,
   callbacks: HudCallbacks,
   leave: () => void
@@ -570,7 +569,8 @@ function mountPoolView(
 
   // --- Mutable view state -------------------------------------------------
   let game: ActiveGame | null = null;
-  let rafId = 0;
+  let pending: { id: number } | undefined;
+  let lastTs: number | undefined;
   // Animation: when a new trajectory arrives we replay it frame-by-frame.
   let anim: { frames: PoolState["trajectory"]; idx: number; t: number } | null = null;
   // The ball positions currently being PAINTED (interpolated during replay,
@@ -623,13 +623,18 @@ function mountPoolView(
     // Browsers can already have revoked capture on cancellation.
     try { canvas.releasePointerCapture(id); } catch { /* already released */ }
   }
-  function cancelGesture() {
+  function resetGesture() {
     const id = controls?.pointerId;
     dragRect = undefined;
     controls?.cancel();
     if (id !== undefined) release(id);
     renderBanner();
     syncPowerMeter();
+  }
+  function cancelGesture() {
+    const changed = !!controls?.preview || controls?.pointerId !== undefined;
+    resetGesture();
+    if (changed) requestPaint();
   }
   const onPointerDown = (e: PointerEvent) => {
     if (controls?.pointerId !== undefined) return cancelGesture();
@@ -640,6 +645,7 @@ function mountPoolView(
     try { canvas.setPointerCapture(e.pointerId); } catch { return cancelGesture(); }
     renderBanner();
     syncPowerMeter();
+    requestPaint();
   };
   const onPointerMove = (e: PointerEvent) => {
     if (!controls || !canShoot()) return;
@@ -647,7 +653,12 @@ function mountPoolView(
     if (owner === undefined ? e.buttons !== 0 : owner !== e.pointerId) return;
     const rect = canvas.getBoundingClientRect();
     if (owner !== undefined && !sameTable(rect)) return cancelGesture();
+    const { preview, candidate } = controls;
     controls.move(e.pointerId, tablePoint(e, rect));
+    if (preview?.angleRad !== controls.preview?.angleRad || preview?.power !== controls.preview?.power ||
+        candidate?.center.x !== controls.candidate?.center.x || candidate?.center.y !== controls.candidate?.center.y) {
+      requestPaint();
+    }
     if (controls.pointerId === e.pointerId) {
       renderBanner();
       syncPowerMeter();
@@ -665,6 +676,7 @@ function mountPoolView(
     release(e.pointerId);
     renderBanner();
     syncPowerMeter();
+    requestPaint();
     if (input && game === current && canShoot()) callbacks.onGameInput(current.id, input, current.turnId);
   };
   const onPointerCancel = (e: PointerEvent) => {
@@ -674,19 +686,30 @@ function mountPoolView(
     if (e.target !== canvas && controls?.pointerId !== undefined) cancelGesture();
   };
   const onPointerLeave = () => {
-    if (controls?.pointerId === undefined) controls?.cancel();
+    if (controls?.pointerId === undefined && controls?.preview) {
+      controls.cancel();
+      requestPaint();
+    }
   };
   const interruptDrag = () => {
     if (controls?.pointerId !== undefined) cancelGesture();
   };
   const onVisibilityChange = () => {
-    if (document.hidden) interruptDrag();
+    if (document.hidden) {
+      stopPaint();
+      interruptDrag();
+    } else requestPaint();
+  };
+  const onResize = () => {
+    interruptDrag();
+    requestPaint();
   };
   const onReposition = () => {
     if (!canShoot() || !controls || controls.pointerId !== undefined) return;
     if (controls.canKeepPosition) controls.keepPosition();
     else controls.reposition();
     renderBanner();
+    requestPaint();
   };
   const onRepositionKey = (e: KeyboardEvent) => {
     if (e.repeat && (e.key === "Enter" || e.key === " ")) e.preventDefault();
@@ -698,26 +721,45 @@ function mountPoolView(
   canvas.addEventListener("pointerleave", onPointerLeave);
   canvas.addEventListener("pointercancel", onPointerCancel);
   canvas.addEventListener("lostpointercapture", onPointerCancel);
+  canvas.addEventListener("contextrestored", requestPaint);
   canvas.addEventListener("blur", interruptDrag);
   canvas.addEventListener("focusout", interruptDrag);
   reposition.addEventListener("click", onReposition);
   reposition.addEventListener("keydown", onRepositionKey);
   document.addEventListener("visibilitychange", onVisibilityChange);
-  window.addEventListener("resize", interruptDrag);
+  window.addEventListener("resize", onResize);
   window.addEventListener("pointerdown", onOtherPointer, true);
   window.addEventListener("blur", cancelGesture);
 
-  // --- Per-frame paint ----------------------------------------------------
-  function step(dt: number) {
-    advanceAnimation(dt);
-    paint();
-    rafId = requestAnimationFrame(stepWrap);
+  // --- Paint ownership ----------------------------------------------------
+  function visible() {
+    return game?.status === "playing" && !document.hidden && dialog.open && canvas.isConnected;
   }
-  let lastTs = 0;
-  function stepWrap(ts: number) {
-    const dt = lastTs ? (ts - lastTs) / 1000 : 0;
-    lastTs = ts;
-    step(Math.min(dt, 0.05));
+  function stopPaint() {
+    if (pending) cancelAnimationFrame(pending.id);
+    pending = undefined;
+    lastTs = undefined;
+  }
+  function requestPaint() {
+    if (pending || !visible()) return;
+    // A cancelled callback already dispatched by the browser cannot consume
+    // the next table's request, even if its numeric ID is reused.
+    const frame = pending = { id: 0 };
+    frame.id = requestAnimationFrame(ts => {
+      if (pending !== frame) return;
+      pending = undefined;
+      if (!visible()) {
+        lastTs = undefined;
+        return;
+      }
+      const owner = game;
+      const dt = lastTs === undefined ? 0 : Math.min((ts - lastTs) / 1000, 0.05);
+      advanceAnimation(dt);
+      if (game !== owner || !visible()) return;
+      lastTs = anim ? ts : undefined;
+      paint();
+      if (anim) requestPaint();
+    });
   }
 
   function advanceAnimation(dt: number) {
@@ -828,6 +870,9 @@ function mountPoolView(
     if (!ctx) return;
     const { px, py } = tuToPx(cue.x, cue.y);
     const len = (POOL_TABLE_W * POOL_SCALE) * (0.25 + 0.55 * power);
+    // A held pull may paint just once. Give its dashes the rounded ends
+    // previously inherited from the cue stick on the following frame.
+    if (power > 0) ctx.lineCap = "round";
     ctx.beginPath();
     ctx.setLineDash([6, 6]);
     ctx.strokeStyle = "rgba(255,255,255,0.85)";
@@ -842,7 +887,6 @@ function mountPoolView(
       ctx.beginPath();
       ctx.strokeStyle = "#d9b27a";
       ctx.lineWidth = 5;
-      ctx.lineCap = "round";
       ctx.moveTo(px - Math.cos(ang) * (POOL_BALL_R * POOL_SCALE + 4), py - Math.sin(ang) * (POOL_BALL_R * POOL_SCALE + 4));
       ctx.lineTo(px - Math.cos(ang) * back, py - Math.sin(ang) * back);
       ctx.stroke();
@@ -1111,8 +1155,7 @@ function mountPoolView(
     powerLabel.textContent = `Power ${pct}%`;
   }
 
-  // The DOM (banner/chooser/tray) is re-derived each render; the canvas paints
-  // continuously via rAF. Keep the heavy DOM updates here, not in the paint loop.
+  // The banner, chooser and tray can change without changing table pixels.
   function syncDom() {
     if (!game) return;
     const playing = game.status === "playing";
@@ -1130,42 +1173,57 @@ function mountPoolView(
     if (next === game) return;
     // Cancel a drag or replay that belonged to the previous seats or turn.
     // A human can take over the bot's seat while the old balls are rolling.
-    cancelGesture();
+    const replace = game?.id !== next.id || game.status !== next.status || game.turnId !== next.turnId ||
+      game.player1?.sessionId !== next.player1?.sessionId || game.player2?.sessionId !== next.player2?.sessionId || !!anim;
+    const previous = poolState();
+    const origin = controls?.origin;
+    const clearAim = !!controls?.preview || !!controls?.candidate;
+    if (replace) stopPaint();
+    resetGesture();
     game = next;
     anim = null;
     const s = poolState();
     controls = game.status === "playing" && s && isMyTurn() ? new PoolControls(s) : null;
-
-    if (game.status === "playing" && s?.trajectory && s.trajectory.length > 1) {
+    // Pause a still-current replay while hidden. If another snapshot arrived
+    // there, show its authoritative rest instead of replaying unseen shots.
+    if (game.status === "playing" && !document.hidden && s?.trajectory && s.trajectory.length > 1) {
       anim = { frames: s.trajectory, idx: 0, t: 0 };
-    } else {
-      renderBalls = s?.balls.map(b => ({ ...b })) ?? [];
     }
+    const balls = s?.balls ?? [];
+    const moved = balls.length !== renderBalls.length || balls.some((b, i) => {
+      const old = renderBalls[i];
+      return old.id !== b.id || old.kind !== b.kind || old.x !== b.x || old.y !== b.y || old.pocketed !== b.pocketed;
+    });
+    if (!anim && moved) renderBalls = balls.map(b => ({ ...b }));
     syncDom();
+    const cueChanged = origin?.x !== controls?.origin?.x || origin?.y !== controls?.origin?.y ||
+      previous?.ballInHand !== s?.ballInHand || previous?.animating !== s?.animating;
+    if (replace || anim || moved || clearAim || cueChanged) requestPaint();
   }
-
-  rafId = requestAnimationFrame(stepWrap);
 
   return {
     update,
+    requestPaint,
     cancelGesture,
     destroy() {
-      cancelGesture();
+      stopPaint();
+      resetGesture();
       controls = null;
       game = null;
-      cancelAnimationFrame(rafId);
+      anim = null;
       canvas.removeEventListener("pointerdown", onPointerDown);
       canvas.removeEventListener("pointermove", onPointerMove);
       canvas.removeEventListener("pointerup", onPointerUp);
       canvas.removeEventListener("pointerleave", onPointerLeave);
       canvas.removeEventListener("pointercancel", onPointerCancel);
       canvas.removeEventListener("lostpointercapture", onPointerCancel);
+      canvas.removeEventListener("contextrestored", requestPaint);
       canvas.removeEventListener("blur", interruptDrag);
       canvas.removeEventListener("focusout", interruptDrag);
       reposition.removeEventListener("click", onReposition);
       reposition.removeEventListener("keydown", onRepositionKey);
       document.removeEventListener("visibilitychange", onVisibilityChange);
-      window.removeEventListener("resize", interruptDrag);
+      window.removeEventListener("resize", onResize);
       window.removeEventListener("pointerdown", onOtherPointer, true);
       window.removeEventListener("blur", cancelGesture);
     },
