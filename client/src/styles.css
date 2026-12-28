@@ -5483,7 +5483,7 @@ body.office-route:has(#game-root.compact-play) {
   padding: 4px;
   width: 348px;
   max-width: max(1px, calc(100% - 76px));
-  max-height: max(48px, calc(100% - var(--compact-dock-top, var(--compact-team-top)) - 2px));
+  max-height: var(--compact-notice-cap, max(48px, calc(100% - var(--compact-dock-top, var(--compact-team-top)) - 2px)));
   overflow-y: auto;
   scrollbar-width: thin;
   scrollbar-color: var(--po-evergreen) var(--po-paper);
@@ -5652,6 +5652,22 @@ body.office-route:has(#game-root.compact-play) {
   overflow: auto;
   /* Clicking this opaque status must not activate a control behind it. */
   pointer-events: auto;
+}
+#hud-root .compact-play-warning:not([data-brief]) > [aria-hidden] { display: none; }
+#hud-root .compact-play-warning[data-brief] {
+  width: max-content;
+  max-height: none;
+  white-space: nowrap;
+  padding: 2px 6px;
+  border-radius: 6px;
+}
+/* Keep the complete status in the accessibility tree in either layout. */
+#hud-root .compact-play-warning[data-brief] > :first-child {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
 }
 #hud-root .compact-play-warning button {
   width: 100%;

@@ -87,7 +87,7 @@ try {
     });
     try {
       for (const [check, action, sizes] of [
-        [checkCompactOffice, "Meeting invitation", [[300, 240], [360, 200], [280, 210], [320, 186]]],
+        [checkCompactOffice, "Meeting invitation", [[300, 240], [360, 200], [280, 210], [320, 186], [320, 216], [320, 266]]],
         [checkFloor, "Add floor", [[1440, 900], [390, 844]]],
         [checkFloor, "New office", [[1440, 900], [390, 844]]],
         [checkTicTacToe, "Tic-Tac-Toe", [[560, 320], [740, 360]]],

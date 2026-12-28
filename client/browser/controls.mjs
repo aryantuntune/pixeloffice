@@ -6,8 +6,80 @@ export async function checkCompactOffice(page) {
   const frame = () => page.evaluate(() => new Promise(done =>
     requestAnimationFrame(() => requestAnimationFrame(() => done()))));
   await frame();
+  // The same controls must be usable before anyone dismisses a warning.
+  const notice = page.locator(".compact-play-warning");
   const dismiss = page.getByRole("button", { name: "Dismiss warning" });
-  await dismiss.click();
+  const { width, height } = page.viewportSize();
+  if (height === 186) {
+    assert(await dismiss.isVisible(), "preserve the no-fit escape");
+    await dismiss.click();
+    assert(await notice.isHidden(), "the warning can still be dismissed");
+  } else {
+    assert(await notice.isVisible() && await dismiss.isHidden(), "use a clear status when it fits");
+    const bounds = await notice.evaluate(el => {
+      const box = el.getBoundingClientRect();
+      const gap = target => {
+        const r = target.getBoundingClientRect();
+        return Math.max(r.left - box.right, box.left - r.right, r.top - box.bottom, box.top - r.bottom);
+      };
+      const neighbors = [...document.querySelectorAll(".hud-invitation,.minimap,.hud-chat,.ms-trigger,.admin-trigger")];
+      const panel = document.querySelector(".hud-chat");
+      const dock = panel.getBoundingClientRect();
+      const input = document.querySelector(".hud-chat-input").getBoundingClientRect();
+      return {
+        clear: Math.min(...neighbors.map(gap)),
+        inputClear: getComputedStyle(panel).overflowY === "visible" ||
+          Math.min(input.top - dock.top, dock.bottom - input.bottom) >= 2,
+        fits: el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight,
+      };
+    });
+    assert(bounds.clear >= 4 && bounds.inputClear && bounds.fits, JSON.stringify(bounds));
+    const short = notice.locator('[aria-hidden="true"]');
+    assert.equal(await short.isVisible(), height !== 266, "prefer the full explanation");
+    assert((await notice.textContent()).includes("Use the eye button to hide the HUD."));
+    if (height !== 266) assert.equal(await short.innerText(), "Walking paused. Hide HUD.");
+    // Reserving the invitation must not reset a scrolled draft when the
+    // viewport reports a position-only change, even at a tight height.
+    const dock = page.locator(".hud-chat");
+    const saved = await dock.evaluate(panel => {
+      const field = panel.querySelector("input");
+      field.value = "unsent local draft";
+      field.setSelectionRange(1, 6);
+      panel.scrollTop = panel.scrollHeight;
+      return panel.scrollTop;
+    });
+    await page.evaluate(() => visualViewport.dispatchEvent(new Event("scroll")));
+    await frame();
+    assert.deepEqual(await dock.evaluate(panel => {
+      const field = panel.querySelector("input");
+      return [panel.scrollTop, field.value, field.selectionStart, field.selectionEnd];
+    }), [saved, "unsent local draft", 1, 6]);
+    await dock.evaluate(panel => { panel.scrollTop = 0; });
+  }
+  assert.deepEqual(await result(page), { actions: 0, locked: true }, `${width}x${height} status`);
+  if (height === 240) {
+    // No new focus event occurs when a previously roomy dock shrinks.
+    const tools = page.locator(".office-tools-trigger");
+    await tools.focus();
+    await page.keyboard.press("Shift+Tab");
+    await page.keyboard.press("Tab");
+    await frame();
+    await page.setViewportSize({ width, height: 216 });
+    await frame();
+    assert(await tools.evaluate(el => {
+      const port = el.closest(".hud-chat").getBoundingClientRect();
+      const r = el.getBoundingClientRect();
+      return el === document.activeElement && el.matches(":focus-visible") &&
+        r.top - 2 >= port.top && r.bottom + 2 <= port.bottom;
+    }), "Tools and its backing stay in view");
+    const dock = page.locator(".hud-chat");
+    await dock.evaluate(el => { el.scrollTop = 0; });
+    await page.setViewportSize({ width, height: 210 });
+    await frame();
+    assert.equal(await dock.evaluate(el => el.scrollTop), 0, "leave a manually clipped Tools alone");
+    await page.setViewportSize({ width, height });
+    await frame();
+  }
   // A later invitation must not change what is under a held press.
   const invitation = async value => {
     await page.evaluate(value => window.showInvitation(value), value);
@@ -61,8 +133,12 @@ export async function checkCompactOffice(page) {
         if (index < 0) return; // Tab may traverse the browser chrome.
         const box = el.getBoundingClientRect(), style = getComputedStyle(el);
         const gap = Math.max(2, parseFloat(style.outlineOffset) + parseFloat(style.outlineWidth));
-        const port = el.closest(".hud-chat")?.getBoundingClientRect();
-        const clear = !port || box.top - gap >= port.top && box.bottom + gap <= port.bottom;
+        const dock = el.closest(".hud-chat");
+        const port = dock && getComputedStyle(dock).overflowY !== "visible" ? dock.getBoundingClientRect() : null;
+        const notice = document.querySelector(".compact-play-warning").getBoundingClientRect();
+        const clear = box.top - gap >= (port?.top ?? 0) && box.bottom + gap <= (port?.bottom ?? innerHeight) &&
+          (!notice.height || box.top - gap >= notice.bottom || box.bottom + gap <= notice.top ||
+            box.left - gap >= notice.right || box.right + gap <= notice.left);
         const points = [box.left + 7, box.x + box.width / 2, box.right - 7].flatMap(x =>
           [box.top + 6, box.y + box.height / 2, box.bottom - 6].map(y => document.elementFromPoint(x, y)));
         return { index, name: el.className, clear, hits: points.filter(point => el.contains(point)).length };

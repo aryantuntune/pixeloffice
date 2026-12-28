@@ -560,11 +560,18 @@ The Pool check tabs to Reposition and tests both it and Keep position at nine
 points, including the bottom edge, with long names and a full late-game tray.
 It sends no game input.
 
-The compact check dismisses the walking warning and holds a press on Chat
-while a long invitation arrives. It checks that Chat, Map, the eye and Settings
-stay in place as the invitation changes, then tabs both ways through 16
-controls with a short invitation open. It never joins a meeting or opens
-an external link.
+In a tight office, the walking notice keeps its full explanation wherever
+it fits. A shorter line can use the gap between the invitation and Chat.
+The existing Chat and reactions panel can scroll to make room, provided a
+whole control still fits with its outline. On very short screens the centered
+warning can still cover controls. Use **Dismiss warning** to see them.
+Dismissing the warning leaves walking paused. The eye button hides the HUD.
+
+The compact check covers all three presentations, the draft selection and
+scroll position, and Tools after a resize. It holds a press on Chat while a
+long invitation arrives, checks that Chat, Map, the eye and Settings stay in
+place as the invitation changes, then tabs both ways through 16 controls with
+a short invitation open. It never joins a meeting or opens an external link.
 
 Each result names the engine, viewport and control. A missing engine or resource,
 page error or failed check exits nonzero. An ordinary install, `npm test`, the
