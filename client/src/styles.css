@@ -453,6 +453,42 @@ body.office-route #game-root {
   cursor: pointer;
 }
 .hud-roster-toggle:hover { background: var(--po-moss); }
+.team-find-toggle, .team-find-clear {
+  min-height: 34px;
+  border: 1px solid var(--po-line);
+  border-radius: 5px;
+  background: transparent;
+  color: var(--po-deep);
+  font: 620 13px var(--po-font);
+  cursor: pointer;
+}
+.team-find-toggle { min-width: 50px; padding: 4px 7px; }
+.team-find-toggle:hover, .team-find-clear:hover { background: var(--po-moss); }
+.team-find-toggle[aria-expanded=true] { border-color: var(--po-evergreen); }
+.team-find { display: flex; align-items: center; gap: 6px; padding: 3px 1px 8px; }
+.team-find input {
+  flex: 1;
+  min-width: 0;
+  min-height: 36px;
+  padding: 5px 8px;
+  font: 14px var(--po-font);
+  background: #fff;
+  color: var(--po-ink);
+  border: 1px solid var(--po-line);
+  border-radius: 5px;
+}
+.team-find input::placeholder { color: var(--po-secondary); }
+.team-find input::-webkit-search-cancel-button { display: none; }
+.team-find-clear { width: 34px; font: 20px/1 var(--po-font); }
+.team-find-count {
+  color: var(--po-secondary);
+  font: 600 12px var(--po-font);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+#hud-root.compact-office :is(.team-find-toggle, .team-find-clear, .team-find input) { min-height: 44px; }
+#hud-root.compact-office .team-find-clear { width: 44px; }
+#hud-root.compact-office .team-find input { font-size: 16px; }
 .hud-events-jump {
   border: 0;
   border-radius: 4px;
