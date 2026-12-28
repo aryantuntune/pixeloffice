@@ -6,6 +6,7 @@ import {
   type WhiteboardUpdateC2S, type WhiteboardUpdateS2C,
 } from "@pixeloffice/shared";
 import { WhiteboardDrawing } from "./whiteboard-drawing";
+import type { LayerMove } from "./whiteboard-layers";
 
 export interface BoardTransport {
   open(request: WhiteboardOpenC2S): void;
@@ -16,10 +17,10 @@ export interface BoardTransport {
 }
 interface BoardEditor {
   ready: Promise<void>;
-  updateScene(elements: WhiteboardElement[]): void;
+  updateScene(elements: WhiteboardElement[], layerBlocked?: boolean): void;
   destroy(): void;
 }
-type EditorFactory = (initial: WhiteboardElement[], change: (elements: WhiteboardElement[]) => void) => BoardEditor;
+type EditorFactory = (initial: WhiteboardElement[], change: (elements: WhiteboardElement[], move?: LayerMove) => void) => BoardEditor;
 export type BoardProblem = WhiteboardRejectedS2C["reason"] | "timeout" | "load" | "upgrade";
 type Phase = "loading" | "editing" | "clearing" | "closing" | "failed" | "closed";
 export interface BoardView {
@@ -122,10 +123,11 @@ export class WhiteboardSession {
     const drawing = this.drawing;
     const startingRevision = this.revision;
     try {
-      const editor = this.editor = this.factory(drawing.visible(), elements => {
+      const editor = this.editor = this.factory(drawing.visible(), (elements, move) => {
         if (this.phase !== "editing" || this.drawing !== drawing) return;
         try {
-          drawing.local(elements);
+          const result = drawing.local(elements, move);
+          if (result === "blocked") this.editor?.updateScene(drawing.visible(), true);
           this.schedule(150);
         } catch (error) { this.dataError(error); }
       });

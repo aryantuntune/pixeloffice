@@ -34,6 +34,16 @@ Treat Clear as irreversible. There is no author history or server-side undo.
 
 ## Concurrent drawings and recovery
 
+Layers follow the editor’s order, including changes still awaiting confirmation
+in your local copy. Shapes with the same order key use their IDs to break the
+tie consistently. Older shapes without usable keys keep their original insertion
+slots as a fallback. Opening a board does not save these local repairs as edits.
+
+If an explicit layer move splits a tie, the editor first tries to place the
+moved shapes by ID alone. It can include the necessary adjacent order keys
+in the same update. If that would be unsafe or too large, the board keeps
+the previous order and suggests a smaller selection or a move to either end.
+
 Each opening has a new number on the same connection. Only that opening can
 confirm, edit or close its subscription. During loading, the server sends
 changes in revision order but the viewer cannot edit or block a layout
