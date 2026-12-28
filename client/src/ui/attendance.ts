@@ -3,7 +3,10 @@
 // renders the server's response. Self-hides when the HR integration is absent.
 
 import type { AttendanceStatus } from "@pixeloffice/shared";
+import { deviceTimeLabels } from "./device-time";
 import { AttendanceSession, type AttendanceOptions, type Mark } from "../hr/attendance-session";
+import { attendanceTimes } from "../hr/attendance-times";
+import { revealFocusedControl } from "./control-visibility";
 
 export interface MountAttendanceOptions extends AttendanceOptions {
   pollMs?: number;
@@ -22,21 +25,10 @@ const STATUS_COLOR: Record<AttendanceStatus, string> = {
   CHECKED_OUT: "#e8a13c",
 };
 
-const TIME_FORMAT = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
-
-/** Format an epoch ms as a local clock time, e.g. "9:45 AM". */
-function formatTime(epochMs: number): string {
-  try {
-    return TIME_FORMAT.format(new Date(epochMs));
-  } catch {
-    return new Date(epochMs).toLocaleTimeString();
-  }
-}
-
 /** Format a duration, e.g. "1h 23m 45s". */
 function formatDuration(ms: number, withSeconds: boolean): string {
-  const safe = Number.isFinite(ms) && ms > 0 ? ms : 0;
-  const totalSec = Math.floor(safe / 1000);
+  if (!withSeconds && ms > 0 && ms < 60_000) return "<1m";
+  const totalSec = Math.floor(ms / 1000);
   const h = Math.floor(totalSec / 3600);
   const m = Math.floor((totalSec % 3600) / 60);
   const s = totalSec % 60;
@@ -45,6 +37,25 @@ function formatDuration(ms: number, withSeconds: boolean): string {
   parts.push(`${m}m`);
   if (withSeconds) parts.push(`${s}s`);
   return parts.join(" ");
+}
+
+/** Visible terms keep the clocks distinct even when their colors coincide. */
+function timeRow(className: string) {
+  const row = document.createElement("div");
+  row.className = className;
+  row.hidden = true;
+  const term = document.createElement("dt");
+  const value = document.createElement("dd");
+  row.append(term, value);
+  return {
+    row,
+    show(label: string, text?: string) {
+      row.hidden = text === undefined;
+      const name = text === undefined ? "" : label + " ";
+      if (term.textContent !== name) term.textContent = name;
+      value.textContent = text ?? "";
+    },
+  };
 }
 
 export interface AttendanceWidgetHandle {
@@ -100,23 +111,13 @@ export function mountAttendance(
 
   statusRow.append(dot, statusText);
 
-  const times = document.createElement("div");
+  const times = document.createElement("dl");
   times.className = "attendance-times";
-
-  const checkInTime = document.createElement("div");
-  checkInTime.className = "attendance-time attendance-time-in";
-  checkInTime.hidden = true;
-
-  const checkOutTime = document.createElement("div");
-  checkOutTime.className = "attendance-time attendance-time-out";
-  checkOutTime.hidden = true;
-
-  times.append(checkInTime, checkOutTime);
-
-  const elapsed = document.createElement("div");
-  elapsed.className = "attendance-elapsed";
-  elapsed.hidden = true;
-  elapsed.setAttribute("aria-live", "off");
+  const checkInTime = timeRow("attendance-time attendance-time-in");
+  const checkOutTime = timeRow("attendance-time attendance-time-out");
+  const elapsed = timeRow("attendance-elapsed");
+  elapsed.row.setAttribute("aria-live", "off");
+  times.append(checkInTime.row, checkOutTime.row, elapsed.row);
 
   const actions = document.createElement("div");
   actions.className = "attendance-actions";
@@ -159,7 +160,7 @@ export function mountAttendance(
 
   reconnectBanner.append(reconnectBannerText, reconnectBannerBtn);
 
-  root.append(header, statusRow, times, elapsed, reconnectBanner, actions, feedback);
+  root.append(header, statusRow, times, reconnectBanner, actions, feedback);
   container.appendChild(root);
 
   // Location modal (opened on check-in when greytHR offers a choice).
@@ -240,7 +241,6 @@ export function mountAttendance(
   reconnectOverlay.appendChild(reconnectModal);
   container.appendChild(reconnectOverlay);
 
-  let current: AttendanceStatus | undefined;
   let destroyed = false;
   let lockHeld = false;
   const active = () => !destroyed && opts.isCurrent();
@@ -280,8 +280,6 @@ export function mountAttendance(
   let checkoutUntil = 0;
   let armTimer: number | undefined;
   const confirmationExpired = () => checkoutUntil > 0 && performance.now() >= checkoutUntil;
-  let lastCheckInMs: number | undefined;
-  let lastCheckOutMs: number | undefined;
   let elapsedTimer: number | undefined;
   let pollTimer: number | undefined;
 
@@ -292,39 +290,41 @@ export function mountAttendance(
     }
   }
 
-  /** Render the elapsed (while checked in) / worked (after check-out) line. */
-  function renderElapsed(): void {
-    if (current === "CHECKED_IN" && typeof lastCheckInMs === "number") {
-      const since = lastCheckInMs;
-      elapsed.textContent = `Elapsed: ${formatDuration(Date.now() - since, true)}`;
-      elapsed.hidden = false;
-      if (elapsedTimer === undefined) {
-        elapsedTimer = window.setInterval(() => {
-          if (!active() || current !== "CHECKED_IN") return;
-          elapsed.textContent = `Elapsed: ${formatDuration(Date.now() - since, true)}`;
-        }, 1000);
+  /** A new time row can push an action below the short Tools scrollport.
+   * Only protect a control that was already focused and fully in view. */
+  function retainVisibleAction() {
+    const focused = document.activeElement;
+    if (!focused || !actions.contains(focused)) return;
+    const body = root.closest<HTMLElement>(".office-tools-body");
+    const tools = body?.closest<HTMLDialogElement>("dialog.office-tools[open]");
+    if (!body || !tools) return;
+    const action = focused.getBoundingClientRect(), visible = body.getBoundingClientRect();
+    if (action.top < visible.top || action.bottom > visible.bottom) return;
+    const height = times.offsetHeight;
+    return () => {
+      if (document.activeElement === focused && times.offsetHeight > height) {
+        revealFocusedControl(tools, undefined, body);
       }
-    } else if (
-      current === "CHECKED_OUT" &&
-      typeof lastCheckInMs === "number" &&
-      typeof lastCheckOutMs === "number" &&
-      lastCheckOutMs > lastCheckInMs
-    ) {
-      stopTicker();
-      elapsed.textContent = `Worked: ${formatDuration(lastCheckOutMs - lastCheckInMs, false)}`;
-      elapsed.hidden = false;
-    } else {
-      stopTicker();
-      elapsed.textContent = "";
-      elapsed.hidden = true;
-    }
+    };
+  }
+
+  function renderTiming({ checkIn, checkOut, ticking, spanMs }: ReturnType<typeof attendanceTimes>, tick = false): void {
+    const restore = retainVisibleAction();
+    if (!tick) renderTimes(checkIn, checkOut);
+    elapsed.show(ticking ? "Since recorded check-in" : "Recorded span",
+      spanMs === undefined ? undefined : formatDuration(spanMs, ticking));
+    restore?.();
+    if (!ticking) return stopTicker();
+    elapsedTimer ??= window.setInterval(() => {
+      if (active()) renderTiming(attendanceTimes(session.current, Date.now()), true);
+    }, 1000);
   }
 
   function render(): void {
     if (!active()) return;
     if (session.unavailableForSession) { destroy(); return; }
     const data = session.current;
-    current = data?.status;
+    const current = data?.status;
     root.hidden = session.status === "hidden";
     const label = current ? STATUS_LABEL[current] :
       session.needsReview ? "Attendance unconfirmed" : "Status unavailable";
@@ -346,11 +346,7 @@ export function mountAttendance(
       portalLink.removeAttribute("href");
       portalLink.hidden = true;
     }
-    if (lastCheckInMs !== data?.lastCheckInMs) stopTicker();
-    lastCheckInMs = data?.lastCheckInMs;
-    lastCheckOutMs = data?.lastCheckOutMs;
-    renderTimes(lastCheckInMs, lastCheckOutMs);
-    renderElapsed();
+    renderTiming(attendanceTimes(data, Date.now()));
     // Check-out is a two-step confirm to prevent misclicks: the first click arms
     // it ("Confirm check out"), the second commits. Only meaningful while checked
     // in; disarm whenever the button can't act.
@@ -368,13 +364,10 @@ export function mountAttendance(
 
   /** Show the check-in/out time lines (greytHR's clock, formatted locally). */
   function renderTimes(checkInMs?: number, checkOutMs?: number): void {
-    const inText = typeof checkInMs === "number" ? formatTime(checkInMs) : undefined;
-    const outText = typeof checkOutMs === "number" ? formatTime(checkOutMs) : undefined;
-    checkInTime.textContent = inText ?? "";
-    checkInTime.hidden = !inText;
-    checkOutTime.textContent = outText ?? "";
-    checkOutTime.hidden = !outText;
-    times.hidden = checkInTime.hidden && checkOutTime.hidden;
+    const [inText, outText] = deviceTimeLabels(checkInMs, checkOutMs);
+    checkInTime.show("Recorded check-in", inText);
+    checkOutTime.show("Recorded check-out", outText);
+    times.hidden = inText === undefined && outText === undefined;
   }
 
   function showFeedback(message: string, kind: "ok" | "error"): void {
