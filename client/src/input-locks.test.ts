@@ -37,6 +37,18 @@ describe("office keyboard capture", () => {
     expect(locks.locked).toBe(false);
   });
 
+  it("keeps a puzzle locked as Team search releases focus", () => {
+    const input = { setInputLocked: vi.fn() };
+    const locks = new OfficeInputLocks();
+    locks.attach(input);
+    locks.set("teamFind", true);
+    locks.set("puzzle", true);
+    locks.set("teamFind", false);
+    expect(input.setInputLocked.mock.calls).toEqual([[false], [true]]);
+    locks.set("puzzle", false);
+    expect(input.setInputLocked).toHaveBeenLastCalledWith(false);
+  });
+
   it("applies only persistent Studio state to a replacement scene", () => {
     const previous = { setInputLocked: vi.fn() }, next = { setInputLocked: vi.fn() };
     const locks = new OfficeInputLocks();

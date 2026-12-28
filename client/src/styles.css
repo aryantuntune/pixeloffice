@@ -3269,6 +3269,8 @@ body.office-route #game-root {
   font-weight: 500;
 }
 #hud-root.compact-office .puzzle-trigger:focus-visible { outline-offset: -3px; }
+/* A retired call choice can leave a focused status above the Map until Tab. */
+#hud-root:has(.call-choice-status:focus-visible:only-child) .hud-interact-prompt:has(.puzzle-trigger),
 #hud-root.compact-office:has(.minimap:not(.collapsed)) .hud-interact-prompt:has(.puzzle-trigger) {
   visibility: hidden;
 }
