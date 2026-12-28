@@ -4388,6 +4388,7 @@ body.reduced-motion *::after {
 }
 .settings-pop {
   --settings-link: var(--po-deep);
+  scroll-padding-block: 6px;
   position: absolute;
   top: 120%;
   right: calc(264px + 24px);

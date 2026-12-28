@@ -16,7 +16,7 @@ import type { DesktopPopups } from "../desktop-popups";
 import { createDesktopPopupControls } from "./desktop-popups";
 import { createFloorSyncControls, type FloorSyncActions } from "./floor-sync";
 import { fitCompactMenu } from "./compact-viewport";
-import { watchControlVisibility } from "./control-visibility";
+import { watchSettingsVisibility } from "./settings-visibility";
 
 // v2: reset stale stored zooms so the 1.5x default takes effect for everyone.
 const ZOOM_KEY = "pixeloffice.settings.zoom.v2";
@@ -284,7 +284,7 @@ export function mountSettings(parent: HTMLElement, cb: SettingsCallbacks): Setti
       refreshPermission();
       trigger.setAttribute("aria-expanded", "true");
       fit();
-      stopWatching = watchControlVisibility(pop);
+      stopWatching = watchSettingsVisibility(pop);
     } else close();
   });
   const onOutside = (e: Event): void => {
