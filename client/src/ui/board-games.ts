@@ -1,4 +1,4 @@
-import type { ActiveGame, ConnectFourState, TicTacToeState } from "@pixeloffice/shared";
+import type { ActiveGame, ConnectFourState, GamePlayer, TicTacToeState } from "@pixeloffice/shared";
 import type { Store } from "./state";
 import type { HudCallbacks } from "./hud";
 
@@ -65,17 +65,23 @@ export function mountBoardView(
   leaveButton.onkeydown = preventRepeatedActivation;
 
   const scores = node("div", "game-scoreboard board-scoreboard", dialog);
-  function badge(first: boolean) {
+  function badge(first: boolean, mark: string) {
     const root = node("div", "game-player-badge " + (first ? "p1" : "p2"), scores);
     const name = node("span", "game-avatar-icon dept-chip");
     name.dataset.dept = first ? "Engineering" : "Design";
     const points = node("span", "game-score");
     root.append(...(first ? [name, points] : [points, name]));
-    return { root, name, points };
+    const placeholder = first ? "Empty" : "Waiting...";
+    return (player: GamePlayer | null, score: number, self: string) => {
+      const mine = !!self && player?.sessionId === self;
+      root.classList.toggle("self", mine);
+      text(name, (player?.name ?? placeholder) + " (" + mark + ")" + (mine ? " ·\u00a0You" : ""));
+      text(points, String(score));
+    };
   }
-  const p1 = badge(true);
+  const updateFirst = badge(true, ttt ? "X" : "Red");
   node("span", "game-vs", scores).textContent = "VS";
-  const p2 = badge(false);
+  const updateSecond = badge(false, ttt ? "O" : "Yellow");
 
   const content = node("div", "game-content board-content", dialog);
   const status = node("div", "game-turn-info", content);
@@ -263,12 +269,8 @@ export function mountBoardView(
     const seated = owner(next);
     const self = store.get().selfId;
     const isMyTurn = seated && current?.turn === self && next.status === "playing";
-    p1.root.classList.toggle("self", next.player1?.sessionId === self);
-    p2.root.classList.toggle("self", next.player2?.sessionId === self);
-    text(p1.name, (next.player1?.name ?? "Empty") + (ttt ? " (X)" : " (Red)"));
-    text(p2.name, (next.player2?.name ?? "Waiting...") + (ttt ? " (O)" : " (Yellow)"));
-    text(p1.points, String(next.score1));
-    text(p2.points, String(next.score2));
+    updateFirst(next.player1, next.score1, self);
+    updateSecond(next.player2, next.score2, self);
 
     const playing = next.status === "playing";
     const ended = next.status === "gameover";
