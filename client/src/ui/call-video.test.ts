@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { computeAccessibleName } from "dom-accessibility-api";
+import { computeAccessibleName, isInaccessible } from "dom-accessibility-api";
 import type { CallStateS2C, RtcCallKind } from "@pixeloffice/shared";
 import type { CallManagerEvents } from "../rtc/call-manager";
 import { FakeMediaStream, FakeTrack, stream } from "../rtc/media.fixture";
@@ -226,6 +226,38 @@ describe("video tile presentation", () => {
     expect(lost.textContent).not.toMatch(/Waiting|No video|Camera off/);
     expect(label(second)).toBeUndefined();
     expect(play).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(["Morgan", "Alexandria with a very long display name"])(
+    "keeps Disconnected separate from the visible name and accessible once for %s", name => {
+      const call = state(1);
+      call.participants[1].name = name;
+      start(call);
+      failed.add("a");
+      events.onRemoteGone("a");
+      const lost = peer();
+      const status = lost.querySelector<HTMLElement>(".call-video-fallback")!;
+      expect(label(lost)).toBe("Disconnected");
+      expect(lost.querySelector(".call-tile-name")?.textContent).toBe(name);
+      expect(computeAccessibleName(lost)).toBe(name + " · Disconnected");
+      expect(isInaccessible(status)).toBe(true);
+      expect(action).not.toHaveBeenCalled();
+      failed.clear();
+      panel.handleState({ ...call, sequence: 2 });
+      expect(peer()).toBe(lost);
+      expect(computeAccessibleName(lost)).toBe(name);
+      expect(label(lost)).toBe("Waiting for media");
+      expect(isInaccessible(status)).toBe(false);
+      expect(play).not.toHaveBeenCalled();
+    },
+  );
+
+  it("keeps the existing disconnected caption on voice calls without a video fallback", () => {
+    start(state(1, "voice"));
+    failed.add("a");
+    events.onRemoteGone("a");
+    expect(peer().querySelector(".call-tile-name")?.textContent).toBe("Ada · Disconnected");
+    expect(peer().querySelector(".call-video-fallback")).toBeNull();
   });
 
   it("does not reset hidden self, theater mode or focus during track changes", () => {

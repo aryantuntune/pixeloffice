@@ -5,7 +5,7 @@ type Presentation = "media" | "camera-off" | "starting" | "disconnected";
 /** Use only the currently attached tracks and the element's readiness. A
  * live remote track can be carrying black frames even at full resolution. */
 function fallback(video: HTMLVideoElement, tracks: MediaStreamTrack[], mode: Presentation) {
-  if (mode === "disconnected") return ""; // Already in the existing name caption.
+  if (mode === "disconnected") return "Disconnected";
   if (mode === "camera-off") return "Camera off";
   if (mode === "starting") return "Starting camera";
   if (!video.srcObject) return "Waiting for media";
@@ -65,9 +65,14 @@ export function mountVideoTile(tile: HTMLElement, video: HTMLVideoElement, capti
 
   return {
     update(next: Presentation) {
+      // A narrow caption can ellipsize even an ordinary name. Show the
+      // diagnostic separately, but keep it in the group name only once.
+      if (next === "disconnected") placeholder.setAttribute("aria-hidden", "true");
+      else if (mode === "disconnected") placeholder.removeAttribute("aria-hidden");
       mode = next;
       const name = caption.textContent || "Participant";
-      if (tile.getAttribute("aria-label") !== name) tile.setAttribute("aria-label", name);
+      const accessible = mode === "disconnected" ? name + " · Disconnected" : name;
+      if (tile.getAttribute("aria-label") !== accessible) tile.setAttribute("aria-label", accessible);
       refresh();
     },
     destroy() { listeners?.abort(); },

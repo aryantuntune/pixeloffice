@@ -411,7 +411,7 @@ export function mountCallPanel(parent: HTMLElement, deps: CallPanelDeps): CallPa
         }
         const name = video && !peer.name.trim() ? "Participant" : peer.name;
         const failed = manager.failedPeer(peer.sessionId);
-        entry.caption.textContent = failed ? name + " · Disconnected" : name;
+        entry.caption.textContent = failed && !entry.picture ? name + " · Disconnected" : name;
         entry.picture?.update(failed ? "disconnected" : "media");
         if (entry.tile.parentElement !== grid) grid.insertBefore(entry.tile, preview?.tile ?? null);
       }

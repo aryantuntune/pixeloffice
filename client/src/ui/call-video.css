@@ -127,7 +127,7 @@
   }
 }
 @container (max-height: 282px) {
-  .call-tiles.is-1on1 .call-tile:has(.call-video-fallback:not([hidden])) .call-tile-name {
+  .call-tiles.is-1on1 .call-tile-self:has(.call-video-fallback:not([hidden])) .call-tile-name {
     left: 2px;
     padding-inline: 2px;
     max-width: 52px;
