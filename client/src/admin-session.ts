@@ -67,6 +67,14 @@ export class AdminPanel {
         const data = await response.json().catch(() => null);
         return { ok: false, error: typeof data?.error === "string" ? data.error : "Check the form and try again." };
       }
+      if (path === "/api/events" && response.status === 503) {
+        // Only this explicit pre-creation rejection leaves the draft writable.
+        // A generic service failure might follow an accepted write.
+        const data = await response.json().catch(() => null);
+        if (data?.code === "EVENT_CREATION_PAUSED" && typeof data.error === "string" && data.error.trim()) {
+          return { ok: false, error: data.error };
+        }
+      }
       if (response.status === 429) return { ok: false, error: "Too many requests. Wait a moment before trying again." };
     } catch {
       // Transport failures and unreadable successful replies are ambiguous.

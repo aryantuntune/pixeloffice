@@ -15,6 +15,7 @@ const AREA_FILL: Record<AreaType, string> = {
 };
 const WALL_FILL = "#162b23";
 const BG_FILL = "#24352d";
+const PEER_RIM = 1.2;
 
 export interface MinimapCallbacks {
   /** Pan the camera to a player (never moves the avatar). */
@@ -144,19 +145,21 @@ export function mountMinimap(parent: HTMLElement, store: Store, cb: MinimapCallb
     if (!current || !frame || canvas.hidden || !ctx) return;
     ctx.drawImage(background, 0, 0, frame.width, frame.height);
     hits = markers(current, frame, state.players.values(), state.selfId, cb.isNpcHidden());
+    ctx.save();
     for (const dot of hits) {
       ctx.globalAlpha = dot.npc ? 0.5 : 1;
       ctx.beginPath();
-      ctx.arc(dot.x, dot.y, dot.self ? 3.2 : 2.6, 0, Math.PI * 2);
+      // Inset the peer stroke to keep its original 5.2 px diameter.
+      ctx.arc(dot.x, dot.y, dot.self ? 3.2 : 2.6 - PEER_RIM / 2, 0, Math.PI * 2);
       ctx.fillStyle = PRESENCE_META[dot.presence].color;
       ctx.fill();
-      if (dot.self) {
-        ctx.lineWidth = 1.4;
-        ctx.strokeStyle = "#ffffff";
-        ctx.stroke();
-      }
+      // Keep the bot fill subdued without losing its edge against the floor.
+      ctx.globalAlpha = dot.npc ? 0.95 : 1;
+      ctx.lineWidth = dot.self ? 1.4 : PEER_RIM;
+      ctx.strokeStyle = dot.self ? "#ffffff" : "#fff8e4";
+      ctx.stroke();
     }
-    ctx.globalAlpha = 1;
+    ctx.restore();
   }
 
   function resize() {

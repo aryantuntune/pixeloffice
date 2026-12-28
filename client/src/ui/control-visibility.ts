@@ -48,15 +48,21 @@ export function watchControlVisibility(
 export function revealFocusedControl(
   panel: HTMLElement, retained?: HTMLButtonElement, scrollport: HTMLElement = panel,
 ) {
-  const view = panel.ownerDocument.defaultView;
   const target = panel.ownerDocument.activeElement;
-  if (!view || !target?.matches("button, input, select, textarea, a[href]") ||
+  if (!target?.matches("button, input, select, textarea, a[href]") ||
       !panel.contains(scrollport) || !scrollport.contains(target) ||
       target.closest('dialog, [role="dialog"]') !== panel ||
       target.closest('[hidden], [inert], :disabled') ||
-      (target === retained ? target.parentElement : target)?.closest('[aria-disabled="true"]') ||
-      target.checkVisibility?.({ checkOpacity: true, checkVisibilityCSS: true }) === false) return;
+      (target === retained ? target.parentElement : target)?.closest('[aria-disabled="true"]')) return;
+  const reveal = measureControlReveal(scrollport, target);
+  if (reveal?.offset) scrollport.scrollTop += reveal.offset;
+}
 
+/** Measure vertical clipping including the focus ring. The caller owns
+ * focus policy and decides whether this scrollport may move. */
+export function measureControlReveal(scrollport: HTMLElement, target: Element) {
+  const view = scrollport.ownerDocument.defaultView;
+  if (!view || target.checkVisibility?.({ checkOpacity: true, checkVisibilityCSS: true }) === false) return;
   const style = view.getComputedStyle(target);
   if (style.visibility !== "visible" || style.display === "none" || style.opacity === "0") return;
   const rect = target.getBoundingClientRect();
@@ -73,7 +79,7 @@ export function revealFocusedControl(
   const above = rect.top - ring - top;
   const below = rect.bottom + ring - bottom;
   // With no full fit, use one stable edge instead of alternating on each resize.
-  if (rect.height + 2 * ring > bottom - top) scrollport.scrollTop += Math.round(above);
-  else if (above < 0) scrollport.scrollTop += Math.floor(above);
-  else if (below > 0) scrollport.scrollTop += Math.ceil(below);
+  const offset = rect.height + 2 * ring > bottom - top ? Math.round(above)
+    : above < 0 ? Math.floor(above) : below > 0 ? Math.ceil(below) : 0;
+  return { visible: above >= 0 && below <= 0, offset };
 }

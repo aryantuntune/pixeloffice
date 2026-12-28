@@ -44,7 +44,7 @@ async function setup(removeRoom = false) {
   floor.walls.push({ x: 1, y: 0 }, { x: 0, y: 1 }); // (0, 0) is isolated.
   await repository.save({ ...building, name: "Atrium" }, 1);
   const report = vi.fn();
-  const events = new EventService();
+  const events = new EventService(() => true);
   const calls = new CallService();
   const service = new LiveLayoutService(
     repository, active, new ReachableArrivals(), () => events.holdDestinations(0), calls, report,

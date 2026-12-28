@@ -113,7 +113,9 @@ export function createHudMenus(root: HTMLElement, changed?: (open: boolean) => v
 
 /** Compact Team is a temporary overlay. Folding the desktop list should
  * survive a phone/desktop transition without re-opening an input lock. */
-export function bindTeamPanel(root: HTMLElement, trigger: HTMLButtonElement, panel: HTMLElement) {
+export function bindTeamPanel(
+  root: HTMLElement, trigger: HTMLButtonElement, panel: HTMLElement, onHide?: () => void,
+) {
   panel.id = "hud-sidebar";
   panel.tabIndex = -1;
   panel.setAttribute("role", "region");
@@ -131,6 +133,7 @@ export function bindTeamPanel(root: HTMLElement, trigger: HTMLButtonElement, pan
   function display(open: boolean) {
     if (compact && open) document.addEventListener("focusin", onFocus, true);
     else document.removeEventListener("focusin", onFocus, true);
+    if (!open) onHide?.();
     panel.hidden = !open;
     panel.classList.toggle("collapsed", !open);
     trigger.setAttribute("aria-expanded", String(open));

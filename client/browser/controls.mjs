@@ -37,12 +37,12 @@ export async function checkFloor(page, action) {
   return `held 0, fresh ${fresh.proposal.floor} 32x24, unchanged plan`;
 }
 
-function measurePool(dialog) {
+function measureGame(dialog, game) {
   const rect = element => {
     const { left, top, right, bottom } = element.getBoundingClientRect();
     return { left, top, right, bottom };
   };
-  // All four fixtures should fit without a scroll. Intersect the dialog's
+  // These fixtures should fit without a scroll. Intersect the dialog's
   // visible client area with the viewport, including the keyboard focus ring.
   const bounds = rect(dialog);
   const x = bounds.left + dialog.clientLeft, y = bounds.top + dialog.clientTop;
@@ -57,6 +57,35 @@ function measurePool(dialog) {
     if (!fits(r) || r.right <= r.left || r.bottom <= r.top || node.scrollWidth > node.clientWidth + 1 ||
         getComputedStyle(node).visibility !== "visible") problems.push(name + " clipped or hidden");
   };
+  if (dialog.scrollWidth > dialog.clientWidth + 1) problems.push("horizontal scroll");
+  if (game === "tic-tac-toe") {
+    for (const name of ["header", "leave-btn", "scoreboard", "turn-info"]) {
+      add(name, dialog.querySelector(".game-" + name));
+    }
+    dialog.querySelectorAll(".game-avatar-icon, .game-score").forEach((node, i) => add("player" + i, node));
+    const cells = [...dialog.querySelectorAll(".ttt-cell")];
+    const last = cells[8];
+    if (cells.length !== 9 || !last?.matches(":focus-visible")) problems.push("End missed last square");
+    cells.forEach((cell, i) => {
+      add("cell" + i, cell);
+      const r = boxes["cell" + i];
+      if (r.right - r.left < 44 || r.bottom - r.top < 44) problems.push("small square " + i);
+      if (cell === last) {
+        const s = getComputedStyle(cell);
+        const ring = parseFloat(s.outlineWidth) + parseFloat(s.outlineOffset);
+        if (!ring || s.outlineStyle === "none" || !fits(r, ring)) problems.push("missing or clipped ring");
+      }
+      for (const x of [r.left + 6, (r.left + r.right) / 2, r.right - 6]) {
+        for (const y of [r.top + 6, (r.top + r.bottom) / 2, r.bottom - 6]) {
+          if (!cell.contains(document.elementFromPoint(x, y))) {
+            problems.push("blocked square " + i);
+            return;
+          }
+        }
+      }
+    });
+    return { problems, boxes };
+  }
   const badges = [...dialog.querySelectorAll(".game-player-badge")];
   badges.forEach((badge, i) => {
     add("badge" + i, badge);
@@ -95,7 +124,6 @@ function measurePool(dialog) {
   separate("badge0", "badge1", "versus");
   separate("scoreboard", "turn", "tray", "canvas");
   separate("name0", "group0", "versus", "name1", "group1", "button", "banner", "tray", "canvas");
-  if (dialog.scrollWidth > dialog.clientWidth + 1) problems.push("horizontal scroll");
   const { left, right, top, bottom } = boxes.button;
   for (const x of [left + 7, (left + right) / 2, right - 7]) {
     for (const y of [top + 2, (top + bottom) / 2, bottom - 2]) {
@@ -104,6 +132,23 @@ function measurePool(dialog) {
     }
   }
   return { problems, boxes };
+}
+
+function waitForLayout(page) {
+  return page.waitForFunction(() => !document.getAnimations().some(a => a.playState === "running" &&
+    a.effect.getTiming().iterations !== Infinity));
+}
+
+export async function checkTicTacToe(page) {
+  const dialog = page.locator(".game-dialog[open]");
+  await dialog.getByRole("button", { name: "Leave game" }).focus();
+  await page.keyboard.press("Tab");
+  await page.keyboard.press("End");
+  await waitForLayout(page);
+  const { problems, boxes } = await dialog.evaluate(measureGame, "tic-tac-toe");
+  assert(!problems.length, problems.join(", ") + " " + JSON.stringify(boxes));
+  assert.deepEqual(await result(page), { commands: 0, unchanged: true });
+  return "End, 9 full squares, 81 hits, visible Leave, scores and turn";
 }
 
 export async function checkPool(page) {
@@ -115,12 +160,11 @@ export async function checkPool(page) {
     const button = dialog.getByRole("button", { name: label, exact: true });
     await button.waitFor();
     assert(await button.evaluate(el => el === document.activeElement), label + " missing keyboard focus");
-    await page.waitForFunction(() => !document.getAnimations().some(a => a.playState === "running" &&
-      a.effect.getTiming().iterations !== Infinity));
+    await waitForLayout(page);
     assert.equal(await dialog.locator(".game-player-badge").count(), 2);
     assert.equal(await dialog.locator(".pool-tray-ball").count(), 12);
     assert.deepEqual(await dialog.locator(".pool-group-chip").allTextContents(), ["● Solids", "◍ Stripes"]);
-    const { problems, boxes } = await dialog.evaluate(measurePool);
+    const { problems, boxes } = await dialog.evaluate(measureGame, "pool");
     assert(!problems.length, label + " " + problems.join(", ") + " " + JSON.stringify(boxes));
     report.push(label + " bottom " + boxes.button.bottom.toFixed(1) + ", 9 hits");
     if (label === "Reposition") await page.keyboard.press("Enter");

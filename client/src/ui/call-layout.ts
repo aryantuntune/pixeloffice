@@ -1,6 +1,7 @@
 import { boundedCallRect, compactCallSpace, fitCallCard } from "../call-placement";
 import { intersectRect, rectHeight, rectWidth, type PlayRect } from "../office-viewport";
 import { visualRect } from "./compact-viewport";
+import { stationHintLayout } from "./station-hint";
 import "./call-layout.css";
 
 /** A session owns one placement surface. All children keep their media, focus
@@ -13,6 +14,7 @@ export function mountCallLayout(hud: HTMLElement, dock: HTMLElement, inbox: HTML
   dock.tabIndex = -1;
   surface.append(dock, inbox);
   hud.appendChild(surface);
+  const hint = stationHintLayout(hud);
   let profile: HTMLElement | null = null;
   let position: { left: number; top: number } | undefined;
   let gesture: { id: number; move(event: PointerEvent): void } | undefined;
@@ -45,6 +47,7 @@ export function mountCallLayout(hud: HTMLElement, dock: HTMLElement, inbox: HTML
     if (profile && cardTop) profile.scrollTop = cardTop;
     if (inboxTop) inbox.scrollTop = inboxTop;
     revealFocus();
+    hint.fit(dock, inbox, surface.classList.contains("profile-open"));
   }
 
   function revealFocus() {
@@ -238,6 +241,7 @@ export function mountCallLayout(hud: HTMLElement, dock: HTMLElement, inbox: HTML
       cancelGesture();
       if (frame) window.cancelAnimationFrame(frame);
       observer?.disconnect();
+      hint.reset();
       limitTeam();
       surface.remove();
     },

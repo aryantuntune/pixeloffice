@@ -9,6 +9,7 @@ import { EventEmitter } from "node:events";
 import {
   EVENT_AREA,
   SOCIAL_EVENT_TYPES,
+  type AreaType,
   type SocialEvent,
   type SocialEventType,
 } from "@pixeloffice/shared";
@@ -20,6 +21,19 @@ export interface EventDestinations {
 
 export class EventCreationPaused extends Error {
   constructor() { super("Office layout is changing. Try starting the event again shortly."); }
+}
+
+const VENUE_TYPE: Record<SocialEventType, AreaType> = {
+  COFFEE_BREAK: "COFFEE",
+  TEA_BREAK: "COFFEE",
+  TEAM_GATHERING: "LOUNGE",
+  TOWN_HALL: "RECEPTION",
+};
+
+export class EventVenueUnavailable extends Error {
+  constructor(name: string, kind: AreaType) {
+    super(`The live layout needs one reachable ${kind.toLowerCase()} area named “${name}”.`);
+  }
 }
 
 export interface JoinResult {
@@ -47,6 +61,11 @@ export class EventService extends EventEmitter {
 
   private readonly holds = new Set<symbol>();
 
+  /** Standalone membership readers have no layout and cannot start events. */
+  constructor(private readonly hasVenue: (name: string, kind: AreaType) => boolean = () => false) {
+    super();
+  }
+
   /** Reserve a stable set of destinations through a layout decision. Expiry,
    * leave and disconnect can still remove dependencies during the hold. */
   holdDestinations(nowMs: number): EventDestinations {
@@ -58,6 +77,11 @@ export class EventService extends EventEmitter {
 
   createEvent(type: SocialEventType, title: string, durationMinutes: number, nowMs: number): SocialEvent {
     if (this.holds.size) throw new EventCreationPaused();
+    // Do not yield between checking the accepted layout and registering the
+    // dependency. A concurrent publication must observe this event or hold it.
+    const areaName = EVENT_AREA[type];
+    const kind = VENUE_TYPE[type];
+    if (!this.hasVenue(areaName, kind)) throw new EventVenueUnavailable(areaName, kind);
     const start = nowMs;
     const event: SocialEvent = {
       // Derive the id from the injected clock (honors the "never reads the
@@ -65,7 +89,7 @@ export class EventService extends EventEmitter {
       id: `event_${nowMs}_${eventSeq++}`,
       type,
       title,
-      areaName: EVENT_AREA[type],
+      areaName,
       startTime: start,
       endTime: start + Math.round(durationMinutes * 60_000),
       participantIds: [],
