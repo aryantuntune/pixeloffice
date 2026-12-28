@@ -5374,9 +5374,84 @@ body.office-route:has(#game-root.compact-play) {
 #hud-root.compact-office .ms-trigger { bottom: 50px; }
 #hud-root.compact-office:not(.hud-hidden):not(:has(.hud-sidebar:not(.collapsed))) .minimap {
   right: 8px;
-  top: auto;
+  top: var(--folded-map-top, auto);
   bottom: var(--office-above-chat);
   visibility: visible;
+}
+/* These boxes take part in both measurement passes. Even the tiny
+   reduced-motion duration otherwise animates max-width and flex-grow,
+   scheduling a new fit on every transitionend. */
+#hud-root.compact-office :is(.hud-invitation, .hud-status, .hud-status-pill, .hud-floor-btn,
+  .hud-meeting-btn, .hud-meet-link, .hud-chat-input, .emote-bar, .hud-self-place, .hud-self-place .place-pill) {
+  transition-property: none !important;
+}
+/* The ordinary toolbar and the dock are independent. Only use this denser
+   arrangement when their actual buttons (including focus rings) collide.
+   Keep the existing rows and anchors so menus can still escape the bar. */
+#hud-root.compact-office[data-tight-rows] .hud-topbar {
+  left: 5px;
+  right: 106px;
+  gap: 4px;
+}
+@container hud-toolbar (max-width: 360px) {
+  /* Give Team its own space before wrapping the status text. */
+  #hud-root.compact-office[data-tight-rows] .hud-status { flex: 1 1 0; max-width: max-content; }
+  #hud-root.compact-office[data-tight-rows] .hud-status-pill {
+    max-width: 100%;
+    overflow-wrap: anywhere;
+    line-height: 1.05;
+  }
+}
+@container hud-toolbar (max-width: 206px) {
+  #hud-root.compact-office[data-tight-rows] .hud-floor-btn { padding-inline: 3px; min-width: 42px; gap: 2px; }
+  #hud-root.compact-office[data-tight-rows] .hud-sidebar-toggle { padding-inline: 5px; min-width: 44px; }
+  #hud-root.compact-office[data-tight-rows] .hud-status-pill { display: block; padding-inline: 1px; }
+  #hud-root.compact-office[data-tight-rows] .hud-status-pill .presence-dot { margin-right: 2px; }
+}
+/* Leave the full network label and both status lines legible when the
+   settings and floor controls leave only a narrow middle column. */
+#hud-root.compact-office[data-tight-rows] .hud-self-place:not([hidden]) {
+  bottom: 2px;
+  margin: 0 0 2px;
+}
+#hud-root.compact-office[data-tight-rows] .hud-self-place .place-pill { padding: 1px; line-height: 1.1; }
+#hud-root.compact-office[data-tight-rows] .hud-self-place:not([hidden]) + .hud-status-pill { padding-bottom: 18px; }
+/* The reservation to the right of the toolbar fits a 90px folded Map,
+   a 6px gap and the 8px edge inset. Studio occupies the same column. */
+#hud-root.compact-office[data-tight-rows] .hud-invitation { max-width: calc(100% + 2px); }
+#hud-root.compact-office[data-tight-rows] :is(.hud-meeting-btn, .hud-meet-link) { padding-inline: 3px; }
+#hud-root.compact-office[data-tight-rows] .minimap.collapsed { --office-above-chat: 94px; }
+#hud-root.compact-office[data-tight-rows="invitation"] .minimap.collapsed {
+  --folded-map-top: clamp(58px, 62px, calc(100% - 128px));
+  --office-above-chat: auto;
+  max-width: 90px;
+}
+/* In short windows the open Map is a deliberate overlay. Reserve the
+   recovery row and its gap above the smallest (54px) expanded panel. */
+#hud-root.compact-office .minimap:not(.collapsed) {
+  --office-above-chat: min(max(94px, calc(var(--office-chat-height, 0px) + 14px)), calc(100% - 110px));
+}
+/* Tools fits beside the four emotes when the bottom row shares space
+   with the shorter Admin button. Keep the input clear of Map Studio.
+   If the rows still cannot fit (for example a wrapped chat error), only
+   this dock scrolls. The padding also protects the keyboard outline. */
+#hud-root.compact-office[data-tight-rows] .admin-trigger { padding-inline: 2px; min-width: 62px; }
+#hud-root.compact-office[data-tight-rows] .hud-chat {
+  left: 4px;
+  bottom: 4px;
+  padding: 4px;
+  width: 348px;
+  max-width: max(1px, calc(100% - 76px));
+  max-height: max(48px, calc(100% - var(--compact-team-top)));
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--po-evergreen) var(--po-paper);
+  scroll-padding: 4px;
+  overscroll-behavior: contain;
+}
+#hud-root.compact-office[data-tight-rows] .emote-bar { margin-top: 4px; }
+#hud-root.compact-office[data-tight-rows] .hud-chat > :is(.hud-chat-input, .chat-status--error) {
+  max-width: calc(100% - 26px);
 }
 /* A folded map leaves room for the existing optional integration cards.
    An explicitly expanded map on compact is a deliberate, dismissible view;

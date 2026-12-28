@@ -484,6 +484,58 @@ describe("compact viewport session ownership",()=>{
     expect(resize).not.toHaveBeenCalled();
   });
 
+  it("keeps the wrapped row fit stable and restores ordinary spacing at full clearance", async () => {
+    dimensionsLike(320, 240);
+    const tight = () => hud.hasAttribute("data-tight-rows");
+    const invitation = child("hud-invitation", () => rect(20, 66, tight() ? 204 : 302, 112));
+    invitation.append(document.createElement("button"));
+    let y = 115; // Three pixels leave the outline against the invitation.
+    child("minimap collapsed", () => tight() ? rect(212, 66, 302, 100) : rect(188, y, 302, y + 34));
+    const dock = child("hud-chat", () => rect(20, 155, 202, 216));
+    const input = document.createElement("input");
+    dock.append(input);
+    input.value = "local draft";
+    input.focus();
+    input.setSelectionRange(2, 7);
+    const settled = vi.fn();
+    sessions.push(mountCompactViewport(hud, game, { resizeGame: vi.fn(), onInputLock: vi.fn(), onSettled: settled }));
+    expect(hud.dataset.tightRows).toBe("invitation");
+    dock.scrollTop = 12;
+    dimensionsLike(320, 240);
+    await vi.waitFor(() => expect(settled).toHaveBeenCalledTimes(2));
+    expect(tight()).toBe(true);
+    expect(dock.scrollTop).toBe(12);
+    expect(document.activeElement).toBe(input);
+    expect([input.selectionStart, input.selectionEnd, input.value]).toEqual([2, 7, "local draft"]);
+    y++;
+    dimensionsLike(320, 240);
+    await vi.waitFor(() => expect(tight()).toBe(false));
+  });
+
+  it("defers a row change through a press and refits on release outside the HUD", async () => {
+    dimensionsLike(300, 240);
+    const top = child("hud-invitation", () => rect(20, 112, 276, 158), true);
+    top.append(document.createElement("button"));
+    child("hud-chat", () => rect(20, 120, 182, 216));
+    const settled = vi.fn();
+    const session = mountCompactViewport(hud, game, { resizeGame: vi.fn(), onInputLock: vi.fn(), onSettled: settled });
+    sessions.push(session);
+    const matches = hud.matches.bind(hud);
+    const pressed = vi.spyOn(hud, "matches").mockImplementation(s => s === ":active" || matches(s));
+    top.hidden = false;
+    await vi.waitFor(() => expect(settled).toHaveBeenCalledTimes(2));
+    expect(hud.dataset.tightRows).toBeUndefined();
+    pressed.mockRestore();
+    document.body.dispatchEvent(new Event("pointerup", { bubbles: true }));
+    await vi.waitFor(() => expect(hud.dataset.tightRows).toBe("invitation"));
+    session.destroy();
+    expect(hud.dataset.tightRows).toBeUndefined();
+    settled.mockClear();
+    window.dispatchEvent(new Event("pointercancel"));
+    await new Promise(resolve => requestAnimationFrame(resolve));
+    expect(settled).not.toHaveBeenCalled();
+  });
+
   it("defers a resize during a pointer press without treating a text field as keyboard focus", async () => {
     const { notice, dismiss, settled } = await withDismissibleWarning();
     const input = document.createElement("input");
