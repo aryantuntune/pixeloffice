@@ -173,6 +173,12 @@ body.studio-route #hud-root {
   z-index: 0;
 }
 
+/* Phaser measures this box in the same pass that sets its bounds. Even a
+   reduced-motion transition can leave WebKit reporting the previous size. */
+body.office-route #game-root {
+  transition-property: none;
+}
+
 #game-root canvas {
   display: block;
   image-rendering: pixelated;
