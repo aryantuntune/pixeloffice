@@ -33,6 +33,27 @@ describe("Studio furniture library", () => {
     expect(searchFurniture("work", "lamp")).toHaveLength(1);
   });
 
+  it("finds one neutral board-game table under its public and legacy names", () => {
+    for (const alias of ["Board-game table", " CHESS_table ", "Tic-Tac-Toe", "noughts AND crosses"]) {
+      for (const group of ["", "games"]) {
+        const results = searchFurniture(group, alias);
+        expect(results.map(item => item.kind)).toEqual(["chess-table"]);
+        expect(results[0].name).toBe("Board-game table");
+        expect(results[0].hint).toMatch(/Tic-Tac-Toe at supported stations; furniture elsewhere/);
+      }
+      expect(searchFurniture("work", alias)).toEqual([]);
+    }
+  });
+
+  it("labels a stored board-game table consistently in Studio without changing its kind or bounds", () => {
+    const floor = blank().floors[0];
+    const stored = Object.freeze({ x: 6, y: 3, w: 2, h: 2, solid: true, kind: "chess-table" as const });
+    floor.furniture.push(stored);
+    expect(piece(floor)).toMatchObject({ layer: "furniture", index: 0, label: "Board-game table",
+      x: 6, y: 3, w: 2, h: 2, obstacle: "chess-table", artwork: [0] });
+    expect(floor.furniture).toEqual([stored]);
+  });
+
   it.each(CATALOG_ITEMS)("places $kind at exactly its displayed size and collision", entry => {
     const doc = new StudioDocument(blank());
     const before = doc.export();
