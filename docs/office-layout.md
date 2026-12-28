@@ -180,6 +180,12 @@ people a smaller space. Anyone in the office can walk in. A team area labels
 a department and leaves desk assignments alone. For events, keep the exact
 destination name **Coffee Area**, **Lounge** or **Reception** on the event floor.
 
+- **Canteen** adds a dining area. The furnished layout has two shared tables,
+  eight chairs and three standing spots at the coffee counter. Allow at least
+  9 × 7 tiles with **No walls** or 11 × 9 with a doorway. **Empty** starts
+  with one spot. Studio saves the name, furniture and spots as an ordinary
+  `COFFEE` area. Coffee and tea breaks still look for **Coffee Area** by
+  its exact name. Anyone can walk in. There are no orders or seat reservations.
 - **Furnished** places walls (if selected), furniture and spots together.
   **Empty** starts without furniture and picks one reachable spot where
   needed. **No walls** lets you mark out an area around existing objects.
