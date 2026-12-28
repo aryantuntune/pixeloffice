@@ -108,6 +108,16 @@
 .call-surfaces .call-panel-header,
 .call-surfaces .call-controls { flex: none; }
 .call-surfaces .call-tiles { min-height: 0; }
+/* WebKit can center a taller 4:3 picture inside a clipped dock. Anchor
+   the remote name to the visible grid without changing the video crop. */
+.call-panel:not(.is-theater) .call-tiles.is-1on1:not(.is-audio) .call-tile:not(.call-tile-self) {
+  position: static;
+}
+.call-panel:not(.is-theater) .call-tiles.is-1on1:not(.is-audio):has(.call-tile-self:not([hidden]))
+  .call-tile:not(.call-tile-self) .call-tile-name {
+  /* Leave room for the 104px preview, its inset and the caption gap. */
+  max-width: calc(100% - 132px);
+}
 .call-surfaces .call-tile[hidden],
 .call-surfaces .is-theater .call-resize-handle { display: none; }
 .call-surfaces .call-controls { position: sticky; bottom: 0; }
