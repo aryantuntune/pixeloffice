@@ -35,6 +35,88 @@ function prepare() {
 afterEach(() => { document.body.replaceChildren(); vi.unstubAllGlobals(); });
 
 describe("call surface lifecycle", () => {
+  it.each([
+    [740, 300, 116, 56, 390, 139],
+    [568, 320, 30, 75, 390, 139],
+  ])("fits only passive text against the final pane at %d×%d", (w, h, x, y, width, height) => {
+    const { layout, hud, dock, inbox, tick, visual } = prepare();
+    layout.surface.classList.remove("profile-open");
+    hud.className = "compact-office";
+    Object.assign(visual, { offsetLeft: 0, offsetTop: 0, width: w, height: h });
+    dock.replaceChildren();
+    const reject = inbox.appendChild(document.createElement("button"));
+    const prompt = hud.appendChild(document.createElement("div"));
+    prompt.className = "hud-interact-prompt";
+    const label = prompt.appendChild(document.createElement("span"));
+    label.className = "station-hint";
+    label.textContent = "Press [E] to open the Engineering Whiteboard";
+    vi.spyOn(hud, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, w, h));
+    vi.spyOn(prompt, "getBoundingClientRect").mockReturnValue(new DOMRect(8, 60, w - 16, 36));
+    const pane = vi.spyOn(inbox, "getBoundingClientRect").mockReturnValue(new DOMRect(x, y, width, height));
+    const box = vi.spyOn(label, "getBoundingClientRect").mockImplementation(() =>
+      new DOMRect(8 + parseFloat(label.style.left), 60 + parseFloat(label.style.top), parseFloat(label.style.width), 90));
+    let overflows = false;
+    const glyphs = () => {
+      const b = label.getBoundingClientRect();
+      return [new DOMRect(b.x, b.y, b.width + (overflows ? 1 : 0), b.height)];
+    };
+    const range = vi.spyOn(document, "createRange").mockReturnValue({
+      selectNodeContents: vi.fn(), getClientRects: glyphs,
+    } as unknown as Range);
+    const refresh = () => { layout.schedule(); tick(); };
+    try {
+      reject.focus();
+      refresh();
+      expect(prompt.dataset.stationReserve).toBe(label.textContent);
+      const placed = label.getBoundingClientRect();
+      expect(placed.left >= x + width + 4 || placed.right <= x - 4 || placed.top >= y + height + 4).toBe(true);
+      expect(placed.bottom).toBeLessThanOrEqual(h);
+      box.mockClear();
+      refresh();
+      expect(box).not.toHaveBeenCalled();
+      // Position alone changes, with the same prompt, owner and card dimensions.
+      pane.mockReturnValue(new DOMRect(x, y + 70, width, height));
+      refresh();
+      expect(prompt.dataset.stationReserve).toBeUndefined();
+      pane.mockReturnValue(new DOMRect(x, y, width, height));
+      refresh();
+      expect(prompt.dataset.stationReserve).toBe(label.textContent);
+      pane.mockReturnValue(new DOMRect(0, 0, w, h));
+      refresh();
+      expect(prompt.dataset.stationReserve).toBeUndefined();
+      expect(label.style.width).toBe("");
+      pane.mockReturnValue(new DOMRect(x, y, width, height));
+      refresh();
+      expect(prompt.dataset.stationReserve).toBe(label.textContent);
+      hud.classList.add("hud-hidden");
+      refresh();
+      expect(prompt.dataset.stationReserve).toBeUndefined();
+      hud.classList.remove("hud-hidden");
+      // The outer box would fit, but one painted glyph would not.
+      overflows = true;
+      refresh();
+      expect(prompt.dataset.stationReserve).toBeUndefined();
+      expect(label.style.width).toBe("");
+      box.mockClear();
+      refresh();
+      expect(box).not.toHaveBeenCalled();
+      inbox.replaceChildren();
+      refresh();
+      overflows = false;
+      inbox.append(reject);
+      refresh();
+      expect(prompt.dataset.stationReserve).toBe(label.textContent);
+      reject.focus();
+      refresh();
+      expect(document.activeElement).toBe(reject);
+      layout.destroy();
+      expect(prompt.dataset.stationReserve).toBeUndefined();
+    } finally {
+      range.mockRestore();
+      layout.destroy();
+    }
+  });
+
   it("fits the same recovery control above the safety buttons or next to them under pressure", () => {
     const { layout, hud, dock, inbox, visual, tick } = prepare();
     hud.className = "compact-office";
