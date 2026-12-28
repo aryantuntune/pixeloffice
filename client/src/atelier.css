@@ -90,11 +90,8 @@
 #login-root.po-entry-login .po-field-error{color:#813719;font:600 13px/1.45 var(--po-font)}
 #login-root.po-entry-login .login-input::placeholder{color:#667466}
 #login-root.po-entry-login .login-form{gap:15px}
-#login-root.po-entry-login .login-swatches{gap:9px;margin:6px 0 0}
-#login-root.po-entry-login .login-swatch{position:relative;width:31px;height:31px;border-radius:4px;box-shadow:inset 0 0 0 1px #24332e55;animation:none}
-#login-root.po-entry-login .login-swatch.selected{border:2px solid white;outline:2px solid var(--po-ink);outline-offset:1px}
-#login-root.po-entry-login .login-swatch.selected::after{content:"✓";position:absolute;inset:3px;font:700 16px/21px var(--po-font);color:white;text-shadow:1px 1px 2px #18241d,-1px -1px 1px #18241d}
-#login-root.po-entry-login .login-swatch:focus-visible{outline:3px dashed var(--po-evergreen);outline-offset:3px}
+#login-root.po-entry-login .login-swatches{margin:6px 0 0;--choice-surface:var(--po-paper);--choice-ink:var(--po-ink);--choice-line:var(--po-line);--choice-selected:var(--po-moss);--choice-accent:var(--po-evergreen);--choice-badge-ink:var(--po-paper)}
+#login-root.po-entry-login .login-swatch:focus-visible{outline:2px dashed currentColor;outline-offset:2px}
 #login-root.po-entry-login .login-submit{border:1px solid var(--po-evergreen);border-radius:var(--po-control-radius);background:var(--po-evergreen);color:var(--po-paper);font:650 14px var(--po-font);box-shadow:none;min-height:44px;transform:none;letter-spacing:normal}
 #login-root.po-entry-login .login-submit:hover:not(:disabled){background:var(--po-deep)}
 #login-root.po-entry-login :is(.login-secondary,.login-provider){background:var(--po-paper);color:var(--po-ink);border-color:#87958a}
