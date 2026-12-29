@@ -44,6 +44,29 @@ function setup(clock?: () => number) {
 }
 
 describe("meeting audience", () => {
+  it("describes only a validated office selection without changing delivery or looking up attendees", async () => {
+    const { scheduler, office, google, lookup, online } = setup();
+    const input = {
+      ...selected, participantIds: ["first", "first", "FIRST", "offline"], audience: { kind: "office-everyone" },
+    };
+    const chosen = await scheduler.schedule(input, null, now);
+    expect(chosen.meeting.participantIds).toEqual(["first", "FIRST", "offline"]);
+    expect(chosen.meeting.audience).toEqual({ kind: "office-selected", count: 3 });
+    expect(office.getCurrentMeeting("offline", now)).toBe(chosen.meeting);
+    expect(office.getCurrentMeeting("unknown", now)).toBeNull();
+    const only = await scheduler.schedule({ ...selected, participantIds: ["self", "self"] }, null, now);
+    expect(only.meeting.audience).toEqual({ kind: "office-selected", count: 1 });
+    const everyone = await scheduler.schedule({ title: "All", recipientMode: "everyone" }, null, now);
+    expect(everyone.meeting.audience).toEqual({ kind: "office-everyone" });
+    expect(office.getCurrentMeeting("later", now)).toBe(everyone.meeting);
+    for (const participantIds of [undefined, [], ["legacy"]]) {
+      const legacy = await scheduler.schedule({ title: "Legacy", participantIds }, null, now);
+      expect(legacy.meeting).not.toHaveProperty("audience");
+      expect(legacy.meeting.participantIds).toEqual(participantIds ?? []);
+    }
+    for (const effect of [google, lookup, online]) expect(effect).not.toHaveBeenCalled();
+  });
+
   it("keeps the same active invitation and Meet link when the provider returns before the end", async () => {
     let time = now;
     const { scheduler, google, office } = setup(() => time);
@@ -125,7 +148,9 @@ describe("meeting audience", () => {
     expect(result.calendar).toEqual({ status: "created", requestedAddresses: 1, omitted: 4 });
     expect(result.meeting.participantIds).toEqual(["person", "alias", "me", "unavailable", "missing", "room"]);
     for (const id of result.meeting.participantIds) {
-      expect(office.getCurrentMeeting(id, now)).toMatchObject({ title: "Sync", roomFloorId: "library" });
+      expect(office.getCurrentMeeting(id, now)).toMatchObject({
+        title: "Sync", roomFloorId: "library", audience: { kind: "office-selected", count: 6 },
+      });
     }
     expect(office.getCurrentMeeting("stranger", now)).toBeNull();
   });
@@ -136,6 +161,7 @@ describe("meeting audience", () => {
     expect(choose).toHaveBeenCalledWith(undefined, undefined, 0);
     expect(result.meeting.participantIds).toEqual([]);
     expect(office.getCurrentMeeting("arrives-later", now)?.title).toBe("Sync");
+    expect(office.getCurrentMeeting("arrives-later", now)?.audience).toEqual({ kind: "office-everyone" });
     expect(lookup.mock.calls).toEqual([[["me", "person", "unavailable"]]]);
     expect(google.mock.calls[0][0].attendeeEmails).toEqual(["person@example.invalid"]);
     expect(result.calendar).toEqual({ status: "created", requestedAddresses: 1, omitted: 1 });

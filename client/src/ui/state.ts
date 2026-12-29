@@ -8,6 +8,7 @@
 import type {
   Direction,
   MeetingInfo,
+  MeetingUpdatedPayload,
   PlayerSnapshot,
   PresenceSource,
   PresenceState,
@@ -29,6 +30,8 @@ export interface UiState {
   events: Map<string, SocialEvent>;
   /** The meeting the local user has been invited to (button shown), or null. */
   myMeeting: MeetingInfo | null;
+  /** Stable across display-only refreshes of the same invitation. */
+  meetingDisplayId?: string;
   /** A confirmed seat can outlive the calendar's current invitation. */
   joinedMeetingId: string | null;
   readonly joinedMeeting: boolean;
@@ -52,6 +55,23 @@ export interface UiState {
 type Listener = (state: UiState) => void;
 type GameListener = (game: ActiveGame | null) => void;
 
+/** Both links in the HUD open an external video page. An unusable replacement
+ * must also retire the old destination, including on older servers. */
+function displayMeeting(meeting: MeetingInfo | null): MeetingInfo | null {
+  if (!meeting || meeting.meetLink === undefined) return meeting;
+  const { meetLink, ...withoutLink } = meeting;
+  if (typeof meetLink !== "string") return withoutLink;
+  try {
+    const url = new URL(meetLink);
+    if (url.protocol === "https:" || url.protocol === "http:") return meeting;
+  } catch { /* Omit an invalid link. */ }
+  return withoutLink;
+}
+
+function validDate(value: number): boolean {
+  return typeof value === "number" && Number.isFinite(new Date(value).getTime());
+}
+
 export class Store {
   private state: UiState;
   private requiredRevision?: number;
@@ -71,6 +91,7 @@ export class Store {
   private readonly gameListeners = new Set<GameListener>();
   private game: ActiveGame | null = null;
   private roomSequence = 0;
+  private meetingRevision = 0;
 
   constructor(selfId: string) {
     this.state = {
@@ -176,11 +197,35 @@ export class Store {
     this.emit();
   }
 
-  setMeeting(meeting: MeetingInfo | null): void {
+  private replaceInvitation(meeting: MeetingInfo | null, meetingDisplayId?: string): void {
+    this.state.myMeeting = displayMeeting(meeting);
+    this.state.meetingDisplayId = meeting ? meetingDisplayId : undefined;
+    this.meetingRevision = 0;
+  }
+
+  setMeeting(meeting: MeetingInfo | null, meetingDisplayId?: string): void {
     // Calendar edits for the same ID update the offer only. Leave still
     // refers to the seat the server previously confirmed.
     if (meeting?.id !== this.state.joinedMeetingId) this.state.joinedMeetingId = null;
-    this.state.myMeeting = meeting;
+    this.replaceInvitation(meeting, meetingDisplayId);
+    this.emit();
+  }
+
+  /** Apply only the visible fields of an existing offer. A recovered meeting
+   * with the same ID and room still has a different private display. */
+  refreshMeeting(update: MeetingUpdatedPayload): void {
+    const current = this.state.myMeeting;
+    if (!current || !update || !this.state.meetingDisplayId ||
+        current.id !== update.meetingId || this.state.meetingDisplayId !== update.meetingDisplayId ||
+        !Number.isSafeInteger(update.revision) || update.revision <= this.meetingRevision ||
+        typeof update.title !== "string" || !validDate(update.startTime) ||
+        !validDate(update.endTime) || update.endTime <= update.startTime) return;
+    this.meetingRevision = update.revision;
+    const { title, startTime, endTime, meetLink, audience } = update;
+    const { meetLink: oldLink, audience: oldAudience, ...meeting } = current;
+    this.state.myMeeting = displayMeeting({
+      ...meeting, title, startTime, endTime, ...(meetLink !== undefined && { meetLink }), ...(audience && { audience }),
+    });
     this.emit();
   }
 
@@ -200,7 +245,7 @@ export class Store {
   clearMeeting(meetingId: string, unconfirmed = false): boolean {
     if (this.state.myMeeting?.id !== meetingId &&
         (unconfirmed || this.state.joinedMeetingId !== meetingId)) return false;
-    this.state.myMeeting = null;
+    this.replaceInvitation(null);
     if (!unconfirmed) this.state.joinedMeetingId = null;
     this.emit();
     return true;
@@ -247,7 +292,7 @@ export class Store {
     this.roomSequence = 0;
     this.state.roomCall = null;
     this.replaceFloor(payload.self, payload.players, payload.events);
-    this.state.myMeeting = payload.meeting;
+    this.replaceInvitation(payload.meeting, payload.meetingDisplayId);
     this.state.joinedMeetingId = null;
     this.state.building = payload.building ?? null;
     this.state.floor = legacyMap(payload);

@@ -283,6 +283,7 @@ export function createHud(parent: HTMLElement, store: Store, cb: HudCallbacks): 
     return button;
   }
   let renderedMeeting: MeetingInfo | null = null;
+  let renderedDisplayId: string | undefined;
   let renderedSeatId: string | null = null;
   let meetingBtn = createMeetingButton();
 
@@ -512,8 +513,15 @@ export function createHud(parent: HTMLElement, store: Store, cb: HudCallbacks): 
       detailRow("Duration", durationLabel(m.startTime, m.endTime)),
       detailRow("Room", m.roomName || "Calendar only"),
       ...(m.roomFloorId ? [detailRow("Floor", floorNameFor(store.get(), m.roomFloorId))] : []),
-      detailRow("Invitees", m.participantIds.length === 0 ? "Everyone" : `${m.participantIds.length}`),
     );
+    const { audience } = m;
+    if (audience?.kind === "personal-calendar") {
+      details.append(detailRow("Source", "On your calendar"));
+    } else if (audience?.kind === "office-everyone") {
+      details.append(detailRow("Office audience", "Everyone"));
+    } else if (audience?.kind === "office-selected" && Number.isSafeInteger(audience.count) && audience.count > 0) {
+      details.append(detailRow("Office audience", audience.count + " selected"));
+    }
     card.append(title, details);
     meetingsBody.appendChild(card);
   }
@@ -541,29 +549,37 @@ export function createHud(parent: HTMLElement, store: Store, cb: HudCallbacks): 
     invitationBuilding = state.building;
     const focus = document.activeElement;
     reopenMeeting.hidden = !dismissed || (!m.roomName && !m.meetLink);
-    if (m !== renderedMeeting || seatId !== renderedSeatId) {
+    const sameDisplay = !!state.meetingDisplayId && state.meetingDisplayId === renderedDisplayId;
+    const replaceAction = (m !== renderedMeeting && !sameDisplay) || seatId !== renderedSeatId;
+    const replaceLink = replaceAction || renderedMeeting?.meetLink !== m?.meetLink;
+    const meetLink = !dismissed && m?.meetLink;
+    const hideDismiss = seatId !== null || !!dismissed || (!m?.roomName && !meetLink);
+    if ((replaceAction && invitation.contains(focus)) || (replaceLink && focus === meetLinkAnchor) ||
+        (focus === reopenMeeting && reopenMeeting.hidden) || (focus === dismissMeetingBtn && hideDismiss)) {
+      statusPill.focus({ preventScroll: true });
+    }
+    if (replaceAction) {
       // A press on an old invitation cannot finish as a click on a new
       // destination, or as Leave after the server seats us.
-      if (invitation.contains(focus) || (focus === reopenMeeting && reopenMeeting.hidden)) {
-        statusPill.focus({ preventScroll: true });
-      }
       meetingBtn.onclick = null;
       const next = createMeetingButton();
       meetingBtn.replaceWith(next);
       meetingBtn = next;
+    }
+    if (replaceLink) {
       const link = createMeetLink("hud-meet-link");
       meetLinkAnchor.removeAttribute("href");
       meetLinkAnchor.replaceWith(link);
       meetLinkAnchor = link;
-      renderedMeeting = m;
-      renderedSeatId = seatId;
     }
+    renderedMeeting = m;
+    renderedDisplayId = state.meetingDisplayId;
+    renderedSeatId = seatId;
     if (!m) dismissedMeetingId = null;
-    const meetLink = !dismissed && m?.meetLink;
     if (meetLink) meetLinkAnchor.href = meetLink;
     else meetLinkAnchor.removeAttribute("href");
     meetLinkAnchor.hidden = !meetLink;
-    dismissMeetingBtn.hidden = seatId !== null || !!dismissed || (!m?.roomName && !meetLink);
+    dismissMeetingBtn.hidden = hideDismiss;
 
     if (seatId !== null) {
       meetingBtn.hidden = false;
@@ -1239,6 +1255,7 @@ export function createHud(parent: HTMLElement, store: Store, cb: HudCallbacks): 
   }
 
   let roomInvitation: MeetingInfo | null = null;
+  let roomDisplayId: string | undefined;
   let displayedPrompt: string | null = null;
   let stationId: string | null = null;
   let stationFloor: UiState["floor"] = null;
@@ -1251,12 +1268,15 @@ export function createHud(parent: HTMLElement, store: Store, cb: HudCallbacks): 
     const lounge = cb.onPuzzleOpenChange && !playing && !prompt && !state.interactGameId &&
       !m && !state.joinedMeeting && !state.roomCall && !call?.current && !call?.waiting && !cb.hasCallChoices?.()
       ? loungeAt(state.floor, store.self()) : null;
-    if (room === roomInvitation && prompt === displayedPrompt && lounge === (book?.lounge ?? null) &&
+    const sameLink = room && roomDisplayId && roomDisplayId === state.meetingDisplayId &&
+      room.meetLink === roomInvitation?.meetLink;
+    if ((room === roomInvitation || sameLink) && prompt === displayedPrompt && lounge === (book?.lounge ?? null) &&
         (!prompt || (stationId === state.interactGameId && stationFloor === state.floor))) return;
     retirePuzzle();
     if (promptEl.contains(document.activeElement)) statusPill.focus({ preventScroll: true });
     promptEl.querySelector("a")?.removeAttribute("href");
     roomInvitation = room;
+    roomDisplayId = room ? state.meetingDisplayId : undefined;
     displayedPrompt = prompt;
     stationId = prompt ? state.interactGameId : null;
     stationFloor = prompt ? state.floor : null;

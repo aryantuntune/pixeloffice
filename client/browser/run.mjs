@@ -9,6 +9,7 @@ import { chromium, webkit } from "playwright";
 import { checkRinging } from "./ringing.mjs";
 import { build } from "vite";
 import { checkCompactWords } from "./compact-words.mjs";
+import { checkMeetingRefresh } from "./meeting-refresh.mjs";
 import { checkFurniture, checkFurnitureLayers } from "./furniture.mjs";
 import {
   checkCallBounds, checkCallDock, checkCompactOffice, checkFloor, checkInvitationChange,
@@ -79,7 +80,7 @@ async function run(browser, viewport, check, action) {
     const fixtureId = check === checkCallBounds ? "call-bounds"
       : check === checkCallDock ? "call-dock"
       : check === checkFloorPicture ? "picture"
-      : [checkCompactOffice, checkShortOffice, checkInvitationChange, checkCompactWords].includes(check) ? "compact"
+      : [checkCompactOffice, checkShortOffice, checkInvitationChange, checkCompactWords, checkMeetingRefresh].includes(check) ? "compact"
       : check === checkRinging ? "ringing"
       : check === checkPong ? "pong"
       : check === checkFurniture ? "furniture"
@@ -108,6 +109,7 @@ try {
         [checkCallDock, "Call dock", [[320, 568], [390, 844], [740, 360], [1280, 720]]],
         [checkRinging, "Pending video invitations", [[304, 152]]],
         [checkInvitationChange, "Invitation rotation", [[390, 844]]],
+        [checkMeetingRefresh, "Meeting refresh", [[1280, 720], [390, 844]]],
         [checkCompactOffice, "Meeting invitation", [[300, 240], [360, 200], [280, 210], [320, 186], [280, 180], [320, 216], [320, 266]]],
         [checkShortOffice, "Scroll office controls", [[320, 160], [320, 144], [320, 113], [260, 144], [280, 160]]],
         [checkCompactWords, "Status words", [[259, 180]]],

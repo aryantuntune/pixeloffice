@@ -102,6 +102,7 @@ export class MockCalendarAdapter implements CalendarAdapter {
       startTime,
       endTime,
       participantIds,
+      ...(input.audience && { audience: { ...input.audience } }),
       roomName: input.roomName ?? "",
       ...(input.roomFloorId !== undefined ? { roomFloorId: input.roomFloorId } : {}),
     };

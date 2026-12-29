@@ -40,9 +40,11 @@ import {
   type JoinGamePayload,
   type GameInputPayload,
   type JoinMeetingPayload,
+  type JoinOptions,
   type MeetingInfo,
   type MeetingEndedPayload,
   type MeetingSeatPayload,
+  type MeetingUpdatedPayload,
   type MovePayload,
   type Floor,
   type BuildingSummary,
@@ -186,7 +188,14 @@ export class OfficeRoom extends Room {
   /** Current advertised human walking animation, not an activity record. */
   private readonly walking = new Set<string>();
   /** Server-only owner and authentication mode for each live socket. */
-  private readonly sessionUser = new Map<string, { userId: string; anonymousDev: boolean; canManageOffice?: boolean; accountIdEligible?: boolean; expiresAt?: number }>();
+  private readonly sessionUser = new Map<string, {
+    userId: string;
+    anonymousDev: boolean;
+    canManageOffice?: boolean;
+    accountIdEligible?: boolean;
+    expiresAt?: number;
+    meetingUpdates?: boolean;
+  }>();
   private expiryTimer?: ReturnType<typeof setTimeout>;
   private sweepingExpiry = false;
   // Covers pending joins too. A late completion for a previous socket with the
@@ -239,6 +248,7 @@ export class OfficeRoom extends Room {
   // room must not leave stale closures behind that cross-broadcast).
   private onPresenceChange?: (c: { sessionId: string; state: PresenceState; source: PresenceSource }) => void;
   private onMeetingStarted?: (e: { sessionId: string; meeting: MeetingInfo }) => void;
+  private onMeetingUpdated?: (e: { sessionId: string; display: Readonly<MeetingUpdatedPayload> }) => void;
   private onMeetingEnded?: (e: MeetingEndedPayload & { sessionId: string }) => void;
   private onEventCreated?: (event: SocialEvent) => void;
   private onEventUpdated?: (event: SocialEvent) => void;
@@ -465,9 +475,16 @@ export class OfficeRoom extends Room {
       // A meeting already active at join time is delivered via WELCOME.meeting;
       // skip the redundant (and out-of-order) MEETING_STARTED before WELCOME.
       if (this.joining.has(sessionId)) return;
-      this.deliver(client, S2C.MEETING_STARTED, { meeting });
+      this.deliver(client, S2C.MEETING_STARTED, { meeting, ...this.meetingDisplayKey(sessionId) });
     };
     presence.on("meeting-started", this.onMeetingStarted);
+
+    this.onMeetingUpdated = ({ sessionId, display }) => {
+      if (!this.sessionUser.get(sessionId)?.meetingUpdates ||
+          presence.currentMeetingDisplay(sessionId) !== display) return;
+      this.deliver(this.welcomedHuman(sessionId), S2C.MEETING_UPDATED, display);
+    };
+    presence.on("meeting-updated", this.onMeetingUpdated);
 
     this.onMeetingEnded = ({ sessionId, meetingId, unconfirmed }) => {
       const client = this.clientFor(sessionId);
@@ -612,7 +629,8 @@ export class OfficeRoom extends Room {
       if (!container.layouts.admitting || !container.admissionAllowed()) throw this.unavailableJoin();
       if (container.layouts.paused) throw this.updatingOffice();
       try {
-        if (this.registerPlayer(client, identity)) return;
+        const meetingUpdates = (options as Partial<JoinOptions> | null)?.meetingUpdates === true;
+        if (this.registerPlayer(client, identity, meetingUpdates)) return;
       } catch (error) {
         if (error instanceof ServerError && error.code === ErrorCode.AUTH_FAILED) throw error;
         throw this.unavailableJoin();
@@ -633,7 +651,7 @@ export class OfficeRoom extends Room {
     return new ServerError(ErrorCode.APPLICATION_ERROR, "Unable to join the office. Please try again.");
   }
 
-  private registerPlayer(client: Client, identity: AuthenticatedUser): boolean {
+  private registerPlayer(client: Client, identity: AuthenticatedUser, meetingUpdates: boolean): boolean {
     // Resolve after the awaited adapters, against the currently active plan.
     const seat = container.arrivals.enter(this.building, identity.department, this.occupancy());
     if (!seat) return false;
@@ -644,6 +662,7 @@ export class OfficeRoom extends Room {
       canManageOffice: identity.canManageOffice === true,
       accountIdEligible: identity.accountIdEligible,
       expiresAt: identity.sessionExpiresAt,
+      meetingUpdates,
     });
     this.scheduleExpiry();
 
@@ -710,6 +729,12 @@ export class OfficeRoom extends Room {
     return true;
   }
 
+  private meetingDisplayKey(sessionId: string) {
+    if (!this.sessionUser.get(sessionId)?.meetingUpdates) return {};
+    const display = container.presence.currentMeetingDisplay(sessionId);
+    return display ? { meetingDisplayId: display.meetingDisplayId } : {};
+  }
+
   private sendWelcome(client: Client): void {
     const id = client.sessionId;
     if (this.clientFor(id) !== client || this.welcomed.has(id)) {
@@ -743,6 +768,7 @@ export class OfficeRoom extends Room {
       players: this.othersOnFloor(id, floorId),
       events: this.activeEventsOnFloor(floorId, at),
       meeting: container.presence.welcomeMeeting(id, at),
+      ...this.meetingDisplayKey(id),
       building: this.buildingSummary(),
     };
     if (!this.deliver(client, S2C.WELCOME, welcome)) {
@@ -835,6 +861,7 @@ export class OfficeRoom extends Room {
     const { presence, events } = container;
     if (this.onPresenceChange) presence.off("change", this.onPresenceChange);
     if (this.onMeetingStarted) presence.off("meeting-started", this.onMeetingStarted);
+    if (this.onMeetingUpdated) presence.off("meeting-updated", this.onMeetingUpdated);
     if (this.onMeetingEnded) presence.off("meeting-ended", this.onMeetingEnded);
     if (this.onEventCreated) events.off("created", this.onEventCreated);
     if (this.onEventUpdated) events.off("updated", this.onEventUpdated);

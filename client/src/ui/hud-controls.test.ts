@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { buildDefaultBuilding, PresenceState, type PlayerSnapshot } from "@pixeloffice/shared";
+import { buildDefaultBuilding, PresenceState, type MeetingInfo, type PlayerSnapshot } from "@pixeloffice/shared";
 import { createHud } from "./hud";
 import { mountOfficeChat } from "./office-chat";
 import { OfficeInputLocks } from "../input-locks";
@@ -248,6 +248,107 @@ describe("Team focus across roster changes", () => {
     expect(panel.scrollTop).toBe(80);
     expect(callbacks.onJoinEvent).not.toHaveBeenCalled();
     expect(callbacks.onLeaveEvent).not.toHaveBeenCalled();
+  });
+});
+
+describe("meeting card refresh", () => {
+  const meeting = { id: "m", roomName: area.name, roomFloorId: office.id, title: "Weekly review",
+    startTime: 0, endTime: 60_000, participantIds: ["guest"], meetLink: "https://meet.example.test/one" };
+  const edit = { meetingId: meeting.id, meetingDisplayId: "display", revision: 1, title: "Retro",
+    startTime: 60_000, endTime: 960_000 };
+  const replacement = "https://meet.example.test/two";
+
+  it("keeps the current room action as the confirmed office audience changes or becomes unknown", () => {
+    store.setMeeting({ ...meeting, audience: { kind: "office-selected", count: 2 } }, "display");
+    hud.render();
+    const action = btn("hud-meeting-btn");
+    action.focus();
+    expect(btn("meeting-card").textContent).toContain("2 selected");
+    store.refreshMeeting({ ...edit, audience: { kind: "office-selected", count: 3 } });
+    hud.render();
+    expect(btn("meeting-card").textContent).toContain("3 selected");
+    store.refreshMeeting({ ...edit, revision: 2 });
+    hud.render();
+    expect(btn("meeting-card").textContent).not.toMatch(/audience|selected|Invitees|Everyone/i);
+    expect(store.get().myMeeting?.participantIds).toEqual(["guest"]);
+    expect(document.activeElement).toBe(action);
+    expect(callbacks.onJoinMeeting).not.toHaveBeenCalled();
+  });
+
+  it.each([false, true])("keeps the focused room action on the exact offer (joined %s)", joined => {
+    store.setMeeting(meeting, "display");
+    if (joined) store.setMeetingSeat(meeting.id, true);
+    hud.render();
+    const action = btn("hud-meeting-btn");
+    action.focus();
+    store.refreshMeeting({ ...edit, meetLink: replacement });
+    hud.render();
+    expect(btn("meeting-title").textContent).toBe("Retro");
+    expect(btn("meeting-details").textContent).toContain("15m");
+    expect(action.textContent).toBe((joined ? "Leave" : "Join") + " room · Retro");
+    expect(btn("hud-meeting-btn")).toBe(action);
+    expect(document.activeElement).toBe(action);
+    expect(btn("hud-room-meet-link").getAttribute("href")).toBe(replacement);
+    expect(btn("hud-meet-link").getAttribute("href")).toBe(replacement);
+    store.refreshMeeting({ ...edit, revision: 2 });
+    hud.render();
+    expect(document.activeElement).toBe(action);
+    expect(btn("hud-room-meet-link")).toBeNull();
+    expect(btn("hud-meet-link").hidden).toBe(true);
+    expect(callbacks.onJoinMeeting).not.toHaveBeenCalled();
+    expect(callbacks.onLeaveMeeting).not.toHaveBeenCalled();
+    action.click();
+    if (joined) expect(callbacks.onLeaveMeeting).toHaveBeenCalledWith(meeting.id);
+    else expect(callbacks.onJoinMeeting).toHaveBeenCalledWith(store.get().myMeeting);
+  });
+
+  it.each(["hud-meet-link", "hud-room-meet-link"])("preserves %s for a title edit and retires a replaced URL", name => {
+    store.setMeeting(meeting, "display");
+    hud.render();
+    const first = btn(name);
+    first.focus();
+    store.refreshMeeting({ ...edit, meetLink: meeting.meetLink });
+    hud.render();
+    expect(document.activeElement).toBe(first);
+    expect(btn(name)).toBe(first);
+    store.refreshMeeting({ ...edit, revision: 2, meetLink: replacement });
+    hud.render();
+    expect(document.activeElement).toBe(btn("hud-status-pill"));
+    expect(first.isConnected).toBe(false);
+    expect(first.hasAttribute("href")).toBe(false);
+    const next = btn(name);
+    expect(next.getAttribute("href")).toBe(replacement);
+    next.focus();
+    store.refreshMeeting({ ...edit, revision: 3 });
+    hud.render();
+    expect(document.activeElement).toBe(btn("hud-status-pill"));
+    expect(next.isConnected).toBe(false);
+    expect(next.hasAttribute("href")).toBe(false);
+    expect(callbacks.onJoinMeeting).not.toHaveBeenCalled();
+    expect(callbacks.onLeaveMeeting).not.toHaveBeenCalled();
+  });
+
+  it.each([true, false])("keeps a dismissed offer dismissed with or without a room (%s)", room => {
+    store.setMeeting({ ...meeting, roomName: room ? area.name : "" }, "display");
+    hud.render();
+    btn("hud-meeting-dismiss-btn").click();
+    const reopen = btn("hud-meeting-reopen");
+    reopen.focus();
+    store.refreshMeeting(edit);
+    hud.render();
+    expect(btn("hud-meeting-btn").hidden).toBe(true);
+    expect(btn("hud-meet-link").hidden).toBe(true);
+    expect(btn("meeting-title").textContent).toBe("Retro");
+    expect(reopen.hidden).toBe(!room);
+    expect(document.activeElement).toBe(room ? reopen : btn("hud-status-pill"));
+    store.refreshMeeting({ ...edit, revision: 2, meetLink: replacement });
+    hud.render();
+    expect(reopen.hidden).toBe(false);
+    expect(btn("hud-meet-link").hasAttribute("href")).toBe(false);
+    reopen.click();
+    expect(document.activeElement).toBe(btn(room ? "hud-meeting-btn" : "hud-meet-link"));
+    expect(btn("hud-meet-link").getAttribute("href")).toBe(replacement);
+    expect(callbacks.onJoinMeeting).not.toHaveBeenCalled();
   });
 });
 
@@ -570,6 +671,54 @@ describe("office controls", () => {
     expect(document.activeElement).toBe(btn("hud-roster").querySelector("h2"));
     jump.click();
     expect(callbacks.onJoinEvent).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [{ kind: "personal-calendar" }, ["guest"], "Source", "On your calendar"],
+    [{ kind: "personal-calendar" }, [], "Source", "On your calendar"],
+    [{ kind: "office-selected", count: 3 }, ["guest"], "Office audience", "3 selected"],
+    [{ kind: "office-selected", count: 1 }, ["guest"], "Office audience", "1 selected"],
+    [{ kind: "office-everyone" }, [], "Office audience", "Everyone"],
+  ] as const)("renders the server summary %j independently of delivery scope", (audience, ids, label, value) => {
+    const meeting: MeetingInfo = {
+      id: "same", title: "Review", roomName: area.name, startTime: 1, endTime: 2,
+      participantIds: [...ids], audience,
+    };
+    store.setMeeting(meeting);
+    hud.render();
+    const card = btn("meeting-card");
+    expect(card.textContent).not.toMatch(/Invitees|guest|attending|delivered/i);
+    const row = card.querySelector(".meeting-detail:last-child")!;
+    expect(row.querySelector("span")?.textContent).toBe(label);
+    expect(row.querySelector("strong")?.textContent).toBe(value);
+    const join = btn("hud-meeting-btn");
+    join.focus();
+    store.movePlayer(self.sessionId, self.x + 1, self.y, "right", true);
+    hud.render();
+    expect(document.activeElement).toBe(join);
+    expect(callbacks.onJoinMeeting).not.toHaveBeenCalled();
+    join.click();
+    expect(callbacks.onJoinMeeting).toHaveBeenCalledWith(meeting);
+    store.setMeetingSeat(meeting.id, true);
+    hud.render();
+    expect(btn("hud-meeting-btn").textContent).toContain("Leave");
+    expect(card.contains(row)).toBe(true);
+  });
+
+  it("omits an unknown, legacy or invalid summary without guessing from the ID or recipient list", () => {
+    const meeting = { title: "Review", roomName: "", startTime: 1, endTime: 2 };
+    for (const [id, participantIds] of [["google:entry", ["private"]], ["meeting_123", []]] as const) {
+      for (const audience of [undefined, { kind: "unknown" },
+        ...[0, -1, Number.NaN, 1.5, "3"].map(count => ({ kind: "office-selected", count }))]) {
+        store.setMeeting({ ...meeting, id, participantIds: [...participantIds], audience } as MeetingInfo);
+        hud.render();
+        const card = btn("meeting-card");
+        expect(card.querySelectorAll(".meeting-detail")).toHaveLength(3);
+        expect(card.textContent).toContain("Calendar only");
+        expect(card.textContent).not.toMatch(/private|Invitees|audience|Everyone|your calendar|selected/i);
+        expect(btn("hud-meeting-btn").hidden).toBe(true);
+      }
+    }
   });
 
   it("avoids a repeated department while retaining the full accessible location", () => {

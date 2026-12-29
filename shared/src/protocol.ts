@@ -81,6 +81,8 @@ export interface JoinOptions {
   name: string;
   department: Department;
   avatarId: AvatarId;
+  /** This client can apply private display updates without renewing an invitation. */
+  meetingUpdates?: true;
 }
 
 /** Sent on every committed tile step (moving: true) and when the avatar
@@ -159,6 +161,7 @@ export const S2C = {
    */
   FLOOR_CHANGED: "floor-changed",
   MEETING_STARTED: "meeting-started",
+  MEETING_UPDATED: "meeting-updated",
   MEETING_ENDED: "meeting-ended",
   MEETING_SEAT: "meeting-seat",
   TOAST: "toast",
@@ -321,6 +324,8 @@ export interface WelcomePayload {
   events: SocialEvent[];
   /** The local user's current meeting, if one is already in progress. */
   meeting: MeetingInfo | null;
+  /** Identifies this session's current display only. Never sent with Join or Leave. */
+  meetingDisplayId?: string;
   /**
    * The active building summary (floor list). OPTIONAL/backward-compatible: a
    * pre-multifloor client ignores it; a multifloor client renders the floor
@@ -438,6 +443,15 @@ export interface EventEndedPayload {
 /** Sent only to participants. Client shows a "Join Meeting" button — NEVER auto-teleports. */
 export interface MeetingStartedPayload {
   meeting: MeetingInfo;
+  meetingDisplayId?: string;
+}
+
+/** Full display replacement for a current invitation. Omission retires the
+ * previous link or audience label. Routing, recipients and seats never change. */
+export interface MeetingUpdatedPayload extends Pick<MeetingInfo, "title" | "startTime" | "endTime" | "meetLink" | "audience"> {
+  meetingId: string;
+  meetingDisplayId: string;
+  revision: number;
 }
 
 /** Private confirmation of an explicit seating action, independent of calendar presence. */
