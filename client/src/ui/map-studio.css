@@ -143,6 +143,9 @@
   overflow-wrap: anywhere;
 }
 
+.ms-actions [data-id="files"] > div { width: min(272px, 100dvw - 24px); scroll-padding-block: 6px; }
+.ms-actions [data-tool="picture"] span { text-align: left; }
+#ms-picture-note { display: block; margin-top: 3px; color: var(--secondary); font-size: 12px; font-weight: 400; }
 .ms-shell .ms-actions input { width: 16px; height: 16px; min-height: 0; margin: 0; padding: 0; }
 .ms-tools {
   grid-area: rail;
