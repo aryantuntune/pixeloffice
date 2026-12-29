@@ -5761,6 +5761,10 @@ body.office-route:has(#game-root.compact-play) {
 #hud-root[data-scroll-rows] :is(.ms-trigger, .admin-trigger) { order: 2; }
 #hud-root[data-scroll-rows] .admin-trigger { justify-self: end; }
 #hud-root[data-scroll-rows] .ms-trigger { justify-self: start; }
+#hud-root[data-scroll-rows] .hud-rows[data-stack-launchers] :is(.ms-trigger, .admin-trigger) {
+  grid-column: 1 / -1;
+  justify-self: center;
+}
 #hud-root.compact-office[data-scroll-rows] .hud-chat {
   order: 3;
   grid-column: 1 / -1;

@@ -238,6 +238,28 @@ export async function checkShortOffice(page) {
   assert(endpoints[0].every(([, , hit]) => hit), "eye and Settings reachable");
   assert(await port.evaluate(el => el.scrollWidth === el.clientWidth &&
     el.querySelector(".hud-chat").clientHeight === el.querySelector(".hud-chat").scrollHeight));
+  if (page.viewportSize().width === 260) {
+    const studio = page.locator(".ms-trigger");
+    await studio.evaluate(el => { el.style.width = "112px"; });
+    await page.waitForFunction(() => {
+      const admin = document.querySelector(".admin-trigger").getBoundingClientRect();
+      return document.querySelector(".ms-trigger").getBoundingClientRect().top >= admin.bottom + 8;
+    });
+    for (const button of [page.locator(".admin-trigger"), studio]) {
+      await button.focus();
+      await frame();
+      assert(await button.evaluate(el => {
+        const port = el.closest(".hud-rows"), box = el.getBoundingClientRect();
+        const bounds = port.getBoundingClientRect();
+        return box.left >= bounds.left + 16 && box.right <= bounds.left + port.clientWidth - 24 &&
+          box.top >= bounds.top + 2 && box.bottom <= bounds.bottom - 2 &&
+          el.contains(document.elementFromPoint(box.right - 4, box.top + 4));
+      }), "full-width row keeps the launcher and its outline inside the scroll gutters");
+    }
+    assert.equal((await studio.boundingBox()).width, 112);
+    await studio.evaluate(el => { el.style.removeProperty("width"); });
+    await page.waitForFunction(() => !document.querySelector("[data-stack-launchers]"));
+  }
   assert.deepEqual(await result(page), { actions: 0, locked: true });
   await page.setViewportSize({ width: 320, height: 186 });
   await port.waitFor({ state: "detached" });

@@ -42,6 +42,27 @@ describe("when the compact rows cannot coexist", () => {
     })).toBe(63);
   });
 
+  it("stacks the launchers only when a measured button exceeds its half of the usable width", () => {
+    const hud = document.createElement("div");
+    hud.id = "hud-root";
+    const host = hudRows(hud);
+    host.style.cssText = "padding: 6px 24px 7px 16px; column-gap: 8px";
+    Object.defineProperty(host, "clientWidth", { value: 260 });
+    const session = mountRowScroll(hud);
+    const set = (width: number) => {
+      const boxes = { ...fit, dock: rect(4, 101, 208, 149),
+        launchers: [fit.launchers[1], rect(166, 96, 166 + width, 134)] };
+      session.fit(boxes, session.beginMeasure());
+      return host.hasAttribute("data-stack-launchers");
+    };
+    expect(set(106)).toBe(false);
+    expect(set(106.015625)).toBe(true);
+    expect(set(106)).toBe(false);
+    expect(set(112)).toBe(true);
+    session.destroy();
+    expect(host.hasAttribute("data-stack-launchers")).toBe(false);
+  });
+
   it("reuses the row host without moving controls or leaking scroll state across sessions", () => {
     const hud = document.createElement("div");
     hud.id = "hud-root";

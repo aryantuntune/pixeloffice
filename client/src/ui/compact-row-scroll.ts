@@ -70,6 +70,7 @@ export function mountRowScroll(hud: HTMLElement) {
   function clear() {
     if (!active()) return;
     hud.removeAttribute("data-scroll-rows");
+    rows?.removeAttribute("data-stack-launchers");
     hud.style.removeProperty("--compact-scroll-top");
   }
   function reset() {
@@ -92,6 +93,14 @@ export function mountRowScroll(hud: HTMLElement) {
       if (start === null || !rows) return reset();
       hud.style.setProperty("--compact-scroll-top", start + "px");
       hud.dataset.scrollRows = "more";
+      // The grid has two equal tracks. Reserve both gutters (including
+      // the scroll hint) and the actual scrollbar before using them.
+      if (boxes.launchers.length) {
+        const style = getComputedStyle(rows);
+        const space = rows.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight) -
+          parseFloat(style.columnGap);
+        rows.toggleAttribute("data-stack-launchers", boxes.launchers.some(r => r.right - r.left > space / 2));
+      }
       // The invitation's own children can appear or disappear during a
       // press, before the next resize callback. Freeze only its prior
       // footprint until release. Never revive a retired control.
