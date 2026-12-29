@@ -60,6 +60,7 @@ export class Toasts {
   private spoken?: HTMLElement;
   private notices = new Map<HTMLElement, { update?: OfficeUpdate; fading: boolean; cancel(): void }>();
   private reading = false;
+  private alignment?: { top: number; frame: number };
   private resize = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(() => this.fit());
 
   constructor(parent: HTMLElement) {
@@ -70,13 +71,13 @@ export class Toasts {
     this.list.setAttribute("aria-label", "Office updates");
     this.list.onkeydown = this.latest.onkeydown = scrollUpdates;
     this.list.onscroll = () => {
-      const { scrollTop, clientHeight, scrollHeight } = this.list;
-      if (!clientHeight || this.container.closest(".office-tools")) return;
-      const start = this.latestTop();
-      // A tall notice's automatic first line and its end are both live.
-      this.reading = Math.abs(scrollTop - start) > 1 && scrollTop < scrollHeight - clientHeight - 1;
-      if (scrollTop >= start - 1) this.hideLatest();
-      else this.latest.hidden = false;
+      const aligned = this.alignment?.top;
+      this.clearAlignment();
+      if (!this.list.clientHeight || this.container.closest(".office-tools")) return;
+      // The viewport can shrink between our scrollTop write and its scroll event.
+      // A matching offset can still be following the old bottom. Refit it once.
+      if (aligned !== undefined && Math.abs(this.list.scrollTop - aligned) <= 1) this.fit();
+      else this.readPosition();
     };
     this.latest.type = "button";
     this.latest.className = "toast-latest";
@@ -106,19 +107,49 @@ export class Toasts {
     this.latest.hidden = true;
   }
 
+  private clearAlignment(): void {
+    if (this.alignment) cancelAnimationFrame(this.alignment.frame);
+    this.alignment = undefined;
+  }
+
+  private readPosition(): void {
+    const { scrollTop, clientHeight, scrollHeight } = this.list;
+    const start = this.latestTop();
+    // A tall notice's automatic first line and its end are both live.
+    this.reading = Math.abs(scrollTop - start) > 1 && scrollTop < scrollHeight - clientHeight - 1;
+    if (scrollTop >= start - 1) this.hideLatest();
+    else this.latest.hidden = false;
+  }
+
   private fit(): void {
     // In Office tools the dialog body owns scrolling, including the cards below.
     const list = this.list;
     if (!list.clientHeight || this.container.closest(".office-tools")) {
+      this.clearAlignment();
       this.reading = false;
       this.hideLatest();
       list.removeAttribute("tabindex");
       return;
     }
+    // A different position may have arrived before the browser delivered scroll.
+    if (this.alignment && Math.abs(list.scrollTop - this.alignment.top) > 1) {
+      this.clearAlignment();
+      this.readPosition();
+    }
     if (list.scrollTop >= list.scrollHeight - list.clientHeight - 1) this.reading = false;
     if (!this.reading) {
       this.hideLatest();
-      list.scrollTop = this.latestTop();
+      const before = list.scrollTop;
+      const target = this.latestTop();
+      if (before !== target) list.scrollTop = target;
+      if (list.scrollTop !== before) {
+        // Record the actual clamped offset. Expire it if no scroll event follows.
+        this.clearAlignment();
+        this.alignment = {
+          top: list.scrollTop,
+          frame: requestAnimationFrame(() => { this.alignment = undefined; }),
+        };
+      }
     }
     // Changing to -1 keeps focus if the older entries expire under a reader.
     list.tabIndex = list.scrollHeight > list.clientHeight ? 0 : -1;
@@ -145,6 +176,7 @@ export class Toasts {
         this.container.parentElement?.querySelector<HTMLElement>(".hud-toggle-btn")?.focus({ preventScroll: true });
       }
       this.resize?.disconnect();
+      this.clearAlignment();
       this.reading = false;
       this.hideLatest();
       this.container.replaceChildren();

@@ -76,6 +76,28 @@ describe("hiding the office controls", () => {
   });
   const eye = () => hud.querySelector<HTMLButtonElement>(".hud-toggle-btn")!;
 
+  it("yields the puzzle invitation to keyboard feedback when the last call choice retires", () => {
+    const style = hud.appendChild(document.createElement("style"));
+    style.textContent = sheet.match(/#hud-root:has\(\.call-choice-status[^{}]+\{[^}]+\}/)?.[0] ?? "";
+    const inbox = hud.appendChild(document.createElement("section"));
+    const status = inbox.appendChild(document.createElement("div"));
+    status.className = "call-choice-status";
+    status.tabIndex = -1;
+    const prompt = hud.appendChild(document.createElement("div"));
+    prompt.className = "hud-interact-prompt";
+    const trigger = document.createElement("button");
+    trigger.className = "puzzle-trigger";
+    const visibility = () => getComputedStyle(prompt).visibility;
+    status.focus();
+    prompt.appendChild(trigger);
+    expect(visibility()).toBe("hidden");
+    trigger.remove();
+    expect(visibility()).toBe("visible");
+    prompt.appendChild(trigger);
+    status.remove();
+    expect(visibility()).toBe("visible");
+  });
+
   it("moves focus from a disappearing control to Show HUD, including an open Settings panel", () => {
     const settings = mount();
     try {
