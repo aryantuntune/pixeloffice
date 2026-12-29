@@ -15,7 +15,7 @@ interface CompactOptions {
 }
 
 const controls = [
-  ".hud-topbar", ".hud-toolbar", ".hud-invitation", ".settings-wrap", ".hud-sidebar-toggle", ".hud-sidebar",
+  ".hud-topbar", ".hud-toolbar", ".hud-primary", ".hud-invitation", ".settings-wrap", ".hud-sidebar-toggle", ".hud-sidebar",
   ".hud-chat", "#hud-bl-stack", ".minimap", ".admin-trigger", ".ms-trigger", ".hud-interact-prompt",
 ].join(",");
 const transientPanels = ".toast-stack,.follow-chip,.onboard-callout";
@@ -25,6 +25,7 @@ export const stationObstacles = [controls, compactPopovers, transientPanels, ".h
 const visibleProperties = ["--office-visible-left", "--office-visible-top", "--office-visible-width", "--office-visible-height"];
 const mapProperties = ["--compact-map-left", "--compact-map-down", "--compact-launcher-down", "--compact-chat-limit"];
 const viewportProperties = [
+  "--compact-place-height", "--held-status-width", "--held-status-height",
   ...mapProperties,
   ...visibleProperties, "--compact-team-top", "--compact-dock-top", "--compact-notice-cap",
   "--notice-top", "--notice-center", "--notice-width", "--notice-height", "--notice-bottom",
@@ -394,13 +395,29 @@ export function mountCompactViewport(hud: HTMLElement, game: HTMLElement, option
   function resetMapFit() {
     for (const name of mapProperties) hud.style.removeProperty(name);
   }
+  function fitTightToolbar() {
+    const status = renderedRect(hud.querySelector(".hud-status"));
+    if (!status) return;
+    const floor = renderedRect(hud.querySelector(".hud-location"));
+    const team = renderedRect(hud.querySelector(".hud-sidebar-toggle"));
+    if ((floor && status.top >= floor.bottom) || (team && team.top >= status.bottom)) {
+      hud.dataset.packedToolbar = "";
+    }
+    // The badge may wrap independently of the presence text. Its actual
+    // height must be reserved before fitting the invitation, Map and dock.
+    const place = renderedRect(hud.querySelector(".hud-self-place:not([hidden]) .place-pill"));
+    if (place) property(hud, "--compact-place-height", rectHeight(place));
+    else hud.style.removeProperty("--compact-place-height");
+  }
   function fitRows(region: PlayRect) {
     if (hud.classList.contains("hud-hidden")) {
       rows.reset();
       resetMapFit();
       return releaseRows();
     }
-    if (rows.active() && hud.querySelector(".hud-sidebar:not(.collapsed)")) return;
+    // The panel temporarily conceals Map. Retain the existing scrollport
+    // while still refitting the toolbar on resize or a new status label.
+    const keepForTeam = rows.active() && !!hud.querySelector(".hud-sidebar:not(.collapsed)");
     if (hud.matches(":active")) {
       if (!rowsDeferred) {
         rowsDeferred = new window.AbortController();
@@ -429,19 +446,21 @@ export function mountCompactViewport(hud: HTMLElement, game: HTMLElement, option
     const wasTight = hud.hasAttribute("data-tight-rows");
     resetMapFit();
     hud.removeAttribute("data-tight-rows");
+    hud.removeAttribute("data-packed-toolbar");
     if ((wasTight || resumed) && dock) property(hud,"--office-chat-height",Math.ceil(dock.getBoundingClientRect().height));
     const boxes = (selector: string) => Array.from(hud.querySelectorAll<HTMLElement>(selector))
       .map(renderedRect).filter((r): r is PlayRect => !!r);
     const row = hud.querySelector<HTMLElement>(".hud-invitation");
     const map = hud.querySelector<HTMLElement>(".minimap");
-    const toolbar = ".hud-location,.hud-status,.hud-sidebar-toggle,.settings-wrap";
+    const toolbar = ".hud-location,.hud-status,.settings-wrap";
+    const withTeam = toolbar + ",.hud-sidebar-toggle";
     const launchers = ".ms-trigger,.admin-trigger";
     // Include the maximum title width, the real link and Dismiss, even
     // before a meeting arrives. Never unhide controls for measurement.
     const measureRow = row !== null && !row.hidden && row.childElementCount > 0;
     hud.toggleAttribute("data-measure-invitation", measureRow);
     try {
-      const upper = boxes(toolbar);
+      const upper = boxes(withTeam);
       const expanded = map && !map.classList.contains("collapsed") && renderedRect(map);
       const invitation = measureRow ? row.getBoundingClientRect() : null;
       const reserved = invitation && intersectRect(invitation, invitation);
@@ -455,8 +474,9 @@ export function mountCompactViewport(hud: HTMLElement, game: HTMLElement, option
       const collision = upper.some(r => near(r, lower, gap)) || (reserved && near(reserved, lower, gap)) ||
         (expanded && near(expanded, [...upper, ...lower], 6));
       if (!collision || !reserved) hud.style.removeProperty("--compact-dock-top");
-      if (!collision) return rows.reset();
+      if (!collision && !keepForTeam) return rows.reset();
       hud.dataset.tightRows = reserved ? "invitation" : "dock";
+      fitTightToolbar();
       if (reserved && row) {
         // The dense toolbar can wrap differently. Reserve its real lower
         // edge for the dock only. Team and walking use visible panels.
@@ -473,7 +493,7 @@ export function mountCompactViewport(hud: HTMLElement, game: HTMLElement, option
       const css = dock && getComputedStyle(dock);
       const padding = css ? (parseFloat(css.paddingTop) || 0) + (parseFloat(css.paddingBottom) || 0) : 0;
       const fit = compactMapPlacement({
-        region, panel, folded: map.classList.contains("collapsed"), toolbar: boxes(toolbar),
+        region, panel, folded: map.classList.contains("collapsed"), toolbar: boxes(withTeam),
         launchers: boxes(launchers), dock: renderedRect(dock),
         minDockHeight: Math.max(48, (field ? rectHeight(field) : 0) + padding),
       });
@@ -486,7 +506,15 @@ export function mountCompactViewport(hud: HTMLElement, game: HTMLElement, option
       region, toolbar: boxes(toolbar), invitation: invitationBounds, map: renderedRect(map),
       expanded: !!map && !map.classList.contains("collapsed"), launchers: boxes(launchers),
       dock: renderedRect(dock), field: renderedRect(chat),
+      team: renderedRect(hud.querySelector(".hud-sidebar-toggle")), keepForTeam,
     }, rowOffset);
+    // A presence or place update replaces the visible text synchronously.
+    // Keep the last settled footprint until the existing press guard ends.
+    const status = renderedRect(hud.querySelector(".hud-status"));
+    if (status) {
+      property(hud, "--held-status-width", rectWidth(status));
+      property(hud, "--held-status-height", rectHeight(status));
+    }
     if (dock && !rows.active()) {
       property(hud,"--office-chat-height",Math.ceil(dock.getBoundingClientRect().height));
       // The uncapped dock may temporarily have no scroll range.
@@ -506,6 +534,7 @@ export function mountCompactViewport(hud: HTMLElement, game: HTMLElement, option
       tools?.fitNotices(false);
       hud.classList.remove("map-over-invitation");
       hud.removeAttribute("data-tight-rows");
+      hud.removeAttribute("data-packed-toolbar");
       releaseRows();
       if (chat) chat.placeholder = chatHint;
       viewportProperties.forEach(name => hud.style.removeProperty(name));
@@ -528,7 +557,7 @@ export function mountCompactViewport(hud: HTMLElement, game: HTMLElement, option
     // Preserve the send instruction when the bottom actions leave less
     // space than the full hint needs. Changing the placeholder keeps drafts.
     if (chat) chat.placeholder = chat.clientWidth < 250 ? "Chat (Enter to send)" : chatHint;
-    const top = Math.max(region.top, ...[".hud-topbar",".hud-toolbar",".settings-wrap"].flatMap(selector => {
+    const top = Math.max(region.top, ...[".hud-topbar",".hud-toolbar",".hud-primary",".settings-wrap"].flatMap(selector => {
       const r = renderedRect(hud.querySelector<HTMLElement>(selector));
       return r ? [r.bottom] : [];
     }));
@@ -662,7 +691,8 @@ export function mountCompactViewport(hud: HTMLElement, game: HTMLElement, option
     schedule();
   });
   function observeControls() {
-    const current = new Set(Array.from(hud.querySelectorAll<HTMLElement>(controls + "," + compactPopovers + "," + transientPanels + ",.onboard-overlay,.hud-events")));
+    const current = new Set(Array.from(hud.querySelectorAll<HTMLElement>(controls + "," + compactPopovers + "," + transientPanels +
+      ",.onboard-overlay,.hud-events,.hud-status-pill,.hud-self-place")));
     for (const el of watched) if (!current.has(el)) {
       resize.unobserve(el);
       watched.delete(el);
@@ -682,7 +712,7 @@ export function mountCompactViewport(hud: HTMLElement, game: HTMLElement, option
       // A replacement station can have the same size. Ignore fitting styles
       // and the hidden sizing text so the adjustment cannot trigger itself.
       mutations.observe(el, { attributes: true, attributeFilter: ["class","hidden","data-step"],
-        childList: el.classList.contains("hud-interact-prompt") });
+        childList: el.matches(".hud-interact-prompt,.hud-status-pill,.hud-self-place") });
     }
   }
   resize.observe(hud);
@@ -738,6 +768,7 @@ export function mountCompactViewport(hud: HTMLElement, game: HTMLElement, option
       tools?.destroy();
       hud.classList.remove("compact-office","map-over-invitation");
       hud.removeAttribute("data-tight-rows");
+      hud.removeAttribute("data-packed-toolbar");
       if (chat) chat.placeholder = chatHint;
       viewportProperties.forEach(name => hud.style.removeProperty(name));
       releaseRows();

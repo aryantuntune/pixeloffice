@@ -423,7 +423,12 @@ export function createHud(parent: HTMLElement, store: Store, cb: HudCallbacks): 
   const team = bindTeamPanel(parent, sidebarToggle, sidebar, () => find.close(sidebarToggle));
   const toolbar = document.createElement("div");
   toolbar.className = "hud-toolbar";
-  toolbar.append(location, statusWrap, sidebarToggle);
+  // Keep both menus fixed even when Team needs the same scroller as
+  // the actions below it. The DOM and keyboard order never change.
+  const primary = document.createElement("div");
+  primary.className = "hud-primary";
+  primary.append(location, statusWrap);
+  toolbar.append(primary, sidebarToggle);
   topBar.append(toolbar, invitation);
 
   // Showing an invitation or accepting an event can transfer focus to
