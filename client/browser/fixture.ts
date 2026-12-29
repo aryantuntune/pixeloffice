@@ -122,6 +122,76 @@ function callDock() {
   return () => pressed;
 }
 
+// Inert one-to-one dock. Never request a video source or a session.
+function previewCaption() {
+  const hud = document.body.appendChild(document.createElement("div"));
+  hud.id = "hud-root";
+  const dock = document.createElement("div");
+  dock.className = "call-root";
+  dock.innerHTML = `
+    <div class="call-panel">
+      <div class="call-panel-header">
+        <div class="call-panel-header-left">
+          <div class="call-panel-title">Video call · 2 people</div>
+          <div class="call-pending">Ringing Ashleigh Morgan…</div>
+        </div>
+        <div class="call-panel-header-actions">
+          <button class="call-panel-tool-btn">A</button>
+          <button class="call-panel-tool-btn">B</button>
+        </div>
+      </div>
+      <div class="call-tiles is-1on1">
+        <div class="call-tile">
+          <span class="call-tile-name">Ashleigh Morgan with a very long name</span>
+        </div>
+        <div class="call-tile call-tile-self">
+          <div class="call-video-fallback" hidden></div>
+          <span class="call-tile-name">You</span>
+        </div>
+      </div>
+    </div>`;
+  const inbox = document.createElement("section");
+  inbox.className = "call-invitations";
+  const layout = mountCallLayout(hud, dock, inbox);
+  layout.schedule();
+  const get = (selector: string) => dock.querySelector<HTMLElement>(selector)!;
+  const grid = get(".call-tiles"), tile = get(".call-tile-self");
+  const header = get(".call-panel-header"), caption = get(".call-tile-self .call-tile-name");
+  const remote = get(".call-tile:not(.call-tile-self) .call-tile-name");
+  const text = (element: HTMLElement) => {
+    const range = document.createRange();
+    range.selectNodeContents(element);
+    return range.getBoundingClientRect();
+  };
+  const inside = (r: DOMRect, outer: DOMRect) =>
+    r.left >= outer.left && r.right <= outer.right && r.top >= outer.top && r.bottom <= outer.bottom;
+  return async (height: number, hidden: boolean) => {
+    grid.style.height = height + "px";
+    tile.hidden = hidden;
+    const initial = dock.getBoundingClientRect();
+    layout.schedule();
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    const box = caption.getBoundingClientRect();
+    const picture = tile.getBoundingClientRect();
+    const strip = grid.getBoundingClientRect();
+    const style = getComputedStyle(caption);
+    const moved = header.contains(caption);
+    const bounds = (moved ? header : grid).getBoundingClientRect();
+    const toggle = get("button").getBoundingClientRect();
+    return {
+      moved, visible: box.width > 0,
+      clear: inside(box, bounds) && inside(text(caption), box) && remote.getBoundingClientRect().right < picture.left &&
+        (!moved || (box.left > text(get(".call-panel-title")).right && box.right < toggle.left - 4)),
+      stable: dock.getBoundingClientRect().height === initial.height && strip.height === height,
+      inset: height < 35 || height >= 94 || strip.bottom - picture.bottom === 12,
+      one: dock.querySelectorAll(".call-tile-name").length === 2 && caption.textContent === "You" &&
+        (moved ? !!caption.id && tile.getAttribute("aria-owns") === caption.id :
+          tile.contains(caption) && !tile.hasAttribute("aria-owns")),
+      font: style.fontSize, ink: style.color, plate: style.backgroundColor,
+    };
+  };
+}
+
 function showGame(game: ActiveGame) {
   const root = document.createElement("div");
   root.id = "hud-root";
@@ -182,6 +252,7 @@ function ticTacToe(): ActiveGame {
 const result = location.hash === "#pool" ? showGame(pool())
   : location.hash === "#call-bounds" ? callBounds()
   : location.hash === "#call-dock" ? callDock()
+  : location.hash === "#preview" ? previewCaption()
   : location.hash === "#pong" ? showGame(pong())
   : location.hash === "#tic-tac-toe" ? showGame(ticTacToe()) : floors();
 Object.assign(window, { result });

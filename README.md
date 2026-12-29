@@ -565,6 +565,10 @@ The Pool check tabs to Reposition and tests both it and Keep position at nine
 points, including the bottom edge, with long names and a full late-game tray.
 It sends no game input.
 
+The one-to-one video check uses synthetic tiles without media. It verifies
+the **You** caption stays legible beside a long remote name through short
+picture strips, hover, fallback, hiding and restoring the preview.
+
 The call layout check uses inert buttons and the real positioning code. It checks
 the Leave outline, all three buttons and a separate drag on the resize
 handle. It does not create a call or request a device.

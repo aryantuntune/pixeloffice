@@ -19,6 +19,35 @@ export async function checkCallBounds(page) {
   return "immediate invitation sizes and dock positions with normal, system and office motion preferences";
 }
 
+export async function checkPreview(page) {
+  const measure = (height, hidden = false) => page.evaluate(
+    ([h, hide]) => window.result(h, hide), [height, hidden],
+  );
+  for (const height of [86, 42, 37, 36, 35, 28, 18, 14, 7.5, 120, 14, 86]) {
+    const expected = {
+      moved: height === 7.5, visible: true, clear: true, stable: true, one: true, inset: true,
+      font: "11px", ink: "rgb(255, 255, 255)", plate: "rgba(0, 0, 0, 0.6)",
+    };
+    assert.deepEqual(await measure(height), expected, "caption at " + height + "px");
+    const picture = await page.locator(".call-tile-self").boundingBox();
+    await page.mouse.move(picture.x + picture.width / 2, picture.y + picture.height / 2);
+    assert(await page.locator(".call-tile-self").evaluate(el => el.matches(":hover")), "hover must reach the picture");
+    assert.deepEqual(await measure(height), expected, "hover at " + height + "px");
+    if (expected.moved) {
+      // The placeholder can change while the dock keeps the same size.
+      const fallback = page.locator(".call-video-fallback");
+      await fallback.evaluate(el => { el.hidden = false; });
+      await page.locator(".call-tile-self .call-tile-name").waitFor({ state: "attached" });
+      await fallback.evaluate(el => { el.hidden = true; });
+      await page.locator(".call-panel-header .call-tile-name").waitFor({ state: "attached" });
+      const hidden = await measure(height, true);
+      assert(!hidden.visible && !hidden.moved && hidden.one, "Hide my video must retire the header caption");
+      assert.deepEqual(await measure(height), expected, "restore the same caption");
+    }
+  }
+  return "one readable preview caption through hover, short strips, hide and restore";
+}
+
 export async function checkFloor(page, action) {
   const create = action === "New office";
   const dialog = page.locator(".ms-floors[open]");

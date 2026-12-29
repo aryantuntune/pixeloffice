@@ -1,6 +1,7 @@
 import { boundedCallRect, compactCallSpace, fitCallCard } from "../call-placement";
 import { intersectRect, rectHeight, rectWidth, type PlayRect } from "../office-viewport";
 import { visualRect } from "./compact-viewport";
+import { fitSelfPreview } from "./call-preview";
 import { stationHintLayout } from "./station-hint";
 import "./call-layout.css";
 
@@ -47,6 +48,7 @@ export function mountCallLayout(hud: HTMLElement, dock: HTMLElement, inbox: HTML
     if (profile && cardTop) profile.scrollTop = cardTop;
     if (inboxTop) inbox.scrollTop = inboxTop;
     revealFocus();
+    fitSelfPreview(dock);
     hint.fit(dock, inbox, surface.classList.contains("profile-open"));
   }
 
@@ -228,6 +230,10 @@ export function mountCallLayout(hud: HTMLElement, dock: HTMLElement, inbox: HTML
   }, { signal });
   const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(schedule);
   for (const el of [surface, dock, inbox]) observer?.observe(el);
+  // Swapping a picture for its fallback can leave the dock exactly the
+  // same size. Refit its caption on visibility changes as well as resize.
+  const visibility = new MutationObserver(schedule);
+  visibility.observe(dock, { subtree: true, attributes: true, attributeFilter: ["hidden"] });
   const viewport = window.visualViewport;
   viewport?.addEventListener("resize", schedule, { signal });
   viewport?.addEventListener("scroll", schedule, { signal });
@@ -241,6 +247,7 @@ export function mountCallLayout(hud: HTMLElement, dock: HTMLElement, inbox: HTML
       cancelGesture();
       if (frame) window.cancelAnimationFrame(frame);
       observer?.disconnect();
+      visibility.disconnect();
       hint.reset();
       limitTeam();
       surface.remove();
