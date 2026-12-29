@@ -199,12 +199,27 @@ function mixedVideoGroup() {
   const picture = (tile: HTMLElement) =>
     mountVideoTile(tile, tile.querySelector("video")!, tile.querySelector<HTMLElement>(".call-tile-name")!);
   const remote = picture(grid.querySelector<HTMLElement>(".call-tile")!);
+  const self = picture(grid.querySelector<HTMLElement>(".call-tile-self")!);
   remote.update("media");
-  picture(grid.querySelector<HTMLElement>(".call-tile-self")!).update("camera-off");
+  self.update("camera-off");
   const inbox = document.createElement("section");
   inbox.className = "call-invitations";
   mountCallLayout(hud, dock, inbox).schedule();
-  return () => remote.update("disconnected");
+  return (larger = false) => {
+    remote.update("disconnected");
+    if (!larger) return;
+    self.update("starting");
+    // Two pending names leave 76px for the picture in the short office.
+    if (innerHeight <= 360) {
+      grid.style.height = "76px";
+      dock.style.setProperty("--dock-width", "442px");
+    }
+    const labels = grid.querySelectorAll<HTMLElement>(".call-tile-name, .call-video-fallback span");
+    const sizes = Array.from(labels, label => parseFloat(getComputedStyle(label).fontSize));
+    labels.forEach((label, i) => { label.style.fontSize = sizes[i] * 1.5 + "px"; });
+    // Let the new line heights reach the portrait's container query.
+    return new Promise<number>(done => requestAnimationFrame(() => requestAnimationFrame(done)));
+  };
 }
 
 // Inert one-to-one dock. Never request a video source or a session.

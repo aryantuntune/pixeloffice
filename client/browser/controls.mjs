@@ -548,8 +548,8 @@ async function checkClippedPreview(page) {
 export async function checkMixedVideo(page) {
   const grid = page.locator(".call-tiles.is-group");
   await page.getByRole("button", { name: "Mute" }).focus();
-  for (const status of ["Waiting for media", "Disconnected"]) {
-    if (status === "Disconnected") await result(page);
+  for (const phase of ["waiting", "disconnected", "larger"]) {
+    if (phase !== "waiting") await page.evaluate(larger => window.result(larger), phase === "larger");
     await waitForLayout(page);
     const report = await grid.evaluate(el => {
       el.scrollTop = 0;
@@ -566,17 +566,26 @@ export async function checkMixedVideo(page) {
         box.left >= bounds.left && box.right <= bounds.right;
       const visible = (box, owner) => inside(box, frame) && inside(box, owner) && separate(box, self.getBoundingClientRect());
       const clear = visible(text, tile) && visible(caption, tile) && text.bottom <= caption.top;
+      const preview = self.querySelector(".call-video-fallback span");
+      range.selectNodeContents(preview);
+      const message = range.getBoundingClientRect(), selfCaption = name(self);
+      const inPreview = box => inside(box, frame) && inside(box, self.getBoundingClientRect());
+      const selfClear = inPreview(message) && inPreview(selfCaption) && message.bottom <= selfCaption.top;
       el.scrollTop = el.scrollHeight;
       const other = name(second);
       return {
-        status: label.textContent, separate: separate(tile, next), clear,
+        status: label.textContent, separate: separate(tile, next), clear, selfClear, self: preview.textContent,
         last: visible(other, second.getBoundingClientRect()),
         focused: document.activeElement.classList.contains("call-btn-mic"),
       };
     });
-    assert.deepEqual(report, { status, separate: true, clear: true, last: true, focused: true });
+    assert.deepEqual(report, {
+      status: phase === "waiting" ? "Waiting for media" : "Disconnected",
+      self: phase === "larger" ? "Starting camera" : "Camera off",
+      separate: true, clear: true, selfClear: true, last: true, focused: true,
+    }, phase);
   }
-  return "distinct group pictures, visible status and both names, stable Mute focus";
+  return "distinct group pictures, separate names and statuses at 100% and 150%, stable Mute focus";
 }
 
 export async function checkPreview(page) {
