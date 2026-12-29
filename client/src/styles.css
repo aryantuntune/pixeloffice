@@ -2659,6 +2659,8 @@ body.office-route #game-root {
 #hud-root.chat-paused > :not(.hud-rows),
 #hud-root.chat-paused > .hud-rows > :not(.chat-offline) { display: none; }
 .chat-offline {
+  /* Keep the live field's ink while WebKit transitions the parent HUD. */
+  color: var(--po-ink);
   position: relative;
   width: min(100%, 456px);
   min-width: 0;

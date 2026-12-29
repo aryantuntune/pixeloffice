@@ -6,7 +6,12 @@ export async function checkPausedChat(page) {
   const chat = page.getByRole("textbox", { name: "Office chat" });
   await chat.fill("unsent draft");
   const original = await chat.elementHandle();
-  await page.evaluate(() => window.pauseChat());
+  const [ink, heading] = await page.evaluate(() => {
+    const color = getComputedStyle(document.querySelector(".hud-chat")).color;
+    window.pauseChat();
+    return [color, getComputedStyle(document.querySelector(".conn-banner h2")).color];
+  });
+  assert.equal(heading, ink, "paused heading should be legible on the first frame");
   const draft = page.getByRole("textbox", { name: "Chat draft" });
   assert(await draft.isVisible(), "the shared row host hid the paused draft");
   assert.equal(await page.getByRole("button", { name: "Office action" }).count(), 0);
