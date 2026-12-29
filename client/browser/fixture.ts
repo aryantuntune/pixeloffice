@@ -9,6 +9,8 @@ import "../src/ui/call-layout.css";
 import { mountCallLayout } from "../src/ui/call-layout";
 import { compactOffice } from "../src/office-viewport";
 import { openFloors } from "../src/studio/floor-dialog";
+import { blankOffice } from "../src/studio/floor-edits";
+import { openFurniture } from "../src/studio/furniture-dialog";
 import { mountGameOverlay } from "../src/ui/games";
 import { Store } from "../src/ui/state";
 
@@ -43,6 +45,18 @@ function floors() {
   return () => ({
     added, declined, unexpected, ...(proposal && { proposal }), unchanged: JSON.stringify(plan) === original,
   });
+}
+
+function furniture() {
+  const shell = document.createElement("dialog");
+  shell.className = "ms-shell";
+  document.body.append(shell);
+  shell.showModal();
+  const plan = blankOffice("library", "Workshop", { name: "Ground", width: 7, height: 5 });
+  let actions = 0;
+  const unexpected = () => { actions++; };
+  openFurniture(shell, plan, plan.floors[0], { x: 1, y: 1 }, { accept: unexpected, aim: unexpected });
+  return () => actions;
 }
 
 // Use real placement styles and inert, fixed-size panel contents.
@@ -251,6 +265,7 @@ function ticTacToe(): ActiveGame {
 
 const result = location.hash === "#pool" ? showGame(pool())
   : location.hash === "#call-bounds" ? callBounds()
+  : location.hash === "#furniture" ? furniture()
   : location.hash === "#call-dock" ? callDock()
   : location.hash === "#preview" ? previewCaption()
   : location.hash === "#pong" ? showGame(pong())

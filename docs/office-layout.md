@@ -292,6 +292,13 @@ applying the stroke. Undo reverses one entire stroke.
 
 - Select an object or choose it in the inspector. **Layers here** selects items
   sharing a tile. The inspector folds into the bottom of a narrow screen.
+  If pieces with the same name start at the same tile, both lists show
+  their size first. For example, `2×3 (1/2) · Rug · 2, 2` is the front
+  one of two matching rugs at X 2, Y 2. The order can change after edits
+  and starts over at each tile. Check **Layers here** for the full origin
+  if a narrow selector cuts off the end. In browsers that match the start
+  of an option as you type, type the width for these entries. Other
+  choices in **Find an object** still start with the name.
 - Drag an object, use **Move on map** then tap a tile, or enter exact zero-based
   coordinates and use **Apply**. The position refers to the top left. A desk
   moves with its recorded seat and matching chair. Moving a room boundary
