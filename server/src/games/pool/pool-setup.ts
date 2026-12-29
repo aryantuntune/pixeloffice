@@ -19,12 +19,8 @@ export function kindForId(id: number): PoolBallKind {
 }
 
 /**
- * Build the standard triangle rack at the foot spot plus the cue ball on the
- * head spot. The triangle has the 8-ball in the center (3rd row middle) and
- * solids/stripes interleaved deterministically (no randomness).
- *
- * Layout in table units: the long axis is x. The head spot (cue) sits at 1/4 W,
- * the rack apex at 3/4 W, opening toward +x.
+ * Build the deterministic rack for a casual game. The cue starts a quarter
+ * of the way along the table and the triangle opens toward +x.
  */
 export function rackBalls(): PoolBall[] {
   const balls: PoolBall[] = [];
@@ -38,9 +34,14 @@ export function rackBalls(): PoolBall[] {
   const gap = POOL_BALL_R * 2.02;
   const apexX = POOL_TABLE_W * 0.7;
 
-  // Deterministic ball order per row (8 fixed at center of row 3). Solids first
-  // then stripes for the remaining slots — a legal, balanced rack.
-  const order = [1, 9, 2, 8, 10, 3, 11, 4, 12, 13, 5, 14, 6, 15, 7];
+  // Center the eight in row three and put opposite groups at the rear corners.
+  const order = [
+    1,
+    9, 2,
+    10, 8, 3,
+    11, 4, 12, 13,
+    5, 14, 6, 7, 15,
+  ];
   let idx = 0;
   for (let row = 0; row < 5; row++) {
     const count = row + 1;
