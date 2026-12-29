@@ -613,6 +613,10 @@ spacing tests both transitions while the dock stays the same size.
 The call layout check uses inert buttons and the real positioning code. It checks
 the Leave outline, all three buttons and a separate drag on the resize
 handle. It does not create a call or request a device.
+The pending invitation check enlarges the type inside a fixed video dock.
+It checks the full list, the count, the shorter “2 ringing” label and the
+Names button when even one line would clip. It opens and scrolls the list,
+then verifies that more space restores the names and removes the scroll stop.
 
 The compact check dismisses the walking warning and holds a press on Chat
 while a long invitation arrives. It checks that Chat, Map, the eye and Settings
