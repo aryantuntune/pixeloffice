@@ -3,6 +3,7 @@ import { createServer } from "node:http";
 import { once } from "node:events";
 import { fileURLToPath } from "node:url";
 import { chromium, webkit } from "playwright";
+import { checkRinging } from "./ringing.mjs";
 import { build } from "vite";
 import { checkCallDock, checkFloor, checkCallBounds, checkPong, checkPool, checkPreview, checkTicTacToe } from "./controls.mjs";
 
@@ -68,6 +69,7 @@ async function run(browser, viewport, check, action) {
     });
     const fixtureId = check === checkCallBounds ? "call-bounds"
       : check === checkCallDock ? "call-dock"
+      : check === checkRinging ? "ringing"
       : check === checkPong ? "pong"
       : check === checkPreview ? "preview"
       : check === checkPool ? "pool" : check === checkTicTacToe ? "tic-tac-toe" : "floors";
@@ -91,6 +93,7 @@ try {
     try {
       for (const [check, action, sizes] of [
         [checkCallDock, "Call dock", [[320, 568], [390, 844], [740, 360], [1280, 720]]],
+        [checkRinging, "Pending video invitations", [[304, 152]]],
         [checkFloor, "Add floor", [[1440, 900], [390, 844]]],
         [checkFloor, "New office", [[1440, 900], [390, 844]]],
         [checkCallBounds, "Call bounds", [[520, 480]]],

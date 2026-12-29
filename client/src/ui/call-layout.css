@@ -124,6 +124,63 @@
 .call-surfaces .call-controls { position: sticky; bottom: 0; }
 .call-surfaces .call-btn { min-width: 0; overflow-wrap: anywhere; }
 
+/* A single expand button still owns theater mode. The count is plain text. */
+.call-ringing-count, .call-ringing-cue { display: none; }
+.call-panel-header:has(.call-ringing-count:not(:empty)) .call-panel-header-left {
+  position: relative;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  /* A focus outline on the adjacent button reaches four pixels inward. */
+  margin-inline-end: 5px;
+}
+.call-panel-header:is([data-ringing="summary"], [data-ringing="count"]) .call-pending,
+.call-panel-header[data-ringing="count"] .call-panel-title {
+  /* Keep ResizeObserver aware of type changes while the text is tucked
+     away. The hidden line has no painted bounds for caption placement. */
+  position: absolute;
+  inset-inline: 0;
+  bottom: 0;
+  visibility: hidden;
+  transition: none;
+  scale: 0;
+}
+.call-panel-header:is([data-ringing="summary"], [data-ringing="count"]) .call-ringing-count {
+  display: block;
+  color: var(--c-text-muted);
+  font-size: 12px;
+}
+.call-panel-header:is([data-ringing="summary"], [data-ringing="count"]) .call-panel-tool-btn:last-child {
+  flex-direction: column;
+  gap: 1px;
+  line-height: 1;
+  color: white;
+}
+.call-panel-header:is([data-ringing="summary"], [data-ringing="count"]) .call-panel-tool-btn:last-child::after {
+  content: "List";
+  font-size: 10px;
+}
+.call-panel-header[data-ringing="list"] .call-panel-header-left {
+  flex: 1 1 auto;
+  margin-inline-end: 0;
+  max-height: var(--ringing-space);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  touch-action: pan-y;
+  cursor: auto;
+}
+.call-panel-header[data-ringing="list"] .call-panel-header-left > * { flex: none; }
+.call-panel-header-left[tabindex]:focus-visible { outline: 2px solid white; outline-offset: 1px; }
+.call-panel-header-left[tabindex] + .call-ringing-cue {
+  display: block;
+  padding-inline: 6px;
+  color: white;
+}
+@container (max-width: 390px) {
+  .call-panel-header:is([data-ringing="summary"], [data-ringing="count"]) .call-panel-tool-btn:last-child::after {
+    content: "Names";
+  }
+}
+
 @container (max-width: 390px) {
   .call-surfaces .call-panel { --call-pad-x: 10px; padding: var(--call-pad-x); }
   .call-surfaces .call-controls { gap: 5px; }

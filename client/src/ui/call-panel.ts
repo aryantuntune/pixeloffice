@@ -352,6 +352,11 @@ export function mountCallPanel(parent: HTMLElement, deps: CallPanelDeps): CallPa
     const info = box(header, "call-panel-header-left");
     const title = box(info, "call-panel-title").appendChild(document.createElement("span"));
     const pending = box(info, "call-pending");
+    pending.id = "call-ringing-names";
+    const count = box(info, "call-ringing-count");
+    const cue = box(header, "call-ringing-cue");
+    cue.setAttribute("aria-hidden", "true");
+    cue.textContent = "↕";
     const actions = box(header, "call-panel-header-actions");
     const video = shown.kind === "video";
     const selfToggle = video ? button(actions, "call-panel-tool-btn", () => {
@@ -387,6 +392,8 @@ export function mountCallPanel(parent: HTMLElement, deps: CallPanelDeps): CallPa
         `${video ? "Video" : "Voice"} call · ${next.participants.length} people`;
       pending.hidden = outgoing || !next.pending.length;
       pending.textContent = pending.hidden ? "" : `Ringing ${next.pending.map(p => p.name).join(", ")}…`;
+      count.textContent = pending.hidden || !video ? "" : next.pending.length === 1
+        ? "Ringing 1 person…" : `Ringing ${next.pending.length} people…`;
       panel.classList.toggle("is-theater", isTheaterMode);
       theater.classList.toggle("is-active", isTheaterMode);
       theater.title = isTheaterMode ? "Restore compact dock" : "Expand theater mode";
