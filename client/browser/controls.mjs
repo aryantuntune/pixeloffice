@@ -75,6 +75,37 @@ function measureGame(dialog, game) {
         getComputedStyle(node).visibility !== "visible") problems.push(name + " clipped or hidden");
   };
   if (dialog.scrollWidth > dialog.clientWidth + 1) problems.push("horizontal scroll");
+  if (game === "pong") {
+    const field = dialog.querySelector(".pong-canvas");
+    const leave = dialog.querySelector(".game-leave-btn");
+    add("field", field);
+    add("leave", leave);
+    add("serve", dialog.querySelector(".pong-serve"));
+    add("keys", dialog.querySelector(".game-turn-info"));
+    const r = boxes.field, w = r.right - r.left, h = r.bottom - r.top;
+    if (field.width !== 600 || field.height !== 400 || Math.abs(w - 1.5 * h) > 1) problems.push("court ratio");
+    if (innerWidth >= 1280 && w < 599) problems.push("court did not recover its full width");
+    if (boxes.serve.left < r.left || boxes.serve.right > r.right || boxes.serve.top < r.top ||
+        boxes.serve.bottom > r.bottom) problems.push("countdown outside court");
+    if (dialog.scrollHeight > dialog.clientHeight + 1) problems.push("vertical scroll during rally");
+    const s = getComputedStyle(leave), line = parseFloat(s.outlineWidth);
+    if (!leave.matches(":focus-visible") || !line || s.outlineStyle === "none" ||
+        !fits(boxes.leave, Math.max(0, line + parseFloat(s.outlineOffset)))) problems.push("Leave focus");
+    const { left, right, top, bottom } = boxes.leave;
+    for (const x of [left + 6, (left + right) / 2, right - 6]) {
+      for (const y of [top + 6, (top + bottom) / 2, bottom - 6]) {
+        if (!leave.contains(document.elementFromPoint(x, y))) problems.push("blocked Leave");
+      }
+    }
+    for (const [i, badge] of dialog.querySelectorAll(".game-player-badge").entries()) {
+      add("side" + i, badge.querySelector(".pong-side"));
+      add("name" + i, badge.querySelector(".pong-name"));
+      add("score" + i, badge.querySelector(".game-score"));
+    }
+    // The countdown is intentionally drawn over the court.
+    separate("field", "keys", "leave", "side0", "name0", "score0", "side1", "name1", "score1");
+    return { problems, boxes };
+  }
   if (game === "tic-tac-toe") {
     for (const name of ["header", "leave-btn", "scoreboard", "turn-info"]) {
       add(name, dialog.querySelector(".game-" + name));
@@ -156,6 +187,60 @@ function waitForLayout(page) {
     a.effect.getTiming().iterations !== Infinity));
 }
 
+export async function checkCallDock(page) {
+  const panel = page.locator(".call-panel");
+  const leave = panel.getByRole("button", { name: /Leave/ });
+  const grip = panel.locator(".call-resize-handle");
+  await waitForLayout(page);
+  await leave.focus();
+  await page.keyboard.press("Shift+Tab");
+  await page.keyboard.press("Tab");
+  const report = await panel.evaluate(dock => {
+    const end = dock.querySelector(".call-btn-hangup");
+    const handle = dock.querySelector(".call-resize-handle");
+    const b = end.getBoundingClientRect(), g = handle.getBoundingClientRect(), p = dock.getBoundingClientRect();
+    const s = getComputedStyle(end);
+    const ring = parseFloat(s.outlineWidth) + parseFloat(s.outlineOffset);
+    const problems = [];
+    if (!end.matches(":focus-visible") || s.outlineStyle === "none" || !ring ||
+        b.right + ring > p.right || b.bottom + ring > p.bottom ||
+        Math.max(g.left - b.right, g.top - b.bottom) < ring) problems.push("Leave outline");
+    if (g.width !== 14 || g.height !== 14 ||
+        document.elementFromPoint(g.left + g.width / 2, g.top + g.height / 2) !== handle) problems.push("grip");
+    // Test the painted hit stack, including the rounded corner of Leave.
+    for (let y = g.top; y < g.bottom; y++) for (let x = g.left; x < g.right; x++) {
+      const stack = document.elementsFromPoint(x, y);
+      if (stack.includes(end) && stack.includes(handle)) problems.push("overlap");
+    }
+    let hits = 0;
+    for (const button of dock.querySelectorAll("button")) {
+      const r = button.getBoundingClientRect();
+      for (const x of [r.left + 5, r.left + r.width / 2, r.right - 5]) {
+        for (const y of [r.top + 5, r.top + r.height / 2, r.bottom - 5]) {
+          if (button.contains(document.elementFromPoint(x, y))) hits++;
+        }
+      }
+    }
+    return { problems: [...new Set(problems)], hits, x: b.right - 5, y: b.bottom - 5 };
+  });
+  assert.deepEqual(report.problems, []);
+  assert.equal(report.hits, 27);
+  assert.deepEqual(await result(page), []);
+  await page.mouse.click(report.x, report.y);
+  assert.deepEqual(await result(page), ["✖ Leave"]);
+
+  // The narrowest case is already at both width limits.
+  if (page.viewportSize().width === 320) return "27 hits, full Leave outline, one callback at minimum width";
+  const start = await grip.boundingBox(), width = (await panel.boundingBox()).width;
+  await page.mouse.move(start.x + start.width / 2, start.y + start.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(start.x + 31, start.y + 7);
+  await page.mouse.up();
+  await page.waitForFunction(w => document.querySelector(".call-panel").getBoundingClientRect().width > w, width);
+  assert.deepEqual(await result(page), ["✖ Leave"]);
+  return "27 hits, full Leave outline, one callback, independent resize";
+}
+
 export async function checkTicTacToe(page) {
   const dialog = page.locator(".game-dialog[open]");
   await dialog.getByRole("button", { name: "Leave game" }).focus();
@@ -188,4 +273,25 @@ export async function checkPool(page) {
   }
   assert.deepEqual(await result(page), { commands: 0, unchanged: true });
   return report.join(" / ");
+}
+
+export async function checkPong(page) {
+  const dialog = page.locator(".game-dialog[open]");
+  await dialog.getByRole("button", { name: "Leave game" }).focus();
+  await waitForLayout(page);
+  assert.deepEqual(await dialog.locator(".pong-side").allTextContents(), ["Left", "Right · You"]);
+  assert.deepEqual(await dialog.locator(".game-score").allTextContents(), ["2", "1"]);
+  assert.equal(await dialog.locator(".pong-serve").innerText(), "Serve in 1…");
+  // One open dialog throughout, including the return to desktop.
+  const sizes = [[1280, 720], [1024, 640], [844, 390], [667, 375], [568, 320],
+    [390, 844], [320, 568], [320, 240], [1440, 900]];
+  for (const [width, height] of sizes) {
+    await page.setViewportSize({ width, height });
+    // Let WebKit apply the new dynamic viewport units before measuring.
+    await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
+    const { problems, boxes } = await dialog.evaluate(measureGame, "pong");
+    assert(!problems.length, width + "x" + height + " " + problems.join(", ") + " " + JSON.stringify(boxes));
+    assert.deepEqual(await result(page), { commands: 0, unchanged: true });
+  }
+  return "9 sizes, full 3:2 court, distinct scores, Leave focus and 81 hits";
 }
