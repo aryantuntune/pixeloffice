@@ -1,6 +1,8 @@
 import { boundedCallRect, compactCallSpace, fitCallCard } from "../call-placement";
 import { intersectRect, rectHeight, rectWidth, type PlayRect } from "../office-viewport";
 import { visualRect } from "./compact-viewport";
+import { fitSelfPreview } from "./call-preview";
+import { stationHintLayout } from "./station-hint";
 import "./call-layout.css";
 
 /** A session owns one placement surface. All children keep their media, focus
@@ -13,11 +15,13 @@ export function mountCallLayout(hud: HTMLElement, dock: HTMLElement, inbox: HTML
   dock.tabIndex = -1;
   surface.append(dock, inbox);
   hud.appendChild(surface);
+  const hint = stationHintLayout(hud);
   let profile: HTMLElement | null = null;
   let position: { left: number; top: number } | undefined;
   let gesture: { id: number; move(event: PointerEvent): void } | undefined;
   let frame = 0;
   let destroyed = false;
+  let previewParts: Element[] = [];
 
   function place(el: HTMLElement, rect: PlayRect, bounds: PlayRect) {
     el.style.setProperty("--panel-x", rect.left - bounds.left + "px");
@@ -45,6 +49,17 @@ export function mountCallLayout(hud: HTMLElement, dock: HTMLElement, inbox: HTML
     if (profile && cardTop) profile.scrollTop = cardTop;
     if (inboxTop) inbox.scrollTop = inboxTop;
     revealFocus();
+    fitSelfPreview(dock);
+    // A change in type size or spacing can close or reopen the pocket
+    // without resizing the dock. Keep observing the same caption as it moves.
+    const parts = Array.from(dock.querySelectorAll(
+      ".call-panel-title > span, .call-panel-header-actions, .call-panel-header > .call-tile-name, " +
+      ".call-tiles.is-1on1, .call-tile-self .call-tile-name",
+    ));
+    for (const el of previewParts) if (!parts.includes(el)) observer?.unobserve(el);
+    for (const el of parts) if (!previewParts.includes(el)) observer?.observe(el);
+    previewParts = parts;
+    hint.fit(dock, inbox, surface.classList.contains("profile-open"));
   }
 
   function revealFocus() {
@@ -225,6 +240,10 @@ export function mountCallLayout(hud: HTMLElement, dock: HTMLElement, inbox: HTML
   }, { signal });
   const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(schedule);
   for (const el of [surface, dock, inbox]) observer?.observe(el);
+  // Swapping a picture for its fallback can leave the dock exactly the
+  // same size. Refit its caption on visibility changes as well as resize.
+  const visibility = new MutationObserver(schedule);
+  visibility.observe(dock, { subtree: true, attributes: true, attributeFilter: ["hidden"] });
   const viewport = window.visualViewport;
   viewport?.addEventListener("resize", schedule, { signal });
   viewport?.addEventListener("scroll", schedule, { signal });
@@ -238,6 +257,8 @@ export function mountCallLayout(hud: HTMLElement, dock: HTMLElement, inbox: HTML
       cancelGesture();
       if (frame) window.cancelAnimationFrame(frame);
       observer?.disconnect();
+      visibility.disconnect();
+      hint.reset();
       limitTeam();
       surface.remove();
     },

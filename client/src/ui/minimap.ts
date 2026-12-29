@@ -2,6 +2,7 @@ import { PRESENCE_META, type AreaType } from "@pixeloffice/shared";
 import type { DisplayFloor } from "../floor-display";
 import { markers, minimapCollapsed, minimapFrame, minimapPreference, nearestMarker, type Marker, type MinimapFrame } from "../minimap-view";
 import type { Store } from "./state";
+import { hudRows } from "./hud-rows";
 
 const COLLAPSE_KEY = "pixeloffice.minimap.collapsed";
 
@@ -67,7 +68,7 @@ export function mountMinimap(parent: HTMLElement, store: Store, cb: MinimapCallb
   const background = document.createElement("canvas");
   const base = background.getContext("2d");
   wrap.append(toggle, canvas);
-  parent.appendChild(wrap);
+  hudRows(parent).append(wrap);
 
   let preference = readCollapsed();
   let deferred = false;
