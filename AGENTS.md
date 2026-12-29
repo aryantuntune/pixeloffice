@@ -274,6 +274,5 @@ worked examples and the planned roadmap. The full env matrix lives in
   protocol is the contract between both sides.
 - **No business logic in Phaser scenes or UI components**; keep integrations behind
   adapters; respect the human-agency and no-surveillance rules in every feature.
-- **Commit author must be `Aryan Tuntune <115869835+aryantuntune@users.noreply.github.com>`.**
   Never commit as `anil@kalvium.com`. The canonical repo is `aryantuntune/pixeloffice`.
 - **Don't add binary assets** — the client generates all textures at runtime on canvas.

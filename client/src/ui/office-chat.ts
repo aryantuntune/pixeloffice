@@ -1,4 +1,5 @@
 import { setPausedViewport } from "./compact-viewport";
+import { hudRows } from "./hud-rows";
 
 // Keep one input for the continuing login, independent of the room and game.
 // There is no persistent storage, queue or automatic retry.
@@ -41,7 +42,7 @@ export function mountOfficeChat(root: HTMLElement, focus: (active: boolean) => v
   status.setAttribute("role", "status");
   status.setAttribute("aria-atomic", "true");
   bar.append(notice, status);
-  root.append(bar);
+  hudRows(root).append(bar);
 
   let owner: { connection: object; account: string | null } | undefined;
   let input: HTMLInputElement | undefined;
