@@ -845,6 +845,7 @@ async function clickLeaveCorner(page, panel) {
   });
   assert.deepEqual(report.problems, []);
   assert.equal(report.hits, 27);
+  assert.deepEqual(await result(page), []);
   await page.mouse.click(report.x, report.y);
   assert.deepEqual(await result(page), ["✖ Leave"]);
 }
