@@ -34,6 +34,22 @@ function open() {
   return { dialog, parent, search, item, change, actions };
 }
 
+it("shows one neutrally named card and explains where Tic-Tac-Toe is available without placing it", () => {
+  const { search, dialog, actions } = open();
+  search.value = "noughts and crosses";
+  search.dispatchEvent(new Event("input", { bubbles: true }));
+  const choices = dialog.querySelectorAll<HTMLButtonElement>(".ms-shelf button");
+  expect(choices).toHaveLength(1);
+  expect(choices[0].getAttribute("aria-label")).toBe("Board-game table");
+  expect(choices[0].querySelector("strong")?.textContent).toBe("Board-game table");
+  choices[0].click();
+  expect(dialog.querySelector(".ms-sample strong")?.textContent).toBe("Board-game table");
+  expect(dialog.querySelector(".ms-placement-fields")?.textContent)
+    .toContain("Tic-Tac-Toe at supported stations; furniture elsewhere.");
+  expect(actions.aim).not.toHaveBeenCalled();
+  expect(actions.accept).not.toHaveBeenCalled();
+});
+
 function key(target: Element, init: KeyboardEventInit, prevented = false) {
   const event = new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true, ...init });
   if (prevented) event.preventDefault();
