@@ -81,10 +81,14 @@ describe("meeting audience", () => {
   });
 
   it("reports calendar creation, known omissions and uncertainty without claiming delivery", () => {
-    expect(meetingConfirmation({ calendar: { status: "office-only" } })).toMatch(/office only/);
-    expect(meetingConfirmation({ calendar: { status: "created", requestedAddresses: 3, omitted: 2 } }))
+    const meeting = { id: "m", title: "Team", roomName: "", participantIds: [], startTime: 1, endTime: 2 };
+    const local = { meeting, source: "mock" as const };
+    expect(meetingConfirmation({})).not.toContain("Scheduled");
+    expect(meetingConfirmation({ calendar: { status: "office-only" } })).not.toContain("Scheduled");
+    expect(meetingConfirmation({ ...local, calendar: { status: "office-only" } })).toMatch(/office only/);
+    expect(meetingConfirmation({ meeting, source: "google", calendar: { status: "created", requestedAddresses: 3, omitted: 2 } }))
       .toMatch(/3 guest addresses.*2 people.*unconfirmed/);
-    expect(meetingConfirmation({ calendar: { status: "unconfirmed" } })).toMatch(/before retrying/);
-    expect(meetingConfirmation({ source: "mock" })).toMatch(/before retrying/);
+    expect(meetingConfirmation({ ...local, calendar: { status: "unconfirmed" } })).toMatch(/before retrying/);
+    expect(meetingConfirmation(local)).toMatch(/before retrying/);
   });
 });

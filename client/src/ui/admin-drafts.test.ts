@@ -1,21 +1,36 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { PresenceState } from "@pixeloffice/shared";
 import { createAdmin } from "./admin";
 import { Store } from "./state";
 
 afterEach(() => {
   document.body.replaceChildren();
   vi.unstubAllGlobals();
+  vi.useRealTimers();
 });
 
+function created(type: string, minutes: number) {
+  return Response.json({ event: {
+    id: "coffee", title: "event", type, areaName: "Coffee Area", participantIds: [],
+    startTime: 1000, endTime: 1000 + minutes * 60_000,
+  } }, { status: 201 });
+}
+
 function consoleView() {
-  const request = vi.fn<typeof fetch>().mockImplementation(async () => Response.json({ rooms: [], users: [] }));
+  const request = vi.fn<typeof fetch>().mockImplementation(async () => Response.json({
+    rooms: [{ roomName: "Library", roomFloorId: "one", floorName: "First", floorIndex: 1, seats: 3 }],
+    users: [{ userId: "guest", name: "Ada" }],
+  }));
   const interrupted = vi.fn();
   vi.stubGlobal("fetch", request);
   const parent = document.createElement("div");
   document.body.append(parent);
+  const store = new Store("fixture");
+  store.upsertPlayer({ sessionId: "fixture", userId: "me", name: "Local", department: "Design", avatarId: "ruby",
+    dir: "up", x: 3, y: 4, presence: PresenceState.AVAILABLE, source: "SYSTEM" });
   const admin = createAdmin(parent, {
-    manage: true, store: new Store("fixture"), base: "https://office.example.invalid", token: null,
+    manage: true, store, base: "https://office.example.invalid", token: null,
     isCurrent: () => true, onOpenChange() {}, onInterrupted: interrupted,
   });
   const modal = parent.querySelector("dialog")!;
@@ -142,7 +157,8 @@ describe("unsent fields in one open console", () => {
     view.message().value = "announcement";
     view.tab("Events");
     view.tab(name);
-    view.request.mockResolvedValueOnce(Response.json({ ok: true, partial: true }, { status: 202 }));
+    view.request.mockResolvedValueOnce(name === "Events" ? created("COFFEE_BREAK", 15) :
+      Response.json({ ok: true, partial: true }, { status: 202 }));
     view.submit();
     await vi.waitFor(() => expect(view.status()).toMatch(/created|partially accepted/));
     view.modal.querySelector<HTMLButtonElement>(".admin-refresh")!.click();
@@ -163,7 +179,7 @@ describe("unsent fields in one open console", () => {
     title.value = "event";
     type.value = "TEA_BREAK";
     duration.value = "30";
-    view.request.mockResolvedValueOnce(Response.json({ ok: true }));
+    view.request.mockResolvedValueOnce(created("TEA_BREAK", 30));
     view.submit();
     await vi.waitFor(() => expect(view.status()).toBe("Event created."));
     title.value = "late";
@@ -216,6 +232,152 @@ describe("unsent fields in one open console", () => {
     view.tab("Events");
     expect(view.event().title.value).toBe("fresh");
     expect(view.request).toHaveBeenCalledTimes(1);
+    view.destroy();
+  });
+});
+
+describe("unconfirmed scheduling in one open console", () => {
+  it.each(["Events", "Meetings"])("keeps the established server default for a cleared %s duration", async tab => {
+    vi.useFakeTimers();
+    const view = consoleView();
+    view.tab(tab);
+    await vi.advanceTimersByTimeAsync(0);
+    if (tab === "Meetings") {
+      const audience = view.modal.querySelector<HTMLSelectElement>(".admin-participants select")!;
+      audience.value = "self";
+      audience.dispatchEvent(new Event("change"));
+    }
+    view.event().title.value = "event";
+    view.event().duration.value = "";
+    expect(view.event().duration.validity.valid).toBe(true);
+    view.request.mockImplementationOnce(async (_url, options) => {
+      if (tab === "Events") return created("COFFEE_BREAK", 15);
+      const { title, participantIds, startTime: date } = JSON.parse(String(options?.body));
+      const startTime = Date.parse(date);
+      return Response.json({ meeting: { id: "m", title, participantIds, roomName: "Library",
+        startTime, endTime: startTime + 30 * 60_000 }, source: "mock", calendar: { status: "office-only" } }, { status: 201 });
+    });
+    view.submit();
+    await vi.advanceTimersByTimeAsync(0);
+    const posts = view.request.mock.calls.filter(([, options]) => options?.method === "POST");
+    expect(posts).toHaveLength(1);
+    expect(JSON.parse(String(posts[0][1]?.body)).durationMinutes).toBe(0);
+    expect(view.status()).toMatch(tab === "Events" ? /Event created/ : /Scheduled in the office only/);
+    view.destroy();
+  });
+
+  it.each(["malformed", "lost", "server"])("freezes the exact event after a %s receipt until an explicit new intent", async kind => {
+    const view = consoleView();
+    const { title, type, duration } = view.event();
+    type.value = "TEA_BREAK";
+    title.value = "  開発 ☕  ";
+    duration.value = "007";
+    if (kind === "lost") view.request.mockRejectedValueOnce(new Error("lost"));
+    else view.request.mockResolvedValueOnce(Response.json({}, { status: kind === "server" ? 503 : 201 }));
+    view.submit();
+    await vi.waitFor(() => expect(view.status()).toMatch(/confirmation for this event.*duplicate/));
+    const status = view.modal.querySelector("#admin-outcome")!;
+    expect(document.activeElement).toBe(status);
+    const fresh = view.modal.querySelector<HTMLButtonElement>(".admin-form > .admin-refresh")!;
+    expect(fresh.getAttribute("aria-describedby")).toBe(status.id);
+    expect(fresh.textContent).toBe("Start a new event");
+    view.submit();
+    view.tab("Users");
+    fresh.click();
+    expect(view.modal.querySelector("form")).toBeNull();
+    view.tab("Events");
+    expect([view.event().title.value, view.event().type.value, view.event().duration.value])
+      .toEqual(["  開発 ☕  ", "TEA_BREAK", "007"]);
+    expect(title.matches(":disabled")).toBe(true);
+    expect(document.activeElement).toBe(status);
+    view.submit();
+    fresh.click();
+    expect(document.activeElement).toBe(view.event().type);
+    expect(view.event().title.value).toBe("");
+    view.event().title.value = "new work";
+    fresh.click();
+    expect(view.event().title.value).toBe("new work");
+    expect(view.request.mock.calls.filter(([, init]) => init?.method === "POST")).toHaveLength(1);
+    view.destroy();
+  });
+
+  it("keeps a meeting editable on a participant timeout and read-only after a lost write, ignoring the late receipt", async () => {
+    vi.useFakeTimers();
+    const view = consoleView();
+    view.tab("Meetings");
+    await vi.advanceTimersByTimeAsync(0);
+    const { title, type: room, duration } = view.event();
+    title.value = "  Review  ";
+    duration.value = "017";
+    room.value = "0";
+    room.dispatchEvent(new Event("change"));
+    const date = view.modal.querySelector<HTMLInputElement>('input[type="date"]')!;
+    const time = view.modal.querySelector<HTMLInputElement>('input[type="time"]')!;
+    const choice = view.modal.querySelector<HTMLInputElement>(".admin-check input")!;
+    choice.click();
+    const fields = () => [title.value, duration.value, date.value, time.value, room.value, choice.checked];
+    const original = fields();
+    const status = view.modal.querySelector<HTMLElement>("#admin-outcome")!;
+    const posts = () => view.request.mock.calls.filter(([, init]) => init?.method === "POST");
+    view.request.mockReturnValueOnce(new Promise(() => {}));
+    view.submit();
+    view.submit();
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(status.textContent).toContain("participant list");
+    expect(posts()).toHaveLength(0);
+    expect(fields()).toEqual(original);
+    expect(title.matches(":enabled")).toBe(true);
+    let finish!: (response: Response) => void;
+    view.request.mockResolvedValueOnce(Response.json({ users: [{ userId: "guest", name: "Ada" }] }))
+      .mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+    view.submit();
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(posts()).toHaveLength(1);
+    expect(status.textContent).toMatch(/Meeting unconfirmed.*duplicate/);
+    expect(title.matches(":disabled")).toBe(true);
+    expect(view.modal.querySelector(".admin-room-selection")!.textContent).toContain("Library");
+    expect(fields()).toEqual(original);
+    view.tab("Events");
+    view.tab("Meetings");
+    expect(document.activeElement).toBe(status);
+    expect(fields()).toEqual(original);
+    view.submit();
+    view.modal.querySelector<HTMLButtonElement>(".admin-form > .admin-refresh")!.click();
+    const next = view.event().title;
+    expect(next.value).toBe("");
+    expect(document.activeElement).toBe(next);
+    next.value = "Current work";
+    const submitted = JSON.parse(String(posts()[0][1]?.body));
+    const startTime = Date.parse(submitted.startTime);
+    finish(Response.json({ meeting: { ...submitted, id: "late", startTime, endTime: startTime + 17 * 60_000 },
+      source: "mock", calendar: { status: "office-only" } }, { status: 201 }));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(next.value).toBe("Current work");
+    expect(view.modal.textContent).not.toContain("Scheduled");
+    expect(posts()).toHaveLength(1);
+    expect(view.interrupted).not.toHaveBeenCalled();
+    view.destroy();
+  });
+
+  it.each(["close", "native"])("retires a restored submission on %s close and cannot reuse its detached control", async kind => {
+    const view = consoleView();
+    view.event().title.value = "Discard";
+    view.request.mockResolvedValueOnce(Response.json({}, { status: 201 }));
+    view.submit();
+    await vi.waitFor(() => expect(view.status()).toMatch(/confirmation for this event/));
+    const old = view.modal.querySelector<HTMLButtonElement>(".admin-form > .admin-refresh")!;
+    view.tab("Broadcast");
+    view.tab("Events");
+    if (kind === "native") view.modal.close();
+    else view.modal.querySelector<HTMLButtonElement>(".admin-close")!.click();
+    view.open();
+    view.modal.dispatchEvent(new Event("close"));
+    const current = view.event().title;
+    expect(current.value).toBe("");
+    current.value = "Next session";
+    old.click();
+    expect(view.event().title).toBe(current);
+    expect(view.request).toHaveBeenCalledOnce();
     view.destroy();
   });
 });

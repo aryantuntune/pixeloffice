@@ -2,6 +2,7 @@ import {
   validParticipantId, type MeetingRecipients, type MeetingScheduleResult,
 } from "@pixeloffice/shared";
 import { onFloor } from "./floor-display";
+import { isMeetingReceipt, UNCONFIRMED_MEETING } from "./scheduling-receipt";
 import type { UiState } from "./ui/state";
 
 export interface Invitee {
@@ -92,6 +93,7 @@ export class MeetingAudience {
 }
 
 export function meetingConfirmation(result: Partial<MeetingScheduleResult>) {
+  if (!isMeetingReceipt(result)) return UNCONFIRMED_MEETING;
   const { calendar } = result;
   if (calendar?.status === "office-only") return "Scheduled in the office only. No Google event was requested.";
   if (calendar?.status === "created") {
