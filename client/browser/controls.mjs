@@ -2,6 +2,23 @@ import assert from "node:assert/strict";
 
 const result = page => page.evaluate(() => window.result());
 
+export async function checkCallBounds(page) {
+  for (const mode of ["normal", "system", "office"]) {
+    await page.emulateMedia({ reducedMotion: mode === "system" ? "reduce" : "no-preference" });
+    await page.evaluate(reduce => document.body.classList.toggle("reduced-motion", reduce), mode === "office");
+    const r = await result(page);
+    assert.deepEqual(r.natural, [390, 139], mode + " natural size");
+    assert.deepEqual(r.limited, [304, 59, 139], mode + " same-frame scrollport");
+    assert.deepEqual(r.short, [390, 139, 139], mode + " short content should not stretch");
+    assert.deepEqual(r.multiple.slice(0, 2), [390, 380], mode + " absolute caps");
+    assert(r.multiple[2] > r.multiple[1], mode + " additional cards remain scrollable");
+    assert.deepEqual(r.empty, [0, 0, 0], mode + " empty inbox must not reserve space");
+    assert.deepEqual(r.moved, [r.origin[0] + 100, r.origin[1] + 40], mode + " same-frame dock position");
+    assert.deepEqual(r.restored, r.origin, mode + " dock returns to its original position");
+  }
+  return "immediate invitation sizes and dock positions with normal, system and office motion preferences";
+}
+
 export async function checkCompactOffice(page) {
   const frame = () => page.evaluate(() => new Promise(done =>
     requestAnimationFrame(() => requestAnimationFrame(() => done()))));

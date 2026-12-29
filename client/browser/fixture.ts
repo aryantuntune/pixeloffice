@@ -4,6 +4,8 @@ import {
 import "../src/styles.css";
 import "../src/atelier.css";
 import "../src/ui/map-studio.css";
+import "../src/ui/call-offers.css";
+import "../src/ui/call-layout.css";
 import { createHud } from "../src/ui/hud";
 import { mountCompactViewport } from "../src/ui/compact-viewport";
 import { mountOfficeChat } from "../src/ui/office-chat";
@@ -45,6 +47,53 @@ function floors() {
   return () => ({
     added, declined, unexpected, ...(proposal && { proposal }), unchanged: JSON.stringify(plan) === original,
   });
+}
+
+// Use real placement styles and inert, fixed-size panel contents.
+function callBounds() {
+  const surface = document.createElement("div");
+  surface.className = "call-surfaces";
+  document.body.append(surface);
+  return () => {
+    const inbox = document.createElement("div");
+    inbox.className = "call-invitations";
+    const card = document.createElement("div");
+    card.style.height = "139px";
+    inbox.append(card);
+    const dock = document.createElement("div");
+    dock.className = "call-root";
+    const panel = document.createElement("div");
+    panel.style.cssText = "width: 300px; height: 120px";
+    dock.append(panel);
+    surface.replaceChildren(dock, inbox);
+
+    // Each style write and geometry read must happen in the same frame.
+    function size(width: number, height: number) {
+      inbox.style.setProperty("--offer-width", width + "px");
+      inbox.style.setProperty("--inbox-height", height + "px");
+      const rect = inbox.getBoundingClientRect();
+      return [rect.width, rect.height, inbox.scrollHeight];
+    }
+    function place(x: number, y: number) {
+      dock.style.setProperty("--panel-x", x + "px");
+      dock.style.setProperty("--panel-y", y + "px");
+      const rect = dock.getBoundingClientRect();
+      return [rect.left, rect.top];
+    }
+    const origin = dock.getBoundingClientRect();
+    const start = inbox.getBoundingClientRect();
+    const moved = place(100, 40);
+    const restored = place(0, 0);
+    const limited = size(304, 59);
+    const short = size(480, 420);
+    inbox.append(card.cloneNode(), card.cloneNode());
+    const multiple = size(480, 420);
+    inbox.replaceChildren();
+    return {
+      origin: [origin.left, origin.top], moved, restored,
+      natural: [start.width, start.height], limited, short, multiple, empty: size(304, 59),
+    };
+  };
 }
 
 function showGame(game: ActiveGame) {
@@ -155,7 +204,8 @@ function compactOffice() {
   return () => ({ actions, locked });
 }
 
-const result = location.hash === "#compact" ? compactOffice()
-  : location.hash === "#pool" ? showGame(pool())
+const result = location.hash === "#pool" ? showGame(pool())
+  : location.hash === "#call-bounds" ? callBounds()
+  : location.hash === "#compact" ? compactOffice()
   : location.hash === "#tic-tac-toe" ? showGame(ticTacToe()) : floors();
 Object.assign(window, { result });

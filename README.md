@@ -554,6 +554,9 @@ loopback port. It uses the compact office, Floor Manager, Tic-Tac-Toe and Pool
 controls with synthetic data.
 Hold Enter through Add floor and New office, then release and press again.
 Only the new press should propose a change. The fixture discards all proposals.
+The call layout check uses inert panels. It measures the invitation scrollport
+and dock in the same frame as each size or position change, with ordinary
+motion and both reduced-motion settings. It never places or answers a call.
 The Tic-Tac-Toe check moves focus to the last square in short landscape and tests
 all nine squares, the focus ring, Leave, scores and turn together.
 The Pool check tabs to Reposition and tests both it and Keep position at nine

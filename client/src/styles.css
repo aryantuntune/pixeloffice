@@ -3529,6 +3529,12 @@ body.office-route #game-root {
   box-shadow: inset 0 3px 6px rgba(0,0,0,0.8);
   transition: background 0.3s ease, box-shadow 0.3s ease;
 }
+/* Keep empty holes distinct without recoloring occupied discs or system colors. */
+@media (forced-colors: none) {
+  .c4-slot:not(.red):not(.yellow) {
+    border-color: #75859a;
+  }
+}
 .c4-slot.red {
   background: linear-gradient(135deg, #ff7e75, #ef6258);
   box-shadow: 0 0 10px rgba(239, 98, 88, 0.6), inset 0 1px 1px rgba(255, 255, 255, 0.25);
