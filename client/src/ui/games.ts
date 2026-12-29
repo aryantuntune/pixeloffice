@@ -1,3 +1,4 @@
+import { paintPoolBallNumber } from "./pool-ball-art";
 import type {
   ActiveGame,
   PongState,
@@ -895,15 +896,7 @@ function mountPoolView(
 
     // Number circle for non-cue balls.
     if (b.kind !== "cue") {
-      ctx.beginPath();
-      ctx.fillStyle = "#f4f1e8";
-      ctx.arc(px, py, r * 0.5, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.fillStyle = "#15181d";
-      ctx.font = `bold ${Math.round(r * 0.62)}px var(--font, sans-serif)`;
-      ctx.textAlign = "center";
-      ctx.textBaseline = "middle";
-      ctx.fillText(String(b.id), px, py + 0.5);
+      paintPoolBallNumber(ctx, px, py, r, b.id);
     }
     // Highlight.
     ctx.beginPath();
