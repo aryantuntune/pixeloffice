@@ -5,7 +5,7 @@ import { createServer } from "node:http";
 import { once } from "node:events";
 import { readFile, writeFile, mkdir } from "node:fs/promises";
 import { gzipSync } from "node:zlib";
-import { resolve } from "node:path";
+import { isAbsolute, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { build } from "vite";
 import { chromium } from "playwright";
@@ -17,6 +17,54 @@ const outputDir=process.env.PIXELOFFICE_STARTER_SCREENSHOTS;
 if(outputDir) await mkdir(outputDir,{recursive:true});
 const sizes=[[1440,900],[1280,720],[390,844]];
 const imagePaths=["/logo.png","/image.png","/pixel-office-golden-hour-og.png","/pixel-office-workplace-map-og.png","/pixel-office-og.png"];
+
+// Rollup uses absolute ids. Only a repository-relative match can identify the
+// shared painter. A dependency can contain an identical trailing file name.
+const sampleModules = new Set([
+  "shared/src/building.ts", "shared/src/map.ts", "shared/src/layout-model.ts",
+  "client/src/starter-office-sample.ts", "client/src/game/avatar-art.ts",
+  "client/src/game/constants.ts", "client/src/game/pixels.ts",
+  "client/src/game/furniture-art.ts", "client/src/game/furniture-plan.ts",
+  "client/src/game/textures.ts", "client/src/game/floor-tiles.ts", "client/src/game/wall-faces.ts",
+  "client/src/studio/redraw.ts", "client/src/studio/floor-raster.ts", "client/src/studio/local-artwork.ts",
+]);
+function checkSampleModules(project, ids) {
+  const repository = resolve(project, "..");
+  const names = ids.map(id => {
+    if (typeof id !== "string" || !isAbsolute(id) || /[\0?#]/.test(id)) return "<unknown module>";
+    const name = relative(repository, id).split(sep).join("/");
+    if (name === ".." || name.startsWith("../") || isAbsolute(name)) return "<outside repository>";
+    return /^[\w@./-]+$/.test(name) ? name : "<unknown module>";
+  });
+  const unexpected = names.filter(name => !sampleModules.has(name));
+  if (unexpected.length) assert.fail("unexpected runtime in sample-only lazy closure — " + unexpected.join(", "));
+  return names;
+}
+
+function expectRequests(requests, expected) {
+  // Compare the raw visits as a multiset. A Set would hide repeated downloads.
+  assert.deepEqual([...requests].sort(), [...expected].sort(), "unexpected public asset requests");
+}
+
+// Keep the negative controls on the exact predicates used for the built app.
+const painter = "client/src/game/avatar-art.ts";
+const local = name => resolve(root, "..", name);
+assert.deepEqual(checkSampleModules(root, [local(painter)]), [painter]);
+for (const [id, diagnostic] of [
+  [local("client/src/game/scene.ts"), "client/src/game/scene.ts"],
+  [local("client/src/ui/profile.ts"), "client/src/ui/profile.ts"],
+  [local("node_modules/mock/" + painter), "node_modules/mock/" + painter],
+  [local("../other/" + painter), "<outside repository>"],
+  ["\0virtual:" + painter, "<unknown module>"],
+  [local(painter) + "?worker", "<unknown module>"],
+  [painter, "<unknown module>"],
+]) {
+  assert.throws(() => checkSampleModules(root, [id]), {
+    message: "unexpected runtime in sample-only lazy closure — " + diagnostic,
+  });
+}
+assert.throws(() => expectRequests(["a", "a", "b"], ["a", "b"]), assert.AssertionError);
+assert.throws(() => expectRequests(["a", "c"], ["a", "b"]), assert.AssertionError);
 
 async function production(project, candidate) {
   const result=await build({ root:project,configFile:resolve(project,"vite.config.ts"),logLevel:"warn",
@@ -37,15 +85,11 @@ async function production(project, candidate) {
   const cssFor=files=>new Set([...files].flatMap(file=>[...(chunks.get(file).viteMetadata?.importedCss??[])]));
   const eagerCss=cssFor(eager);
   assert.equal(cssFor(lazy).size,0);
-  const allowedModules=/\/(?:shared\/src\/(?:building|map|layout-model)|client\/src\/(?:starter-office-sample|game\/(?:constants|pixels|furniture-art|furniture-plan|textures|floor-tiles|wall-faces)|studio\/(?:redraw|floor-raster|local-artwork)))\.ts$/;
-  const lazyModules=[...lazy].flatMap(f=>Object.entries(chunks.get(f).modules)
-    .filter(([,m])=>m.renderedLength>0).map(([id])=>id.replaceAll("\\","/")));
-  if(candidate){
-    assert.ok(lazy.has(sample.fileName),"sample must be genuinely lazy");
-    assert.ok(lazyModules.every(id=>allowedModules.test(id)),"unexpected runtime in sample-only lazy closure");
-  }
+  if(candidate)assert.ok(lazy.has(sample.fileName),"sample must be genuinely lazy");
+  const lazyModules=checkSampleModules(project,[...lazy].flatMap(f=>Object.entries(chunks.get(f).modules)
+    .filter(([,m])=>m.renderedLength>0).map(([id])=>id)));
   const measure=files=>[...files].map(file=>({file,raw:Buffer.byteLength(chunks.get(file).code),gzip:gzipSync(chunks.get(file).code).length}));
-  const graph={eager:measure(eager),lazy:measure(lazy),eagerCss:output.filter(a=>a.type==="asset"&&eagerCss.has(a.fileName)).map(a=>({file:a.fileName,raw:Buffer.byteLength(a.source),gzip:gzipSync(a.source).length})),edges:[...eager,...lazy].map(file=>({file,imports:chunks.get(file).imports,dynamicImports:chunks.get(file).dynamicImports})),lazyModules:lazyModules.map(id=>id.match(/(?:shared|client)\/src\/.*$/)?.[0]??id)};
+  const graph={eager:measure(eager),lazy:measure(lazy),eagerCss:output.filter(a=>a.type==="asset"&&eagerCss.has(a.fileName)).map(a=>({file:a.fileName,raw:Buffer.byteLength(a.source),gzip:gzipSync(a.source).length})),edges:[...eager,...lazy].map(file=>({file,imports:chunks.get(file).imports,dynamicImports:chunks.get(file).dynamicImports})),lazyModules};
   const total=files=>files.reduce((n,f)=>n+f.gzip,0);
   if(candidate)assert.ok(total(graph.lazy)<25*1024,"unexpectedly heavy optional sample");
   const publicResources=new Map();
@@ -56,6 +100,7 @@ async function production(project, candidate) {
     publicResources.set(asset.fileName==="index.html"?"/":"/"+asset.fileName,[mime,asset.type==="chunk"?asset.code:asset.source]);
   }
   for(const path of imagePaths)publicResources.set(path,["image/png",await readFile(resolve(project,"public",path.slice(1)))]);
+  for(const path of ["/privacy","/terms"])publicResources.set(path,publicResources.get("/"));
   const server=createServer((req,res)=>{
     const resource=req.method==="GET"&&publicResources.get(req.url);
     if(!resource)return res.writeHead(404).end();
@@ -63,6 +108,7 @@ async function production(project, candidate) {
   });
   server.listen(0,"127.0.0.1");await once(server,"listening");
   return {server,origin:"http://127.0.0.1:"+server.address().port,publicResources,
+    eager:[...eager,...eagerCss].map(f=>"/"+f),
     lazy:new Set([...lazy].map(f=>"/"+f)),graph,totalEager:total(graph.eager),sample:sample?.fileName};
 }
 
@@ -102,7 +148,18 @@ async function visit(bundle,viewport,mode,variant="normal") {
     });
     const page=await context.newPage();
     page.on("pageerror",e=>errors.push(e.message));
-    await page.goto(bundle.origin+"/",{waitUntil:"domcontentloaded"});
+    const policy=mode==="privacy"||mode==="terms";
+    const path=policy?"/"+mode:"/";
+    await page.goto(bundle.origin+path,{waitUntil:"domcontentloaded"});
+    if(policy){
+      const title=page.locator(".po-policy #policy-title");
+      assert.equal(await title.textContent(),mode==="privacy"?"Privacy Policy":"Terms and Conditions");
+      await settle(page);
+      assert.equal(await page.locator(".po-starter").count(),0);
+      expectRequests(requests,[path,...bundle.eager]);
+      assert.deepEqual(unexpected,[]);assert.deepEqual(errors,[]);
+      return {viewport,mode,requested:[...requests]};
+    }
     await page.locator(".po-hero").waitFor();
     await page.waitForFunction(()=>{const img=document.querySelector(".po-image img");return img?.complete&&img.naturalWidth>0;});
     const prefix=(bundle===baseline?"before":"after")+"-"+viewport.width+"x"+viewport.height+"-"+variant;
@@ -114,7 +171,8 @@ async function visit(bundle,viewport,mode,variant="normal") {
     await page.evaluate(()=>document.querySelector("#studio-note").scrollIntoView({block:"start"}));
     await page.waitForFunction(()=>{const img=document.querySelector(".po-workshop img");return img?.complete&&img.naturalWidth>0;});
     await settle(page);
-    const collapsed=[...new Set(requests)];
+    const collapsed=[...requests];
+    expectRequests(collapsed,[path,...bundle.eager,"/pixel-office-golden-hour-og.png","/pixel-office-workplace-map-og.png"]);
     assert.ok(!collapsed.some(path=>bundle.lazy.has(path)),"collapsed page requested optional art");
     const info=await page.evaluate(()=>({
       scroll:document.body.scrollTop,
@@ -194,24 +252,26 @@ async function visit(bundle,viewport,mode,variant="normal") {
         await page.evaluate(()=>document.querySelector("#studio-note").scrollIntoView({block:"start"}));
         await screenshot(page,prefix+"-complete-workshop");
       }
-      const seenLazy=requests.filter(path=>bundle.lazy.has(path)).length;
-      assert.ok(seenLazy>0);
+      const requested=[...requests];
+      expectRequests(requested,[...collapsed,...bundle.lazy]);
       await summary.press("Enter");await page.locator(".po-starter:not([open])").waitFor();
       await summary.press("Enter");await canvas.waitFor({state:"visible"});
-      assert.equal(requests.filter(path=>bundle.lazy.has(path)).length,seenLazy,"reopening should not request artwork again");
+      await settle(page);
+      expectRequests(requests,requested);
       assert.deepEqual(unexpected,[]);assert.deepEqual(errors,[]);
-      return {viewport,mode,variant,top,info,collapsed,picture,display,requested:[...new Set(requests)]};
+      return {viewport,mode,variant,top,info,collapsed,picture,display,requested,reopened:[...requests]};
     }
     await page.getByText("Starter-office preview unavailable",{exact:true}).waitFor();
     assert.equal(await canvas.count(),0);
     await page.evaluate(()=>document.querySelector(".po-starter").scrollIntoView({block:"start"}));
     await screenshot(page,prefix+"-unavailable");
     assert.deepEqual(unexpected,[]);assert.deepEqual(errors,[]);
-    return {viewport,mode,variant,top,info,collapsed,requested:[...new Set(requests)]};
+    return {viewport,mode,variant,top,info,collapsed,requested:[...requests]};
   }finally{release();await context.close();}
 }
 
 try{
+  for(const route of ["privacy","terms"])observations.push(await visit(candidate,{width:1280,height:720},route));
   for(const [width,height] of sizes){
     const viewport={width,height};
     if(baseline)observations.push(await visit(baseline,viewport,"collapsed"));
