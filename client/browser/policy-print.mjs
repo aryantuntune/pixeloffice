@@ -11,7 +11,8 @@ const { output } = await build({
   root: here, configFile: false, envFile: false, publicDir: false, logLevel: "warn",
   build: { write: false, target: "es2022", cssCodeSplit: false,
     rollupOptions: { input: fileURLToPath(new URL("policy-print.fixture.ts", import.meta.url)),
-      output: { entryFileNames: "policy-print.js", assetFileNames: "policy-print.[ext]" } } },
+      // This offline fixture injects one self-contained script, not a deployed bundle.
+      output: { inlineDynamicImports: true, entryFileNames: "policy-print.js", assetFileNames: "policy-print.[ext]" } } },
 });
 const js = output.find(file => file.fileName === "policy-print.js")?.code;
 const css = output.find(file => file.fileName === "policy-print.css")?.source;

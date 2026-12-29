@@ -1889,7 +1889,6 @@ body.office-route #game-root {
 .profile-overlay .profile-logout { color: #fff; box-shadow: none; }
 .profile-overlay .profile-cancel { background: #39424f; }
 .profile-overlay .profile-logout { background: #7a2f2f; }
-.profile-overlay .login-swatches { gap: 6px; }
 .profile-account {
   font-size: 13px;
   color: var(--text);
@@ -1953,7 +1952,6 @@ body.office-route #game-root {
 #login-root .login-google { background: #e8eef5; color: #152030; }
 #login-root .login-microsoft { background: #293950; color: #fff; }
 #login-root :focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
-#login-root .login-swatches { gap: 6px; }
 @media (max-height: 600px), (max-width: 380px) {
   #login-root .login-card { padding: 20px 16px; }
   #login-root .login-form { gap: 10px; }
@@ -1961,8 +1959,7 @@ body.office-route #game-root {
   #login-root .login-subtitle { margin: 6px 0 14px; }
 }
 @media (prefers-reduced-motion: reduce) {
-  #login-root::before, #login-root::after, #login-root .login-card,
-  #login-root .login-swatch.selected { animation: none; }
+  #login-root::before, #login-root::after, #login-root .login-card { animation: none; }
 }
 
 @keyframes card-rise {
@@ -2034,42 +2031,76 @@ body.office-route #game-root {
   box-shadow: 0 0 0 3px rgba(46, 111, 216, 0.2);
 }
 
+/* Appearance cards: real sprite pixels, stable targets, independent focus/choice. */
 .login-swatches {
-  display: flex;
-  gap: 10px;
-  flex-wrap: wrap;
+  display: grid;
+  gap: 7px;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, max(4.75rem, calc((100% - 14px) / 3))), 1fr));
 }
-
 .login-swatch {
-  width: 36px;
-  height: 36px;
-  border-radius: 9px;
-  border: 2px solid transparent;
+  position: relative;
+  display: grid;
+  justify-items: center;
+  align-content: center;
+  gap: 2px;
+  min-inline-size: 0;
+  min-block-size: 44px;
+  padding: 3px 4px 5px;
+  color: var(--choice-ink, var(--text));
+  background: var(--choice-surface, var(--panel-2));
+  border: 2px solid var(--choice-line, var(--border));
+  border-radius: 6px;
   cursor: pointer;
-  padding: 0;
-  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.35), 0 2px 6px rgba(0, 0, 0, 0.3);
-  transition: transform 0.14s var(--ease), box-shadow 0.15s ease;
+  scroll-margin-block: 6px;
+  font: 600 12px/1.25 var(--po-font);
 }
-
-.login-swatch:hover {
-  transform: translateY(-2px) scale(1.06);
+.login-swatch:hover { border-color: var(--choice-accent, var(--accent)); }
+.login-swatch[aria-pressed="true"] {
+  border-color: var(--choice-accent, var(--accent));
+  background: var(--choice-selected, var(--panel-3));
 }
-.login-swatch:active {
-  transform: translateY(0) scale(0.96);
+.login-swatch:focus-visible, #login-root .login-swatch:focus-visible {
+  outline: 2px dashed currentColor;
+  outline-offset: 2px;
 }
-
-/* Selected swatch pops with a bounce + ring. */
-.login-swatch.selected {
-  border-color: #fff;
-  box-shadow: 0 0 0 2px var(--accent-2), 0 4px 12px rgba(46, 111, 216, 0.4);
-  animation: swatch-bounce 0.4s var(--ease);
+.avatar-choice-preview {
+  display: grid;
+  place-items: center;
+  width: 64px;
+  height: 64px;
 }
-
-@keyframes swatch-bounce {
-  0%   { transform: scale(1); }
-  40%  { transform: scale(1.22) translateY(-3px); }
-  70%  { transform: scale(0.94); }
-  100% { transform: scale(1); }
+.avatar-choice-preview canvas { width: 100%; height: 100%; image-rendering: pixelated; }
+/* Let dark shoes and hair read against the profile editor’s charcoal cards. */
+@media (forced-colors: none) {
+  .profile-overlay .avatar-choice-preview canvas { background: var(--po-line); border-radius: 3px; }
+}
+.avatar-choice-fallback {
+  width: 16px;
+  height: 16px;
+  border: 1px solid currentColor;
+  border-radius: 3px;
+}
+.avatar-choice-name { max-width: 100%; overflow-wrap: anywhere; }
+.avatar-choice-mark {
+  position: absolute;
+  inset-block-start: 3px;
+  inset-inline-end: 3px;
+  display: none;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  color: var(--choice-badge-ink, #14241b);
+  background: var(--choice-accent, var(--accent));
+  border-radius: 3px;
+  font: bold 12px/1 var(--po-font);
+}
+.login-swatch[aria-pressed="true"] .avatar-choice-mark { display: grid; }
+@media (max-height: 500px) {
+  .avatar-choice-preview { width: 32px; height: 32px; }
+}
+@media (forced-colors: active) {
+  .login-swatch[aria-pressed="true"] { border-color: ButtonText; }
+  .login-swatch .avatar-choice-mark { background: ButtonFace; color: ButtonText; border: 1px solid ButtonText; }
 }
 
 .login-error {
