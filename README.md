@@ -570,12 +570,19 @@ failure or any failed case exits nonzero. The job has a 15-minute limit.
 Keep screenshots and independent behavior review separate from this result.
 
 The runner builds a small in-memory Vite fixture and serves it on an ephemeral
-loopback port. It uses real Floor Manager, Tic-Tac-Toe, Pong and Pool controls with synthetic data.
+loopback port. It uses the compact office, Floor Manager, Tic-Tac-Toe, Pong
+and Pool controls with synthetic data.
 Hold Enter through Add floor and New office, then release and press again.
 Only the new press should propose a change. The fixture discards all proposals.
 The call layout check uses inert panels. It measures the invitation scrollport
 and dock in the same frame as each size or position change, with ordinary
 motion and both reduced-motion settings. It never places or answers a call.
+The furniture checks cover all 23 shelf cards at ordinary and increased
+text spacing. **Furniture layers** opens an isolated working plan on
+desktop and phone. It selects one of two identical rugs, checks a rejected
+overlap, then moves, undoes and deletes a rug. The picker and **Layers here**
+must agree after each edit. A local fixture supplies one synthetic plan.
+No draft is saved or published.
 The Tic-Tac-Toe check moves focus to the last square in short landscape and tests
 all nine squares, the focus ring, Leave, scores and turn together.
 The Pong check resizes one open game through nine viewports down to 320 × 240
@@ -596,10 +603,61 @@ The call layout check uses inert buttons and the real positioning code. It check
 the Leave outline, all three buttons and a separate drag on the resize
 handle. It does not create a call or request a device.
 
+The compact check dismisses the walking warning and holds a press on Chat
+while a long invitation arrives. It checks that Chat, Map, the eye and Settings
+stay in place as the invitation changes, then tabs both ways through 16
+controls with a short invitation open. It expands and collapses Map, checking
+the full picture for other controls, room for a complete Chat row, the focus
+gap beside the launchers and the unsent selection. It never joins a meeting
+or opens an external link.
+
+The paused chat check keeps the original field in the shared HUD row while
+the other controls disappear. It checks the ordinary and delayed notices,
+cancelled reload, a local copy request, explicit send after recovery and
+private drafts. These callbacks are inert. The check starts no network
+connection and writes no file.
+
+The status check resizes the toolbar across the word-wrap boundaries,
+including larger text and a change during a press. In a narrow toolbar
+the status can wrap between whole words. The network badge has its own
+space below the status. Team moves to another line when the controls
+no longer fit side by side. If that line leaves too little room for Map
+or the Chat field, scroll to the top of the actions to find Team. Floor,
+status, the eye and Settings stay fixed. Changing status never changes
+the floor.
+
+When the rows still cannot fit, scroll the invitation, Map, launchers and
+Chat together. The small chevron shows where to scroll. The eye and Settings
+stay at the top. Use the Map header to collapse the picture. The ordinary
+layout returns as soon as there is room. A window shorter than one control
+plus the top bar cannot show a complete target. Increase the window height
+or close the on-screen keyboard in that case.
+
+The short-window checks cover the two scroll endpoints, Tab in both
+directions, Settings and Tools, draft selection and a press on Chat during
+invitation arrival, replacement and expiry. They also verify that a passive
+refit keeps the scroll position and a taller viewport restores the ordinary
+layout. A separate phone check holds Join across an invitation change with
+inert callbacks, then rotates the same office to landscape and back. It
+checks the unsent draft, selection and focus, visits all 15 controls in
+both directions and opens and closes Map. No meeting or chat action should
+reach a callback.
+
+In a tight office, the walking notice keeps its full explanation wherever
+it fits. A shorter line can use the gap between the invitation and Chat.
+The existing Chat and reactions panel can scroll to make room, provided a
+whole control still fits with its outline. On very short screens the centered
+warning can still cover controls. Use **Dismiss warning** to see them.
+Dismissing the warning leaves walking paused. The eye button hides the HUD.
+
+The compact check also covers the three warning presentations, the Chat
+scroll position and Tools after a resize.
+
 Each result names the engine, viewport and control. A missing engine or resource,
-page error or failed check exits nonzero. An ordinary install, `npm test`, the
-app build and CI never download or launch browsers for this pilot. It does not
-need an office server or account and saves no screenshots. Use original captures
+page error or failed check exits nonzero. Only the opt-in PR job installs
+and launches browsers in CI. A local install, `npm test` and the app build
+skip browser checks. The runner needs no office server or account and
+saves no screenshots. Use original captures
 for visual review. Browser viewport tests do not establish physical touch behavior.
 
 #### Reviewing an office screenshot on Windows
