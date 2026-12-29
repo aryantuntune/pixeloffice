@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { existsSync, readFileSync } from "node:fs";
 import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
 import type { CallRingS2C, CallStateS2C, PlayerSnapshot, RtcCallKind } from "@pixeloffice/shared";
 import { clearMedia, delayed, fakeMedia, FakePeerConnection, FakeTrack, settle } from "../rtc/media.fixture";
@@ -70,6 +71,30 @@ describe("explicit call controls", () => {
     panel.destroy();
     root.remove();
     clearMedia();
+  });
+
+  it("anchors a single remote caption to the dock grid and reserves only a visible preview", () => {
+    // jsdom verifies which tile owns positioning. Native checks cover the crop.
+    const style = root.appendChild(document.createElement("style"));
+    const layout = "src/ui/call-layout.css";
+    style.textContent = readFileSync(existsSync(layout) ? layout : `client/${layout}`, "utf8");
+    start("video");
+    const remote = by(".call-tile:not(.call-tile-self)");
+    const caption = by(".call-tile:not(.call-tile-self) .call-tile-name");
+    expect(caption.textContent).toBe("Robin");
+    expect(getComputedStyle(remote).position).toBe("static");
+    expect(getComputedStyle(by(".call-tile-self")).position).not.toBe("static");
+    expect(getComputedStyle(caption).maxWidth).toBe("calc(100% - 132px)");
+    by('[aria-label="Hide my video"]').click();
+    expect(getComputedStyle(caption).maxWidth).not.toBe("calc(100% - 132px)");
+    by('[aria-label="Expand theater mode"]').click();
+    expect(getComputedStyle(remote).position).not.toBe("static");
+    by('[aria-label="Restore compact dock"]').click();
+    expect(getComputedStyle(remote).position).toBe("static");
+    expect(by(".call-tile:not(.call-tile-self) .call-tile-name")).toBe(caption);
+    const call = state(2, "active", 1, "video");
+    panel.handleState({ ...call, participants: [...call.participants, { sessionId: "p3", membership: "m3", name: "Lee" }] });
+    expect(getComputedStyle(remote).position).not.toBe("static");
   });
 
   it("retries only local playback and retires it on a new membership in the same session", async () => {

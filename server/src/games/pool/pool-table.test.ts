@@ -4,7 +4,11 @@
 // ---------------------------------------------------------------------------
 
 import { describe, it, expect } from "vitest";
-import { POOL_AI_SESSION_ID, type ActiveGame, type GamePlayer, type PoolState } from "@pixeloffice/shared";
+import {
+  POOL_AI_SESSION_ID, POOL_BALL_R, POOL_TABLE_H, POOL_TABLE_W, cuePlacementIssue,
+  type ActiveGame, type GamePlayer, type PoolState,
+} from "@pixeloffice/shared";
+import { rackBalls } from "./pool-setup";
 import { joinPool, leavePool, rematchPool } from "./pool-table";
 
 const A: GamePlayer = { sessionId: "alice", name: "Alice", avatarId: "a" };
@@ -25,6 +29,40 @@ function freshTable(): ActiveGame {
   };
 }
 
+describe("opening rack", () => {
+  it("starts all sixteen balls at rest, in bounds and clear of pockets and one another", () => {
+    const balls = rackBalls().sort((a, b) => a.id - b.id);
+    expect(balls).toHaveLength(16);
+    expect(balls[0]).toMatchObject({ x: POOL_TABLE_W / 4, y: POOL_TABLE_H / 2 });
+    for (const [id, ball] of balls.entries()) {
+      const kind = id === 0 ? "cue" : id === 8 ? "eight" : id < 8 ? "solid" : "stripe";
+      expect(ball).toMatchObject({ id, kind, vx: 0, vy: 0, pocketed: false });
+      expect(cuePlacementIssue(ball, [])).toBeNull();
+      for (const other of balls.slice(id + 1)) {
+        expect(Math.hypot(ball.x - other.x, ball.y - other.y)).toBeGreaterThanOrEqual(POOL_BALL_R * 2);
+      }
+    }
+  });
+
+  it("centers the eight and puts a solid and a stripe at the two rear corners", () => {
+    const objects = rackBalls().filter(ball => ball.id !== 0);
+    // Reconstruct the triangle from its coordinates, independent of delivery order.
+    const xs = [...new Set(objects.map(ball => ball.x))].sort((a, b) => a - b);
+    const rows = xs.map(x => objects.filter(ball => ball.x === x).sort((a, b) => a.y - b.y));
+    expect(rows.map(row => row.length)).toEqual([1, 2, 3, 4, 5]);
+    const gap = POOL_BALL_R * 2.02;
+    for (const [i, row] of rows.entries()) {
+      expect(xs[i]).toBeCloseTo(POOL_TABLE_W * 0.7 + i * Math.sqrt(3) / 2 * gap);
+      for (const [j, ball] of row.entries()) {
+        expect(ball.y).toBeCloseTo(POOL_TABLE_H / 2 + (j - i / 2) * gap);
+      }
+    }
+    const rear = rows[4];
+    expect({ center: rows[2][1].id, corners: [rear[0].kind, rear[4].kind].sort() })
+      .toEqual({ center: 8, corners: ["solid", "stripe"] });
+  });
+});
+
 describe("two-human seating", () => {
   it("first human takes seat 1 (group, waiting); second human takes seat 2 (playing)", () => {
     const g = freshTable();
@@ -41,7 +79,7 @@ describe("two-human seating", () => {
     // A fresh rack with player1 (alice) to break.
     const st = g.state as PoolState;
     expect(st.currentTurn).toBe("alice");
-    expect(st.balls.filter((b) => !b.pocketed)).toHaveLength(16);
+    expect(st.balls).toEqual(rackBalls());
   });
 
   it("a third human becomes a spectator (no seat)", () => {
@@ -76,6 +114,7 @@ describe("two-human seating", () => {
     expect(g.player2?.sessionId).toBe("bob");
     expect(g.status).toBe("playing");
     expect(rb.lock).toEqual(["bob"]);
+    expect((g.state as PoolState).balls).toEqual(rackBalls());
   });
 });
 
@@ -87,6 +126,7 @@ describe("solo vs AI", () => {
     expect(g.status).toBe("playing");
     const st = g.state as PoolState;
     expect(st.currentTurn).toBe("alice");
+    expect(st.balls).toEqual(rackBalls());
   });
 });
 
@@ -98,7 +138,9 @@ describe("rematch / not locked after game over", () => {
     // Simulate a finished game.
     g.status = "gameover";
     g.winnerSessionId = "bob";
-    (g.state as PoolState).currentTurn = "bob";
+    const previous = g.state as PoolState;
+    previous.currentTurn = "bob";
+    previous.balls.find(b => b.id === 8)!.pocketed = true;
 
     const r = rematchPool(g, "bob");
     expect(r.broadcast).toBe(true);
@@ -108,7 +150,7 @@ describe("rematch / not locked after game over", () => {
     expect(g.player2?.sessionId).toBe("bob");
     const st = g.state as PoolState;
     expect(st.currentTurn).toBe("alice"); // player1 re-breaks
-    expect(st.balls.filter((b) => !b.pocketed)).toHaveLength(16);
+    expect(st.balls).toEqual(rackBalls());
     expect(r.lock.sort()).toEqual(["alice", "bob"]);
   });
 
@@ -117,12 +159,14 @@ describe("rematch / not locked after game over", () => {
     joinPool(g, A, "ai");
     g.status = "gameover";
     g.winnerSessionId = POOL_AI_SESSION_ID;
+    (g.state as PoolState).balls.find(b => b.id === 8)!.pocketed = true;
 
     const r = rematchPool(g, "alice");
     expect(r.broadcast).toBe(true);
     expect(g.status).toBe("playing");
     expect(g.vsAi).toBe(true);
     expect(r.lock).toEqual(["alice"]); // AI seat is synthetic, not locked
+    expect((g.state as PoolState).balls).toEqual(rackBalls());
   });
 
   it("rematch is rejected from a spectator or before game over", () => {
@@ -238,6 +282,7 @@ describe("pool handoffs", () => {
       state: { currentTurn: winner.sessionId, lastEvent: null },
     });
     expect(g.state).not.toBe(previous);
+    expect((g.state as PoolState).balls).toEqual(rackBalls());
     const rack = g.state;
     expect(joinPool(g, C, undefined).broadcast).toBe(false);
     expect(g.state).toBe(rack);
