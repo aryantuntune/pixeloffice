@@ -10,6 +10,7 @@ import { trappedTiles, type WallPreview } from "./walls";
 import { changedTiles, touchesTiles } from "./redraw";
 import type { Box, Item } from "./items";
 import type { PlacementPreview } from "./placement";
+import { paintGuideBadge, type GuideBadgeShape } from "./guide-badge";
 
 export type Sprite = (key: string) => HTMLCanvasElement | null;
 export type Guide = "grid" | "rooms" | "collision" | "seats" | "access" | "trapped";
@@ -489,13 +490,8 @@ export class PlanSurface {
     c.fillStyle = "#33463d";
     c.fillRect(-2, -2, pw + 4, ph + 4);
     c.drawImage(this.base, 0, 0, pw, ph);
-    const badge = ({ x, y }: TilePos, color: string, size: number) => {
-      const s = Math.max(3, Math.min(t * size, 14));
-      c.fillStyle = "#15202a";
-      c.fillRect((x + .5) * t - s/2 - 1, (y + .5) * t - s/2 - 1, s + 2, s + 2);
-      c.fillStyle = color;
-      c.fillRect((x + .5) * t - s/2, (y + .5) * t - s/2, s, s);
-    };
+    const badge = (point: TilePos, color: string, size: number, shape: GuideBadgeShape = "square") =>
+      paintGuideBadge(c, t, point, color, size, shape);
     function outline(box: Box, color: string, fill = false) {
       c.strokeStyle = "#14151a";
       c.lineWidth = 4;
@@ -547,7 +543,7 @@ export class PlanSurface {
     }
     if (guides.has("seats")) {
       for (const desk of floor.desks) badge({ x: desk.seatX, y: desk.seatY }, "#ffe77d", .32);
-      for (const points of Object.values(floor.anchors)) for (const p of points) badge(p, "#fceeff", .23);
+      for (const points of Object.values(floor.anchors)) for (const p of points) badge(p, "#fceeff", .23, "plus");
     }
     if (!marker) {
       for (const p of floor.collisionOnly ?? []) badge(p, "#ff6868", .55);
