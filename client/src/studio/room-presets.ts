@@ -20,6 +20,7 @@ export const ROOMS = {
   team: { label: "Team area", type: "DEPARTMENT", w: 7, h: 6, door: "open" },
   reception: { label: EVENT_AREA.TOWN_HALL, type: "RECEPTION", w: 8, h: 5, door: "open" },
   coffee: { label: EVENT_AREA.COFFEE_BREAK, type: "COFFEE", w: 7, h: 5, door: "open" },
+  canteen: { label: "Canteen", type: "COFFEE", w: 9, h: 7, door: "open" },
   lounge: { label: EVENT_AREA.TEAM_GATHERING, type: "LOUNGE", w: 7, h: 6, door: "open" },
 } as const satisfies Record<string, Preset>;
 export type RoomKind = keyof typeof ROOMS;
@@ -110,6 +111,19 @@ export function roomLayout(options: RoomOptions): RoomLayout {
     const { x, y } = center(1, 2);
     add("bookshelf", x, y);
     seat(x, y + 1);
+  } else if (kind === "canteen") {
+    const { x, y } = center(7, 5);
+    add("counter", x + 2, y, 3);
+    add("coffee-machine", x + 3, y);
+    // Keep the serving side clear and accessible, like the Coffee Area.
+    for (let i = 0; i < 3; i++) layout.spots.push({ x: x + 2 + i, y: y + 1 });
+    for (const left of [x, x + 4]) {
+      add("table", left, y + 3, 3);
+      for (const end of [left, left + 2]) {
+        seat(end, y + 2);
+        seat(end, y + 4);
+      }
+    }
   } else if (kind === "lounge") {
     const { x, y } = center(3, 3);
     add("sofa", x, y, 3);

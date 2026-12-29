@@ -480,6 +480,71 @@ describe("persistent accessible multiplayer board overlay", () => {
       expect(f.leave).not.toHaveBeenCalled();
     });
 
+    function focusedBoard() {
+      const f = fixture();
+      f.overlay.render(game);
+      const button = f.cells()[2];
+      button.focus();
+      button.style.outlineWidth = "2px";
+      button.style.outlineOffset = "2px";
+      const focus = vi.spyOn(button, "focus");
+      const port = f.dialog;
+      Object.defineProperties(port, { clientHeight: { value: 200 }, clientWidth: { value: 300 } });
+      port.scrollTop = 10;
+      vi.spyOn(port, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 300, 200));
+      const rect = vi.spyOn(button, "getBoundingClientRect").mockImplementation(() => {
+        const wrapped = port.querySelector(".board-scoreboard")!.textContent!.includes("Long");
+        return new DOMRect(90, (wrapped ? 170 : 164) - port.scrollTop, 36, 38);
+      });
+      const rename = { ...game, player2: { ...bob, name: "Long name" } };
+      return { ...f, button, focus, rect, rename };
+    }
+
+    it("keeps a newly clipped focus ring visible without refocusing or following duplicate updates", () => {
+      const f = focusedBoard();
+      f.overlay.render(game);
+      expect(f.rect).not.toHaveBeenCalled();
+      f.overlay.render(f.rename);
+      // The button still fits at 198px. Only two pixels of outline are missing.
+      expect(f.dialog.scrollTop).toBe(12);
+      expect(document.activeElement).toBe(f.button);
+      expect(f.focus).not.toHaveBeenCalled();
+      expect(f.input).not.toHaveBeenCalled();
+      expect(f.leave).not.toHaveBeenCalled();
+      f.rect.mockClear();
+      f.dialog.scrollTop = 0;
+      f.overlay.render(f.rename);
+      expect(f.rect).not.toHaveBeenCalled();
+      expect(f.dialog.scrollTop).toBe(0);
+    });
+
+    it("leaves an already clipped button and an intervening scroll alone", () => {
+      const f = focusedBoard();
+      f.dialog.scrollTop = 4;
+      f.overlay.render(f.rename);
+      expect(f.dialog.scrollTop).toBe(4);
+      f.overlay.render(game);
+      f.dialog.scrollTop = 10;
+      const name = f.dialog.querySelectorAll(".game-avatar-icon")[1];
+      const text = Object.getOwnPropertyDescriptor(Node.prototype, "textContent")!;
+      Object.defineProperty(name, "textContent", {
+        get: () => text.get!.call(name),
+        set(value) { text.set!.call(name, value); f.dialog.scrollTop = 7; },
+      });
+      f.overlay.render(f.rename);
+      expect(f.dialog.scrollTop).toBe(7);
+      expect(f.focus).not.toHaveBeenCalled();
+    });
+
+    it("defers to the existing focus handoff when a rename also retires the control", () => {
+      const f = focusedBoard();
+      f.overlay.render({ ...f.rename, turnId: 3, state: { ...game.state!, turn: "bob" } });
+      expect(f.button.disabled).toBe(true);
+      expect(document.activeElement).toBe(f.status());
+      expect(f.dialog.scrollTop).toBe(10);
+      expect(f.focus).not.toHaveBeenCalled();
+    });
+
     it("tracks a seat change, the outcome and empty positions in the same view", () => {
       const f = fixture("bob");
       const names = () => Array.from(f.dialog.querySelectorAll(".game-avatar-icon"), el => el.textContent);
@@ -825,5 +890,93 @@ describe("persistent accessible multiplayer board overlay", () => {
     f.overlay.render(tic(undefined, "alice", { 0: "X", 1: "O" }));
     f.cells()[2].click();
     expect(f.input).toHaveBeenLastCalledWith("ttt", { cellIndex: 2 }, undefined);
+  });
+});
+
+describe("Pong court presentation", () => {
+  function match() {
+    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
+    vi.stubGlobal("requestAnimationFrame", vi.fn(() => 1));
+    vi.stubGlobal("cancelAnimationFrame", vi.fn());
+    const f = fixture();
+    const name = "W".repeat(24);
+    const game: ActiveGame = { type: "ping-pong", id: "table", turnId: 4,
+      player1: { ...alice, name }, player2: { ...bob, name }, status: "playing",
+      state: { paddle1Y: 160, paddle2Y: 160, ballX: 300, ballY: 200 },
+      score1: 4, score2: 2, winnerSessionId: null };
+    f.overlay.render(game);
+    return { ...f, game, name };
+  }
+
+  it("shows full names, scores and exact paddle ownership without assigning departments", () => {
+    const { dialog, overlay, header, game, name, input, leave } = match();
+    const left = dialog.querySelector(".game-player-badge.p1")!;
+    const right = dialog.querySelector(".game-player-badge.p2")!;
+    const canvas = dialog.querySelector("canvas")!;
+    expect(dialog.dataset.pong).toBe("playing");
+    expect([canvas.width, canvas.height]).toEqual([600, 400]);
+    expect(dialog.querySelector("[data-dept]")).toBeNull();
+    expect(computeAccessibleName(header())).toBe("Leave game");
+    expect(left.textContent).toContain("Left · You");
+    expect(right.textContent).toContain("Right");
+    for (const badge of [left, right]) expect(badge.textContent).toContain(name);
+    expect(left.querySelector(".game-score")!.textContent).toBe("4");
+    expect(right.querySelector(".game-score")!.textContent).toBe("2");
+
+    // Identical display names and scores must not mask a change in seat.
+    overlay.render({ ...game, player1: game.player2, player2: game.player1, turnId: 5 });
+    expect(left.textContent).not.toContain("You");
+    expect(right.textContent).toContain("Right · You");
+    expect(dialog.querySelector(".self")).toBe(right);
+    expect(dialog.querySelector("canvas")).toBe(canvas);
+    expect(document.activeElement).toBe(header());
+    expect(input).not.toHaveBeenCalled();
+    expect(leave).not.toHaveBeenCalled();
+    header().click();
+    expect(leave).toHaveBeenCalledTimes(1);
+    expect(leave).toHaveBeenCalledWith("table");
+  });
+
+  it("keeps the serve label legible outside the scaled buffer and follows the current snapshot", () => {
+    const { dialog, overlay, game, input } = match();
+    const label = dialog.querySelector(".pong-serve")!;
+    const serve = (serveIn: number) => overlay.render({ ...game, state: {
+      paddle1Y: 160, paddle2Y: 160, ballX: 300, ballY: 200, serveIn,
+    } });
+    expect(label.textContent).toBe("");
+    serve(1500);
+    expect(label.textContent).toBe("Serve in 2…");
+    const text = label.firstChild;
+    serve(1100);
+    expect(label.firstChild).toBe(text);
+    serve(850);
+    expect(label.textContent).toBe("Serve in 1…");
+    serve(0);
+    expect(label.textContent).toBe("");
+    serve(700);
+    overlay.render({ ...game, status: "gameover" });
+    expect(dialog.querySelector(".pong-serve")).toBeNull();
+    overlay.render(game);
+    expect(dialog.querySelector(".pong-serve")!.textContent).toBe("");
+    expect(input).not.toHaveBeenCalled();
+  });
+
+  it("scopes compact play to its court and clears it on result, waiting, type change and disposal", () => {
+    const { dialog, overlay, game, input, leave } = match();
+    overlay.render({ ...game, status: "gameover", winnerSessionId: "bob" });
+    expect(dialog.dataset.pong).toBe("gameover");
+    expect(dialog.querySelector(".game-over-title")).toBeTruthy();
+    overlay.render({ ...game, status: "waiting", state: null, player2: null });
+    expect(dialog.dataset.pong).toBe("waiting");
+    expect(dialog.querySelector(".p2")!.textContent).not.toContain("You");
+    expect(dialog.querySelector(".pong-canvas")).toBeNull();
+    overlay.render(tic(10, "alice"));
+    expect(dialog.hasAttribute("data-pong")).toBe(false);
+    expect(dialog.querySelector(".board-scoreboard")).toBeTruthy();
+    overlay.render(game);
+    overlay.destroy();
+    expect(dialog.hasAttribute("data-pong")).toBe(false);
+    expect(input).not.toHaveBeenCalled();
+    expect(leave).not.toHaveBeenCalled();
   });
 });
