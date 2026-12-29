@@ -71,7 +71,9 @@ export function drawComparison(canvas: HTMLCanvasElement, change: FloorChange, s
   ctx.imageSmoothingEnabled = false;
   const base = document.createElement("canvas");
   try {
-    renderFloor(base, floor, sprite, 768);
+    // Rasterize directly at the shared tile size instead of scaling down a
+    // differently sized source bitmap when only one floor has grown.
+    renderFloor(base, floor, sprite, t * Math.max(floor.width, floor.height));
     ctx.drawImage(base, 0, 0, floor.width * t, floor.height * t);
   } finally { base.width = 0; }
   if (!change.live || !change.draft) return;

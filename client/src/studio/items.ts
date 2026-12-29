@@ -3,7 +3,7 @@ import {
   type BuildingJSON, type Floor, type FurnitureKind, type TilePos,
 } from "@pixeloffice/shared";
 import { FurnitureFit } from "./furniture-fit";
-import { isLooseKind } from "./furniture-catalog";
+import { entryFor, isLooseKind } from "./furniture-catalog";
 import { furnitureOrder } from "../game/furniture-plan";
 import { replaceFloor, withCollision } from "./document";
 import { FloorAccess, hasReachableTile, PlacementGrid, roomSpotGrid } from "./placement";
@@ -32,6 +32,7 @@ export const hits = (item: Item, p: TilePos) => contains(item, p) || !!(item.sea
 export const itemKey = (i: Pick<Item, "index" | "layer" | "room">) => JSON.stringify([i.layer, i.index, i.room]);
 
 export function furnitureName(kind: FurnitureKind): string {
+  if (kind === "chess-table") return entryFor(kind).name;
   const name = kind.replaceAll("-", " ");
   return name[0].toUpperCase() + name.slice(1);
 }
