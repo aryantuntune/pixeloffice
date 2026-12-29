@@ -19,6 +19,51 @@ export async function checkCallBounds(page) {
   return "immediate invitation sizes and dock positions with normal, system and office motion preferences";
 }
 
+// Exercise an invitation change on an ordinary phone, then rotate the same
+// HUD with a draft. Each destination is inert. No server, Meet or editor.
+export async function checkInvitationChange(page) {
+  const frame = () => page.evaluate(() => new Promise(done =>
+    requestAnimationFrame(() => requestAnimationFrame(() => done()))));
+  await frame();
+  const warning = page.getByRole("button", { name: "Dismiss warning" });
+  if (await warning.isVisible()) await warning.click();
+  const input = page.locator(".hud-chat-input");
+  await input.fill("unsent draft");
+  await checkInvitationRow(page, frame, true);
+  const join = page.locator(".hud-meeting-btn");
+  const old = await join.elementHandle();
+  await join.hover();
+  assert(await join.evaluate(el => el.matches(":hover")), "Join must receive the initial press");
+  await page.mouse.down();
+  try {
+    await page.evaluate(() => window.showInvitation("both"));
+    await frame();
+    assert.equal(await old.evaluate(el => el.isConnected), false);
+    assert.match(await join.textContent(), /Planning the next workshop/);
+  } finally {
+    await page.mouse.up();
+    await old.dispose();
+  }
+  await frame();
+  assert.equal((await result(page)).actions, 0, "released press acted on a replacement");
+  assert.equal(await input.inputValue(), "unsent draft");
+  await input.focus();
+  await input.evaluate(el => el.setSelectionRange(1, 4));
+  for (const [width, height] of [[740, 360], [390, 844]]) {
+    await page.setViewportSize({ width, height });
+    await frame();
+    assert.deepEqual(await input.evaluate(el =>
+      [el === document.activeElement, el.value, el.selectionStart, el.selectionEnd]),
+      [true, "unsent draft", 1, 4]);
+    assert.equal(await page.locator("[data-scroll-rows]").count(), 0);
+  }
+  await page.evaluate(() => window.showInvitation("short"));
+  await frame();
+  await tabThroughOffice(page, frame, "phone");
+  await checkMapPicture(page, frame, false);
+  return "held Chat, replaced Join, portrait to landscape and back, draft and focus retained, both Tab directions, Map, no actions";
+}
+
 export async function checkCompactOffice(page) {
   const frame = () => page.evaluate(() => new Promise(done =>
     requestAnimationFrame(() => requestAnimationFrame(() => done()))));
@@ -103,32 +148,48 @@ async function checkInvitationRow(page, frame, requireFixed = false) {
   return scrolling ? "scrolling" : "fixed";
 }
 
-async function tabThroughOffice(page, frame) {
+async function tabThroughOffice(page, frame, layout = "short") {
+  const expectTools = layout === "short";
+  assert.equal(await page.locator(".office-tools-trigger").isVisible(), expectTools);
   const eye = page.getByRole("button", { name: "Hide HUD" });
   const targets = ".hud-chat-input,.emote-btn,.office-tools-trigger,.hud-floor-btn,.hud-status-pill," +
     ".hud-sidebar-toggle,.hud-meeting-btn,.hud-meeting-dismiss-btn,.admin-trigger,.ms-trigger,.minimap-toggle,.settings-trigger";
   for (const key of ["Tab", "Shift+Tab"]) {
     const buttons = page.locator(targets).filter({ visible: true });
     const count = await buttons.count();
-    assert.equal(count, 16, "chat, four emotes, Tools, three navigation controls, two meeting controls, two launchers, Map, eye and Settings");
+    assert.equal(count, expectTools ? 16 : 15,
+      "Chat, four emotes, navigation, meeting, launchers, Map, eye, Settings and Tools when needed");
     await eye.focus();
     const reached = new Set();
     for (let i = 0; i < count + 3 && reached.size < count; i++) {
       await page.keyboard.press(key);
       await frame();
-      const hit = await buttons.evaluateAll(elements => {
+      const hit = await buttons.evaluateAll((elements, layout) => {
         const el = document.activeElement, index = elements.indexOf(el);
         if (index < 0) return; // Tab may traverse the browser chrome.
         const box = el.getBoundingClientRect(), style = getComputedStyle(el);
-        const gap = Math.max(2, parseFloat(style.outlineOffset) + parseFloat(style.outlineWidth));
+        const outline = parseFloat(style.outlineOffset) + parseFloat(style.outlineWidth);
+        const gap = Math.max(2, outline);
         const scroll = el.closest("[data-scroll-rows] .hud-rows");
         const port = el.closest(".hud-toolbar") ? null :
           (scroll ?? el.closest(".hud-chat"))?.getBoundingClientRect();
-        const clear = !port || box.top - gap >= port.top && box.bottom + gap <= port.bottom;
+        // In the ordinary layout the chat row has visible overflow. Its
+        // edges are not a clip. Check the viewport and every clipping ancestor.
+        let clear = !port || box.top - gap >= port.top && box.bottom + gap <= port.bottom;
+        if (layout === "phone") {
+          const ink = Math.max(0, outline); // Map draws its focus outline inside the button.
+          const fits = (top, bottom) => box.top - ink >= top && box.bottom + ink <= bottom;
+          clear = fits(0, innerHeight);
+          for (let parent = el.parentElement; parent && clear; parent = parent.parentElement) {
+            if (getComputedStyle(parent).overflowY === "visible") continue;
+            const top = parent.getBoundingClientRect().top + parent.clientTop;
+            clear = fits(top, top + parent.clientHeight);
+          }
+        }
         const points = [box.left + 7, box.x + box.width / 2, box.right - 7].flatMap(x =>
           [box.top + 6, box.y + box.height / 2, box.bottom - 6].map(y => document.elementFromPoint(x, y)));
         return { index, name: el.className, clear, hits: points.filter(point => el.contains(point)).length };
-      });
+      }, layout);
       if (!hit) continue;
       assert.equal(hit.hits, 9, key + " on " + hit.name);
       assert(hit.clear, key + " clipped " + hit.name);

@@ -612,7 +612,11 @@ The short-window checks cover the two scroll endpoints, Tab in both
 directions, Settings and Tools, draft selection and a press on Chat during
 invitation arrival, replacement and expiry. They also verify that a passive
 refit keeps the scroll position and a taller viewport restores the ordinary
-layout.
+layout. A separate phone check holds Join across an invitation change with
+inert callbacks, then rotates the same office to landscape and back. It
+checks the unsent draft, selection and focus, visits all 15 controls in
+both directions and opens and closes Map. No meeting or chat action should
+reach a callback.
 
 Each result names the engine, viewport and control. A missing engine or resource,
 page error or failed check exits nonzero. An ordinary install, `npm test`, the
