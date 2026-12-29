@@ -175,7 +175,7 @@ export function mountWorkspace(parent: HTMLElement, options: MapStudioOptions): 
     part("drawer").setAttribute("aria-label", selected ? "Inspector, " + selected.label : "Inspector");
     const layers = cursor ? items.filter(i => hits(i, cursor!)) : [];
     const inspected = selected;
-    inspect(part("inspector"), floor, layers, inspected, {
+    inspect(part("inspector"), floor, objects.layers(layers), inspected, {
       sample: (canvas, item) => surface.sample(canvas, item),
       desk: (item, edit) => configure(openDesks, item, edit), seatCount,
       room: (item, spot) => configure(openRooms, item, spot),
