@@ -297,7 +297,7 @@ applying the stroke. Undo reverses one entire stroke.
   moves with its recorded seat and matching chair. Moving a room boundary
   moves its named spots. Its walls and contents stay in place.
 - **View** shows blocked or reachable tiles, room labels, a grid and spots.
-  Yellow marks seats, white marks standing spots, blue marks floor links and
+  Yellow squares mark seats, white plus signs mark standing spots, blue marks floor links and
   green marks the arrival point. Explicit collision-only cells have a red marker.
 - Focus the canvas and use arrow keys to move the cursor. Enter selects,
   M begins a move, Enter places, and Escape cancels. Delete removes a selection.
