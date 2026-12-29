@@ -60,7 +60,7 @@ export function revealFocusedControl(
 
 /** Measure vertical clipping including the focus ring. The caller owns
  * focus policy and decides whether this scrollport may move. */
-export function measureControlReveal(scrollport: HTMLElement, target: Element) {
+export function measureControlReveal(scrollport: HTMLElement, target: Element, minimumRing = 0) {
   const view = scrollport.ownerDocument.defaultView;
   if (!view || target.checkVisibility?.({ checkOpacity: true, checkVisibilityCSS: true }) === false) return;
   const style = view.getComputedStyle(target);
@@ -75,7 +75,11 @@ export function measureControlReveal(scrollport: HTMLElement, target: Element) {
   const bottom = Math.min(innerTop + scrollport.clientHeight, start + (viewport?.height ?? view.innerHeight));
   if (bottom <= top) return;
 
-  const ring = Math.max(0, (parseFloat(style.outlineWidth) || 0) + (parseFloat(style.outlineOffset) || 0));
+  // A panel containing the focused button can report a 3px outline
+  // width even when its outline style is none. Only reserve painted space.
+  const outline = style.outlineStyle === "none" || style.outlineStyle === "hidden" ? 0
+    : (parseFloat(style.outlineWidth) || 0) + (parseFloat(style.outlineOffset) || 0);
+  const ring = Math.max(0, minimumRing, outline);
   const above = rect.top - ring - top;
   const below = rect.bottom + ring - bottom;
   // With no full fit, use one stable edge instead of alternating on each resize.

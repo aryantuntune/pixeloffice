@@ -733,6 +733,31 @@ describe("office controls", () => {
     expect(callbacks.onJoinEvent).toHaveBeenCalledWith("tea");
   });
 
+  it("keeps one passive station label per owner and retires its adjusted presentation", () => {
+    const prompt = btn("hud-interact-prompt");
+    const instruction = "Press E to play";
+    store.setInteractPrompt(instruction, "first");
+    hud.render();
+    const label = prompt.querySelector(".station-hint");
+    expect(label?.textContent).toBe(instruction);
+    expect(prompt.textContent).toBe(instruction);
+    expect(prompt.querySelector("button,a,[tabindex]")).toBeNull();
+    prompt.dataset.stationReserve = instruction;
+    store.upsertPlayer({ ...self, sessionId: "peer", userId: "peer" });
+    hud.render();
+    expect(prompt.firstElementChild).toBe(label);
+    expect(prompt.dataset.stationReserve).toBe(instruction);
+    store.setInteractPrompt(instruction, "second");
+    hud.render();
+    expect(prompt.firstElementChild).not.toBe(label);
+    expect(prompt.dataset.stationReserve).toBeUndefined();
+    prompt.dataset.stationReserve = instruction;
+    store.setInteractPrompt(null);
+    hud.render();
+    expect(prompt.dataset.stationReserve).toBeUndefined();
+    expect(prompt.childNodes).toHaveLength(0);
+  });
+
   it("keeps the focused room link through office traffic and retires a replaced destination", () => {
     const m = {
       id: "room", title: "Review", roomName: area.name, roomFloorId: office.id, startTime: 1, endTime: 2,

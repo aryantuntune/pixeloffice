@@ -1,17 +1,8 @@
 // Profile modal (opened by double-clicking your own avatar): edit display name,
 // department, and avatar. Returns the edit via onSave/onLogout; no logic here.
 
+import { createAvatarChoice } from "./avatar-choice";
 import { AVATAR_IDS, DEPARTMENTS, type AvatarId, type Department } from "@pixeloffice/shared";
-
-/** Avatar swatch colors — must match the in-game avatar tints (login.ts/scene). */
-const AVATAR_COLORS: Record<AvatarId, string> = {
-  ruby: "#c0392b",
-  sapphire: "#2e6fd8",
-  emerald: "#27ae60",
-  amber: "#e67e22",
-  violet: "#8e44ad",
-  slate: "#7f8c8d",
-};
 
 export interface ProfileDraft {
   name: string;
@@ -168,9 +159,11 @@ function openProfileModal(opts: ProfileModalOptions, onClose: () => void): Profi
   // Avatar (color & style)
   const avatarLabel = document.createElement("span");
   avatarLabel.className = "login-label";
-  avatarLabel.textContent = "Avatar color & style";
+  avatarLabel.textContent = "Choose your avatar";
   const swatches = document.createElement("div");
   swatches.className = "login-swatches";
+  swatches.setAttribute("role", "group");
+  swatches.setAttribute("aria-label", avatarLabel.textContent);
   const swatchEls = new Map<AvatarId, HTMLButtonElement>();
   const syncSwatches = () => {
     for (const [id, el] of swatchEls) {
@@ -179,12 +172,7 @@ function openProfileModal(opts: ProfileModalOptions, onClose: () => void): Profi
     }
   };
   for (const id of AVATAR_IDS) {
-    const sw = document.createElement("button");
-    sw.type = "button";
-    sw.className = "login-swatch";
-    sw.style.background = AVATAR_COLORS[id];
-    sw.title = id;
-    sw.setAttribute("aria-label", id);
+    const sw = createAvatarChoice(id);
     sw.addEventListener("click", () => {
       selectedAvatar = id;
       syncSwatches();
