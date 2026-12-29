@@ -12,6 +12,7 @@ import { revealFocusedControl } from "./control-visibility";
 import { EVENT_DISPLAY } from "./event-display";
 import type { Store } from "./state";
 import { readHideNpcs } from "./settings";
+import { hudRows } from "./hud-rows";
 import { localDate, MEETING_STEP_MINUTES, MeetingStartField } from "../meeting-time";
 
 type TabId = "events" | "meetings" | "broadcast" | "users";
@@ -68,7 +69,8 @@ export function createAdmin(parent: HTMLElement, options: AdminOptions) {
   modal.append(header);
   if (manage) modal.append(tabBar);
   modal.append(panel);
-  parent.append(trigger, modal);
+  hudRows(parent).append(trigger);
+  parent.append(modal);
 
   function clearPanel() {
     if (active?.posting) options.onInterrupted();
