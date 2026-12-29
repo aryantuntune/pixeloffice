@@ -5,7 +5,8 @@ export function paintPoolBallNumber(
 ): void {
   ctx.beginPath();
   ctx.fillStyle = "#f4f1e8";
-  ctx.arc(x, y, r * 0.63, 0, Math.PI * 2);
+  // Two digits need a little more backing at fractional canvas positions.
+  ctx.arc(x, y, r * (id >= 10 ? 0.71 : 0.63), 0, Math.PI * 2);
   ctx.fill();
   ctx.fillStyle = "#15181d";
   // Canvas does not resolve CSS custom properties in font assignments.
