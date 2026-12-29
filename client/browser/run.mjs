@@ -95,7 +95,7 @@ try {
         [checkCallBounds, "Call bounds", [[520, 480]]],
         [checkTicTacToe, "Tic-Tac-Toe", [[560, 320], [740, 360]]],
         [checkPong, "Pong rotation", [[1280, 720]]],
-        [checkPreview, "Preview caption", [[304, 480]]],
+        [checkPreview, "Preview caption", [[304, 480], [390, 480]]],
         [checkPool, "Pool", [[1440, 900], [390, 844], [740, 360], [640, 360]]],
       ],
     },

@@ -551,7 +551,8 @@ npm run test:browser -- chromium webkit  # both
 
 To request the optional **browser-checks** CI job, include
 `<!-- pixeloffice-browser-checks -->` in the description of a same-repository PR
-into `nabh/improvements`. Include it when opening the PR, or before a later
+into `nabh/improvements`. GitHub Actions matches this marker anywhere in
+the description and ignores letter case. Include it when opening the PR, or before a later
 source update or reopening. Editing the description or adding images alone
 does not start a run. Branch pushes do not run the browser job.
 
