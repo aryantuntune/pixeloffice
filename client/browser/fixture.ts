@@ -6,7 +6,10 @@ import "../src/atelier.css";
 import "../src/ui/map-studio.css";
 import "../src/ui/call-offers.css";
 import "../src/ui/call-layout.css";
+import { mountCallLayout } from "../src/ui/call-layout";
+import { compactOffice } from "../src/office-viewport";
 import { createHud } from "../src/ui/hud";
+import { hudRows } from "../src/ui/hud-rows";
 import { mountCompactViewport } from "../src/ui/compact-viewport";
 import { mountOfficeChat } from "../src/ui/office-chat";
 import { mountEmoteBar } from "../src/ui/emote-bar";
@@ -96,6 +99,36 @@ function callBounds() {
   };
 }
 
+// Exercise the placement controller and CSS with inert controls. There is no
+// call session, device, media element or signaling in this fixture.
+function callDock() {
+  const hud = document.createElement("div");
+  hud.id = "hud-root";
+  hud.classList.toggle("compact-office", compactOffice(innerWidth, innerHeight));
+  document.body.append(hud);
+  const dock = document.createElement("div");
+  dock.className = "call-root";
+  dock.innerHTML = `
+    <div class="call-panel">
+      <div class="call-panel-header">Video call · 2 people</div>
+      <div class="call-tiles is-1on1"></div>
+      <div class="call-controls">
+        <button class="call-btn call-btn-mic">🎤 Mute</button>
+        <button class="call-btn call-btn-cam">📹 Camera on</button>
+        <button class="call-btn call-btn-hangup">✖ Leave</button>
+      </div>
+      <div class="call-resize-handle"></div>
+    </div>`;
+  const pressed: string[] = [];
+  dock.querySelectorAll("button").forEach(button => {
+    button.onclick = () => pressed.push(button.textContent ?? "");
+  });
+  const inbox = document.createElement("section");
+  inbox.className = "call-invitations";
+  mountCallLayout(hud, dock, inbox).schedule();
+  return () => pressed;
+}
+
 function showGame(game: ActiveGame) {
   const root = document.createElement("div");
   root.id = "hud-root";
@@ -131,6 +164,18 @@ function pool(): ActiveGame {
   };
 }
 
+function pong(): ActiveGame {
+  // Same names on purpose. The local seat is on the right.
+  const name = "W".repeat(24);
+  return {
+    id: "lounge:ping-pong", type: "ping-pong", status: "playing", turnId: 4,
+    player1: { sessionId: "p2", avatarId: "ruby", name },
+    player2: { sessionId: "p1", avatarId: "sapphire", name },
+    score1: 2, score2: 1, winnerSessionId: null,
+    state: { ballX: 300, ballY: 200, paddle1Y: 100, paddle2Y: 260, serveIn: 700 },
+  };
+}
+
 function ticTacToe(): ActiveGame {
   return {
     id: "lounge:tic-tac-toe", type: "tic-tac-toe", status: "playing", turnId: 5,
@@ -141,7 +186,7 @@ function ticTacToe(): ActiveGame {
   };
 }
 
-function compactOffice() {
+function compactOfficeFixture() {
   document.body.className = "office-route";
   const game = document.createElement("div"), root = document.createElement("div");
   game.id = "game-root";
@@ -186,12 +231,13 @@ function compactOffice() {
     trigger.className = kind + "-trigger";
     trigger.textContent = title;
     trigger.onclick = count;
-    root.append(trigger);
+    hudRows(root).append(trigger);
   }
   const map = mountMinimap(root, store, { onLocate: count, isNpcHidden: () => false });
   store.subscribe(() => { hud.render(); map.render(); });
   mountCompactViewport(root, game, {
     resizeGame() {}, onInputLock: active => { locked = active; },
+    onInvitationPriority: defer => map.deferForInvitation(defer),
     onSettled: () => { hud.fitMenus(); settings.fitPopup(); },
   });
   const showInvitation = (kind: "none" | "short" | "both") => store.setMeeting(kind === "none" ? null : {
@@ -206,6 +252,8 @@ function compactOffice() {
 
 const result = location.hash === "#pool" ? showGame(pool())
   : location.hash === "#call-bounds" ? callBounds()
-  : location.hash === "#compact" ? compactOffice()
+  : location.hash === "#call-dock" ? callDock()
+  : location.hash === "#compact" ? compactOfficeFixture()
+  : location.hash === "#pong" ? showGame(pong())
   : location.hash === "#tic-tac-toe" ? showGame(ticTacToe()) : floors();
 Object.assign(window, { result });

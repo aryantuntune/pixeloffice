@@ -1,5 +1,7 @@
 import { compactMenu, compactOffice, intersectRect, rectHeight, rectWidth, safePlayRect, type PlayRect } from "../office-viewport";
 import { fitsOfficeUpdate, mountOfficeTools } from "./compact-tools";
+import { compactMapPlacement } from "./compact-map-placement";
+import { mountRowScroll } from "./compact-row-scroll";
 import { measureControlReveal } from "./control-visibility";
 
 interface CompactOptions {
@@ -13,7 +15,7 @@ interface CompactOptions {
 }
 
 const controls = [
-  ".hud-topbar", ".hud-invitation", ".settings-wrap", ".hud-sidebar-toggle", ".hud-sidebar",
+  ".hud-topbar", ".hud-toolbar", ".hud-invitation", ".settings-wrap", ".hud-sidebar-toggle", ".hud-sidebar",
   ".hud-chat", "#hud-bl-stack", ".minimap", ".admin-trigger", ".ms-trigger", ".hud-interact-prompt",
 ].join(",");
 const transientPanels = ".toast-stack,.follow-chip,.onboard-callout";
@@ -21,7 +23,9 @@ const compactPopovers = ".hud-floor-menu,.hud-status-menu,.settings-pop";
 export const stationObstacles = [controls, compactPopovers, transientPanels, ".hud-toggle-btn",
   ".compact-play-warning", ".office-tools-trigger", ".map-retry"].join(",");
 const visibleProperties = ["--office-visible-left", "--office-visible-top", "--office-visible-width", "--office-visible-height"];
+const mapProperties = ["--compact-map-left", "--compact-map-down", "--compact-launcher-down", "--compact-chat-limit"];
 const viewportProperties = [
+  ...mapProperties,
   ...visibleProperties, "--compact-team-top", "--compact-dock-top", "--compact-notice-cap",
   "--notice-top", "--notice-center", "--notice-width", "--notice-height", "--notice-bottom",
 ];
@@ -103,6 +107,7 @@ export function mountCompactViewport(hud: HTMLElement, game: HTMLElement, option
   let applied: PlayRect | null = null;
   const chat = hud.querySelector<HTMLInputElement>(".hud-chat-input");
   const chatHint = chat?.placeholder ?? "";
+  const rows = mountRowScroll(hud);
   const tools = mountOfficeTools(hud, () => { lock(); schedule(); });
   const notice = document.createElement("p");
   notice.className = "compact-play-warning";
@@ -236,7 +241,7 @@ export function mountCompactViewport(hud: HTMLElement, game: HTMLElement, option
   let invitationBounds: PlayRect | null = null;
   let ordinaryDock: PlayRect | null = null;
   function fitShortWarning(region: PlayRect, occupied: PlayRect[], dock: PlayRect | null, canSize: boolean) {
-    if (!dock || !chat) return;
+    if (!dock || !chat || rows.active()) return;
     const panel = chat.closest<HTMLElement>(".hud-chat");
     if (!panel || (!invitationBounds && !renderedRect(hud.querySelector(".hud-invitation")))) return;
     notice.setAttribute("data-brief", "");
@@ -262,8 +267,8 @@ export function mountCompactViewport(hud: HTMLElement, game: HTMLElement, option
     if (top <= dock.top || height <= 0) return space(occupied);
     const style = getComputedStyle(panel);
     const pad = parseFloat(style.paddingTop) + parseFloat(style.paddingBottom);
-    const rows = Array.from(panel.querySelectorAll<HTMLElement>("input,button"), renderedRect);
-    const tallest = Math.max(0, ...rows.map(r => r ? rectHeight(r) : 0));
+    const actions = Array.from(panel.querySelectorAll<HTMLElement>("input,button"), renderedRect);
+    const tallest = Math.max(0, ...actions.map(r => r ? rectHeight(r) : 0));
     if (!tallest || !Number.isFinite(pad) || height < tallest + pad) return space(occupied);
     const index = occupied.indexOf(dock);
     const compact = { ...dock, top: dock.bottom - height };
@@ -370,7 +375,7 @@ export function mountCompactViewport(hud: HTMLElement, game: HTMLElement, option
     // A resize observation may see the already capped dock. Recover its
     // ordinary rectangle for the walking decision until the next frame.
     const original = ordinaryDock;
-    const safe = safePlayRect(region, original ? occupied.map(r => r === dock ? original : r) : occupied);
+    const safe = rows.active() ? null : safePlayRect(region, original ? occupied.map(r => r === dock ? original : r) : occupied);
     if (phase === "frame") fitUpdates(region, safe, hidden);
     tight = !safe || rectWidth(safe) < 128 || rectHeight(safe) < 128;
     lock(view);
@@ -386,11 +391,16 @@ export function mountCompactViewport(hud: HTMLElement, game: HTMLElement, option
     rowsDeferred?.abort();
     rowsDeferred = undefined;
   }
-  function fitRows() {
+  function resetMapFit() {
+    for (const name of mapProperties) hud.style.removeProperty(name);
+  }
+  function fitRows(region: PlayRect) {
     if (hud.classList.contains("hud-hidden")) {
-      releaseRows();
-      return;
+      rows.reset();
+      resetMapFit();
+      return releaseRows();
     }
+    if (rows.active() && hud.querySelector(".hud-sidebar:not(.collapsed)")) return;
     if (hud.matches(":active")) {
       if (!rowsDeferred) {
         rowsDeferred = new window.AbortController();
@@ -408,6 +418,8 @@ export function mountCompactViewport(hud: HTMLElement, game: HTMLElement, option
     const target = document.activeElement;
     const focused = dock && target instanceof HTMLElement && dock.contains(target) &&
       target.matches(":focus-visible") && measureControlReveal(dock, target, 2)?.visible ? target : null;
+    const previousHeight = dock?.clientHeight;
+    const rowOffset = rows.beginMeasure();
     // Always decide from the ordinary positions. Otherwise a successful
     // fit would cause the next observer delivery to undo it. The folded
     // Map normally sits above the dock, whose height can change on wrap.
@@ -415,28 +427,35 @@ export function mountCompactViewport(hud: HTMLElement, game: HTMLElement, option
     ordinaryDock = null;
     hud.style.removeProperty("--compact-notice-cap");
     const wasTight = hud.hasAttribute("data-tight-rows");
+    resetMapFit();
     hud.removeAttribute("data-tight-rows");
     if ((wasTight || resumed) && dock) property(hud,"--office-chat-height",Math.ceil(dock.getBoundingClientRect().height));
     const boxes = (selector: string) => Array.from(hud.querySelectorAll<HTMLElement>(selector))
       .map(renderedRect).filter((r): r is PlayRect => !!r);
     const row = hud.querySelector<HTMLElement>(".hud-invitation");
+    const map = hud.querySelector<HTMLElement>(".minimap");
+    const toolbar = ".hud-location,.hud-status,.hud-sidebar-toggle,.settings-wrap";
+    const launchers = ".ms-trigger,.admin-trigger";
     // Include the maximum title width, the real link and Dismiss, even
     // before a meeting arrives. Never unhide controls for measurement.
     const measureRow = row !== null && !row.hidden && row.childElementCount > 0;
     hud.toggleAttribute("data-measure-invitation", measureRow);
     try {
-      const upper = boxes(".hud-location,.hud-status,.hud-sidebar-toggle,.settings-wrap");
+      const upper = boxes(toolbar);
+      const expanded = map && !map.classList.contains("collapsed") && renderedRect(map);
       const invitation = measureRow ? row.getBoundingClientRect() : null;
       const reserved = invitation && intersectRect(invitation, invitation);
-      if (reserved) upper.push(reserved);
-      const lower = boxes(".hud-chat,.minimap.collapsed,.ms-trigger,.admin-trigger");
+      const lower = boxes(".hud-chat,.minimap.collapsed," + launchers);
       // The ordinary focus surround extends four pixels. Leave four
       // more between groups with keyboard focus on either one.
       const gap = 8;
-      const collision = upper.some(r => lower.some(box =>
-        intersectRect({ left: r.left - gap, right: r.right + gap, top: r.top - gap, bottom: r.bottom + gap }, box)));
+      const near = (r: PlayRect, other: PlayRect[], padding: number) => other.some(box =>
+        intersectRect({ left: r.left - padding, right: r.right + padding, top: r.top - padding, bottom: r.bottom + padding }, box));
+      // Only the invitation may yield to a deliberately expanded Map.
+      const collision = upper.some(r => near(r, lower, gap)) || (reserved && near(reserved, lower, gap)) ||
+        (expanded && near(expanded, [...upper, ...lower], 6));
       if (!collision || !reserved) hud.style.removeProperty("--compact-dock-top");
-      if (!collision) return;
+      if (!collision) return rows.reset();
       hud.dataset.tightRows = reserved ? "invitation" : "dock";
       if (reserved && row) {
         // The dense toolbar can wrap differently. Reserve its real lower
@@ -448,11 +467,31 @@ export function mountCompactViewport(hud: HTMLElement, game: HTMLElement, option
     } finally {
       hud.removeAttribute("data-measure-invitation");
     }
-    if (dock) {
+    const panel = renderedRect(map);
+    if (map && panel) {
+      const field = renderedRect(chat);
+      const css = dock && getComputedStyle(dock);
+      const padding = css ? (parseFloat(css.paddingTop) || 0) + (parseFloat(css.paddingBottom) || 0) : 0;
+      const fit = compactMapPlacement({
+        region, panel, folded: map.classList.contains("collapsed"), toolbar: boxes(toolbar),
+        launchers: boxes(launchers), dock: renderedRect(dock),
+        minDockHeight: Math.max(48, (field ? rectHeight(field) : 0) + padding),
+      });
+      if (fit.left) property(hud, "--compact-map-left", fit.left);
+      if (fit.down) property(hud, "--compact-map-down", fit.down);
+      if (fit.lower) property(hud, "--compact-launcher-down", fit.lower);
+      if (fit.dockHeight !== null) property(hud, "--compact-chat-limit", fit.dockHeight);
+    }
+    rows.fit({
+      region, toolbar: boxes(toolbar), invitation: invitationBounds, map: renderedRect(map),
+      expanded: !!map && !map.classList.contains("collapsed"), launchers: boxes(launchers),
+      dock: renderedRect(dock), field: renderedRect(chat),
+    }, rowOffset);
+    if (dock && !rows.active()) {
       property(hud,"--office-chat-height",Math.ceil(dock.getBoundingClientRect().height));
       // The uncapped dock may temporarily have no scroll range.
       // Restore the original position only after the last size change.
-      if (scroll || focused) return { dock, scroll, focused };
+      if (scroll || focused || previousHeight !== dock.clientHeight) return { dock, scroll, focused, previousHeight };
     }
   }
 
@@ -462,6 +501,7 @@ export function mountCompactViewport(hud: HTMLElement, game: HTMLElement, option
     const compact = compactOffice(rectWidth(view),rectHeight(view));
     hud.classList.toggle("compact-office",compact);
     if (!compact) {
+      rows.reset();
       tools?.fitCards(false);
       tools?.fitNotices(false);
       hud.classList.remove("map-over-invitation");
@@ -480,15 +520,15 @@ export function mountCompactViewport(hud: HTMLElement, game: HTMLElement, option
         .map(renderedRect).filter((r): r is PlayRect => !!r));
       return;
     }
-    [view.left, view.top, rectWidth(view), rectHeight(view)].forEach((n,i) => property(hud,viewportProperties[i],n));
-    const saved = fitRows();
+    [view.left, view.top, rectWidth(view), rectHeight(view)].forEach((n,i) => property(hud,visibleProperties[i],n));
+    // CSS already accounts for safe-area insets. Use the visible part
+    // of the HUD for both row fitting and the game reservation.
+    const region = intersectRect(view,renderedRect(hud) ?? view) ?? view;
+    const saved = fitRows(region);
     // Preserve the send instruction when the bottom actions leave less
     // space than the full hint needs. Changing the placeholder keeps drafts.
     if (chat) chat.placeholder = chat.clientWidth < 250 ? "Chat (Enter to send)" : chatHint;
-    // CSS applies safe-area insets to the HUD itself. Intersect with the
-    // visual viewport (including a virtual keyboard/zoom) before measuring.
-    const region = intersectRect(view,renderedRect(hud) ?? view) ?? view;
-    const top = Math.max(region.top, ...[".hud-topbar",".settings-wrap"].flatMap(selector => {
+    const top = Math.max(region.top, ...[".hud-topbar",".hud-toolbar",".settings-wrap"].flatMap(selector => {
       const r = renderedRect(hud.querySelector<HTMLElement>(selector));
       return r ? [r.bottom] : [];
     }));
@@ -513,7 +553,8 @@ export function mountCompactViewport(hud: HTMLElement, game: HTMLElement, option
     const safe = positionControls(view,region);
     if (saved) {
       saved.dock.scrollTop = saved.scroll;
-      if (ordinaryDock && saved.focused && document.activeElement === saved.focused) revealDockFocus();
+      if (saved.focused && document.activeElement === saved.focused &&
+          (ordinaryDock || saved.previousHeight !== saved.dock.clientHeight)) revealDockFocus();
     }
     // Even a transient zero-size viewport never gives Phaser negative
     // dimensions or presents an offscreen walking surface as usable.
@@ -545,7 +586,8 @@ export function mountCompactViewport(hud: HTMLElement, game: HTMLElement, option
       frame = 0;
       if (dockFocusPending) {
         dockFocusPending = false;
-        revealDockFocus();
+        if (rows.active()) rows.reveal(true);
+        else revealDockFocus();
       }
       if (layoutPending) {
         layoutPending = false;
@@ -574,7 +616,7 @@ export function mountCompactViewport(hud: HTMLElement, game: HTMLElement, option
     const pressed = fallback && hud.matches(":active");
     pointerFocus = pressed && event.type === "focusin";
     dockFocusPending = event.type === "focusin" && hud.hasAttribute("data-tight-rows") &&
-      event.target instanceof HTMLElement && !!event.target.closest(".hud-chat");
+      event.target instanceof HTMLElement && !!event.target.closest(rows.active() ? ".hud-rows" : ".hud-chat");
     if (dockFocusPending || (fallback && !pressed)) schedule("focus");
   }
   function resumeWarning() {
@@ -632,6 +674,8 @@ export function mountCompactViewport(hud: HTMLElement, game: HTMLElement, option
     // Reattach to current controls only; MutationObserver has no unobserve.
     mutations.disconnect();
     mutations.observe(hud,{attributes:true,attributeFilter:["class"],childList:true});
+    const host = hud.querySelector(".hud-rows");
+    if (host) mutations.observe(host, { childList: true });
     for (const el of current) {
       // Movement never polls DOM. Element box size changes or explicit
       // visibility/open state changes are sufficient for another measurement.
@@ -690,6 +734,7 @@ export function mountCompactViewport(hud: HTMLElement, game: HTMLElement, option
       hud.removeEventListener("transitionend", panelSettled);
       hud.removeEventListener("animationend", panelSettled);
       options.onLabelObstacles?.([]);
+      rows.destroy();
       tools?.destroy();
       hud.classList.remove("compact-office","map-over-invitation");
       hud.removeAttribute("data-tight-rows");
