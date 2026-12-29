@@ -97,13 +97,20 @@ export function mountWhiteboard(parent: HTMLElement, deps: WhiteboardDeps): Whit
   header.className = "wb-header";
   const title = document.createElement("strong");
   title.id = "wb-title";
+  const heading = document.createElement("div");
+  heading.className = "wb-heading";
+  const layerNote = document.createElement("span");
+  layerNote.className = "wb-layer-note";
+  layerNote.setAttribute("role", "status");
+  layerNote.setAttribute("aria-atomic", "true");
+  heading.append(title, layerNote);
   const clear = button("Clear board", () => {
     if (confirm("Clear this whiteboard for everyone on the team?")) active?.requestClear();
   });
   clear.classList.add("wb-clear");
   const done = button("Close (done)", () => close());
   done.classList.add("wb-done");
-  header.append(title, clear, done);
+  header.append(heading, clear, done);
   const panel = document.createElement("section");
   panel.className = "wb-notice";
   const status = document.createElement("strong");
@@ -134,6 +141,16 @@ export function mountWhiteboard(parent: HTMLElement, deps: WhiteboardDeps): Whit
   panel.addEventListener("focusin", revealRecovery);
   const canvas = document.createElement("div");
   canvas.className = "wb-surface";
+  // Restoring the scene can generate more editor callbacks. Retire the
+  // feedback on the next editor gesture, never on a passive repaint.
+  function clearLayerNote() {
+    if (layerNote.textContent) layerNote.textContent = "";
+  }
+  canvas.addEventListener("click", clearLayerNote, true);
+  canvas.addEventListener("keydown", event => {
+    if (!event.repeat && !event.isComposing &&
+        !["Tab", "Control", "Alt", "Meta", "Shift"].includes(event.key)) clearLayerNote();
+  }, true);
   dialog.append(header, panel, canvas);
   dialog.addEventListener("cancel", event => {
     event.preventDefault();
@@ -175,7 +192,13 @@ export function mountWhiteboard(parent: HTMLElement, deps: WhiteboardDeps): Whit
         return createBoardIsland(host, { initialElements, onChange });
       };
     },
+    layerBlocked(multiple) {
+      if (!dialog.open || canvas.inert) return;
+      const text = multiple ? "Layer order unchanged. Try fewer shapes." : "Layer order unchanged.";
+      if (layerNote.textContent !== text) layerNote.textContent = text;
+    },
     show(phase, problem) {
+      clearLayerNote();
       resize?.disconnect();
       if (phase === "closed") {
         dialog.close();

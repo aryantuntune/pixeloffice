@@ -44,7 +44,7 @@ function fixture() {
   dialog.close = () => { dialog.open = false; };
   api.open("Engineering");
   const copy = dialog.querySelector<HTMLButtonElement>(".wb-notice button")!;
-  const status = dialog.querySelector('[role="status"]')!;
+  const status = dialog.querySelector('.wb-notice [role="status"]')!;
   function retired() {
     expect(dialog.isConnected).toBe(false);
     expect(local.close.mock.calls).toEqual([[true]]);

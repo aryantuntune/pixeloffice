@@ -17,7 +17,7 @@ export interface BoardTransport {
 }
 interface BoardEditor {
   ready: Promise<void>;
-  updateScene(elements: WhiteboardElement[], layerBlocked?: boolean): void;
+  updateScene(elements: WhiteboardElement[]): void;
   destroy(): void;
 }
 type EditorFactory = (initial: WhiteboardElement[], change: (elements: WhiteboardElement[], move?: LayerMove) => void) => BoardEditor;
@@ -26,6 +26,7 @@ type Phase = "loading" | "editing" | "clearing" | "closing" | "failed" | "closed
 export interface BoardView {
   load(): Promise<EditorFactory>;
   show(phase: Phase, problem?: BoardProblem): void;
+  layerBlocked?(multiple: boolean): void;
 }
 type Timer = ReturnType<typeof setTimeout>;
 type Operation = { action: "update"; elements: WhiteboardElement[] } | { action: "clear" };
@@ -127,7 +128,10 @@ export class WhiteboardSession {
         if (this.phase !== "editing" || this.drawing !== drawing) return;
         try {
           const result = drawing.local(elements, move);
-          if (result === "blocked") this.editor?.updateScene(drawing.visible(), true);
+          if (result === "blocked") {
+            this.editor?.updateScene(drawing.visible());
+            this.view.layerBlocked?.((move?.moved.size ?? 0) > 1);
+          }
           this.schedule(150);
         } catch (error) { this.dataError(error); }
       });

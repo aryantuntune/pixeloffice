@@ -42,7 +42,9 @@ slots as a fallback. Opening a board does not save these local repairs as edits.
 If an explicit layer move splits a tie, the editor first tries to place the
 moved shapes by ID alone. It can include the necessary adjacent order keys
 in the same update. If that would be unsafe or too large, the board keeps
-the previous order and suggests a smaller selection or a move to either end.
+the previous order. A status beside the board title leaves editing controls
+clear and suggests fewer shapes only for a group. It clears on the next
+editor action or when the board leaves editing mode.
 
 Each opening has a new number on the same connection. Only that opening can
 confirm, edit or close its subscription. During loading, the server sends

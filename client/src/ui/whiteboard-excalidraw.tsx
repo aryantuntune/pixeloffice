@@ -34,7 +34,7 @@ export interface BoardIsland {
   /** Resolves only once Excalidraw has finished loading its initial scene. */
   ready: Promise<void>;
   /** Replace the scene's elements with the reconciled set (remote edits in). */
-  updateScene(elements: WhiteboardElement[], layerBlocked?: boolean): void;
+  updateScene(elements: WhiteboardElement[]): void;
   /** Unmount the React tree and free the canvas. */
   destroy(): void;
 }
@@ -91,9 +91,8 @@ export function createBoardIsland(container: HTMLElement, opts: BoardIslandOpts)
 
   return {
     ready,
-    updateScene(elements, layerBlocked) {
+    updateScene(elements) {
       sceneUpdater.update(elements);
-      if (layerBlocked) editor?.setToast({ message: "Couldn’t move these layers together. Try a smaller selection or move to the front or back." });
     },
     destroy() {
       editor = null;

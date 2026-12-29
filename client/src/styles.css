@@ -5390,7 +5390,15 @@ body.reduced-motion *::after {
   border-bottom: 1px solid var(--border);
   background: var(--panel);
 }
-#wb-title { flex: 1; }
+.wb-heading {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  column-gap: 12px;
+}
+.wb-layer-note { color: var(--text); font-size: 13px; }
 .wb-tool {
   min-height: 40px;
   padding: 8px 12px;
@@ -5422,7 +5430,7 @@ body.reduced-motion *::after {
 .wb-surface > div { width: 100%; height: 100%; }
 @media (max-width: 460px) {
   .wb-header { flex-wrap: wrap; justify-content: space-between; }
-  #wb-title { flex-basis: 100%; }
+  .wb-heading { flex-basis: 100%; }
   .wb-tool { min-height: 44px; }
 }
 
