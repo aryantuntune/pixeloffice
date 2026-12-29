@@ -201,6 +201,62 @@ describe("compact viewport session ownership",()=>{
     await vi.waitFor(() => expect(width()).not.toBe(original));
   });
 
+  it.each([
+    // 104 for the row, 8 for clearance, a 23px notice, 4 at the bottom.
+    { height: 187, control: 40, expected: "48px" },
+    { height: 186, control: 40, expected: "" },
+    { height: 187, control: 41, expected: "" },
+    { height: 216, control: 40, expected: "77px" },
+    { height: 240, control: 40, expected: "" },
+  ])("measures the painted line and dock controls at $height with a $control px input", async ({ height, control, expected }) => {
+    dimensionsLike(320, height);
+    installBox(hud, () => rect(0, 0, 320, height));
+    child("hud-topbar", () => rect(4, 8, 211, 104));
+    const row = child("hud-invitation", () => rect(4, 58, 216, 104));
+    row.append(document.createElement("button"));
+    child("minimap collapsed", () => hud.hasAttribute("data-tight-rows")
+      ? rect(222, 62, 312, 96) : rect(198, 72, 312, 106));
+    const cap = () => hud.style.getPropertyValue("--compact-notice-cap");
+    const dockHeight = () => parseFloat(cap()) || Math.min(86, height - 114);
+    const dock = child("hud-chat", () => rect(4, height - 4 - dockHeight(), 248, height - 4));
+    dock.style.padding = "4px";
+    Object.defineProperty(dock, "clientHeight", { get: dockHeight });
+    const input = document.createElement("input");
+    input.className = "hud-chat-input";
+    dock.append(input);
+    installBox(input, () => rect(8, height - dockHeight(), 218, height - dockHeight() + control));
+    const resizeGame = vi.fn(), lock = vi.fn(), settled = vi.fn();
+    const session = mountCompactViewport(hud, game, { resizeGame, onInputLock: lock, onSettled: settled });
+    sessions.push(session);
+    const notice = hud.querySelector<HTMLElement>(".compact-play-warning")!;
+    const dismiss = notice.querySelector("button")!;
+    const play = currentPlay();
+    let width = 160;
+    installBox(notice, () => notice.hasAttribute("data-brief")
+      ? rect(0, 0, width, 22.8) : rect(50, height / 2 - 28, 270, height / 2 + 28));
+    dimensionsLike(320, height);
+    await vi.waitFor(() => expect(settled).toHaveBeenCalledTimes(2));
+    expect(cap()).toBe(expected);
+    const fits = !!expected || height === 240;
+    expect(notice.hasAttribute("data-brief")).toBe(fits);
+    expect(dismiss.hidden).toBe(fits);
+    expect(notice.getAttribute("role")).toBe("status");
+    expect(notice.querySelector('[aria-hidden="true"]')?.textContent).toBe("Walking paused. Hide HUD.");
+    expect(notice.firstChild?.textContent).toContain("Use the eye button");
+
+    // A larger font may make even the shorter line impossible. No
+    // leftover cap or extra walking space may survive that transition.
+    width = 350;
+    dimensionsLike(320, height);
+    await vi.waitFor(() => expect(settled).toHaveBeenCalledTimes(3));
+    expect(cap()).toBe("");
+    expect(notice.hasAttribute("data-brief")).toBe(false);
+    expect(dismiss.hidden).toBe(false);
+    expect(currentPlay()).toEqual(play);
+    expect(lock.mock.calls).toEqual([[true]]);
+    expect(resizeGame).toHaveBeenCalledTimes(1);
+  });
+
   it("fits a two-line walking warning between an invitation and Chat on a short screen", async () => {
     dimensionsLike(320,266);
     installBox(hud, () => rect(0,0,320,266));
