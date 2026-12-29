@@ -588,6 +588,13 @@ The Pool check tabs to Reposition and tests both it and Keep position at nine
 points, including the bottom edge, with long names and a full late-game tray.
 It sends no game input.
 
+**Floor picture** opens Map Studio with a synthetic working plan on desktop
+and phone. It downloads real PNG and JSON files into a temporary browser
+context, checks the image dimensions and verifies that taking a picture
+preserves the editable plan, selection and history. Undo and Redo while a
+PNG is encoding must discard the late result. Closing the context removes
+the test downloads. The fixture never saves or publishes a draft.
+
 The one-to-one video check uses synthetic tiles without media. It checks
 the **You** caption beside a long remote name through short picture strips,
 hover, fallback, hiding and restoring the preview. When a line cannot fit,
