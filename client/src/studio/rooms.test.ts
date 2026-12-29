@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { FloorNavigation, LAYOUT_LIMITS, parseBuilding, type BuildingJSON, type Floor } from "@pixeloffice/shared";
-import { StudioDocument, withCollision } from "./document";
+import { readPlanFile, StudioDocument, withCollision } from "./document";
+import { forStorage } from "./drafts";
 import { addFloor, blankOffice } from "./floor-edits";
 import { editItem, itemKey, itemsFor } from "./items";
 import { rectangle } from "./placement";
@@ -39,7 +40,9 @@ describe("Studio room presets", () => {
     expect(floor.walls).toEqual(ghost.walls);
     expect(floor.furniture).toEqual(ghost.artwork);
     expect(spotsFor(floor, options.name)).toEqual(ghost.spots);
-    expect(ghost.spots).toHaveLength({ meeting: 6, cabin: 2, focus: 1, lounge: 2, reception: 4, coffee: 3, team: 0 }[kind]);
+    expect(ghost.spots).toHaveLength({
+      meeting: 6, cabin: 2, focus: 1, lounge: 2, reception: 4, coffee: 3, canteen: 11, team: 0,
+    }[kind]);
     expect(doc.validate()).toEqual([]);
     expect(parseBuilding(JSON.parse(doc.export()))).toEqual(doc.plan);
     const after = doc.plan;
@@ -149,6 +152,108 @@ describe("Studio room presets", () => {
     expect(() => place(plan, { w: 5, h: 5, door: "right", furnished: false }).place({ x: 2, y: 0 })).toThrow("reachable");
     f.anchors.Art = [{ x: 9, y: 1 }];
     expect(place(plan, { w: 5, h: 5, door: "left", furnished: false }).preview({ x: 2, y: 0 }).problem).toContain("spot");
+  });
+});
+
+describe("Canteen preset", () => {
+  it("pairs two tables with chairs and leaves a clear approach to the serving counter", () => {
+    expect(ROOMS).toHaveProperty("canteen", { label: "Canteen", type: "COFFEE", w: 9, h: 7, door: "open" });
+    const { artwork, spots } = roomLayout(preset("canteen"));
+    const chairs = artwork.filter(p => p.kind === "chair");
+    expect(chairs).toHaveLength(8);
+    expect(chairs.every(p => !p.solid && p.w === 1 && p.h === 1)).toBe(true);
+    expect(artwork.filter(p => p.kind !== "chair")).toEqual([
+      { kind: "counter", x: 3, y: 1, w: 3, h: 1, solid: true },
+      { kind: "coffee-machine", x: 4, y: 1, w: 1, h: 1, solid: true },
+      { kind: "table", x: 1, y: 4, w: 3, h: 1, solid: true },
+      { kind: "table", x: 5, y: 4, w: 3, h: 1, solid: true },
+    ]);
+    const seats = [1, 3, 5, 7].flatMap(x => [{ x, y: 3 }, { x, y: 5 }]);
+    expect(chairs.map(({ x, y }) => ({ x, y }))).toEqual(expect.arrayContaining(seats));
+    expect(spots).toHaveLength(11);
+    expect(spots).toEqual(expect.arrayContaining([...seats, { x: 3, y: 2 }, { x: 4, y: 2 }, { x: 5, y: 2 }]));
+  });
+
+  it.each(Object.keys(DOORS) as DoorSide[])("keeps the aisles and every %s doorway accessible", door => {
+    const plan = blank();
+    const w = door === "open" ? 9 : 11, h = door === "open" ? 7 : 9;
+    const options = preset("canteen", { door, w, h });
+    const tool = new RoomPlacement(plan, plan.floors[0], options);
+    for (const smaller of [{ w: w - 1, h }, { w, h: h - 1 }]) {
+      expect(tool.resize({ ...start, ...smaller }).problem).toContain(w + " × " + h);
+      expect(() => roomLayout({ ...options, ...smaller })).toThrow(w + " × " + h);
+    }
+    const length = door === "top" || door === "bottom" ? w : h;
+    const offsets = door === "open" ? [] : Array.from({ length: length - 2 }, (_, i) => i + 1);
+    for (const offset of [undefined, ...offsets]) {
+      const setup = { ...options, offset };
+      const placement = new RoomPlacement(plan, plan.floors[0], setup);
+      const ghost = placement.preview(start);
+      expect(ghost.problem).toBeNull();
+      const floor = parseBuilding(placement.place(start).plan).floors[0];
+      const nav = new FloorNavigation(floor);
+      expect(floor.anchors.Canteen).toEqual(ghost.spots);
+      expect(floor.anchors.Canteen.every(p => nav.canStand(p.x, p.y))).toBe(true);
+      const { interior, passage } = roomLayout(setup);
+      const clear = (x: number, y: number) => nav.canStand(start.x + x, start.y + y);
+      if (passage) expect(Object.values(passage).every(p => clear(p.x, p.y))).toBe(true);
+      for (let i = 0; i < interior.w; i++) {
+        expect(clear(interior.x + i, interior.y)).toBe(true);
+        expect(clear(interior.x + i, interior.y + interior.h - 1)).toBe(true);
+      }
+      for (let i = 0; i < interior.h; i++) {
+        expect(clear(interior.x, interior.y + i)).toBe(true);
+        expect(clear(interior.x + interior.w - 1, interior.y + i)).toBe(true);
+        if (i > 1) expect(clear(Math.floor(w / 2), interior.y + i)).toBe(true);
+      }
+    }
+  });
+
+  it("refuses obstructions at the counter, serving lane, tables and chairs before committing", () => {
+    for (const [dx, dy] of [[4, 1], [4, 2], [1, 4], [7, 5]]) {
+      const plan = blank();
+      const block = { x: start.x + dx, y: start.y + dy };
+      plan.floors[0] = withCollision({ ...plan.floors[0], collisionOnly: [block] });
+      const tool = new RoomPlacement(plan, plan.floors[0], preset("canteen"));
+      expect(tool.preview(start).problem).toContain("clear");
+      expect(() => tool.place(start)).toThrow("clear");
+      expect(plan.floors[0].areas).toEqual([]);
+    }
+  });
+
+  it("rejects a table that would close off the only route to one chair", () => {
+    const plan = blank();
+    // Three sides of the lower left chair already have obstacles. The table would block the fourth.
+    const collisionOnly = [[0, 5], [2, 5], [1, 6]].map(([x, y]) => ({ x: start.x + x, y: start.y + y }));
+    plan.floors[0] = withCollision({ ...plan.floors[0], collisionOnly });
+    expect(new FloorNavigation(plan.floors[0]).canStand(start.x + 1, start.y + 5)).toBe(true);
+    const tool = new RoomPlacement(plan, plan.floors[0], preset("canteen"));
+    expect(tool.preview(start).problem).toContain("reachable");
+    expect(() => tool.place(start)).toThrow("reachable");
+  });
+
+  it("keeps empty setups small and copies a renamed furnished room as ordinary COFFEE data", () => {
+    const plan = blank();
+    for (const [door, size] of [["open", 1], ["left", 3]] as const) {
+      const options = preset("canteen", { furnished: false, door, w: size, h: size });
+      const tool = new RoomPlacement(plan, plan.floors[0], options);
+      const floor = parseBuilding(tool.place(start).plan).floors[0];
+      expect(floor.furniture).toEqual([]);
+      expect(floor.anchors.Canteen).toHaveLength(1);
+    }
+    const coffee = new RoomPlacement(plan, plan.floors[0], preset("coffee")).place({ x: 18, y: 2 }).plan;
+    const doc = new StudioDocument(coffee);
+    const options = preset("canteen", { name: "Lunch tables", w: 12, h: 10, door: "bottom" });
+    const tool = new RoomPlacement(doc.plan, doc.plan.floors[0], options);
+    doc.apply(tool.place(start).plan);
+    const saved = forStorage(readPlanFile(doc.export()));
+    expect(parseBuilding(saved)).toEqual(doc.plan);
+    const floor = saved.floors[0];
+    expect(floor.areas[1]).toEqual({ name: "Lunch tables", type: "COFFEE", ...start, w: 12, h: 10 });
+    expect(floor.anchors["Lunch tables"]).toHaveLength(11);
+    expect(floor.anchors["Coffee Area"]).toEqual(coffee.floors[0].anchors["Coffee Area"]);
+    doc.undo();
+    expect(doc.plan).toEqual(coffee);
   });
 });
 
