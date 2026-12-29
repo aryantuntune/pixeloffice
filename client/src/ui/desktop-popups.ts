@@ -7,7 +7,9 @@ function explanation(view: Readonly<DesktopPopupView>): string {
   switch (view.permission) {
     case "unsupported": return "Desktop popups are unavailable here. Calls and reactions still appear in the office.";
     case "denied": return "Notifications are blocked. To allow popups, change this site’s browser settings.";
-    case "granted": return "Your browser allows incoming call popups.";
+    case "granted": return view.savedForNextOpen
+      ? "Reaction popups are off in this tab. They’re on for new tabs and after reload. Call popups are allowed."
+      : "Your browser allows incoming call popups.";
     case "default": return view.unconfirmed
       ? "No permission yet. This also allows call alerts."
       : "Turning this on also allows incoming call alerts.";
@@ -32,7 +34,7 @@ export function createDesktopPopupControls() {
     const disable = !view.checked && (!view.online || view.pending === "calls" ||
       view.permission === "unsupported" || view.permission === "denied");
     const hideCalls = !view.online || view.permission !== "default";
-    const message = explanation(view) + (view.temporary ? " Couldn’t save this choice. It lasts until reload." : "");
+    const message = explanation(view) + (view.temporary ? " Couldn’t save this choice. It applies only in this tab until reload." : "");
     if (status.textContent !== message) status.textContent = message;
     if ((hideCalls && document.activeElement === calls) || (disable && document.activeElement === input)) {
       status.focus({ preventScroll: true });

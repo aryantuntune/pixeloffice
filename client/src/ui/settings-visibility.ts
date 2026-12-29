@@ -7,7 +7,9 @@ function measureSetting(menu: HTMLElement) {
   if (!menu.isConnected || menu.hidden || menu.matches(":active") ||
       !target?.matches(":focus-visible") || !menu.contains(target) ||
       target.closest("[hidden], [inert], :disabled")) return;
-  const control = measureControlReveal(menu, target);
+  // WebKit can still report the native outline on the first frame of a
+  // focus handoff. Reserve the Settings 2px outline and its 2px offset.
+  const control = measureControlReveal(menu, target, 4);
   if (!control) return;
 
   const { top, bottom, rect, ring } = control;

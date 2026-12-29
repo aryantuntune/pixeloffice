@@ -9,6 +9,7 @@ export interface DesktopPopupView {
   pending?: Request;
   unconfirmed: boolean;
   temporary: boolean;
+  savedForNextOpen: boolean;
 }
 
 export interface DesktopPopupPort {
@@ -33,12 +34,26 @@ const browser: DesktopPopupPort = {
   write: enabled => enabled ? localStorage.setItem(KEY, "1") : localStorage.removeItem(KEY),
 };
 
+/** One subscription per Settings surface, independent of office reconnects. */
+export function watchPopupChoice(controller: DesktopPopups): () => void {
+  function changed(event: StorageEvent) {
+    if (event.key !== null && event.key !== KEY) return;
+    try {
+      if (event.storageArea !== window.localStorage) return;
+    } catch { return; }
+    controller.restore(event.key === null || event.newValue !== "1");
+  }
+  window.addEventListener("storage", changed);
+  return () => window.removeEventListener("storage", changed);
+}
+
 /** Settings survives a new WELCOME. Only a confirmed choice survives with it.
  * Call alerts already use the browser grant independently in the call panel. */
 export class DesktopPopups {
   private owner?: () => boolean;
   private attempt?: { kind: Request };
   private enabled = false;
+  private saved = false;
   private temporary = false;
   private unconfirmed = false;
 
@@ -46,14 +61,14 @@ export class DesktopPopups {
     private readonly render: (view: Readonly<DesktopPopupView>) => void,
     private readonly port: DesktopPopupPort = browser,
   ) {
-    try { this.enabled = port.read(); } catch { /* Off until explicitly enabled. */ }
+    try { this.enabled = this.saved = port.read(); } catch { /* Off until explicitly enabled. */ }
   }
 
   connect(isCurrent: () => boolean): void {
     this.owner = isCurrent;
     this.attempt = undefined;
     this.unconfirmed = false;
-    this.refresh();
+    this.restore();
   }
 
   disconnect(): void {
@@ -67,10 +82,33 @@ export class DesktopPopups {
     this.enabled = enabled;
     try {
       this.port.write(enabled);
+      this.saved = enabled;
       this.temporary = false;
     } catch {
       this.temporary = true;
     }
+  }
+
+  // An event can arrive after a newer write. Re-read the current choice.
+  // A saved On is for a new tab or reload, never consent in an open tab.
+  private reconcile(removed = false): void {
+    if (this.temporary && !removed) return;
+    let current: boolean;
+    try { current = this.port.read(); } catch {
+      if (!removed) return;
+      current = false;
+    }
+    if (!current && (this.saved || removed)) {
+      this.enabled = false;
+      this.temporary = false;
+      if (this.attempt?.kind === "reactions") this.attempt = undefined;
+    }
+    this.saved = current;
+  }
+
+  restore(removed = false): void {
+    this.reconcile(removed);
+    this.refresh();
   }
 
   private permission(): Permission {
@@ -88,6 +126,7 @@ export class DesktopPopups {
       online: !!this.owner?.(), permission,
       checked: this.attempt?.kind === "reactions" || (this.enabled && permission === "granted"),
       pending: this.attempt?.kind, unconfirmed: this.unconfirmed, temporary: this.temporary,
+      savedForNextOpen: this.saved && !this.enabled && !this.temporary,
     });
   }
 
@@ -123,6 +162,7 @@ export class DesktopPopups {
     this.refresh();
     let result: NotificationPermission | undefined;
     try { result = await this.port.request(); } catch { /* Permission remains unconfirmed. */ }
+    if (this.attempt === attempt && owner() && kind === "reactions") this.reconcile();
     if (this.attempt !== attempt || owner !== this.owner || !owner()) {
       // A late browser grant can affect calls even in a replacement office.
       // Only read current permission. Never apply the retired result.
@@ -138,7 +178,9 @@ export class DesktopPopups {
 
   reaction(body: string): void {
     if (!this.owner?.() || !this.enabled) return;
-    if (this.permission() !== "granted") return this.refresh();
+    // The storage event can still be queued when the next greeting arrives.
+    this.reconcile();
+    if (!this.enabled || this.permission() !== "granted") return this.refresh();
     try { this.port.notify(body); } catch { /* The in-office bubble and toast came first. */ }
   }
 }

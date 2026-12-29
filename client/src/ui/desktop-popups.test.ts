@@ -2,6 +2,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { computeAccessibleName } from "dom-accessibility-api";
 import { createDesktopPopupControls } from "./desktop-popups";
+import { mountSettings } from "./settings";
 
 const key = "pixeloffice.settings.reactionPopups";
 
@@ -23,6 +24,59 @@ afterEach(() => {
 });
 
 describe("Settings desktop popups", () => {
+  it("keeps one listener through a reconnect, distinguishes storage areas and stops at teardown", () => {
+    const request = vi.fn();
+    vi.stubGlobal("Notification", class { static permission = "granted"; static requestPermission = request; });
+    vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
+    localStorage.setItem(key, "1");
+    const settings = mountSettings(document.body.appendChild(document.createElement("div")), {
+      onZoom: vi.fn(), onReducedMotion: vi.fn(), onHideNpcs: vi.fn(), onShowTour: vi.fn(),
+      onLocationSync: vi.fn(), onLocationRequest: vi.fn(),
+    });
+    const controller = settings.desktopPopups;
+    const restore = vi.spyOn(controller, "restore");
+    const change = (k: string | null, value: string | null, area = localStorage) =>
+      window.dispatchEvent(new StorageEvent("storage", { key: k, newValue: value, storageArea: area }));
+    const input = document.querySelector<HTMLInputElement>(".settings-popups input")!;
+    const status = document.querySelector("#popup-status")!;
+    try {
+      controller.connect(() => true);
+      controller.disconnect();
+      controller.connect(() => true);
+      restore.mockClear();
+      localStorage.removeItem(key);
+      change("another-key", null);
+      change(key, null, sessionStorage);
+      expect(restore).not.toHaveBeenCalled();
+      expect(input.checked).toBe(true);
+      change(key, null);
+      expect(restore).toHaveBeenCalledOnce();
+      expect(input.checked).toBe(false);
+
+      localStorage.setItem(key, "1");
+      change(key, "1");
+      expect(input.checked).toBe(false);
+      expect(status.textContent).toContain("off in this tab");
+      input.click();
+      expect(input.checked).toBe(true);
+      expect(status.textContent).not.toContain("off in this tab");
+      localStorage.clear();
+      change(null, null);
+      expect(input.checked).toBe(false);
+
+      input.click();
+      localStorage.removeItem(key);
+      window.dispatchEvent(new Event("pageshow"));
+      expect(input.checked).toBe(false);
+      expect(request).not.toHaveBeenCalled();
+    } finally { settings.destroy(); }
+    restore.mockClear();
+    change(null, null);
+    window.dispatchEvent(new Event("pageshow"));
+    window.dispatchEvent(new Event("focus"));
+    expect(restore).not.toHaveBeenCalled();
+  });
+
   it("distinguishes calls-only permission and keeps focus neutral when the button retires", async () => {
     let finish!: (permission: NotificationPermission) => void;
     const request = vi.fn(() => new Promise<NotificationPermission>(resolve => { finish = resolve; }));
@@ -112,7 +166,7 @@ describe("Settings desktop popups", () => {
     const { controller, input, status } = mount();
     expect(input.checked).toBe(false);
     input.click();
-    expect(status.textContent).toContain("until reload");
+    expect(status.textContent).toContain("only in this tab until reload");
     controller.reaction("A wave");
     expect(notify.mock.calls).toEqual([["PixelOffice", { body: "A wave" }]]);
   });

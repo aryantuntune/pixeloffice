@@ -2,6 +2,43 @@ import assert from "node:assert/strict";
 
 const result = page => page.evaluate(() => window.result());
 
+export async function checkPopups(first) {
+  const open = async page => {
+    await page.getByRole("button", { name: "Settings", exact: true }).click();
+    return page.getByRole("checkbox", { name: "Desktop popups for greetings and reactions" });
+  };
+  const a = await open(first);
+  assert.equal(await a.isChecked(), false);
+  await a.check();
+  const second = await first.context().newPage();
+  const errors = [];
+  second.on("pageerror", error => errors.push(error.message));
+  await second.goto(first.url());
+  const b = await open(second);
+  const waitForOff = () => second.waitForFunction(() => !document.querySelector(".settings-popups input").checked);
+  assert.equal(await b.isChecked(), true, "fresh tab honors saved On");
+  const quiet = { attempts: 0, requests: 0 };
+  await a.uncheck();
+  await waitForOff();
+  assert.deepEqual(await result(first), quiet);
+  assert.deepEqual(await result(second), quiet);
+  await a.check();
+  await second.getByText(/off in this tab/).waitFor();
+  assert.equal(await b.isChecked(), false);
+  assert.deepEqual(await result(second), quiet);
+  await b.check();
+  assert.deepEqual(await result(second), { attempts: 1, requests: 0 });
+  await first.evaluate(() => localStorage.clear());
+  await waitForOff();
+  assert.deepEqual(await result(second), { attempts: 1, requests: 0 });
+  await second.reload();
+  const restored = await open(second);
+  assert.equal(await restored.isChecked(), false, "reloading keeps cleared preferences off");
+  assert.deepEqual(await result(second), quiet);
+  assert.deepEqual(errors, []);
+  return "two tabs, saved Off, explicit On and storage clear, fake notifications";
+}
+
 export async function checkCallBounds(page) {
   for (const mode of ["normal", "system", "office"]) {
     await page.emulateMedia({ reducedMotion: mode === "system" ? "reduce" : "no-preference" });

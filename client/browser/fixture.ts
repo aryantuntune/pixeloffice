@@ -10,9 +10,33 @@ import { mountCallLayout } from "../src/ui/call-layout";
 import { compactOffice } from "../src/office-viewport";
 import { openFloors } from "../src/studio/floor-dialog";
 import { mountGameOverlay } from "../src/ui/games";
+import { mountSettings } from "../src/ui/settings";
 import { Store } from "../src/ui/state";
 
-// Keep the production controls, native dialogs and browser defaults. No room or persistence.
+// Keep production controls in a disposable browser context. No office session.
+function popups() {
+  let attempts = 0, requests = 0;
+  Object.defineProperty(window, "Notification", {
+    value: class {
+      static permission = "granted";
+      static async requestPermission() { requests++; return "granted"; }
+      constructor() { attempts++; }
+    },
+  });
+  const unexpected = () => { throw Error("Unexpected Settings action"); };
+  const hud = document.body.appendChild(document.createElement("div"));
+  hud.id = "hud-root";
+  const settings = mountSettings(hud, {
+    onZoom: unexpected, onReducedMotion: unexpected, onHideNpcs: unexpected,
+    onShowTour: unexpected, onLocationSync: unexpected, onLocationRequest: unexpected,
+  });
+  settings.desktopPopups.connect(() => true);
+  return () => {
+    settings.desktopPopups.reaction("Test wave");
+    return { attempts, requests };
+  };
+}
+
 function floors() {
   const shell = document.createElement("dialog");
   shell.className = "ms-shell";
@@ -183,5 +207,6 @@ const result = location.hash === "#pool" ? showGame(pool())
   : location.hash === "#call-bounds" ? callBounds()
   : location.hash === "#call-dock" ? callDock()
   : location.hash === "#pong" ? showGame(pong())
+  : location.hash === "#popups" ? popups()
   : location.hash === "#tic-tac-toe" ? showGame(ticTacToe()) : floors();
 Object.assign(window, { result });

@@ -12,7 +12,7 @@
 
 import { CAMERA_ZOOM, WALK_KEY_CODES, ZOOM_MAX as ZOOM_MAX_CONST, ZOOM_MIN as ZOOM_MIN_CONST } from "../game/constants";
 import type { FloorSyncView } from "../floor-sync";
-import type { DesktopPopups } from "../desktop-popups";
+import { watchPopupChoice, type DesktopPopups } from "../desktop-popups";
 import { createDesktopPopupControls } from "./desktop-popups";
 import { createFloorSyncControls, type FloorSyncActions } from "./floor-sync";
 import { fitCompactMenu } from "./compact-viewport";
@@ -180,6 +180,7 @@ export function mountSettings(parent: HTMLElement, cb: SettingsCallbacks): Setti
 
   const floor = createFloorSyncControls(cb);
   const popups = createDesktopPopupControls();
+  const stopWatchingPopups = watchPopupChoice(popups.controller);
   pop.id = "office-settings";
   trigger.setAttribute("aria-controls", pop.id);
   trigger.setAttribute("aria-expanded", "false");
@@ -275,7 +276,7 @@ export function mountSettings(parent: HTMLElement, cb: SettingsCallbacks): Setti
     }
   }
   function refreshPermission() {
-    if (!pop.hidden && !document.hidden) popups.controller.refresh();
+    if (!document.hidden) popups.controller.restore();
   }
   trigger.addEventListener("click", (e) => {
     e.stopPropagation();
@@ -301,6 +302,7 @@ export function mountSettings(parent: HTMLElement, cb: SettingsCallbacks): Setti
   document.addEventListener("keydown", onKey);
   document.addEventListener("visibilitychange", refreshPermission);
   window.addEventListener("focus", refreshPermission);
+  window.addEventListener("pageshow", refreshPermission);
   const visual = window.visualViewport;
   window.addEventListener("resize",fit);
   visual?.addEventListener("resize",fit);
@@ -322,6 +324,7 @@ export function mountSettings(parent: HTMLElement, cb: SettingsCallbacks): Setti
     renderFloorSync: floor.render,
     fitPopup: fit,
     destroy(): void {
+      stopWatchingPopups();
       popups.controller.disconnect();
       stopWatching?.();
       document.removeEventListener("click", onOutside, true);
@@ -329,6 +332,7 @@ export function mountSettings(parent: HTMLElement, cb: SettingsCallbacks): Setti
       document.removeEventListener("keydown", onKey);
       document.removeEventListener("visibilitychange", refreshPermission);
       window.removeEventListener("focus", refreshPermission);
+      window.removeEventListener("pageshow", refreshPermission);
       window.removeEventListener("resize",fit);
       visual?.removeEventListener("resize",fit);
       visual?.removeEventListener("scroll",fit);

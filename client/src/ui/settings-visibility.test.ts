@@ -95,6 +95,17 @@ it("fits a pending calls action and its existing status handoff in both scroll d
   expect(menu.scrollTop).toBe(65);
 });
 
+it("reserves the final keyboard outline when the first status frame still uses native styling", () => {
+  const { menu, status, settle } = settings();
+  status.el.style.outlineWidth = "3px";
+  status.el.style.outlineOffset = "0px";
+  status.el.focus({ preventScroll: true });
+  settle();
+  // The authored 2px outline and 2px offset arrive without a resize.
+  expect(status.el.getBoundingClientRect().bottom + 4).toBeLessThanOrEqual(120);
+  expect(menu.scrollTop).toBe(28);
+});
+
 it("prioritizes the focused ring if the entire description cannot fit", () => {
   const { menu, choice, status, settle } = settings();
   status.box.height = 160;

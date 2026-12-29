@@ -97,6 +97,13 @@ Everything below is **built and working today** in the zero-config dev experienc
 
 - **Chat & emotes.** Send a short message that pops as a speech bubble over your
   avatar; trigger quick **emotes** from the emote bar.
+- **Desktop popups for greetings and reactions** are off by default. Turn them
+  on in Settings or allow just incoming calls. Browser permission is shared
+  with call alerts. Turning reactions off keeps the in-office feedback and
+  leaves call alerts alone. A saved Off applies across open tabs for this
+  site in the same browser profile. A saved On applies to new tabs and
+  reloads. In a tab that was already off, turn it on explicitly. If the
+  browser blocks saving, the choice lasts only in this tab until reload.
 - **Profiles.** Choose ⓘ on a Team row for a live profile. It follows the person's
   current room and closes when they leave the visible roster. Double-click your own
   avatar or use the status menu to edit your display name, department and color
@@ -564,6 +571,11 @@ with identical long names, and verifies resizing sends no game input.
 The Pool check tabs to Reposition and tests both it and Keep position at nine
 points, including the bottom edge, with long names and a full late-game tray.
 It sends no game input.
+
+The reaction popup check opens Settings in two tabs in the same disposable
+browser context. It checks saved Off, a deliberate On in an existing tab
+and clearing site storage. A fake notification interface counts attempts.
+No browser permission or desktop notification is requested from the OS.
 
 The call layout check uses inert buttons and the real positioning code. It checks
 the Leave outline, all three buttons and a separate drag on the resize
