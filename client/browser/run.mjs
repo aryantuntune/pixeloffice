@@ -26,7 +26,8 @@ async function fixture() {
       write: false, target: "es2022", cssCodeSplit: false,
       rollupOptions: {
         input: fileURLToPath(new URL("fixture.ts", import.meta.url)),
-        output: { entryFileNames: "fixture.js", assetFileNames: "fixture.[ext]" },
+        // Keep lazy HUD imports inside the fixture's single allowed script.
+        output: { entryFileNames: "fixture.js", assetFileNames: "fixture.[ext]", inlineDynamicImports: true },
       },
     },
   });
