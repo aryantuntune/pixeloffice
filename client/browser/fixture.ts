@@ -16,6 +16,9 @@ import { mountEmoteBar } from "../src/ui/emote-bar";
 import { mountSettings } from "../src/ui/settings";
 import { mountMinimap } from "../src/ui/minimap";
 import { openFloors } from "../src/studio/floor-dialog";
+import { blankOffice } from "../src/studio/floor-edits";
+import { openFurniture } from "../src/studio/furniture-dialog";
+import { studioFixture } from "./studio.fixture";
 import { mountGameOverlay } from "../src/ui/games";
 import { Store } from "../src/ui/state";
 
@@ -50,6 +53,25 @@ function floors() {
   return () => ({
     added, declined, unexpected, ...(proposal && { proposal }), unchanged: JSON.stringify(plan) === original,
   });
+}
+
+function furnitureLayers() {
+  const plan = blankOffice("layers", "Workshop", { name: "Ground", width: 12, height: 8 });
+  const rug = (x: number) => ({ kind: "rug" as const, x, y: 2, w: 1, h: 1, solid: false });
+  plan.floors[0].furniture.push(rug(2), rug(2), rug(7));
+  return studioFixture(plan);
+}
+
+function furniture() {
+  const shell = document.createElement("dialog");
+  shell.className = "ms-shell";
+  document.body.append(shell);
+  shell.showModal();
+  const plan = blankOffice("library", "Workshop", { name: "Ground", width: 7, height: 5 });
+  let actions = 0;
+  const unexpected = () => { actions++; };
+  openFurniture(shell, plan, plan.floors[0], { x: 1, y: 1 }, { accept: unexpected, aim: unexpected });
+  return () => actions;
 }
 
 // Use real placement styles and inert, fixed-size panel contents.
@@ -322,6 +344,8 @@ function compactOfficeFixture() {
 
 const result = location.hash === "#pool" ? showGame(pool())
   : location.hash === "#call-bounds" ? callBounds()
+  : location.hash === "#furniture" ? furniture()
+  : location.hash === "#furniture-layers" ? furnitureLayers()
   : location.hash === "#call-dock" ? callDock()
   : location.hash === "#compact" ? compactOfficeFixture()
   : location.hash === "#preview" ? previewCaption()
