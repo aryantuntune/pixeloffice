@@ -556,6 +556,22 @@ npm run test:browser -- webkit           # WebKit
 npm run test:browser -- chromium webkit  # both
 ```
 
+To request the optional **browser-checks** CI job, include
+`<!-- pixeloffice-browser-checks -->` in the description of a same-repository PR
+into `nabh/improvements`. GitHub Actions matches this marker anywhere in
+the description and ignores letter case. Include it when opening the PR, or before a later
+source update or reopening. Editing the description or adding images alone
+does not start a run. Branch pushes do not run the browser job.
+
+Open the PR's CI run and link the **browser-checks** job in the review.
+Compare its merge commit and tree with the current candidate. The Ubuntu
+job logs installation and execution times, browser versions, each named
+viewport check, and planned, executed, passed and failed counts per engine.
+Look for both `SUMMARY PASS chromium` and `SUMMARY PASS webkit` on that tree.
+A skipped job supplies no browser evidence. Missing coverage, a browser
+failure or any failed case exits nonzero. The job has a 15-minute limit.
+Keep screenshots and independent behavior review separate from this result.
+
 The runner builds a small in-memory Vite fixture and serves it on an ephemeral
 loopback port. It uses real Floor Manager, Tic-Tac-Toe, Pong and Pool controls with synthetic data.
 Hold Enter through Add floor and New office, then release and press again.
