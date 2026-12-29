@@ -67,7 +67,7 @@ function positionFocus(panel: HTMLElement, form: HTMLFormElement) {
 }
 
 export function inspect(
-  panel: HTMLElement, floor: Floor, layers: Item[], selected: Item | undefined, actions: Actions,
+  panel: HTMLElement, floor: Floor, layers: { item: Item; label: string }[], selected: Item | undefined, actions: Actions,
 ) {
   panel.replaceChildren();
   if (!selected) {
@@ -175,8 +175,8 @@ export function inspect(
     const list = element("div");
     list.className = "ms-layers";
     list.append(element("h3", "Layers here"));
-    for (const item of layers) {
-      const pick = button(item.label, () => actions.pick(item));
+    for (const { item, label } of layers) {
+      const pick = button(label, () => actions.pick(item));
       pick.setAttribute("aria-pressed", String(selected === item));
       list.append(pick);
     }
