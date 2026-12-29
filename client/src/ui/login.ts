@@ -1,4 +1,5 @@
 // Sign-in presentation. Only the current server-approved controls enter the DOM.
+import { createAvatarChoice } from "./avatar-choice";
 import { AVATAR_IDS, DEPARTMENTS, type AvatarId, type Department } from "@pixeloffice/shared";
 import { HrSignIn } from "../hr/credentials";
 import { serverHttpBase } from "../net/http-base";
@@ -12,16 +13,6 @@ export type { JoinSubmission };
 
 export const GREYTHR_STUDIO_GUIDANCE =
   "With greytHR, sign in to the office first. Office managers can open Map Studio there.";
-
-/** Palette colors for each avatar swatch (matches the in-game avatar tints). */
-const AVATAR_COLORS: Record<AvatarId, string> = {
-  ruby: "#c0392b",
-  sapphire: "#2e6fd8",
-  emerald: "#27ae60",
-  amber: "#e67e22",
-  violet: "#8e44ad",
-  slate: "#7f8c8d",
-};
 
 export interface LoginHandle {
   hide(): void;
@@ -189,10 +180,10 @@ export function createLogin(opts: LoginOptions): LoginHandle {
   if (saved.guest) deptSelect.value = saved.guest.department;
   deptLabel.appendChild(deptSelect);
 
-  // Avatar swatch picker
+  // Appearance picker
   const avatarLabel = document.createElement("span");
   avatarLabel.className = "login-label";
-  avatarLabel.textContent = "Avatar colour";
+  avatarLabel.textContent = "Choose your avatar";
   const swatches = document.createElement("div");
   swatches.className = "login-swatches";
   swatches.setAttribute("role", "group");
@@ -206,12 +197,7 @@ export function createLogin(opts: LoginOptions): LoginHandle {
     }
   };
   for (const id of AVATAR_IDS) {
-    const sw = document.createElement("button");
-    sw.type = "button";
-    sw.className = "login-swatch";
-    sw.style.background = AVATAR_COLORS[id];
-    sw.title = id;
-    sw.setAttribute("aria-label", id);
+    const sw = createAvatarChoice(id);
     sw.addEventListener("click", () => {
       selectedAvatar = id;
       syncSwatches();

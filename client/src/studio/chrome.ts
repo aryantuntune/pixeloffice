@@ -69,7 +69,11 @@ export const shell = `
           <label><input type="checkbox" value="rooms" checked>Room names</label>
           <label><input type="checkbox" value="grid">Tile grid</label>
           <label><input type="checkbox" value="collision">Blocked tiles</label>
-          <label><input type="checkbox" value="seats">Seats and spots</label>
+          <label><input type="checkbox" value="seats" aria-describedby="ms-seats-legend">Seats and spots</label>
+          <p class="ms-seats-legend" id="ms-seats-legend">
+            <span>Square: desk seat</span>
+            <span>Plus: standing spot</span>
+          </p>
           <label><input type="checkbox" value="access">Reachable tiles</label>
           <label><input type="checkbox" value="trapped">Unreachable tiles</label>
         </div>
