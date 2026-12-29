@@ -563,6 +563,10 @@ The Pool check tabs to Reposition and tests both it and Keep position at nine
 points, including the bottom edge, with long names and a full late-game tray.
 It sends no game input.
 
+The call layout check uses inert buttons and the real positioning code. It checks
+the Leave outline, all three buttons and a separate drag on the resize
+handle. It does not create a call or request a device.
+
 The compact check dismisses the walking warning and holds a press on Chat
 while a long invitation arrives. It checks that Chat, Map, the eye and Settings
 stay in place as the invitation changes, then tabs both ways through 16

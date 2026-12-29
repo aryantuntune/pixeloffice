@@ -234,6 +234,60 @@ function waitForLayout(page) {
     a.effect.getTiming().iterations !== Infinity));
 }
 
+export async function checkCallDock(page) {
+  const panel = page.locator(".call-panel");
+  const leave = panel.getByRole("button", { name: /Leave/ });
+  const grip = panel.locator(".call-resize-handle");
+  await waitForLayout(page);
+  await leave.focus();
+  await page.keyboard.press("Shift+Tab");
+  await page.keyboard.press("Tab");
+  const report = await panel.evaluate(dock => {
+    const end = dock.querySelector(".call-btn-hangup");
+    const handle = dock.querySelector(".call-resize-handle");
+    const b = end.getBoundingClientRect(), g = handle.getBoundingClientRect(), p = dock.getBoundingClientRect();
+    const s = getComputedStyle(end);
+    const ring = parseFloat(s.outlineWidth) + parseFloat(s.outlineOffset);
+    const problems = [];
+    if (!end.matches(":focus-visible") || s.outlineStyle === "none" || !ring ||
+        b.right + ring > p.right || b.bottom + ring > p.bottom ||
+        Math.max(g.left - b.right, g.top - b.bottom) < ring) problems.push("Leave outline");
+    if (g.width !== 14 || g.height !== 14 ||
+        document.elementFromPoint(g.left + g.width / 2, g.top + g.height / 2) !== handle) problems.push("grip");
+    // Test the painted hit stack, including the rounded corner of Leave.
+    for (let y = g.top; y < g.bottom; y++) for (let x = g.left; x < g.right; x++) {
+      const stack = document.elementsFromPoint(x, y);
+      if (stack.includes(end) && stack.includes(handle)) problems.push("overlap");
+    }
+    let hits = 0;
+    for (const button of dock.querySelectorAll("button")) {
+      const r = button.getBoundingClientRect();
+      for (const x of [r.left + 5, r.left + r.width / 2, r.right - 5]) {
+        for (const y of [r.top + 5, r.top + r.height / 2, r.bottom - 5]) {
+          if (button.contains(document.elementFromPoint(x, y))) hits++;
+        }
+      }
+    }
+    return { problems: [...new Set(problems)], hits, x: b.right - 5, y: b.bottom - 5 };
+  });
+  assert.deepEqual(report.problems, []);
+  assert.equal(report.hits, 27);
+  assert.deepEqual(await result(page), []);
+  await page.mouse.click(report.x, report.y);
+  assert.deepEqual(await result(page), ["✖ Leave"]);
+
+  // The narrowest case is already at both width limits.
+  if (page.viewportSize().width === 320) return "27 hits, full Leave outline, one callback at minimum width";
+  const start = await grip.boundingBox(), width = (await panel.boundingBox()).width;
+  await page.mouse.move(start.x + start.width / 2, start.y + start.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(start.x + 31, start.y + 7);
+  await page.mouse.up();
+  await page.waitForFunction(w => document.querySelector(".call-panel").getBoundingClientRect().width > w, width);
+  assert.deepEqual(await result(page), ["✖ Leave"]);
+  return "27 hits, full Leave outline, one callback, independent resize";
+}
+
 export async function checkTicTacToe(page) {
   const dialog = page.locator(".game-dialog[open]");
   await dialog.getByRole("button", { name: "Leave game" }).focus();
