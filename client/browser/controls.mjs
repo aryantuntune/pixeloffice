@@ -23,132 +23,212 @@ export async function checkCompactOffice(page) {
   const frame = () => page.evaluate(() => new Promise(done =>
     requestAnimationFrame(() => requestAnimationFrame(() => done()))));
   await frame();
-  // The same controls must be usable before anyone dismisses a warning.
   const notice = page.locator(".compact-play-warning");
   const dismiss = page.getByRole("button", { name: "Dismiss warning" });
   const { width, height } = page.viewportSize();
-  if (height <= 186) {
-    assert(await dismiss.isVisible(), "preserve the no-fit escape");
+  const controls = async () => {
+    const layout = await checkInvitationRow(page, frame);
+    await tabThroughOffice(page, frame);
+    await checkMapPicture(page, frame);
+    return layout;
+  };
+  const fallback = async () => {
+    assert(await notice.isVisible() && await dismiss.isVisible(), "preserve the no-fit escape");
     await dismiss.click();
     assert(await notice.isHidden(), "the warning can still be dismissed");
-  } else {
-    assert(await notice.isVisible() && await dismiss.isHidden(), "use a clear status when it fits");
-    const bounds = await notice.evaluate(el => {
-      const box = el.getBoundingClientRect();
-      const gap = target => {
-        const r = target.getBoundingClientRect();
-        return Math.max(r.left - box.right, box.left - r.right, r.top - box.bottom, box.top - r.bottom);
-      };
-      const neighbors = [...document.querySelectorAll(".hud-invitation,.minimap,.hud-chat,.ms-trigger,.admin-trigger")];
-      const panel = document.querySelector(".hud-chat");
-      const dock = panel.getBoundingClientRect();
-      const input = document.querySelector(".hud-chat-input").getBoundingClientRect();
-      return {
-        clear: Math.min(...neighbors.map(gap)),
-        inputClear: getComputedStyle(panel).overflowY === "visible" ||
-          Math.min(input.top - dock.top, dock.bottom - input.bottom) >= 2,
-        fits: el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight,
-      };
+    assert.deepEqual(await result(page), { actions: 0, locked: true });
+    return "dismissible, " + await controls();
+  };
+  if (height <= 186) return fallback();
+
+  // A wider system font can push the launchers into separate scrolling
+  // rows. Prove the real fallback first, then isolate the brief notice
+  // with less button padding. Keep the same label, font and viewport.
+  const studio = page.getByRole("button", { name: "Map Studio", exact: true });
+  const rows = page.locator("[data-scroll-rows] .hud-rows");
+  const brief = height !== 266;
+  let report = "";
+  if (brief && await rows.isVisible()) {
+    const [content, available] = await rows.evaluate(el => [el.scrollHeight, el.clientHeight]);
+    assert(content > available, "a scrolling fallback needs actual overflow");
+    const natural = await studio.evaluate(el => el.getBoundingClientRect().width);
+    report = `natural ${content}/${available}px ${await fallback()}; `;
+    await page.reload();
+    await page.waitForFunction(() => window.result && document.fonts.status === "loaded");
+    await page.addStyleTag({
+      content: "#hud-root.compact-office[data-tight-rows] .ms-trigger { padding-inline: 4px }",
     });
-    assert(bounds.clear >= 4 && bounds.inputClear && bounds.fits, JSON.stringify(bounds));
-    const short = notice.locator('[aria-hidden="true"]');
-    assert.equal(await short.isVisible(), height !== 266, "prefer the full explanation");
-    assert((await notice.textContent()).includes("Use the eye button to hide the HUD."));
-    if (height !== 266) assert.equal(await short.innerText(), "Walking paused. Hide HUD.");
-    // Reserving the invitation must not reset a scrolled draft when the
-    // viewport reports a position-only change, even at a tight height.
-    const dock = page.locator(".hud-chat");
-    const saved = await dock.evaluate(panel => {
-      const field = panel.querySelector("input");
-      field.value = "unsent local draft";
-      field.setSelectionRange(1, 6);
-      panel.scrollTop = panel.scrollHeight;
-      return panel.scrollTop;
-    });
-    await page.evaluate(() => visualViewport.dispatchEvent(new Event("scroll")));
+    await page.evaluate(() => window.dispatchEvent(new Event("resize")));
     await frame();
-    assert.deepEqual(await dock.evaluate(panel => {
-      const field = panel.querySelector("input");
-      return [panel.scrollTop, field.value, field.selectionStart, field.selectionEnd];
-    }), [saved, "unsent local draft", 1, 6]);
-    await dock.evaluate(panel => { panel.scrollTop = 0; });
-  }
-  assert.deepEqual(await result(page), { actions: 0, locked: true }, `${width}x${height} status`);
-  if (height === 240) {
-    // No new focus event occurs when a previously roomy dock shrinks.
-    const tools = page.locator(".office-tools-trigger");
-    await tools.focus();
-    await page.keyboard.press("Shift+Tab");
-    await page.keyboard.press("Tab");
     await frame();
-    await page.setViewportSize({ width, height: 216 });
-    // WebKit may deliver the first two frames before ResizeObserver has
-    // applied the short warning. Only scroll away after Tools was revealed.
-    await page.waitForFunction(() => {
-      const dock = document.querySelector(".hud-chat");
-      return dock.scrollHeight > dock.clientHeight && dock.scrollTop > 0;
-    });
-    assert(await tools.evaluate(el => {
-      const port = el.closest(".hud-chat").getBoundingClientRect();
+    const fit = await studio.evaluate(el => {
       const r = el.getBoundingClientRect();
-      return el === document.activeElement && el.matches(":focus-visible") &&
-        r.top - 2 >= port.top && r.bottom + 2 <= port.bottom;
-    }), "Tools and its backing stay in view");
-    const dock = page.locator(".hud-chat");
-    await dock.evaluate(el => { el.scrollTop = 0; });
-    assert(await tools.evaluate(el => {
-      const port = el.closest(".hud-chat").getBoundingClientRect();
-      return el.getBoundingClientRect().bottom > port.bottom;
-    }), "manual scroll actually clipped Tools");
-    await page.setViewportSize({ width, height: 210 });
-    await page.waitForFunction(() => {
-      const dock = document.querySelector(".hud-chat");
-      return dock.getBoundingClientRect().bottom <= innerHeight && dock.scrollHeight > dock.clientHeight;
+      const input = document.querySelector(".hud-chat-input").getBoundingClientRect();
+      return { width: r.width, space: r.right - input.right - 4 };
     });
-    await frame();
-    assert.equal(await dock.evaluate(el => el.scrollTop), 0, "leave a manually clipped Tools alone");
-    await page.setViewportSize({ width, height });
-    await frame();
+    assert(fit.width <= fit.space && natural > fit.space, JSON.stringify({ natural, ...fit }));
+    report += `Studio ${natural}→${fit.width}px in ${fit.space}px, `;
   }
-  // A later invitation must not change what is under a held press.
+  assert(await rows.isHidden(), "the fitting layout must have room for fixed controls");
+  assert(await studio.evaluate(el => el.textContent === "Map Studio" &&
+    el.clientWidth > 0 && el.clientHeight > 0 && el.scrollWidth <= el.clientWidth &&
+    el.scrollHeight <= el.clientHeight), "readable Studio launcher");
+  await checkFittedWarning(page, frame, notice, dismiss, brief);
+  assert.deepEqual(await result(page), { actions: 0, locked: true }, `${width}x${height} status`);
+  if (height === 240) await checkToolsRefit(page, frame, width, height);
+  return report + (brief ? "brief, " : "full, ") + await controls();
+}
+
+async function checkFittedWarning(page, frame, notice, dismiss, brief) {
+  assert(await notice.isVisible() && await dismiss.isHidden(), "use a clear status when it fits");
+  const bounds = await notice.evaluate(el => {
+    const box = el.getBoundingClientRect();
+    const gap = target => {
+      const r = target.getBoundingClientRect();
+      return Math.max(r.left - box.right, box.left - r.right, r.top - box.bottom, box.top - r.bottom);
+    };
+    const neighbors = [...document.querySelectorAll(".hud-invitation,.minimap,.hud-chat,.ms-trigger,.admin-trigger")];
+    const panel = document.querySelector(".hud-chat");
+    const dock = panel.getBoundingClientRect();
+    const input = document.querySelector(".hud-chat-input").getBoundingClientRect();
+    return {
+      clear: Math.min(...neighbors.map(gap)),
+      inputClear: getComputedStyle(panel).overflowY === "visible" ||
+        Math.min(input.top - dock.top, dock.bottom - input.bottom) >= 2,
+      fits: el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight,
+    };
+  });
+  assert(bounds.clear >= 4 && bounds.inputClear && bounds.fits, JSON.stringify(bounds));
+  const short = notice.locator('[aria-hidden="true"]');
+  assert.equal(await short.isVisible(), brief, "prefer the full explanation");
+  assert((await notice.textContent()).includes("Use the eye button to hide the HUD."));
+  if (brief) assert.equal(await short.innerText(), "Walking paused. Hide HUD.");
+  // Reserving the invitation must not reset a scrolled draft when the
+  // viewport reports a position-only change, even at a tight height.
+  const dock = page.locator(".hud-chat");
+  const saved = await dock.evaluate(panel => {
+    const field = panel.querySelector("input");
+    field.value = "unsent local draft";
+    field.setSelectionRange(1, 6);
+    panel.scrollTop = panel.scrollHeight;
+    return panel.scrollTop;
+  });
+  await page.evaluate(() => visualViewport.dispatchEvent(new Event("scroll")));
+  await frame();
+  assert.deepEqual(await dock.evaluate(panel => {
+    const field = panel.querySelector("input");
+    return [panel.scrollTop, field.value, field.selectionStart, field.selectionEnd];
+  }), [saved, "unsent local draft", 1, 6]);
+  await dock.evaluate(panel => { panel.scrollTop = 0; });
+}
+
+async function checkToolsRefit(page, frame, width, height) {
+  // No new focus event occurs when a previously roomy dock shrinks.
+  const tools = page.locator(".office-tools-trigger");
+  await tools.focus();
+  await page.keyboard.press("Shift+Tab");
+  await page.keyboard.press("Tab");
+  await frame();
+  await page.setViewportSize({ width, height: 216 });
+  // WebKit may deliver the first two frames before ResizeObserver has
+  // applied the short warning. Only scroll away after Tools was revealed.
+  await page.waitForFunction(() => {
+    const dock = document.querySelector(".hud-chat");
+    return dock.scrollHeight > dock.clientHeight && dock.scrollTop > 0;
+  });
+  assert(await tools.evaluate(el => {
+    const port = el.closest(".hud-chat").getBoundingClientRect();
+    const r = el.getBoundingClientRect();
+    return el === document.activeElement && el.matches(":focus-visible") &&
+      r.top - 2 >= port.top && r.bottom + 2 <= port.bottom;
+  }), "Tools and its backing stay in view");
+  const dock = page.locator(".hud-chat");
+  await dock.evaluate(el => { el.scrollTop = 0; });
+  assert(await tools.evaluate(el => {
+    const port = el.closest(".hud-chat").getBoundingClientRect();
+    return el.getBoundingClientRect().bottom > port.bottom;
+  }), "manual scroll actually clipped Tools");
+  await page.setViewportSize({ width, height: 210 });
+  await page.waitForFunction(() => {
+    const dock = document.querySelector(".hud-chat");
+    return dock.getBoundingClientRect().bottom <= innerHeight && dock.scrollHeight > dock.clientHeight;
+  });
+  await frame();
+  assert.equal(await dock.evaluate(el => el.scrollTop), 0, "leave a manually clipped Tools alone");
+  await page.setViewportSize({ width, height });
+  await frame();
+}
+
+// The same invitation can occupy a reserved slot or add a scrolling row.
+// A held press must never move. Only after release can a new row reflow.
+async function checkInvitationRow(page, frame, requireFixed = false) {
   const invitation = async value => {
     await page.evaluate(value => window.showInvitation(value), value);
     await frame();
   };
-  const positions = () => page.evaluate(() =>
-    [...document.querySelectorAll(".hud-chat-input,.minimap-toggle,.settings-trigger")].map(el => {
+  const positions = () => page.evaluate(() => {
+    const rect = el => {
       const { x, y, width, height } = el.getBoundingClientRect();
       return [x, y, width, height];
-    }));
-  await invitation("none");
+    };
+    return {
+      fixed: [...document.querySelectorAll(".settings-trigger")].map(rect),
+      input: rect(document.querySelector(".hud-chat-input")),
+      map: rect(document.querySelector(".minimap-toggle")),
+    };
+  });
+  const port = page.locator("[data-scroll-rows] .hud-rows");
   const row = page.locator(".hud-invitation");
-  assert.equal(await row.isVisible(), false, "the reserved area stays unpainted");
-  const empty = await positions();
-  assert.equal(empty.length, 4, "chat, Map, eye and Settings");
   const input = page.locator(".hud-chat-input");
-  const box = await input.boundingBox();
-  assert(box);
-  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await invitation("none");
+  assert.equal(await row.isVisible(), false, "the reserved area stays unpainted");
+  const scrolling = await port.isVisible();
+  if (requireFixed) assert(!scrolling, "a roomy office must use the reserved slot");
+  if (scrolling) {
+    await input.focus();
+    await frame();
+  }
+  const empty = await positions();
+  assert.equal(empty.fixed.length, 2, "eye and Settings");
+  const [x, y, width, height] = empty.input;
+  const onTarget = () => input.evaluate(el => {
+    const r = el.getBoundingClientRect();
+    return document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2) === el;
+  });
+  assert(await onTarget(), "Chat receives the original press");
+  await page.mouse.move(x + width / 2, y + height / 2);
   await page.mouse.down();
   try {
     await invitation("both");
-    assert(await input.evaluate(el => {
-      const r = el.getBoundingClientRect();
-      return document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2) === el;
-    }), "chat stays uncovered during the press");
+    assert.deepEqual(await positions(), empty, "all controls stay still through the press");
+    assert(await onTarget(), "Chat stays uncovered during the press");
   } finally {
     await page.mouse.up();
   }
   await frame();
-  assert.equal(await row.getByRole("link", { name: "Open Meet" }).isVisible(), true);
-  assert.deepEqual(await positions(), empty, "long title and external link");
+  const settled = async label => {
+    const current = await positions();
+    assert.equal(await port.isVisible(), scrolling, label + " changed the layout mode");
+    if (!scrolling) return assert.deepEqual(current, empty, label);
+    assert.deepEqual(current.fixed, empty.fixed, label + " moved eye or Settings");
+    assert(await input.evaluate(el => {
+      const field = el.getBoundingClientRect(), bounds = el.closest(".hud-rows").getBoundingClientRect();
+      return document.activeElement === el && field.top >= bounds.top + 3 && field.bottom <= bounds.bottom - 3;
+    }) && await onTarget(), label + " clipped focused Chat");
+  };
+  assert(await row.getByRole("link", { name: "Open Meet" }).isVisible());
+  if (scrolling) {
+    const [content, available] = await port.evaluate(el => [el.scrollHeight, el.clientHeight]);
+    assert(content > available, "expected real overflow, got " + content + " in " + available);
+  }
+  await settled("long title and external link");
   await invitation("none");
-  assert.deepEqual(await positions(), empty, "after retirement");
+  assert.equal(await row.isVisible(), false, "retired invitation is gone");
+  await settled("after retirement");
   await invitation("short");
-  assert.deepEqual(await positions(), empty, "short invitation");
-  await tabThroughOffice(page, frame);
-  await checkMapPicture(page, frame, input);
-  return "all invitation controls reachable, Map clear of launchers and Chat";
+  assert(await row.isVisible(), "the short invitation appears");
+  await settled("short invitation");
+  return scrolling ? "scrolling" : "fixed";
 }
 
 async function tabThroughOffice(page, frame) {
@@ -194,15 +274,17 @@ async function tabThroughOffice(page, frame) {
   }
 }
 
-async function checkMapPicture(page, frame, input) {
+async function checkMapPicture(page, frame, locked = true) {
+  const input = page.locator(".hud-chat-input");
   const positions = () => page.evaluate(() => [".hud-chat", ".minimap", ".ms-trigger"].map(selector => {
     const { x, y, width, height } = document.querySelector(selector).getBoundingClientRect();
-    return [x, y, width, height];
+    return [x, y + (document.querySelector("[data-scroll-rows] .hud-rows")?.scrollTop ?? 0), width, height];
   }));
   // The header alone can be usable while Studio covers the picture.
   const map = page.locator(".minimap-toggle");
   await input.fill("unsent draft");
   await map.focus();
+  await frame();
   await input.evaluate(el => el.setSelectionRange(1, 4));
   const folded = await positions();
   const checkMap = async open => {
@@ -222,10 +304,13 @@ async function checkMapPicture(page, frame, input) {
           if (node?.closest("button, input, a, .hud-chat")) blocked++;
         }
       }
-      return { gap: Math.min(...gaps), chat: dock.top - map.bottom, blocked,
+      const port = document.querySelector("[data-scroll-rows] .hud-rows")?.getBoundingClientRect();
+      const clear = !port || map.top >= port.top + 2 && map.bottom <= port.bottom - 2;
+      return { clear, gap: Math.min(...gaps), chat: dock.top - map.bottom, blocked,
         edge: Math.min(map.left, innerWidth - map.right), height: dock.height, visible: !canvas.hidden };
     });
     assert.equal(state.visible, open);
+    assert(state.clear, "Map or collapse target clipped by the scrollport");
     assert(state.gap >= 4, "Map overlaps the launcher focus space " + JSON.stringify(state));
     assert(state.edge >= 4, "Map outside the safe area");
     assert.equal(state.blocked, 0, "another control covered the picture");
@@ -243,7 +328,7 @@ async function checkMapPicture(page, frame, input) {
   await checkMap(false);
   assert.deepEqual(await positions(), folded, "collapse restores the original rows");
   assert.deepEqual(await input.evaluate(el => [el.value, el.selectionStart, el.selectionEnd]), ["unsent draft", 1, 4]);
-  assert.deepEqual(await result(page), { actions: 0, locked: true });
+  assert.deepEqual(await result(page), { actions: 0, locked });
 }
 
 export async function checkShortOffice(page) {
@@ -352,10 +437,12 @@ export async function checkShortOffice(page) {
     await page.waitForFunction(() => !document.querySelector("[data-stack-launchers]"));
   }
   assert.deepEqual(await result(page), { actions: 0, locked: true });
-  await page.setViewportSize({ width: 320, height: 186 });
+  await page.setViewportSize({ width: 390, height: 844 });
   await port.waitFor({ state: "detached" });
   await frame();
   assert.equal(await port.count(), 0, "restore the ordinary dock at a size that fits");
+  await checkInvitationRow(page, frame, true);
+  await checkMapPicture(page, frame, false);
   return "both Tab directions, held Chat, Map, draft, menus, steady scroll, fixed recovery and normal layout restored";
 }
 
