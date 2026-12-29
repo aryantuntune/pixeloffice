@@ -13,6 +13,7 @@ function panel(useObserver = true) {
   const field = host.querySelector("input")!;
   const click = vi.fn();
   button.onclick = click;
+  button.style.outlineStyle = "solid";
   button.style.outlineWidth = "2px";
   button.style.outlineOffset = "2px";
   const box = { width: 380, height: 200, top: 15 };
@@ -64,6 +65,15 @@ it("allows a wider focus backing without shrinking the normal outline", () => {
   box.height = 195; // The last 1.5px of the viewport is outside the button.
   expect(measureControlReveal(host, button, 2)?.offset).toBe(3);
   button.style.outlineOffset = "-1px";
+  expect(measureControlReveal(host, button)?.offset).toBe(0);
+  expect(measureControlReveal(host, button, 2)?.offset).toBe(1);
+});
+
+it("counts only the backing when an unpainted outline still reports a width", () => {
+  const { box, host, button } = panel();
+  box.height = 195;
+  button.style.outlineStyle = "none";
+  button.style.outlineWidth = "3px";
   expect(measureControlReveal(host, button)?.offset).toBe(0);
   expect(measureControlReveal(host, button, 2)?.offset).toBe(1);
 });

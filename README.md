@@ -575,6 +575,19 @@ the full picture for other controls, room for a complete Chat row, the focus
 gap beside the launchers and the unsent selection. It never joins a meeting
 or opens an external link.
 
+When the rows still cannot fit, scroll the invitation, Map, launchers and
+Chat together. The small chevron shows where to scroll. The eye and Settings
+stay at the top. Use the Map header to collapse the picture. The ordinary
+layout returns as soon as there is room. A window shorter than one control
+plus the top bar cannot show a complete target. Increase the window height
+or close the on-screen keyboard in that case.
+
+The short-window checks cover the two scroll endpoints, Tab in both
+directions, Settings and Tools, draft selection and a press on Chat during
+invitation arrival, replacement and expiry. They also verify that a passive
+refit keeps the scroll position and a taller viewport restores the ordinary
+layout.
+
 Each result names the engine, viewport and control. A missing engine or resource,
 page error or failed check exits nonzero. An ordinary install, `npm test`, the
 app build and CI never download or launch browsers for this pilot. It does not

@@ -241,6 +241,7 @@ body.office-route #game-root {
   inset: 0;
   pointer-events: none;
 }
+.hud-rows, .hud-toolbar { display: contents; }
 
 /* Share the entry palette without changing games or modal dialogs. */
 #hud-root {
@@ -5392,8 +5393,9 @@ body.office-route:has(#game-root.compact-play) {
 }
 /* These boxes take part in both measurement passes. Even the tiny
    reduced-motion duration otherwise animates max-width and flex-grow,
-   scheduling a new fit on every transitionend. */
-#hud-root.compact-office :is(.hud-invitation, .hud-status, .hud-status-pill, .hud-floor-btn,
+   scheduling a new fit on every transitionend. Include the wrapped
+   status label, which inherits the measured line height. */
+#hud-root.compact-office :is(.hud-invitation, .hud-status, .hud-status-pill, .hud-status-pill > *, .hud-floor-btn,
   .hud-meeting-btn, .hud-meet-link, .hud-chat-input, .emote-bar, .hud-self-place, .hud-self-place .place-pill) {
   transition-property: none !important;
 }
@@ -5502,6 +5504,94 @@ body.office-route:has(#game-root.compact-play) {
 #hud-root.compact-office[data-tight-rows] .emote-bar { margin-top: 4px; }
 #hud-root.compact-office[data-tight-rows] .hud-chat > :is(.hud-chat-input, .chat-status--error) {
   max-width: calc(100% - 26px);
+}
+/* Only the action rows scroll. A static scrollport leaves the toolbar's
+   containing block at the HUD, alongside the eye and Settings. The menus
+   still anchor to their controls outside the clipped area. */
+#hud-root[data-scroll-rows] .hud-rows {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-auto-rows: max-content;
+  align-content: start;
+  justify-items: center;
+  gap: 8px;
+  margin-top: var(--compact-scroll-top);
+  height: max(1px, 100% - var(--compact-scroll-top));
+  padding: 6px 24px 7px 16px;
+  scroll-padding: 5px;
+  overflow: hidden auto;
+  overflow-anchor: none;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: var(--po-evergreen) var(--po-paper);
+  pointer-events: auto;
+}
+#hud-root[data-scroll-rows] .hud-topbar { display: contents; }
+#hud-root[data-scroll-rows] .hud-toolbar {
+  display: flex;
+  container: hud-toolbar / inline-size;
+  position: absolute;
+  inset: 8px 109px auto 4px;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+  z-index: 40;
+}
+#hud-root[data-scroll-rows] .hud-invitation {
+  grid-column: 1 / -1;
+  max-width: 100%;
+}
+#hud-root[data-scroll-rows]:active .hud-invitation {
+  display: var(--held-invitation-display, none);
+  height: var(--held-invitation-height);
+}
+#hud-root[data-scroll-rows]:active .hud-invitation:not(:has(> :not([hidden]))) {
+  visibility: hidden;
+}
+#hud-root[data-scroll-rows] .hud-meeting-btn { flex: 1; max-width: none; }
+#hud-root[data-scroll-rows] :is(.ms-trigger, .admin-trigger, .hud-chat, .minimap) {
+  position: static;
+  margin: 0;
+}
+#hud-root[data-scroll-rows] .minimap { grid-column: 1 / -1; order: 1; }
+#hud-root[data-scroll-rows] :is(.ms-trigger, .admin-trigger) { order: 2; }
+#hud-root[data-scroll-rows] .admin-trigger { justify-self: end; }
+#hud-root[data-scroll-rows] .ms-trigger { justify-self: start; }
+#hud-root.compact-office[data-scroll-rows] .hud-chat {
+  order: 3;
+  grid-column: 1 / -1;
+  max-width: 100%;
+  max-height: none;
+  overflow: visible;
+}
+#hud-root.compact-office[data-scroll-rows] .hud-chat > :is(.hud-chat-input, .chat-status--error) {
+  max-width: 100%;
+}
+/* Keep a visible direction hint on devices with overlay scrollbars. */
+#hud-root[data-scroll-rows]::after {
+  content: "";
+  position: absolute;
+  bottom: 9px;
+  right: 7px;
+  width: 8px;
+  height: 8px;
+  border: solid var(--po-evergreen);
+  border-width: 0 2px 2px 0;
+  transform: rotate(45deg);
+  pointer-events: none;
+}
+#hud-root[data-scroll-rows="end"]::after {
+  top: calc(var(--compact-scroll-top) + 9px);
+  bottom: auto;
+  transform: rotate(225deg);
+}
+#hud-root[data-scroll-rows]:has(.hud-sidebar:not(.collapsed), .settings-pop:not([hidden]),
+  .hud-status-menu:not([hidden]), .hud-floor-menu:not([hidden]), dialog[open])::after {
+  display: none;
+}
+#hud-root[data-scroll-rows]:has(.hud-sidebar:not(.collapsed)) .hud-rows {
+  overflow: hidden;
+  pointer-events: none;
 }
 /* A folded map leaves room for the existing optional integration cards.
    An explicitly expanded map on compact is a deliberate, dismissible view;

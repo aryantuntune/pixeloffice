@@ -4,7 +4,7 @@ import { once } from "node:events";
 import { fileURLToPath } from "node:url";
 import { chromium, webkit } from "playwright";
 import { build } from "vite";
-import { checkCallDock, checkCompactOffice, checkFloor, checkCallBounds, checkPool, checkTicTacToe } from "./controls.mjs";
+import { checkCallDock, checkCompactOffice, checkShortOffice, checkFloor, checkCallBounds, checkPool, checkTicTacToe } from "./controls.mjs";
 
 const engines = new Map([["chromium", chromium], ["webkit", webkit]]);
 const requested = process.argv.slice(2);
@@ -68,7 +68,7 @@ async function run(browser, viewport, check, action) {
     });
     const fixtureId = check === checkCallBounds ? "call-bounds"
       : check === checkCallDock ? "call-dock"
-      : check === checkCompactOffice ? "compact"
+      : check === checkCompactOffice || check === checkShortOffice ? "compact"
       : check === checkPool ? "pool" : check === checkTicTacToe ? "tic-tac-toe" : "floors";
     await page.goto(origin + "/#" + fixtureId);
     if (pending.size) errors.push("Missing " + [...pending].join(", "));
@@ -91,6 +91,7 @@ try {
       for (const [check, action, sizes] of [
         [checkCallDock, "Call dock", [[320, 568], [390, 844], [740, 360], [1280, 720]]],
         [checkCompactOffice, "Meeting invitation", [[300, 240], [360, 200], [280, 210], [320, 186], [280, 180]]],
+        [checkShortOffice, "Scroll office controls", [[320, 160], [320, 144], [320, 113], [260, 144], [280, 160]]],
         [checkFloor, "Add floor", [[1440, 900], [390, 844]]],
         [checkFloor, "New office", [[1440, 900], [390, 844]]],
         [checkCallBounds, "Call bounds", [[520, 480]]],

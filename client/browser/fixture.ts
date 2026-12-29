@@ -9,6 +9,7 @@ import "../src/ui/call-layout.css";
 import { mountCallLayout } from "../src/ui/call-layout";
 import { compactOffice } from "../src/office-viewport";
 import { createHud } from "../src/ui/hud";
+import { hudRows } from "../src/ui/hud-rows";
 import { mountCompactViewport } from "../src/ui/compact-viewport";
 import { mountOfficeChat } from "../src/ui/office-chat";
 import { mountEmoteBar } from "../src/ui/emote-bar";
@@ -218,7 +219,7 @@ function compactOfficeFixture() {
     trigger.className = kind + "-trigger";
     trigger.textContent = title;
     trigger.onclick = count;
-    root.append(trigger);
+    hudRows(root).append(trigger);
   }
   const map = mountMinimap(root, store, { onLocate: count, isNpcHidden: () => false });
   store.subscribe(() => { hud.render(); map.render(); });
