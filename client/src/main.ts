@@ -356,7 +356,13 @@ async function boot(
   // A delayed teardown must never send media or Leave on a replacement socket.
   const ownsCall = () => store === localStore && conn === activeConn &&
     conn.connectionState === "online" && conn.sessionId === selfId;
+  let callChoices = false;
   const calls = callPanel = mountCallPanel(hudRoot, {
+    onChoicesChange(visible) {
+      if (!ownsCall() || callChoices === visible) return;
+      callChoices = visible;
+      hud?.refreshRoomCall();
+    },
     getSelfId: () => selfId,
     explicitCalls: welcome.explicitCalls,
     requestOffers: p => { if (ownsCall()) conn.send(C2S.CALL_OFFERS, p); },
@@ -468,6 +474,8 @@ async function boot(
       if (!welcome.confirmsMeetingSeats) localStore.setMeetingSeat(meetingId, false);
     },
     onGameOpenChange: open => inputLocks.set("game", open),
+    onPuzzleOpenChange: open => inputLocks.set("puzzle", open),
+    hasCallChoices: () => callChoices,
     onMenuOpenChange: open => inputLocks.set("hudMenu", open),
     onTeamFindFocus: active => {
       if (active) blockedEmoteRepeats = new Set(["1", "2", "3", "4"]);
