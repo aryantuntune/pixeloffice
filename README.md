@@ -602,9 +602,20 @@ the same caption can move beside the title. If the title also needs that
 space, the caption stays in the picture and may be clipped. Changing text
 spacing tests both transitions while the dock stays the same size.
 
+**Playback retry** checks two independent players, one hidden for voice
+and one visible for video. Chromium uses generated silence and a blank
+canvas. The check requires a native autoplay refusal followed by advancing
+playback after Enter or a double click. WebKit uses controlled play promises.
+Both check that focus returns to the dock or stays on Mute when moved there.
+The fixture never connects to a call or requests a microphone or camera.
+
 The call layout check uses inert buttons and the real positioning code. It checks
 the Leave outline, all three buttons and a separate drag on the resize
 handle. It does not create a call or request a device.
+The pending invitation check enlarges the type inside a fixed video dock.
+It checks the full list, the count, the shorter “2 ringing” label and the
+Names button when even one line would clip. It opens and scrolls the list,
+then verifies that more space restores the names and removes the scroll stop.
 
 The compact check dismisses the walking warning and holds a press on Chat
 while a long invitation arrives. It checks that Chat, Map, the eye and Settings

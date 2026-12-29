@@ -5,6 +5,8 @@ import { fileURLToPath } from "node:url";
 import { runBrowsers } from "./execute.mjs";
 import { checkFloorPicture } from "./picture.mjs";
 import { chromium, webkit } from "playwright";
+import { checkRinging } from "./ringing.mjs";
+import { checkPlayback } from "./playback.mjs";
 import { build } from "vite";
 import { checkCompactWords } from "./compact-words.mjs";
 import { checkFurniture, checkFurnitureLayers } from "./furniture.mjs";
@@ -77,6 +79,8 @@ async function run(browser, viewport, check, action) {
       : check === checkCallDock ? "call-dock"
       : check === checkFloorPicture ? "picture"
       : [checkCompactOffice, checkShortOffice, checkInvitationChange, checkCompactWords].includes(check) ? "compact"
+      : check === checkRinging ? "ringing"
+      : check === checkPlayback ? (browser.browserType() === chromium ? "playback-native" : "playback-controlled")
       : check === checkPong ? "pong"
       : check === checkFurniture ? "furniture"
       : check === checkFurnitureLayers ? "furniture-layers"
@@ -100,6 +104,8 @@ try {
       run,
       groups: [
         [checkCallDock, "Call dock", [[320, 568], [390, 844], [740, 360], [1280, 720]]],
+        [checkRinging, "Pending video invitations", [[304, 152]]],
+        [checkPlayback, "Playback retry", [[390, 844], [740, 360]]],
         [checkInvitationChange, "Invitation rotation", [[390, 844]]],
         [checkCompactOffice, "Meeting invitation", [[300, 240], [360, 200], [280, 210], [320, 186], [280, 180], [320, 216], [320, 266]]],
         [checkShortOffice, "Scroll office controls", [[320, 160], [320, 144], [320, 113], [260, 144], [280, 160]]],

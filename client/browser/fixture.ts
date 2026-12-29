@@ -19,6 +19,7 @@ import { openFloors } from "../src/studio/floor-dialog";
 import { blankOffice } from "../src/studio/floor-edits";
 import { openFurniture } from "../src/studio/furniture-dialog";
 import { studioFixture } from "./studio.fixture";
+import { playbackFixture } from "./playback.fixture";
 import { mountGameOverlay } from "../src/ui/games";
 import { Store } from "../src/ui/state";
 
@@ -123,7 +124,7 @@ function callBounds() {
 
 // Exercise the placement controller and CSS with inert controls. There is no
 // call session, device, media element or signaling in this fixture.
-function callDock() {
+function callDock(ringing = false) {
   const hud = document.createElement("div");
   hud.id = "hud-root";
   hud.classList.toggle("compact-office", compactOffice(innerWidth, innerHeight));
@@ -147,7 +148,32 @@ function callDock() {
   });
   const inbox = document.createElement("section");
   inbox.className = "call-invitations";
-  mountCallLayout(hud, dock, inbox).schedule();
+  const layout = mountCallLayout(hud, dock, inbox);
+  if (ringing) {
+    const panel = dock.querySelector<HTMLElement>(".call-panel")!;
+    panel.querySelector(".call-tiles")!.innerHTML = `
+      <div class="call-tile"><span class="call-tile-name">Bailey</span></div>
+      <div class="call-tile call-tile-self"><span class="call-tile-name">You</span></div>`;
+    panel.querySelector(".call-panel-header")!.innerHTML = `
+      <div class="call-panel-header-left">
+        <div class="call-panel-title"><span>Video call · 2 people</span></div>
+        <div class="call-pending" id="call-ringing-names">Ringing Alexandra Montgomery, Priyanka Venkataraman…</div>
+        <div class="call-ringing-count">Ringing 2 people…</div>
+        <div class="call-ringing-count is-short">2 ringing</div>
+      </div>
+      <div class="call-ringing-cue" aria-hidden="true">↕</div>
+      <div class="call-panel-header-actions">
+        <button class="call-panel-tool-btn" aria-label="Hide my video">👁</button>
+        <button class="call-panel-tool-btn" aria-label="Expand theater mode">⛶</button>
+      </div>`;
+    panel.querySelector(".call-btn-mic")!.textContent = "🔇 Unmute";
+    panel.querySelector(".call-btn-cam")!.textContent = "📹 Camera off";
+    panel.querySelector<HTMLButtonElement>(".call-panel-tool-btn:last-child")!.onclick = () => {
+      panel.classList.toggle("is-theater");
+      layout.schedule();
+    };
+  }
+  layout.schedule();
   return () => pressed;
 }
 
@@ -355,12 +381,14 @@ function compactOfficeFixture() {
 
 const result = location.hash === "#pool" ? showGame(pool())
   : location.hash === "#call-bounds" ? callBounds()
+  : location.hash.startsWith("#playback-") ? playbackFixture(location.hash === "#playback-native")
   : location.hash === "#furniture" ? furniture()
   : location.hash === "#furniture-layers" ? furnitureLayers()
   : location.hash === "#call-dock" ? callDock()
   : location.hash === "#compact" ? compactOfficeFixture()
   : location.hash === "#preview" ? previewCaption()
   : location.hash === "#picture" ? floorPicture()
+  : location.hash === "#ringing" ? callDock(true)
   : location.hash === "#pong" ? showGame(pong())
   : location.hash === "#tic-tac-toe" ? showGame(ticTacToe()) : floors();
 Object.assign(window, { result });

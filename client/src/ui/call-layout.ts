@@ -2,6 +2,7 @@ import { boundedCallRect, compactCallSpace, fitCallCard } from "../call-placemen
 import { intersectRect, rectHeight, rectWidth, type PlayRect } from "../office-viewport";
 import { visualRect } from "./compact-viewport";
 import { fitSelfPreview } from "./call-preview";
+import { fitRinging } from "./call-ringing";
 import { stationHintLayout } from "./station-hint";
 import "./call-layout.css";
 
@@ -21,7 +22,7 @@ export function mountCallLayout(hud: HTMLElement, dock: HTMLElement, inbox: HTML
   let gesture: { id: number; move(event: PointerEvent): void } | undefined;
   let frame = 0;
   let destroyed = false;
-  let previewParts: Element[] = [];
+  let measuredParts: Element[] = [];
 
   function place(el: HTMLElement, rect: PlayRect, bounds: PlayRect) {
     el.style.setProperty("--panel-x", rect.left - bounds.left + "px");
@@ -49,18 +50,21 @@ export function mountCallLayout(hud: HTMLElement, dock: HTMLElement, inbox: HTML
     arrange(recovery);
     if (profile && cardTop) profile.scrollTop = cardTop;
     if (inboxTop) inbox.scrollTop = inboxTop;
+    fitRinging(dock);
     if (recoveryTop && recovery && dock.contains(recovery)) recovery.scrollTop = recoveryTop;
     revealFocus();
     fitSelfPreview(dock);
-    // A change in type size or spacing can close or reopen the pocket
-    // without resizing the dock. Keep observing the same caption as it moves.
+    // Text and controls can resize without resizing the dock. Keep observing
+    // the same caption as it moves and the full names while tucked away.
     const parts = Array.from(dock.querySelectorAll(
+      ".call-panel:has(.call-ringing-count:not(:empty)) " +
+      ":is(.call-panel-header-left, .call-panel-title, .call-pending, .call-ringing-count, .call-controls), " +
       ".call-panel-title > span, .call-panel-header-actions, .call-panel-header > .call-tile-name, " +
       ".call-tiles.is-1on1, .call-tile-self .call-tile-name",
     ));
-    for (const el of previewParts) if (!parts.includes(el)) observer?.unobserve(el);
-    for (const el of parts) if (!previewParts.includes(el)) observer?.observe(el);
-    previewParts = parts;
+    for (const el of measuredParts) if (!parts.includes(el)) observer?.unobserve(el);
+    for (const el of parts) if (!measuredParts.includes(el)) observer?.observe(el);
+    measuredParts = parts;
     hint.fit(dock, inbox, surface.classList.contains("profile-open"));
   }
 
@@ -219,7 +223,7 @@ export function mountCallLayout(hud: HTMLElement, dock: HTMLElement, inbox: HTML
   surface.addEventListener("focusin", revealFocus, { signal });
   dock.addEventListener("pointerdown", event => {
     const target = event.target;
-    if (!(target instanceof Element) || target.closest("button") || gesture ||
+    if (!(target instanceof Element) || target.closest("button, .call-panel-header-left[tabindex]") || gesture ||
         surface.classList.contains("is-stacked") || event.button !== 0) return;
     const resize = target.closest(".call-resize-handle");
     if (!resize && !target.closest(".call-panel-header")) return;
