@@ -24,7 +24,8 @@ import {
   type RoomCallS2C,
 } from "@pixeloffice/shared";
 import { roomAudience, type CallSnapshot } from "../rtc/call-session";
-import { areaNameFor } from "../floor-display";
+import { areaNameFor, loungeAt } from "../floor-display";
+import { puzzleAction } from "./puzzle-action";
 import { eventDisplay } from "./event-display";
 import { deviceTimeLabels, isClockTime } from "./device-time";
 import type { Store, UiState } from "./state";
@@ -107,6 +108,8 @@ export interface HudCallbacks {
   onJoinMeeting(meeting: MeetingInfo): void;
   onLeaveMeeting(meetingId: string): void;
   onGameOpenChange?(open: boolean): void;
+  onPuzzleOpenChange?(open: boolean): void;
+  hasCallChoices?(): boolean;
   onMenuOpenChange?(open: boolean): void;
   onTeamFindFocus?(active: boolean): void;
   onLeaveGame(gameId: string): void;
@@ -1214,12 +1217,14 @@ export function createHud(parent: HTMLElement, store: Store, cb: HudCallbacks): 
         gameOverlay.destroy();
         gameOverlay = null;
         cb.onGameOpenChange?.(false);
+        renderInteractPrompt(store.get());
       }
       return;
     }
 
     if (!gameOverlay) {
       cb.onGameOpenChange?.(true);
+      renderInteractPrompt(store.get(), true);
       gameOverlay = mountGameOverlay(gameOverlayContainer, store, cb);
     }
     gameOverlay.render(game);
@@ -1247,18 +1252,29 @@ export function createHud(parent: HTMLElement, store: Store, cb: HudCallbacks): 
     focus?.finish();
   }
 
-  // Keep a focused room action mounted through movement and status updates.
+  // Preserve the local page and focused control through routine roster changes.
+  let book: ReturnType<typeof puzzleAction> | undefined;
+  function retirePuzzle() {
+    book?.destroy();
+    book = undefined;
+  }
+
   let roomInvitation: MeetingInfo | null = null;
   let displayedPrompt: string | null = null;
   let stationId: string | null = null;
   let stationFloor: UiState["floor"] = null;
-  function renderInteractPrompt(state: UiState): void {
+  function renderInteractPrompt(state: UiState, playing = !!gameOverlay): void {
     const prompt = state.floor ? state.interactPrompt : null;
     const m = state.myMeeting;
     const room = !prompt && state.floor && m?.roomName && m.meetLink && state.selfArea === m.roomName &&
       (m.roomFloorId === undefined || m.roomFloorId === store.selfFloorId()) ? m : null;
-    if (room === roomInvitation && prompt === displayedPrompt &&
+    const call = cb.callSnapshot?.();
+    const lounge = cb.onPuzzleOpenChange && !playing && !prompt && !state.interactGameId &&
+      !m && !state.joinedMeeting && !state.roomCall && !call?.current && !call?.waiting && !cb.hasCallChoices?.()
+      ? loungeAt(state.floor, store.self()) : null;
+    if (room === roomInvitation && prompt === displayedPrompt && lounge === (book?.lounge ?? null) &&
         (!prompt || (stationId === state.interactGameId && stationFloor === state.floor))) return;
+    retirePuzzle();
     if (promptEl.contains(document.activeElement)) statusPill.focus({ preventScroll: true });
     promptEl.querySelector("a")?.removeAttribute("href");
     roomInvitation = room;
@@ -1277,7 +1293,11 @@ export function createHud(parent: HTMLElement, store: Store, cb: HudCallbacks): 
       anchor.href = room.meetLink;
       promptEl.append(anchor);
     }
-    promptEl.style.display = room || prompt ? "block" : "none";
+    if (lounge && cb.onPuzzleOpenChange) {
+      book = puzzleAction(layer, lounge, cb.onPuzzleOpenChange);
+      promptEl.append(book.button);
+    }
+    promptEl.style.display = room || prompt || book ? "block" : "none";
   }
 
   function fitMenus() { team.sync(); fitFloorMenu(); fitStatusMenu(); }
@@ -1296,7 +1316,10 @@ export function createHud(parent: HTMLElement, store: Store, cb: HudCallbacks): 
   render();
   return {
     render,
-    refreshRoomCall: () => renderRoomCall(store.get()),
+    refreshRoomCall() {
+      renderRoomCall(store.get());
+      renderInteractPrompt(store.get());
+    },
     flashRow(sessionId: string): void {
       const row = rosterBody.querySelector<HTMLElement>(
         `.roster-row[data-session="${CSS.escape(sessionId)}"]`,
@@ -1313,6 +1336,7 @@ export function createHud(parent: HTMLElement, store: Store, cb: HudCallbacks): 
       window.clearInterval(timerId);
       eventCards.clear();
       unsubscribeGame();
+      retirePuzzle();
       find.retire();
       team.destroy();
       statusControl.destroy();
