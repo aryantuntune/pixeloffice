@@ -633,6 +633,16 @@ checks the unsent draft, selection and focus, visits all 15 controls in
 both directions and opens and closes Map. No meeting or chat action should
 reach a callback.
 
+In a tight office, the walking notice keeps its full explanation wherever
+it fits. A shorter line can use the gap between the invitation and Chat.
+The existing Chat and reactions panel can scroll to make room, provided a
+whole control still fits with its outline. On very short screens the centered
+warning can still cover controls. Use **Dismiss warning** to see them.
+Dismissing the warning leaves walking paused. The eye button hides the HUD.
+
+The compact check also covers the three warning presentations, the Chat
+scroll position and Tools after a resize.
+
 Each result names the engine, viewport and control. A missing engine or resource,
 page error or failed check exits nonzero. Only the opt-in PR job installs
 and launches browsers in CI. A local install, `npm test` and the app build
