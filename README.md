@@ -585,6 +585,15 @@ the full picture for other controls, room for a complete Chat row, the focus
 gap beside the launchers and the unsent selection. It never joins a meeting
 or opens an external link.
 
+The status check resizes the toolbar across the word-wrap boundaries,
+including larger text and a change during a press. In a narrow toolbar
+the status can wrap between whole words. The network badge has its own
+space below the status. Team moves to another line when the controls
+no longer fit side by side. If that line leaves too little room for Map
+or the Chat field, scroll to the top of the actions to find Team. Floor,
+status, the eye and Settings stay fixed. Changing status never changes
+the floor.
+
 When the rows still cannot fit, scroll the invitation, Map, launchers and
 Chat together. The small chevron shows where to scroll. The eye and Settings
 stay at the top. Use the Map header to collapse the picture. The ordinary
