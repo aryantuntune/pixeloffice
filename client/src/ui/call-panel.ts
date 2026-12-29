@@ -350,7 +350,7 @@ export function mountCallPanel(parent: HTMLElement, deps: CallPanelDeps): CallPa
     const panel = box(root, "call-panel");
     const header = box(panel, "call-panel-header");
     const info = box(header, "call-panel-header-left");
-    const title = box(info, "call-panel-title");
+    const title = box(info, "call-panel-title").appendChild(document.createElement("span"));
     const pending = box(info, "call-pending");
     const actions = box(header, "call-panel-header-actions");
     const video = shown.kind === "video";
