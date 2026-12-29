@@ -577,6 +577,13 @@ browser context. It checks saved Off, a deliberate On in an existing tab
 and clearing site storage. A fake notification interface counts attempts.
 No browser permission or desktop notification is requested from the OS.
 
+The one-to-one video check uses synthetic tiles without media. It checks
+the **You** caption beside a long remote name through short picture strips,
+hover, fallback, hiding and restoring the preview. When a line cannot fit,
+the same caption can move beside the title. If the title also needs that
+space, the caption stays in the picture and may be clipped. Changing text
+spacing tests both transitions while the dock stays the same size.
+
 The call layout check uses inert buttons and the real positioning code. It checks
 the Leave outline, all three buttons and a separate drag on the resize
 handle. It does not create a call or request a device.
