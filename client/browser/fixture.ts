@@ -164,6 +164,18 @@ function pool(): ActiveGame {
   };
 }
 
+function pong(): ActiveGame {
+  // Same names on purpose. The local seat is on the right.
+  const name = "W".repeat(24);
+  return {
+    id: "lounge:ping-pong", type: "ping-pong", status: "playing", turnId: 4,
+    player1: { sessionId: "p2", avatarId: "ruby", name },
+    player2: { sessionId: "p1", avatarId: "sapphire", name },
+    score1: 2, score2: 1, winnerSessionId: null,
+    state: { ballX: 300, ballY: 200, paddle1Y: 100, paddle2Y: 260, serveIn: 700 },
+  };
+}
+
 function ticTacToe(): ActiveGame {
   return {
     id: "lounge:tic-tac-toe", type: "tic-tac-toe", status: "playing", turnId: 5,
@@ -242,5 +254,6 @@ const result = location.hash === "#pool" ? showGame(pool())
   : location.hash === "#call-bounds" ? callBounds()
   : location.hash === "#call-dock" ? callDock()
   : location.hash === "#compact" ? compactOfficeFixture()
+  : location.hash === "#pong" ? showGame(pong())
   : location.hash === "#tic-tac-toe" ? showGame(ticTacToe()) : floors();
 Object.assign(window, { result });
