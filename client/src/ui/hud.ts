@@ -8,6 +8,7 @@
 // ---------------------------------------------------------------------------
 
 import { fitCompactMenu } from "./compact-viewport";
+import { hudRows } from "./hud-rows";
 import { createHudMenus, bindTeamPanel } from "./hud-controls";
 import { createTeamFind } from "./team-find";
 import { teamFocus } from "./team-focus";
@@ -420,7 +421,15 @@ export function createHud(parent: HTMLElement, store: Store, cb: HudCallbacks): 
   sidebarToggle.className = "hud-sidebar-toggle";
   sidebarToggle.textContent = "Team";
   const team = bindTeamPanel(parent, sidebarToggle, sidebar, () => find.close(sidebarToggle));
-  topBar.append(location, statusWrap, sidebarToggle, invitation);
+  const toolbar = document.createElement("div");
+  toolbar.className = "hud-toolbar";
+  // Keep both menus fixed even when Team needs the same scroller as
+  // the actions below it. The DOM and keyboard order never change.
+  const primary = document.createElement("div");
+  primary.className = "hud-primary";
+  primary.append(location, statusWrap);
+  toolbar.append(primary, sidebarToggle);
+  topBar.append(toolbar, invitation);
 
   // Showing an invitation or accepting an event can transfer focus to
   // Join, Leave or an external link before the user releases the key.
@@ -429,7 +438,8 @@ export function createHud(parent: HTMLElement, store: Store, cb: HudCallbacks): 
       if (event.repeat && (event.key === "Enter" || event.key === " ")) event.preventDefault();
     });
   }
-  layer.append(topBar, sidebar);
+  hudRows(parent).append(topBar);
+  layer.append(sidebar);
 
   // --- Rendering helpers ---------------------------------------------------
 
@@ -1294,6 +1304,7 @@ export function createHud(parent: HTMLElement, store: Store, cb: HudCallbacks): 
         gameOverlay.destroy();
         gameOverlay = null;
       }
+      topBar.remove();
       layer.remove();
     },
   };
