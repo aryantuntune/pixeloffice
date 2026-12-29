@@ -256,6 +256,12 @@ function pool(): ActiveGame {
   };
 }
 
+function floorPicture() {
+  const plan = blankOffice("picture", "Workshop", { name: "Ground", width: 20, height: 12 });
+  plan.floors[0].furniture.push({ kind: "rug", x: 2, y: 2, w: 1, h: 1, solid: false });
+  return studioFixture(plan);
+}
+
 function pong(): ActiveGame {
   // Same names on purpose. The local seat is on the right.
   const name = "W".repeat(24);
@@ -382,6 +388,7 @@ const result = location.hash === "#pool" ? showGame(pool())
   : location.hash === "#paused-chat" ? pausedChat()
   : location.hash === "#compact" ? compactOfficeFixture()
   : location.hash === "#preview" ? previewCaption()
+  : location.hash === "#picture" ? floorPicture()
   : location.hash === "#pong" ? showGame(pong())
   : location.hash === "#tic-tac-toe" ? showGame(ticTacToe()) : floors();
 Object.assign(window, { result });
