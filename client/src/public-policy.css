@@ -72,3 +72,24 @@
   .po-policy .po-nav nav { width: 100%; }
   .po-policy .po-nav a.po-button { margin-left: auto; }
 }
+
+/* The screen shell scrolls inside fixed-height containers. Let the printed
+   policies use the document’s normal page flow so no text gets clipped. */
+@media print {
+  html:has(> body.public-route > #public-root > .po-policy),
+  body.public-route:has(> #public-root > .po-policy),
+  body.public-route > #public-root:has(> .po-policy) {
+    height: auto;
+    min-height: 0;
+    overflow: visible;
+  }
+  .po-policy main { padding-block: 16px; }
+  .po-policy article h2 { margin-block-start: 14px; break-after: avoid; }
+  .po-policy article p { orphans: 2; widows: 2; }
+  .po-policy .po-foot { padding-block: 10px; }
+  .po-policy .po-foot a { min-height: 0; }
+  .po-policy .po-nav a.po-button {
+    background: transparent;
+    color: var(--po-deep);
+  }
+}

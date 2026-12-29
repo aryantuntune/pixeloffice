@@ -549,21 +549,76 @@ npm run test:browser -- webkit           # WebKit
 npm run test:browser -- chromium webkit  # both
 ```
 
+To request the optional **browser-checks** CI job, include
+`<!-- pixeloffice-browser-checks -->` in the description of a same-repository PR
+into `nabh/improvements`. GitHub Actions matches this marker anywhere in
+the description and ignores letter case. Include it when opening the PR, or before a later
+source update or reopening. Editing the description or adding images alone
+does not start a run. Branch pushes do not run the browser job.
+
+Open the PR's CI run and link the **browser-checks** job in the review.
+Compare its merge commit and tree with the current candidate. The Ubuntu
+job logs installation and execution times, browser versions, each named
+viewport check, and planned, executed, passed and failed counts per engine.
+Look for both `SUMMARY PASS chromium` and `SUMMARY PASS webkit` on that tree.
+A skipped job supplies no browser evidence. Missing coverage, a browser
+failure or any failed case exits nonzero. The job has a 15-minute limit.
+Keep screenshots and independent behavior review separate from this result.
+
 The runner builds a small in-memory Vite fixture and serves it on an ephemeral
-loopback port. It uses real Floor Manager, Tic-Tac-Toe and Pool controls with synthetic data.
+loopback port. It uses real Floor Manager, Tic-Tac-Toe, Pong and Pool controls with synthetic data.
 Hold Enter through Add floor and New office, then release and press again.
 Only the new press should propose a change. The fixture discards all proposals.
+The call layout check uses inert panels. It measures the invitation scrollport
+and dock in the same frame as each size or position change, with ordinary
+motion and both reduced-motion settings. It never places or answers a call.
 The Tic-Tac-Toe check moves focus to the last square in short landscape and tests
 all nine squares, the focus ring, Leave, scores and turn together.
+The Pong check resizes one open game through nine viewports down to 320 × 240
+and back to desktop. It checks the full court, scores, keyboard focus and Leave
+with identical long names, and verifies resizing sends no game input.
 The Pool check tabs to Reposition and tests both it and Keep position at nine
 points, including the bottom edge, with long names and a full late-game tray.
 It sends no game input.
+
+The one-to-one video check uses synthetic tiles without media. It checks
+the **You** caption beside a long remote name through short picture strips,
+hover, fallback, hiding and restoring the preview. When a line cannot fit,
+the same caption can move beside the title. If the title also needs that
+space, the caption stays in the picture and may be clipped. Changing text
+spacing tests both transitions while the dock stays the same size.
+
+The call layout check uses inert buttons and the real positioning code. It checks
+the Leave outline, all three buttons and a separate drag on the resize
+handle. It does not create a call or request a device.
 
 Each result names the engine, viewport and control. A missing engine or resource,
 page error or failed check exits nonzero. An ordinary install, `npm test`, the
 app build and CI never download or launch browsers for this pilot. It does not
 need an office server or account and saves no screenshots. Use original captures
 for visual review. Browser viewport tests do not establish physical touch behavior.
+
+#### Reviewing an office screenshot on Windows
+
+The optional checks above do not render the full office map.
+In [one headless Chromium run](https://github.com/aryantuntune/pixeloffice/issues/403#issuecomment-8149785829),
+expanding **Pair a Wi-Fi helper** in Settings left transparent pixels in the PNG
+where the map should be opaque. The same view looked intact in another Chrome
+version and with Canvas 2D. The cause and the effect in an interactive browser
+remain unconfirmed.
+
+If a capture shows a blank patch, keep the original PNG. In a disposable local
+office with synthetic data, compare the same scene in a second browser or
+renderer. Include the closed and expanded disclosure, both ends of the settings
+list and the view after dismissing it. Stop before requesting a pairing code.
+Record the browser channel and version, renderer, viewport, device scale and
+the menu’s visible and scrollable heights.
+
+Check the patch in the original file. A transparent pixel can look black against
+a dark background. Report partial and zero alpha separately from opaque black,
+and say when the PNG has no alpha channel. Attach the failure alongside the
+matched control. Verify the live view independently before proposing a change
+to the renderer or layout.
 
 ### Optional PostgreSQL repository tests
 

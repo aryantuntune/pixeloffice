@@ -29,13 +29,13 @@ function court() {
     close: { configurable: true, value() { this.open = false; } },
   });
   const paddles = [NaN, NaN];
-  const ball = vi.fn(), countdown = vi.fn(), input = vi.fn();
+  const ball = vi.fn(), input = vi.fn();
   const ctx = {
     fillRect(x: number, y: number) {
       if (x === PONG_PADDLE_1_FACE - PONG_PADDLE_W) paddles[0] = y;
       if (x === PONG_PADDLE_2_FACE) paddles[1] = y;
     },
-    arc: ball, fillText: countdown, beginPath() {}, fill() {}, stroke() {}, moveTo() {}, lineTo() {}, setLineDash() {},
+    arc: ball, beginPath() {}, fill() {}, stroke() {}, moveTo() {}, lineTo() {}, setLineDash() {},
   };
   vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(ctx as unknown as CanvasRenderingContext2D);
   const mount = () => mountGameOverlay(document.body, new Store("a"), { onGameInput: input } as unknown as HudCallbacks);
@@ -59,7 +59,7 @@ function court() {
     fn(now);
     return paddles;
   }
-  return { game, receive, paint, frames, paddles, ball, countdown, input, mount };
+  return { game, receive, paint, frames, paddles, ball, input, mount };
 }
 
 it.each([30, 60, 120, 144, 240])("draws the same rally at shared timestamps with %i paints per second", hz => {
@@ -92,7 +92,7 @@ it("retargets between paints without restarting the other paddle or moving a fro
   f.receive(18, 96, 112, { serveIn: 560 }); // Right reverses at 176 before the first draw.
   expect(f.paint(26)).toEqual([128, 160]);
   expect(f.ball.mock.lastCall!.slice(0, 2)).toEqual([PONG_COURT_W / 2, PONG_COURT_H / 2]);
-  expect(f.countdown.mock.lastCall![0]).toBe("Serve in 1...");
+  expect(document.querySelector(".pong-serve")?.textContent).toBe("Serve in 1…");
   f.receive(34, 256, 112); // Left reverses at 112. Right retains its 50 ms deadline.
   expect(f.paint(42)).toEqual([148, 128]);
   expect(f.paint(50)).toEqual([184, 112]);

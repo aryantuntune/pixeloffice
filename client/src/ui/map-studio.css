@@ -132,6 +132,17 @@
   gap: 10px; padding: 9px; border: 0; min-height: var(--control); font-size: 13px; cursor: pointer; width: 100%;
 }
 .ms-actions details label:hover { background: var(--po-moss); border-radius: 4px; }
+/* Text, not color alone, explains the two passive guide markers. */
+.ms-shell .ms-seats-legend {
+  display: grid;
+  gap: 2px;
+  margin: -3px 8px 6px 35px;
+  color: var(--secondary);
+  font-size: 12px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
 .ms-actions [data-id="files"] > div { width: min(272px, 100dvw - 24px); scroll-padding-block: 6px; }
 .ms-actions [data-tool="picture"] span { text-align: left; }
 #ms-picture-note { display: block; margin-top: 3px; color: var(--secondary); font-size: 12px; font-weight: 400; }
