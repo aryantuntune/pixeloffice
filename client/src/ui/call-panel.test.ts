@@ -31,6 +31,7 @@ describe("explicit call controls", () => {
   let root: HTMLElement, panel: CallPanelHandle, toasts: Toasts;
   let media: ReturnType<typeof fakeMedia>;
   const sendInvite = vi.fn(), sendAnswer = vi.fn(), sendLeave = vi.fn(), sendSignal = vi.fn(), requestOffers = vi.fn();
+  const onChoicesChange = vi.fn();
   const notifications: Array<{ close: ReturnType<typeof vi.fn> }> = [];
   const by = (selector: string) => root.querySelector<HTMLButtonElement>(selector)!;
   const notices = () => Array.from(root.querySelectorAll(".toast-text"), n => n.textContent);
@@ -63,14 +64,63 @@ describe("explicit call controls", () => {
       getSelfId: () => "self", explicitCalls: true, sendInvite, sendAnswer, sendLeave, sendSignal,
       sendStart: vi.fn(), sendJoin: vi.fn(), requestOffers,
       toast: message => toasts.show(message), ringNotice: message => toasts.show(message),
-      fetchBase: "https://office.example.test",
+      fetchBase: "https://office.example.test", onChoicesChange,
     });
+  });
+
+  it("reports a pending choice even before the active call snapshot changes", () => {
+    panel.handleRing(ring(1));
+    expect(onChoicesChange).toHaveBeenLastCalledWith(true);
+    expect(panel.snapshot().current).toBeNull();
+    panel.handleEnded({ callId: "incoming", offerId: "first", reason: "cancelled", sequence: 2 });
+    expect(onChoicesChange).toHaveBeenLastCalledWith(false);
+    expect(sendAnswer).not.toHaveBeenCalled();
+    idle();
   });
 
   afterEach(() => {
     panel.destroy();
     root.remove();
     clearMedia();
+  });
+
+  it("counts invitations separately from attendees and retains their complete names", () => {
+    start("video");
+    const names = [
+      { sessionId: "three", name: "Rae, Morgan" },
+      { sessionId: "four", name: "M".repeat(24) },
+    ];
+    const update = (sequence: number, count: number) =>
+      panel.handleState({ ...state(sequence, "active", 1, "video"), pending: names.slice(0, count) });
+    const expand = by('[aria-label="Expand theater mode"]');
+    expand.focus();
+    update(2, 1);
+    expect(by(".call-ringing-count").textContent).toBe("Ringing 1 person…");
+    expect(by(".call-ringing-count.is-short").textContent).toBe("1 ringing");
+    update(3, 2);
+    expect(by(".call-ringing-count").textContent).toBe("Ringing 2 people…");
+    expect(by(".call-ringing-count.is-short").textContent).toBe("2 ringing");
+    expect(by(".call-pending").textContent).toBe("Ringing Rae, Morgan, " + names[1].name + "…");
+    expect(by(".call-panel-title").textContent).toBe("Video call · 2 people");
+    update(4, 0);
+    expect(by(".call-pending").hidden).toBe(true);
+    expect(by(".call-ringing-count").textContent).toBe("");
+    expect(by(".call-ringing-count.is-short").textContent).toBe("");
+    expect(document.activeElement).toBe(expand);
+    expect(sendInvite).toHaveBeenCalledOnce();
+    expect(sendLeave).not.toHaveBeenCalled();
+    expect(sendAnswer).not.toHaveBeenCalled();
+  });
+
+  it("leaves a one-person outgoing call on its existing Calling and Cancel path", () => {
+    panel.invite("peer", "video", panel.snapshot());
+    const waiting = state(1, "active", 1, "video");
+    panel.handleState({ ...waiting, participants: waiting.participants.slice(0, 1),
+      pending: [{ sessionId: "peer", name: "Robin" }] });
+    expect(by(".call-panel-title").textContent).toBe("Calling Robin…");
+    expect(by(".call-ringing-count").textContent).toBe("");
+    expect(by(".call-ringing-count.is-short").textContent).toBe("");
+    expect(by(".call-btn-hangup").textContent).toContain("Cancel");
   });
 
   it("anchors a single remote caption to the dock grid and reserves only a visible preview", () => {
