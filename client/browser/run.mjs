@@ -7,7 +7,8 @@ import { chromium, webkit } from "playwright";
 import { build } from "vite";
 import { checkFurniture, checkFurnitureLayers } from "./furniture.mjs";
 import {
-  checkCallDock, checkFloor, checkCallBounds, checkPong, checkPool, checkPopups, checkPreview, checkTicTacToe,
+  checkCallBounds, checkCallDock, checkCompactOffice, checkFloor, checkInvitationChange,
+  checkPong, checkPool, checkPopups, checkPreview, checkShortOffice, checkTicTacToe,
 } from "./controls.mjs";
 
 const engines = new Map([["chromium", chromium], ["webkit", webkit]]);
@@ -72,6 +73,7 @@ async function run(browser, viewport, check, action) {
     });
     const fixtureId = check === checkCallBounds ? "call-bounds"
       : check === checkCallDock ? "call-dock"
+      : check === checkCompactOffice || check === checkShortOffice || check === checkInvitationChange ? "compact"
       : check === checkPong ? "pong"
       : check === checkPopups ? "popups"
       : check === checkFurniture ? "furniture"
@@ -96,6 +98,9 @@ try {
       run,
       groups: [
         [checkCallDock, "Call dock", [[320, 568], [390, 844], [740, 360], [1280, 720]]],
+        [checkInvitationChange, "Invitation rotation", [[390, 844]]],
+        [checkCompactOffice, "Meeting invitation", [[300, 240], [360, 200], [280, 210], [320, 186], [280, 180]]],
+        [checkShortOffice, "Scroll office controls", [[320, 160], [320, 144], [320, 113], [260, 144], [280, 160]]],
         [checkFloor, "Add floor", [[1440, 900], [390, 844]]],
         [checkFloor, "New office", [[1440, 900], [390, 844]]],
         [checkFurnitureLayers, "Furniture layers", [[1440, 900], [390, 844]]],
