@@ -1,6 +1,7 @@
 // Opt-in browser checks. Build only the fixture, never start the office.
 import { createServer } from "node:http";
 import { once } from "node:events";
+import { writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { runBrowsers } from "./execute.mjs";
 import { checkFloorPicture } from "./picture.mjs";
@@ -98,9 +99,11 @@ async function run(browser, viewport, check, action) {
 }
 
 try {
+  const results = [];
   const passed = await runBrowsers(
     engines, requested, {
       run,
+      record: result => results.push(result),
       groups: [
         [checkCallDock, "Call dock", [[320, 568], [390, 844], [740, 360], [1280, 720]]],
         [checkRinging, "Pending video invitations", [[304, 152]]],
@@ -122,6 +125,9 @@ try {
       ],
     },
   );
+  if (process.env.PIXELOFFICE_BROWSER_REPORT) {
+    writeFileSync(process.env.PIXELOFFICE_BROWSER_REPORT, JSON.stringify(results));
+  }
   if (!passed) process.exitCode = 1;
 } finally {
   server.close();

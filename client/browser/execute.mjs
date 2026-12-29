@@ -1,6 +1,6 @@
 // Keep real case failures separate from missing coverage or a failed browser
 // lifecycle. A failed first engine must not prevent a report for the next.
-export async function runBrowsers(engines, requested, { groups, run }, output = console) {
+export async function runBrowsers(engines, requested, { groups, run, record }, output = console) {
   const planned = groups.reduce((n, [, , sizes]) => n + sizes.length, 0);
   if (!requested.length || !planned || groups.some(([, , sizes]) => !sizes.length)) {
     output.error("No browser checks scheduled for a requested engine or group");
@@ -44,6 +44,7 @@ export async function runBrowsers(engines, requested, { groups, run }, output = 
     }
     const status = !complete ? "INCOMPLETE" : failed ? "FAIL" : "PASS";
     output.log(`SUMMARY ${status} ${engine} planned=${planned} executed=${passed + failed} passed=${passed} failed=${failed}`);
+    record?.({ engine, status, planned, executed: passed + failed, passed, failed });
     if (!complete || failed) allPassed = false;
   }
   return allPassed;
