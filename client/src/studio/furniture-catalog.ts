@@ -43,7 +43,8 @@ const CATALOG: Record<LooseKind, Entry> = {
     hint: "Place the top left in a team area to use that team’s board." },
   "pool-table": { name: "Pool table", group: "games", search: "billiards" },
   "ping-pong-table": { name: "Ping-pong table", group: "games", search: "table tennis" },
-  "chess-table": { name: "Chess table", group: "games", search: "tic tac toe" },
+  "chess-table": { name: "Board-game table", group: "games", search: "chess table tic tac toe noughts and crosses",
+    hint: "Tic-Tac-Toe at supported stations; furniture elsewhere." },
   "arcade-cabinet": { name: "Arcade cabinet", group: "games", search: "connect four" },
 };
 
