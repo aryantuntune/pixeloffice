@@ -19,6 +19,7 @@ const paths = {
   drafts: "M3 6V4h7l3 3h8v3M3 6v14h16l3-10H6L3 20",
   import: "M4 14v6h16v-6M12 3v13M6 9l6-6 6 6",
   export: "M4 14v6h16v-6M12 3v13M6 10l6 6 6-6",
+  picture: "M3 4h18v16H3zM3 16l6-6 6 6 3-3 3 3M17 8h.1",
   preview: "M2 12Q12-3 22 12 12 27 2 12ZM15 12a3 3 0 1 1-6 0 3 3 0 1 1 6 0Z",
   plus: "M5 12h14M12 5v14",
   minus: "M5 12h14",
@@ -61,6 +62,9 @@ export const shell = `
         <div>
           ${tool("import", "Import JSON", true)}
           ${tool("export", "Export JSON", true)}
+          <button data-tool="picture" aria-label="Download floor picture (PNG)" aria-describedby="ms-picture-note">
+            ${icon("picture")}<span>Download floor picture (PNG)<small id="ms-picture-note">May include room names.</small></span>
+          </button>
         </div>
       </details>
       <details data-id="guides">
@@ -69,7 +73,11 @@ export const shell = `
           <label><input type="checkbox" value="rooms" checked>Room names</label>
           <label><input type="checkbox" value="grid">Tile grid</label>
           <label><input type="checkbox" value="collision">Blocked tiles</label>
-          <label><input type="checkbox" value="seats">Seats and spots</label>
+          <label><input type="checkbox" value="seats" aria-describedby="ms-seats-legend">Seats and spots</label>
+          <p class="ms-seats-legend" id="ms-seats-legend">
+            <span>Square: desk seat</span>
+            <span>Plus: standing spot</span>
+          </p>
           <label><input type="checkbox" value="access">Reachable tiles</label>
           <label><input type="checkbox" value="trapped">Unreachable tiles</label>
         </div>

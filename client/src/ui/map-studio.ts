@@ -2,6 +2,7 @@ import type { MapDownloadResult } from "../studio/map-download";
 import type { StudioRoom } from "../studio/session";
 import type { Sprite } from "../studio/surface";
 import type { DraftAccessGuard } from "../studio/draft-http";
+import { hudRows } from "./hud-rows";
 
 export interface MapStudioHandle {
   open(): void;
@@ -34,7 +35,7 @@ export function createMapStudio(parent: HTMLElement, options: MapStudioOptions):
   trigger.type = "button";
   trigger.textContent = "Map Studio";
   trigger.setAttribute("aria-haspopup", "dialog");
-  if (options.mountTrigger !== false) parent.appendChild(trigger);
+  if (options.mountTrigger !== false) hudRows(parent).append(trigger);
   let workspace: MapStudioHandle | undefined;
   let destroyed = false;
   let opening: object | undefined;
