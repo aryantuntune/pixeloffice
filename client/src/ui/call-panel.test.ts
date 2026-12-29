@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { existsSync, readFileSync } from "node:fs";
 import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
 import type { CallRingS2C, CallStateS2C, PlayerSnapshot, RtcCallKind } from "@pixeloffice/shared";
 import { clearMedia, fakeMedia, FakePeerConnection, settle } from "../rtc/media.fixture";
@@ -70,6 +71,69 @@ describe("explicit call controls", () => {
     panel.destroy();
     root.remove();
     clearMedia();
+  });
+
+  it("counts invitations separately from attendees and retains their complete names", () => {
+    start("video");
+    const names = [
+      { sessionId: "three", name: "Rae, Morgan" },
+      { sessionId: "four", name: "M".repeat(24) },
+    ];
+    const update = (sequence: number, count: number) =>
+      panel.handleState({ ...state(sequence, "active", 1, "video"), pending: names.slice(0, count) });
+    const expand = by('[aria-label="Expand theater mode"]');
+    expand.focus();
+    update(2, 1);
+    expect(by(".call-ringing-count").textContent).toBe("Ringing 1 person…");
+    expect(by(".call-ringing-count.is-short").textContent).toBe("1 ringing");
+    update(3, 2);
+    expect(by(".call-ringing-count").textContent).toBe("Ringing 2 people…");
+    expect(by(".call-ringing-count.is-short").textContent).toBe("2 ringing");
+    expect(by(".call-pending").textContent).toBe("Ringing Rae, Morgan, " + names[1].name + "…");
+    expect(by(".call-panel-title").textContent).toBe("Video call · 2 people");
+    update(4, 0);
+    expect(by(".call-pending").hidden).toBe(true);
+    expect(by(".call-ringing-count").textContent).toBe("");
+    expect(by(".call-ringing-count.is-short").textContent).toBe("");
+    expect(document.activeElement).toBe(expand);
+    expect(sendInvite).toHaveBeenCalledOnce();
+    expect(sendLeave).not.toHaveBeenCalled();
+    expect(sendAnswer).not.toHaveBeenCalled();
+  });
+
+  it("leaves a one-person outgoing call on its existing Calling and Cancel path", () => {
+    panel.invite("peer", "video", panel.snapshot());
+    const waiting = state(1, "active", 1, "video");
+    panel.handleState({ ...waiting, participants: waiting.participants.slice(0, 1),
+      pending: [{ sessionId: "peer", name: "Robin" }] });
+    expect(by(".call-panel-title").textContent).toBe("Calling Robin…");
+    expect(by(".call-ringing-count").textContent).toBe("");
+    expect(by(".call-ringing-count.is-short").textContent).toBe("");
+    expect(by(".call-btn-hangup").textContent).toContain("Cancel");
+  });
+
+  it("anchors a single remote caption to the dock grid and reserves only a visible preview", () => {
+    // jsdom verifies which tile owns positioning. Native checks cover the crop.
+    const style = root.appendChild(document.createElement("style"));
+    const layout = "src/ui/call-layout.css";
+    style.textContent = readFileSync(existsSync(layout) ? layout : `client/${layout}`, "utf8");
+    start("video");
+    const remote = by(".call-tile:not(.call-tile-self)");
+    const caption = by(".call-tile:not(.call-tile-self) .call-tile-name");
+    expect(caption.textContent).toBe("Robin");
+    expect(getComputedStyle(remote).position).toBe("static");
+    expect(getComputedStyle(by(".call-tile-self")).position).not.toBe("static");
+    expect(getComputedStyle(caption).maxWidth).toBe("calc(100% - 132px)");
+    by('[aria-label="Hide my video"]').click();
+    expect(getComputedStyle(caption).maxWidth).not.toBe("calc(100% - 132px)");
+    by('[aria-label="Expand theater mode"]').click();
+    expect(getComputedStyle(remote).position).not.toBe("static");
+    by('[aria-label="Restore compact dock"]').click();
+    expect(getComputedStyle(remote).position).toBe("static");
+    expect(by(".call-tile:not(.call-tile-self) .call-tile-name")).toBe(caption);
+    const call = state(2, "active", 1, "video");
+    panel.handleState({ ...call, participants: [...call.participants, { sessionId: "p3", membership: "m3", name: "Lee" }] });
+    expect(getComputedStyle(remote).position).not.toBe("static");
   });
 
   it("keeps the exact Accept button and focus through unrelated additions, revisions and withdrawals", () => {
