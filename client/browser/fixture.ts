@@ -1,5 +1,5 @@
 import {
-  buildDefaultBuilding, parseBuildingDraft, serializeBuilding, type ActiveGame, type BuildingJSON, type PoolBall,
+  buildDefaultBuilding, parseBuildingDraft, PresenceState, serializeBuilding, type ActiveGame, type BuildingJSON, type PoolBall,
 } from "@pixeloffice/shared";
 import "../src/styles.css";
 import "../src/atelier.css";
@@ -8,7 +8,17 @@ import "../src/ui/call-offers.css";
 import "../src/ui/call-layout.css";
 import { mountCallLayout } from "../src/ui/call-layout";
 import { compactOffice } from "../src/office-viewport";
+import { createHud } from "../src/ui/hud";
+import { hudRows } from "../src/ui/hud-rows";
+import { mountCompactViewport } from "../src/ui/compact-viewport";
+import { mountOfficeChat } from "../src/ui/office-chat";
+import { mountEmoteBar } from "../src/ui/emote-bar";
+import { mountSettings } from "../src/ui/settings";
+import { mountMinimap } from "../src/ui/minimap";
 import { openFloors } from "../src/studio/floor-dialog";
+import { blankOffice } from "../src/studio/floor-edits";
+import { openFurniture } from "../src/studio/furniture-dialog";
+import { studioFixture } from "./studio.fixture";
 import { mountGameOverlay } from "../src/ui/games";
 import { Store } from "../src/ui/state";
 
@@ -43,6 +53,25 @@ function floors() {
   return () => ({
     added, declined, unexpected, ...(proposal && { proposal }), unchanged: JSON.stringify(plan) === original,
   });
+}
+
+function furnitureLayers() {
+  const plan = blankOffice("layers", "Workshop", { name: "Ground", width: 12, height: 8 });
+  const rug = (x: number) => ({ kind: "rug" as const, x, y: 2, w: 1, h: 1, solid: false });
+  plan.floors[0].furniture.push(rug(2), rug(2), rug(7));
+  return studioFixture(plan);
+}
+
+function furniture() {
+  const shell = document.createElement("dialog");
+  shell.className = "ms-shell";
+  document.body.append(shell);
+  shell.showModal();
+  const plan = blankOffice("library", "Workshop", { name: "Ground", width: 7, height: 5 });
+  let actions = 0;
+  const unexpected = () => { actions++; };
+  openFurniture(shell, plan, plan.floors[0], { x: 1, y: 1 }, { accept: unexpected, aim: unexpected });
+  return () => actions;
 }
 
 // Use real placement styles and inert, fixed-size panel contents.
@@ -122,6 +151,76 @@ function callDock() {
   return () => pressed;
 }
 
+// Inert one-to-one dock. Never request a video source or a session.
+function previewCaption() {
+  const hud = document.body.appendChild(document.createElement("div"));
+  hud.id = "hud-root";
+  const dock = document.createElement("div");
+  dock.className = "call-root";
+  dock.innerHTML = `
+    <div class="call-panel">
+      <div class="call-panel-header">
+        <div class="call-panel-header-left">
+          <div class="call-panel-title"><span>Video call · 2 people</span></div>
+          <div class="call-pending">Ringing Ashleigh Morgan…</div>
+        </div>
+        <div class="call-panel-header-actions">
+          <button class="call-panel-tool-btn">A</button>
+          <button class="call-panel-tool-btn">B</button>
+        </div>
+      </div>
+      <div class="call-tiles is-1on1">
+        <div class="call-tile">
+          <span class="call-tile-name">Ashleigh Morgan with a very long name</span>
+        </div>
+        <div class="call-tile call-tile-self">
+          <div class="call-video-fallback" hidden></div>
+          <span class="call-tile-name">You</span>
+        </div>
+      </div>
+    </div>`;
+  const inbox = document.createElement("section");
+  inbox.className = "call-invitations";
+  const layout = mountCallLayout(hud, dock, inbox);
+  layout.schedule();
+  const get = (selector: string) => dock.querySelector<HTMLElement>(selector)!;
+  const grid = get(".call-tiles"), tile = get(".call-tile-self");
+  const header = get(".call-panel-header"), caption = get(".call-tile-self .call-tile-name");
+  const remote = get(".call-tile:not(.call-tile-self) .call-tile-name");
+  const text = (element: HTMLElement) => {
+    const range = document.createRange();
+    range.selectNodeContents(element);
+    return range.getBoundingClientRect();
+  };
+  const inside = (r: DOMRect, outer: DOMRect) =>
+    r.left >= outer.left && r.right <= outer.right && r.top >= outer.top && r.bottom <= outer.bottom;
+  return async (height: number, hidden: boolean) => {
+    grid.style.height = height + "px";
+    tile.hidden = hidden;
+    const initial = dock.getBoundingClientRect();
+    layout.schedule();
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    const box = caption.getBoundingClientRect();
+    const picture = tile.getBoundingClientRect();
+    const strip = grid.getBoundingClientRect();
+    const style = getComputedStyle(caption);
+    const moved = header.contains(caption);
+    const bounds = (moved ? header : grid).getBoundingClientRect();
+    const toggle = get("button").getBoundingClientRect();
+    return {
+      moved, visible: box.width > 0,
+      clear: inside(box, bounds) && inside(text(caption), box) && remote.getBoundingClientRect().right < picture.left &&
+        (!moved || (box.left > text(get(".call-panel-title")).right && box.right < toggle.left - 4)),
+      stable: dock.getBoundingClientRect().height === initial.height && strip.height === height,
+      inset: height < 35 || height >= 94 || strip.bottom - picture.bottom === 12,
+      one: dock.querySelectorAll(".call-tile-name").length === 2 && caption.textContent === "You" &&
+        (moved ? !!caption.id && tile.getAttribute("aria-owns") === caption.id :
+          tile.contains(caption) && !tile.hasAttribute("aria-owns")),
+      font: style.fontSize, ink: style.color, plate: style.backgroundColor,
+    };
+  };
+}
+
 function showGame(game: ActiveGame) {
   const root = document.createElement("div");
   root.id = "hud-root";
@@ -157,6 +256,12 @@ function pool(): ActiveGame {
   };
 }
 
+function floorPicture() {
+  const plan = blankOffice("picture", "Workshop", { name: "Ground", width: 20, height: 12 });
+  plan.floors[0].furniture.push({ kind: "rug", x: 2, y: 2, w: 1, h: 1, solid: false });
+  return studioFixture(plan);
+}
+
 function pong(): ActiveGame {
   // Same names on purpose. The local seat is on the right.
   const name = "W".repeat(24);
@@ -179,9 +284,83 @@ function ticTacToe(): ActiveGame {
   };
 }
 
+function compactOfficeFixture() {
+  document.body.className = "office-route";
+  const game = document.createElement("div"), root = document.createElement("div");
+  game.id = "game-root";
+  root.id = "hud-root";
+  document.body.append(game, root);
+  const building = buildDefaultBuilding(), floor = building.floors.find(f => f.index === 2)!;
+  const store = new Store("self");
+  store.welcome({
+    self: {
+      sessionId: "self", userId: "p1", name: "Riley", department: "Engineering", avatarId: "ruby",
+      x: 1, y: 1, dir: "down", floorId: floor.id, presence: PresenceState.AVAILABLE, source: "SYSTEM",
+    },
+    building, players: [], events: [], meeting: null,
+  });
+  store.acceptFloor(floor);
+  let actions = 0, locked = false;
+  const count = () => { actions++; };
+  // Keep Tools available throughout both passes. The ordinary toast
+  // expires after six seconds, which would change the tab order mid-test.
+  const notices = document.createElement("div");
+  notices.className = "toast-stack";
+  const tip = document.createElement("div");
+  tip.className = "toast toast-invitation";
+  tip.textContent = "Studio review is starting in Studio. Choose Join to attend.";
+  notices.append(tip);
+  root.append(notices);
+  const chat = mountOfficeChat(root, () => {});
+  chat.welcome({}, null);
+  chat.ready(() => { count(); return false; });
+  const hud = createHud(root, store, {
+    onJoinMeeting: count, onLeaveMeeting: count, onJoinEvent: count, onLeaveEvent: count,
+    onSetStatus: count, onGameInput: count, onLeaveGame: count,
+  });
+  mountEmoteBar(chat.bar, { onEmote: count });
+  const settings = mountSettings(root, {
+    onZoom: count, onReducedMotion: count, onHideNpcs: count, onShowTour: count,
+    onLocationSync: count, onLocationRequest: count,
+  });
+  // Same launcher labels and production styles, without loading either editor.
+  for (const [kind, title] of [["admin", "\u{1F6E0} Admin"], ["ms", "Map Studio"]]) {
+    const trigger = document.createElement("button");
+    trigger.className = kind + "-trigger";
+    trigger.textContent = title;
+    trigger.onclick = count;
+    hudRows(root).append(trigger);
+  }
+  const map = mountMinimap(root, store, { onLocate: count, isNpcHidden: () => false });
+  store.subscribe(() => { hud.render(); map.render(); });
+  let fits = 0;
+  mountCompactViewport(root, game, {
+    resizeGame() {}, onInputLock: active => { locked = active; },
+    onInvitationPriority: defer => map.deferForInvitation(defer),
+    onSettled: () => { fits++; hud.fitMenus(); settings.fitPopup(); },
+  });
+  const showInvitation = (kind: "none" | "short" | "both") => store.setMeeting(kind === "none" ? null : {
+    id: kind, startTime: 1, endTime: 2, participantIds: [], roomName: "Studio",
+    title: kind === "short" ? "Studio review" : "Planning the next workshop with all engineering teams",
+    meetLink: kind === "both" ? "https://example.invalid/meeting" : undefined,
+  });
+  function showStatus(state: PresenceState, place?: "OFFICE" | "REMOTE") {
+    store.setPlace("self", place);
+    store.setPresence("self", state, state === PresenceState.IN_MEETING ? "CALENDAR" : "SYSTEM");
+  }
+  Object.assign(window, { showInvitation, showStatus, toolbarFits: () => fits });
+  showInvitation("short");
+  return () => ({ actions, locked });
+}
+
 const result = location.hash === "#pool" ? showGame(pool())
   : location.hash === "#call-bounds" ? callBounds()
+  : location.hash === "#furniture" ? furniture()
+  : location.hash === "#furniture-layers" ? furnitureLayers()
   : location.hash === "#call-dock" ? callDock()
+  : location.hash === "#compact" ? compactOfficeFixture()
+  : location.hash === "#preview" ? previewCaption()
+  : location.hash === "#picture" ? floorPicture()
   : location.hash === "#pong" ? showGame(pong())
   : location.hash === "#tic-tac-toe" ? showGame(ticTacToe()) : floors();
 Object.assign(window, { result });
