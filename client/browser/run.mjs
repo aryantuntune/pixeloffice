@@ -3,6 +3,7 @@ import { createServer } from "node:http";
 import { once } from "node:events";
 import { fileURLToPath } from "node:url";
 import { runBrowsers } from "./execute.mjs";
+import { checkFloorPicture } from "./picture.mjs";
 import { chromium, webkit } from "playwright";
 import { build } from "vite";
 import { checkCallDock, checkFloor, checkCallBounds, checkPong, checkPool, checkPreview, checkTicTacToe } from "./controls.mjs";
@@ -69,6 +70,7 @@ async function run(browser, viewport, check, action) {
     });
     const fixtureId = check === checkCallBounds ? "call-bounds"
       : check === checkCallDock ? "call-dock"
+      : check === checkFloorPicture ? "picture"
       : check === checkPong ? "pong"
       : check === checkPreview ? "preview"
       : check === checkPool ? "pool" : check === checkTicTacToe ? "tic-tac-toe" : "floors";
@@ -96,6 +98,7 @@ try {
         [checkTicTacToe, "Tic-Tac-Toe", [[560, 320], [740, 360]]],
         [checkPong, "Pong rotation", [[1280, 720]]],
         [checkPreview, "Preview caption", [[304, 480], [390, 480]]],
+        [checkFloorPicture, "Floor picture", [[1440, 900], [390, 844]]],
         [checkPool, "Pool", [[1440, 900], [390, 844], [740, 360], [640, 360]]],
       ],
     },
