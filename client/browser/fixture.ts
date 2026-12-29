@@ -280,6 +280,12 @@ function pool(): ActiveGame {
   };
 }
 
+function floorPicture() {
+  const plan = blankOffice("picture", "Workshop", { name: "Ground", width: 20, height: 12 });
+  plan.floors[0].furniture.push({ kind: "rug", x: 2, y: 2, w: 1, h: 1, solid: false });
+  return studioFixture(plan);
+}
+
 function pong(): ActiveGame {
   // Same names on purpose. The local seat is on the right.
   const name = "W".repeat(24);
@@ -351,17 +357,22 @@ function compactOfficeFixture() {
   }
   const map = mountMinimap(root, store, { onLocate: count, isNpcHidden: () => false });
   store.subscribe(() => { hud.render(); map.render(); });
+  let fits = 0;
   mountCompactViewport(root, game, {
     resizeGame() {}, onInputLock: active => { locked = active; },
     onInvitationPriority: defer => map.deferForInvitation(defer),
-    onSettled: () => { hud.fitMenus(); settings.fitPopup(); },
+    onSettled: () => { fits++; hud.fitMenus(); settings.fitPopup(); },
   });
   const showInvitation = (kind: "none" | "short" | "both") => store.setMeeting(kind === "none" ? null : {
     id: kind, startTime: 1, endTime: 2, participantIds: [], roomName: "Studio",
     title: kind === "short" ? "Studio review" : "Planning the next workshop with all engineering teams",
     meetLink: kind === "both" ? "https://example.invalid/meeting" : undefined,
   });
-  Object.assign(window, { showInvitation });
+  function showStatus(state: PresenceState, place?: "OFFICE" | "REMOTE") {
+    store.setPlace("self", place);
+    store.setPresence("self", state, state === PresenceState.IN_MEETING ? "CALENDAR" : "SYSTEM");
+  }
+  Object.assign(window, { showInvitation, showStatus, toolbarFits: () => fits });
   showInvitation("short");
   return () => ({ actions, locked });
 }
@@ -373,6 +384,7 @@ const result = location.hash === "#pool" ? showGame(pool())
   : location.hash === "#call-dock" ? callDock()
   : location.hash === "#compact" ? compactOfficeFixture()
   : location.hash === "#preview" ? previewCaption()
+  : location.hash === "#picture" ? floorPicture()
   : location.hash === "#pong" ? showGame(pong())
   : location.hash === "#popups" ? popups()
   : location.hash === "#tic-tac-toe" ? showGame(ticTacToe()) : floors();

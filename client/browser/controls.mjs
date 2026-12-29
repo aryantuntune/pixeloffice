@@ -105,12 +105,140 @@ export async function checkCompactOffice(page) {
   const frame = () => page.evaluate(() => new Promise(done =>
     requestAnimationFrame(() => requestAnimationFrame(() => done()))));
   await frame();
+  const notice = page.locator(".compact-play-warning");
   const dismiss = page.getByRole("button", { name: "Dismiss warning" });
-  await dismiss.click();
-  const layout = await checkInvitationRow(page, frame);
-  await tabThroughOffice(page, frame);
-  await checkMapPicture(page, frame);
-  return layout + " invitation controls reachable, Map clear of launchers and Chat";
+  const { width, height } = page.viewportSize();
+  const controls = async () => {
+    const layout = await checkInvitationRow(page, frame);
+    await tabThroughOffice(page, frame);
+    await checkMapPicture(page, frame);
+    return layout;
+  };
+  const fallback = async () => {
+    assert(await notice.isVisible() && await dismiss.isVisible(), "preserve the no-fit escape");
+    await dismiss.click();
+    assert(await notice.isHidden(), "the warning can still be dismissed");
+    assert.deepEqual(await result(page), { actions: 0, locked: true });
+    return "dismissible, " + await controls();
+  };
+  if (height <= 186) return fallback();
+
+  // A wider system font can push the launchers into separate scrolling
+  // rows. Prove the real fallback first, then isolate the brief notice
+  // with less button padding. Keep the same label, font and viewport.
+  const studio = page.getByRole("button", { name: "Map Studio", exact: true });
+  const rows = page.locator("[data-scroll-rows] .hud-rows");
+  const brief = height !== 266;
+  let report = "";
+  if (brief && await rows.isVisible()) {
+    const [content, available] = await rows.evaluate(el => [el.scrollHeight, el.clientHeight]);
+    assert(content > available, "a scrolling fallback needs actual overflow");
+    const natural = await studio.evaluate(el => el.getBoundingClientRect().width);
+    report = `natural ${content}/${available}px ${await fallback()}; `;
+    await page.reload();
+    await page.waitForFunction(() => window.result && document.fonts.status === "loaded");
+    await page.addStyleTag({
+      content: "#hud-root.compact-office[data-tight-rows] .ms-trigger { padding-inline: 4px }",
+    });
+    await page.evaluate(() => window.dispatchEvent(new Event("resize")));
+    await frame();
+    await frame();
+    const fit = await studio.evaluate(el => {
+      const r = el.getBoundingClientRect();
+      const input = document.querySelector(".hud-chat-input").getBoundingClientRect();
+      return { width: r.width, space: r.right - input.right - 4 };
+    });
+    assert(fit.width <= fit.space && natural > fit.space, JSON.stringify({ natural, ...fit }));
+    report += `Studio ${natural}→${fit.width}px in ${fit.space}px, `;
+  }
+  assert(await rows.isHidden(), "the fitting layout must have room for fixed controls");
+  assert(await studio.evaluate(el => el.textContent === "Map Studio" &&
+    el.clientWidth > 0 && el.clientHeight > 0 && el.scrollWidth <= el.clientWidth &&
+    el.scrollHeight <= el.clientHeight), "readable Studio launcher");
+  await checkFittedWarning(page, frame, notice, dismiss, brief);
+  assert.deepEqual(await result(page), { actions: 0, locked: true }, `${width}x${height} status`);
+  if (height === 240) await checkToolsRefit(page, frame, width, height);
+  return report + (brief ? "brief, " : "full, ") + await controls();
+}
+
+async function checkFittedWarning(page, frame, notice, dismiss, brief) {
+  assert(await notice.isVisible() && await dismiss.isHidden(), "use a clear status when it fits");
+  const bounds = await notice.evaluate(el => {
+    const box = el.getBoundingClientRect();
+    const gap = target => {
+      const r = target.getBoundingClientRect();
+      return Math.max(r.left - box.right, box.left - r.right, r.top - box.bottom, box.top - r.bottom);
+    };
+    const neighbors = [...document.querySelectorAll(".hud-invitation,.minimap,.hud-chat,.ms-trigger,.admin-trigger")];
+    const panel = document.querySelector(".hud-chat");
+    const dock = panel.getBoundingClientRect();
+    const input = document.querySelector(".hud-chat-input").getBoundingClientRect();
+    return {
+      clear: Math.min(...neighbors.map(gap)),
+      inputClear: getComputedStyle(panel).overflowY === "visible" ||
+        Math.min(input.top - dock.top, dock.bottom - input.bottom) >= 2,
+      fits: el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight,
+    };
+  });
+  assert(bounds.clear >= 4 && bounds.inputClear && bounds.fits, JSON.stringify(bounds));
+  const short = notice.locator('[aria-hidden="true"]');
+  assert.equal(await short.isVisible(), brief, "prefer the full explanation");
+  assert((await notice.textContent()).includes("Use the eye button to hide the HUD."));
+  if (brief) assert.equal(await short.innerText(), "Walking paused. Hide HUD.");
+  // Reserving the invitation must not reset a scrolled draft when the
+  // viewport reports a position-only change, even at a tight height.
+  const dock = page.locator(".hud-chat");
+  const saved = await dock.evaluate(panel => {
+    const field = panel.querySelector("input");
+    field.value = "unsent local draft";
+    field.setSelectionRange(1, 6);
+    panel.scrollTop = panel.scrollHeight;
+    return panel.scrollTop;
+  });
+  await page.evaluate(() => visualViewport.dispatchEvent(new Event("scroll")));
+  await frame();
+  assert.deepEqual(await dock.evaluate(panel => {
+    const field = panel.querySelector("input");
+    return [panel.scrollTop, field.value, field.selectionStart, field.selectionEnd];
+  }), [saved, "unsent local draft", 1, 6]);
+  await dock.evaluate(panel => { panel.scrollTop = 0; });
+}
+
+async function checkToolsRefit(page, frame, width, height) {
+  // No new focus event occurs when a previously roomy dock shrinks.
+  const tools = page.locator(".office-tools-trigger");
+  await tools.focus();
+  await page.keyboard.press("Shift+Tab");
+  await page.keyboard.press("Tab");
+  await frame();
+  await page.setViewportSize({ width, height: 216 });
+  // WebKit may deliver the first two frames before ResizeObserver has
+  // applied the short warning. Only scroll away after Tools was revealed.
+  await page.waitForFunction(() => {
+    const dock = document.querySelector(".hud-chat");
+    return dock.scrollHeight > dock.clientHeight && dock.scrollTop > 0;
+  });
+  assert(await tools.evaluate(el => {
+    const port = el.closest(".hud-chat").getBoundingClientRect();
+    const r = el.getBoundingClientRect();
+    return el === document.activeElement && el.matches(":focus-visible") &&
+      r.top - 2 >= port.top && r.bottom + 2 <= port.bottom;
+  }), "Tools and its backing stay in view");
+  const dock = page.locator(".hud-chat");
+  await dock.evaluate(el => { el.scrollTop = 0; });
+  assert(await tools.evaluate(el => {
+    const port = el.closest(".hud-chat").getBoundingClientRect();
+    return el.getBoundingClientRect().bottom > port.bottom;
+  }), "manual scroll actually clipped Tools");
+  await page.setViewportSize({ width, height: 210 });
+  await page.waitForFunction(() => {
+    const dock = document.querySelector(".hud-chat");
+    return dock.getBoundingClientRect().bottom <= innerHeight && dock.scrollHeight > dock.clientHeight;
+  });
+  await frame();
+  assert.equal(await dock.evaluate(el => el.scrollTop), 0, "leave a manually clipped Tools alone");
+  await page.setViewportSize({ width, height });
+  await frame();
 }
 
 // The same invitation can occupy a reserved slot or add a scrolling row.
@@ -206,22 +334,28 @@ async function tabThroughOffice(page, frame, layout = "short") {
         if (index < 0) return; // Tab may traverse the browser chrome.
         const box = el.getBoundingClientRect(), style = getComputedStyle(el);
         const outline = parseFloat(style.outlineOffset) + parseFloat(style.outlineWidth);
-        const gap = Math.max(2, outline);
-        const scroll = el.closest("[data-scroll-rows] .hud-rows");
-        const port = el.closest(".hud-toolbar") ? null :
-          (scroll ?? el.closest(".hud-chat"))?.getBoundingClientRect();
-        // In the ordinary layout the chat row has visible overflow. Its
-        // edges are not a clip. Check the viewport and every clipping ancestor.
-        let clear = !port || box.top - gap >= port.top && box.bottom + gap <= port.bottom;
+        const gap = Math.max(layout === "phone" ? 0 : 2, outline);
+        const fits = (top, bottom) => box.top - gap >= top && box.bottom + gap <= bottom;
+        const notice = document.querySelector(".compact-play-warning").getBoundingClientRect();
+        let clear = fits(0, innerHeight) &&
+          (!notice.height || box.top - gap >= notice.bottom || box.bottom + gap <= notice.top ||
+            box.left - gap >= notice.right || box.right + gap <= notice.left);
         if (layout === "phone") {
-          const ink = Math.max(0, outline); // Map draws its focus outline inside the button.
-          const fits = (top, bottom) => box.top - ink >= top && box.bottom + ink <= bottom;
-          clear = fits(0, innerHeight);
+          // Preserve the phone check against each clipping ancestor using
+          // the painted outline. Map draws its outline inside the button.
           for (let parent = el.parentElement; parent && clear; parent = parent.parentElement) {
             if (getComputedStyle(parent).overflowY === "visible") continue;
             const top = parent.getBoundingClientRect().top + parent.clientTop;
             clear = fits(top, top + parent.clientHeight);
           }
+        } else {
+          const rows = el.closest("[data-scroll-rows] .hud-rows");
+          const dock = el.closest(".hud-chat");
+          // The ordinary dock allows its outline to paint outside the box.
+          // Only a real scrollport clips the ring. The toolbar is fixed.
+          const scroll = rows ?? (dock && getComputedStyle(dock).overflowY !== "visible" ? dock : null);
+          const port = el.closest(".hud-toolbar") ? null : scroll?.getBoundingClientRect();
+          if (port) clear &&= fits(port.top, port.bottom);
         }
         const points = [box.left + 7, box.x + box.width / 2, box.right - 7].flatMap(x =>
           [box.top + 6, box.y + box.height / 2, box.bottom - 6].map(y => document.elementFromPoint(x, y)));

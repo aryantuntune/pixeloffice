@@ -595,6 +595,13 @@ The Pool check tabs to Reposition and tests both it and Keep position at nine
 points, including the bottom edge, with long names and a full late-game tray.
 It sends no game input.
 
+**Floor picture** opens Map Studio with a synthetic working plan on desktop
+and phone. It downloads real PNG and JSON files into a temporary browser
+context, checks the image dimensions and verifies that taking a picture
+preserves the editable plan, selection and history. Undo and Redo while a
+PNG is encoding must discard the late result. Closing the context removes
+the test downloads. The fixture never saves or publishes a draft.
+
 The reaction popup check opens Settings in two tabs in the same disposable
 browser context. It checks saved Off, a deliberate On in an existing tab
 and clearing site storage. A fake notification interface counts attempts.
@@ -619,6 +626,15 @@ the full picture for other controls, room for a complete Chat row, the focus
 gap beside the launchers and the unsent selection. It never joins a meeting
 or opens an external link.
 
+The status check resizes the toolbar across the word-wrap boundaries,
+including larger text and a change during a press. In a narrow toolbar
+the status can wrap between whole words. The network badge has its own
+space below the status. Team moves to another line when the controls
+no longer fit side by side. If that line leaves too little room for Map
+or the Chat field, scroll to the top of the actions to find Team. Floor,
+status, the eye and Settings stay fixed. Changing status never changes
+the floor.
+
 When the rows still cannot fit, scroll the invitation, Map, launchers and
 Chat together. The small chevron shows where to scroll. The eye and Settings
 stay at the top. Use the Map header to collapse the picture. The ordinary
@@ -635,6 +651,16 @@ inert callbacks, then rotates the same office to landscape and back. It
 checks the unsent draft, selection and focus, visits all 15 controls in
 both directions and opens and closes Map. No meeting or chat action should
 reach a callback.
+
+In a tight office, the walking notice keeps its full explanation wherever
+it fits. A shorter line can use the gap between the invitation and Chat.
+The existing Chat and reactions panel can scroll to make room, provided a
+whole control still fits with its outline. On very short screens the centered
+warning can still cover controls. Use **Dismiss warning** to see them.
+Dismissing the warning leaves walking paused. The eye button hides the HUD.
+
+The compact check also covers the three warning presentations, the Chat
+scroll position and Tools after a resize.
 
 Each result names the engine, viewport and control. A missing engine or resource,
 page error or failed check exits nonzero. Only the opt-in PR job installs

@@ -42,6 +42,31 @@ describe("when the compact rows cannot coexist", () => {
     })).toBe(63);
   });
 
+  it("retains Team at the measured limit, then yields only a separately wrapped row", () => {
+    const hud = document.createElement("div");
+    hud.id = "hud-root";
+    hudRows(hud);
+    const session = mountRowScroll(hud);
+    const wrapped = rect(4, 58, 48, 102);
+    const check = (height: number, team = wrapped, expanded = false, field = fit.field) => {
+      const region = rect(0, 0, 253, height);
+      const map = rect(18, 112, 196, expanded ? 166 : 146); // collides with a launcher
+      session.fit({ ...fit, region, team, map, expanded, field }, session.beginMeasure());
+      return [hud.hasAttribute("data-scroll-team"), hud.style.getPropertyValue("--compact-scroll-top")];
+    };
+    for (const open of [false, true]) {
+      expect(check(163, wrapped, open)).toEqual([false, "105px"]);
+      expect(check(162, wrapped, open)).toEqual([true, "55px"]);
+      expect(check(163, wrapped, open)).toEqual([false, "105px"]);
+    }
+    // Even a one-pixel overlap in height means Team shares the fixed row.
+    expect(check(106, rect(4, 51, 48, 95))).toEqual([false, "98px"]);
+    expect(check(169, wrapped, false, rect(4, 110, 178, 170))).toEqual([true, "55px"]);
+    session.destroy();
+    expect(hud.hasAttribute("data-scroll-team")).toBe(false);
+    expect(hud.style.getPropertyValue("--compact-team-width")).toBe("");
+  });
+
   it("stacks the launchers only when a measured button exceeds its half of the usable width", () => {
     const hud = document.createElement("div");
     hud.id = "hud-root";
