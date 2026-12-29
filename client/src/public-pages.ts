@@ -116,7 +116,14 @@ function landing(): string {
           <figure><img width="1672" height="941" alt="Office concept illustration with a furnished lounge, meeting tables, and greenery."/><figcaption>02 / Workspace study · Concept illustration</figcaption></figure>
           <div><p class="po-kicker">Field guide / 02</p><h2 id="po-workshop-heading">Make room for your team.</h2><p>Map Studio lets office managers arrange floors, rooms, and furniture in a draft, then preview changes before publishing.</p>
             <a class="po-textlink" href="/studio">Open Map Studio <span class="po-arrow" aria-hidden="true"></span></a>
-            <small>Management access required. With greytHR, enter the office first.</small></div>
+            <small>Management access required. With greytHR, enter the office first.</small>
+            <details class="po-starter">
+              <summary>See the starter office</summary>
+              <div class="po-starter-status" role="status">Loading starter-office sample…</div>
+              <figure class="po-starter-figure" hidden>
+                <figcaption>Starter-office sample · Ground Floor, Lobby Lounge <span>Fixed shipped layout, not a live office.</span></figcaption>
+              </figure>
+            </details></div>
         </section>
         <section class="po-privacy po-wrap"><p class="po-kicker">Our ground rule</p><h2>Presence, not surveillance.</h2><p>No screenshots, activity rankings, or movement history. Your workspace is for finding people, not measuring them.</p><a class="po-textlink" href="/privacy">Read our privacy policy <span class="po-arrow" aria-hidden="true"></span></a></section>
       </main>
@@ -215,7 +222,43 @@ function landingTarget(root: HTMLElement): HTMLElement | null {
   return target !== root && root.contains(target) ? target : null;
 }
 
+/** A native disclosure owns its local, one-shot lazy sample. A switched
+ * public page must not receive the completed sample of a retired disclosure. */
+function mountStarterSample(root: HTMLElement): void {
+  const details = root.querySelector<HTMLDetailsElement>(".po-starter")!;
+  const status = details.querySelector<HTMLElement>(".po-starter-status")!;
+  const figure = details.querySelector<HTMLElement>(".po-starter-figure")!;
+  let requested = false;
+  const current = () => details.isConnected && root.contains(details);
+  const unavailable = () => {
+    if (!current()) return;
+    figure.hidden = true;
+    status.hidden = false;
+    status.textContent = "Starter-office preview unavailable";
+  };
+  details.addEventListener("toggle", () => {
+    if (!details.open || requested || !current()) return;
+    requested = true;
+    void import("./starter-office-sample").then(module => {
+      if (!current()) return;
+      const canvas = module.renderStarterOfficeSample();
+      if (!canvas) { unavailable(); return; }
+      canvas.setAttribute("role", "img");
+      canvas.setAttribute("aria-label", "Top-down starter lobby lounge with two sofas, a coffee table and rug, beanbags, plants and a bookshelf.");
+      canvas.addEventListener("contextlost", () => {
+        canvas.width = 0;
+        canvas.remove();
+        unavailable();
+      }, { once: true });
+      figure.prepend(canvas);
+      figure.hidden = false;
+      status.hidden = true;
+    }).catch(unavailable);
+  });
+}
+
 function mountLanding(root: HTMLElement): void {
+  mountStarterSample(root);
   // The public module can arrive after the browser tried to resolve a fragment.
   // Keep subsequent navigation native, including the user's history.
   const target = landingTarget(root);
