@@ -90,7 +90,7 @@ try {
     try {
       for (const [check, action, sizes] of [
         [checkCallDock, "Call dock", [[320, 568], [390, 844], [740, 360], [1280, 720]]],
-        [checkCompactOffice, "Meeting invitation", [[300, 240], [360, 200], [280, 210], [320, 186]]],
+        [checkCompactOffice, "Meeting invitation", [[300, 240], [360, 200], [280, 210], [320, 186], [280, 180]]],
         [checkFloor, "Add floor", [[1440, 900], [390, 844]]],
         [checkFloor, "New office", [[1440, 900], [390, 844]]],
         [checkCallBounds, "Call bounds", [[520, 480]]],

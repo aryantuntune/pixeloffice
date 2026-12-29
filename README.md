@@ -570,8 +570,10 @@ handle. It does not create a call or request a device.
 The compact check dismisses the walking warning and holds a press on Chat
 while a long invitation arrives. It checks that Chat, Map, the eye and Settings
 stay in place as the invitation changes, then tabs both ways through 16
-controls with a short invitation open. It never joins a meeting or opens
-an external link.
+controls with a short invitation open. It expands and collapses Map, checking
+the full picture for other controls, room for a complete Chat row, the focus
+gap beside the launchers and the unsent selection. It never joins a meeting
+or opens an external link.
 
 Each result names the engine, viewport and control. A missing engine or resource,
 page error or failed check exits nonzero. An ordinary install, `npm test`, the

@@ -224,6 +224,7 @@ function compactOfficeFixture() {
   store.subscribe(() => { hud.render(); map.render(); });
   mountCompactViewport(root, game, {
     resizeGame() {}, onInputLock: active => { locked = active; },
+    onInvitationPriority: defer => map.deferForInvitation(defer),
     onSettled: () => { hud.fitMenus(); settings.fitPopup(); },
   });
   const showInvitation = (kind: "none" | "short" | "both") => store.setMeeting(kind === "none" ? null : {

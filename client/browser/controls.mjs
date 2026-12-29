@@ -93,8 +93,52 @@ export async function checkCompactOffice(page) {
       items.filter((_, i) => !visited.includes(i)).map(el => el.className), [...reached]);
     assert.deepEqual(missing, [], key + " missed a control");
   }
+  // The header alone can be usable while Studio covers the picture.
+  const map = page.locator(".minimap-toggle");
+  await input.fill("unsent draft");
+  await map.focus();
+  await input.evaluate(el => el.setSelectionRange(1, 4));
+  const folded = await positions();
+  const checkMap = async open => {
+    const state = await page.evaluate(() => {
+      const rect = selector => document.querySelector(selector).getBoundingClientRect();
+      const map = rect(".minimap"), dock = rect(".hud-chat");
+      const gaps = [rect(".ms-trigger"), rect(".admin-trigger")].map(button =>
+        Math.max(button.left - map.right, button.top - map.bottom));
+      const canvas = document.querySelector(".minimap-canvas");
+      const { left, right, top, bottom } = canvas.getBoundingClientRect();
+      // Sample the interior of every full CSS pixel, excluding the
+      // rounded bottom corners and counting only other HUD controls.
+      let blocked = 0;
+      for (let y = Math.ceil(top); y < Math.floor(bottom); y++) {
+        for (let x = Math.ceil(left); x < Math.floor(right); x++) {
+          const node = document.elementFromPoint(x + 0.5, y + 0.5);
+          if (node?.closest("button, input, a, .hud-chat")) blocked++;
+        }
+      }
+      return { gap: Math.min(...gaps), chat: dock.top - map.bottom, blocked,
+        edge: Math.min(map.left, innerWidth - map.right), height: dock.height, visible: !canvas.hidden };
+    });
+    assert.equal(state.visible, open);
+    assert(state.gap >= 4, "Map overlaps the launcher focus space " + JSON.stringify(state));
+    assert(state.edge >= 4, "Map outside the safe area");
+    assert.equal(state.blocked, 0, "another control covered the picture");
+    if (open) {
+      assert(state.chat >= 4, "Chat touches the open Map");
+      assert(state.height >= 48, "not enough space for one Chat control");
+    }
+  };
+  await checkMap(false);
+  await map.press("Enter");
+  await frame();
+  await checkMap(true);
+  await map.click();
+  await frame();
+  await checkMap(false);
+  assert.deepEqual(await positions(), folded, "collapse restores the original rows");
+  assert.deepEqual(await input.evaluate(el => [el.value, el.selectionStart, el.selectionEnd]), ["unsent draft", 1, 4]);
   assert.deepEqual(await result(page), { actions: 0, locked: true });
-  return "all controls reachable with the meeting invitation still open";
+  return "all invitation controls reachable, Map clear of launchers and Chat";
 }
 
 export async function checkFloor(page, action) {

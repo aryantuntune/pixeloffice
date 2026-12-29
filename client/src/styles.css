@@ -5382,10 +5382,10 @@ body.office-route:has(#game-root.compact-play) {
   font-size: 12px;
   max-width: 112px;
 }
-#hud-root.compact-office .admin-trigger { bottom: 8px; }
-#hud-root.compact-office .ms-trigger { bottom: 50px; }
+#hud-root.compact-office .admin-trigger { bottom: calc(8px - var(--compact-launcher-down, 0px)); }
+#hud-root.compact-office .ms-trigger { bottom: calc(50px - var(--compact-launcher-down, 0px)); }
 #hud-root.compact-office:not(.hud-hidden):not(:has(.hud-sidebar:not(.collapsed))) .minimap {
-  right: 8px;
+  right: calc(8px + var(--compact-map-left, 0px));
   top: var(--folded-map-top, auto);
   bottom: var(--office-above-chat);
   visibility: visible;
@@ -5465,7 +5465,7 @@ body.office-route:has(#game-root.compact-play) {
 /* In short windows the open Map is a deliberate overlay. Reserve the
    recovery row and its gap above the smallest (54px) expanded panel. */
 #hud-root.compact-office .minimap:not(.collapsed) {
-  --office-above-chat: min(max(94px, calc(var(--office-chat-height, 0px) + 14px)), calc(100% - 114px));
+  --office-above-chat: calc(min(max(94px, var(--office-chat-height, 0px) + 14px), 100% - 114px) - var(--compact-map-down, 0px));
 }
 /* Reserve two pixels outside the keyboard target. Inset the rest of
    the contrast backing so adjacent groups keep a visible strip of map. */
@@ -5492,7 +5492,7 @@ body.office-route:has(#game-root.compact-play) {
   padding: 4px;
   width: 348px;
   max-width: max(1px, calc(100% - 76px));
-  max-height: max(48px, calc(100% - var(--compact-dock-top, var(--compact-team-top)) - 2px));
+  max-height: min(var(--compact-chat-limit, 100%), max(48px, 100% - var(--compact-dock-top, var(--compact-team-top)) - 2px));
   overflow-y: auto;
   scrollbar-width: thin;
   scrollbar-color: var(--po-evergreen) var(--po-paper);
