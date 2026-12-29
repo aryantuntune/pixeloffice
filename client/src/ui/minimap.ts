@@ -1,6 +1,6 @@
 import { PRESENCE_META, type AreaType } from "@pixeloffice/shared";
 import type { DisplayFloor } from "../floor-display";
-import { markers, minimapCollapsed, minimapFrame, minimapPreference, nearestMarker, type Marker, type MinimapFrame } from "../minimap-view";
+import { markers, minimapCollapsed, minimapFrame, minimapPreference, minimapWall, nearestMarker, type Marker, type MinimapFrame } from "../minimap-view";
 import type { Store } from "./state";
 import { hudRows } from "./hud-rows";
 
@@ -91,7 +91,14 @@ export function mountMinimap(parent: HTMLElement, store: Store, cb: MinimapCallb
       c.fillRect(left + a.x * scale, top + a.y * scale, a.w * scale, a.h * scale);
     }
     c.fillStyle = WALL_FILL;
-    for (const w of floor.walls) c.fillRect(left + w.x * scale, top + w.y * scale, scale + 0.5, scale + 0.5);
+    // Fill the union once so adjacent tiles meet without darkening the
+    // seams or extending either wall into a narrow aisle.
+    c.beginPath();
+    for (const tile of floor.walls) {
+      const wall = minimapWall(box, tile);
+      c.rect(wall.left, wall.top, wall.right - wall.left, wall.bottom - wall.top);
+    }
+    c.fill();
   }
 
   function layout(): void {

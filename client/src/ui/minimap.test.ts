@@ -5,6 +5,7 @@ import { Store } from "./state";
 import { mountMinimap, type MinimapHandle } from "./minimap";
 
 let handles: MinimapHandle[];
+let buffers: CanvasRenderingContext2D[];
 const key = "pixeloffice.minimap.collapsed";
 let width=390,height=844;
 function viewport(w:number,h:number) {
@@ -13,6 +14,7 @@ function viewport(w:number,h:number) {
 }
 beforeEach(()=>{
   handles=[];
+  buffers=[];
   localStorage.clear();
   vi.stubGlobal("ResizeObserver",class{observe(){}disconnect(){}});
   vi.stubGlobal("visualViewport",undefined);
@@ -27,6 +29,7 @@ beforeEach(()=>{
         get: (obj, name) => Reflect.has(obj, name) ? Reflect.get(obj, name) : () => {},
       });
       contexts.set(this, ctx);
+      buffers.push(ctx);
     }
     return ctx;
   });
@@ -53,6 +56,28 @@ function mount() {
     toggle: parent.querySelector<HTMLButtonElement>(".minimap-toggle")!,
   };
 }
+
+it("fills both runs as a single path bounded by their exact projected tiles", () => {
+  viewport(390, 320);
+  const { store, toggle, canvas } = mount();
+  const floor = buildDefaultBuilding().floors[0];
+  store.acceptFloor({ ...floor, width: 128, height: 128,
+    walls: [{ x: 40, y: 12 }, { x: 42, y: 12 }, { x: 42, y: 13 }] });
+  const background = buffers.find(c => c.canvas !== canvas)!;
+  background.beginPath = vi.fn();
+  background.rect = vi.fn();
+  background.fill = vi.fn();
+  toggle.click();
+
+  const s = 54 / 128;
+  expect(background.beginPath).toHaveBeenCalledOnce();
+  expect(vi.mocked(background.rect).mock.calls).toEqual([
+    [61 + 40 * s, 5 + 12 * s, s, s],
+    [61 + 42 * s, 5 + 12 * s, s, s],
+    [61 + 42 * s, 5 + 13 * s, s, s],
+  ]);
+  expect(background.fill).toHaveBeenCalledOnce();
+});
 
 it("separates peer markers from the floor while keeping bot fills subdued and self last", () => {
   const { toggle, store, canvas } = mount();
