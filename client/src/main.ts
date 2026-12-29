@@ -88,6 +88,7 @@ import { OfficeInputLocks } from "./input-locks";
 import { mountCompactViewport } from "./ui/compact-viewport";
 import { createMapStudio } from "./ui/map-studio";
 import { StudioSession } from "./studio/session";
+import { exportFeedback } from "./studio/map-download";
 import { mountCallPanel, type CallPanelHandle } from "./ui/call-panel";
 import { mountWhiteboard, type WhiteboardHandle } from "./ui/whiteboard";
 
@@ -245,12 +246,10 @@ window.addEventListener("keydown", (e) => {
 });
 
 async function start(opts: JoinSubmission): Promise<void> {
-  // A relogin (after going offline) builds a fresh Connection; close the old one
-  // so its retained handlers/room/client do not linger across cycles.
+  // Only finish() may return to sign-in. A duplicate submission cannot
+  // replace a pending matchmaking request that has no cancellation handle.
+  if (activeConn) return;
   floorSync.reset();
-  const previous = activeConn;
-  activeConn = null;
-  previous?.close();
   chat.clear();
   integrationWidgets.dispose();
   const conn = new Connection();
@@ -271,6 +270,22 @@ async function start(opts: JoinSubmission): Promise<void> {
   conn.onState(state => {
     if (conn !== activeConn) return;
     if (state === "offline") return finish(conn.sessionExpired ? "expired" : conn.authRejected ? "rejected" : "interrupted");
+    if (state === "stalled") {
+      const current = () => activeConn === conn && conn.connectionState === "stalled";
+      const reload = () => { if (current()) location.reload(); };
+      const draft = studio.current;
+      login.setJoinDelay(reload);
+      chat.setJoinDelay(reload, draft?.dirty ? () => {
+        if (!current() || draft !== studio.current) return "";
+        const result = draft.exportCopy();
+        return result === "preparation-failed" ? "Couldn’t prepare the map. Try again." : exportFeedback[result];
+      } : undefined);
+      return;
+    }
+    if (state !== "connecting") {
+      login.setJoinDelay();
+      chat.setJoinDelay();
+    }
     if (state === "reconnecting") {
       // No previous presence, actions or game input while waiting for a fresh
       // office. Keep only the local draft and the suspended Studio workspace.

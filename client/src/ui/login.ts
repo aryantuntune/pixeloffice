@@ -25,6 +25,7 @@ const AVATAR_COLORS: Record<AvatarId, string> = {
 
 export interface LoginHandle {
   hide(): void;
+  setJoinDelay(reload?: () => void): void;
   recover(reason: ExitReason, token?: string, linkedHr?: boolean): void;
 }
 
@@ -445,6 +446,21 @@ export function createLogin(opts: LoginOptions): LoginHandle {
   const strip = () => history.replaceState(null, "", location.pathname + location.search);
   flow.open(standalone ? studioLoginReturn(location.hash, strip, session) : loginReturn(location.hash, strip));
   return {
+    setJoinDelay(reload) {
+      const view = current;
+      if (standalone || !joiningOffice || view?.kind !== "joining") return;
+      content.replaceChildren();
+      subtitle.textContent = reload
+        ? "Connecting is taking longer than usual. You can wait here or reload the page."
+        : "Connecting…";
+      if (reload) {
+        const refresh = button("Reload page", () => {
+          if (current === view && content.contains(refresh)) reload();
+        });
+        content.append(refresh);
+      }
+      fitEntry();
+    },
     hide() {
       stopFitting();
       resetHr();

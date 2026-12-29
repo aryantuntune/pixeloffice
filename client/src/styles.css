@@ -2660,6 +2660,20 @@ body.office-route #game-root {
 }
 .conn-banner button:hover { background: var(--po-deep); }
 .conn-banner button:focus-visible { outline: var(--po-focus); outline-offset: 3px; }
+.chat-recovery:not(:empty) {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-bottom: 16px;
+}
+.chat-recovery button:last-of-type:not([hidden]) {
+  color: var(--po-evergreen);
+  background: var(--po-paper);
+  border: 1px solid currentColor;
+}
+.chat-recovery button:last-of-type:hover { text-decoration: underline; }
+.chat-recovery span:empty { display: none; }
+.chat-recovery span { flex-basis: 100%; font-size: 14px; }
 .conn-banner label:not([hidden]) {
   display: block;
   margin-bottom: 7px;

@@ -23,6 +23,34 @@ afterEach(() => {
 });
 
 describe("office entry", () => {
+  it("offers refresh only on the pending office join and retires the old control on recovery", async () => {
+    const { parent, login, onSubmit, request } = mount(false);
+    const reload = vi.fn();
+    await vi.waitFor(() => expect(parent.querySelector("form")).not.toBeNull());
+    login.setJoinDelay(reload);
+    expect(parent.textContent).not.toContain("Reload page");
+    parent.querySelector("input")!.value = "Alex";
+    parent.querySelector("form")!.requestSubmit();
+    expect(onSubmit).toHaveBeenCalledOnce();
+    login.setJoinDelay(reload);
+    const button = parent.querySelector("button")!;
+    const status = parent.querySelector('[role="status"]')!;
+    expect(computeAccessibleName(button)).toBe("Reload page");
+    expect(status.textContent).toMatch(/wait here or reload/);
+    button.click();
+    expect(reload).toHaveBeenCalledOnce();
+    expect(request).toHaveBeenCalledOnce();
+    expect(onSubmit).toHaveBeenCalledOnce();
+    login.setJoinDelay();
+    expect(status.textContent).toBe("Connecting…");
+    button.click();
+    login.setJoinDelay(reload);
+    const other = parent.querySelector("button")!;
+    login.hide();
+    other.click();
+    expect(reload).toHaveBeenCalledOnce();
+  });
+
   it("requests artwork only when the fitted layout includes the illustration", async () => {
     const viewport = Object.assign(new EventTarget(), { height: 844, offsetTop: 0, scale: 1 });
     vi.stubGlobal("innerWidth", 390);

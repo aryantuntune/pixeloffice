@@ -22,6 +22,15 @@ function room(sessionId: string) {
   };
 }
 
+function pendingRoom() {
+  let resolve!: (result: ReturnType<typeof room>) => void;
+  let reject!: (reason: unknown) => void;
+  join.mockReturnValueOnce(new Promise((yes, no) => { resolve = yes; reject = no; }));
+  return { resolve, reject };
+}
+
+const foreground = () => document.dispatchEvent(new Event("visibilitychange"));
+
 beforeEach(() => {
   join.mockReset();
   vi.useFakeTimers();
@@ -35,6 +44,127 @@ afterEach(() => {
 });
 
 describe("connection recovery", () => {
+  it.each(["entry", "rejoin"])("offers recovery for one slow %s and accepts its still-current success", async phase => {
+    const initial = room("first"), current = room("current");
+    const conn = new Connection({ baseDelayMs: 10, maxAttempts: 3 });
+    const states = vi.fn(), receive = vi.fn();
+    conn.onState(states);
+    conn.on("welcome", receive);
+    if (phase === "rejoin") join.mockResolvedValueOnce(initial);
+    const pending = pendingRoom();
+    const entry = conn.connect(profile, "original");
+    if (phase === "rejoin") {
+      await entry;
+      initial.disconnect();
+      foreground();
+    }
+    const count = phase === "entry" ? 1 : 2;
+    await vi.advanceTimersByTimeAsync(19_999);
+    expect(conn.connectionState).toBe(phase === "entry" ? "connecting" : "reconnecting");
+    await vi.advanceTimersByTimeAsync(1);
+    expect(conn.connectionState).toBe("stalled");
+    expect(vi.getTimerCount()).toBe(0);
+    for (let i = 0; i < 4; i++) foreground();
+    await expect(conn.connect(profile, "another")).rejects.toThrow("already used");
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(join).toHaveBeenCalledTimes(count);
+    expect(join).toHaveBeenLastCalledWith("office", { ...profile, token: "original" });
+    expect(conn.authRejected || conn.sessionExpired).toBe(false);
+    expect(conn.trySend("first", "chat", { text: "unsent" })).toBe(false);
+    conn.send("action", {});
+    expect(initial.send).not.toHaveBeenCalled();
+    pending.resolve(current);
+    await entry;
+    await vi.advanceTimersByTimeAsync(0);
+    expect(conn.connectionState).toBe("online");
+    expect(conn.sessionId).toBe("current");
+    expect(current.send).not.toHaveBeenCalled();
+    expect(current.onMessage).toHaveBeenCalledOnce();
+    current.onMessage.mock.calls[0][1]("accepted");
+    expect(receive.mock.calls).toEqual([["accepted"]]);
+    expect(states.mock.calls.flat().slice(-2)).toEqual(["stalled", "online"]);
+    expect(vi.getTimerCount()).toBe(0);
+    conn.close();
+  });
+
+  it("coalesces foreground checks after a clock jump and retires a late room even if leave rejects", async () => {
+    const pending = pendingRoom(), late = room("late");
+    const conn = new Connection();
+    const state = vi.fn();
+    conn.onState(state);
+    conn.on("welcome", vi.fn());
+    const entry = conn.connect(profile);
+    vi.setSystemTime(Date.now() + 120_000);
+    for (let i = 0; i < 4; i++) foreground();
+    expect(state.mock.calls.flat()).toEqual(["connecting", "stalled"]);
+    expect(vi.getTimerCount()).toBe(0);
+    conn.close();
+    late.leave.mockRejectedValueOnce(new Error("already gone"));
+    pending.resolve(late);
+    await entry;
+    expect(late.leave.mock.calls).toEqual([[true]]);
+    expect(late.onMessage).not.toHaveBeenCalled();
+    expect(join).toHaveBeenCalledOnce();
+    expect(state.mock.calls.flat()).toEqual(["connecting", "stalled", "offline"]);
+    expect(() => conn.sessionId).toThrow();
+  });
+
+  it("clears the timer for a success just before the deadline and for an abandoned entry", async () => {
+    const first = pendingRoom();
+    const conn = new Connection();
+    const entry = conn.connect(profile);
+    await vi.advanceTimersByTimeAsync(19_999);
+    first.resolve(room("on-time"));
+    await entry;
+    await vi.advanceTimersByTimeAsync(1);
+    expect(conn.connectionState).toBe("online");
+    expect(vi.getTimerCount()).toBe(0);
+    conn.close();
+    const other = new Connection();
+    const pending = pendingRoom();
+    const abandoned = other.connect(profile);
+    other.close();
+    expect(vi.getTimerCount()).toBe(0);
+    pending.reject({ code: ErrorCode.AUTH_FAILED });
+    await abandoned;
+    expect(other.authRejected).toBe(false);
+    expect(other.connectionState).toBe("offline");
+  });
+
+  it.each(["network", "refused"])("only retries after a slow rejoin settles with %s", async failure => {
+    const first = room("first"), next = room("next");
+    const conn = new Connection({ baseDelayMs: 50, maxAttempts: 2 });
+    join.mockResolvedValueOnce(first);
+    const pending = pendingRoom();
+    join.mockResolvedValueOnce(next);
+    await conn.connect(profile);
+    first.disconnect();
+    foreground();
+    await vi.advanceTimersByTimeAsync(22_000);
+    expect(conn.connectionState).toBe("stalled");
+    pending.reject(failure === "network" ? Error("network") : { code: ErrorCode.AUTH_FAILED });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(join).toHaveBeenCalledTimes(2);
+    expect(conn.connectionState).toBe(failure === "network" ? "reconnecting" : "offline");
+    await vi.advanceTimersByTimeAsync(500);
+    expect(join).toHaveBeenCalledTimes(failure === "network" ? 3 : 2);
+    expect(conn.connectionState).toBe(failure === "network" ? "online" : "offline");
+    expect(conn.authRejected).toBe(failure === "refused");
+    expect(vi.getTimerCount()).toBe(0);
+    conn.close();
+  });
+
+  it("does not schedule a retry if the state listener closes during backoff", async () => {
+    const first = room("first");
+    const conn = new Connection();
+    conn.onState(state => { if (state === "reconnecting") conn.close(); });
+    join.mockResolvedValueOnce(first);
+    await conn.connect(profile);
+    first.disconnect();
+    expect(vi.getTimerCount()).toBe(0);
+    expect(conn.connectionState).toBe("offline");
+  });
+
   it("only hands chat to an open transport in its original room, without replay", async () => {
     const first = room("first");
     const second = room("second");

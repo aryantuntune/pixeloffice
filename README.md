@@ -178,8 +178,12 @@ Everything below is **built and working today** in the zero-config dev experienc
   before a restart. Drafts and previews leave the live office unchanged.
 - **Admin console.** The **Admin** button opens a dialog for administrators and local development to create events,
   schedule meetings, send broadcasts, and view the live roster.
-- **Auto-reconnect.** If the server restarts, the client shows a "Reconnecting…"
-  banner and re-joins automatically with your identity — no refresh needed.
+- **Connection recovery.** After an unexpected drop the office tries to
+  reconnect with the same identity. If a join takes 20 seconds, you can keep
+  waiting for that attempt or choose **Reload page**. The office won't start a
+  second join while the first is pending. Copy any unsent chat and download
+  unsaved map edits before reloading. Waiting keeps local work in the tab.
+  After you reconnect, press Enter to send your draft.
 
 ---
 

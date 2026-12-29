@@ -37,6 +37,7 @@ export type ConnectionState =
   | "connecting" // initial join in flight
   | "online" // joined and healthy
   | "reconnecting" // dropped unexpectedly; backoff retry loop running
+  | "stalled" // one slow join still owns the transport, with explicit recovery
   | "offline"; // gave up / closed cleanly (no auto-reconnect)
 
 export type ConnectionStateHandler = (state: ConnectionState) => void;
@@ -54,6 +55,18 @@ export interface ConnectionReconnectOptions {
 
 const DEFAULT_BASE_DELAY_MS = 1000;
 const DEFAULT_MAX_DELAY_MS = 15_000;
+const JOIN_NOTICE_MS = 20_000;
+
+interface PendingJoin {
+  deadline: number;
+  timer: ReturnType<typeof setTimeout>;
+}
+
+// A consented leave can fail synchronously or reject after the room has
+// already gone away. Never let cleanup reach the next login's error handler.
+function leaveRoom(room: Room): void {
+  try { void Promise.resolve(room.leave(true)).catch(() => {}); } catch { /* already gone */ }
+}
 
 // Colyseus 0.15 leave codes. A *consented* close (the user left, or the server
 // gracefully disconnected the room) must NOT trigger auto-reconnect:
@@ -107,12 +120,18 @@ export class Connection {
   private attempt = 0;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private closedByUser = false;
-  private retrying = false;
+  private pending?: PendingJoin;
   private rejected = false;
   private expired = false;
 
   private readonly visible = () => {
-    if (document.visibilityState !== "visible" || this.state !== "reconnecting" || this.retrying) return;
+    if (document.visibilityState !== "visible") return;
+    if (this.pending) {
+      // A background tab may have throttled the notice timer.
+      if (Date.now() >= this.pending.deadline) this.showDelay(this.pending);
+      return;
+    }
+    if (this.state !== "reconnecting") return;
     this.clearReconnectTimer();
     void this.tryReconnect();
   };
@@ -134,27 +153,12 @@ export class Connection {
   /** Join the office room with the dev auth profile. Resolves once joined.
    *  An optional auth token is preserved and re-sent on every reconnect. */
   async connect(opts: JoinOptions, authToken?: string): Promise<void> {
+    // A Connection belongs to one login. It cannot be repurposed by a
+    // second submit, including while an earlier room is still being created.
+    if (this.closedByUser || this.joinOptions) throw new Error("Connection already used");
     this.joinOptions = opts;
     this.authToken = authToken;
-    this.closedByUser = false;
-    this.rejected = false;
-    this.expired = false;
-    this.setState("connecting");
-    const room = await this.client.joinOrCreate(ROOM_NAME, this.joinPayload());
-    // close() may have been called while the join was in flight; honour it
-    // instead of resurrecting a connection the caller already abandoned.
-    if (this.closedByUser) {
-      try {
-        room.leave(true);
-      } catch {
-        /* already gone */
-      }
-      return;
-    }
-    this.room = room;
-    this.attempt = 0;
-    this.attachRoomLifecycle(this.room);
-    this.setState("online");
+    await this.join();
   }
 
   /** This client's Colyseus session id (assigned after connect). Note: this
@@ -228,11 +232,12 @@ export class Connection {
     this.closedByUser = true;
     if (typeof document !== "undefined") document.removeEventListener("visibilitychange", this.visible);
     this.clearReconnectTimer();
+    this.clearPending();
     const room = this.room;
     this.room = null;
     this.joinOptions = null;
     this.authToken = undefined;
-    try { void room?.leave(true); } catch { /* already gone */ }
+    if (room) leaveRoom(room);
     this.setState("offline");
   }
 
@@ -243,6 +248,45 @@ export class Connection {
   private joinPayload(): JoinOptions & { token?: string } {
     const base = this.joinOptions as JoinOptions;
     return this.authToken ? { ...base, token: this.authToken } : { ...base };
+  }
+
+  // colyseus.js 0.15.28 joinOrCreate exposes neither a cancellation signal
+  // for matchmaking nor a Room until admission. The deadline ends a silent
+  // wait, not the physical join. Keep its ownership until settlement/close.
+  private async join(): Promise<void> {
+    const pending: PendingJoin = {
+      deadline: Date.now() + JOIN_NOTICE_MS,
+      timer: setTimeout(() => this.showDelay(pending), JOIN_NOTICE_MS),
+    };
+    this.pending = pending;
+    let room: Room;
+    try {
+      room = await this.client.joinOrCreate(ROOM_NAME, this.joinPayload());
+    } catch (error) {
+      if (this.pending !== pending) return;
+      this.clearPending();
+      throw error;
+    }
+    if (this.pending !== pending) {
+      leaveRoom(room);
+      return;
+    }
+    this.clearPending();
+    this.room = room;
+    this.attempt = 0;
+    this.attachRoomLifecycle(room);
+    this.setState("online");
+  }
+
+  private showDelay(pending: PendingJoin): void {
+    if (this.pending !== pending) return;
+    clearTimeout(pending.timer);
+    this.setState("stalled");
+  }
+
+  private clearPending(): void {
+    if (this.pending) clearTimeout(this.pending.timer);
+    this.pending = undefined;
   }
 
   private attachRoomLifecycle(room: Room): void {
@@ -295,33 +339,19 @@ export class Connection {
       this.setState("offline");
       return;
     }
-    this.setState("reconnecting");
     const delay = this.backoffDelay(this.attempt);
     this.attempt += 1;
     this.reconnectTimer = setTimeout(() => {
       this.reconnectTimer = null;
       void this.tryReconnect();
     }, delay);
+    this.setState("reconnecting");
   }
 
   private async tryReconnect(): Promise<void> {
-    if (this.closedByUser || this.retrying || this.room || !this.joinOptions) return;
-    this.retrying = true;
+    if (this.closedByUser || this.pending || this.room || !this.joinOptions) return;
     try {
-      const room = await this.client.joinOrCreate(ROOM_NAME, this.joinPayload());
-      // close() may have fired while the join awaited — do not resurrect it.
-      if (this.closedByUser) {
-        try {
-          room.leave(true);
-        } catch {
-          /* already gone */
-        }
-        return;
-      }
-      this.room = room;
-      this.attempt = 0;
-      this.attachRoomLifecycle(this.room);
-      this.setState("online");
+      await this.join();
     } catch (err) {
       if (this.closedByUser) return;
       const { code, message } = describeJoinError(err);
@@ -332,8 +362,6 @@ export class Connection {
       }
       this.errorHandler?.(code, message);
       this.scheduleReconnect();
-    } finally {
-      this.retrying = false;
     }
   }
 
