@@ -11,7 +11,6 @@ export function fitRinging(dock: HTMLElement) {
   if (!count && !header.dataset.ringing) return;
   const scroll = info.scrollTop;
   delete header.dataset.ringing;
-  header.style.removeProperty("--ringing-space");
   const controls = dock.querySelector<HTMLElement>(".call-controls");
   const picture = dock.querySelector<HTMLElement>(".call-tiles");
   if (count && controls && picture && header.getClientRects().length) {
@@ -26,11 +25,9 @@ export function fitRinging(dock: HTMLElement) {
     };
     const fitsWithPicture = (line?: HTMLElement) => fits(line) && picture.getBoundingClientRect().height > 0;
     if (header.closest(".is-theater")) {
-      if (!fits()) {
-        const space = bottom - header.getBoundingClientRect().top;
-        header.style.setProperty("--ringing-space", Math.max(0, Math.floor(space)) + "px");
-        header.dataset.ringing = "list";
-      }
+      const space = bottom - header.getBoundingClientRect().top;
+      header.style.setProperty("--ringing-space", Math.max(0, Math.floor(space)) + "px");
+      if (!fits() || info.scrollHeight > info.clientHeight) header.dataset.ringing = "list";
     } else if (!fitsWithPicture()) {
       header.dataset.ringing = "summary";
       if (!fitsWithPicture(count)) {
@@ -44,6 +41,7 @@ export function fitRinging(dock: HTMLElement) {
     }
   }
 
+  if (header.dataset.ringing !== "list") header.style.removeProperty("--ringing-space");
   if (header.dataset.ringing && header.dataset.ringing !== "list") {
     const title = info.querySelector<HTMLElement>(".call-panel-title");
     if (title) title.id = "call-ringing-title";
@@ -54,7 +52,8 @@ export function fitRinging(dock: HTMLElement) {
     info.tabIndex = 0;
     info.setAttribute("role", "region");
     info.setAttribute("aria-label", "Call and pending invitations");
-    info.scrollTop = scroll;
+    // Reassigning even the same offset cancels a native Home/End scroll.
+    if (info.scrollTop !== scroll) info.scrollTop = scroll;
   } else if (info.hasAttribute("tabindex")) {
     if (info === document.activeElement) dock.focus({ preventScroll: true });
     info.removeAttribute("tabindex");

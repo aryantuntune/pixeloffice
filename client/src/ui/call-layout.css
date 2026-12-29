@@ -165,18 +165,22 @@
   content: "List";
   font-size: 10px;
 }
+/* Keep the scroll container alive while measuring without the overflow cue.
+   Replacing it during a resize also cancels an in-flight keyboard scroll. */
+.call-panel.is-theater .call-panel-header-left:has(.call-ringing-count:not(:empty)) {
+  max-height: var(--ringing-space);
+  overflow-y: auto;
+}
+.call-panel.is-theater .call-panel-header-left:has(.call-ringing-count:not(:empty)) > * { flex: none; }
 .call-panel-header[data-ringing="list"] .call-panel-header-left {
   flex: 1 1 auto;
   margin-inline-end: 0;
-  max-height: var(--ringing-space);
-  overflow-y: auto;
   overscroll-behavior: contain;
   touch-action: pan-y;
   cursor: auto;
 }
-.call-panel-header[data-ringing="list"] .call-panel-header-left > * { flex: none; }
 .call-panel-header-left[tabindex]:focus-visible { outline: 2px solid white; outline-offset: 1px; }
-.call-panel-header-left[tabindex] + .call-ringing-cue {
+.call-panel-header[data-ringing="list"] .call-panel-header-left[tabindex] + .call-ringing-cue {
   display: block;
   padding-inline: 6px;
   color: white;

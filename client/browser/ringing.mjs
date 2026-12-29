@@ -90,16 +90,24 @@ export async function checkRinging(page) {
   assert.ok(await list.evaluate(e => e.scrollTop === 0 && e.scrollHeight > e.clientHeight &&
     e.clientWidth >= e.scrollWidth && e.querySelector(".call-panel-title").getBoundingClientRect().top >=
     e.getBoundingClientRect().top));
-  await page.keyboard.press("End");
-  await page.waitForFunction(() => {
-    const e = document.querySelector(".call-panel-header-left");
-    return e.scrollTop + e.clientHeight >= e.scrollHeight;
-  });
+  // A refit on the very next frame must not cancel a native keyboard scroll.
+  // Also check the settled position when resizing without any user input.
+  const readTo = async key => {
+    await page.keyboard.press(key);
+    await page.evaluate(() => visualViewport.dispatchEvent(new Event("scroll")));
+    await page.waitForFunction(key => {
+      const e = document.querySelector(".call-panel-header-left");
+      return document.activeElement === e && e.scrollHeight > e.clientHeight &&
+        (key === "Home" ? e.scrollTop === 0 : e.scrollTop + e.clientHeight >= e.scrollHeight);
+    }, key);
+  };
+  await readTo("End");
   await fits(".call-pending");
   const bottom = await list.evaluate(e => e.scrollTop);
   await page.evaluate(() => visualViewport.dispatchEvent(new Event("scroll")));
   await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
   assert.equal(await list.evaluate(e => e.scrollTop), bottom);
+  await readTo("Home");
   await expand.focus();
   await page.keyboard.press("Space");
   await mode("count");
