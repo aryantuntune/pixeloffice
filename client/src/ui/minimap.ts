@@ -1,5 +1,5 @@
 import { PRESENCE_META, type AreaType } from "@pixeloffice/shared";
-import type { DisplayFloor } from "../floor-display";
+import { onFloor, type DisplayFloor } from "../floor-display";
 import { markers, minimapCollapsed, minimapFrame, minimapPreference, minimapWall, nearestMarker, type Marker, type MinimapFrame } from "../minimap-view";
 import type { Store } from "./state";
 import { hudRows } from "./hud-rows";
@@ -26,7 +26,7 @@ export interface MinimapCallbacks {
 }
 
 export interface MinimapHandle {
-  /** Redraw from the current store snapshot (call on every store change). */
+  /** Invalidate the map on a store change. One frame reads the latest snapshot. */
   render(): void;
   /** Give an explicitly reopened invitation room without changing the saved Map preference. */
   deferForInvitation(defer: boolean): void;
@@ -75,7 +75,12 @@ export function mountMinimap(parent: HTMLElement, store: Store, cb: MinimapCallb
   let collapsed = true;
   let current: DisplayFloor | null = null;
   let frame: MinimapFrame | undefined;
-  let hits: Marker[] = [];
+  let backgroundFrame: MinimapFrame | undefined;
+  let painted: { frame: MinimapFrame; hits: Marker[] } | undefined;
+  let pending: number | undefined;
+  let measure = false;
+  let disposed = false;
+  const team = parent.querySelector<HTMLElement>(".hud-sidebar");
   const topBar = parent.querySelector<HTMLElement>(".hud-topbar");
 
   function drawMap(c: CanvasRenderingContext2D, floor: DisplayFloor, box: MinimapFrame): void {
@@ -102,6 +107,7 @@ export function mountMinimap(parent: HTMLElement, store: Store, cb: MinimapCallb
   }
 
   function layout(): void {
+    measure = false;
     const viewport = window.visualViewport;
     const viewportWidth = viewport && Number.isFinite(viewport.width) ? Math.max(0,viewport.width) : window.innerWidth;
     const viewportHeight = viewport && Number.isFinite(viewport.height) ? Math.max(0,viewport.height) : window.innerHeight;
@@ -128,31 +134,27 @@ export function mountMinimap(parent: HTMLElement, store: Store, cb: MinimapCallb
     title.textContent = visible && compact ? "Map · walking paused" : "Map";
     toggle.disabled = !current || !usable;
     caret.textContent = !current ? "…" : collapsed ? "▸" : "▾";
-    hits = [];
-    if (!visible || !current || !ctx || !base) {
-      canvas.width = background.width = 0;
-      return;
+    if (visible) {
+      canvas.style.width = next.width + "px";
+      canvas.style.height = next.height + "px";
     }
-    const { width, height, pixelsWide, pixelsHigh } = next;
-    for (const c of [base, ctx]) {
-      c.canvas.width = pixelsWide;
-      c.canvas.height = pixelsHigh;
-      c.setTransform(pixelsWide / width, 0, 0, pixelsHigh / height, 0, 0);
-    }
-    canvas.style.width = width + "px";
-    canvas.style.height = height + "px";
-    drawMap(base, current, next);
   }
 
-  function render(): void {
+  function paint(): void {
     const state = store.get();
-    if (current !== state.floor || !frame) {
-      current = state.floor;
-      layout();
+    if (!current || current !== state.floor || !frame || canvas.hidden || !ctx || !base) return;
+    if (backgroundFrame !== frame) {
+      const { width, height, pixelsWide, pixelsHigh } = frame;
+      for (const c of [base, ctx]) {
+        if (c.canvas.width !== pixelsWide) c.canvas.width = pixelsWide;
+        if (c.canvas.height !== pixelsHigh) c.canvas.height = pixelsHigh;
+        c.setTransform(pixelsWide / width, 0, 0, pixelsHigh / height, 0, 0);
+      }
+      drawMap(base, current, frame);
+      backgroundFrame = frame;
     }
-    if (!current || !frame || canvas.hidden || !ctx) return;
     ctx.drawImage(background, 0, 0, frame.width, frame.height);
-    hits = markers(current, frame, state.players.values(), state.selfId, cb.isNpcHidden());
+    const hits = markers(current, frame, state.players.values(), state.selfId, cb.isNpcHidden());
     ctx.save();
     for (const dot of hits) {
       ctx.globalAlpha = dot.npc ? 0.5 : 1;
@@ -168,11 +170,51 @@ export function mountMinimap(parent: HTMLElement, store: Store, cb: MinimapCallb
       ctx.stroke();
     }
     ctx.restore();
+    painted = { frame, hits };
+  }
+
+  // The HUD and Team own these classes. Movement never needs a layout read.
+  function covered(): boolean {
+    return document.hidden || parent.hidden || parent.classList.contains("hud-hidden") ||
+      (parent.classList.contains("compact-office") && !!team && !team.classList.contains("collapsed"));
+  }
+
+  function invalidate() {
+    if (pending !== undefined) window.cancelAnimationFrame(pending);
+    pending = undefined;
+    painted = undefined;
+  }
+
+  function schedule() {
+    if (disposed) return;
+    if (covered() || (!measure && canvas.hidden)) return invalidate();
+    if (pending !== undefined) return;
+    const ticket = window.requestAnimationFrame(() => {
+      if (disposed || pending !== ticket) return;
+      pending = undefined;
+      if (covered()) return invalidate();
+      if (measure) layout();
+      paint();
+    });
+    pending = ticket;
+  }
+
+  function render(): void {
+    if (disposed) return;
+    const floor = store.get().floor;
+    if (current !== floor || !frame) {
+      // Even a new layout for the same floor ID retires all old hit targets.
+      invalidate();
+      current = floor;
+      layout();
+    }
+    schedule();
   }
 
   function resize() {
-    frame = undefined;
-    render();
+    if (disposed) return;
+    layout();
+    schedule();
   }
   toggle.onclick = () => {
     deferred = false;
@@ -181,21 +223,28 @@ export function mountMinimap(parent: HTMLElement, store: Store, cb: MinimapCallb
     resize();
   };
   canvas.onclick = e => {
-    if (canvas.hidden || !frame || current !== store.get().floor) return;
-    const id = nearestMarker(hits, frame, canvas.getBoundingClientRect(), e.clientX, e.clientY);
-    if (id) cb.onLocate(id);
+    const state = store.get();
+    if (disposed || !painted || covered() || canvas.hidden || current !== state.floor) return;
+    // Movement can be queued. Pick from the bitmap on screen, then confirm
+    // the selected player is still visible on the current floor.
+    const id = nearestMarker(painted.hits, painted.frame, canvas.getBoundingClientRect(), e.clientX, e.clientY);
+    const player = id && state.players.get(id);
+    if (player && onFloor(current, player) && !(player.isNpc && cb.isNpcHidden())) cb.onLocate(player.sessionId);
   };
 
-  // Opening an invitation changes the top bar height. Resizing the minimap
-  // during that delivery invalidates the compact HUD's own observed bounds.
-  let pending: number | undefined;
-  let disposed = false;
+  function visibilityChanged() {
+    if (covered() || !painted) schedule();
+  }
+  const visibility = new MutationObserver(visibilityChanged);
+  visibility.observe(parent, { attributes: true, attributeFilter: ["class", "hidden"] });
+  if (team) visibility.observe(team, { attributes: true, attributeFilter: ["class"] });
+  document.addEventListener("visibilitychange", visibilityChanged);
+
+  // Measure top-bar changes outside observer delivery, using the same frame
+  // as any queued markers. The compact HUD also observes these bounds.
   const observer = new ResizeObserver(() => {
-    if (disposed || pending !== undefined) return;
-    pending = window.requestAnimationFrame(() => {
-      pending = undefined;
-      if (!disposed) resize();
-    });
+    measure = true;
+    schedule();
   });
   if (topBar) observer.observe(topBar);
   observer.observe(parent);
@@ -212,8 +261,10 @@ export function mountMinimap(parent: HTMLElement, store: Store, cb: MinimapCallb
     },
     destroy() {
       disposed = true;
+      invalidate();
       observer.disconnect();
-      if (pending !== undefined) window.cancelAnimationFrame(pending);
+      visibility.disconnect();
+      document.removeEventListener("visibilitychange", visibilityChanged);
       window.removeEventListener("resize", resize);
       viewport?.removeEventListener("resize", resize);
       parent.style.removeProperty("--team-top");
