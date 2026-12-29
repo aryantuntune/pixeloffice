@@ -7,6 +7,7 @@ import "../src/ui/map-studio.css";
 import "../src/ui/call-offers.css";
 import "../src/ui/call-layout.css";
 import { mountCallLayout } from "../src/ui/call-layout";
+import { mountVideoTile } from "../src/ui/call-video";
 import { compactOffice } from "../src/office-viewport";
 import { createHud } from "../src/ui/hud";
 import { hudRows } from "../src/ui/hud-rows";
@@ -149,6 +150,36 @@ function callDock() {
   inbox.className = "call-invitations";
   mountCallLayout(hud, dock, inbox).schedule();
   return () => pressed;
+}
+
+// Real tile presentation in a mixed group. No session, source or playback.
+function mixedVideoGroup() {
+  const hud = document.body.appendChild(document.createElement("div"));
+  hud.id = "hud-root";
+  const dock = document.createElement("div");
+  dock.className = "call-root";
+  dock.innerHTML = `
+    <div class="call-panel">
+      <div class="call-panel-header">Video call · 3 people</div>
+      <div class="call-tiles is-group">
+        <div class="call-tile"><video></video><span class="call-tile-name">Robin Morgan</span></div>
+        <div class="call-tile"><video></video><span class="call-tile-name">Riley</span></div>
+        <div class="call-tile call-tile-self"><video></video><span class="call-tile-name">You</span></div>
+      </div>
+      <div class="call-controls"><button class="call-btn call-btn-mic">Mute</button></div>
+    </div>`;
+  const grid = dock.querySelector<HTMLElement>(".call-tiles")!;
+  // The short office leaves 97px after the header, controls and HUD.
+  grid.style.height = innerHeight <= 360 ? "97px" : "280px";
+  const picture = (tile: HTMLElement) =>
+    mountVideoTile(tile, tile.querySelector("video")!, tile.querySelector<HTMLElement>(".call-tile-name")!);
+  const remote = picture(grid.querySelector<HTMLElement>(".call-tile")!);
+  remote.update("media");
+  picture(grid.querySelector<HTMLElement>(".call-tile-self")!).update("camera-off");
+  const inbox = document.createElement("section");
+  inbox.className = "call-invitations";
+  mountCallLayout(hud, dock, inbox).schedule();
+  return () => remote.update("disconnected");
 }
 
 // Inert one-to-one dock. Never request a video source or a session.
@@ -360,6 +391,7 @@ const result = location.hash === "#pool" ? showGame(pool())
   : location.hash === "#call-dock" ? callDock()
   : location.hash === "#compact" ? compactOfficeFixture()
   : location.hash === "#preview" ? previewCaption()
+  : location.hash === "#mixed-video" ? mixedVideoGroup()
   : location.hash === "#picture" ? floorPicture()
   : location.hash === "#pong" ? showGame(pong())
   : location.hash === "#tic-tac-toe" ? showGame(ticTacToe()) : floors();

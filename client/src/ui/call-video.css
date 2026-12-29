@@ -44,6 +44,13 @@
   );
 }
 .call-tile[role="group"] .call-tile-name { z-index: 1; }
+/* A 4:3 player can otherwise overflow its grid row and paint its name
+   over the next participant. Let the existing grid scroll once a row
+   is as short as the floating preview. Voice chips keep their own grid. */
+.call-tiles.is-group:not(.is-audio) {
+  grid-auto-rows: minmax(78px, 1fr);
+  place-items: stretch;
+}
 .call-tiles.is-1on1 .call-tile:not(.call-tile-self):has(.call-video-fallback:not([hidden])) {
   /* Anchor the overlay and caption to the visible grid. The underlying
      video can keep its full aspect ratio when a short dock crops it. */
@@ -56,19 +63,12 @@
     aspect-ratio: auto;
   }
 }
-.call-tiles.is-1on1:has(.call-tile-self:not([hidden])) .call-tile:not(.call-tile-self) .call-tile-name {
+.call-tiles:is(.is-1on1, .is-group):has(.call-tile-self:not([hidden])) .call-tile:not(.call-tile-self) .call-tile-name {
   max-width: calc(100% - 132px);
 }
 /* Keep the status clear of the floating self preview on short tiles. */
-@container call-picture (max-height: 215px) {
-  .call-tiles.is-group:has(.call-tile-self:not([hidden])) .call-tile:not(.call-tile-self) .call-video-fallback span {
-    margin-bottom: clamp(48px, 212px - 100cqh, 78px);
-    gap: 4px;
-  }
-  .call-tiles.is-group .call-tile:not(.call-tile-self) .call-video-fallback span::before { width: 15cqh; }
-}
 @container call-picture (max-height: 210px) {
-  .call-tiles.is-1on1:has(.call-tile-self:not([hidden])) .call-tile:not(.call-tile-self) .call-video-fallback span {
+  .call-tiles:is(.is-1on1, .is-group):has(.call-tile-self:not([hidden])) .call-tile:not(.call-tile-self) .call-video-fallback span {
     margin-right: 116px;
   }
 }

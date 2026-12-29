@@ -10,7 +10,7 @@ import { checkCompactWords } from "./compact-words.mjs";
 import { checkFurniture, checkFurnitureLayers } from "./furniture.mjs";
 import {
   checkCallBounds, checkCallDock, checkCompactOffice, checkFloor, checkInvitationChange,
-  checkPong, checkPool, checkPreview, checkShortOffice, checkTicTacToe,
+  checkMixedVideo, checkPong, checkPool, checkPreview, checkShortOffice, checkTicTacToe,
 } from "./controls.mjs";
 
 const engines = new Map([["chromium", chromium], ["webkit", webkit]]);
@@ -81,6 +81,7 @@ async function run(browser, viewport, check, action) {
       : check === checkFurniture ? "furniture"
       : check === checkFurnitureLayers ? "furniture-layers"
       : check === checkPreview ? "preview"
+      : check === checkMixedVideo ? "mixed-video"
       : check === checkPool ? "pool" : check === checkTicTacToe ? "tic-tac-toe" : "floors";
     await page.goto(origin + "/#" + fixtureId);
     if (pending.size) errors.push("Missing " + [...pending].join(", "));
@@ -113,6 +114,7 @@ try {
         [checkTicTacToe, "Tic-Tac-Toe", [[560, 320], [740, 360]]],
         [checkPong, "Pong rotation", [[1280, 720]]],
         [checkPreview, "Preview caption", [[304, 480], [390, 480]]],
+        [checkMixedVideo, "Mixed video group", [[390, 844], [740, 360], [1280, 720]]],
         [checkFloorPicture, "Floor picture", [[1440, 900], [390, 844]]],
         [checkPool, "Pool", [[1440, 900], [390, 844], [740, 360], [640, 360]]],
       ],
