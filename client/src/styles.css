@@ -4962,6 +4962,9 @@ body.reduced-motion *::after {
   font-weight: 600;
   color: var(--c-text);
 }
+/* Let the observer measure the words even when a wider ringing line
+   stretches the title's column. The header keeps its existing width. */
+.call-panel-title > span { display: block; width: fit-content; }
 .call-pending {
   font-size: 12px;
   color: var(--c-text-muted);
@@ -5079,6 +5082,45 @@ body.reduced-motion *::after {
 .call-tiles .call-tile.call-tile-self:hover {
   transform: scale(1.05);
   border-color: rgba(62, 207, 110, 0.7);
+}
+
+/* A shallow 1:1 dock crops only the picture. Keep a full-width label
+   and let the existing video fill the available height. */
+.call-panel:not(.is-theater) .call-tiles.is-1on1:not(.is-audio),
+.call-tiles.is-1on1 .call-tile-self .call-tile-name {
+  /* A global reduced-motion duration can still interpolate the previous
+     inset or padding when WebKit reads the strip in the same frame. */
+  transition-property: none;
+}
+.call-tiles .call-tile.call-tile-self[data-preview-fit] {
+  /* Preserve the 12px gap until a line, its padding and the two
+     borders would no longer fit. The panel never gets taller. */
+  --preview-gap: clamp(0px, 100% - var(--preview-line) - 8px, 12px);
+  height: min(78px, 100% - var(--preview-gap));
+  bottom: var(--preview-gap);
+  aspect-ratio: auto;
+  transform: none;
+  transition-property: opacity;
+}
+.call-tile-self[data-preview-fit] .call-tile-name {
+  bottom: clamp(0px, 100% - 1lh - 4px, 6px);
+}
+.call-tiles .call-tile.call-tile-self[data-preview-fit="line"] {
+  border-block-width: 0;
+}
+.call-tile-self[data-preview-fit="line"] .call-tile-name {
+  bottom: 50%;
+  transform: translateY(50%);
+  padding-block: 0;
+}
+.call-panel-header:has(> .call-tile-name) {
+  position: relative;
+}
+.call-panel-header > .call-tile-name {
+  bottom: auto;
+  padding: 0 var(--caption-pad);
+  max-width: none;
+  transition-property: none;
 }
 
 /* Drag-to-resize handle in corner */

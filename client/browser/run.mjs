@@ -6,7 +6,7 @@ import { chromium, webkit } from "playwright";
 import { build } from "vite";
 import {
   checkCallBounds, checkCallDock, checkCompactOffice, checkFloor,
-  checkPong, checkPool, checkShortOffice, checkTicTacToe,
+  checkPong, checkPool, checkPreview, checkShortOffice, checkTicTacToe,
 } from "./controls.mjs";
 
 const engines = new Map([["chromium", chromium], ["webkit", webkit]]);
@@ -73,6 +73,7 @@ async function run(browser, viewport, check, action) {
       : check === checkCallDock ? "call-dock"
       : check === checkCompactOffice || check === checkShortOffice ? "compact"
       : check === checkPong ? "pong"
+      : check === checkPreview ? "preview"
       : check === checkPool ? "pool" : check === checkTicTacToe ? "tic-tac-toe" : "floors";
     await page.goto(origin + "/#" + fixtureId);
     if (pending.size) errors.push("Missing " + [...pending].join(", "));
@@ -101,6 +102,7 @@ try {
         [checkCallBounds, "Call bounds", [[520, 480]]],
         [checkTicTacToe, "Tic-Tac-Toe", [[560, 320], [740, 360]]],
         [checkPong, "Pong rotation", [[1280, 720]]],
+        [checkPreview, "Preview caption", [[304, 480]]],
         [checkPool, "Pool", [[1440, 900], [390, 844], [740, 360], [640, 360]]],
       ]) {
         for (const [width, height] of sizes) {
