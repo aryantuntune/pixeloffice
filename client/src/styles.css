@@ -5703,6 +5703,10 @@ body.office-route:has(#game-root.compact-play) {
 /* Leave the full network label and both status lines legible when the
    settings and floor controls leave only a narrow middle column. */
 #hud-root.compact-office[data-tight-rows] .hud-self-place:not([hidden]) {
+  /* Flex centers this full-width label. A second half-width translation
+     can round past the status button at fractional text widths. */
+  left: 0;
+  transform: none;
   bottom: 3px;
   margin: 0 0 2px;
   width: 100%;
