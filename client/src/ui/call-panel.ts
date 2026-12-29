@@ -29,6 +29,8 @@ export interface CallPanelDeps extends CallActions {
   sendSignal(p: RtcSignalC2S): void;
   toast?(message: string): void;
   ringNotice?(message: string): () => void;
+  /** Incoming choices can appear without changing the active call. */
+  onChoicesChange?(visible: boolean): void;
 }
 
 export interface CallPanelHandle extends Pick<CallSession, "snapshot" | "subscribe" | "invite" | "room"> {
@@ -208,6 +210,7 @@ export function mountCallPanel(parent: HTMLElement, deps: CallPanelDeps): CallPa
       else stopRingtone();
     }
     if (destroyed) return;
+    deps.onChoicesChange?.(offers.length > 0 || !!recovery);
     const shown = session.snapshot();
     inbox.classList.toggle("is-busy", !!shown.current);
     const focused = document.hasFocus() && inbox.contains(document.activeElement) ? document.activeElement : null;

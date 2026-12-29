@@ -31,6 +31,7 @@ describe("explicit call controls", () => {
   let root: HTMLElement, panel: CallPanelHandle, toasts: Toasts;
   let media: ReturnType<typeof fakeMedia>;
   const sendInvite = vi.fn(), sendAnswer = vi.fn(), sendLeave = vi.fn(), sendSignal = vi.fn(), requestOffers = vi.fn();
+  const onChoicesChange = vi.fn();
   const notifications: Array<{ close: ReturnType<typeof vi.fn> }> = [];
   const by = (selector: string) => root.querySelector<HTMLButtonElement>(selector)!;
   const notices = () => Array.from(root.querySelectorAll(".toast-text"), n => n.textContent);
@@ -63,8 +64,18 @@ describe("explicit call controls", () => {
       getSelfId: () => "self", explicitCalls: true, sendInvite, sendAnswer, sendLeave, sendSignal,
       sendStart: vi.fn(), sendJoin: vi.fn(), requestOffers,
       toast: message => toasts.show(message), ringNotice: message => toasts.show(message),
-      fetchBase: "https://office.example.test",
+      fetchBase: "https://office.example.test", onChoicesChange,
     });
+  });
+
+  it("reports a pending choice even before the active call snapshot changes", () => {
+    panel.handleRing(ring(1));
+    expect(onChoicesChange).toHaveBeenLastCalledWith(true);
+    expect(panel.snapshot().current).toBeNull();
+    panel.handleEnded({ callId: "incoming", offerId: "first", reason: "cancelled", sequence: 2 });
+    expect(onChoicesChange).toHaveBeenLastCalledWith(false);
+    expect(sendAnswer).not.toHaveBeenCalled();
+    idle();
   });
 
   afterEach(() => {
