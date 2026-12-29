@@ -11,6 +11,7 @@ import { compactOffice } from "../src/office-viewport";
 import { openFloors } from "../src/studio/floor-dialog";
 import { blankOffice } from "../src/studio/floor-edits";
 import { openFurniture } from "../src/studio/furniture-dialog";
+import { studioFixture } from "./studio.fixture";
 import { mountGameOverlay } from "../src/ui/games";
 import { Store } from "../src/ui/state";
 
@@ -45,6 +46,13 @@ function floors() {
   return () => ({
     added, declined, unexpected, ...(proposal && { proposal }), unchanged: JSON.stringify(plan) === original,
   });
+}
+
+function furnitureLayers() {
+  const plan = blankOffice("layers", "Workshop", { name: "Ground", width: 12, height: 8 });
+  const rug = (x: number) => ({ kind: "rug" as const, x, y: 2, w: 1, h: 1, solid: false });
+  plan.floors[0].furniture.push(rug(2), rug(2), rug(7));
+  return studioFixture(plan);
 }
 
 function furniture() {
@@ -266,6 +274,7 @@ function ticTacToe(): ActiveGame {
 const result = location.hash === "#pool" ? showGame(pool())
   : location.hash === "#call-bounds" ? callBounds()
   : location.hash === "#furniture" ? furniture()
+  : location.hash === "#furniture-layers" ? furnitureLayers()
   : location.hash === "#call-dock" ? callDock()
   : location.hash === "#preview" ? previewCaption()
   : location.hash === "#pong" ? showGame(pong())
