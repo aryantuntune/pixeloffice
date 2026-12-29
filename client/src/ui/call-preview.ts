@@ -4,8 +4,11 @@ const roomyHeight = 94;
 
 function headerPocket(header: HTMLElement, width: number, line: number) {
   // At larger type sizes the pending count can be the only visible line.
+  const mode = header.dataset.ringing;
   const title = header.querySelector<HTMLElement>(
-    header.dataset.ringing === "count" ? ".call-ringing-count" : ".call-panel-title > span",
+    mode === "cue" ? ".call-panel-header-left" :
+    mode === "short" ? ".call-ringing-count.is-short" :
+    mode === "count" ? ".call-ringing-count" : ".call-panel-title > span",
   );
   const buttons = header.querySelector<HTMLElement>(".call-panel-header-actions");
   if (!title || !buttons) return;
@@ -13,7 +16,9 @@ function headerPocket(header: HTMLElement, width: number, line: number) {
   // title's flex box well beyond its last painted character.
   const text = document.createRange();
   text.selectNodeContents(title);
-  const row = text.getBoundingClientRect();
+  // At the physical limit the title is hidden. The remaining empty
+  // column can still hold the small self caption beside the fixed tools.
+  const row = mode === "cue" ? title.getBoundingClientRect() : text.getBoundingClientRect();
   const tools = buttons.getBoundingClientRect();
   const region = header.getBoundingClientRect();
   const rtl = tools.left < row.left;
@@ -22,11 +27,12 @@ function headerPocket(header: HTMLElement, width: number, line: number) {
   // Keep at least two pixels of backplate on each side of the text
   // and two more between the plate and its neighbours.
   const pad = Math.min(4, (end - start - width - 4) / 2);
-  if (pad < 2 || row.height < line) return;
+  const anchor = mode === "cue" ? tools : row;
+  if (pad < 2 || anchor.height < line) return;
   return {
     pad,
     left: (start + end - width) / 2 - pad - region.left,
-    top: (row.top + row.bottom - line) / 2 - region.top,
+    top: (anchor.top + anchor.bottom - line) / 2 - region.top,
   };
 }
 

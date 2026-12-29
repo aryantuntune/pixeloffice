@@ -7,19 +7,24 @@ export function fitRinging(dock: HTMLElement) {
   const expand = header?.querySelector<HTMLButtonElement>(".call-panel-header-actions button:last-child");
   if (!header || !info || !expand) return;
 
-  const hasPending = header.querySelector(".call-ringing-count:not(:empty)");
-  if (!hasPending && !header.dataset.ringing) return;
+  const count = header.querySelector<HTMLElement>(".call-ringing-count:not(:empty)");
+  if (!count && !header.dataset.ringing) return;
   const scroll = info.scrollTop;
   delete header.dataset.ringing;
   header.style.removeProperty("--ringing-space");
-  const active = hasPending && header.getClientRects().length;
   const controls = dock.querySelector<HTMLElement>(".call-controls");
   const picture = dock.querySelector<HTMLElement>(".call-tiles");
-  if (active && controls && picture) {
+  if (count && controls && picture && header.getClientRects().length) {
     // Keep the full painted outline above the first row of sticky buttons.
     const bottom = controls.getBoundingClientRect().top - 4;
-    const fits = () => info.getBoundingClientRect().bottom <= bottom && info.scrollWidth <= info.clientWidth;
-    const fitsWithPicture = () => fits() && picture.getBoundingClientRect().height > 0;
+    const fits = (line?: HTMLElement) => {
+      const bounds = info.getBoundingClientRect();
+      // scrollWidth rounds to an integer. A single unwrapped count must
+      // also clear the neighboring button at fractional font sizes.
+      return bounds.bottom <= bottom && info.scrollWidth <= info.clientWidth &&
+        (!line || line.getBoundingClientRect().width <= bounds.width);
+    };
+    const fitsWithPicture = (line?: HTMLElement) => fits(line) && picture.getBoundingClientRect().height > 0;
     if (header.closest(".is-theater")) {
       if (!fits()) {
         const space = bottom - header.getBoundingClientRect().top;
@@ -28,11 +33,18 @@ export function fitRinging(dock: HTMLElement) {
       }
     } else if (!fitsWithPicture()) {
       header.dataset.ringing = "summary";
-      if (!fitsWithPicture()) header.dataset.ringing = "count";
+      if (!fitsWithPicture(count)) {
+        header.dataset.ringing = "count";
+        if (!fits(count)) {
+          header.dataset.ringing = "short";
+          const short = info.querySelector<HTMLElement>(".call-ringing-count.is-short");
+          if (!short || !fits(short)) header.dataset.ringing = "cue";
+        }
+      }
     }
   }
 
-  if (header.dataset.ringing === "summary" || header.dataset.ringing === "count") {
+  if (header.dataset.ringing && header.dataset.ringing !== "list") {
     const title = info.querySelector<HTMLElement>(".call-panel-title");
     if (title) title.id = "call-ringing-title";
     expand.setAttribute("aria-describedby", "call-ringing-title call-ringing-names");

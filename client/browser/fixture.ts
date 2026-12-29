@@ -129,6 +129,7 @@ function callDock(ringing = false) {
         <div class="call-panel-title"><span>Video call · 2 people</span></div>
         <div class="call-pending" id="call-ringing-names">Ringing Alexandra Montgomery, Priyanka Venkataraman…</div>
         <div class="call-ringing-count">Ringing 2 people…</div>
+        <div class="call-ringing-count is-short">2 ringing</div>
       </div>
       <div class="call-ringing-cue" aria-hidden="true">↕</div>
       <div class="call-panel-header-actions">

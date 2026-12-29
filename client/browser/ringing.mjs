@@ -20,13 +20,14 @@ export async function checkRinging(page) {
     assert.ok(gap >= 4, selector + " should clear the painted outline, got " + gap);
   };
   await mode("summary");
-  assert.ok(await header.locator(".call-ringing-count").isVisible());
+  const visible = header.locator(".call-ringing-count:visible");
+  await expect(visible).toHaveText("Ringing 2 people…");
   await expect(header.locator(".call-pending")).toBeHidden();
   assert.equal(await expand.getAttribute("aria-describedby"), "call-ringing-title call-ringing-names");
   const description = "Video call · 2 people Ringing Alexandra Montgomery, Priyanka Venkataraman…";
   await expect(expand).toHaveAccessibleDescription(description);
   assert.ok(await page.locator(".call-tiles").evaluate(e => e.getBoundingClientRect().height > 0));
-  await fits(".call-ringing-count");
+  await fits(".call-ringing-count:visible");
   await page.locator(".call-btn-mic").focus();
   await page.keyboard.press("Shift+Tab");
   assert.ok(await expand.evaluate(el => el.matches(":focus-visible")));
@@ -41,7 +42,7 @@ export async function checkRinging(page) {
     .call-pending, .call-ringing-count { font-size: 16px !important; line-height: 1.25 }` });
   await mode("count");
   await expect(header.locator(".call-panel-title")).toBeHidden();
-  await fits(".call-ringing-count");
+  await fits(".call-ringing-count:visible");
   const caption = header.locator(":scope > .call-tile-name");
   await expect(caption).toBeVisible();
   const clear = await caption.evaluate(el => {
@@ -52,6 +53,34 @@ export async function checkRinging(page) {
     return text.getBoundingClientRect().right + 2 <= rect.left && rect.right + 2 <= buttons.left - 4;
   });
   assert.ok(clear, "the caption clears both the visible count and the tool outline");
+  // Force the ordinary count, then even its shortest wording, past the
+  // available width. A partial word under a control is not a fallback.
+  const type = size => page.addStyleTag({ content:
+    ".call-pending, .call-ringing-count { font-size: " + size + "px !important; line-height: 1.25 }" });
+  const bigger = await type(24);
+  await mode("short");
+  await expect(visible).toHaveText("2 ringing");
+  await fits(".call-ringing-count:visible");
+  await expect(expand).toHaveAccessibleDescription(description);
+  await expect(caption).toBeVisible();
+  const largest = await type(52);
+  await mode("cue");
+  await expect(visible).toHaveCount(0);
+  await expect(expand).toHaveAccessibleDescription(description);
+  assert.ok(await expand.evaluate(el => {
+    const r = el.getBoundingClientRect();
+    return el.matches(":focus-visible") && /Names|List/.test(getComputedStyle(el, "::after").content) &&
+      el.contains(document.elementFromPoint(r.x + r.width / 2, r.bottom - 5));
+  }));
+  await page.keyboard.press("Enter");
+  await mode("list");
+  await expect(list).toHaveAttribute("tabindex", "0");
+  await page.keyboard.press("Space");
+  await mode("cue");
+  await largest.evaluate(el => el.remove());
+  await mode("short");
+  await bigger.evaluate(el => el.remove());
+  await mode("count");
   await page.keyboard.press("Enter");
   await mode("list");
   assert.ok(await header.locator(".call-ringing-cue").isVisible());

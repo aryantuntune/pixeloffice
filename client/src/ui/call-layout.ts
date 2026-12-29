@@ -56,7 +56,7 @@ export function mountCallLayout(hud: HTMLElement, dock: HTMLElement, inbox: HTML
     // the same caption as it moves and the full names while tucked away.
     const parts = Array.from(dock.querySelectorAll(
       ".call-panel:has(.call-ringing-count:not(:empty)) " +
-      ":is(.call-panel-header-left, .call-panel-title, .call-pending, .call-controls), " +
+      ":is(.call-panel-header-left, .call-panel-title, .call-pending, .call-ringing-count, .call-controls), " +
       ".call-panel-title > span, .call-panel-header-actions, .call-panel-header > .call-tile-name, " +
       ".call-tiles.is-1on1, .call-tile-self .call-tile-name",
     ));

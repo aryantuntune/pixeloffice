@@ -85,13 +85,16 @@ describe("explicit call controls", () => {
     expand.focus();
     update(2, 1);
     expect(by(".call-ringing-count").textContent).toBe("Ringing 1 person…");
+    expect(by(".call-ringing-count.is-short").textContent).toBe("1 ringing");
     update(3, 2);
     expect(by(".call-ringing-count").textContent).toBe("Ringing 2 people…");
+    expect(by(".call-ringing-count.is-short").textContent).toBe("2 ringing");
     expect(by(".call-pending").textContent).toBe("Ringing Rae, Morgan, " + names[1].name + "…");
     expect(by(".call-panel-title").textContent).toBe("Video call · 2 people");
     update(4, 0);
     expect(by(".call-pending").hidden).toBe(true);
     expect(by(".call-ringing-count").textContent).toBe("");
+    expect(by(".call-ringing-count.is-short").textContent).toBe("");
     expect(document.activeElement).toBe(expand);
     expect(sendInvite).toHaveBeenCalledOnce();
     expect(sendLeave).not.toHaveBeenCalled();
@@ -105,6 +108,7 @@ describe("explicit call controls", () => {
       pending: [{ sessionId: "peer", name: "Robin" }] });
     expect(by(".call-panel-title").textContent).toBe("Calling Robin…");
     expect(by(".call-ringing-count").textContent).toBe("");
+    expect(by(".call-ringing-count.is-short").textContent).toBe("");
     expect(by(".call-btn-hangup").textContent).toContain("Cancel");
   });
 

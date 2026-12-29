@@ -354,6 +354,7 @@ export function mountCallPanel(parent: HTMLElement, deps: CallPanelDeps): CallPa
     const pending = box(info, "call-pending");
     pending.id = "call-ringing-names";
     const count = box(info, "call-ringing-count");
+    const shortCount = box(info, "call-ringing-count is-short");
     const cue = box(header, "call-ringing-cue");
     cue.setAttribute("aria-hidden", "true");
     cue.textContent = "↕";
@@ -394,6 +395,7 @@ export function mountCallPanel(parent: HTMLElement, deps: CallPanelDeps): CallPa
       pending.textContent = pending.hidden ? "" : `Ringing ${next.pending.map(p => p.name).join(", ")}…`;
       count.textContent = pending.hidden || !video ? "" : next.pending.length === 1
         ? "Ringing 1 person…" : `Ringing ${next.pending.length} people…`;
+      shortCount.textContent = count.textContent ? `${next.pending.length} ringing` : "";
       panel.classList.toggle("is-theater", isTheaterMode);
       theater.classList.toggle("is-active", isTheaterMode);
       theater.title = isTheaterMode ? "Restore compact dock" : "Expand theater mode";

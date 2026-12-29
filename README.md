@@ -575,9 +575,10 @@ spacing tests both transitions while the dock stays the same size.
 The call layout check uses inert buttons and the real positioning code. It checks
 the Leave outline, all three buttons and a separate drag on the resize
 handle. It does not create a call or request a device.
-The pending invitation check enlarges the type inside a fixed video dock,
-opens and scrolls the full list, then restores the dock. It verifies that
-the same names return with more space and the scroll stop disappears.
+The pending invitation check enlarges the type inside a fixed video dock.
+It checks the full list, the count, the shorter “2 ringing” label and the
+Names button when even one line would clip. It opens and scrolls the list,
+then verifies that more space restores the names and removes the scroll stop.
 
 Each result names the engine, viewport and control. A missing engine or resource,
 page error or failed check exits nonzero. An ordinary install, `npm test`, the

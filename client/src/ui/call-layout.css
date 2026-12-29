@@ -133,8 +133,9 @@
   /* A focus outline on the adjacent button reaches four pixels inward. */
   margin-inline-end: 5px;
 }
-.call-panel-header:is([data-ringing="summary"], [data-ringing="count"]) .call-pending,
-.call-panel-header[data-ringing="count"] .call-panel-title {
+.call-panel-header[data-ringing]:not([data-ringing="list"]) .call-pending,
+.call-panel-header:is([data-ringing="count"], [data-ringing="short"], [data-ringing="cue"]) .call-panel-title,
+.call-panel-header[data-ringing="cue"] .call-ringing-count.is-short {
   /* Keep ResizeObserver aware of type changes while the text is tucked
      away. The hidden line has no painted bounds for caption placement. */
   position: absolute;
@@ -144,18 +145,23 @@
   transition: none;
   scale: 0;
 }
-.call-panel-header:is([data-ringing="summary"], [data-ringing="count"]) .call-ringing-count {
-  display: block;
+.call-ringing-count {
   color: var(--c-text-muted);
   font-size: 12px;
+  white-space: nowrap;
+  width: max-content;
 }
-.call-panel-header:is([data-ringing="summary"], [data-ringing="count"]) .call-panel-tool-btn:last-child {
+.call-panel-header:is([data-ringing="summary"], [data-ringing="count"]) .call-ringing-count:not(.is-short),
+.call-panel-header:is([data-ringing="short"], [data-ringing="cue"]) .call-ringing-count.is-short {
+  display: block;
+}
+.call-panel-header[data-ringing]:not([data-ringing="list"]) .call-panel-tool-btn:last-child {
   flex-direction: column;
   gap: 1px;
   line-height: 1;
   color: white;
 }
-.call-panel-header:is([data-ringing="summary"], [data-ringing="count"]) .call-panel-tool-btn:last-child::after {
+.call-panel-header[data-ringing]:not([data-ringing="list"]) .call-panel-tool-btn:last-child::after {
   content: "List";
   font-size: 10px;
 }
@@ -176,7 +182,7 @@
   color: white;
 }
 @container (max-width: 390px) {
-  .call-panel-header:is([data-ringing="summary"], [data-ringing="count"]) .call-panel-tool-btn:last-child::after {
+  .call-panel-header[data-ringing]:not([data-ringing="list"]) .call-panel-tool-btn:last-child::after {
     content: "Names";
   }
 }
