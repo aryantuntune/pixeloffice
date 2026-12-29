@@ -21,6 +21,7 @@ export function mountCallLayout(hud: HTMLElement, dock: HTMLElement, inbox: HTML
   let gesture: { id: number; move(event: PointerEvent): void } | undefined;
   let frame = 0;
   let destroyed = false;
+  let previewParts: Element[] = [];
 
   function place(el: HTMLElement, rect: PlayRect, bounds: PlayRect) {
     el.style.setProperty("--panel-x", rect.left - bounds.left + "px");
@@ -49,6 +50,15 @@ export function mountCallLayout(hud: HTMLElement, dock: HTMLElement, inbox: HTML
     if (inboxTop) inbox.scrollTop = inboxTop;
     revealFocus();
     fitSelfPreview(dock);
+    // A change in type size or spacing can close or reopen the pocket
+    // without resizing the dock. Keep observing the same caption as it moves.
+    const parts = Array.from(dock.querySelectorAll(
+      ".call-panel-title > span, .call-panel-header-actions, .call-panel-header > .call-tile-name, " +
+      ".call-tiles.is-1on1, .call-tile-self .call-tile-name",
+    ));
+    for (const el of previewParts) if (!parts.includes(el)) observer?.unobserve(el);
+    for (const el of parts) if (!previewParts.includes(el)) observer?.observe(el);
+    previewParts = parts;
     hint.fit(dock, inbox, surface.classList.contains("profile-open"));
   }
 

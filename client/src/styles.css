@@ -4961,6 +4961,9 @@ body.reduced-motion *::after {
   font-weight: 600;
   color: var(--c-text);
 }
+/* Let the observer measure the words even when a wider ringing line
+   stretches the title's column. The header keeps its existing width. */
+.call-panel-title > span { display: block; width: fit-content; }
 .call-pending {
   font-size: 12px;
   color: var(--c-text-muted);

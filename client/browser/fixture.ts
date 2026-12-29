@@ -132,7 +132,7 @@ function previewCaption() {
     <div class="call-panel">
       <div class="call-panel-header">
         <div class="call-panel-header-left">
-          <div class="call-panel-title">Video call · 2 people</div>
+          <div class="call-panel-title"><span>Video call · 2 people</span></div>
           <div class="call-pending">Ringing Ashleigh Morgan…</div>
         </div>
         <div class="call-panel-header-actions">

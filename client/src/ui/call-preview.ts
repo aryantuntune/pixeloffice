@@ -3,7 +3,7 @@
 const roomyHeight = 94;
 
 function headerPocket(header: HTMLElement, width: number, line: number) {
-  const title = header.querySelector<HTMLElement>(".call-panel-title");
+  const title = header.querySelector<HTMLElement>(".call-panel-title > span");
   const buttons = header.querySelector<HTMLElement>(".call-panel-header-actions");
   if (!title || !buttons) return;
   // Measure the text itself. A longer "Ringing …" line can stretch the

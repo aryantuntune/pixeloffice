@@ -565,9 +565,12 @@ The Pool check tabs to Reposition and tests both it and Keep position at nine
 points, including the bottom edge, with long names and a full late-game tray.
 It sends no game input.
 
-The one-to-one video check uses synthetic tiles without media. It verifies
-the **You** caption stays legible beside a long remote name through short
-picture strips, hover, fallback, hiding and restoring the preview.
+The one-to-one video check uses synthetic tiles without media. It checks
+the **You** caption beside a long remote name through short picture strips,
+hover, fallback, hiding and restoring the preview. When a line cannot fit,
+the same caption can move beside the title. If the title also needs that
+space, the caption stays in the picture and may be clipped. Changing text
+spacing tests both transitions while the dock stays the same size.
 
 The call layout check uses inert buttons and the real positioning code. It checks
 the Leave outline, all three buttons and a separate drag on the resize

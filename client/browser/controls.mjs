@@ -34,6 +34,20 @@ export async function checkPreview(page) {
     assert(await page.locator(".call-tile-self").evaluate(el => el.matches(":hover")), "hover must reach the picture");
     assert.deepEqual(await measure(height), expected, "hover at " + height + "px");
     if (expected.moved) {
+      // More space between letters can exhaust the header pocket without
+      // changing the dock, the flex column or the height of the title.
+      const title = page.locator(".call-panel-title");
+      const headerName = page.locator(".call-panel-header > .call-tile-name");
+      const pictureName = page.locator(".call-tile-self .call-tile-name");
+      const dock = await page.locator(".call-root").boundingBox();
+      await title.evaluate(el => { el.style.letterSpacing = "1.5px"; });
+      await pictureName.waitFor({ state: "attached" });
+      assert.equal(await headerName.count(), 0);
+      assert.deepEqual(await page.locator(".call-root").boundingBox(), dock);
+      await title.evaluate(el => { el.style.letterSpacing = ""; });
+      await headerName.waitFor({ state: "attached" });
+      assert.deepEqual(await measure(height), expected, "return after the title shrinks");
+
       // The placeholder can change while the dock keeps the same size.
       const fallback = page.locator(".call-video-fallback");
       await fallback.evaluate(el => { el.hidden = false; });
