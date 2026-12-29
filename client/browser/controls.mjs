@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { observeDock } from "./dock-placement.mjs";
 
 const result = page => page.evaluate(() => window.result());
 
@@ -840,6 +841,31 @@ export async function checkCallDock(page) {
   await leave.focus();
   await page.keyboard.press("Shift+Tab");
   await page.keyboard.press("Tab");
+  const probe = await panel.evaluateHandle(observeDock);
+  try {
+    await page.waitForFunction(p => p.ready(), probe, { polling: "raf" });
+    await clickLeaveCorner(page, panel);
+  } catch (error) {
+    const info = await probe.evaluate(p => p.diagnostic()).catch(() => "fixture unavailable");
+    throw new Error("Call dock placement and click " + JSON.stringify(info), { cause: error });
+  } finally {
+    await probe.dispose();
+  }
+
+  // The narrowest case is already at both width limits.
+  if (page.viewportSize().width === 320) return "27 hits, full Leave outline, one callback at minimum width";
+  const start = await grip.boundingBox(), width = (await panel.boundingBox()).width;
+  await page.mouse.move(start.x + start.width / 2, start.y + start.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(start.x + 31, start.y + 7);
+  await page.mouse.up();
+  await page.waitForFunction(w => document.querySelector(".call-panel").getBoundingClientRect().width > w, width);
+  assert.deepEqual(await result(page), ["✖ Leave"]);
+  return "27 hits, full Leave outline, one callback, independent resize";
+}
+
+async function clickLeaveCorner(page, panel) {
+  assert.deepEqual(await result(page), []);
   const report = await panel.evaluate(dock => {
     const end = dock.querySelector(".call-btn-hangup");
     const handle = dock.querySelector(".call-resize-handle");
@@ -873,17 +899,6 @@ export async function checkCallDock(page) {
   assert.deepEqual(await result(page), []);
   await page.mouse.click(report.x, report.y);
   assert.deepEqual(await result(page), ["✖ Leave"]);
-
-  // The narrowest case is already at both width limits.
-  if (page.viewportSize().width === 320) return "27 hits, full Leave outline, one callback at minimum width";
-  const start = await grip.boundingBox(), width = (await panel.boundingBox()).width;
-  await page.mouse.move(start.x + start.width / 2, start.y + start.height / 2);
-  await page.mouse.down();
-  await page.mouse.move(start.x + 31, start.y + 7);
-  await page.mouse.up();
-  await page.waitForFunction(w => document.querySelector(".call-panel").getBoundingClientRect().width > w, width);
-  assert.deepEqual(await result(page), ["✖ Leave"]);
-  return "27 hits, full Leave outline, one callback, independent resize";
 }
 
 export async function checkTicTacToe(page) {
