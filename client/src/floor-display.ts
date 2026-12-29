@@ -24,6 +24,13 @@ export function areaNameFor(floor: DisplayFloor | null, player?: PlayerSnapshot)
   return areaAt(floor, player.x, player.y)?.name ?? "Hallway";
 }
 
+/** Identify the actual authored lounge, including when it has been renamed. */
+export function loungeAt(floor: DisplayFloor | null, player?: PlayerSnapshot) {
+  if (!floor || !player || !onFloor(floor, player)) return null;
+  const area = areaAt(floor, player.x, player.y);
+  return area?.type === "LOUNGE" ? area : null;
+}
+
 /** A landing is authored on the source floor. It need not be adjacent to
  * a return portal, or paired with one. Keep it out of the saved floor. */
 export function arrivalTiles(building: Building, floorId: string): TilePos[] {
