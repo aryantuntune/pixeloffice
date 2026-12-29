@@ -1,6 +1,48 @@
 import assert from "node:assert/strict";
 import { expect } from "playwright/test";
 
+// A caption needs two pixels on each side for its backing, two more
+// to both neighbours and four for the outline of the first tool.
+async function checkCaption(page, count) {
+  const label = page.locator(".call-panel-header > .call-tile-name, .call-tile-self .call-tile-name");
+  await expect(label).toHaveCount(1);
+  await expect(label).toHaveText("You");
+  await expect(label).toBeVisible();
+  const space = await count.evaluate(el => {
+    const rect = selector => document.querySelector(selector).getBoundingClientRect();
+    const text = node => {
+      const range = document.createRange();
+      range.selectNodeContents(node);
+      return range.getBoundingClientRect();
+    };
+    const line = text(el);
+    const tools = rect(".call-panel-header-actions");
+    const grid = rect(".call-tiles");
+    const tile = rect(".call-tile-self");
+    const name = document.querySelector(".call-panel-header > .call-tile-name, .call-tile-self .call-tile-name");
+    const ink = text(name);
+    const plate = name.getBoundingClientRect();
+    const gap = tools.left - line.right;
+    const needed = ink.width + 12;
+    return {
+      gap, needed, grid: grid.height, line: ink.height, anchor: line.height,
+      header: name.parentElement.matches(".call-panel-header"),
+      clear: line.right + 2 <= plate.left && plate.right + 2 <= tools.left - 4 &&
+        ink.left >= plate.left + 2 && ink.right <= plate.right - 2 &&
+        plate.top >= line.top && plate.bottom <= line.bottom,
+      cropped: plate.top < grid.top && plate.bottom > grid.bottom &&
+        plate.left >= tile.left && plate.right <= tile.right &&
+        rect(".call-tile:not(.call-tile-self) .call-tile-name").right < tile.left,
+    };
+  });
+  const details = JSON.stringify(space);
+  assert(space.grid < space.line && space.line > 0 && space.anchor >= space.line, details);
+  const fits = space.gap >= space.needed;
+  assert.equal(space.header, fits, "unexpected caption placement " + details);
+  assert(fits ? space.clear : space.grid > 0 && space.cropped, "caption clearance " + details);
+  return space;
+}
+
 // The inert surface has no HUD obstacles. 152px leaves 136px for the dock.
 export async function checkRinging(page) {
   const header = page.locator(".call-panel-header");
@@ -43,16 +85,31 @@ export async function checkRinging(page) {
   await mode("count");
   await expect(header.locator(".call-panel-title")).toBeHidden();
   await fits(".call-ringing-count:visible");
-  const caption = header.locator(":scope > .call-tile-name");
-  await expect(caption).toBeVisible();
-  const clear = await caption.evaluate(el => {
-    const rect = el.getBoundingClientRect();
-    const text = document.createRange();
-    text.selectNodeContents(document.querySelector(".call-ringing-count"));
-    const buttons = document.querySelector(".call-panel-header-actions").getBoundingClientRect();
-    return text.getBoundingClientRect().right + 2 <= rect.left && rect.right + 2 <= buttons.left - 4;
+  // Platform font metrics can put the unmodified count on either side
+  // of the threshold. Exercise the other side without changing the name,
+  // type size, viewport or controls. Measure again after layout settles.
+  await expect(visible).toHaveText("Ringing 2 people…");
+  const natural = await checkCaption(page, visible);
+  const change = natural.gap >= natural.needed ? -6 : 6;
+  const spacing = (natural.gap - natural.needed - change) / (await visible.innerText()).length;
+  assert(Math.abs(spacing) <= 2, "keep the synthetic count readable");
+  const spaced = await page.addStyleTag({ content:
+    ".call-ringing-count { letter-spacing: " + spacing + "px }" });
+  const refit = () => page.evaluate(() => {
+    visualViewport.dispatchEvent(new Event("scroll"));
+    return new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)));
   });
-  assert.ok(clear, "the caption clears both the visible count and the tool outline");
+  await refit();
+  await mode("count");
+  await expect(visible).toHaveText("Ringing 2 people…");
+  await expect(expand).toHaveAccessibleDescription(description);
+  await fits(".call-ringing-count:visible");
+  const alternate = await checkCaption(page, visible);
+  assert.notEqual(alternate.header, natural.header, "require both a fitting and a constrained caption");
+  await spaced.evaluate(el => el.remove());
+  await refit();
+  await mode("count");
+  assert.deepEqual(await checkCaption(page, visible), natural, "restore the original count metrics");
   // Force the ordinary count, then even its shortest wording, past the
   // available width. A partial word under a control is not a fallback.
   const type = size => page.addStyleTag({ content:
@@ -62,7 +119,7 @@ export async function checkRinging(page) {
   await expect(visible).toHaveText("2 ringing");
   await fits(".call-ringing-count:visible");
   await expect(expand).toHaveAccessibleDescription(description);
-  await expect(caption).toBeVisible();
+  const short = await checkCaption(page, visible);
   const largest = await type(52);
   await mode("cue");
   await expect(visible).toHaveCount(0);
@@ -104,10 +161,44 @@ export async function checkRinging(page) {
   await readTo("End");
   await fits(".call-pending");
   const bottom = await list.evaluate(e => e.scrollTop);
-  await page.evaluate(() => visualViewport.dispatchEvent(new Event("scroll")));
-  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  await refit();
   assert.equal(await list.evaluate(e => e.scrollTop), bottom);
   await readTo("Home");
+
+  // Keep the reader in the same region during a steady refit, even
+  // near the bottom where hiding the cue would unwrap a line.
+  const region = page.getByRole("region", { name: "Call and pending invitations" });
+  const offset = await region.evaluate(el => {
+    el.scrollTop = el.scrollHeight - el.clientHeight - 2;
+    return el.scrollTop;
+  });
+  assert(offset > 0 && offset < bottom);
+  await refit();
+  assert(await region.evaluate((el, y) => el === document.activeElement && el.scrollTop === y, offset));
+  await expect(header).toHaveCount(1);
+  await expect(page.locator("#call-ringing-names")).toHaveCount(1);
+
+  // Real text changes must still retire and restore the scroll region.
+  const replace = async values => {
+    const previous = await list.evaluate((el, values) =>
+      [".call-panel-title > span", ".call-pending"].map((selector, i) => {
+        const node = el.querySelector(selector);
+        const old = node.textContent;
+        node.textContent = values[i];
+        return old;
+      }), values);
+    await refit();
+    return previous;
+  };
+  const original = await replace(["Video", "Ringing Ada…"]);
+  await mode("full");
+  await expect(region).toHaveCount(0);
+  assert.equal(await list.getAttribute("tabindex"), null);
+  await replace(original);
+  await mode("list");
+  await expect(region).toHaveCount(1);
+  await expect(header).toHaveCount(1);
+  await expect(list.locator(".call-pending")).toHaveText(original[1]);
   await expand.focus();
   await page.keyboard.press("Space");
   await mode("count");
@@ -130,5 +221,7 @@ export async function checkRinging(page) {
   assert.equal(await list.getAttribute("tabindex"), null);
   assert.equal(await expand.getAttribute("aria-describedby"), null);
   assert.deepEqual(await page.evaluate(() => window.result()), []);
-  return "summary, live type change, expanded scroll endpoints, controls only and full names";
+  const report = s => (s.header ? "header " : "tile ") + s.gap.toFixed(1) + "/" + s.needed.toFixed(1);
+  return "count gap/needed " + report(natural) + ", alternate " + report(alternate) +
+    ", short " + report(short) + ", End/refit/Home, partial scroll retained, text refit, controls-only focus and full names restored";
 }

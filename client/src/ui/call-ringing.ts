@@ -1,19 +1,56 @@
+/** Removing the cue can unwrap a line, clamp scrollTop and stop an
+ * in-progress keyboard scroll. Measure the cue-free column alongside the
+ * expanded list instead. Keep the real list and its native scroll range. */
+function fitsWithoutCue(header: HTMLElement, info: HTMLElement, tools: HTMLElement, height: number) {
+  const probe = document.createElement("div");
+  probe.className = "call-panel-header";
+  probe.inert = true;
+  probe.setAttribute("aria-hidden", "true");
+  probe.style.setProperty("--ringing-space", header.style.getPropertyValue("--ringing-space"));
+  Object.assign(probe.style, {
+    position: "absolute", visibility: "hidden", overflow: "clip", top: "0", left: "0",
+    width: header.getBoundingClientRect().width + "px",
+  });
+  const column = info.cloneNode(true) as HTMLElement;
+  column.removeAttribute("id");
+  column.removeAttribute("tabindex");
+  column.removeAttribute("role");
+  column.removeAttribute("aria-label");
+  column.querySelectorAll("[id]").forEach(el => el.removeAttribute("id"));
+  // Use the same flex layout and typography, without duplicating controls.
+  const spacer = document.createElement("div");
+  const buttons = tools.getBoundingClientRect();
+  spacer.style.flex = "0 0 " + buttons.width + "px";
+  spacer.style.height = buttons.height + "px";
+  probe.append(column, spacer);
+  header.after(probe);
+  try {
+    return column.getBoundingClientRect().bottom - probe.getBoundingClientRect().top <= height &&
+      column.scrollHeight <= column.clientHeight && column.scrollWidth <= column.clientWidth;
+  } finally {
+    probe.remove();
+  }
+}
+
 /** A connected video dock can have less room for names than for its
  * controls. Measure the original text every time so expansion and returning
  * to the full list do not depend on the previous compact choice. */
 export function fitRinging(dock: HTMLElement) {
   const header = dock.querySelector<HTMLElement>(".call-panel-header");
   const info = header?.querySelector<HTMLElement>(".call-panel-header-left");
-  const expand = header?.querySelector<HTMLButtonElement>(".call-panel-header-actions button:last-child");
-  if (!header || !info || !expand) return;
+  const tools = header?.querySelector<HTMLElement>(".call-panel-header-actions");
+  const expand = tools?.querySelector<HTMLButtonElement>("button:last-child");
+  if (!header || !info || !tools || !expand) return;
 
   const count = header.querySelector<HTMLElement>(".call-ringing-count:not(:empty)");
   if (!count && !header.dataset.ringing) return;
-  const scroll = info.scrollTop;
-  delete header.dataset.ringing;
   const controls = dock.querySelector<HTMLElement>(".call-controls");
   const picture = dock.querySelector<HTMLElement>(".call-tiles");
-  if (count && controls && picture && header.getClientRects().length) {
+  const theater = header.closest(".is-theater");
+  const measuring = count && controls && picture && header.getClientRects().length;
+  const reading = measuring && theater && header.dataset.ringing === "list";
+  if (!reading) delete header.dataset.ringing;
+  if (measuring) {
     // Keep the full painted outline above the first row of sticky buttons.
     const bottom = controls.getBoundingClientRect().top - 4;
     const fits = (line?: HTMLElement) => {
@@ -24,10 +61,14 @@ export function fitRinging(dock: HTMLElement) {
         (!line || line.getBoundingClientRect().width <= bounds.width);
     };
     const fitsWithPicture = (line?: HTMLElement) => fits(line) && picture.getBoundingClientRect().height > 0;
-    if (header.closest(".is-theater")) {
+    if (theater) {
       const space = bottom - header.getBoundingClientRect().top;
       header.style.setProperty("--ringing-space", Math.max(0, Math.floor(space)) + "px");
-      if (!fits() || info.scrollHeight > info.clientHeight) header.dataset.ringing = "list";
+      if (reading) {
+        if (fitsWithoutCue(header, info, tools, space)) delete header.dataset.ringing;
+      } else if (!fits() || info.scrollHeight > info.clientHeight) {
+        header.dataset.ringing = "list";
+      }
     } else if (!fitsWithPicture()) {
       header.dataset.ringing = "summary";
       if (!fitsWithPicture(count)) {
@@ -52,8 +93,6 @@ export function fitRinging(dock: HTMLElement) {
     info.tabIndex = 0;
     info.setAttribute("role", "region");
     info.setAttribute("aria-label", "Call and pending invitations");
-    // Reassigning even the same offset cancels a native Home/End scroll.
-    if (info.scrollTop !== scroll) info.scrollTop = scroll;
   } else if (info.hasAttribute("tabindex")) {
     if (info === document.activeElement) dock.focus({ preventScroll: true });
     info.removeAttribute("tabindex");
