@@ -27,15 +27,34 @@ import { PoolControls } from "../pool-controls";
 import type { HudCallbacks } from "./hud";
 import { isBoardGame, mountBoardView, type BoardView } from "./board-games";
 
-function renderScore(badge: HTMLElement, name: string, points: number, first: boolean): void {
-  const player = document.createElement("span");
-  player.className = "game-avatar-icon dept-chip";
-  player.dataset.dept = first ? "Engineering" : "Design";
-  player.textContent = name;
+function pongBadge(side: "Left" | "Right") {
+  const badge = document.createElement("div");
+  badge.className = "game-player-badge " + (side === "Left" ? "p1" : "p2");
+  const label = document.createElement("span");
+  label.className = "pong-side";
+  const name = document.createElement("bdi");
+  name.className = "pong-name";
   const score = document.createElement("span");
   score.className = "game-score";
-  score.textContent = String(points);
-  badge.replaceChildren(...(first ? [player, score] : [score, player]));
+  badge.append(label, name, score);
+
+  // The same names and scores can belong to a different pair next round.
+  // Only update changed text, never rebuild the row for a simulation frame.
+  let lastName: string | undefined, lastSelf: boolean | undefined, lastPoints: number | undefined;
+  function update(player: ActiveGame["player1"], selfId: string, points: number) {
+    const display = player?.name ?? "Waiting…";
+    const self = player?.sessionId === selfId;
+    if (lastSelf !== self) {
+      badge.classList.toggle("self", self);
+      label.textContent = self ? side + " · You" : side;
+      lastSelf = self;
+    }
+    if (lastName !== display) name.textContent = display;
+    if (lastPoints !== points) score.textContent = String(points);
+    lastName = display;
+    lastPoints = points;
+  }
+  return { badge, update };
 }
 
 export interface GameOverlayHandle {
@@ -229,36 +248,39 @@ function mountPongView(
   const title = document.createElement("h2");
   title.id = "game-dialog-title";
   title.className = "game-title";
-  title.textContent = "Table Tennis (Pong)";
+  title.textContent = "Pong";
   const leaveBtn = document.createElement("button");
   leaveBtn.className = "game-leave-btn";
-  leaveBtn.textContent = "✕";
-  leaveBtn.title = "Leave Game";
+  leaveBtn.textContent = "Leave";
+  leaveBtn.setAttribute("aria-label", "Leave game");
   leaveBtn.addEventListener("click", leave);
   header.append(title, leaveBtn);
 
   const scoreboard = document.createElement("div");
   scoreboard.className = "game-scoreboard";
-  const p1Div = document.createElement("div");
-  p1Div.className = "game-player-badge p1";
+  const left = pongBadge("Left");
+  const right = pongBadge("Right");
   const vs = document.createElement("span");
   vs.className = "game-vs";
   vs.textContent = "VS";
-  const p2Div = document.createElement("div");
-  p2Div.className = "game-player-badge p2";
-  scoreboard.append(p1Div, vs, p2Div);
+  scoreboard.append(left.badge, vs, right.badge);
 
   const content = document.createElement("div");
   content.className = "game-content";
 
   const turnInfo = document.createElement("div");
   turnInfo.className = "game-turn-info";
-  turnInfo.textContent = "Use Arrow Keys or W/S to move paddle!";
+  turnInfo.textContent = "Move with ↑ ↓ or W/S";
 
   const canvas = document.createElement("canvas");
   canvas.width = PONG_COURT_W;
   canvas.height = PONG_COURT_H;
   canvas.className = "pong-canvas";
+
+  // Keep countdown text at a readable CSS size even on a very small court.
+  const serve = document.createElement("span");
+  serve.className = "pong-serve";
+  let lastSeconds = 0;
 
   const lobby = document.createElement("div");
   lobby.className = "game-lobby";
@@ -278,7 +300,6 @@ function mountPongView(
   const paddles = new PongPaddles();
   let rafId: number | null = null;
   let lastStatus: string | null = null;
-  let lastScoreStr = "";
 
   const keys = new PongControls((id, dir, turnId) => callbacks.onGameInput(id, { dir }, turnId));
   const interrupt = () => keys.interrupt();
@@ -351,16 +372,6 @@ function mountPongView(
     ctx.arc(renderX, renderY, PONG_BALL_R, 0, Math.PI * 2);
     ctx.fill();
 
-    // Serve countdown
-    if (isServeFrozen && snap?.serveIn) {
-      const remainingSec = Math.ceil(snap.serveIn / 1000);
-      ctx.fillStyle = "rgba(230, 236, 242, 0.6)";
-      ctx.font = "bold 24px monospace";
-      ctx.textAlign = "center";
-      ctx.textBaseline = "middle";
-      ctx.fillText(`Serve in ${remainingSec}...`, PONG_COURT_W / 2, PONG_COURT_H / 2 - 30);
-    }
-
     if (live) rafId = requestAnimationFrame(draw);
   }
 
@@ -382,24 +393,23 @@ function mountPongView(
       const isPlayer1 = game.player1?.sessionId === selfId;
       const isPlayer2 = game.player2?.sessionId === selfId;
 
-      const scoreStr = `${game.player1?.name ?? ""}:${game.score1}-${game.score2}:${game.player2?.name ?? ""}`;
-      if (scoreStr !== lastScoreStr) {
-        lastScoreStr = scoreStr;
-        p1Div.className = `game-player-badge p1 ${isPlayer1 ? "self" : ""}`;
-        renderScore(p1Div, game.player1?.name ?? "Empty", game.score1, true);
-
-        p2Div.className = `game-player-badge p2 ${isPlayer2 ? "self" : ""}`;
-        renderScore(p2Div, game.player2?.name ?? "Waiting...", game.score2, false);
+      left.update(game.player1, selfId, game.score1);
+      right.update(game.player2, selfId, game.score2);
+      const seconds = game.status === "playing" ? Math.ceil((snap?.serveIn ?? 0) / 1000) : 0;
+      if (seconds !== lastSeconds) {
+        serve.textContent = seconds > 0 ? `Serve in ${seconds}…` : "";
+        lastSeconds = seconds;
       }
 
       if (game.status !== lastStatus) {
         lastStatus = game.status;
+        dialog.dataset.pong = game.status;
         content.innerHTML = "";
 
         if (game.status === "waiting") {
           content.appendChild(lobby);
         } else if (game.status === "playing") {
-          content.append(turnInfo, canvas);
+          content.append(turnInfo, canvas, serve);
         } else if (game.status === "gameover") {
           content.appendChild(canvas);
 
@@ -440,6 +450,7 @@ function mountPongView(
       dialog.removeEventListener("focusout", onFocusOut);
       document.removeEventListener("visibilitychange", onVisibility);
       window.removeEventListener("blur", interrupt);
+      delete dialog.dataset.pong;
       header.remove();
       scoreboard.remove();
       content.remove();
