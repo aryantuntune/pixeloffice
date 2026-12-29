@@ -104,3 +104,36 @@ jobs:
             src/deployment/runtime-readiness.postgres.test.ts \
             --reporter=default --reporter=json --outputFile="$RUNNER_TEMP/pixeloffice-pg.json"
           node scripts/verify-postgres-ci.mjs "$RUNNER_TEMP/pixeloffice-pg.json"
+
+  browser-checks:
+    if: >-
+      github.event_name == 'pull_request' &&
+      github.event.pull_request.base.ref == 'nabh/improvements' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      contains(github.event.pull_request.body, '<!-- pixeloffice-browser-checks -->')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Record tested merge candidate
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          git log -1 --format='Commit %H%nTree %T'
+          printf 'Runner %s %s, Node %s\n' "$RUNNER_OS" "$RUNNER_ARCH" "$(node --version)"
+
+      - name: Install locked dependencies and matching browsers
+        run: |
+          time npm ci
+          time ./node_modules/.bin/playwright install --with-deps --only-shell chromium webkit
+
+      - name: Run the Chromium and WebKit fixtures
+        run: time npm run test:browser -- chromium webkit
