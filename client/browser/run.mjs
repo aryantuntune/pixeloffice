@@ -6,6 +6,7 @@ import { runBrowsers } from "./execute.mjs";
 import { checkFloorPicture } from "./picture.mjs";
 import { chromium, webkit } from "playwright";
 import { build } from "vite";
+import { checkCompactWords } from "./compact-words.mjs";
 import { checkFurniture, checkFurnitureLayers } from "./furniture.mjs";
 import {
   checkCallBounds, checkCallDock, checkCompactOffice, checkFloor, checkInvitationChange,
@@ -75,7 +76,7 @@ async function run(browser, viewport, check, action) {
     const fixtureId = check === checkCallBounds ? "call-bounds"
       : check === checkCallDock ? "call-dock"
       : check === checkFloorPicture ? "picture"
-      : check === checkCompactOffice || check === checkShortOffice || check === checkInvitationChange ? "compact"
+      : [checkCompactOffice, checkShortOffice, checkInvitationChange, checkCompactWords].includes(check) ? "compact"
       : check === checkPong ? "pong"
       : check === checkFurniture ? "furniture"
       : check === checkFurnitureLayers ? "furniture-layers"
@@ -100,8 +101,9 @@ try {
       groups: [
         [checkCallDock, "Call dock", [[320, 568], [390, 844], [740, 360], [1280, 720]]],
         [checkInvitationChange, "Invitation rotation", [[390, 844]]],
-        [checkCompactOffice, "Meeting invitation", [[300, 240], [360, 200], [280, 210], [320, 186], [280, 180]]],
+        [checkCompactOffice, "Meeting invitation", [[300, 240], [360, 200], [280, 210], [320, 186], [280, 180], [320, 216], [320, 266]]],
         [checkShortOffice, "Scroll office controls", [[320, 160], [320, 144], [320, 113], [260, 144], [280, 160]]],
+        [checkCompactWords, "Status words", [[259, 180]]],
         [checkFloor, "Add floor", [[1440, 900], [390, 844]]],
         [checkFloor, "New office", [[1440, 900], [390, 844]]],
         [checkFurnitureLayers, "Furniture layers", [[1440, 900], [390, 844]]],

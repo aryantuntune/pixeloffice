@@ -1,9 +1,12 @@
-import type { PlayRect } from "../office-viewport";
+import { MIN_OPEN_MAP_HEIGHT } from "../minimap-view";
+import { rectHeight, rectWidth, type PlayRect } from "../office-viewport";
 import { measureControlReveal } from "./control-visibility";
 
 interface Rows {
   region: PlayRect;
   toolbar: PlayRect[];
+  team?: PlayRect | null;
+  keepForTeam?: boolean;
   invitation: PlayRect | null;
   map: PlayRect | null;
   expanded: boolean;
@@ -14,7 +17,8 @@ interface Rows {
 
 /** Measure the result of ordinary placement, including the focus backing
  * on both controls. The reserved invitation may yield only to the open Map. */
-export function compactScrollTop({ region, toolbar, invitation, map, expanded, launchers, dock, field }: Rows) {
+export function compactScrollTop({ region, toolbar: pinned, team, keepForTeam, invitation, map, expanded, launchers, dock, field }: Rows) {
+  const toolbar = team ? [...pinned, team] : pinned;
   const top = Math.max(region.top, ...toolbar.map(r => r.bottom));
   const near = (a: PlayRect, b: PlayRect) => Math.max(
     b.left - a.right, a.left - b.right, b.top - a.bottom, a.top - b.bottom,
@@ -26,7 +30,7 @@ export function compactScrollTop({ region, toolbar, invitation, map, expanded, l
   // still has to clear both launchers when the user scrolls it into view.
   const blocked = dock && (fixed.some(r => near(dock, r)) ||
     (field && launchers.some(r => near(dock, r) && field.right + 4 > r.left)));
-  if (!overlap && !blocked && !launchers.some(r => fixed.some(u => near(r, u)))) return null;
+  if (!keepForTeam && !overlap && !blocked && !launchers.some(r => fixed.some(u => near(r, u)))) return null;
   return Math.ceil(top - region.top) + 3;
 }
 
@@ -48,8 +52,9 @@ export function mountRowScroll(hud: HTMLElement) {
     const map = rows.querySelector<HTMLElement>(".minimap:not(.collapsed)");
     // A pointer activation in WebKit need not focus a button. Show the
     // entire picture on opening, with priority for the collapse control.
-    const target = map && (!opened || (focus && map.contains(focus))) ? map :
-      focus && rows.contains(focus) && !focus.closest(".hud-toolbar") ? focus : null;
+    const scrolls = focus && rows.contains(focus) && (!focus.closest(".hud-toolbar") ||
+      (hud.hasAttribute("data-scroll-team") && focus.matches(".hud-sidebar-toggle")));
+    const target = map && (!opened || (focus && map.contains(focus))) ? map : scrolls ? focus : null;
     opened = !!map;
     if (!target) {
       previous = null;
@@ -70,6 +75,8 @@ export function mountRowScroll(hud: HTMLElement) {
   function clear() {
     if (!active()) return;
     hud.removeAttribute("data-scroll-rows");
+    hud.removeAttribute("data-scroll-team");
+    hud.style.removeProperty("--compact-team-width");
     rows?.removeAttribute("data-stack-launchers");
     hud.style.removeProperty("--compact-scroll-top");
   }
@@ -89,8 +96,19 @@ export function mountRowScroll(hud: HTMLElement) {
       return scroll;
     },
     fit(boxes: Rows, scroll: number) {
-      const start = compactScrollTop(boxes);
+      const { team, keepForTeam } = boxes;
+      let start = compactScrollTop(boxes);
       if (start === null || !rows) return reset();
+      // Count the open picture and its backing even when folded so
+      // opening Map cannot displace Team. Only yield a separate Team row.
+      const top = Math.max(boxes.region.top, ...boxes.toolbar.map(r => r.bottom));
+      const minimum = Math.max(boxes.map || keepForTeam ? MIN_OPEN_MAP_HEIGHT + 4 : 0,
+        boxes.field ? rectHeight(boxes.field) + 6 : 0);
+      if (team && team.top >= top && rectHeight(boxes.region) - start < minimum) {
+        start = Math.ceil(top - boxes.region.top) + 3;
+        hud.dataset.scrollTeam = "";
+        hud.style.setProperty("--compact-team-width", rectWidth(team) + "px");
+      }
       hud.style.setProperty("--compact-scroll-top", start + "px");
       hud.dataset.scrollRows = "more";
       // The grid has two equal tracks. Reserve both gutters (including
@@ -107,8 +125,10 @@ export function mountRowScroll(hud: HTMLElement) {
       const height = rows.querySelector(".hud-invitation")?.getBoundingClientRect().height ?? 0;
       rows.style.setProperty("--held-invitation-display", height ? "flex" : "none");
       rows.style.setProperty("--held-invitation-height", height + "px");
-      rows.scrollTop = scroll;
-      reveal();
+      // Opening from a partially visible button must still leave Close
+      // Team available. The covered actions resume when the panel closes.
+      rows.scrollTop = keepForTeam && hud.hasAttribute("data-scroll-team") ? 0 : scroll;
+      if (!keepForTeam) reveal();
       hint();
     },
     destroy() {

@@ -333,17 +333,22 @@ function compactOfficeFixture() {
   }
   const map = mountMinimap(root, store, { onLocate: count, isNpcHidden: () => false });
   store.subscribe(() => { hud.render(); map.render(); });
+  let fits = 0;
   mountCompactViewport(root, game, {
     resizeGame() {}, onInputLock: active => { locked = active; },
     onInvitationPriority: defer => map.deferForInvitation(defer),
-    onSettled: () => { hud.fitMenus(); settings.fitPopup(); },
+    onSettled: () => { fits++; hud.fitMenus(); settings.fitPopup(); },
   });
   const showInvitation = (kind: "none" | "short" | "both") => store.setMeeting(kind === "none" ? null : {
     id: kind, startTime: 1, endTime: 2, participantIds: [], roomName: "Studio",
     title: kind === "short" ? "Studio review" : "Planning the next workshop with all engineering teams",
     meetLink: kind === "both" ? "https://example.invalid/meeting" : undefined,
   });
-  Object.assign(window, { showInvitation });
+  function showStatus(state: PresenceState, place?: "OFFICE" | "REMOTE") {
+    store.setPlace("self", place);
+    store.setPresence("self", state, state === PresenceState.IN_MEETING ? "CALENDAR" : "SYSTEM");
+  }
+  Object.assign(window, { showInvitation, showStatus, toolbarFits: () => fits });
   showInvitation("short");
   return () => ({ actions, locked });
 }

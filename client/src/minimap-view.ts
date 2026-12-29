@@ -13,6 +13,8 @@ export function minimapCollapsed(preference: boolean | undefined, width: number,
 
 const MARGIN = 5; // 3.2px self marker plus outline and anti-aliasing
 const HEAD = 34; // 32px header and the two outer borders
+const MIN_PICTURE_HEIGHT = 20;
+export const MIN_OPEN_MAP_HEIGHT = HEAD + MIN_PICTURE_HEIGHT;
 const BOTTOM = 104; // keep the two admin controls clear
 const GAP = 10;
 const TEAM = 320; // Header, presence group, three full rows and two empty summaries.
@@ -45,7 +47,7 @@ export function minimapFrame(
   const budget = drawer || beside ? available : Math.max(64, available - TEAM);
   const limit = beside ? Math.min(176, besideWidth) : drawer && folded ? 112 : 176;
   const width = Math.max(48, Math.min(limit, Math.floor(viewport.width) - 26));
-  const max = Math.max(20, Math.min(152, Math.floor(budget)));
+  const max = Math.max(MIN_PICTURE_HEIGHT, Math.min(152, Math.floor(budget)));
   const height = Math.min(max, Math.max(36, Math.ceil((width - 2 * MARGIN) * floor.height / floor.width) + 2 * MARGIN));
   const scale = Math.min((width - 2 * MARGIN) / floor.width, (height - 2 * MARGIN) / floor.height);
   const dpr = Math.max(1, Math.min(3, viewport.dpr || 1));
