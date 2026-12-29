@@ -4,7 +4,14 @@ import {
 import "../src/styles.css";
 import "../src/atelier.css";
 import "../src/ui/map-studio.css";
+import "../src/ui/call-offers.css";
+import "../src/ui/call-layout.css";
+import { mountCallLayout } from "../src/ui/call-layout";
+import { compactOffice } from "../src/office-viewport";
 import { openFloors } from "../src/studio/floor-dialog";
+import { blankOffice } from "../src/studio/floor-edits";
+import { openFurniture } from "../src/studio/furniture-dialog";
+import { studioFixture } from "./studio.fixture";
 import { mountGameOverlay } from "../src/ui/games";
 import { Store } from "../src/ui/state";
 
@@ -39,6 +46,172 @@ function floors() {
   return () => ({
     added, declined, unexpected, ...(proposal && { proposal }), unchanged: JSON.stringify(plan) === original,
   });
+}
+
+function furnitureLayers() {
+  const plan = blankOffice("layers", "Workshop", { name: "Ground", width: 12, height: 8 });
+  const rug = (x: number) => ({ kind: "rug" as const, x, y: 2, w: 1, h: 1, solid: false });
+  plan.floors[0].furniture.push(rug(2), rug(2), rug(7));
+  return studioFixture(plan);
+}
+
+function furniture() {
+  const shell = document.createElement("dialog");
+  shell.className = "ms-shell";
+  document.body.append(shell);
+  shell.showModal();
+  const plan = blankOffice("library", "Workshop", { name: "Ground", width: 7, height: 5 });
+  let actions = 0;
+  const unexpected = () => { actions++; };
+  openFurniture(shell, plan, plan.floors[0], { x: 1, y: 1 }, { accept: unexpected, aim: unexpected });
+  return () => actions;
+}
+
+// Use real placement styles and inert, fixed-size panel contents.
+function callBounds() {
+  const surface = document.createElement("div");
+  surface.className = "call-surfaces";
+  document.body.append(surface);
+  return () => {
+    const inbox = document.createElement("div");
+    inbox.className = "call-invitations";
+    const card = document.createElement("div");
+    card.style.height = "139px";
+    inbox.append(card);
+    const dock = document.createElement("div");
+    dock.className = "call-root";
+    const panel = document.createElement("div");
+    panel.style.cssText = "width: 300px; height: 120px";
+    dock.append(panel);
+    surface.replaceChildren(dock, inbox);
+
+    // Each style write and geometry read must happen in the same frame.
+    function size(width: number, height: number) {
+      inbox.style.setProperty("--offer-width", width + "px");
+      inbox.style.setProperty("--inbox-height", height + "px");
+      const rect = inbox.getBoundingClientRect();
+      return [rect.width, rect.height, inbox.scrollHeight];
+    }
+    function place(x: number, y: number) {
+      dock.style.setProperty("--panel-x", x + "px");
+      dock.style.setProperty("--panel-y", y + "px");
+      const rect = dock.getBoundingClientRect();
+      return [rect.left, rect.top];
+    }
+    const origin = dock.getBoundingClientRect();
+    const start = inbox.getBoundingClientRect();
+    const moved = place(100, 40);
+    const restored = place(0, 0);
+    const limited = size(304, 59);
+    const short = size(480, 420);
+    inbox.append(card.cloneNode(), card.cloneNode());
+    const multiple = size(480, 420);
+    inbox.replaceChildren();
+    return {
+      origin: [origin.left, origin.top], moved, restored,
+      natural: [start.width, start.height], limited, short, multiple, empty: size(304, 59),
+    };
+  };
+}
+
+// Exercise the placement controller and CSS with inert controls. There is no
+// call session, device, media element or signaling in this fixture.
+function callDock() {
+  const hud = document.createElement("div");
+  hud.id = "hud-root";
+  hud.classList.toggle("compact-office", compactOffice(innerWidth, innerHeight));
+  document.body.append(hud);
+  const dock = document.createElement("div");
+  dock.className = "call-root";
+  dock.innerHTML = `
+    <div class="call-panel">
+      <div class="call-panel-header">Video call · 2 people</div>
+      <div class="call-tiles is-1on1"></div>
+      <div class="call-controls">
+        <button class="call-btn call-btn-mic">🎤 Mute</button>
+        <button class="call-btn call-btn-cam">📹 Camera on</button>
+        <button class="call-btn call-btn-hangup">✖ Leave</button>
+      </div>
+      <div class="call-resize-handle"></div>
+    </div>`;
+  const pressed: string[] = [];
+  dock.querySelectorAll("button").forEach(button => {
+    button.onclick = () => pressed.push(button.textContent ?? "");
+  });
+  const inbox = document.createElement("section");
+  inbox.className = "call-invitations";
+  mountCallLayout(hud, dock, inbox).schedule();
+  return () => pressed;
+}
+
+// Inert one-to-one dock. Never request a video source or a session.
+function previewCaption() {
+  const hud = document.body.appendChild(document.createElement("div"));
+  hud.id = "hud-root";
+  const dock = document.createElement("div");
+  dock.className = "call-root";
+  dock.innerHTML = `
+    <div class="call-panel">
+      <div class="call-panel-header">
+        <div class="call-panel-header-left">
+          <div class="call-panel-title"><span>Video call · 2 people</span></div>
+          <div class="call-pending">Ringing Ashleigh Morgan…</div>
+        </div>
+        <div class="call-panel-header-actions">
+          <button class="call-panel-tool-btn">A</button>
+          <button class="call-panel-tool-btn">B</button>
+        </div>
+      </div>
+      <div class="call-tiles is-1on1">
+        <div class="call-tile">
+          <span class="call-tile-name">Ashleigh Morgan with a very long name</span>
+        </div>
+        <div class="call-tile call-tile-self">
+          <div class="call-video-fallback" hidden></div>
+          <span class="call-tile-name">You</span>
+        </div>
+      </div>
+    </div>`;
+  const inbox = document.createElement("section");
+  inbox.className = "call-invitations";
+  const layout = mountCallLayout(hud, dock, inbox);
+  layout.schedule();
+  const get = (selector: string) => dock.querySelector<HTMLElement>(selector)!;
+  const grid = get(".call-tiles"), tile = get(".call-tile-self");
+  const header = get(".call-panel-header"), caption = get(".call-tile-self .call-tile-name");
+  const remote = get(".call-tile:not(.call-tile-self) .call-tile-name");
+  const text = (element: HTMLElement) => {
+    const range = document.createRange();
+    range.selectNodeContents(element);
+    return range.getBoundingClientRect();
+  };
+  const inside = (r: DOMRect, outer: DOMRect) =>
+    r.left >= outer.left && r.right <= outer.right && r.top >= outer.top && r.bottom <= outer.bottom;
+  return async (height: number, hidden: boolean) => {
+    grid.style.height = height + "px";
+    tile.hidden = hidden;
+    const initial = dock.getBoundingClientRect();
+    layout.schedule();
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    const box = caption.getBoundingClientRect();
+    const picture = tile.getBoundingClientRect();
+    const strip = grid.getBoundingClientRect();
+    const style = getComputedStyle(caption);
+    const moved = header.contains(caption);
+    const bounds = (moved ? header : grid).getBoundingClientRect();
+    const toggle = get("button").getBoundingClientRect();
+    return {
+      moved, visible: box.width > 0,
+      clear: inside(box, bounds) && inside(text(caption), box) && remote.getBoundingClientRect().right < picture.left &&
+        (!moved || (box.left > text(get(".call-panel-title")).right && box.right < toggle.left - 4)),
+      stable: dock.getBoundingClientRect().height === initial.height && strip.height === height,
+      inset: height < 35 || height >= 94 || strip.bottom - picture.bottom === 12,
+      one: dock.querySelectorAll(".call-tile-name").length === 2 && caption.textContent === "You" &&
+        (moved ? !!caption.id && tile.getAttribute("aria-owns") === caption.id :
+          tile.contains(caption) && !tile.hasAttribute("aria-owns")),
+      font: style.fontSize, ink: style.color, plate: style.backgroundColor,
+    };
+  };
 }
 
 function showGame(game: ActiveGame) {
@@ -76,6 +249,18 @@ function pool(): ActiveGame {
   };
 }
 
+function pong(): ActiveGame {
+  // Same names on purpose. The local seat is on the right.
+  const name = "W".repeat(24);
+  return {
+    id: "lounge:ping-pong", type: "ping-pong", status: "playing", turnId: 4,
+    player1: { sessionId: "p2", avatarId: "ruby", name },
+    player2: { sessionId: "p1", avatarId: "sapphire", name },
+    score1: 2, score2: 1, winnerSessionId: null,
+    state: { ballX: 300, ballY: 200, paddle1Y: 100, paddle2Y: 260, serveIn: 700 },
+  };
+}
+
 function ticTacToe(): ActiveGame {
   return {
     id: "lounge:tic-tac-toe", type: "tic-tac-toe", status: "playing", turnId: 5,
@@ -87,5 +272,11 @@ function ticTacToe(): ActiveGame {
 }
 
 const result = location.hash === "#pool" ? showGame(pool())
+  : location.hash === "#call-bounds" ? callBounds()
+  : location.hash === "#furniture" ? furniture()
+  : location.hash === "#furniture-layers" ? furnitureLayers()
+  : location.hash === "#call-dock" ? callDock()
+  : location.hash === "#preview" ? previewCaption()
+  : location.hash === "#pong" ? showGame(pong())
   : location.hash === "#tic-tac-toe" ? showGame(ticTacToe()) : floors();
 Object.assign(window, { result });
