@@ -132,7 +132,10 @@ export function openRooms(
       position.hidden = offset.disabled = options.door === "open";
       offset.max = String(Math.max(1, (horizontal ? options.w : options.h) - 2));
       department.hidden = team.disabled = kind !== "team";
-      description.textContent = note(ROOMS[kind].type);
+      description.textContent = kind === "canteen"
+        ? (options.furnished ? "Two tables and eight chairs. " : "Dining area. ") +
+          "Coffee and tea breaks need the exact name “" + EVENT_AREA.COFFEE_BREAK + "”."
+        : note(ROOMS[kind].type);
       size.textContent = "Check the size and door";
       sample.hidden = true;
       const layout = roomLayout(options);

@@ -155,6 +155,14 @@ Everything below is **built and working today** in the zero-config dev experienc
   **Reposition**. Choose **Keep position** to return to the last legal spot
   before placing a new one. Pull back from the cue ball and release to shoot.
   An invalid placement or interrupted drag leaves your turn open for another try.
+- **Pocket Puzzle Book** offers six untimed, solo picture puzzles. Step into
+  a Lounge away from a game prompt and choose **Puzzle book · Solo, local**.
+  The numbers give the lengths of filled runs in each row and column. Leave
+  at least one empty square between runs. Tap a square or use the arrow keys
+  and **Space** or **Enter**. Only the filled squares count toward a solution.
+  You can switch pages or close and reopen the book during the same visit.
+  Leaving the area or yielding to a station, meeting or call clears the pages.
+  Edits stay on this device and do not reset your Away timer.
 
 ### Identity, attendance & ops
 
@@ -605,6 +613,10 @@ spacing tests both transitions while the dock stays the same size.
 The call layout check uses inert buttons and the real positioning code. It checks
 the Leave outline, all three buttons and a separate drag on the resize
 handle. It does not create a call or request a device.
+The pending invitation check enlarges the type inside a fixed video dock.
+It checks the full list, the count, the shorter “2 ringing” label and the
+Names button when even one line would clip. It opens and scrolls the list,
+then verifies that more space restores the names and removes the scroll stop.
 
 The compact check dismisses the walking warning and holds a press on Chat
 while a long invitation arrives. It checks that Chat, Map, the eye and Settings
