@@ -81,6 +81,11 @@
 .call-surfaces:is(.is-stacked, .controls-only) button:focus-visible {
   outline-offset: -3px;
 }
+/* Placement reads these bounds in the same frame. Even the tiny global
+   reduced-motion duration can leave WebKit measuring the last size or position. */
+.call-surfaces > :is(.call-root, .call-invitations) {
+  transition-property: none;
+}
 .call-surfaces > .call-invitations {
   width: min(390px, var(--offer-width, 100%));
   max-height: min(380px, var(--inbox-height, 100%));
@@ -104,6 +109,16 @@
 .call-surfaces .call-panel-header,
 .call-surfaces .call-controls { flex: none; }
 .call-surfaces .call-tiles { min-height: 0; }
+/* WebKit can center a taller 4:3 picture inside a clipped dock. Anchor
+   the remote name to the visible grid without changing the video crop. */
+.call-panel:not(.is-theater) .call-tiles.is-1on1:not(.is-audio) .call-tile:not(.call-tile-self) {
+  position: static;
+}
+.call-panel:not(.is-theater) .call-tiles.is-1on1:not(.is-audio):has(.call-tile-self:not([hidden]))
+  .call-tile:not(.call-tile-self) .call-tile-name {
+  /* Leave room for the 104px preview, its inset and the caption gap. */
+  max-width: calc(100% - 132px);
+}
 .call-surfaces .call-tile[hidden],
 .call-surfaces .is-theater .call-resize-handle { display: none; }
 .call-surfaces .call-controls { position: sticky; bottom: 0; }
@@ -126,23 +141,25 @@
 .call-surfaces:not(.is-stacked, .controls-only) .call-panel:not(.is-theater) {
   --ring-space: calc(2 * var(--call-focus-line));
   --grip-edge: calc(var(--grip-inset) + var(--grip-size) + var(--ring-space) + 1px);
-
-  @container (min-width: 320px) {
-    & .call-controls {
-      --reserve: max(0px, var(--grip-edge) - var(--call-pad-x));
-      padding-right: var(--reserve);
-      /* Borrow only the left padding outside the first button's ring. */
-      margin-left: max(calc(-1 * var(--reserve)), calc(var(--ring-space) - var(--call-pad-x)));
-    }
+}
+@container (min-width: 320px) {
+  .call-surfaces:not(.is-stacked, .controls-only) .call-panel:not(.is-theater) .call-controls {
+    --reserve: max(0px, var(--grip-edge) - var(--call-pad-x));
+    padding-right: var(--reserve);
+    /* Borrow only the left padding outside the first button's ring. */
+    margin-left: max(calc(-1 * var(--reserve)), calc(var(--ring-space) - var(--call-pad-x)));
   }
-  @container (width < 320px) {
+}
+@container (width < 320px) {
+  .call-surfaces:not(.is-stacked, .controls-only) .call-panel:not(.is-theater) {
     /* Move 13px of existing whitespace to the bottom edge. Keep the
        320px dock's buttons and short video strip at their full size. */
     padding-top: 7px;
     padding-bottom: var(--grip-edge);
     row-gap: 5px;
-
-    & .call-controls { margin-top: 0; }
+  }
+  .call-surfaces:not(.is-stacked, .controls-only) .call-panel:not(.is-theater) .call-controls {
+    margin-top: 0;
   }
 }
 
