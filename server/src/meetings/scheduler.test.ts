@@ -8,8 +8,8 @@ const now = 1_000_000;
 const organizer = { sub: "me", email: "Me@example.invalid" };
 const selected = { title: "Sync", recipientMode: "selected", participantIds: ["person"] };
 
-function setup() {
-  const office = new MockCalendarAdapter();
+function setup(clock?: () => number) {
+  const office = new MockCalendarAdapter(clock);
   const create = vi.spyOn(office, "createMeeting");
   const google = vi.fn(async (input: Omit<GoogleCreateMeetingInput, "resolveAttendeeEmails"> & {
     attendeeEmails: readonly string[];
@@ -44,6 +44,44 @@ function setup() {
 }
 
 describe("meeting audience", () => {
+  it("keeps the same active invitation and Meet link when the provider returns before the end", async () => {
+    let time = now;
+    const { scheduler, google, office } = setup(() => time);
+    google.mockImplementationOnce(async input => {
+      time = input.endTime - 1;
+      return { ...input, id: "external", participantIds: [], meetLink: "https://test.invalid/meeting" };
+    });
+    const result = await scheduler.schedule({ ...selected, durationMinutes: 1 }, organizer, now);
+    expect(result.meeting.id).toBe("external");
+    const local = office.getCurrentMeeting("person", time);
+    expect(local).toMatchObject({ startTime: now, endTime: time + 1, meetLink: result.meeting.meetLink });
+    expect(office.getCurrentMeeting("me", time)).toBe(local);
+    office.expire(time + 1);
+    expect(office.getCurrentMeeting("person", time)).toBeNull();
+  });
+
+  it.each(["created", "unconfirmed"] as const)(
+    "returns the original %s receipt without keeping an already-ended meeting after an external wait",
+    async status => {
+      let time = now;
+      const { scheduler, google, create, office } = setup(() => time);
+      google.mockImplementationOnce(async input => {
+        time = input.endTime;
+        if (status === "unconfirmed") throw new Error("lost response");
+        return { ...input, id: "external", participantIds: [], meetLink: "https://test.invalid/meeting" };
+      });
+      const result = await scheduler.schedule({ ...selected, durationMinutes: 1 }, organizer, now);
+      expect(google).toHaveBeenCalledOnce();
+      expect(create).toHaveBeenCalledOnce();
+      expect(result.calendar?.status).toBe(status);
+      expect(result.source).toBe(status === "created" ? "google" : "mock");
+      expect(result.meeting).toMatchObject({
+        title: "Sync", startTime: now, endTime: now + 60_000, participantIds: ["person", "me"],
+      });
+      expect(office.activeMeetings(now)).toEqual([]);
+    },
+  );
+
   it("preserves legacy semantics and exact opaque identity while deduplicating", () => {
     for (const ids of [undefined, []]) expect(recipients(ids, undefined, "me").participantIds).toEqual([]);
     const ids = ["SSO:A", "SSO:A", "sso:a", " sso:a ", "é", "__proto__"];

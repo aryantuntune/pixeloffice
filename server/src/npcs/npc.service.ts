@@ -17,7 +17,12 @@
 // ---------------------------------------------------------------------------
 
 import {
+  ambientRoute,
+  EVENT_AREA,
+  isWalkable,
   PresenceState,
+  type TilePos,
+  type Area,
   type AvatarId,
   type Department,
   type Direction,
@@ -26,7 +31,6 @@ import {
   type PresenceSource,
   type SocialEvent,
 } from "@pixeloffice/shared";
-import { isWalkable } from "@pixeloffice/shared";
 
 /** A tiny, fast, fully-deterministic PRNG (mulberry32). Returns [0, 1). */
 export function mulberry32(seed: number): () => number {
@@ -46,7 +50,8 @@ export type NpcBehavior =
   | "WANDERING"
   | "COFFEE"
   | "AT_EVENT"
-  | "RETURNING";
+  | "RETURNING"
+  | "WAITING_TO_RETURN";
 
 /** A live NPC record. Coordinates are TILE coordinates. */
 export interface NpcRecord {
@@ -60,12 +65,12 @@ export interface NpcRecord {
   dir: Direction;
   presence: PresenceState;
   source: PresenceSource;
-  homeSeat: { x: number; y: number };
+  homeSeat: TilePos;
   behavior: NpcBehavior;
-  /** Tile path the NPC is currently walking (consumed one step per tick-step). */
-  path: Array<{ x: number; y: number }>;
+  /** Stack of remaining steps. The next tile is at the end. */
+  path: TilePos[];
   /** Final destination tile of the active trip (coffee/event/return target). */
-  target: { x: number; y: number } | null;
+  target: TilePos | null;
   /** ms timestamp after which the current behavior may transition. */
   nextDecisionAt: number;
   /** When AT_EVENT, the event being attended (so we leave when it ends). */
@@ -133,9 +138,6 @@ export class NpcService {
   private readonly rng: () => number;
   private readonly count: number;
   private readonly npcs = new Map<string, NpcRecord>();
-  /** Pre-resolved walkable coffee/lounge destination tiles (chat + trips). */
-  private readonly coffeeTiles: Array<{ x: number; y: number }>;
-  private readonly loungeTiles: Array<{ x: number; y: number }>;
   /** Last time ANY NPC emitted a canned chat line (rarity cap across all). */
   private lastChatAt = -Infinity;
 
@@ -148,8 +150,6 @@ export class NpcService {
     this.map = map;
     this.rng = rng;
     this.count = clampCount(count);
-    this.coffeeTiles = walkableAnchorsOrArea(map, "Coffee Area");
-    this.loungeTiles = walkableAnchorsOrArea(map, "Lounge");
   }
 
   /** Read-only snapshot of NPC sessionIds (for the room's NPC guards). */
@@ -245,82 +245,80 @@ export class NpcService {
     targetEvent: SocialEvent | null,
     effects: NpcEffect[],
   ): void {
-    // If attending an event that has ended, head back to the desk.
-    if (npc.behavior === "AT_EVENT" && (!npc.eventId || !activeById.has(npc.eventId))) {
-      this.beginReturn(npc, nowMs);
+    // A reservation is valid only while the same event and destination exist.
+    // This also retires a trip that is still on the way when the event ends.
+    if (npc.behavior === "AT_EVENT" || npc.behavior === "COFFEE") {
+      const venue = npc.behavior === "COFFEE"
+        ? EVENT_AREA.COFFEE_BREAK
+        : npc.eventId && activeById.get(npc.eventId)?.areaName;
+      if (!venue || !npc.target || !inArea(this.map, venue, npc.target.x, npc.target.y) ||
+          !isWalkable(this.map, npc.target.x, npc.target.y)) {
+        this.beginReturn(npc, nowMs, effects);
+      }
     }
 
     switch (npc.behavior) {
       case "AT_DESK": {
         this.maybeFlipDesk(npc, nowMs, effects);
         if (nowMs < npc.nextDecisionAt) return;
-        // Decision time: maybe join an event, else coffee, else a short wander.
         if (targetEvent && this.countAttendees() < 2 && this.chance(0.5)) {
-          this.beginEventTrip(npc, targetEvent);
-        } else if (this.chance(COFFEE_CHANCE) && this.coffeeTiles.length > 0) {
-          this.beginCoffeeTrip(npc);
+          const tiles = walkableAnchorsOrArea(this.map, targetEvent.areaName);
+          if (tiles.length) this.startTrip(npc, "AT_EVENT", this.pick(tiles), targetEvent.id);
+        } else if (this.chance(COFFEE_CHANCE)) {
+          const tiles = walkableAnchorsOrArea(this.map, EVENT_AREA.COFFEE_BREAK);
+          if (tiles.length) this.startTrip(npc, "COFFEE", this.pick(tiles));
         } else {
-          this.beginWander(npc);
+          const steps = Math.round(this.randRange(WANDER_STEPS_MIN, WANDER_STEPS_MAX));
+          this.startTrip(npc, "WANDERING", this.randomWalkableNear(npc.x, npc.y, steps));
         }
-        // Re-schedule the next decision regardless of branch.
+        // A missing venue or an unreachable target also waits for a new decision.
         npc.nextDecisionAt = nowMs + this.randRange(WANDER_MIN_MS, WANDER_MAX_MS);
         return;
       }
 
       case "WANDERING": {
-        const done = this.walkSteps(npc, effects);
-        if (done) {
-          // Arrived (or stuck): go back to the desk.
-          this.beginReturn(npc, nowMs);
-        }
+        if (this.walkSteps(npc, effects) !== "moving") this.beginReturn(npc, nowMs, effects);
         return;
       }
 
-      case "COFFEE": {
-        if (npc.path.length > 0) {
-          const arrived = this.walkSteps(npc, effects);
-          if (arrived) {
-            // Reached the coffee spot: BREAK + linger, maybe chat.
-            this.setPresence(npc, PresenceState.BREAK, "SYSTEM", effects);
-            npc.nextDecisionAt = nowMs + COFFEE_LINGER_MS;
-            this.maybeChat(npc, nowMs, effects);
-          }
-          return;
-        }
-        // Lingering: chat occasionally, then return when the timer expires.
-        this.maybeChat(npc, nowMs, effects);
-        if (nowMs >= npc.nextDecisionAt) {
-          this.beginReturn(npc, nowMs);
-        }
-        return;
-      }
-
+      case "COFFEE":
       case "AT_EVENT": {
-        if (npc.path.length > 0) {
-          const arrived = this.walkSteps(npc, effects);
-          if (arrived) {
-            this.setPresence(npc, PresenceState.BREAK, "SYSTEM", effects);
-            this.maybeChat(npc, nowMs, effects);
-          }
+        const result = this.walkSteps(npc, effects);
+        if (result === "moving") return;
+        if (result === "blocked") {
+          this.beginReturn(npc, nowMs, effects);
           return;
         }
-        // Idle at the event; chat occasionally. We leave when it ends (handled
-        // at the top of advance()).
+        // Only a confirmed arrival (including a valid zero-step trip) can
+        // start a break. A coffee linger is timed from this tick.
+        if (npc.presence !== PresenceState.BREAK) {
+          this.setPresence(npc, PresenceState.BREAK, "SYSTEM", effects);
+          if (npc.behavior === "COFFEE") npc.nextDecisionAt = nowMs + COFFEE_LINGER_MS;
+        }
         this.maybeChat(npc, nowMs, effects);
+        if (npc.behavior === "COFFEE" && nowMs >= npc.nextDecisionAt) {
+          this.beginReturn(npc, nowMs, effects);
+        }
+        return;
+      }
+
+      case "WAITING_TO_RETURN": {
+        if (nowMs >= npc.nextDecisionAt) this.beginReturn(npc, nowMs, effects);
         return;
       }
 
       case "RETURNING": {
-        const done = this.walkSteps(npc, effects);
-        if (done) {
-          npc.behavior = "AT_DESK";
-          npc.target = null;
-          npc.eventId = null;
-          // Back at the desk: resolve presence to AVAILABLE (or its desk mode).
-          this.setPresence(npc, PresenceState.AVAILABLE, "SYSTEM", effects);
-          npc.nextDecisionAt = nowMs + this.randRange(WANDER_MIN_MS, WANDER_MAX_MS);
-          npc.nextDeskFlipAt = nowMs + this.randRange(DESK_FLIP_MIN_MS, DESK_FLIP_MAX_MS);
+        const result = this.walkSteps(npc, effects);
+        if (result === "moving") return;
+        if (result === "blocked" || npc.x !== npc.homeSeat.x || npc.y !== npc.homeSeat.y) {
+          this.waitToReturn(npc, nowMs);
+          return;
         }
+        npc.behavior = "AT_DESK";
+        npc.target = null;
+        this.setPresence(npc, PresenceState.AVAILABLE, "SYSTEM", effects);
+        npc.nextDecisionAt = nowMs + this.randRange(WANDER_MIN_MS, WANDER_MAX_MS);
+        npc.nextDeskFlipAt = nowMs + this.randRange(DESK_FLIP_MIN_MS, DESK_FLIP_MAX_MS);
         return;
       }
     }
@@ -338,64 +336,61 @@ export class NpcService {
     npc.nextDeskFlipAt = nowMs + this.randRange(DESK_FLIP_MIN_MS, DESK_FLIP_MAX_MS);
   }
 
-  private beginWander(npc: NpcRecord): void {
-    const steps = Math.round(this.randRange(WANDER_STEPS_MIN, WANDER_STEPS_MAX));
-    const dest = this.randomWalkableNear(npc.x, npc.y, steps);
-    npc.behavior = "WANDERING";
-    npc.target = dest;
-    npc.path = this.pathTo(npc.x, npc.y, dest);
+  /** Commit only a complete trip. A failed plan never takes an event slot. */
+  private startTrip(
+    npc: NpcRecord, behavior: "WANDERING" | "COFFEE" | "AT_EVENT" | "RETURNING",
+    target: TilePos, eventId: string | null = null,
+  ): boolean {
+    const path = ambientRoute(this.map, npc, target);
+    if (!path) return false;
+    npc.behavior = behavior;
+    npc.eventId = eventId;
+    npc.target = { ...target };
+    npc.path = path;
+    return true;
   }
 
-  private beginCoffeeTrip(npc: NpcRecord): void {
-    const dest = this.pick(this.coffeeTiles);
-    npc.behavior = "COFFEE";
-    npc.target = dest;
-    npc.path = this.pathTo(npc.x, npc.y, dest);
+  private beginReturn(npc: NpcRecord, nowMs: number, effects: NpcEffect[]): void {
+    if (this.startTrip(npc, "RETURNING", npc.homeSeat)) return;
+    if (npc.path.length) this.stop(npc, effects);
+    this.waitToReturn(npc, nowMs);
   }
 
-  private beginEventTrip(npc: NpcRecord, event: SocialEvent): void {
-    const tiles = walkableAnchorsOrArea(this.map, event.areaName);
-    const dest = tiles.length > 0 ? this.pick(tiles) : { x: npc.x, y: npc.y };
-    npc.behavior = "AT_EVENT";
-    npc.eventId = event.id;
-    npc.target = dest;
-    npc.path = this.pathTo(npc.x, npc.y, dest);
-  }
-
-  private beginReturn(npc: NpcRecord, _nowMs: number): void {
-    npc.behavior = "RETURNING";
+  /** No desk transitions while stranded. Never search for a way home every tick. */
+  private waitToReturn(npc: NpcRecord, nowMs: number): void {
+    npc.behavior = "WAITING_TO_RETURN";
     npc.eventId = null;
-    npc.target = { ...npc.homeSeat };
-    npc.path = this.pathTo(npc.x, npc.y, npc.homeSeat);
+    npc.target = null;
+    npc.path = [];
+    npc.nextDecisionAt = nowMs + WANDER_MIN_MS;
   }
 
-  /**
-   * Consume up to STEPS_PER_TICK path tiles, emitting a move effect per tile so
-   * movement looks natural across the 3s tick. Returns true when the path is
-   * exhausted (arrival or no path). Each step is guaranteed walkable + adjacent.
-   */
-  private walkSteps(npc: NpcRecord, effects: NpcEffect[]): boolean {
-    if (npc.path.length === 0) return true;
-    let stepped = false;
-    for (let i = 0; i < STEPS_PER_TICK && npc.path.length > 0; i++) {
-      const next = npc.path.shift()!;
-      // Defensive: never walk onto a non-walkable tile (map is the authority).
-      if (!isWalkable(this.map, next.x, next.y)) {
-        npc.path = [];
-        break;
+  private stop(npc: NpcRecord, effects: NpcEffect[]): void {
+    npc.path = [];
+    effects.push({ kind: "move", sessionId: npc.sessionId, x: npc.x, y: npc.y, dir: npc.dir, moving: false });
+  }
+
+  private walkSteps(npc: NpcRecord, effects: NpcEffect[]): "moving" | "blocked" | "arrived" {
+    const target = npc.target;
+    if (!target || !isWalkable(this.map, target.x, target.y)) {
+      this.stop(npc, effects);
+      return "blocked";
+    }
+    for (let i = 0; i < STEPS_PER_TICK && npc.path.length; i++) {
+      const next = npc.path.pop()!;
+      const dir = stepDir(npc.x, npc.y, next.x, next.y);
+      if (!dir || !isWalkable(this.map, next.x, next.y)) {
+        this.stop(npc, effects);
+        return "blocked";
       }
-      npc.dir = stepDir(npc.x, npc.y, next.x, next.y) ?? npc.dir;
+      npc.dir = dir;
       npc.x = next.x;
       npc.y = next.y;
-      stepped = true;
       const moving = npc.path.length > 0;
-      effects.push({ kind: "move", sessionId: npc.sessionId, x: npc.x, y: npc.y, dir: npc.dir, moving });
+      effects.push({ kind: "move", sessionId: npc.sessionId, x: npc.x, y: npc.y, dir, moving });
     }
-    // Emit a final "stopped" frame when we just arrived this tick.
-    if (stepped && npc.path.length === 0) {
-      effects.push({ kind: "move", sessionId: npc.sessionId, x: npc.x, y: npc.y, dir: npc.dir, moving: false });
-    }
-    return npc.path.length === 0;
+    if (npc.path.length) return "moving";
+    return npc.x === target.x && npc.y === target.y ? "arrived" : "blocked";
   }
 
   // -------------------------------------------------------------------------
@@ -412,7 +407,7 @@ export class NpcService {
   }
 
   private inSocialArea(x: number, y: number): boolean {
-    return inArea(this.map, "Coffee Area", x, y) || inArea(this.map, "Lounge", x, y);
+    return inArea(this.map, EVENT_AREA.COFFEE_BREAK, x, y) || inArea(this.map, EVENT_AREA.TEAM_GATHERING, x, y);
   }
 
   // -------------------------------------------------------------------------
@@ -436,61 +431,6 @@ export class NpcService {
   // -------------------------------------------------------------------------
   // Pathing + RNG helpers
   // -------------------------------------------------------------------------
-
-  /**
-   * Greedy step path from (sx,sy) to (tx,ty): repeatedly step one tile toward
-   * the target along whichever axis reduces distance and is walkable. Returns a
-   * list of intermediate tiles (excluding the start). Bounded so a blocked
-   * target never loops forever; the NPC simply walks as far as it can.
-   */
-  private pathTo(
-    sx: number,
-    sy: number,
-    target: { x: number; y: number },
-  ): Array<{ x: number; y: number }> {
-    const path: Array<{ x: number; y: number }> = [];
-    let cx = sx;
-    let cy = sy;
-    const maxSteps = this.map.width + this.map.height;
-    const seen = new Set<string>([`${cx},${cy}`]);
-    for (let i = 0; i < maxSteps; i++) {
-      if (cx === target.x && cy === target.y) break;
-      const dx = Math.sign(target.x - cx);
-      const dy = Math.sign(target.y - cy);
-      // Prefer the axis with the greater remaining distance, then try the other,
-      // then any walkable orthogonal neighbor (so we can step around furniture).
-      const horizFirst = Math.abs(target.x - cx) >= Math.abs(target.y - cy);
-      const candidates: Array<{ x: number; y: number }> = [];
-      if (horizFirst) {
-        if (dx !== 0) candidates.push({ x: cx + dx, y: cy });
-        if (dy !== 0) candidates.push({ x: cx, y: cy + dy });
-      } else {
-        if (dy !== 0) candidates.push({ x: cx, y: cy + dy });
-        if (dx !== 0) candidates.push({ x: cx + dx, y: cy });
-      }
-      // Detour neighbors (unstick from furniture) in a deterministic order.
-      candidates.push(
-        { x: cx + 1, y: cy },
-        { x: cx - 1, y: cy },
-        { x: cx, y: cy + 1 },
-        { x: cx, y: cy - 1 },
-      );
-      let advanced = false;
-      for (const c of candidates) {
-        const key = `${c.x},${c.y}`;
-        if (seen.has(key)) continue;
-        if (!isWalkable(this.map, c.x, c.y)) continue;
-        cx = c.x;
-        cy = c.y;
-        seen.add(key);
-        path.push({ x: cx, y: cy });
-        advanced = true;
-        break;
-      }
-      if (!advanced) break; // fully boxed in
-    }
-    return path;
-  }
 
   /** A walkable tile reached by `steps` greedy random walkable steps from start. */
   private randomWalkableNear(sx: number, sy: number, steps: number): { x: number; y: number } {
@@ -578,12 +518,12 @@ function clampCount(count: number): number {
 }
 
 /** Walkable anchor tiles for an area, falling back to scanning the area rect. */
-function walkableAnchorsOrArea(map: OfficeMap, areaName: string): Array<{ x: number; y: number }> {
-  const anchors = (Object.hasOwn(map.anchors, areaName) ? map.anchors[areaName] : []).filter((a) => isWalkable(map, a.x, a.y));
-  if (anchors.length > 0) return anchors.map((a) => ({ x: a.x, y: a.y }));
+function walkableAnchorsOrArea(map: OfficeMap, areaName: string): TilePos[] {
   const area = map.areas.find((a) => a.name === areaName);
-  const out: Array<{ x: number; y: number }> = [];
-  if (!area) return out;
+  if (!area) return [];
+  const anchors = Object.hasOwn(map.anchors, areaName) ? map.anchors[areaName] : [];
+  const out = anchors.filter(({ x, y }) => inside(area, x, y) && isWalkable(map, x, y));
+  if (out.length) return out;
   for (let y = area.y; y < area.y + area.h; y++) {
     for (let x = area.x; x < area.x + area.w; x++) {
       if (isWalkable(map, x, y)) out.push({ x, y });
@@ -594,11 +534,15 @@ function walkableAnchorsOrArea(map: OfficeMap, areaName: string): Array<{ x: num
 
 function inArea(map: OfficeMap, areaName: string, x: number, y: number): boolean {
   const area = map.areas.find((a) => a.name === areaName);
-  if (!area) return false;
+  return !!area && inside(area, x, y);
+}
+
+function inside(area: Area, x: number, y: number): boolean {
   return x >= area.x && x < area.x + area.w && y >= area.y && y < area.y + area.h;
 }
 
 function stepDir(fromX: number, fromY: number, toX: number, toY: number): Direction | null {
+  if (Math.abs(toX - fromX) + Math.abs(toY - fromY) !== 1) return null;
   if (toX > fromX) return "right";
   if (toX < fromX) return "left";
   if (toY > fromY) return "down";

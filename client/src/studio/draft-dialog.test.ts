@@ -52,7 +52,7 @@ function setup() {
   const session = new DraftSession(store);
   session.live(active);
   const publisher = new StudioPublisher(store, session);
-  const actions = { exportCopy: vi.fn(), published: vi.fn(), accept: vi.fn(), closed: vi.fn() };
+  const actions = { exportCopy: vi.fn().mockReturnValue("requested"), published: vi.fn(), accept: vi.fn(), closed: vi.fn() };
   const open = () => openDrafts(document.body, store, session, publisher, actions);
   return { store, session, actions, open };
 }
@@ -191,6 +191,86 @@ it.each(["Space", "pointer"])("ignores a %s press begun while busy even if it en
   if (down()) release();
   await idle();
   expect(store.overview).toHaveBeenCalledTimes(2);
+});
+
+it.each(["stay", "scroll", "leave"] as const)(
+  "respects a non-focusing pointer export during both catalogue reads (%s)", async choice => {
+    const { open, store, actions } = setup();
+    const list = deferred<StudioOverview>();
+    const versions = deferred<LayoutPublication[]>();
+    store.overview.mockReturnValueOnce(list.promise);
+    store.history.mockReturnValueOnce(versions.promise);
+    actions.exportCopy.mockReturnValue("preparation-failed");
+    open();
+    const dialog = document.querySelector("dialog")!;
+    const download = button("Export JSON");
+    // A WebKit button press can leave focus on the modal itself.
+    dialog.tabIndex = -1;
+    dialog.focus();
+    Object.defineProperty(download, "scrollIntoView", { value: vi.fn() });
+    download.click();
+    expect(document.activeElement).toBe(dialog);
+    expect(download.scrollIntoView).toHaveBeenCalledOnce();
+    list.release(overview);
+    await vi.waitFor(() => expect(store.history).toHaveBeenCalledOnce());
+    expect(download.scrollIntoView).toHaveBeenCalledTimes(2);
+    if (choice === "scroll") dialog.scrollTop = 41;
+    if (choice === "leave") button("Close").focus();
+    versions.release([version]);
+    await idle();
+    expect(download.scrollIntoView).toHaveBeenCalledTimes(choice === "stay" ? 3 : 2);
+    expect(document.activeElement).toBe(choice === "leave" ? button("Close") : dialog);
+    expect(document.querySelector(".ms-export-result")!.textContent).toContain("Couldn’t prepare");
+    expect(actions.exportCopy).toHaveBeenCalledOnce();
+    expect(store.save).not.toHaveBeenCalled();
+  },
+);
+
+it("keeps local export feedback distinct from an active catalogue read and its unrelated notice", async () => {
+  const { actions, store, open } = setup();
+  const list = deferred<StudioOverview>();
+  store.overview.mockReturnValueOnce(list.promise);
+  actions.exportCopy.mockReturnValueOnce("preparation-failed")
+    .mockReturnValueOnce("activation-uncertain").mockReturnValueOnce("requested");
+  const panel = open();
+  const download = button("Export JSON");
+  download.focus();
+  const pending = status();
+  expect(pending).toBeTruthy();
+  download.click();
+  const feedback = document.querySelector(".ms-export-result")!;
+  expect(feedback?.textContent).toContain("Couldn’t prepare");
+  expect(feedback.getAttribute("role")).toBe("status");
+  expect(status()).toBe(pending);
+  list.release(overview);
+  await idle();
+  expect(feedback.textContent).toContain("Couldn’t prepare");
+  expect(document.activeElement).toBe(download);
+  expect(actions.exportCopy).toHaveBeenCalledOnce();
+
+  store.overview.mockRejectedValueOnce(new Error("Cannot read drafts"));
+  button("Refresh list").click();
+  await idle();
+  const unrelated = document.querySelector('[role="alert"]')!;
+  expect(unrelated.textContent).toBe("Cannot read drafts");
+  download.click();
+  expect(feedback.textContent).toContain("Check your downloads");
+  expect(feedback.classList.contains("ms-alert")).toBe(true);
+  expect(download.dispatchEvent(new KeyboardEvent("keydown", {
+    key: "Enter", repeat: true, cancelable: true, bubbles: true,
+  }))).toBe(false);
+  expect(actions.exportCopy).toHaveBeenCalledTimes(2);
+  download.click();
+  expect(feedback.textContent).toBe("JSON download requested.");
+  expect(feedback.classList.contains("ms-alert")).toBe(false);
+  expect(unrelated.textContent).toBe("Cannot read drafts");
+  expect(document.activeElement).toBe(download);
+  expect(actions.closed).not.toHaveBeenCalled();
+  panel.close();
+  download.click();
+  expect(actions.exportCopy).toHaveBeenCalledTimes(3);
+  expect(store.save).not.toHaveBeenCalled();
+  expect(store.publish).not.toHaveBeenCalled();
 });
 
 it("keeps retry available after failure or an empty list and respects deliberate departure for Export", async () => {

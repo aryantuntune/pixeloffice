@@ -8,7 +8,10 @@
 // ---------------------------------------------------------------------------
 
 import { fitCompactMenu } from "./compact-viewport";
-import { bindHudMenu, bindTeamPanel } from "./hud-controls";
+import { hudRows } from "./hud-rows";
+import { createHudMenus, bindTeamPanel } from "./hud-controls";
+import { createTeamFind } from "./team-find";
+import { teamFocus } from "./team-focus";
 import {
   type ActiveGame,
   type MeetingInfo,
@@ -21,8 +24,10 @@ import {
   type RoomCallS2C,
 } from "@pixeloffice/shared";
 import { roomAudience, type CallSnapshot } from "../rtc/call-session";
-import { areaNameFor } from "../floor-display";
+import { areaNameFor, loungeAt } from "../floor-display";
+import { puzzleAction } from "./puzzle-action";
 import { eventDisplay } from "./event-display";
+import { deviceTimeLabels, isClockTime } from "./device-time";
 import type { Store, UiState } from "./state";
 import { mountGameOverlay, type GameOverlayHandle } from "./games";
 
@@ -87,16 +92,8 @@ function timeLeftLabel(endTime: number): string {
   return `${secs}s left`;
 }
 
-const TIME_FMT = new Intl.DateTimeFormat(undefined, {
-  hour: "numeric",
-  minute: "2-digit",
-});
-
-function timeLabel(epochMs: number): string {
-  return TIME_FMT.format(new Date(epochMs));
-}
-
 function durationLabel(startTime: number, endTime: number): string {
+  if (!isClockTime(startTime) || !isClockTime(endTime)) return "Unavailable";
   const mins = Math.max(1, Math.round((endTime - startTime) / 60000));
   if (mins < 60) return `${mins}m`;
   const h = Math.floor(mins / 60);
@@ -111,6 +108,10 @@ export interface HudCallbacks {
   onJoinMeeting(meeting: MeetingInfo): void;
   onLeaveMeeting(meetingId: string): void;
   onGameOpenChange?(open: boolean): void;
+  onPuzzleOpenChange?(open: boolean): void;
+  hasCallChoices?(): boolean;
+  onMenuOpenChange?(open: boolean): void;
+  onTeamFindFocus?(active: boolean): void;
   onLeaveGame(gameId: string): void;
   onGameInput(gameId: string, input: any, turnId?: number): void;
   /** Request a pool mode change without giving up the current seat. */
@@ -208,6 +209,7 @@ export function createHud(parent: HTMLElement, store: Store, cb: HudCallbacks): 
     floorMenu.style.left = Math.max(12 - anchor.left, shift) + "px";
     floorMenu.style.maxHeight = Math.min(420, Math.max(72, window.innerHeight - anchor.bottom - 20)) + "px";
   }
+  const bindHudMenu = createHudMenus(parent, cb.onMenuOpenChange);
   const floorControl = bindHudMenu(floorWidget, floorButton, floorMenu, fitFloorMenu);
   floorWidget.append(floorButton, floorMenu);
 
@@ -240,8 +242,7 @@ export function createHud(parent: HTMLElement, store: Store, cb: HudCallbacks): 
     dot.style.background = meta.color;
     item.append(dot, document.createTextNode(`${meta.label}`));
     item.addEventListener("click", () => {
-      statusControl.close(true);
-      cb.onSetStatus(s);
+      statusControl.choose(item, () => cb.onSetStatus(s));
     });
     statusMenu.appendChild(item);
   }
@@ -258,8 +259,7 @@ export function createHud(parent: HTMLElement, store: Store, cb: HudCallbacks): 
     editItem.className = "hud-status-item hud-status-edit";
     editItem.textContent = "Edit profile";
     editItem.addEventListener("click", () => {
-      statusControl.close(true);
-      cb.onEditSelfProfile?.();
+      statusControl.choose(editItem, () => cb.onEditSelfProfile?.());
     });
     statusMenu.appendChild(editItem);
   }
@@ -341,13 +341,17 @@ export function createHud(parent: HTMLElement, store: Store, cb: HudCallbacks): 
   const paused = document.createElement("span");
   paused.className = "hud-team-paused";
   paused.textContent = "Walking paused";
-  rosterTitle.append(rosterToggle, paused);
+  const find = createTeamFind(parent, () => showMatches(), cb.onTeamFindFocus);
+  rosterTitle.append(rosterToggle, find.toggle, paused);
   const rosterBody = document.createElement("div");
   rosterBody.className = "hud-panel-body";
   rosterBody.id = "team-people";
+  rosterBody.append(find.search);
   rosterToggle.setAttribute("aria-controls", rosterBody.id);
   rosterToggle.addEventListener("click", () => {
     rosterBody.hidden = !rosterBody.hidden;
+    find.toggle.hidden = rosterBody.hidden;
+    if (rosterBody.hidden) find.close(rosterToggle);
     rosterToggle.setAttribute("aria-expanded", String(!rosterBody.hidden));
   });
   rosterPanel.append(rosterTitle, rosterBody);
@@ -419,8 +423,16 @@ export function createHud(parent: HTMLElement, store: Store, cb: HudCallbacks): 
   sidebarToggle.type = "button";
   sidebarToggle.className = "hud-sidebar-toggle";
   sidebarToggle.textContent = "Team";
-  const team = bindTeamPanel(parent, sidebarToggle, sidebar);
-  topBar.append(location, statusWrap, sidebarToggle, invitation);
+  const team = bindTeamPanel(parent, sidebarToggle, sidebar, () => find.close(sidebarToggle));
+  const toolbar = document.createElement("div");
+  toolbar.className = "hud-toolbar";
+  // Keep both menus fixed even when Team needs the same scroller as
+  // the actions below it. The DOM and keyboard order never change.
+  const primary = document.createElement("div");
+  primary.className = "hud-primary";
+  primary.append(location, statusWrap);
+  toolbar.append(primary, sidebarToggle);
+  topBar.append(toolbar, invitation);
 
   // Showing an invitation or accepting an event can transfer focus to
   // Join, Leave or an external link before the user releases the key.
@@ -429,7 +441,8 @@ export function createHud(parent: HTMLElement, store: Store, cb: HudCallbacks): 
       if (event.repeat && (event.key === "Enter" || event.key === " ")) event.preventDefault();
     });
   }
-  layer.append(topBar, sidebar);
+  hudRows(parent).append(topBar);
+  layer.append(sidebar);
 
   // --- Rendering helpers ---------------------------------------------------
 
@@ -469,11 +482,15 @@ export function createHud(parent: HTMLElement, store: Store, cb: HudCallbacks): 
 
   let detailsMeeting: MeetingInfo | null | undefined;
   let detailsBuilding: UiState["building"] | undefined;
+  let detailsStart: string | undefined;
   function renderMeetingDetails(m: MeetingInfo | null): void {
     const building = store.get().building;
-    if (detailsMeeting === m && detailsBuilding === building) return;
+    // The device clock can change while the same invitation is mounted.
+    const start = m ? deviceTimeLabels(m.startTime)[0] : undefined;
+    if (detailsMeeting === m && detailsBuilding === building && detailsStart === start) return;
     detailsMeeting = m;
     detailsBuilding = building;
+    detailsStart = start;
     meetingsBody.replaceChildren();
     if (!m) {
       const empty = document.createElement("div");
@@ -491,7 +508,7 @@ export function createHud(parent: HTMLElement, store: Store, cb: HudCallbacks): 
     const details = document.createElement("div");
     details.className = "meeting-details";
     details.append(
-      detailRow("Start", timeLabel(m.startTime)),
+      detailRow("Start", start ?? "Unavailable"),
       detailRow("Duration", durationLabel(m.startTime, m.endTime)),
       detailRow("Room", m.roomName || "Calendar only"),
       ...(m.roomFloorId ? [detailRow("Floor", floorNameFor(store.get(), m.roomFloorId))] : []),
@@ -581,11 +598,17 @@ export function createHud(parent: HTMLElement, store: Store, cb: HudCallbacks): 
     return floorId;
   }
 
+  // Replace only display rows when the building is refreshed. The focused
+  // camera button survives harmless renames, never a different set of exits.
+  const floorRows = document.createElement("div");
+  floorMenu.appendChild(floorRows);
+  let locateBtn: HTMLButtonElement | undefined;
   let renderedBuilding: UiState["building"] | undefined;
   let renderedFloor: UiState["floor"] | undefined;
   function renderFloorWidget(state: UiState): void {
     const { building, floor } = state;
     if (renderedBuilding === building && renderedFloor === floor) return;
+    const previous = renderedFloor;
     renderedBuilding = building;
     renderedFloor = floor;
     const currentId = store.selfFloorId();
@@ -594,10 +617,12 @@ export function createHud(parent: HTMLElement, store: Store, cb: HudCallbacks): 
     // Hide the whole widget on a single-floor / pre-multifloor server — there is
     // nothing meaningful to show or switch between.
     if (!floor || floors.length <= 1) {
-      floorMenu.replaceChildren();
+      floorControl.retire(statusPill);
+      floorRows.replaceChildren();
+      locateBtn?.remove();
+      locateBtn = undefined;
       floorButton.removeAttribute("title");
       floorButton.replaceChildren();
-      floorControl.close();
       floorButton.removeAttribute("aria-label");
       floorWidget.hidden = true;
       return;
@@ -605,6 +630,16 @@ export function createHud(parent: HTMLElement, store: Store, cb: HudCallbacks): 
     floorWidget.hidden = false;
 
     const doors = floor.portals ?? [];
+    const exits = previous?.portals ?? [];
+    if (previous?.id !== floor.id || doors.length !== exits.length || doors.some((door, i) => {
+      const old = exits[i];
+      return old.x !== door.x || old.y !== door.y || old.kind !== door.kind ||
+        old.toFloorId !== door.toFloorId || old.toX !== door.toX || old.toY !== door.toY;
+    })) {
+      floorControl.retire();
+      locateBtn?.remove();
+      locateBtn = undefined;
+    }
     const stairs = doors.some(p => p.kind === "stairs");
     const elevator = doors.some(p => p.kind === "elevator");
     const travel = stairs ? (elevator ? "an elevator or stairs" : "stairs") : "an elevator";
@@ -631,7 +666,7 @@ export function createHud(parent: HTMLElement, store: Store, cb: HudCallbacks): 
 
     // The menu lists every floor (top floor first so it reads like a lift panel),
     // marking the current one. Rows are DISPLAY ONLY — they never move the avatar.
-    floorMenu.innerHTML = "";
+    floorRows.replaceChildren();
     for (const f of [...floors].reverse()) {
       const row = document.createElement("div");
       row.className = "hud-floor-item";
@@ -649,26 +684,27 @@ export function createHud(parent: HTMLElement, store: Store, cb: HudCallbacks): 
         here.textContent = "You are here";
         row.appendChild(here);
       }
-      floorMenu.appendChild(row);
+      floorRows.appendChild(row);
     }
 
     const note = document.createElement("div");
     note.className = "hud-floor-note";
     note.textContent = instruction;
-    floorMenu.appendChild(note);
+    floorRows.appendChild(note);
 
     // Optional camera-only "locate elevator" affordance (never moves the avatar).
-    if (cb.onLocateElevator && doors.length) {
-      const locateBtn = document.createElement("button");
-      locateBtn.type = "button";
-      locateBtn.className = "hud-floor-locate";
-      locateBtn.textContent = stairs ? (elevator ? "Find the nearest exit" : "Find the stairs") : "Find the elevator";
-      locateBtn.addEventListener("click", () => {
-        floorControl.close(true);
-        cb.onLocateElevator?.();
+    if (cb.onLocateElevator && doors.length && !locateBtn) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "hud-floor-locate";
+      button.textContent = stairs ? (elevator ? "Find the nearest exit" : "Find the stairs") : "Find the elevator";
+      button.addEventListener("click", () => {
+        floorControl.choose(button, () => cb.onLocateElevator?.());
       });
-      floorMenu.appendChild(locateBtn);
+      locateBtn = button;
+      floorMenu.appendChild(button);
     }
+    if (!floorMenu.hidden) fitFloorMenu();
   }
 
   let shownPlace: PlayerSnapshot["place"];
@@ -735,7 +771,8 @@ export function createHud(parent: HTMLElement, store: Store, cb: HudCallbacks): 
     profile.type = "button";
     profile.className = "roster-info-btn";
     profile.innerHTML = '<svg viewBox="0 0 18 18" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="9" cy="9" r="7"/><path d="M9 8v5M9 5v1.6"/></svg>';
-    const current = () => rows.get(id)?.row === row && store.get().players.has(id) && row.isConnected;
+    const current = () => rows.get(id)?.row === row && store.get().players.has(id) && row.isConnected &&
+      !row.closest("[hidden], [inert], .hud-hidden");
     profile.onclick = () => { if (current()) cb.onOpenProfile?.(id); };
     locate.onclick = () => {
       if (locate.disabled || !current()) return;
@@ -752,42 +789,56 @@ export function createHud(parent: HTMLElement, store: Store, cb: HudCallbacks): 
     let presence: PlayerSnapshot["presence"] | undefined;
     let previousMap: UiState["floor"] | undefined;
     let pill: HTMLElement | null = null;
-    function update(state: UiState, p: PlayerSnapshot) {
+    function update(state: UiState, p: PlayerSnapshot, beforeChange?: () => void) {
       const regroup = prior !== p || presence !== p.presence;
       const changed = prior !== p || previousMap !== state.floor;
       if (regroup) dot.style.background = PRESENCE_META[p.presence].color;
       if (changed) {
+        if (pill && prior?.department !== p.department) beforeChange?.();
         if (p.isNpc) row.dataset.npc = "true";
         else delete row.dataset.npc;
         name.textContent = id === state.selfId ? p.name + " (you)" : p.name;
         name.title = name.textContent;
         chip.dataset.dept = p.department;
         chip.textContent = p.department;
-        profile.title = "Open " + p.name + "'s profile";
+        profile.title = "Open profile for " + name.textContent + ", " + p.department;
         profile.setAttribute("aria-label", profile.title);
         const other = state.floor && p.floorId && p.floorId !== state.floor.id
           ? state.building?.floors.find(f => f.id === p.floorId) : undefined;
-        tag.textContent = other ? "· " + floorBadgeText(other.index) : "";
+        const badge = other ? "· " + floorBadgeText(other.index) : "";
+        if (tag.hidden !== !other || tag.textContent !== badge) {
+          // A wider floor number can wrap the row before the place pill updates.
+          if (pill || p.place) beforeChange?.();
+          tag.textContent = badge;
+          tag.hidden = !other;
+        }
         tag.title = other?.name ?? "";
-        tag.hidden = !other;
       }
       if (changed || place !== p.place) {
-        pill?.remove();
         const label = state.floor && p.floorId && (state.building?.floors.length ?? 0) > 1
           ? floorNameFor(state, p.floorId) : undefined;
-        pill = placePill(p.place, label);
+        const nextPill = placePill(p.place, label);
+        if (prior && pill?.textContent !== nextPill?.textContent) beforeChange?.();
+        pill?.remove();
+        pill = nextPill;
         if (pill) sub.append(pill);
       }
       if (changed || x !== p.x || y !== p.y) {
         const location = areaNameFor(state.floor, p);
         if (changed || previousArea !== location) {
           previousArea = location;
-          area.hidden = location === null || location === p.department;
+          // A place badge puts the area on a separate line. Moving
+          // between two visible names does not change the row height.
+          const hidden = location === null || location === p.department;
+          if (pill && area.hidden !== hidden) beforeChange?.();
+          area.hidden = hidden;
           const prefix = p.department + " · ";
           area.textContent = location?.startsWith(prefix) ? location.slice(prefix.length) : location ?? "";
           area.title = location ?? "";
           locate.disabled = !cb.onLocate || location === null;
-          locate.title = location === null ? p.name : "Locate " + p.name + " in " + location;
+          const who = name.textContent + ", " + p.department;
+          locate.title = locate.disabled ? "Locate unavailable for " + who :
+            "Locate " + who + (hidden ? "" : " · " + area.textContent);
           locate.setAttribute("aria-label", locate.title);
         }
       }
@@ -799,13 +850,49 @@ export function createHud(parent: HTMLElement, store: Store, cb: HudCallbacks): 
     return { row, update };
   }
 
-  function renderRoster(state: UiState): void {
+  function showMatches(beforeChange?: () => void) {
+    const counts = new Map<PresenceState, number>();
+    let shown = 0;
+    const players = store.get().players;
+    for (const [id, { row }] of rows) {
+      const p = players.get(id);
+      const match = !!p && find.matches(p.name, p.department);
+      if (row.hidden === match) {
+        beforeChange?.();
+        row.hidden = !match;
+      }
+      if (match) {
+        shown++;
+        counts.set(p.presence, (counts.get(p.presence) ?? 0) + 1);
+      }
+    }
+    for (const { status, section, label } of groups) {
+      const size = counts.get(status) ?? 0;
+      if (section.hidden !== !size) {
+        beforeChange?.();
+        section.hidden = !size;
+      }
+      const title = GROUP_LABEL[status] + " (" + size + ")";
+      if (label.data !== title) label.data = title;
+    }
+    emptyRoster.hidden = shown !== 0;
+    if (!shown) emptyRoster.textContent = rows.size ? "No matches." : "No one here yet.";
+    find.report(shown, rows.size);
+  }
+
+  let roster: UiState["players"] | undefined;
+  function renderRoster(state: UiState, beforeChange?: () => void): void {
     const hideNpcs = cb.isNpcHidden?.() ?? false;
-    const focused = rosterBody.contains(document.activeElement) ? document.activeElement : null;
-    let regroup = false;
+    // WELCOME and floor replacement start a fresh view, even on the same floor.
+    let regroup = state.players !== roster;
+    if (regroup) {
+      roster = state.players;
+      find.retire(rosterTitle);
+    }
     for (const [id, entry] of rows) {
       const p = state.players.get(id);
       if (!p || (hideNpcs && p.isNpc)) {
+        beforeChange?.();
         entry.row.remove();
         rows.delete(id);
         regroup = true;
@@ -814,31 +901,29 @@ export function createHud(parent: HTMLElement, store: Store, cb: HudCallbacks): 
     for (const p of state.players.values()) {
       if (p.isNpc && hideNpcs) continue;
       let entry = rows.get(p.sessionId);
-      if (!entry) rows.set(p.sessionId, entry = rosterRow(p.sessionId));
-      if (entry.update(state, p)) regroup = true;
+      if (!entry) {
+        beforeChange?.();
+        rows.set(p.sessionId, entry = rosterRow(p.sessionId));
+      }
+      if (entry.update(state, p, beforeChange)) regroup = true;
     }
-    if (focused?.matches(":disabled")) rosterTitle.focus();
     if (!regroup) return;
-    emptyRoster.hidden = !!rows.size;
+    showMatches(beforeChange);
     if (count.textContent !== String(rows.size)) count.textContent = String(rows.size);
     const players = [...state.players.values()].filter(p => rows.has(p.sessionId));
-    for (const { status, section, label } of groups) {
+    for (const { status, section } of groups) {
       const bucket = players.filter(p => p.presence === status);
-      section.hidden = !bucket.length;
       if (!bucket.length) continue;
-      const title = GROUP_LABEL[status] + " (" + bucket.length + ")";
-      if (label.data !== title) label.data = title;
       bucket.sort((a, b) => Number(b.sessionId === state.selfId) - Number(a.sessionId === state.selfId)
         || a.name.localeCompare(b.name));
       bucket.forEach((p, index) => {
         const entry = rows.get(p.sessionId)!;
         const at = section.children.item(index + 1);
-        if (at !== entry.row) section.insertBefore(entry.row, at);
+        if (at !== entry.row) {
+          beforeChange?.();
+          section.insertBefore(entry.row, at);
+        }
       });
-    }
-    if (focused instanceof HTMLElement && !focused.matches(":disabled")) {
-      if (!rosterBody.contains(focused)) rosterTitle.focus();
-      else if (document.activeElement !== focused) focused.focus();
     }
   }
 
@@ -1111,12 +1196,14 @@ export function createHud(parent: HTMLElement, store: Store, cb: HudCallbacks): 
         gameOverlay.destroy();
         gameOverlay = null;
         cb.onGameOpenChange?.(false);
+        renderInteractPrompt(store.get());
       }
       return;
     }
 
     if (!gameOverlay) {
       cb.onGameOpenChange?.(true);
+      renderInteractPrompt(store.get(), true);
       gameOverlay = mountGameOverlay(gameOverlayContainer, store, cb);
     }
     gameOverlay.render(game);
@@ -1135,33 +1222,61 @@ export function createHud(parent: HTMLElement, store: Store, cb: HudCallbacks): 
     renderStatusPill(self);
     renderMeeting(state);
     renderMeetingDetails(state.myMeeting);
-    renderRoster(state);
+    const focus = teamFocus(sidebar, rosterBody, rosterTitle, sidebarToggle, find.field);
+    renderRoster(state, focus?.beforeChange);
     renderRoomCall(state);
     renderEvents(state);
 
     renderInteractPrompt(state);
+    focus?.finish();
   }
 
-  // Keep a focused room action mounted through movement and status updates.
+  // Preserve the local page and focused control through routine roster changes.
+  let book: ReturnType<typeof puzzleAction> | undefined;
+  function retirePuzzle() {
+    book?.destroy();
+    book = undefined;
+  }
+
   let roomInvitation: MeetingInfo | null = null;
   let displayedPrompt: string | null = null;
-  function renderInteractPrompt(state: UiState): void {
+  let stationId: string | null = null;
+  let stationFloor: UiState["floor"] = null;
+  function renderInteractPrompt(state: UiState, playing = !!gameOverlay): void {
     const prompt = state.floor ? state.interactPrompt : null;
     const m = state.myMeeting;
     const room = !prompt && state.floor && m?.roomName && m.meetLink && state.selfArea === m.roomName &&
       (m.roomFloorId === undefined || m.roomFloorId === store.selfFloorId()) ? m : null;
-    if (room === roomInvitation && prompt === displayedPrompt) return;
+    const call = cb.callSnapshot?.();
+    const lounge = cb.onPuzzleOpenChange && !playing && !prompt && !state.interactGameId &&
+      !m && !state.joinedMeeting && !state.roomCall && !call?.current && !call?.waiting && !cb.hasCallChoices?.()
+      ? loungeAt(state.floor, store.self()) : null;
+    if (room === roomInvitation && prompt === displayedPrompt && lounge === (book?.lounge ?? null) &&
+        (!prompt || (stationId === state.interactGameId && stationFloor === state.floor))) return;
+    retirePuzzle();
     if (promptEl.contains(document.activeElement)) statusPill.focus({ preventScroll: true });
     promptEl.querySelector("a")?.removeAttribute("href");
     roomInvitation = room;
     displayedPrompt = prompt;
-    promptEl.textContent = prompt ?? "";
+    stationId = prompt ? state.interactGameId : null;
+    stationFloor = prompt ? state.floor : null;
+    delete promptEl.dataset.stationReserve;
+    if (prompt) {
+      const label = document.createElement("span");
+      label.className = "station-hint";
+      label.textContent = prompt;
+      promptEl.replaceChildren(label);
+    } else promptEl.replaceChildren();
     if (room?.meetLink) {
       const anchor = createMeetLink("hud-room-meet-link");
       anchor.href = room.meetLink;
       promptEl.append(anchor);
     }
-    promptEl.style.display = room || prompt ? "block" : "none";
+    if (lounge && cb.onPuzzleOpenChange) {
+      book = puzzleAction(layer, lounge, cb.onPuzzleOpenChange);
+      promptEl.append(book.button);
+    }
+    promptEl.style.display = room || prompt || book ? "block" : "none";
   }
 
   function fitMenus() { team.sync(); fitFloorMenu(); fitStatusMenu(); }
@@ -1180,12 +1295,15 @@ export function createHud(parent: HTMLElement, store: Store, cb: HudCallbacks): 
   render();
   return {
     render,
-    refreshRoomCall: () => renderRoomCall(store.get()),
+    refreshRoomCall() {
+      renderRoomCall(store.get());
+      renderInteractPrompt(store.get());
+    },
     flashRow(sessionId: string): void {
       const row = rosterBody.querySelector<HTMLElement>(
         `.roster-row[data-session="${CSS.escape(sessionId)}"]`,
       );
-      if (!row) return;
+      if (!row || row.hidden) return;
       row.classList.remove("locate-flash");
       void row.offsetWidth; // restart the animation
       row.classList.add("locate-flash");
@@ -1197,6 +1315,8 @@ export function createHud(parent: HTMLElement, store: Store, cb: HudCallbacks): 
       window.clearInterval(timerId);
       eventCards.clear();
       unsubscribeGame();
+      retirePuzzle();
+      find.retire();
       team.destroy();
       statusControl.destroy();
       floorControl.destroy();
@@ -1208,6 +1328,7 @@ export function createHud(parent: HTMLElement, store: Store, cb: HudCallbacks): 
         gameOverlay.destroy();
         gameOverlay = null;
       }
+      topBar.remove();
       layer.remove();
     },
   };

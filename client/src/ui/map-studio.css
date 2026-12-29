@@ -87,6 +87,13 @@
 .ms-floor-switch label { display: flex; position: relative; align-items: center; }
 .ms-floor-switch label svg { position: absolute; left: 11px; color: var(--mint); pointer-events: none; }
 .ms-shell .ms-floor-switch select { width: clamp(144px, 13vw, 230px); padding-left: 36px; text-overflow: ellipsis; }
+.ms-shell [data-id="file-result"] {
+  display: var(--file-feedback, none);
+  grid-column: 1 / -1;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.ms-shell [data-id="file-result"]:empty { display: none; }
 .ms-shell .ms-actions { margin-left: auto; flex: none; gap: 6px; }
 .ms-shell :is(.ms-actions summary, [data-tool="close"], [data-tool="floors"], .ms-zoom button, [data-id="shortcuts"]) {
   border-color: transparent;
@@ -125,6 +132,20 @@
   gap: 10px; padding: 9px; border: 0; min-height: var(--control); font-size: 13px; cursor: pointer; width: 100%;
 }
 .ms-actions details label:hover { background: var(--po-moss); border-radius: 4px; }
+/* Text, not color alone, explains the two passive guide markers. */
+.ms-shell .ms-seats-legend {
+  display: grid;
+  gap: 2px;
+  margin: -3px 8px 6px 35px;
+  color: var(--secondary);
+  font-size: 12px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.ms-actions [data-id="files"] > div { width: min(272px, 100dvw - 24px); scroll-padding-block: 6px; }
+.ms-actions [data-tool="picture"] span { text-align: left; }
+#ms-picture-note { display: block; margin-top: 3px; color: var(--secondary); font-size: 12px; font-weight: 400; }
 .ms-shell .ms-actions input { width: 16px; height: 16px; min-height: 0; margin: 0; padding: 0; }
 .ms-tools {
   grid-area: rail;
@@ -458,6 +479,9 @@
   .ms-shell[open] { overflow-y: auto; grid-template-rows: max-content max-content minmax(145px, 1fr) max-content; }
   .ms-shell .ms-tools { padding-block: 0; }
 }
+@media (max-height: 370px) and (max-width: 510px) {
+  .ms-shell { --file-feedback: block; }
+}
 @media (max-height: 470px) and (min-width: 381px) and (max-width: 510px) {
   .ms-shell.ms-expanded:not(.ms-preview, .ms-walling, .ms-connecting, .ms-loading) main {
     grid-template: minmax(0, 1fr) / minmax(0, 1fr) min(52%, 216px);
@@ -473,6 +497,7 @@
 }
 @media (max-height: 470px) and (max-width: 380px) {
   /* When two columns won't fit, let the editor scroll to the inspector. */
+  .ms-shell.ms-expanded { --file-feedback: block; }
   .ms-shell.ms-expanded main { grid-template-rows: minmax(108px, 1fr) auto; }
   .ms-shell.ms-expanded #ms-panel { height: 108px; }
   .ms-shell.ms-expanded[open]:not(.ms-preview, .ms-walling, .ms-connecting) { grid-template-rows: max-content max-content minmax(270px, 1fr) max-content; }
@@ -570,10 +595,54 @@
 .ms-shell .ms-floors form { display: flex; flex-direction: column; align-items: stretch; gap: 14px; margin-bottom: 0; }
 .ms-shell .ms-floors form label { font: 500 13px/1.35 var(--po-font); }
 .ms-floors form select { display: block; max-width: 100%; width: 100%; margin-top: 6px; }
+/* Limit this to Floor Manager. Placement forms share .ms-floors. A block
+   select with a long selection can widen WebKit's dialog scroll area. */
+.ms-floors:has(> .ms-floor-nav) form select {
+  display: inline-block;
+  vertical-align: top;
+  scroll-margin-block: 6px;
+  text-overflow: ellipsis;
+}
 .ms-shell .ms-floors form p { margin: 0; }
 .ms-shell .ms-floors form .ms-return { display: flex; align-items: center; gap: 8px; color: var(--ink); cursor: pointer; }
 .ms-shell .ms-return input { width: 17px; min-height: 0; height: 17px; margin: 0; accent-color: var(--mint); cursor: pointer; }
 .ms-floors [role="alert"]:empty { display: none; }
+
+.ms-desk-plan { margin-bottom: 16px; }
+.ms-shell .ms-desk-plan summary {
+  display: list-item;
+  list-style-position: inside;
+  min-height: 44px;
+  padding: 12px;
+  scroll-margin: 6px;
+}
+/* Native scrolling can return this summary flush with the top of the dialog. */
+.ms-shell .ms-desk-plan summary:focus-visible { outline-offset: -4px; }
+.ms-desk-plan section { padding: 12px 2px; border-bottom: 1px solid var(--rule); }
+.ms-shell .ms-desk-plan h3, .ms-desk-plan dl > div {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 8px;
+}
+.ms-shell .ms-desk-plan h3 {
+  margin: 0;
+  color: var(--ink);
+  font: 640 14px/1.4 var(--po-font);
+  letter-spacing: normal;
+  text-transform: none;
+}
+.ms-desk-plan + form :is(input, select, button) { scroll-margin-block: 6px; }
+.ms-desk-plan section:first-of-type h3 { font-size: 16px; }
+.ms-desk-plan h3 span { flex: none; color: var(--mint); font-variant-numeric: tabular-nums; }
+.ms-shell .ms-desk-plan dl {
+  grid-template-columns: repeat(auto-fit, minmax(min(136px, 100%), 1fr));
+  gap: 3px 24px;
+  margin-top: 6px;
+  font-size: 13px;
+}
+.ms-shell .ms-desk-plan dd { font-size: 13px; }
+.ms-desk-plan section p { color: var(--warn); margin-top: 4px; }
 .ms-floors form .ms-floor-row button { flex: 1; padding-inline: 6px; }
 .ms-floors h3 { margin-top: 20px; }
 .ms-floors .ms-route-list { display: grid; gap: 6px; }
@@ -625,6 +694,8 @@
   display: grid;
   align-content: start;
   grid-template-columns: repeat(auto-fill, minmax(116px, 1fr));
+  /* Keep the normal 114px minimum, but let a wrapped name grow its row. */
+  grid-auto-rows: max-content;
   overflow: auto;
   overscroll-behavior: contain;
   gap: 9px;
@@ -646,7 +717,9 @@
 .ms-shell .ms-shelf button[aria-pressed="true"] { background: var(--po-moss); border-color: var(--mint); }
 .ms-shelf button span {
   width: 100%;
-  height: 60px;
+  /* The 48px canvas sets the minimum. Only its extra space is flexible. */
+  flex: 1 0 auto;
+  max-height: 60px;
   display: grid;
   place-items: center;
   border-radius: 4px;
@@ -721,6 +794,8 @@
 .ms-drafts p:empty { display: none; }
 .ms-shell .ms-drafts [role="alert"] { color: var(--warn); }
 .ms-shell .ms-drafts [role="status"] { color: var(--mint); }
+.ms-drafts .ms-export-result:not(:empty) { margin-top: 12px; font-size: 13px; }
+.ms-shell .ms-drafts .ms-export-result.ms-alert { color: var(--warn); }
 @media (max-width: 560px) {
   .ms-drafts .ms-draft-row label { flex-basis: 100%; }
   .ms-drafts .ms-draft-row label + button { width: 100%; }

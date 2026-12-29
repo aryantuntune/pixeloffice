@@ -271,6 +271,7 @@ export class OfficeRoom extends Room {
         const now = Date.now();
         this.expireSessions(now);
         this.applyCallEffect(this.calls.expire(now));
+        container.mockCalendar.expire(now);
         container.presence.tick(now);
         container.events.tick(now);
         // Sweep expired pairing codes (privacy: nothing stale lingers in memory).

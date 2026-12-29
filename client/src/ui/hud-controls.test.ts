@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildDefaultBuilding, PresenceState, type PlayerSnapshot } from "@pixeloffice/shared";
 import { createHud } from "./hud";
 import { mountOfficeChat } from "./office-chat";
+import { OfficeInputLocks } from "../input-locks";
 import { Store } from "./state";
 
 const building = buildDefaultBuilding();
@@ -17,6 +18,7 @@ const self: PlayerSnapshot = {
 const parent = document.createElement("div");
 const btn = (name: string) => parent.querySelector<HTMLButtonElement>("." + name)!;
 const callbacks = {
+  onMenuOpenChange: vi.fn(),
   onSetStatus: vi.fn(), onJoinMeeting: vi.fn(), onLeaveMeeting: vi.fn(), onLocate: vi.fn(), onOpenProfile: vi.fn(),
   onJoinEvent: vi.fn(), onLeaveEvent: vi.fn(),
   onGameInput: vi.fn(), onLeaveGame: vi.fn(), onLocateElevator: vi.fn(),
@@ -41,6 +43,212 @@ afterEach(() => {
   parent.className = "";
   vi.clearAllMocks();
   vi.unstubAllGlobals();
+});
+
+describe("Team focus across roster changes", () => {
+  const peer = { ...self, name: "Morgan", userId: "peer", sessionId: "peer" };
+  const row = () => parent.querySelector<HTMLElement>('[data-session="peer"]')!;
+  const heading = () => btn("hud-roster").querySelector("h2")!;
+
+  beforeEach(() => {
+    store.upsertPlayer(peer);
+    hud.render();
+  });
+
+  it.each([".roster-locate", ".roster-info-btn"])("retires a hidden bot's %s without transferring its action", selector => {
+    hud.destroy();
+    let hidden = false;
+    store.upsertPlayer({ ...peer, isNpc: true });
+    hud = createHud(parent, store, { ...callbacks, isNpcHidden: () => hidden });
+    const old = row().querySelector<HTMLButtonElement>(selector)!;
+    old.focus();
+    hidden = true;
+    hud.render();
+    expect(document.activeElement).toBe(heading());
+    old.click();
+    expect(callbacks.onLocate).not.toHaveBeenCalled();
+    expect(callbacks.onOpenProfile).not.toHaveBeenCalled();
+  });
+
+  it("retires just Locate when a teammate moves off floor", () => {
+    const locate = row().querySelector<HTMLButtonElement>(".roster-locate")!;
+    const profile = row().querySelector<HTMLButtonElement>(".roster-info-btn")!;
+    locate.focus();
+    store.upsertPlayer({ ...peer, floorId: building.floors.find(f => f.id !== office.id)!.id });
+    hud.render();
+    expect(document.activeElement).toBe(heading());
+    expect(locate.disabled).toBe(true);
+    profile.focus();
+    store.upsertPlayer(peer);
+    hud.render();
+    expect(document.activeElement).toBe(profile);
+    expect(callbacks.onLocate).not.toHaveBeenCalled();
+  });
+
+  it("leaves a newer focus owner alone even if it takes over during removal", () => {
+    const retiring = row(), remove = retiring.remove.bind(retiring);
+    retiring.querySelector<HTMLButtonElement>(".roster-locate")!.focus();
+    const status = btn("hud-status-pill");
+    vi.spyOn(retiring, "remove").mockImplementation(() => { remove(); status.focus(); });
+    store.removePlayer("peer");
+    hud.render();
+    expect(document.activeElement).toBe(status);
+  });
+
+  it("uses the current Team trigger when the neutral heading is unavailable", () => {
+    row().querySelector<HTMLButtonElement>(".roster-info-btn")!.focus();
+    heading().hidden = true;
+    store.removePlayer("peer");
+    hud.render();
+    expect(document.activeElement).toBe(btn("hud-sidebar-toggle"));
+    expect(btn("hud-sidebar").hidden).toBe(false);
+  });
+
+  it.each(["hidden", "inert", "hud-hidden"])("does not focus a neutral target under %s", kind => {
+    row().querySelector<HTMLButtonElement>(".roster-locate")!.focus();
+    if (kind === "hud-hidden") parent.classList.add(kind);
+    else btn("hud-sidebar").setAttribute(kind, "");
+    const attempted = vi.spyOn(heading(), "focus");
+    store.removePlayer("peer");
+    hud.render();
+    expect(attempted).not.toHaveBeenCalled();
+    expect(document.activeElement).not.toBe(btn("hud-sidebar-toggle"));
+  });
+
+  function joining(top: number, growth = 34) {
+    store.upsertEvent({
+      id: "event", title: "Coffee", type: "COFFEE_BREAK", areaName: "Coffee Area",
+      startTime: 1, endTime: 60_000, participantIds: [],
+    });
+    hud.render();
+    const join = btn("event-btn"), panel = btn("hud-sidebar");
+    Object.defineProperties(panel, {
+      clientTop: { value: 1 }, clientWidth: { value: 200 }, clientHeight: { value: 100 },
+    });
+    panel.getBoundingClientRect = () => new DOMRect(0, 19, 202, 102);
+    panel.scrollTop = 80;
+    join.style.outlineWidth = "2px";
+    join.style.outlineOffset = "2px";
+    const bounds = vi.fn(() => {
+      const groups = parent.querySelectorAll(".roster-group:not([hidden])").length;
+      return new DOMRect(8, top + (groups - 1) * growth + 80 - panel.scrollTop, 80, 20);
+    });
+    join.getBoundingClientRect = bounds;
+    join.focus();
+    const regroup = () => {
+      store.setPresence("peer", PresenceState.FOCUS, "MANUAL");
+      hud.render();
+    };
+    return { panel, join, bounds, regroup };
+  }
+
+  it.each([
+    { top: 90, growth: 34, delta: 28 },
+    { top: 92, growth: 64, delta: 60 },
+    { top: 62, growth: 36, delta: 2 },
+    { top: 40, growth: -34, delta: -18 },
+  ])("reveals a previously visible Join and its ring by only $delta px", ({ top, growth, delta }) => {
+    const { panel, join, bounds, regroup } = joining(top, growth);
+    const focus = vi.spyOn(join, "focus");
+    regroup();
+    expect(bounds).toHaveBeenCalledTimes(2);
+    expect(panel.scrollTop).toBe(80 + delta);
+    expect(document.activeElement).toBe(join);
+    expect(focus).not.toHaveBeenCalled();
+    expect(callbacks.onJoinEvent).not.toHaveBeenCalled();
+  });
+
+  it.each(["dialog", "aria-disabled", "inert"])("leaves %s ownership alone during a regroup", state => {
+    const { panel, join, bounds, regroup } = joining(90);
+    if (state === "dialog") btn("hud-events").setAttribute("role", state);
+    else join.setAttribute(state, "true");
+    regroup();
+    expect(bounds).not.toHaveBeenCalled();
+    expect(panel.scrollTop).toBe(80);
+    expect(callbacks.onJoinEvent).not.toHaveBeenCalled();
+  });
+
+  it("does not measure unchanged geometry, even on replacement snapshots or ordinary movement", () => {
+    const { panel, bounds } = joining(90);
+    store.upsertPlayer({ ...peer, avatarId: "sapphire" });
+    hud.render();
+    store.movePlayer("peer", peer.x + 1, peer.y, "right", true);
+    hud.render();
+    store.upsertPlayer({ ...peer, name: "Morgan Lee" });
+    hud.render();
+    expect(bounds).not.toHaveBeenCalled();
+    expect(panel.scrollTop).toBe(80);
+  });
+
+  it.each([
+    ["REMOTE", "REMOTE"],
+    ["OFFICE", "OFFICE"],
+    [undefined, "REMOTE"],
+  ] as const)("measures before a floor badge can wrap from 9 to 10 (%s → %s)", (from, to) => {
+    store.get().building = {
+      ...building, floors: [...building.floors,
+        { id: "nine", index: 9, name: "West" },
+        { id: "ten", index: 10, name: "East" },
+      ],
+    };
+    const original = { ...peer, floorId: "nine", place: from };
+    store.upsertPlayer(original);
+    const { panel, join, bounds } = joining(95);
+    const badge = row().querySelector(".roster-floor")!;
+    const measured: string[] = [];
+    bounds.mockImplementation(() => {
+      measured.push(badge.textContent!);
+      const growth = badge.textContent === "· 10" ? 9 : 0;
+      return new DOMRect(8, 95 + growth + 80 - panel.scrollTop, 80, 20);
+    });
+    store.upsertPlayer({ ...original });
+    hud.render();
+    expect(measured).toEqual([]);
+    store.upsertPlayer({ ...original, floorId: "ten", place: to });
+    hud.render();
+    expect(measured).toEqual(["· 9", "· 10"]);
+    expect(panel.scrollTop).toBe(88);
+    expect(document.activeElement).toBe(join);
+    expect(callbacks.onJoinEvent).not.toHaveBeenCalled();
+  });
+
+  it("checks a wrapping place badge once and ignores equivalent player snapshots", () => {
+    const { bounds } = joining(90);
+    store.setPlace("peer", "OFFICE");
+    hud.render();
+    expect(bounds).toHaveBeenCalledTimes(2);
+    store.upsertPlayer({ ...peer, place: "OFFICE" });
+    hud.render();
+    expect(bounds).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([5, 98, 144])("does not chase a manually clipped action starting at %i", top => {
+    const { panel, join, regroup } = joining(top);
+    regroup();
+    expect(document.activeElement).toBe(join);
+    expect(panel.scrollTop).toBe(80);
+  });
+
+  it("cancels a reveal after an intervening scroll", () => {
+    const { panel } = joining(90);
+    const retiring = row(), remove = retiring.remove.bind(retiring);
+    vi.spyOn(retiring, "remove").mockImplementation(() => { remove(); panel.scrollTop = 76; });
+    store.removePlayer("peer");
+    store.upsertPlayer({ ...peer, sessionId: "other", presence: PresenceState.FOCUS });
+    hud.render();
+    expect(panel.scrollTop).toBe(76);
+  });
+
+  it("does not scroll to a replacement decision", () => {
+    const { panel, join, regroup } = joining(90);
+    store.upsertEvent({ ...store.get().events.get("event")!, participantIds: [self.sessionId] });
+    regroup();
+    expect(join.isConnected).toBe(false);
+    expect(document.activeElement).toBe(btn("hud-events").querySelector("h2"));
+    expect(panel.scrollTop).toBe(80);
+    expect(callbacks.onJoinEvent).not.toHaveBeenCalled();
+    expect(callbacks.onLeaveEvent).not.toHaveBeenCalled();
+  });
 });
 
 describe("office controls", () => {
@@ -85,6 +293,120 @@ describe("office controls", () => {
     }
     expect(callbacks.onJoinMeeting).not.toHaveBeenCalled();
     expect(callbacks.onLeaveEvent).not.toHaveBeenCalled();
+  });
+
+  it("owns one movement lock through a disclosure switch and profile handoff", () => {
+    const locks = new OfficeInputLocks();
+    const changes = vi.fn();
+    locks.attach({ setInputLocked: changes });
+    hud.destroy();
+    hud = createHud(parent, store, {
+      ...callbacks,
+      onMenuOpenChange: open => locks.set("hudMenu", open),
+      onEditSelfProfile: () => locks.set("profile", true),
+    });
+    btn("hud-status-pill").click();
+    expect(changes.mock.calls).toEqual([[false], [true]]);
+    btn("hud-floor-btn").click();
+    expect(changes.mock.calls).toEqual([[false], [true]]);
+    expect(btn("hud-status-menu").hidden).toBe(true);
+    expect(btn("hud-floor-menu").hidden).toBe(false);
+    btn("hud-status-pill").click();
+    const edit = btn("hud-status-edit");
+    edit.focus();
+    edit.click();
+    expect(btn("hud-status-menu").hidden).toBe(true);
+    expect(changes.mock.calls).toEqual([[false], [true]]);
+    locks.set("profile", false);
+    expect(changes.mock.calls).toEqual([[false], [true], [false]]);
+  });
+
+  it("keeps scrolling native, lets focus leave and respects a hidden or retired HUD", async () => {
+    const trigger = btn("hud-status-pill");
+    trigger.click();
+    const item = btn("hud-status-item");
+    item.focus();
+    const gameKey = vi.fn();
+    window.addEventListener("keydown", gameKey);
+    try {
+      const arrow = new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true });
+      item.dispatchEvent(arrow);
+      expect(arrow.defaultPrevented).toBe(false);
+      expect(gameKey).not.toHaveBeenCalled();
+    } finally { window.removeEventListener("keydown", gameKey); }
+    const outside = btn("hud-sidebar-toggle");
+    outside.focus();
+    expect(document.activeElement).toBe(outside);
+    expect(callbacks.onMenuOpenChange.mock.calls).toEqual([[true], [false]]);
+    trigger.click();
+    parent.classList.add("hud-hidden");
+    await Promise.resolve();
+    expect(btn("hud-status-menu").hidden).toBe(true);
+    trigger.click();
+    item.click();
+    expect(trigger.getAttribute("aria-expanded")).toBe("false");
+    parent.classList.remove("hud-hidden");
+    trigger.click();
+    hud.destroy();
+    item.click();
+    trigger.click();
+    expect(callbacks.onMenuOpenChange.mock.calls).toEqual([[true], [false], [true], [false], [true], [false]]);
+    expect(callbacks.onSetStatus).not.toHaveBeenCalled();
+  });
+
+  it("keeps the focused Locate button for an equivalent floor and retires a replaced destination", () => {
+    const trigger = btn("hud-floor-btn");
+    trigger.click();
+    const locate = btn("hud-floor-locate");
+    locate.focus();
+    const portals = office.portals.map(portal => ({ ...portal }));
+    store.acceptFloor({ ...office, portals, name: "Renamed" });
+    hud.render();
+    expect(btn("hud-floor-locate")).toBe(locate);
+    expect(document.activeElement).toBe(locate);
+    expect(trigger.title).toBe("Renamed");
+    expect(callbacks.onMenuOpenChange.mock.calls).toEqual([[true]]);
+    store.acceptFloor({ ...office, portals: portals.map(p => ({ ...p, x: p.x + 1 })) });
+    hud.render();
+    expect(trigger.getAttribute("aria-expanded")).toBe("false");
+    expect(document.activeElement).toBe(trigger);
+    expect(callbacks.onMenuOpenChange.mock.calls).toEqual([[true], [false]]);
+    trigger.click();
+    locate.click();
+    expect(callbacks.onLocateElevator).not.toHaveBeenCalled();
+    const fresh = btn("hud-floor-locate");
+    fresh.focus();
+    fresh.click();
+    expect(callbacks.onLocateElevator).toHaveBeenCalledOnce();
+    expect(document.activeElement).toBe(trigger);
+  });
+
+  it("moves focus off a retired floor trigger even when its disclosure is closed", () => {
+    btn("hud-floor-btn").focus();
+    store.invalidateFloor();
+    hud.render();
+    expect(document.activeElement).toBe(btn("hud-status-pill"));
+    expect(callbacks.onMenuOpenChange).not.toHaveBeenCalled();
+  });
+
+  it("releases a lost floor and returns only its own focus to the surviving status control", () => {
+    btn("hud-floor-btn").click();
+    const stale = btn("hud-floor-locate");
+    stale.focus();
+    store.invalidateFloor();
+    hud.render();
+    expect(document.activeElement).toBe(btn("hud-status-pill"));
+    expect(callbacks.onMenuOpenChange.mock.calls).toEqual([[true], [false]]);
+    stale.click();
+    expect(callbacks.onLocateElevator).not.toHaveBeenCalled();
+    store.acceptFloor(office);
+    hud.render();
+    btn("hud-floor-btn").click();
+    const outside = btn("hud-sidebar-toggle");
+    outside.focus();
+    store.invalidateFloor();
+    hud.render();
+    expect(document.activeElement).toBe(outside);
   });
 
   it("keeps one menu open, including when the outside control stops bubbling", () => {
@@ -409,6 +731,31 @@ describe("office controls", () => {
     expect(document.activeElement).toBe(original);
     original.click();
     expect(callbacks.onJoinEvent).toHaveBeenCalledWith("tea");
+  });
+
+  it("keeps one passive station label per owner and retires its adjusted presentation", () => {
+    const prompt = btn("hud-interact-prompt");
+    const instruction = "Press E to play";
+    store.setInteractPrompt(instruction, "first");
+    hud.render();
+    const label = prompt.querySelector(".station-hint");
+    expect(label?.textContent).toBe(instruction);
+    expect(prompt.textContent).toBe(instruction);
+    expect(prompt.querySelector("button,a,[tabindex]")).toBeNull();
+    prompt.dataset.stationReserve = instruction;
+    store.upsertPlayer({ ...self, sessionId: "peer", userId: "peer" });
+    hud.render();
+    expect(prompt.firstElementChild).toBe(label);
+    expect(prompt.dataset.stationReserve).toBe(instruction);
+    store.setInteractPrompt(instruction, "second");
+    hud.render();
+    expect(prompt.firstElementChild).not.toBe(label);
+    expect(prompt.dataset.stationReserve).toBeUndefined();
+    prompt.dataset.stationReserve = instruction;
+    store.setInteractPrompt(null);
+    hud.render();
+    expect(prompt.dataset.stationReserve).toBeUndefined();
+    expect(prompt.childNodes).toHaveLength(0);
   });
 
   it("keeps the focused room link through office traffic and retires a replaced destination", () => {

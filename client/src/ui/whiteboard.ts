@@ -2,6 +2,7 @@ import type {
   Department, WhiteboardAckS2C, WhiteboardReadyS2C, WhiteboardClearS2C, WhiteboardRejectedS2C, WhiteboardStateChunkS2C, WhiteboardUpdateS2C,
 } from "@pixeloffice/shared";
 import { WhiteboardSession, type BoardProblem, type BoardTransport, type BoardView } from "../whiteboard-session";
+import { revealFocusedControl } from "./control-visibility";
 
 export interface WhiteboardDeps extends BoardTransport {
   onOpenChange(open: boolean): void;
@@ -38,14 +39,55 @@ function button(label: string, onClick: () => void) {
   el.type = "button";
   el.className = "wb-tool";
   el.textContent = label;
+  // Retrying can transfer focus to Close while Enter is still held.
+  el.addEventListener("keydown", event => {
+    if (event.repeat && !event.isComposing && (event.key === "Enter" || event.key === " "))
+      event.preventDefault();
+  });
   el.addEventListener("click", onClick);
   return el;
+}
+
+type CopyResult = "requested" | "preparation-failed" | "activation-uncertain";
+
+function requestCopy(session: WhiteboardSession): CopyResult {
+  let url: string | undefined;
+  let activating = false;
+  try {
+    const link = document.createElement("a");
+    url = URL.createObjectURL(new Blob([session.exportScene()], { type: "application/json" }));
+    link.href = url;
+    link.download = session.board + ".excalidraw";
+    activating = true;
+    link.click();
+    return "requested";
+  } catch {
+    return activating ? "activation-uncertain" : "preparation-failed";
+  } finally {
+    // Activation can throw after the browser has accepted the request.
+    const allocated = url;
+    if (allocated !== undefined) setTimeout(() => URL.revokeObjectURL(allocated), 1_000);
+  }
+}
+
+function offerClosingCopy(session: WhiteboardSession) {
+  try {
+    if (!confirm("The office disconnected. Download a copy of your whiteboard before leaving?")) return;
+    const result = requestCopy(session);
+    if (result === "preparation-failed") {
+      alert("Couldn’t prepare a whiteboard copy. The board will close and unsaved changes may be lost.");
+    } else if (result === "activation-uncertain") {
+      alert("Couldn’t confirm the download. Check your downloads. The whiteboard will close.");
+    }
+  } catch {
+    // An unavailable browser prompt must not prevent teardown.
+  }
 }
 
 /** The overlay owns only presentation, focus and the lazy React island. */
 export function mountWhiteboard(parent: HTMLElement, deps: WhiteboardDeps): WhiteboardHandle {
   let active: WhiteboardSession | undefined;
-  let saved = false;
+  let copyRequested = false;
   let attemptId = 0;
   let nextBoard: Department | undefined;
   const dialog = document.createElement("dialog");
@@ -73,6 +115,23 @@ export function mountWhiteboard(parent: HTMLElement, deps: WhiteboardDeps): Whit
     if (board && close()) open(board);
   });
   panel.append(status, explanation, download, retry);
+
+  // Retry reopens the same dialog synchronously. Retire observation with
+  // the view, never from a delayed close event for an earlier attempt.
+  const revealRecovery = () => {
+    if (dialog.open && active?.failed && !panel.hidden)
+      revealFocusedControl(dialog, undefined, panel);
+  };
+  // The first delivery after observe() can follow a deliberate scroll.
+  // Focus already revealed this button. Only react to a new panel size.
+  let width = 0, height = 0;
+  const resize = window.ResizeObserver ? new ResizeObserver(() => {
+    if (panel.clientWidth === width && panel.clientHeight === height) return;
+    width = panel.clientWidth;
+    height = panel.clientHeight;
+    revealRecovery();
+  }) : undefined;
+  panel.addEventListener("focusin", revealRecovery);
   const canvas = document.createElement("div");
   canvas.className = "wb-surface";
   dialog.append(header, panel, canvas);
@@ -84,16 +143,26 @@ export function mountWhiteboard(parent: HTMLElement, deps: WhiteboardDeps): Whit
 
   function save() {
     if (!active) return;
-    try {
-      const file = new Blob([active.exportScene()], { type: "application/json" });
-      const link = document.createElement("a");
-      link.href = URL.createObjectURL(file);
-      link.download = active.board + ".excalidraw";
-      link.click();
-      setTimeout(() => URL.revokeObjectURL(link.href), 1_000);
-      saved = true;
-    } catch {
-      status.textContent = "Couldn’t create a copy. Keep this window open.";
+    const result = requestCopy(active);
+    // Keep the live result next to its button on short screens. Move the
+    // explanation, leaving the focused button and live region in place.
+    if (status.nextElementSibling === explanation) status.before(explanation);
+    if (result === "requested") {
+      copyRequested = true;
+      status.textContent = "Download requested. Check your downloads.";
+    } else if (result === "activation-uncertain") {
+      status.textContent = "Download uncertain. Check your downloads.";
+    } else {
+      status.textContent = "Couldn’t prepare a copy. Keep this open.";
+    }
+    // Scroll only this notice and only on the explicit copy action. Leave
+    // room for the button's focus outline when both fit.
+    const bounds = panel.getBoundingClientRect();
+    const top = status.getBoundingClientRect().top;
+    const bottom = download.getBoundingClientRect().bottom + 4;
+    if (bottom - top <= panel.clientHeight) {
+      if (top < bounds.top) panel.scrollTop += Math.floor(top - bounds.top);
+      else if (bottom > bounds.bottom) panel.scrollTop += Math.ceil(bottom - bounds.bottom);
     }
   }
 
@@ -107,6 +176,7 @@ export function mountWhiteboard(parent: HTMLElement, deps: WhiteboardDeps): Whit
       };
     },
     show(phase, problem) {
+      resize?.disconnect();
       if (phase === "closed") {
         dialog.close();
         canvas.replaceChildren();
@@ -132,15 +202,21 @@ export function mountWhiteboard(parent: HTMLElement, deps: WhiteboardDeps): Whit
       download.hidden = !copy;
       retry.hidden = !problem;
       retry.textContent = copy ? "Reload shared board" : "Retry";
-      if (problem) (copy ? download : retry).focus();
+      if (problem) {
+        // The notice owns this initial reveal, including the focus ring.
+        (copy ? download : retry).focus({ preventScroll: true });
+        width = panel.clientWidth;
+        height = panel.clientHeight;
+        resize?.observe(panel);
+      }
     },
   };
 
   function close(force = false) {
     if (!active) return true;
-    if (active.hasLocalEdits && !saved) {
+    if (active.hasLocalEdits && !copyRequested) {
       if (force) {
-        if (confirm("The office disconnected. Download a copy of your whiteboard before leaving?")) save();
+        offerClosingCopy(active);
       } else if (active.failed && !confirm("Discard this local copy and any unsaved changes?")) return false;
     }
     if (force) nextBoard = undefined;
@@ -153,7 +229,8 @@ export function mountWhiteboard(parent: HTMLElement, deps: WhiteboardDeps): Whit
       if (!active?.failed) nextBoard = board;
       return;
     }
-    saved = false;
+    copyRequested = false;
+    if (status.previousElementSibling === explanation) status.after(explanation);
     title.textContent = board + " Whiteboard";
     active = new WhiteboardSession(board, deps, view, ++attemptId);
     deps.onOpenChange(true);

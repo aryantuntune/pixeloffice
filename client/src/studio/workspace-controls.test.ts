@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { buildDefaultBuilding } from "@pixeloffice/shared";
+import * as downloads from "./map-download";
+import * as pictures from "./floor-picture";
 import { StudioDocument } from "./document";
 import { addFloor, blankOffice } from "./floor-edits";
 import { mountWorkspace } from "./workspace";
@@ -142,6 +144,178 @@ async function separateElevator() {
   apply.focus();
   return { imported, inventory, form, apply };
 }
+
+it("reports the exact File export outcome and preserves the selected edit until an explicit undo", async () => {
+  const { inventory, form } = await separateElevator();
+  form.requestSubmit();
+  inventory.selectedIndex = Array.from(inventory.options).findIndex(o => o.text.startsWith("Arrival point"));
+  inventory.dispatchEvent(new Event("change"));
+  expect(inventory.selectedIndex).toBeGreaterThan(0);
+  expect(studio.dirty).toBe(true);
+  const selected = inventory.value;
+  const files = part<HTMLDetailsElement>("files");
+  const summary = files.querySelector("summary")!;
+  const hint = find("#ms-hint");
+  const request = vi.spyOn(downloads, "requestMapDownload")
+    .mockReturnValueOnce("preparation-failed").mockReturnValueOnce("activation-uncertain")
+    .mockReturnValueOnce("requested");
+  for (const [i, text] of ["Couldn’t prepare", "Check your downloads", "JSON download requested."].entries()) {
+    files.open = true;
+    tool("export").focus();
+    tool("export").click();
+    expect(hint.textContent).toContain(text);
+    expect(hint.classList.contains("ms-alert")).toBe(i < 2);
+    expect(part("file-result").getAttribute("aria-hidden")).toBe("true");
+    expect(part("file-result").textContent).toBe(hint.textContent);
+    expect(part("file-result").classList.contains("ms-alert")).toBe(i < 2);
+    expect(document.activeElement).toBe(summary);
+    expect(files.open).toBe(false);
+    expect(request).toHaveBeenCalledTimes(i + 1);
+    expect(studio.dirty).toBe(true);
+    expect(inventory.value).toBe(selected);
+    expect(tool("undo").disabled).toBe(false);
+  }
+  expect(new Set(request.mock.calls.map(([serialize]) => serialize())).size).toBe(1);
+  tool("undo").click();
+  expect(tool("redo").disabled).toBe(false);
+  expect(part("file-result").textContent).toBe("");
+  studio.close();
+  tool("export").click();
+  expect(request).toHaveBeenCalledTimes(3);
+});
+
+it("offers a floor picture beside JSON, keeps File focus and reports unavailable artwork", async () => {
+  const files = part<HTMLDetailsElement>("files");
+  const summary = files.querySelector("summary")!;
+  files.open = true;
+  const picture = tool("picture");
+  expect(picture).toBe(tool("export").nextElementSibling);
+  expect(picture.getAttribute("aria-label")).toBe("Download floor picture (PNG)");
+  const json = vi.spyOn(downloads, "requestMapDownload");
+  const anchor = vi.spyOn(HTMLAnchorElement.prototype, "click");
+  picture.focus();
+  picture.click();
+  await vi.waitFor(() => expect(find("#ms-hint").textContent).toMatch(/artwork/i));
+  expect(files.open).toBe(false);
+  expect(document.activeElement).toBe(summary);
+  expect(part("file-result").textContent).toBe(find("#ms-hint").textContent);
+  expect(find("#ms-hint").classList.contains("ms-alert")).toBe(true);
+  expect(picture.disabled).toBe(false);
+  expect(studio.dirty).toBe(false);
+  expect(json).not.toHaveBeenCalled();
+  expect(anchor).not.toHaveBeenCalled();
+  expect(fetch).not.toHaveBeenCalled();
+});
+
+function holdPicture() {
+  let finish!: () => void;
+  let owned!: () => boolean;
+  const request = vi.spyOn(pictures, "requestFloorPicture").mockImplementationOnce(async (_, __, current) => {
+    owned = current;
+    await new Promise<void>(resolve => { finish = resolve; });
+    return current() ? "requested" : "cancelled";
+  });
+  const picture = tool("picture");
+  picture.click();
+  expect(owned()).toBe(true);
+  expect(picture.disabled).toBe(true);
+  expect(picture.getAttribute("aria-busy")).toBe("true");
+  expect(find("#ms-hint").textContent).toMatch(/Preparing/);
+  picture.click();
+  expect(request).toHaveBeenCalledTimes(1);
+  return { owned, finish: async () => {
+    finish();
+    await request.mock.results[0].value;
+    expect(owned()).toBe(false);
+    expect(picture.getAttribute("aria-busy")).toBe("false");
+  } };
+}
+
+it.each(["edit", "floor", "close", "preview"])("retires a picture through %s and return to the same plan", async action => {
+  const { form, x } = arrival();
+  const attempt = holdPicture();
+  if (action === "floor") {
+    const picker = part<HTMLSelectElement>("floor");
+    const original = picker.value;
+    for (const id of ["floor-1", original]) {
+      picker.value = id;
+      picker.dispatchEvent(new Event("change"));
+    }
+  } else if (action === "edit") {
+    x.value = "23";
+    form.requestSubmit();
+    expect(studio.dirty).toBe(true);
+    tool("undo").click();
+    expect(studio.dirty).toBe(false);
+    expect(tool("redo").disabled).toBe(false);
+  } else if (action === "preview") {
+    tool("preview").click();
+    tool("preview").click();
+  } else {
+    studio.close();
+    studio.open();
+  }
+  expect(attempt.owned()).toBe(false);
+  const status = find("#ms-hint").textContent;
+  await attempt.finish();
+  expect(find("#ms-hint").textContent).toBe(status);
+  expect(tool("picture").disabled).toBe(false);
+  expect(fetch).not.toHaveBeenCalled();
+});
+
+it("never activates a held picture for a detached editor", async () => {
+  const attempt = holdPicture();
+  find(".ms-shell").remove();
+  expect(attempt.owned()).toBe(false);
+  await attempt.finish();
+});
+
+it("leaves the selected edit, zoom and JSON available while preparing the current floor", async () => {
+  const { form, inventory } = await separateElevator();
+  form.requestSubmit();
+  inventory.selectedIndex = 1;
+  inventory.dispatchEvent(new Event("change"));
+  const selected = inventory.value;
+  const attempt = holdPicture();
+  tool("plus").click();
+  vi.spyOn(downloads, "requestMapDownload").mockReturnValue("requested");
+  tool("export").click();
+  expect(attempt.owned()).toBe(true);
+  await attempt.finish();
+  expect(find("#ms-hint").textContent).toBe("JSON download requested.");
+  expect(inventory.value).toBe(selected);
+  expect(studio.dirty).toBe(true);
+  expect(tool("undo").disabled).toBe(false);
+  expect(fetch).not.toHaveBeenCalled();
+});
+
+it.each(["admission", "lease", "check", "previous office"])("rechecks picture access after a change of %s", async change => {
+  studio.destroy();
+  const room = { current: { storeId: active.storeId } };
+  const access = new AbortController();
+  const guard = {
+    lifetime: () => access.signal, check: vi.fn(), beforeWrite: vi.fn(), complete: vi.fn(), denied: vi.fn(),
+  };
+  studio = mountWorkspace(document.body, {
+    storage: { base: "", token: null, guard, room }, texture, onOpenChange: vi.fn(),
+  });
+  studio.open();
+  await vi.waitFor(() => expect(part("state").textContent).toBe("Live v1"));
+  const attempt = holdPicture();
+  if (change === "admission") room.current = { ...room.current };
+  if (change === "lease") access.abort();
+  if (change === "check") guard.check.mockImplementation(() => { throw new Error("No access"); });
+  if (change === "previous office") room.current = { storeId: "7a449b02-6c86-4619-abc2-666399a3e857" };
+  expect(attempt.owned()).toBe(false);
+  await attempt.finish();
+  expect(find("#ms-hint").textContent).toMatch(/cancelled/);
+  if (change === "previous office") {
+    expect(tool("picture").disabled).toBe(true);
+    expect(tool("export").disabled).toBe(false);
+  }
+  expect(guard.beforeWrite).not.toHaveBeenCalled();
+  expect(fetch).not.toHaveBeenCalled();
+});
 
 it("returns to the object picker when an accepted move attaches loose elevator art to a portal", async () => {
   const { imported, inventory, form, apply } = await separateElevator();

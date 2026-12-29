@@ -16,13 +16,14 @@ vi.mock("phaser", () => ({ default: {
   Core: { Events: { BLUR: "blur", HIDDEN: "hidden", VISIBLE: "visible" } },
   Scenes: { Events: { PRE_RENDER: "render", SHUTDOWN: "shutdown", DESTROY: "destroy" } },
   Cameras: { Scene2D: { Events: { PRE_RENDER: "camera" } } },
-  Input: { Keyboard: { KeyCodes: { SPACE: 32, E: 69 } } },
+  Input: { Keyboard: { KeyCodes: { E: 69 } } },
 } }));
 
-function setup() {
+function setup(priorCapture?: number) {
   const target = new EventTarget();
   const manager = new KeyboardManager({ events: new EventEmitter() });
   manager.target = target;
+  if (priorCapture !== undefined) manager.addCapture(priorCapture);
   const keyboard = new KeyboardPlugin({
     systems: { game: {} }, scene: { sys: {} }, manager: { keyboard: manager }, pluginEvents: new EventEmitter(),
   });
@@ -37,17 +38,27 @@ function setup() {
   return { scene, keyboard, manager, target };
 }
 
-it("leaves both Space edges to native controls while retaining walking and interaction captures", () => {
-  const { scene, manager, target } = setup();
+const officeKeys = [...WALK_KEY_CODES, 69];
+
+it("only registers the four arrows, WASD and E", () => {
+  const { keyboard } = setup();
+  expect(keyboard.keys.filter(Boolean).map((key: { keyCode: number }) => key.keyCode))
+    .toEqual([37, 38, 39, 40, 65, 68, 69, 83, 87]);
+});
+
+it("keeps native keydown and keyup defaults without clearing unrelated captures", () => {
+  const escape = 27;
+  const { scene, manager, target } = setup(escape);
   manager.startListeners();
   try {
-    for (const locked of [false, true]) {
+    scene.setFloorPending(false);
+    for (const locked of [false, true, false]) {
       scene.setInputLocked(locked);
       for (const type of ["keydown", "keyup"]) {
         const allowed = (keyCode: number) =>
           target.dispatchEvent(Object.assign(new Event(type, { cancelable: true }), { keyCode }));
-        expect(allowed(32)).toBe(true);
-        for (const code of [...WALK_KEY_CODES, 69]) expect(allowed(code)).toBe(false);
+        for (const code of [...officeKeys, 16, 32]) expect(allowed(code)).toBe(true);
+        expect(allowed(escape)).toBe(false);
       }
     }
   } finally {
@@ -55,7 +66,20 @@ it("leaves both Space edges to native controls while retaining walking and inter
   }
 });
 
-const officeKeys = [...WALK_KEY_CODES, 69];
+it.each([
+  [38, 87, "up"], [40, 83, "down"], [37, 65, "left"], [39, 68, "right"],
+] as const)("still reads the arrow %i and letter %i as %s", (arrow, letter, direction) => {
+  const { scene, keyboard } = setup();
+  scene.setFloorPending(false);
+  for (const code of [arrow, letter]) {
+    const key = keyboard.keys[code];
+    key.onDown({ repeat: false });
+    expect(scene["pollDirection"]()).toBe(direction);
+    key.onUp({});
+    expect(scene["pollDirection"]()).toBeNull();
+  }
+});
+
 it.each(officeKeys)("rejects a physical repeat across a floor change or stacked locks for key %i", code => {
   const { scene, keyboard } = setup();
   const key = keyboard.keys[code];
