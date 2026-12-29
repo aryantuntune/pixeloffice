@@ -1,17 +1,18 @@
 import {
   FloorNavigation, TILE, type Floor, type Furniture, type Portal, type TilePos,
 } from "@pixeloffice/shared";
-import { floorKeys, floorTiles } from "../game/floor-tiles";
-import { wallFinish } from "../game/wall-faces";
 import { TEX } from "../game/textures";
-import { canPaintVariant, paintFurniture } from "../game/furniture-art";
-import { availablePiece, furniturePlan, nativeFrame, type FurniturePiece } from "../game/furniture-plan";
+import { canPaintVariant } from "../game/furniture-art";
+import { nativeFrame } from "../game/furniture-plan";
 import { trappedTiles, type WallPreview } from "./walls";
-import { changedTiles, touchesTiles } from "./redraw";
+import { changedTiles } from "./redraw";
+import { makeArtwork, raster, renderFloor, type Sprite } from "./floor-raster";
 import type { Box, Item } from "./items";
 import type { PlacementPreview } from "./placement";
+import { paintGuideBadge, type GuideBadgeShape } from "./guide-badge";
 
-export type Sprite = (key: string) => HTMLCanvasElement | null;
+export { renderFloor, type Sprite };
+
 export type Guide = "grid" | "rooms" | "collision" | "seats" | "access" | "trapped";
 export interface Overlay {
   selected?: Item;
@@ -24,121 +25,6 @@ export interface Overlay {
   wall?: WallPreview;
   placement?: PlacementPreview;
   guides: Set<Guide>;
-}
-
-function makeArtwork({ kind, w, h }: Pick<Furniture, "kind" | "w" | "h">) {
-  const art = document.createElement("canvas");
-  art.width = w * TILE;
-  art.height = h * TILE;
-  const context = art.getContext("2d");
-  if (!context) throw new Error("No variant drawing context");
-  paintFurniture(context, kind, w, h);
-  return art;
-}
-
-/** One static bitmap, refreshed only for changed floor geometry. Cap at
- * 2048 per side so opening a large floor does not allocate a 4k canvas. */
-export function renderFloor(canvas: HTMLCanvasElement, floor: Floor, sprite: Sprite, maxSide = 2048) {
-  return raster(canvas, floor, sprite, maxSide);
-}
-
-function raster(
-  canvas: HTMLCanvasElement, floor: Floor, sprite: Sprite, maxSide: number, tiles?: ReadonlySet<number>,
-): boolean {
-  if (tiles?.size === 0) return true;
-  const { width, height } = floor;
-  const t = Math.min(TILE, Math.floor(maxSide / Math.max(width, height)));
-  if (!tiles) {
-    canvas.width = width * t;
-    canvas.height = height * t;
-  }
-  const ctx = canvas.getContext("2d");
-  if (!ctx) return false;
-  ctx.imageSmoothingEnabled = false;
-  if (!tiles) return paintBase(ctx, floor, sprite, t);
-
-  // Redraw the composite once within the union of old and new tile bounds.
-  // Clipping avoids blending a translucent neighbor twice outside the patch.
-  ctx.save();
-  try {
-    ctx.beginPath();
-    for (const cell of tiles) ctx.rect(cell % width * t, Math.floor(cell / width) * t, t, t);
-    ctx.clip();
-    ctx.clearRect(0, 0, canvas.width, canvas.height);
-    return paintBase(ctx, floor, sprite, t, tiles);
-  } finally {
-    ctx.restore();
-  }
-}
-
-function paintBase(
-  ctx: CanvasRenderingContext2D, floor: Floor, sprite: Sprite, t: number, tiles?: ReadonlySet<number>,
-): boolean {
-  const { width } = floor;
-  let complete = true;
-  const images = new Map<string, HTMLCanvasElement>();
-  function draw(key: string, x: number, y: number, w = 1, h = 1) {
-    const image = images.get(key) ?? sprite(key);
-    if (!image || image.width === 0 || image.height === 0) { complete = false; return; }
-    images.set(key, image);
-    ctx.drawImage(image, x * t, y * t, w * t, h * t);
-  }
-  const ground = floorTiles(floor);
-  if (tiles) {
-    for (const cell of tiles) {
-      const x = cell % width, y = Math.floor(cell / width);
-      draw(floorKeys[ground[y][x]], x, y);
-    }
-  } else {
-    ground.forEach((row, y) => row.forEach((id, x) => draw(floorKeys[id], x, y)));
-  }
-  if (!images.size) return false;
-  const plan = furniturePlan(floor.furniture);
-  const pieces = tiles ? plan.pieces.filter(piece => touchesTiles(piece, tiles, width)) : plan.pieces;
-  const needed = tiles && new Set(pieces.map(piece => piece.frame.key));
-  const temporary: HTMLCanvasElement[] = [];
-  const unavailable = new Set<string>();
-  function place(piece: FurniturePiece) {
-    const { frame, footprint, image, backing } = availablePiece(piece, unavailable);
-    if (backing !== undefined) {
-      const { x, y, w, h } = footprint;
-      const k = t / TILE;
-      ctx.fillStyle = "#232632";
-      ctx.fillRect(x * k, y * k, w * k, h * k);
-      ctx.fillStyle = "#" + backing.toString(16).padStart(6, "0");
-      ctx.fillRect((x + 2) * k, (y + 2) * k, (w - 4) * k, (h - 4) * k);
-    }
-    draw(frame.key, image.x / TILE, image.y / TILE, image.w / TILE, image.h / TILE);
-  }
-  try {
-    // The active game already owns some of these. Produce missing draft-only
-    // sizes locally, with no GPU upload and no changes to the live scene.
-    for (const frame of plan.variants) {
-      if (needed && !needed.has(frame.key)) continue;
-      let art = sprite(frame.key);
-      if (!art) {
-        try {
-          art = makeArtwork(frame);
-          temporary.push(art);
-        } catch {
-          complete = false;
-          unavailable.add(frame.key);
-          continue;
-        }
-      }
-      images.set(frame.key, art);
-    }
-    for (const piece of pieces) if (piece.ground) place(piece);
-    const finish = wallFinish(floor);
-    for (const { x, y } of floor.walls) {
-      if (tiles && !tiles.has(y * width + x)) continue;
-      draw(finish(x, y), x, y);
-    }
-    for (const piece of pieces) if (!piece.ground) place(piece);
-    return complete;
-  } finally {
-    for (const art of temporary) art.width = 0;
-  }
 }
 
 /** Preview also needs to depict links with no associated furniture. */
@@ -489,13 +375,8 @@ export class PlanSurface {
     c.fillStyle = "#33463d";
     c.fillRect(-2, -2, pw + 4, ph + 4);
     c.drawImage(this.base, 0, 0, pw, ph);
-    const badge = ({ x, y }: TilePos, color: string, size: number) => {
-      const s = Math.max(3, Math.min(t * size, 14));
-      c.fillStyle = "#15202a";
-      c.fillRect((x + .5) * t - s/2 - 1, (y + .5) * t - s/2 - 1, s + 2, s + 2);
-      c.fillStyle = color;
-      c.fillRect((x + .5) * t - s/2, (y + .5) * t - s/2, s, s);
-    };
+    const badge = (point: TilePos, color: string, size: number, shape: GuideBadgeShape = "square") =>
+      paintGuideBadge(c, t, point, color, size, shape);
     function outline(box: Box, color: string, fill = false) {
       c.strokeStyle = "#14151a";
       c.lineWidth = 4;
@@ -547,7 +428,7 @@ export class PlanSurface {
     }
     if (guides.has("seats")) {
       for (const desk of floor.desks) badge({ x: desk.seatX, y: desk.seatY }, "#ffe77d", .32);
-      for (const points of Object.values(floor.anchors)) for (const p of points) badge(p, "#fceeff", .23);
+      for (const points of Object.values(floor.anchors)) for (const p of points) badge(p, "#fceeff", .23, "plus");
     }
     if (!marker) {
       for (const p of floor.collisionOnly ?? []) badge(p, "#ff6868", .55);

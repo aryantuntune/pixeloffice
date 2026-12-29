@@ -573,6 +573,12 @@ Only the new press should propose a change. The fixture discards all proposals.
 The call layout check uses inert panels. It measures the invitation scrollport
 and dock in the same frame as each size or position change, with ordinary
 motion and both reduced-motion settings. It never places or answers a call.
+The furniture checks cover all 23 shelf cards at ordinary and increased
+text spacing. **Furniture layers** opens an isolated working plan on
+desktop and phone. It selects one of two identical rugs, checks a rejected
+overlap, then moves, undoes and deletes a rug. The picker and **Layers here**
+must agree after each edit. A local fixture supplies one synthetic plan.
+No draft is saved or published.
 The Tic-Tac-Toe check moves focus to the last square in short landscape and tests
 all nine squares, the focus ring, Leave, scores and turn together.
 The Pong check resizes one open game through nine viewports down to 320 × 240
@@ -621,12 +627,17 @@ The short-window checks cover the two scroll endpoints, Tab in both
 directions, Settings and Tools, draft selection and a press on Chat during
 invitation arrival, replacement and expiry. They also verify that a passive
 refit keeps the scroll position and a taller viewport restores the ordinary
-layout.
+layout. A separate phone check holds Join across an invitation change with
+inert callbacks, then rotates the same office to landscape and back. It
+checks the unsent draft, selection and focus, visits all 15 controls in
+both directions and opens and closes Map. No meeting or chat action should
+reach a callback.
 
 Each result names the engine, viewport and control. A missing engine or resource,
-page error or failed check exits nonzero. An ordinary install, `npm test`, the
-app build and CI never download or launch browsers for this pilot. It does not
-need an office server or account and saves no screenshots. Use original captures
+page error or failed check exits nonzero. Only the opt-in PR job installs
+and launches browsers in CI. A local install, `npm test` and the app build
+skip browser checks. The runner needs no office server or account and
+saves no screenshots. Use original captures
 for visual review. Browser viewport tests do not establish physical touch behavior.
 
 #### Reviewing an office screenshot on Windows
