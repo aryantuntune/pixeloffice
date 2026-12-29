@@ -124,6 +124,73 @@
 .call-surfaces .call-controls { position: sticky; bottom: 0; }
 .call-surfaces .call-btn { min-width: 0; overflow-wrap: anywhere; }
 
+/* A single expand button still owns theater mode. The count is plain text. */
+.call-ringing-count, .call-ringing-cue { display: none; }
+.call-panel-header:has(.call-ringing-count:not(:empty)) .call-panel-header-left {
+  position: relative;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  /* A focus outline on the adjacent button reaches four pixels inward. */
+  margin-inline-end: 5px;
+}
+.call-panel-header[data-ringing]:not([data-ringing="list"]) .call-pending,
+.call-panel-header:is([data-ringing="count"], [data-ringing="short"], [data-ringing="cue"]) .call-panel-title,
+.call-panel-header[data-ringing="cue"] .call-ringing-count.is-short {
+  /* Keep ResizeObserver aware of type changes while the text is tucked
+     away. The hidden line has no painted bounds for caption placement. */
+  position: absolute;
+  inset-inline: 0;
+  bottom: 0;
+  visibility: hidden;
+  transition: none;
+  scale: 0;
+}
+.call-ringing-count {
+  color: var(--c-text-muted);
+  font-size: 12px;
+  white-space: nowrap;
+  width: max-content;
+}
+.call-panel-header:is([data-ringing="summary"], [data-ringing="count"]) .call-ringing-count:not(.is-short),
+.call-panel-header:is([data-ringing="short"], [data-ringing="cue"]) .call-ringing-count.is-short {
+  display: block;
+}
+.call-panel-header[data-ringing]:not([data-ringing="list"]) .call-panel-tool-btn:last-child {
+  flex-direction: column;
+  gap: 1px;
+  line-height: 1;
+  color: white;
+}
+.call-panel-header[data-ringing]:not([data-ringing="list"]) .call-panel-tool-btn:last-child::after {
+  content: "List";
+  font-size: 10px;
+}
+/* Keep the scroll container alive while measuring without the overflow cue.
+   Replacing it during a resize also cancels an in-flight keyboard scroll. */
+.call-panel.is-theater .call-panel-header-left:has(.call-ringing-count:not(:empty)) {
+  max-height: var(--ringing-space);
+  overflow-y: auto;
+}
+.call-panel.is-theater .call-panel-header-left:has(.call-ringing-count:not(:empty)) > * { flex: none; }
+.call-panel-header[data-ringing="list"] .call-panel-header-left {
+  flex: 1 1 auto;
+  margin-inline-end: 0;
+  overscroll-behavior: contain;
+  touch-action: pan-y;
+  cursor: auto;
+}
+.call-panel-header-left[tabindex]:focus-visible { outline: 2px solid white; outline-offset: 1px; }
+.call-panel-header[data-ringing="list"] .call-panel-header-left[tabindex] + .call-ringing-cue {
+  display: block;
+  padding-inline: 6px;
+  color: white;
+}
+@container (max-width: 390px) {
+  .call-panel-header[data-ringing]:not([data-ringing="list"]) .call-panel-tool-btn:last-child::after {
+    content: "Names";
+  }
+}
+
 @container (max-width: 390px) {
   .call-surfaces .call-panel { --call-pad-x: 10px; padding: var(--call-pad-x); }
   .call-surfaces .call-controls { gap: 5px; }
