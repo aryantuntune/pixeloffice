@@ -3388,12 +3388,216 @@ body.office-route #game-root {
   color: var(--muted);
 }
 
-.pong-canvas {
-  background: #0a0d12;
-  border: 2px solid var(--border);
-  border-radius: var(--radius-sm);
+/* Table tennis. The court is the flexible grid cell. Canvas dimensions
+   remain in game units and the intrinsic ratio supplies the other axis. */
+.game-dialog[data-pong] {
+  --pad: clamp(10px, 2.5vmin, 18px);
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  width: calc(602px + 2 * var(--pad));
+  max-width: calc(100vw - 20px);
+  max-height: calc(100vh - 20px);
+  max-height: calc(100dvh - 20px);
+  gap: 12px;
+  padding: var(--pad);
+  background: var(--po-paper);
+  color: var(--po-ink);
+  border-color: var(--po-line);
+  font: 14px/1.35 var(--po-font);
   box-shadow: var(--shadow-lg);
+}
+.game-dialog[data-pong] .game-header {
+  padding: 0;
+  border: 0;
+  gap: 6px;
+}
+.game-dialog[data-pong] .game-title {
+  font: 600 26px/1 var(--po-display);
+  color: var(--po-deep);
+  text-shadow: none;
+  letter-spacing: -.02em;
+}
+.game-dialog[data-pong] .game-leave-btn {
+  min-height: 44px;
+  padding: 0 14px;
+  color: var(--po-deep);
+  background: var(--po-paper);
+  border: 1px solid #9eaa9e;
+  border-radius: var(--po-control-radius);
+  font: 600 14px/1 var(--po-font);
+}
+.game-dialog[data-pong] .game-leave-btn:hover { background: var(--po-moss); }
+.game-dialog[data-pong] .game-leave-btn:focus-visible { outline: var(--po-focus); outline-offset: 2px; }
+.game-dialog[data-pong] .game-scoreboard {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  gap: 12px;
+  padding: 10px 0;
+  background: none;
+  border: 0;
+  border-top: 1px solid var(--po-line);
+  border-radius: 0;
+}
+.game-dialog[data-pong] .game-vs {
+  color: var(--po-secondary);
+  font: 650 12px/1 var(--po-mono);
+}
+.game-dialog[data-pong] .game-player-badge {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-areas: "side score" "name score";
+  gap: 2px 8px;
+  text-shadow: none;
+}
+.game-dialog[data-pong] .p2 {
+  grid-template-columns: auto minmax(0, 1fr);
+  grid-template-areas: "score side" "score name";
+  text-align: right;
+}
+.pong-side {
+  grid-area: side;
+  color: var(--po-secondary);
+  font: 550 12px/1.2 var(--po-font);
+}
+.self .pong-side { font-weight: 750; color: var(--po-deep); }
+.pong-side::before {
+  content: "";
+  display: inline-block;
+  width: 4px;
+  height: 12px;
+  margin-right: 6px;
+  vertical-align: -2px;
+  background: #ef6258;
+}
+.p2 .pong-side::before { background: #26964e; }
+.pong-name {
+  grid-area: name;
+  overflow-wrap: anywhere;
+  font: 600 15px/1.25 var(--po-font);
+}
+.game-dialog[data-pong] .game-score {
+  grid-area: score;
+  font: 700 30px/1 var(--po-font);
+  font-variant-numeric: tabular-nums;
+  color: var(--po-ink);
+  text-shadow: none;
+}
+.game-dialog[data-pong] .game-turn-info,
+.game-dialog[data-pong] .lobby-text {
+  color: var(--po-secondary);
+  background: none;
+  font: 500 13px/1.3 var(--po-font);
+  padding: 0;
+}
+.game-dialog[data-pong] .game-lobby { padding: 20px 0; }
+.game-dialog[data-pong] .game-over-banner {
+  background: var(--po-moss);
+  width: 100%;
+  padding: 12px;
+  gap: 4px;
+  overflow-wrap: anywhere;
+}
+.game-dialog[data-pong] .game-over-title {
+  font: 650 20px/1.2 var(--po-font);
+  color: var(--po-deep);
+  text-shadow: none;
+  letter-spacing: 0;
+}
+.game-dialog[data-pong] .game-over-subtitle { margin: 0; color: var(--po-secondary); }
+.pong-canvas {
+  background: #0e1116;
+  border-radius: 5px;
   max-width: 100%;
+  height: auto;
+}
+.game-dialog[data-pong="playing"] {
+  grid-template-areas: "title" "players" "field" "controls";
+  grid-template-rows: auto auto minmax(0, 1fr) auto;
+}
+[data-pong="playing"] .game-content { display: contents; }
+[data-pong="playing"] .game-header { grid-area: title; }
+[data-pong="playing"] .game-scoreboard { grid-area: players; }
+[data-pong="playing"] .game-turn-info { grid-area: controls; }
+.pong-serve {
+  grid-area: field;
+  place-self: center;
+  transform: translateY(-1.5em);
+  color: #e6ecf2;
+  background: #0e1116;
+  font: 600 clamp(13px, 3vmin, 20px)/1.2 var(--po-mono);
+  pointer-events: none;
+}
+[data-pong="playing"] .pong-canvas {
+  grid-area: field;
+  place-self: center;
+  min-width: 0;
+  min-height: 0;
+  max-height: 100%;
+  object-fit: contain;
+}
+
+@media (max-width: 480px), (max-height: 540px) {
+  .game-dialog[data-pong] { gap: 8px; }
+  .game-dialog[data-pong] .game-title { font-size: 22px; }
+  .game-dialog[data-pong] .game-leave-btn { padding-inline: 10px; }
+  .game-dialog[data-pong] .game-scoreboard { gap: 8px; padding-block: 6px; }
+  .game-dialog[data-pong] .game-vs { align-self: start; line-height: 22px; }
+  .game-dialog[data-pong] .game-player-badge {
+    align-self: start;
+    grid-template-areas: "side score" "name name";
+    gap: 2px 4px;
+  }
+  .game-dialog[data-pong] .p2 { grid-template-areas: "score side" "name name"; }
+  .game-dialog[data-pong] .game-score { font-size: 22px; }
+  .pong-name { font-size: 13px; }
+}
+
+/* Use the space beside the field on short landscape screens. */
+@media (min-width: 280px) and (min-aspect-ratio: 4/3) and (max-height: 540px),
+       (min-width: 280px) and (max-height: 300px) {
+  .game-dialog[data-pong="playing"] {
+    --rail: clamp(148px, 24vw, 196px);
+    width: min(840px, calc(150vh - 22px + var(--rail)));
+    width: min(840px, calc(150dvh - 22px + var(--rail)));
+    height: 428px;
+    grid-template-areas: "title field" "players field" "controls field";
+    grid-template-columns: var(--rail) minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr) auto;
+    column-gap: 14px;
+  }
+  .game-dialog[data-pong="playing"] .game-scoreboard {
+    grid-template-columns: minmax(0, 1fr);
+    border-block: 1px solid var(--po-line);
+  }
+  .game-dialog[data-pong="playing"] .game-vs { text-align: center; line-height: 1; }
+  .game-dialog[data-pong="playing"] .p2 {
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas: "side score" "name name";
+    text-align: left;
+  }
+}
+/* Narrow landscape keeps the field between the title and the key hint.
+   Names use all of the side column, including at 320 × 240. */
+@media (min-width: 280px) and (max-width: 479px) and (min-aspect-ratio: 4/3),
+       (min-width: 280px) and (max-height: 300px) {
+  .game-dialog[data-pong="playing"] {
+    --rail: clamp(112px, 37.5vw, 170px);
+    grid-template-areas: "players title" "players field" "players controls";
+    column-gap: 10px;
+  }
+}
+@media (max-height: 300px) {
+  .game-dialog[data-pong="playing"] {
+    --pad: 6px;
+    row-gap: 4px;
+    max-height: calc(100vh - 8px);
+    max-height: calc(100dvh - 8px);
+  }
+  .game-dialog[data-pong="playing"] .game-scoreboard { padding-block: 2px; gap: 6px; }
+}
+@media (max-height: 210px) {
+  .game-dialog[data-pong="playing"] .pong-name { font-size: 12px; line-height: 1.1; }
+  .game-dialog[data-pong="playing"] .game-scoreboard { gap: 4px; }
 }
 
 /* Both board games share the score bar. Keep the scores and VS separate,
