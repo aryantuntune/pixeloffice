@@ -4,7 +4,7 @@ import { once } from "node:events";
 import { fileURLToPath } from "node:url";
 import { chromium, webkit } from "playwright";
 import { build } from "vite";
-import { checkFloor, checkCallBounds, checkPool, checkTicTacToe } from "./controls.mjs";
+import { checkCallDock, checkFloor, checkCallBounds, checkPong, checkPool, checkTicTacToe } from "./controls.mjs";
 
 const engines = new Map([["chromium", chromium], ["webkit", webkit]]);
 const requested = process.argv.slice(2);
@@ -67,6 +67,8 @@ async function run(browser, viewport, check, action) {
       else errors.push(path + " HTTP " + r.status());
     });
     const fixtureId = check === checkCallBounds ? "call-bounds"
+      : check === checkCallDock ? "call-dock"
+      : check === checkPong ? "pong"
       : check === checkPool ? "pool" : check === checkTicTacToe ? "tic-tac-toe" : "floors";
     await page.goto(origin + "/#" + fixtureId);
     if (pending.size) errors.push("Missing " + [...pending].join(", "));
@@ -87,10 +89,12 @@ try {
     });
     try {
       for (const [check, action, sizes] of [
+        [checkCallDock, "Call dock", [[320, 568], [390, 844], [740, 360], [1280, 720]]],
         [checkFloor, "Add floor", [[1440, 900], [390, 844]]],
         [checkFloor, "New office", [[1440, 900], [390, 844]]],
         [checkCallBounds, "Call bounds", [[520, 480]]],
         [checkTicTacToe, "Tic-Tac-Toe", [[560, 320], [740, 360]]],
+        [checkPong, "Pong rotation", [[1280, 720]]],
         [checkPool, "Pool", [[1440, 900], [390, 844], [740, 360], [640, 360]]],
       ]) {
         for (const [width, height] of sizes) {
