@@ -666,11 +666,11 @@ The compact check also covers the three warning presentations, the Chat
 scroll position and Tools after a resize.
 
 Each result names the engine, viewport and control. A missing engine or resource,
-page error or failed check exits nonzero. Only the opt-in PR job installs
-and launches browsers in CI. A local install, `npm test` and the app build
-skip browser checks. The runner needs no office server or account and
-saves no screenshots. Use original captures
-for visual review. Browser viewport tests do not establish physical touch behavior.
+page error or failed check exits nonzero. The browser job runs on integration
+pushes and marked same-repository PRs as described above. A local install,
+`npm test` and the app build skip browser checks. The runner needs no office
+server or account and saves no screenshots. Use original captures for visual
+review. Browser viewport tests do not establish physical touch behavior.
 
 #### Reviewing an office screenshot on Windows
 
@@ -700,8 +700,11 @@ The default `npm test` still runs without any database. CI runs its type,
 server and client commands separately to keep Vitest's normal output and
 collect structured results. In **build-test-smoke** the job summary lists the
 expected server skips by file. Each must match a reviewed PostgreSQL test,
-including its suite, title and number of occurrences. Every client case must
-run. Unexpected skips, unfinished tests and invalid reports fail the job.
+including each separate suite name, the test title and the number of occurrences.
+Every client case must run. Unexpected skips, unfinished tests and invalid
+reports fail the job. Vitest counts files and nested suites. CI checks the
+reported totals and requires at least one suite per file. The JSON report
+does not expose the full suite tree to verify an exact upper bound.
 
 The separate **postgres-contract** job provisions a disposable PostgreSQL
 service and least-privileged roles, including a CREATE-denied role. It checks
@@ -712,7 +715,8 @@ pass counts would double-count tests. Open the linked workflow to check each
 job's own result and revision.
 
 When adding a conditional database test, update `scripts/postgres-cases.mjs`
-with its full suite and title and retain the live checks in
+with the ordered `ancestorTitles` and separate `title` from the JSON report.
+Keep repeated titles and retain the live checks in
 `scripts/verify-postgres-ci.mjs`. Include any new suite in the workflow.
 Run `node --test scripts/ci-coverage.test.mjs scripts/verify-postgres-ci.test.mjs`
 to exercise the coverage checks and event selection locally.

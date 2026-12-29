@@ -1,9 +1,11 @@
-// Conditional Vitest cases, grouped by server-relative file and full suite name.
-// Empty suite = a top-level test. A test runs once per listed title, including
-// repeated parameter values. Keep ordinary, always-on tests out of this list.
+// Reviewed conditional cases from Vitest's ancestorTitles and title fields.
+// Keep each suite boundary and repeated title. [] means a top-level test.
+// Only list cases that require PostgreSQL, never the shared memory checks.
+const group = (ancestorTitles, titles) => ({ ancestorTitles, titles });
+
 export const contracts = {
-  "src/auth/authority/bound-office-authority-storage.postgres.test.ts": {
-    "dedicated real PostgreSQL 16 bound office authority storage": [
+  "src/auth/authority/bound-office-authority-storage.postgres.test.ts": [
+    group(["dedicated real PostgreSQL 16 bound office authority storage"], [
       "attests both actual schemas on the strict enterprise pool without allocating a revision",
       "rejects the wrong actual database or login role despite a valid separate restricted role",
       "rejects a real session_user and current_user mismatch before private queries",
@@ -16,8 +18,11 @@ export const contracts = {
       "rejects a replaced actual users relation and invitation sequence rather than accepting a stale identity receipt",
       "does not acknowledge or replay a real committed authority write whose driver receipt crosses the deadline",
       "retains a real late checkout reservation until exact client destruction and permits a later fresh checkout",
-    ],
-    "dedicated real PostgreSQL 16 bound office authority storage current own-registration observation (not registration provenance)": [
+    ]),
+    group([
+      "dedicated real PostgreSQL 16 bound office authority storage",
+      "current own-registration observation (not registration provenance)",
+    ], [
       "observes one actual current own registration on the same strict Database without changing it",
       "denies a different genuine Database object with the same DSN and memory/legacy layouts before observation",
       "retires on a confirmed actual not-sole registry and never revives after the other process drains",
@@ -37,8 +42,12 @@ export const contracts = {
       "fails terminally on an actual NOWAIT relation lock conflict instead of waiting or reading data",
       "local drain during a held actual COMMIT receipt refuses sole and still releases the exact own registration",
       "does not report sole from a real committed read whose receipt crosses its bounded deadline",
-    ],
-    "dedicated real PostgreSQL 16 bound office authority storage current own-registration observation (not registration provenance) strict original registration (no runtime exposure)": [
+    ]),
+    group([
+      "dedicated real PostgreSQL 16 bound office authority storage",
+      "current own-registration observation (not registration provenance)",
+      "strict original registration (no runtime exposure)",
+    ], [
       "strictly seeds exact canonical active and draft in the same real original registration transaction",
       "allows only one cooperating actual strict initializer and a fresh owner after exact release",
       "denies structural and cross-database strict claims synchronously and consumes exact binding and owner once",
@@ -57,16 +66,16 @@ export const contracts = {
       "does not adopt or automatically remove a real strict committed registration whose receipt is late",
       "strict exact never-exposed release preserves unrelated actual registration and refuses missing own token",
       "never repeats a real exact strict removal after its committed receipt crosses the deadline",
-    ],
-  },
-  "src/auth/authority/office-authority-contention.postgres.test.ts": {
-    "disposable committed PostgreSQL authority transactions": [
+    ]),
+  ],
+  "src/auth/authority/office-authority-contention.postgres.test.ts": [
+    group(["disposable committed PostgreSQL authority transactions"], [
       "serializes real concurrent owner changes and leaves exactly one owner enabled",
       "a rolled-back authority write does not leak an enabled/disabled change or consume its expected revision",
-    ],
-  },
-  "src/auth/authority/office-authority-schema.postgres.test.ts": {
-    "disposable local PostgreSQL office authority schema attestation": [
+    ]),
+  ],
+  "src/auth/authority/office-authority-schema.postgres.test.ts": [
+    group(["disposable local PostgreSQL office authority schema attestation"], [
       "accepts the exact reviewed migration and preserves fresh and allocated sequence state",
       "rejects malformed authority catalog: nullable enabled",
       "rejects malformed authority catalog: wrong column type",
@@ -87,15 +96,15 @@ export const contracts = {
       "orders actual bigint revisions numerically across digit boundaries and refuses a colliding sequence rewind",
       "refuses a 'rewound' sequence before certifying authority readiness",
       "refuses a 'exhausted' sequence before certifying authority readiness",
-    ],
-  },
-  "src/auth/authority/office-authority.postgres.test.ts": {
-    "disposable local PostgreSQL office authority contract": [
+    ]),
+  ],
+  "src/auth/authority/office-authority.postgres.test.ts": [
+    group(["disposable local PostgreSQL office authority contract"], [
       "uses an exact, private schema, persists synthetic disable/reenable and rejects stale writes",
-    ],
-  },
-  "src/auth/calendar/owned-calendar-grant-schema.postgres.test.ts": {
-    "disposable PostgreSQL Calendar grant schema attestation": [
+    ]),
+  ],
+  "src/auth/calendar/owned-calendar-grant-schema.postgres.test.ts": [
+    group(["disposable PostgreSQL Calendar grant schema attestation"], [
       "pins the actual running PostgreSQL 16 version in both catalog receipts",
       "accepts the exact grant schema and unmodified authority schema without reading or changing private synthetic rows",
       "rejects malformed grant catalog: missing grant relation",
@@ -116,10 +125,10 @@ export const contracts = {
       "rejects malformed grant catalog: custom trigger",
       "rejects malformed grant catalog: missing grant update privilege",
       "rejects noncanonical search path and temporary shadows without reading the temporary relation",
-    ],
-  },
-  "src/auth/calendar/owned-calendar-grants.postgres.test.ts": {
-    "disposable PostgreSQL owned Calendar grant contract": [
+    ]),
+  ],
+  "src/auth/calendar/owned-calendar-grants.postgres.test.ts": [
+    group(["disposable PostgreSQL owned Calendar grant contract"], [
       "installs both reviewed migrations while preserving the unchanged exact authority schema attestation",
       "skips orphan candidates with a bounded cursor and never reattaches an old grant after fresh admission",
       "proves exact unexpired owner intent without mutating the real durable grant row",
@@ -129,45 +138,45 @@ export const contracts = {
       "rolls back a real grant write when the initiating owner retires before commit dispatch",
       "serializes actual concurrent grant intent CAS through the durable authority subject lock",
       "fails closed when encrypted storage is corrupted, never accepting plaintext as a legacy migration",
-    ],
-  },
-  "src/deployment/admission-gate.test.ts": {
-    "standalone admission gate": [
+    ]),
+  ],
+  "src/deployment/admission-gate.test.ts": [
+    group(["standalone admission gate"], [
       "blocks actual HTTP, matchmaking and raw websocket upgrades until ready permit, then allows a signed synthetic room join",
       "a lingering open permit cannot expose an internally unready restarted office",
-    ],
-  },
-  "src/deployment/runtime-readiness.postgres.test.ts": {
-    "": [
+    ]),
+  ],
+  "src/deployment/runtime-readiness.postgres.test.ts": [
+    group([], [
       "drops and stalls already-open PostgreSQL streams, closes ready admission and recovers only on a fresh real probe",
-    ],
-  },
-  "src/deployment/startup-durable.postgres.test.ts": {
-    "actual durable enterprise startup under held PostgreSQL resources": [
+    ]),
+  ],
+  "src/deployment/startup-durable.postgres.test.ts": [
+    group(["actual durable enterprise startup under held PostgreSQL resources"], [
       "refuses held migration startup before listening",
       "refuses held identity startup before listening",
       "refuses held layout startup before listening",
-    ],
-    "actual durable enterprise listener bind failure": [
+    ]),
+    group(["actual durable enterprise listener bind failure"], [
       "refuses an occupied port, retires its own registration and successfully retries with sole authority",
       "preserves an unrelated confirmed process token on occupied-port startup failure",
       "retires its own registration after a synchronous invalid listener port exception",
-    ],
-    "actual durable enterprise startup without a Calendar consumer": [
+    ]),
+    group(["actual durable enterprise startup without a Calendar consumer"], [
       "company-only durable startup with disabled Calendar never connects to Redis",
-    ],
-    "actual durable enterprise requested static entry": [
+    ]),
+    group(["actual durable enterprise requested static entry"], [
       "refuses a static entry removed during held migration, retires only its own registration before any bind",
       "serves the exact readable static entry and preserves API routing and explicit API-only startup",
-    ],
-  },
-  "src/maps/layout-processes.test.ts": {
-    "offline registration inspection": [
+    ]),
+  ],
+  "src/maps/layout-processes.test.ts": [
+    group(["offline registration inspection"], [
       "keeps registrations after connection loss in postgres",
-    ],
-  },
-  "src/maps/layout-repository.contract.test.ts": {
-    "layout repository on a disposable PostgreSQL database": [
+    ]),
+  ],
+  "src/maps/layout-repository.contract.test.ts": [
+    group(["layout repository on a disposable PostgreSQL database"], [
       "refuses to create any draft until seeding and snapshots the seed before waiting",
       "rejects a metadata downgrade even at the right draft revision",
       "checks occupied positions and rejects missing or asynchronous snapshots",
@@ -196,8 +205,8 @@ export const contracts = {
       "allows shared draft work and identical receipt replay but only one process can publish",
       "never assumes it is the owner when only a different token survives",
       "requires valid revision counters and an operation ID",
-    ],
-    "": [
+    ]),
+    group([], [
       "takes its baseline after a concurrent COMMIT and waits for registration acknowledgement",
       "a lost registration reply leaves the token in place and never grants admission",
       "serializes recovery after a lost acknowledgement when the server committed",
@@ -205,10 +214,10 @@ export const contracts = {
       "rejects real T layout checkout before read or transaction SQL and discards only that socket",
       "rejects real E layout checkout before read or transaction SQL and discards only that socket",
       "rejects real in-flight I layout checkout before read or transaction SQL and discards only that socket",
-    ],
-  },
-  "src/persistence/maintain-users.live.test.ts": {
-    "isolated user schema maintenance": [
+    ]),
+  ],
+  "src/persistence/maintain-users.live.test.ts": [
+    group(["isolated user schema maintenance"], [
       "verifies fresh and repeated bootstrap, check and repeat apply",
       "keeps the old contract until manual migration and requires fresh attestation after",
       "restores uniqueness without changing rows, disables shared addresses and can resume",
@@ -241,29 +250,29 @@ export const contracts = {
       "times out on a held table lock without changing the table",
       "times out on a held advisory lock without changing the table",
       "rolls back a failure after preparing the new index and before retiring the old one",
-    ],
-  },
-  "src/repositories/postgres-user.live.test.ts": {
-    "disposable PostgreSQL fixture": [
+    ]),
+  ],
+  "src/repositories/postgres-user.live.test.ts": [
+    group(["disposable PostgreSQL fixture"], [
       "places the verified table before a same-name temp table",
       "refuses a schema collision without adopting the previous namespace",
       "recovers from both an assertion failure and an aborted transaction after insert",
       "keeps concurrent contracts with the same user ID independent",
       "refuses a role with no database CREATE privilege",
-    ],
-  },
-  "src/repositories/user-repository.contract.test.ts": {
-    "": [
+    ]),
+  ],
+  "src/repositories/user-repository.contract.test.ts": [
+    group([], [
       "PostgresUserRepository contract requires a disposable TEST_DATABASE_URL",
-    ],
-  },
+    ]),
+  ],
 };
 
 // This file registers one explicit skip in a normal run. PostgreSQL registers
 // the shared repository contract in its place, alongside the memory contract.
 export const repositoryFile = "src/repositories/user-repository.contract.test.ts";
-const repositoryTests = {
-  "UserRepository contract: PostgresUserRepository": [
+const repositoryTests = [
+  group(["UserRepository contract: PostgresUserRepository"], [
     "returns null for an unknown id",
     "saves and reads a user back by id",
     "save returns a copy, not the caller's object (no aliasing)",
@@ -275,16 +284,16 @@ const repositoryTests = {
     "preserves profile changes in either order and isolates identities",
     "rejects malformed versions and destinations without a partial save",
     "all() is empty on a fresh repository",
-  ],
-};
+  ]),
+];
 
 // The original PostgreSQL gate checks these groups by exact title fragments.
 export function titleMarkers(file) {
-  return [file, Object.values(contracts[file]).flat()];
+  return [file, contracts[file].flatMap(group => group.titles)];
 }
 
-export function contractNames(file, live) {
+export function contractCases(file, live) {
   const groups = live && file === repositoryFile ? repositoryTests : contracts[file];
-  return Object.entries(groups).flatMap(([suite, tests]) =>
-    tests.map(title => suite ? suite + " " + title : title));
+  return groups.flatMap(({ ancestorTitles, titles }) =>
+    titles.map(title => ({ ancestorTitles, title })));
 }

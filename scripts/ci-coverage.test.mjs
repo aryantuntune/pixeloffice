@@ -2,13 +2,13 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { runBrowsers } from "../client/browser/execute.mjs";
-import { verifyBrowsers, verifyTests } from "./ci-coverage.mjs";
+import { countIdentities, verifyBrowsers, verifyTests } from "./ci-coverage.mjs";
 import { summarize } from "./ci-summary.mjs";
-import { contractNames, contracts, repositoryFile } from "./postgres-cases.mjs";
+import { contractCases, contracts, repositoryFile } from "./postgres-cases.mjs";
 import { postgresFiles } from "./verify-postgres-ci.mjs";
 
-function result(title, status = "passed") {
-  return { title, ancestorTitles: [], fullName: title, status };
+function result(title, status = "passed", ancestorTitles = []) {
+  return { title, ancestorTitles, fullName: [...ancestorTitles, title].join(" "), status };
 }
 
 function report(kind) {
@@ -16,7 +16,8 @@ function report(kind) {
   const side = live ? "server" : kind;
   const file = (path, cases) => ({ name: "/checkout/" + side + "/" + path, status: "passed", assertionResults: cases });
   const files = side === "client" ? [] : postgresFiles.map(path =>
-    file(path, contractNames(path, live).map(name => result(name, live ? "passed" : "skipped"))));
+    file(path, contractCases(path, live).map(({ title, ancestorTitles }) =>
+      result(title, live ? "passed" : "skipped", [...ancestorTitles]))));
   // Only one of these cases is skipped in the default mixed file.
   files.find(f => f.name.endsWith(repositoryFile))?.assertionResults.push(result("memory repository"));
   if (!live) files.push(file("src/ordinary.test.ts", [result("repeated"), result("repeated")]));
@@ -45,6 +46,46 @@ test("all database suites and the live replacement match the reviewed inventory"
   assert.equal(placeholder.title, "PostgresUserRepository contract requires a disposable TEST_DATABASE_URL");
   repo(live)[0] = result(placeholder.title);
   assert.throws(() => check(live, "postgres"), /substitution/);
+});
+
+test("Vitest includes at least one suite per file, plus nested suites", () => {
+  const r = report("client");
+  const [file] = r.testResults;
+  file.assertionResults[0] = result("first", "passed", ["outer", "inner"]);
+  r.testResults.push({ ...file, name: "/checkout/client/second.test.ts", assertionResults: [result("last")] });
+  r.numTotalTests = r.numPassedTests = 3;
+  // One reported suite cannot cover two files, even if both counters agree.
+  assert.equal(r.numTotalTestSuites, 1);
+  assert.throws(() => check(r, "client"), /Inconsistent/);
+  r.numTotalTestSuites = r.numPassedTestSuites = 4;
+  assert.equal(check(r, "client").passed, 3);
+});
+
+test("suite and title boundaries stay distinct even when Vitest prints the same full name", () => {
+  for (const side of ["server", "postgres"]) {
+    const r = report(side);
+    const file = r.testResults.find(f => f.name.endsWith("/bound-office-authority-storage.postgres.test.ts"));
+    const i = file.assertionResults.findIndex(t => t.ancestorTitles.length === 3);
+    const original = file.assertionResults[i];
+    const [outer, middle, inner] = original.ancestorTitles;
+    for (const replacement of [
+      result(original.title, original.status, [outer, middle + " " + inner]),
+      result(inner + " " + original.title, original.status, [outer, middle]),
+      result(original.fullName, original.status),
+    ]) {
+      assert.equal(replacement.fullName, original.fullName);
+      file.assertionResults[i] = replacement;
+      assert.throws(() => check(r, side), /Unexpected skip|Missing conditional/);
+    }
+  }
+});
+
+test("repeated identical identities retain multiplicity separately from matching display names", () => {
+  const a = result("two words", "skipped", ["one"]);
+  const b = result("words", "skipped", ["one", "two"]);
+  assert.equal(a.fullName, b.fullName);
+  const counts = countIdentities([a, b, structuredClone(a)]);
+  assert.deepEqual([...counts.values()], [2, 1]);
 });
 
 test("a skipped memory case cannot replace a skip in the same file", () => {
