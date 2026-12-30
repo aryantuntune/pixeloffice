@@ -18,17 +18,17 @@ import { fitSign, portalSign, roomSign, signPlanner, signText } from "./room-sig
 import { wallFinish } from "./wall-faces";
 import { AvatarLabels, type AvatarTag } from "./avatar-labels";
 import type { Box } from "./label-layout";
+import type { BadgeSymbol } from "./office-symbols";
 import { InteractionPrompts } from "../interactions";
 import type { DisplayFloor } from "../floor-display";
 import type { FloorFrame } from "../floor-view";
 import {
-  EMOTE_EMOJI,
+  EMOTES,
   PresenceState,
   areaAt,
   buildOfficeMap,
   isWalkable,
   type Direction,
-  type Emote,
   type Floor,
   type OfficeMap,
   type PlayerSnapshot,
@@ -91,6 +91,7 @@ interface Avatar {
 
 export interface SceneCallbacks {
   onLocalMove(x: number, y: number, dir: Direction, moving: boolean): void;
+  onPathOccupied?(active: boolean): void;
   onAreaChange(areaName: string): void;
   onInteractPrompt?(prompt: string | null, gameId?: string): void;
   /** Local user double-clicked their own avatar (open the profile modal). */
@@ -98,14 +99,14 @@ export interface SceneCallbacks {
   onLocateEnd?(): void;
 }
 
-const BADGE_FOR: Record<PresenceState, string> = {
-  [PresenceState.AVAILABLE]: "",
-  [PresenceState.IN_MEETING]: "📅",
-  [PresenceState.FOCUS]: "🎧",
-  [PresenceState.BREAK]: "☕",
-  [PresenceState.AWAY]: "💤",
-  [PresenceState.OFFLINE]: "",
-  [PresenceState.UNKNOWN]: "",
+const BADGE_FOR: Record<PresenceState, BadgeSymbol | undefined> = {
+  [PresenceState.AVAILABLE]: undefined,
+  [PresenceState.IN_MEETING]: "CALENDAR",
+  [PresenceState.FOCUS]: "HEADPHONES",
+  [PresenceState.BREAK]: "COFFEE",
+  [PresenceState.AWAY]: "AWAY",
+  [PresenceState.OFFLINE]: undefined,
+  [PresenceState.UNKNOWN]: undefined,
 };
 
 export class OfficeScene extends Phaser.Scene {
@@ -152,7 +153,9 @@ export class OfficeScene extends Phaser.Scene {
   private readonly framing = new FloorFraming();
   private locating?: { x: number; y: number; sessionId?: string; resume: Phaser.Time.TimerEvent };
   private keyE!: Phaser.Input.Keyboard.Key;
-  private readonly moveOutput = new LocalMoveOutput();
+  private interaction?: { self: Avatar; action: ReturnType<InteractionPrompts["actionAt"]> };
+  private inputRevision = 0;
+  private readonly moveOutput = new LocalMoveOutput(active => this.cb.onPathOccupied?.(active));
   private directionKeys: Phaser.Input.Keyboard.Key[] = [];
 
   constructor() {
@@ -160,6 +163,7 @@ export class OfficeScene extends Phaser.Scene {
   }
 
   init(data: { self: PlayerSnapshot; cb: SceneCallbacks; floor?: DisplayFloor; waitForFloor?: boolean; reducedMotion?: boolean }): void {
+    this.forgetInteraction();
     this.moveOutput.reset();
     this.selfStart = data.self;
     this.selfId = data.self.sessionId;
@@ -215,11 +219,11 @@ export class OfficeScene extends Phaser.Scene {
     this.events.once(Phaser.Scenes.Events.SHUTDOWN, release);
     // A game may be destroyed directly without a prior scene shutdown.
     this.events.once(Phaser.Scenes.Events.DESTROY, this.dropFloor, this);
-    this.events.once(Phaser.Scenes.Events.DESTROY, this.retireDirectionKeys, this);
+    this.events.once(Phaser.Scenes.Events.DESTROY, this.retireOfficeKeys, this);
     this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => {
       this.events.off(Phaser.Scenes.Events.DESTROY, this.dropFloor, this);
-      this.events.off(Phaser.Scenes.Events.DESTROY, this.retireDirectionKeys, this);
-      this.retireDirectionKeys();
+      this.events.off(Phaser.Scenes.Events.DESTROY, this.retireOfficeKeys, this);
+      this.retireOfficeKeys();
       this.events.off(Phaser.Scenes.Events.PRE_RENDER, this.refreshCameraBounds, this);
       this.framing.reset();
       this.locating = undefined;
@@ -250,7 +254,11 @@ export class OfficeScene extends Phaser.Scene {
       this.wasd.up, this.wasd.down, this.wasd.left, this.wasd.right,
     ];
     // Reset an orphaned repeat before any direction observer reads it.
-    bindOfficeKeys(this, [...this.directionKeys, this.keyE], () => this.observeMovementKeys());
+    bindOfficeKeys(this, [...this.directionKeys, this.keyE], () => {
+      this.forgetInteraction();
+      this.observeMovementKeys();
+    });
+    this.keyE.on("down", this.pressInteraction, this);
     for (const key of this.directionKeys) {
       key.on("down", this.observeMovementKeys, this);
       key.on("up", this.observeMovementKeys, this);
@@ -264,20 +272,23 @@ export class OfficeScene extends Phaser.Scene {
     if (this.inputLocked || this.floorPending) return;
 
     const self = this.avatars.get(this.selfId);
-    const interact = Phaser.Input.Keyboard.JustDown(this.keyE);
+    const press = this.interaction;
+    this.interaction = undefined;
     const dir = this.pollDirection();
     this.moveOutput.observe(dir);
     if (!self || self.walking) return;
-    if (interact) {
-      const { x, y } = self.snap;
+    if (press) {
+      if (press.self !== self) return;
+      const revision = this.inputRevision;
+      this.moveOutput.clearCue();
       this.settleLocal(self);
-      // A synchronous correction/retirement during the idle notification
-      // cannot transfer this explicit E press to a different tile/session.
-      if (this.inputLocked || this.floorPending || this.avatars.get(this.selfId) !== self ||
-          self.snap.x !== x || self.snap.y !== y) return;
-      const action = this.prompts?.actionAt(self.snap);
-      if (action && "department" in action) this.game.events.emit("whiteboard-interact", action.department);
-      else if (action) this.game.events.emit("lounge-game-interact", action.gameId);
+      // Settling can synchronously reset input, even if the same tile is
+      // immediately restored. Every arrival also owns a new action object.
+      const action = press.action;
+      if (!action || revision !== this.inputRevision || this.avatars.get(this.selfId) !== self ||
+          this.prompts?.actionAt(self.snap) !== action) return;
+      if ("department" in action) this.game.events.emit("whiteboard-interact", action.department);
+      else this.game.events.emit("lounge-game-interact", action.gameId);
       return;
     }
 
@@ -295,11 +306,14 @@ export class OfficeScene extends Phaser.Scene {
     const { dx, dy } = DIR_VEC[dir];
     const nx = self.snap.x + dx;
     const ny = self.snap.y + dy;
-    if (!isWalkable(this.map, nx, ny) || this.tileOccupied(nx, ny)) {
+    const walkable = isWalkable(this.map, nx, ny);
+    const occupant = walkable ? this.occupantAt(nx, ny) : undefined;
+    if (!walkable || occupant) {
       // Keep checking the destination while held: a coworker can move away.
       // Face the obstacle once per deliberate hold/turn, including a stop
       // after a walking step in the same direction.
-      if (this.moveOutput.turnBlocked(self.snap.x, self.snap.y, dir)) {
+      const hidden = !this.npcVisible && occupant?.snap.isNpc === true;
+      if (this.moveOutput.turnBlocked(self.snap.x, self.snap.y, dir, hidden)) {
         self.snap.dir = dir;
         this.applyFacing(self);
         this.cb.onLocalMove(self.snap.x, self.snap.y, dir, false);
@@ -564,7 +578,32 @@ export class OfficeScene extends Phaser.Scene {
     }
   }
 
-  private retireDirectionKeys(): void {
+  // Phaser clears JustDown on release. Keep a single accepted edge, even
+  // if down and up both arrive before update. An empty tile only settles
+  // movement. It cannot acquire a new prompt while waiting for that frame.
+  private pressInteraction(): void {
+    if (!this.keyE.isDown || this.keyE.repeats !== 1 || this.inputLocked || this.floorPending || this.interaction) return;
+    // The native edit owns this key even when it has no office input lock.
+    const event = this.keyE.originalEvent;
+    const target = event.target as HTMLElement | null;
+    if (event.isComposing || target?.isContentEditable || target?.tagName === "INPUT" || target?.tagName === "TEXTAREA") return;
+    const self = this.avatars.get(this.selfId);
+    if (self && !self.walking) this.interaction = { self, action: this.prompts?.actionAt(self.snap) };
+  }
+
+  private forgetInteraction(): void {
+    this.interaction = undefined;
+    this.inputRevision++;
+  }
+
+  private resetOfficeKeys(): void {
+    this.forgetInteraction();
+    this.input?.keyboard?.resetKeys();
+  }
+
+  private retireOfficeKeys(): void {
+    this.forgetInteraction();
+    this.keyE?.off("down", this.pressInteraction, this);
     for (const key of this.directionKeys) {
       key.off("down", this.observeMovementKeys, this);
       key.off("up", this.observeMovementKeys, this);
@@ -638,11 +677,10 @@ export class OfficeScene extends Phaser.Scene {
     this.prompts?.arrive(a.snap);
   }
 
-  private tileOccupied(x: number, y: number): boolean {
+  private occupantAt(x: number, y: number): Avatar | undefined {
     for (const a of this.avatars.values()) {
-      if (a.snap.x === x && a.snap.y === y) return true;
+      if (a.snap.x === x && a.snap.y === y) return a;
     }
-    return false;
   }
 
   // -------------------------------------------------------------------------
@@ -653,7 +691,7 @@ export class OfficeScene extends Phaser.Scene {
     if (locked === this.inputLocked) return;
     this.inputLocked = locked;
     this.moveOutput.observe(null);
-    this.input?.keyboard?.resetKeys();
+    this.resetOfficeKeys();
     // The committed step (if still tweening) settles on completion; an idle
     // render must not leave the previous wire-moving pose active behind UI.
     if (locked) {
@@ -670,7 +708,7 @@ export class OfficeScene extends Phaser.Scene {
     if (pending !== this.floorPending) {
       this.floorPending = pending;
       this.moveOutput.reset();
-      this.input?.keyboard?.resetKeys();
+      this.resetOfficeKeys();
     }
     this.labels?.setPending(pending);
     if (pending) {
@@ -819,7 +857,7 @@ export class OfficeScene extends Phaser.Scene {
   apiRemovePlayer(sessionId: string): void {
     if (sessionId === this.selfId) {
       this.moveOutput.reset();
-      this.input?.keyboard?.resetKeys();
+      this.resetOfficeKeys();
     }
     if (this.locating?.sessionId === sessionId) this.resumeFollowSelf();
     const a = this.avatars.get(sessionId);
@@ -884,7 +922,7 @@ export class OfficeScene extends Phaser.Scene {
     if (!a) return;
     if (sessionId === this.selfId) {
       this.moveOutput.reset();
-      this.input?.keyboard?.resetKeys();
+      this.resetOfficeKeys();
     }
     this.cancelStep(a);
     a.walking = false;
@@ -951,6 +989,7 @@ export class OfficeScene extends Phaser.Scene {
   }
 
   private locate(x: number, y: number, sessionId?: string): void {
+    this.moveOutput.clearCue();
     this.cancelLocate();
     const camera = this.cameras.main;
     camera.stopFollow();
@@ -987,6 +1026,7 @@ export class OfficeScene extends Phaser.Scene {
   }
 
   apiSetNpcVisibility(visible: boolean): void {
+    if (this.npcVisible !== visible) this.moveOutput.clearCue();
     this.npcVisible = visible;
     const target = this.locating?.sessionId;
     if (!visible && target && this.avatars.get(target)?.snap.isNpc) this.resumeFollowSelf();
@@ -1041,7 +1081,8 @@ export class OfficeScene extends Phaser.Scene {
   }
 
   apiShowEmote(sessionId: string, emote: string): void {
-    this.avatars.get(sessionId)?.nameTag.show("reaction", EMOTE_EMOJI[emote as Emote] ?? emote);
+    const symbol = EMOTES.find(key => key === emote);
+    if (symbol) this.avatars.get(sessionId)?.nameTag.show("reaction", symbol);
   }
 
   /** Apply a profile change (name / department / avatar) to a player avatar. */

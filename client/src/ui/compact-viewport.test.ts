@@ -171,6 +171,143 @@ describe("hiding the office controls", () => {
 });
 
 describe("compact viewport session ownership",()=>{
+  it("leaves a settled desktop notice untouched and releases its fit when the last obstacle leaves", async () => {
+    dimensionsLike(1440,900);
+    hud.classList.add("desktop-session");
+    const stack = child("toast-stack has-announcement",()=>rect(520,474,920,774));
+    const inbox = child("call-invitations",()=>rect(525,88,915,468));
+    const onSettled = vi.fn();
+    sessions.push(mountCompactViewport(hud,game,{resizeGame:vi.fn(),onInputLock:vi.fn(),onSettled}));
+    const fitted = ["top","center","width","height","bottom"].map(key => "--notice-"+key);
+    const values = () => fitted.map(key => hud.style.getPropertyValue(key));
+    const previous = values();
+    expect(previous[0]).toBe("474px");
+    const changes = vi.fn();
+    const classes = new MutationObserver(changes);
+    classes.observe(hud, { attributes: true, attributeFilter: ["class"] });
+    const removed = vi.spyOn(hud.style,"removeProperty");
+    const written = vi.spyOn(hud.style,"setProperty");
+    onSettled.mockClear();
+    stack.dispatchEvent(new Event("transitionend",{bubbles:true}));
+    await vi.waitFor(()=>expect(onSettled).toHaveBeenCalled());
+    classes.disconnect();
+    expect(changes).not.toHaveBeenCalled();
+    expect(values()).toEqual(previous);
+    expect(removed.mock.calls.filter(([key])=>fitted.includes(key))).toEqual([]);
+    expect(written.mock.calls.filter(([key])=>fitted.includes(key))).toEqual([]);
+    inbox.remove();
+    await vi.waitFor(()=>expect(values()).toEqual(["","","","",""]));
+  });
+
+  it("fits a desktop announcement above follow and blocked-path feedback without moving the camera", async () => {
+    dimensionsLike(1440,900);
+    child("toast-stack has-announcement",()=>rect(520,474,920,774));
+    child("call-invitations",()=>rect(525,88,915,468));
+    const chip = child("follow-chip",()=>rect(540,761,900,790));
+    const path = child("path-feedback",()=>rect(620,761,820,790));
+    const resizeGame = vi.fn();
+    sessions.push(mountCompactViewport(hud,game,{resizeGame,onInputLock:vi.fn()}));
+    const height = () => hud.style.getPropertyValue("--notice-height");
+    expect(height()).toBe("281px");
+    // Both the stack and this passive label outlive the main HUD.
+    hud.classList.add("hud-hidden");
+    chip.hidden = true;
+    await vi.waitFor(()=>expect(height()).toBe("426px"));
+    chip.hidden = false;
+    await vi.waitFor(()=>expect(height()).toBe("281px"));
+    hud.classList.remove("hud-hidden");
+    chip.hidden = true;
+    await vi.waitFor(()=>expect(height()).toBe("426px"));
+    chip.hidden = false;
+    await vi.waitFor(()=>expect(height()).toBe("281px"));
+    expect(chip.style.cssText).toBe("");
+    // A blocked walk ends Locate. The live region remains mounted after release.
+    chip.hidden = true;
+    await vi.waitFor(()=>expect(height()).toBe("426px"));
+    const observer = callbacks[0];
+    expect(observer.observed.has(path)).toBe(true);
+    path.textContent = "Path occupied.";
+    observer.cb([], {} as ResizeObserver);
+    await vi.waitFor(()=>expect(height()).toBe("281px"));
+    path.textContent = "";
+    observer.cb([], {} as ResizeObserver);
+    await vi.waitFor(()=>expect(height()).toBe("426px"));
+    expect(resizeGame).not.toHaveBeenCalled();
+  });
+
+  it("places the desktop announcement between a call offer and the dock without moving either one", async () => {
+    dimensionsLike(1440,900);
+    installBox(hud,()=>rect(0,0,1440,900));
+    const stack = child("toast-stack has-announcement",()=>rect(520,64,920,175));
+    const inbox = child("call-invitations",()=>rect(525,88,915,227));
+    const dock = child("call-root",()=>rect(560,557,880,790));
+    const retry = child("map-retry",()=>rect(589,72,851,115),true);
+    const resizeGame = vi.fn(), onInputLock = vi.fn();
+    const owner = mountCompactViewport(hud,game,{resizeGame,onInputLock});
+    sessions.push(owner);
+    const property = (name: string) => hud.style.getPropertyValue("--notice-" + name);
+    expect(property("top")).toBe("233px");
+    expect(property("height")).toBe("318px");
+    expect(property("center")).toBe("720px");
+    expect(property("width")).toBe("400px");
+    inbox.hidden = true;
+    await vi.waitFor(()=>expect(property("top")).toBe("64px"));
+    retry.hidden = false;
+    await vi.waitFor(()=>expect(property("top")).toBe("121px"));
+    stack.classList.remove("has-announcement");
+    await vi.waitFor(()=>expect(property("top")).toBe(""));
+    expect(dock.getAttribute("style")).toBeNull();
+    expect(inbox.getAttribute("style")).toBeNull();
+    expect(retry.getAttribute("style")).toBeNull();
+    expect(resizeGame).not.toHaveBeenCalled();
+    expect(onInputLock).not.toHaveBeenCalled();
+  });
+
+  it.each(["call-invitations", "call-root"])("reserves notice space around %s only during an announcement", async panel => {
+    dimensionsLike(740,300);
+    installBox(hud,()=>rect(0,0,740,300));
+    child("hud-topbar",()=>rect(8,8,732,52));
+    child("hud-chat",()=>rect(8,210,348,292));
+    child("minimap collapsed",()=>rect(618,170,732,204));
+    child("emote-bar",()=>rect(8,256,348,292));
+    const stack = child("toast-stack",()=>rect(106,64,506,171));
+    stack.append(document.createElement("div"));
+    let call = rect(116,56,506,195);
+    const surface = child(panel,()=>call);
+    const button = document.createElement("button");
+    surface.append(button);
+    button.focus();
+    const resizeGame = vi.fn(), onInputLock = vi.fn();
+    const owner = mountCompactViewport(hud,game,{resizeGame,onInputLock});
+    sessions.push(owner);
+    const trigger = hud.querySelector<HTMLButtonElement>(".office-tools-trigger")!;
+    const original = currentPlay();
+    resizeGame.mockClear();
+    expect(trigger.hidden).toBe(true);
+    expect(callbacks[0].observed.has(surface)).toBe(false);
+
+    stack.classList.add("has-announcement");
+    await vi.waitFor(()=>expect(trigger.hidden).toBe(false));
+    expect(trigger.getAttribute("aria-label")).toBe("Office tools and new updates");
+    expect(callbacks[0].observed.has(surface)).toBe(true);
+    expect(document.activeElement).toBe(button);
+    // A dock can move without a size change.
+    call = rect(0,56,390,195);
+    surface.style.setProperty("--panel-x","0px");
+    await vi.waitFor(()=>expect(trigger.hidden).toBe(true));
+    expect(hud.style.getPropertyValue("--notice-width")).toBe("216px");
+    call = rect(116,56,506,195);
+    surface.style.setProperty("--panel-x","116px");
+    await vi.waitFor(()=>expect(trigger.hidden).toBe(false));
+    stack.classList.remove("has-announcement");
+    await vi.waitFor(()=>expect(trigger.hidden).toBe(true));
+    expect(callbacks[0].observed.has(surface)).toBe(false);
+    expect(currentPlay()).toEqual(original);
+    expect(resizeGame).not.toHaveBeenCalled();
+    expect(onInputLock).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(button);
+  });
+
   it("reserves the full chat height for cards and the folded map, including errors and wrapped rows",()=>{
     dimensionsLike(1440,900);
     const bar=child("hud-chat",()=>rect(12,803,352,888));
@@ -437,6 +574,30 @@ describe("compact viewport session ownership",()=>{
     expect(lock).toHaveBeenLastCalledWith(!["usable space","desktop"].includes(mode));
   });
 
+  it.each(["width", "height"])("reports only tight transitions across the 128px %s boundary", async axis => {
+    const report = vi.fn(), lock = vi.fn();
+    let size = 127;
+    installBox(hud, () => axis === "width" ? rect(0,0,size,300) : rect(0,0,300,size));
+    const handle = mountCompactViewport(hud,game,{resizeGame:vi.fn(),onInputLock:lock,onTightChange:report});
+    sessions.push(handle);
+    for (const next of [127,128,129,128,127]) {
+      size = next;
+      dimensionsLike(320,320);
+      await vi.waitFor(() => {
+        const play = currentPlay();
+        expect(axis === "width" ? play.right - play.left : play.bottom - play.top).toBe(next);
+        expect(report).toHaveBeenLastCalledWith(next < 128);
+      });
+    }
+    dimensionsLike(1440,900);
+    await vi.waitFor(() => expect(report).toHaveBeenLastCalledWith(false));
+    dimensionsLike(320,320);
+    await vi.waitFor(() => expect(report).toHaveBeenLastCalledWith(true));
+    handle.destroy();
+    expect(report.mock.calls.flat()).toEqual([true,false,true,false,true,false]);
+    expect(lock.mock.calls).toEqual(report.mock.calls);
+  });
+
   async function withDismissibleWarning() {
     dimensionsLike(320,240);
     installBox(hud, () => rect(0,0,320,240));
@@ -453,7 +614,8 @@ describe("compact viewport session ownership",()=>{
     child("admin-trigger", () => rect(238,194,312,232));
     child("settings-wrap", () => rect(218,8,312,52));
     const lock = vi.fn(), resize = vi.fn(), settled = vi.fn();
-    const controller = mountCompactViewport(hud,game,{resizeGame:resize,onInputLock:lock,onSettled:settled});
+    const tight = vi.fn();
+    const controller = mountCompactViewport(hud,game,{resizeGame:resize,onInputLock:lock,onSettled:settled,onTightChange:tight});
     sessions.push(controller);
     const notice = hud.querySelector<HTMLElement>(".compact-play-warning")!;
     const dismiss = notice.querySelector("button")!;
@@ -462,8 +624,16 @@ describe("compact viewport session ownership",()=>{
     await vi.waitFor(() => expect(dismiss.hidden).toBe(false));
     resize.mockClear();
     settled.mockClear();
-    return { notice, dismiss, join, invitation, lock, resize, settled, controller };
+    return { notice, dismiss, join, invitation, lock, resize, settled, controller, tight };
   }
+
+  it("keeps the station pause when the warning is dismissed", async () => {
+    const { notice, dismiss, tight, lock } = await withDismissibleWarning();
+    dismiss.click();
+    expect(notice.hidden).toBe(true);
+    expect(tight.mock.calls).toEqual([[true]]);
+    expect(lock.mock.calls).toEqual([[true]]);
+  });
 
   it("keeps keyboard focus clear of a dismissible warning without changing the play area", async () => {
     const { notice, dismiss, join, lock, resize, settled } = await withDismissibleWarning();
@@ -938,26 +1108,29 @@ describe("compact viewport session ownership",()=>{
     }finally{handle.destroy();settings.destroy();style.remove()}
   });
 
-  it("lets movement keys reach the game after using the compact eye without taking native controls",()=>{
+  it.each(["desktop","compact"])("passes only fresh walks from the focused, closed %s toolbar",layout=>{
+    hud.classList.toggle("compact-office",layout==="compact");
     const settings=mountSettings(hud,{onZoom:vi.fn(),onReducedMotion:vi.fn(),onHideNpcs:vi.fn(),
       onShowTour:vi.fn(),onLocationSync:vi.fn(),onLocationRequest:vi.fn()});
     const eye=hud.querySelector<HTMLButtonElement>(".hud-toggle-btn")!;
     const gear=hud.querySelector<HTMLButtonElement>('button[aria-label="Settings"]')!;
     const slider=hud.querySelector<HTMLInputElement>(".settings-slider")!;
+    const checkbox=hud.querySelector<HTMLInputElement>(".settings-toggle input")!;
     const keys:string[]=[];
     hud.addEventListener("keydown",event=>keys.push(event.key));
+    const releases:string[]=[];
+    hud.addEventListener("keyup",event=>releases.push(event.key));
     const keyCodes:Record<string,number>={ArrowLeft:37,ArrowUp:38,ArrowRight:39,ArrowDown:40,
       a:65,d:68,s:83,w:87,W:87,Enter:13," ":32,Escape:27};
     const press=(el:HTMLElement,key:string,options:KeyboardEventInit={})=>
       el.dispatchEvent(new KeyboardEvent("keydown",{key,keyCode:keyCodes[key],bubbles:true,...options}));
     try {
       eye.focus();
-      press(eye,"ArrowLeft");
-      expect(keys).toEqual([]); // desktop keyboard behavior stays unchanged
-      hud.classList.add("compact-office");
       eye.click();
       expect(document.activeElement).toBe(eye);
-      // A held key from the tight viewport must be released before it can walk.
+      // The eye is the only visible control. A held key must first be released.
+      expect(hud.classList.contains("hud-hidden")).toBe(true);
+      press(gear,"ArrowRight");
       press(eye,"ArrowLeft",{repeat:true});
       press(eye,"a",{ctrlKey:true});
       press(eye,"ArrowLeft",{altKey:true});
@@ -967,9 +1140,14 @@ describe("compact viewport session ownership",()=>{
       expect(keys).toEqual(["ArrowLeft","a"]);
       eye.click();
       press(eye,"ArrowRight");
+      gear.focus();
       gear.click();
       press(gear,"ArrowDown"); press(slider,"ArrowLeft"); press(slider,"w");
+      checkbox.focus();
+      press(checkbox," "); press(checkbox,"ArrowUp");
       expect(keys).toEqual(["ArrowLeft","a","ArrowRight"]);
+      checkbox.dispatchEvent(new KeyboardEvent("keyup",{key:"ArrowRight",bubbles:true}));
+      expect(releases).toEqual(["ArrowRight"]);
       slider.focus();
       press(slider,"Escape");
       expect(keys.pop()).toBe("Escape");
@@ -981,6 +1159,14 @@ describe("compact viewport session ownership",()=>{
       for (const control of [eye,gear]) {
         control.focus();
         keys.length=0;
+        press(control===eye?gear:eye,"w");
+        press(control,"Enter"); press(control," "); press(control,"Tab");
+        press(control,"e",{keyCode:69}); press(control,"1",{keyCode:49});
+        hud.setAttribute("inert","");
+        press(control,"ArrowLeft");
+        hud.removeAttribute("inert");
+        control.focus();
+        expect(keys).toEqual([]);
         // Phaser looks up keyCode even on a non-Latin keyboard layout.
         press(control,"ц",{code:"KeyW",keyCode:87});
         press(control,"ф",{code:"KeyA",keyCode:65});
@@ -988,11 +1174,13 @@ describe("compact viewport session ownership",()=>{
         press(control,"в",{code:"KeyD",keyCode:68});
         press(control,"ArrowUp");
         press(control,"ArrowDown",{shiftKey:true});
+        press(control,"ArrowLeft");
+        press(control,"ArrowRight");
         press(control,"w",{code:"KeyZ",keyCode:90});
         press(control,"ц",{keyCode:87,repeat:true});
         press(control,"ц",{keyCode:87,ctrlKey:true});
         press(control,"ц",{keyCode:87,isComposing:true});
-        expect(keys).toEqual(["ц","ф","ы","в","ArrowUp","ArrowDown"]);
+        expect(keys).toEqual(["ц","ф","ы","в","ArrowUp","ArrowDown","ArrowLeft","ArrowRight"]);
       }
     } finally {settings.destroy()}
   });

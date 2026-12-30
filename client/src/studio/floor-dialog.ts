@@ -1,3 +1,4 @@
+import { closePanel, ownPanel } from "./panel-lifetime";
 import {
   BuildingParseError, buildDefaultBuilding, DEPARTMENTS, LAYOUT_LIMITS, entryFloor, floorById, type BuildingJSON, type Floor,
 } from "@pixeloffice/shared";
@@ -380,12 +381,8 @@ export function openFloors(
     stopWatching();
   }
   function dismiss() {
-    retire();
-    dialog.close();
+    closePanel(dialog);
   }
-  dialog.onclose = () => {
-    retire();
-    dialog.remove();
-  };
+  ownPanel(dialog, retire);
   return dialog;
 }

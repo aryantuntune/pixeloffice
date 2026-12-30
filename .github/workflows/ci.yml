@@ -9,9 +9,9 @@ jobs:
   build-test-smoke:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version: "22"
           cache: npm
@@ -79,9 +79,9 @@ jobs:
           --health-timeout 5s
           --health-retries 12
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version: "22"
           cache: npm
@@ -134,17 +134,18 @@ jobs:
        github.event.pull_request.head.repo.full_name == github.repository &&
        contains(github.event.pull_request.body, '<!-- pixeloffice-browser-checks -->'))
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 28
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version: "22"
+          package-manager-cache: false
 
       - name: Record tested commit and tree
         run: |
@@ -153,11 +154,13 @@ jobs:
           printf 'Runner %s %s, Node %s\n' "$RUNNER_OS" "$RUNNER_ARCH" "$(node --version)"
 
       - name: Install locked dependencies and matching browsers
+        timeout-minutes: 18
         run: |
           time npm ci
           time ./node_modules/.bin/playwright install --with-deps --only-shell chromium webkit
 
       - name: Run the Chromium and WebKit fixtures
+        timeout-minutes: 7
         env:
           PIXELOFFICE_BROWSER_REPORT: ${{ runner.temp }}/pixeloffice-browser.json
         run: time npm run test:browser -- chromium webkit

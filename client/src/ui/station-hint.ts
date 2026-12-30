@@ -1,6 +1,34 @@
 import { forEachOpenBand, intersectRect, rectHeight, rectWidth, type PlayRect } from "../office-viewport";
 import { renderedRect, stationObstacles, visualRect } from "./compact-viewport";
 
+/** The same instruction sizes the prompt at rest and after a call moves it.
+ * Keep that text in flow but out of the accessibility tree while paused. */
+export function createStationHint(text: string) {
+  const label = document.createElement("span");
+  label.className = "station-hint";
+  const instruction = document.createElement("span");
+  instruction.className = "station-instruction";
+  instruction.textContent = text;
+  label.append(instruction);
+  const message = document.createElement("span");
+  message.className = "station-paused";
+  message.textContent = "Interaction paused";
+
+  return {
+    label,
+    setPaused(paused: boolean) {
+      if (paused === !!message.parentElement) return;
+      if (paused) {
+        instruction.setAttribute("aria-hidden", "true");
+        label.append(message);
+      } else {
+        instruction.removeAttribute("aria-hidden");
+        message.remove();
+      }
+    },
+  };
+}
+
 const clearance = 4; // Include the existing focus rings.
 const inside = (outer: PlayRect, inner: PlayRect) => inner.left >= outer.left && inner.right <= outer.right &&
   inner.top >= outer.top && inner.bottom <= outer.bottom;
@@ -21,8 +49,11 @@ function slots(view: PlayRect, occupied: PlayRect[], original: PlayRect) {
 function place(label: HTMLElement, box: HTMLElement, original: PlayRect, bands: PlayRect[]) {
   if (!bands.length) return false;
   const range = document.createRange();
-  range.selectNodeContents(label);
-  box.dataset.stationReserve = label.textContent ?? "";
+  // The pause message never participates in the fit or the camera reserve.
+  const instruction = label.querySelector(".station-instruction");
+  if (!instruction) return false;
+  range.selectNodeContents(instruction);
+  box.dataset.stationReserve = instruction.textContent ?? "";
   const left = original.left + box.clientLeft, top = original.top + box.clientTop;
   // A measured height rules out every shorter gap of the same width.
   const heights = new Map<number, number>();

@@ -142,6 +142,14 @@ it("confirms both rooms, returns canonical receipts and fences delayed edits acr
     await vi.waitFor(() => expect(b.updates[1]).toEqual({
       ...west, ...cleared, revision: v1 + 2, elements: [shape],
     }));
+    const mixed = { ...reopened, operationId: 2, revision: v1 + 2 };
+    a.room.send(C2S.WHITEBOARD_UPDATE, { ...mixed, elements: [
+      { ...shape, version: 9 }, { type: "image", id: "old-client", fileId: "unavailable", version: 1 },
+    ] });
+    await vi.waitFor(() => expect(a.acks.at(-1)).toEqual({
+      ...mixed, action: "update", result: "rejected", reason: "invalid",
+    }));
+    expect(container.whiteboard.elements(board)).toEqual([shape]);
     expect(observer.updates).toEqual([]);
     expect(observer.clears).toEqual([]);
     expect(observer.acks).toEqual([]);
