@@ -349,7 +349,7 @@ function compactOfficeFixture() {
     onLocationSync: count, onLocationRequest: count,
   });
   // Same launcher labels and production styles, without loading either editor.
-  for (const [kind, title] of [["admin", "\u{1F6E0} Admin"], ["ms", "Map Studio"]]) {
+  for (const [kind, title] of [["admin", "Admin"], ["ms", "Map Studio"]]) {
     const trigger = document.createElement("button");
     trigger.className = kind + "-trigger";
     trigger.textContent = title;

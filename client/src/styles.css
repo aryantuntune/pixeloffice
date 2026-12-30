@@ -4427,6 +4427,12 @@ body.reduced-motion *::after {
   line-height: 1;
   cursor: pointer;
 }
+.emote-icon { pointer-events: none; flex: none; }
+@media (forced-colors: active) {
+  .emote-icon { forced-color-adjust: none; }
+  .emote-icon path { fill: ButtonFace; }
+  .emote-icon .ink { fill: ButtonText; }
+}
 .emote-btn:hover { background: var(--po-moss); border-color: var(--po-evergreen); }
 .emote-btn:active {
   transform: translateY(0) scale(0.94);

@@ -1,5 +1,5 @@
 // ---------------------------------------------------------------------------
-// Emote bar. Four small emoji buttons docked beside the chat input. Clicking a
+// Emote bar. Four small reaction buttons beside the chat input. Clicking a
 // button (or pressing keys 1-4 — wired globally in main.ts so it can defer to
 // chat-focus/modal state) sends C2S.EMOTE. We never echo locally: the game-side
 // bubble appears when S2C.EMOTE comes back from the server (one code path for
@@ -7,7 +7,8 @@
 // intent through a callback (human-agency rule).
 // ---------------------------------------------------------------------------
 
-import { EMOTES, EMOTE_EMOJI, type Emote } from "@pixeloffice/shared";
+import { EMOTES, type Emote } from "@pixeloffice/shared";
+import { emoteIcon } from "./emote-icon";
 
 export interface EmoteBarCallbacks {
   /** Send the chosen emote to the server (C2S.EMOTE). */
@@ -35,7 +36,7 @@ export function mountEmoteBar(parent: HTMLElement, cb: EmoteBarCallbacks): Emote
     const btn = document.createElement("button");
     btn.type = "button";
     btn.className = "emote-btn";
-    btn.textContent = EMOTE_EMOJI[emote];
+    btn.append(emoteIcon(emote));
     btn.title = `${emote.replace("_", " ").toLowerCase()} (press ${i + 1})`;
     btn.setAttribute("aria-label", `Send ${emote} emote`);
     btn.addEventListener("click", () => fire(btn, emote));
