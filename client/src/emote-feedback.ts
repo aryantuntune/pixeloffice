@@ -16,14 +16,14 @@ export function showEmoteFeedback(
   name: string,
   selfId: string,
   game: Pick<OfficeGameHandle, "showEmote">,
-  toasts: Pick<Toasts, "show">,
+  toasts: Pick<Toasts, "showReaction">,
   desktop: Pick<DesktopPopups, "reaction"> | undefined,
 ): void {
   if (!EMOTES.includes(emote)) return;
   game.showEmote(sessionId, emote);
   if (sessionId === selfId) return;
 
-  const message = `${name} ${EMOTE_TEXT[emote].action} ${EMOTE_EMOJI[emote]}`;
-  toasts.show(message, "info");
-  desktop?.reaction(message);
+  const message = `${name} ${EMOTE_TEXT[emote].action}`;
+  toasts.showReaction(message, emote);
+  desktop?.reaction(`${message} ${EMOTE_EMOJI[emote]}`);
 }

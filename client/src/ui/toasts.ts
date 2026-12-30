@@ -3,7 +3,9 @@
 // message + kind, we slide it in, auto-dismiss after 6s, and cap the stack at 4.
 // ---------------------------------------------------------------------------
 
-import type { MeetingEndedPayload, ToastPayload } from "@pixeloffice/shared";
+import { EMOTES, type Emote, type MeetingEndedPayload, type SocialEventType, type ToastPayload } from "@pixeloffice/shared";
+import type { NoticeSymbol, OfficeSymbol } from "../game/office-symbols";
+import { officeIcon } from "./emote-icon";
 import { eventDisplay } from "./event-display";
 import { beforeToolUpdate, scrollUpdates } from "./compact-tools";
 
@@ -20,27 +22,29 @@ const KIND_ACCENT: Record<ToastKind, string> = {
   broadcast: "#8e44ad",
 };
 
-const KIND_ICON: Record<Exclude<ToastKind, "event">, string> = {
-  info: "•",
-  meeting: "📅",
-  broadcast: "📣",
+const EVENT_ICON: Record<SocialEventType, OfficeSymbol | NoticeSymbol> = {
+  COFFEE_BREAK: "COFFEE",
+  TEA_BREAK: "TEAPOT",
+  TEAM_GATHERING: "GATHERING",
+  TOWN_HALL: "ANNOUNCEMENT",
 };
 
-function toastIcon(kind: ToastKind, message: string, type?: ToastPayload["eventType"]) {
+function toastIcon(kind: ToastKind, message: string, type?: SocialEventType, reaction?: Emote) {
   const icon = document.createElement("span");
   icon.className = "toast-icon";
   if (kind !== "event") {
-    icon.textContent = KIND_ICON[kind];
+    icon.setAttribute("aria-hidden", "true");
+    if (kind === "meeting") icon.append(officeIcon("CALENDAR"));
+    else if (kind === "broadcast") icon.append(officeIcon("ANNOUNCEMENT"));
+    else if (reaction && EMOTES.includes(reaction)) icon.append(officeIcon(reaction));
+    else icon.textContent = "•";
     return icon;
   }
 
   // Older servers may already decorate the message. Never trim a user's title.
   const display = eventDisplay(type);
-  if (!display) return;
-  const glyph = document.createElement("span");
-  glyph.setAttribute("aria-hidden", "true");
-  glyph.textContent = display.icon;
-  icon.append(glyph);
+  if (!display || !type) return;
+  icon.append(officeIcon(EVENT_ICON[type]));
   // The type always comes from the payload. Avoid repeating a full label
   // already in the copy, without mistaking e.g. "Tea Breakfast" for "Tea Break".
   if (new RegExp("\\b" + display.label + "\\b", "i").test(message)) {
@@ -207,6 +211,10 @@ export class Toasts {
     return this.append(message, kind, { eventType });
   }
 
+  showReaction(message: string, reaction: Emote): () => void {
+    return this.append(message, "info", { reaction });
+  }
+
   receive({ message, kind, eventType, purpose, eventId }: ToastPayload): void {
     if (purpose === "announcement" && kind === "broadcast") {
       this.append(message, kind, { update: purpose });
@@ -250,8 +258,9 @@ export class Toasts {
   }
 
   private append(message: string, kind: ToastKind,
-    { invitation, eventType, update, eventId }: {
+    { invitation, eventType, update, eventId, reaction }: {
       invitation?: boolean; eventType?: ToastPayload["eventType"]; update?: OfficeUpdate; eventId?: string;
+      reaction?: Emote;
     }): () => void {
     const restore = beforeToolUpdate(this.container, true);
     // Replace only the previous result of this action. Keep the list mounted
@@ -279,7 +288,7 @@ export class Toasts {
     el.className = "toast";
     el.style.setProperty("--toast-accent", KIND_ACCENT[kind]);
 
-    const icon = toastIcon(kind, message, eventType);
+    const icon = toastIcon(kind, message, eventType, reaction);
 
     const text = document.createElement("span");
     text.className = "toast-text";

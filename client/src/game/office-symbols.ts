@@ -1,7 +1,10 @@
-import type { Emote } from "@pixeloffice/shared";
+import { EMOTES, type Emote } from "@pixeloffice/shared";
 
 export type BadgeSymbol = "CALENDAR" | "HEADPHONES" | "COFFEE" | "AWAY";
 export type OfficeSymbol = Emote | BadgeSymbol;
+export type NoticeSymbol = "TEAPOT" | "GATHERING" | "ANNOUNCEMENT";
+// Only reactions and badges need a frame in the Phaser texture sheet.
+export const OFFICE_SYMBOLS: readonly OfficeSymbol[] = [...EMOTES, "CALENDAR", "HEADPHONES", "AWAY"];
 export const SYMBOL_SIZE = 16;
 export const SYMBOL_SHEET = "office:symbols";
 
@@ -23,7 +26,7 @@ const palette: Record<string, Paint> = {
 
 // Original art at display size. A dot is transparent. The same cup serves
 // both the Break badge and the Coffee reaction.
-const artwork: Record<OfficeSymbol, readonly string[]> = {
+const artwork: Record<OfficeSymbol | NoticeSymbol, readonly string[]> = {
   WAVE: [
     ".....kk.........",
     "..kkkhyk.kk.....",
@@ -150,13 +153,65 @@ const artwork: Record<OfficeSymbol, readonly string[]> = {
     ".......kkk......",
     "................",
   ],
+  TEAPOT: [
+    "................",
+    ".....kk..kk.....",
+    "....kk....kk....",
+    "......kkk.......",
+    ".....khyhk......",
+    "....kkkkkkk.....",
+    "....kwwwwbkkk...",
+    ".kk.kktttkkebk..",
+    ".kbkkhwwhbk.kk..",
+    "..kbkhwwwbk..k..",
+    "...kkhwwwbk.kk..",
+    "....kbbbtbkkk...",
+    ".....ktttk......",
+    "......kkk.......",
+    "................",
+    "................",
+  ],
+  GATHERING: [
+    "................",
+    "......kkkk......",
+    ".....khyyhk.....",
+    "..kk.kyyyyk.kk..",
+    ".kyyk.kkkk.kyyk.",
+    ".kyyk......kyyk.",
+    "..kkkkkkkkkkkk..",
+    "....kbbwwbbk....",
+    "..kkkbbbbbbkkk..",
+    ".kppkbbbbbbkttk.",
+    ".kppkbbtbbbktbk.",
+    ".kprkbbbbbbkttk.",
+    ".kkrkttttttktkk.",
+    "....kkkkkkkk....",
+    "................",
+    "................",
+  ],
+  ANNOUNCEMENT: [
+    "................",
+    "..........kk....",
+    ".........kwk..k.",
+    ".......kkwwk.k..",
+    ".....kkhwbbk....",
+    "...kkhwwhbbk..kk",
+    ".kkkyyyhhbbk....",
+    ".khkoyyhhbbk....",
+    ".kkkyyyhhbbk..kk",
+    "...kkhwwhbbk....",
+    "....kkkhwbbk.k..",
+    "....kckkkwwk..k.",
+    "....kcck.kwk....",
+    ".....kk...kk....",
+    "................",
+    "................",
+  ],
 };
-
-export const OFFICE_SYMBOLS = Object.keys(artwork) as readonly OfficeSymbol[];
 
 /** Emit horizontal runs once at texture creation or button mount. */
 export function paintSymbol(
-  symbol: OfficeSymbol,
+  symbol: OfficeSymbol | NoticeSymbol,
   draw: (x: number, y: number, width: number, paint: Paint) => void,
 ): void {
   artwork[symbol].forEach((row, y) => {

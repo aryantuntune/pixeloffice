@@ -7,7 +7,8 @@ import { installOfficeSymbols } from "./textures";
 it("shares the cup and keeps every silhouette distinct at display size and in two tones", () => {
   expect(OFFICE_SYMBOLS).toEqual([...EMOTES, "CALENDAR", "HEADPHONES", "AWAY"]);
   const outlines = new Set<string>(), masks = new Set<string>();
-  for (const symbol of OFFICE_SYMBOLS) {
+  const symbols = [...OFFICE_SYMBOLS, "TEAPOT", "GATHERING", "ANNOUNCEMENT"] as const;
+  for (const symbol of symbols) {
     const grid = new Array<string>(SYMBOL_SIZE ** 2).fill(".");
     paintSymbol(symbol, (x, y, width, { color, ink }) => {
       expect(color).toMatch(/^#[0-9a-f]{6}$/);
@@ -22,8 +23,8 @@ it("shares the cup and keeps every silhouette distinct at display size and in tw
     outlines.add(grid.join("").replaceAll("+", "#"));
     masks.add(grid.join("").replaceAll("+", "."));
   }
-  expect(outlines.size).toBe(OFFICE_SYMBOLS.length);
-  expect(masks.size).toBe(OFFICE_SYMBOLS.length);
+  expect(outlines.size).toBe(symbols.length);
+  expect(masks.size).toBe(symbols.length);
 });
 
 it("allocates one sheet with fixed, nonoverlapping named frames and reuses it on scene restart", () => {
