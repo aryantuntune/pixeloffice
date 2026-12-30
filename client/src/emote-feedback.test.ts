@@ -8,7 +8,7 @@ describe("confirmed floor reactions", () => {
 
   function fixture(permission: string, fails = false, saved = true) {
     const game = { showEmote: vi.fn() };
-    const toasts = { show: vi.fn(() => () => {}) };
+    const toasts = { showReaction: vi.fn(() => () => {}) };
     const notify = vi.fn();
     const requestPermission = vi.fn();
     vi.stubGlobal("Notification", class {
@@ -26,9 +26,9 @@ describe("confirmed floor reactions", () => {
     });
     const desktop = new DesktopPopups(() => {});
     desktop.connect(() => true);
-    const receive = (emote: Emote, sessionId = "peer") =>
-      showEmoteFeedback({ sessionId, emote }, "Mina", "self", game, toasts, desktop);
-    return { receive, bubble: game.showEmote, info: toasts.show, notify, requestPermission, desktop };
+    const receive = (emote: Emote, sessionId = "peer", name = "Mina") =>
+      showEmoteFeedback({ sessionId, emote }, name, "self", game, toasts, desktop);
+    return { receive, bubble: game.showEmote, info: toasts.showReaction, notify, requestPermission, desktop };
   }
 
   it("keeps in-office feedback independent of consent, a saved Off in another tab and disconnect", () => {
@@ -52,20 +52,27 @@ describe("confirmed floor reactions", () => {
   });
 
   it.each([
-    ["WAVE", "Mina waved 👋"],
-    ["THUMBS_UP", "Mina gave a thumbs up 👍"],
-    ["COFFEE", "Mina wants a coffee break ☕"],
-    ["HEART", "Mina sent a heart ❤️"],
-  ] as const)("shows a matching bubble, readable notice and allowed notification for %s", (emote, message) => {
+    ["WAVE", "Mina waved", "👋"],
+    ["THUMBS_UP", "Mina gave a thumbs up", "👍"],
+    ["COFFEE", "Mina wants a coffee break", "☕"],
+    ["HEART", "Mina sent a heart", "❤️"],
+  ] as const)("shows a matching bubble, readable notice and allowed notification for %s", (emote, message, glyph) => {
     const { receive, bubble, info, notify, requestPermission } = fixture("granted");
     receive(emote);
     expect(bubble).toHaveBeenCalledOnce();
     expect(bubble).toHaveBeenCalledWith("peer", emote);
     expect(info).toHaveBeenCalledOnce();
-    expect(info).toHaveBeenCalledWith(message, "info");
+    expect(info).toHaveBeenCalledWith(message, emote);
     expect(notify).toHaveBeenCalledOnce();
-    expect(notify).toHaveBeenCalledWith("PixelOffice", { body: message });
+    expect(notify).toHaveBeenCalledWith("PixelOffice", { body: message + " " + glyph });
     expect(requestPermission).not.toHaveBeenCalled();
+  });
+
+  it("keeps the member's own symbols in both messages", () => {
+    const { receive, info, notify } = fixture("granted");
+    receive("WAVE", "peer", "Mina 👋☕");
+    expect(info).toHaveBeenCalledWith("Mina 👋☕ waved", "WAVE");
+    expect(notify).toHaveBeenCalledWith("PixelOffice", { body: "Mina 👋☕ waved 👋" });
   });
 
   it("shows only a bubble for self and ignores unsupported reactions", () => {
