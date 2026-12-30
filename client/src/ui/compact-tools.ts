@@ -26,7 +26,11 @@ export function beforeToolUpdate(notices: HTMLElement, arriving: boolean) {
   const focused = document.activeElement;
   if (focused instanceof HTMLElement && focused !== body && body.contains(focused)) {
     const top = focused.getBoundingClientRect().top;
-    return () => { body.scrollTop += focused.getBoundingClientRect().top - top; };
+    return () => {
+      if (focused === document.activeElement && body.contains(focused)) {
+        body.scrollTop += focused.getBoundingClientRect().top - top;
+      }
+    };
   }
   if (!arriving) return;
   const last = notices.querySelector(".toast:last-child")?.getBoundingClientRect();
@@ -43,6 +47,7 @@ export function mountOfficeTools(hud: HTMLElement, changed: () => void) {
   const bar = hud.querySelector<HTMLElement>(".emote-bar");
   const cards = hud.querySelector<HTMLElement>("#hud-bl-stack");
   const notices = hud.querySelector<HTMLElement>(".toast-stack");
+  const status = hud.querySelector<HTMLElement>(".toast-status");
   const follow = hud.querySelector<HTMLElement>(".follow-chip");
   if (!bar || (!cards && !notices && !follow)) return;
 
@@ -129,7 +134,9 @@ export function mountOfficeTools(hud: HTMLElement, changed: () => void) {
 
   trigger.onclick = () => {
     if (trigger.hidden || dialog.open || borrowed.size || !dialog.isConnected) return;
-    for (const element of [notices, follow, cards]) {
+    // Keep the existing live region inside the modal with the original
+    // notices so a copy result is audible while the rest of the HUD is inert.
+    for (const element of [notices, status, follow, cards]) {
       if (!element) continue;
       const marker = document.createComment("office tools");
       element.before(marker);

@@ -8,6 +8,8 @@ import type { NoticeSymbol, OfficeSymbol } from "../game/office-symbols";
 import { officeIcon } from "./emote-icon";
 import { eventDisplay } from "./event-display";
 import { beforeToolUpdate, scrollUpdates } from "./compact-tools";
+import { mountPeerNotice } from "./peer-chat-notice";
+import { measureControlReveal } from "./control-visibility";
 
 const AUTO_DISMISS_MS = 6000;
 const MAX_STACK = 4;
@@ -63,18 +65,21 @@ export class Toasts {
   private status = document.createElement("span");
   private spoken?: HTMLElement;
   private pendingResult?: HTMLElement;
-  private notices = new Map<HTMLElement, { update?: OfficeUpdate; eventId?: string; fading: boolean; cancel(): void }>();
+  private notices = new Map<HTMLElement, {
+    update?: OfficeUpdate; eventId?: string; peer: boolean; fading: boolean; cancel(): void;
+  }>();
   private reading = false;
   private alignment?: { top: number; frame: number };
   private resize = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(() => this.fit());
 
-  constructor(parent: HTMLElement) {
+  constructor(parent: HTMLElement, private readonly peerFocus: (active: boolean) => void = () => {}) {
     this.container = document.createElement("div");
     this.container.className = "toast-stack";
     this.list.className = "toast-list";
     this.list.setAttribute("role", "region");
     this.list.setAttribute("aria-label", "Office updates");
     this.list.onkeydown = this.latest.onkeydown = scrollUpdates;
+    this.list.addEventListener("focusin", () => this.revealPeerControl());
     this.list.onscroll = () => {
       const aligned = this.alignment?.top;
       this.clearAlignment();
@@ -126,6 +131,15 @@ export class Toasts {
     else this.latest.hidden = false;
   }
 
+  private revealPeerControl(): boolean {
+    const button = document.activeElement;
+    if (!button?.matches(".toast-copy") || !this.list.contains(button) || this.container.closest(".office-tools")) return false;
+    const reveal = measureControlReveal(this.list, button);
+    if (reveal?.offset) this.list.scrollTop += reveal.offset;
+    this.readPosition();
+    return true;
+  }
+
   private fit(): void {
     // In Office tools the dialog body owns scrolling, including the cards below.
     const list = this.list;
@@ -142,7 +156,7 @@ export class Toasts {
       this.readPosition();
     }
     if (list.scrollTop >= list.scrollHeight - list.clientHeight - 1) this.reading = false;
-    if (!this.reading) {
+    if (!this.revealPeerControl() && !this.reading) {
       this.hideLatest();
       const before = list.scrollTop;
       const target = this.latestTop();
@@ -163,11 +177,22 @@ export class Toasts {
   private release(el: HTMLElement): void {
     const notice = this.notices.get(el);
     if (!notice) return;
+    const focused = el.contains(document.activeElement);
     notice.cancel();
     this.notices.delete(el);
     el.remove();
+    if (focused && document.activeElement === document.body) {
+      const tools = this.container.closest(".office-tools[open]");
+      const target = tools ? tools.querySelector<HTMLElement>(".office-tools-close")
+        : this.list.childElementCount ? this.list
+        : this.container.parentElement?.querySelector<HTMLElement>(".hud-toggle-btn");
+      target?.focus({ preventScroll: true });
+    }
     if (notice.update === "announcement" && ![...this.notices.values()].some(n => n.update === "announcement")) {
       this.container.classList.remove("has-announcement");
+    }
+    if (notice.peer && ![...this.notices.values()].some(n => n.peer)) {
+      this.container.classList.remove("has-peer");
     }
   }
 
@@ -215,6 +240,10 @@ export class Toasts {
     return this.append(message, "info", { reaction });
   }
 
+  showPeerChat(name: string, text: string): () => void {
+    return this.append(`${name}: ${text}`, "info", { peer: { name, text } });
+  }
+
   receive({ message, kind, eventType, purpose, eventId }: ToastPayload): void {
     if (purpose === "announcement" && kind === "broadcast") {
       this.append(message, kind, { update: purpose });
@@ -253,14 +282,14 @@ export class Toasts {
 
   clearOfficeUpdates(): void {
     for (const [el, notice] of this.notices) {
-      if (notice.update) this.remove(el);
+      if (notice.update || notice.peer) this.remove(el);
     }
   }
 
   private append(message: string, kind: ToastKind,
-    { invitation, eventType, update, eventId, reaction }: {
+    { invitation, eventType, update, eventId, reaction, peer }: {
       invitation?: boolean; eventType?: ToastPayload["eventType"]; update?: OfficeUpdate; eventId?: string;
-      reaction?: Emote;
+      reaction?: Emote; peer?: { name: string; text: string };
     }): () => void {
     const restore = beforeToolUpdate(this.container, true);
     // Replace only the previous result of this action. Keep the list mounted
@@ -298,9 +327,12 @@ export class Toasts {
     el.appendChild(text);
     if (invitation) el.classList.add("toast-invitation");
     const remove = () => this.remove(el);
+    let controls: ReturnType<typeof mountPeerNotice> | undefined;
     const cancel = () => {
       cancelAnimationFrame(frame);
       window.clearTimeout(timer);
+      controls?.destroy();
+      controls = undefined;
       el.onclick = null;
       if (this.pendingResult === el) this.pendingResult = undefined;
       if (this.spoken === el) {
@@ -308,9 +340,10 @@ export class Toasts {
         this.status.textContent = "";
       }
     };
-    const notice = { update, eventId, fading: false, cancel };
+    const notice = { update, eventId, peer: !!peer, fading: false, cancel };
     this.notices.set(el, notice);
     if (update === "announcement") this.container.classList.add("has-announcement");
+    if (peer) this.container.classList.add("has-peer");
     // Only the latest result in a frame can speak. Keep the usual visible
     // timer and let a later deliberate retry announce even identical words.
     const result = update === "action-result" || update === "calendar-connected" || update === "profile-save";
@@ -325,16 +358,41 @@ export class Toasts {
         this.status.textContent = update === "announcement" ? `Office announcement. ${message}` : message;
       }
     });
+    const created = performance.now();
+    const limit = created + 2 * AUTO_DISMISS_MS;
+    let deadline = created + AUTO_DISMISS_MS;
     const dismiss = () => {
       if (notice.fading || !this.notices.has(el)) return;
+      const remaining = peer ? limit - performance.now() : 250;
+      if (remaining <= 0) return remove();
       notice.fading = true;
       cancel();
+      if (peer) el.inert = true;
       el.classList.remove("toast-in");
       el.classList.add("toast-out");
-      timer = window.setTimeout(remove, 250);
+      timer = window.setTimeout(remove, Math.min(250, remaining));
     };
-    let timer = window.setTimeout(dismiss, AUTO_DISMISS_MS);
-    el.onclick = dismiss;
+    const expire = () => {
+      const now = performance.now();
+      if (controls && deadline < limit && now < limit && controls.engaged()) {
+        deadline = limit;
+        timer = window.setTimeout(remove, limit - now);
+      } else if (controls && now >= limit) remove();
+      else dismiss();
+    };
+    let timer = window.setTimeout(peer ? expire : dismiss, AUTO_DISMISS_MS);
+    if (peer) {
+      controls = mountPeerNotice(el, text, peer.name, peer.text, {
+        current: () => this.notices.get(el) === notice && !notice.fading && el.isConnected && performance.now() < deadline,
+        dismiss,
+        focus: this.peerFocus,
+        result: message => {
+          this.spoken = el;
+          this.status.textContent = message;
+          this.revealPeerControl();
+        },
+      });
+    } else el.onclick = dismiss;
     this.list.appendChild(el);
     if (this.reading) this.latest.hidden = false;
     this.fit();

@@ -845,7 +845,7 @@ body.office-route #game-root {
   pointer-events: none;
 }
 .toast-stack:not(:empty) { pointer-events: auto; }
-#hud-root:not(.compact-office) > .toast-stack.has-announcement {
+#hud-root:not(.compact-office) > .toast-stack:is(.has-announcement, .has-peer) {
   top: var(--notice-top, var(--team-top, 64px));
   left: var(--notice-center, 50%);
   max-width: var(--notice-width, 400px);
@@ -898,6 +898,37 @@ body.office-route #game-root {
 .toast-icon { flex: none; }
 .toast-icon svg { display: block; }
 .toast-text { min-width: 0; }
+.toast-peer {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  row-gap: 8px;
+  align-items: start;
+}
+.toast-peer .toast-text { cursor: text; user-select: text; }
+.toast-peer-actions {
+  grid-column: 2;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+}
+.toast-copy {
+  padding: 6px 12px;
+  min-height: 42px;
+  border: 1px solid var(--po-line);
+  border-radius: 7px;
+  background: var(--po-moss);
+  color: var(--po-deep);
+  font: 650 13px/1.3 var(--po-font);
+  cursor: pointer;
+  scroll-margin-block: 5px;
+}
+.toast-copy[aria-disabled="true"] { cursor: progress; }
+.toast-copy:focus-visible {
+  outline: 2px solid var(--po-deep);
+  outline-offset: 2px;
+}
+.toast-copy-feedback { font-size: 13px; color: var(--po-secondary); }
 .follow-chip[hidden] { display: none; }
 .path-feedback:empty { position: absolute; pointer-events: none; }
 .follow-chip, .path-feedback:not(:empty) {
