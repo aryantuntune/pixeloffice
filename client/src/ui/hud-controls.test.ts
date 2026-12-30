@@ -328,6 +328,123 @@ describe("meeting card refresh", () => {
     expect(callbacks.onLeaveMeeting).not.toHaveBeenCalled();
   });
 
+  it.each([
+    { change: "new offer with the same values", before: "first", after: "second", edit: {} },
+    { change: "changed room on a legacy server", before: undefined, after: undefined, edit: { roomName: "Other room" } },
+    { change: "changed floor on a legacy server", before: undefined, after: undefined, edit: { roomFloorId: "another-floor" } },
+  ])("does not transfer dismissal or a recovery press to a $change", ({ before, after, edit }) => {
+    store.setMeeting(meeting, before);
+    hud.render();
+    btn("hud-meeting-dismiss-btn").click();
+    const restore = btn("hud-meeting-reopen");
+    restore.focus();
+
+    store.setMeeting({ ...meeting, ...edit }, after);
+    hud.render();
+    expect(restore.isConnected).toBe(false);
+    expect(btn("hud-meeting-btn").hidden).toBe(false);
+    expect(btn("hud-meet-link").getAttribute("href")).toBe(meeting.meetLink);
+    expect(document.activeElement).toBe(btn("hud-status-pill"));
+
+    btn("hud-meeting-dismiss-btn").click();
+    restore.click();
+    expect(btn("hud-meeting-btn").hidden).toBe(true);
+    expect(btn("hud-meeting-reopen").hidden).toBe(false);
+    expect(callbacks.onJoinMeeting).not.toHaveBeenCalled();
+    expect(callbacks.onLeaveMeeting).not.toHaveBeenCalled();
+  });
+
+  it("retires every old destination on a new private offer even with identical values", () => {
+    store.setMeeting(meeting, "first");
+    hud.render();
+    const join = btn("hud-meeting-btn");
+    const link = btn("hud-meet-link");
+    const room = btn("hud-room-meet-link");
+    room.focus();
+    store.setMeeting(meeting, "second");
+    hud.render();
+    expect(document.activeElement).toBe(btn("hud-status-pill"));
+    for (const old of [link, room]) {
+      expect(old.isConnected).toBe(false);
+      expect(old.hasAttribute("href")).toBe(false);
+    }
+    join.click();
+    expect(join.isConnected).toBe(false);
+    expect(callbacks.onJoinMeeting).not.toHaveBeenCalled();
+
+    const other = btn("hud-floor-btn");
+    other.focus();
+    btn("hud-meeting-dismiss-btn").click();
+    expect(document.activeElement).toBe(other);
+    expect(btn("hud-meeting-reopen").hidden).toBe(false);
+    expect(btn("hud-room-meet-link").getAttribute("href")).toBe(meeting.meetLink);
+  });
+
+  it("keeps a legacy title edit dismissed but shows a room added to a calendar-only invitation", () => {
+    const calendar = { ...meeting, roomName: "", roomFloorId: undefined };
+    store.setMeeting(calendar);
+    hud.render();
+    btn("hud-meeting-dismiss-btn").click();
+    const restore = btn("hud-meeting-reopen");
+    store.setMeeting({ ...calendar, title: "Revised", meetLink: replacement });
+    hud.render();
+    expect(btn("hud-meeting-reopen")).toBe(restore);
+    expect(restore.hidden).toBe(false);
+    expect(btn("hud-meet-link").hasAttribute("href")).toBe(false);
+    store.setMeeting(meeting);
+    hud.render();
+    expect(btn("hud-meeting-btn").hidden).toBe(false);
+    expect(btn("hud-meeting-reopen").hidden).toBe(true);
+    expect(callbacks.onJoinMeeting).not.toHaveBeenCalled();
+  });
+
+  it("hands focus to Team only when the dismissed button owned it, without opening the drawer", () => {
+    parent.classList.add("compact-office");
+    hud.fitMenus();
+    store.setMeeting({ ...meeting, roomName: "" }, "display");
+    hud.render();
+    const team = btn("hud-sidebar-toggle");
+    const dismiss = btn("hud-meeting-dismiss-btn");
+    dismiss.focus();
+    dismiss.click();
+    expect(document.activeElement).toBe(team);
+    expect(team.getAttribute("aria-expanded")).toBe("false");
+    team.click();
+    btn("hud-meeting-reopen").click();
+    expect(document.activeElement).toBe(btn("hud-meet-link"));
+    expect(team.getAttribute("aria-expanded")).toBe("false");
+    team.focus();
+    dismiss.click();
+    expect(document.activeElement).toBe(team);
+    expect(callbacks.onJoinMeeting).not.toHaveBeenCalled();
+  });
+
+  it("retires recovery on seat confirmation and keeps only Leave during a withdrawal", () => {
+    store.setMeeting(meeting, "display");
+    hud.render();
+    btn("hud-meeting-dismiss-btn").click();
+    const restore = btn("hud-meeting-reopen");
+    store.setMeetingSeat(meeting.id, true);
+    hud.render();
+    expect(btn("hud-meeting-reopen").hidden).toBe(true);
+    store.clearMeeting(meeting.id, true);
+    hud.render();
+    restore.click();
+    expect(btn("hud-meeting-btn").textContent).toBe("Leave meeting");
+    expect(btn("hud-meet-link").hasAttribute("href")).toBe(false);
+    expect(btn("hud-room-meet-link")).toBeNull();
+    expect(btn("hud-meeting-reopen").hidden).toBe(true);
+    expect(callbacks.onLeaveMeeting).not.toHaveBeenCalled();
+    btn("hud-meeting-btn").click();
+    expect(callbacks.onLeaveMeeting).toHaveBeenCalledTimes(1);
+    expect(callbacks.onLeaveMeeting).toHaveBeenCalledWith(meeting.id);
+    store.setMeetingSeat(meeting.id, false);
+    store.setMeeting(meeting, "recovered");
+    hud.render();
+    expect(btn("hud-meeting-btn").hidden).toBe(false);
+    expect(callbacks.onJoinMeeting).not.toHaveBeenCalled();
+  });
+
   it.each([true, false])("keeps a dismissed offer dismissed with or without a room (%s)", room => {
     store.setMeeting({ ...meeting, roomName: room ? area.name : "" }, "display");
     hud.render();
@@ -1007,7 +1124,7 @@ describe("office controls", () => {
     expect(dismiss.hidden).toBe(true);
     expect(btn("hud-meet-link").hidden).toBe(true);
     expect(btn("hud-meetings").textContent).toContain("Review");
-    expect(document.activeElement).toBe(btn("hud-status-pill"));
+    expect(document.activeElement).toBe(btn("hud-meeting-reopen"));
     expect(callbacks.onJoinMeeting).not.toHaveBeenCalled();
     store.setMeeting({ ...invitation, id: "two" });
     hud.render();

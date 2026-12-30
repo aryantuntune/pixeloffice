@@ -55,6 +55,38 @@ export async function checkMeetingRefresh(page) {
   await expect(join).toBeHidden();
   await expect(link).toBeHidden();
   await expect(card).toContainText("Review 4");
+  // A different offer can reuse the calendar ID. Dismissal only follows
+  // the original offer, and restoring its actions must never trigger one.
+  const team = page.locator(".hud-sidebar-toggle");
+  const restore = page.locator(".hud-meeting-reopen");
+  const dismiss = page.locator(".hud-meeting-dismiss-btn");
+  const open = await team.getAttribute("aria-expanded") === "true";
+  await page.evaluate(() => window.reviewMeeting("", "calendar"));
+  await expect(link).toBeVisible();
+  await link.focus();
+  await page.keyboard.press("Tab");
+  await expect(dismiss).toBeFocused();
+  await page.keyboard.down("Enter");
+  await page.keyboard.down("Enter");
+  await page.keyboard.up("Enter");
+  await expect(link).toBeHidden();
+  await expect(open ? restore : team).toBeFocused();
+  await expect(team).toHaveAttribute("aria-expanded", String(open));
+  if (!open) await page.keyboard.press("Enter");
+  await expect(restore).toBeVisible();
+  await restore.focus();
+  await page.keyboard.press("Space");
+  await expect(link).toBeFocused();
+  await expect(team).toHaveAttribute("aria-expanded", String(open));
+
+  await dismiss.focus();
+  await page.keyboard.press("Space");
+  await expect(link).toBeHidden();
+  await page.evaluate(() => window.reviewMeeting("Studio", "assigned"));
+  await expect(join).toBeVisible();
+  await expect(link).toBeVisible();
+  await expect(restore).toBeHidden();
   assert.deepEqual(await page.evaluate(() => [window.result().actions, window.openedLinks]), [0, 0]);
-  return "current card, stable Join, held link retired, stale edit ignored, dismissal retained, no actions";
+  return "current card, stable Join, held link retired, stale edit ignored, dismissal retained, " +
+    "calendar recovery, fresh offer with reused ID, no actions";
 }

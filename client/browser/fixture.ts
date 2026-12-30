@@ -374,11 +374,11 @@ function compactOfficeFixture() {
     store.setPresence("self", state, state === PresenceState.IN_MEETING ? "CALENDAR" : "SYSTEM");
   }
   // Drive the real store with private messages from a single current offer.
-  function reviewMeeting() {
+  function reviewMeeting(roomName = "Studio", displayId = "current") {
     store.setMeeting({
-      id: "series", roomName: "Studio", title: "Design review", startTime: 1, endTime: 600_001,
+      id: "series", roomName, title: "Design review", startTime: 1, endTime: 600_001,
       participantIds: ["p1"], audience: { kind: "personal-calendar" }, meetLink: "https://example.invalid/first",
-    }, "current");
+    }, displayId);
   }
   function editMeeting(revision: number, meetLink?: string) {
     store.refreshMeeting({

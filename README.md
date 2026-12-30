@@ -125,6 +125,9 @@ Everything below is **built and working today** in the zero-config dev experienc
   supports calendar-only meetings. At the scheduled time, invitees see the
   meeting card. **Join** seats you in the office room if one is available.
   **Open Meet** opens the video link when available.
+  After dismissing the banner, open **Team → Meetings → Show invitation**
+  to bring the current actions back. You still choose whether to join or
+  open the link. A replacement invitation or room change shows a fresh banner.
 - **Meeting details.** An organizer's title, time or video-link edits appear
   on the current card after a calendar refresh. Removing the link removes
   both ways to open it. A display update keeps your seat and dismissal.
