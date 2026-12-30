@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import { runBrowsers } from "./execute.mjs";
 import { checkOfficeSymbols } from "./office-symbols.mjs";
 import { checkFloorPicture } from "./picture.mjs";
+import { checkMinimap } from "./minimap.mjs";
 import { chromium, webkit } from "playwright";
 import { checkRinging } from "./ringing.mjs";
 import { checkPlayback } from "./playback.mjs";
@@ -81,6 +82,7 @@ async function run(browser, viewport, check, action) {
     const fixtureId = check === checkCallBounds ? "call-bounds"
       : check === checkCallDock ? "call-dock"
       : check === checkFloorPicture ? "picture"
+      : check === checkMinimap ? "minimap"
       : [checkCompactOffice, checkShortOffice, checkInvitationChange, checkCompactWords].includes(check) ? "compact"
       : check === checkRinging ? "ringing"
       : check === checkPlayback ? (browser.browserType() === chromium ? "playback-native" : "playback-controlled")
@@ -128,6 +130,7 @@ try {
         [checkPong, "Pong rotation", [[1280, 720]]],
         [checkPopups, "Reaction popups", [[320, 360]]],
         [checkPreview, "Preview caption", [[304, 480], [390, 480]]],
+        [checkMinimap, "Minimap recovery", [[1440, 900], [390, 844]]],
         [checkMixedVideo, "Mixed video group", [[390, 844], [740, 360], [1280, 720]]],
         [checkFloorPicture, "Floor picture", [[1440, 900], [390, 844]]],
         [checkPool, "Pool", [[1440, 900], [390, 844], [740, 360], [640, 360]]],

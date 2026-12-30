@@ -1,5 +1,5 @@
 import {
-  buildDefaultBuilding, parseBuildingDraft, PresenceState, serializeBuilding, type ActiveGame, type BuildingJSON, type PoolBall,
+  buildDefaultBuilding, parseBuildingDraft, PRESENCE_META, PresenceState, serializeBuilding, type ActiveGame, type BuildingJSON, type PoolBall,
 } from "@pixeloffice/shared";
 import "../src/styles.css";
 import "../src/atelier.css";
@@ -200,7 +200,7 @@ function callDock(ringing = false) {
       </div>`;
     panel.querySelector(".call-btn-mic")!.textContent = "Unmute";
     panel.querySelector(".call-btn-cam")!.textContent = "Camera off";
-    const [preview, theater] = panel.querySelectorAll<HTMLButtonElement>(".call-panel-tool-btn");
+    const [preview, theater] = Array.from(panel.querySelectorAll<HTMLButtonElement>(".call-panel-tool-btn"));
     mountDockTool(preview, "preview")(false);
     const drawTheater = mountDockTool(theater, "theater");
     drawTheater(false);
@@ -441,7 +441,10 @@ function compactOfficeFixture() {
     trigger.onclick = count;
     hudRows(root).append(trigger);
   }
-  const map = mountMinimap(root, store, { onLocate: count, isNpcHidden: () => false });
+  const located: string[] = [];
+  const map = mountMinimap(root, store, {
+    onLocate: id => { located.push(id); count(); }, isNpcHidden: () => false,
+  });
   store.subscribe(() => { hud.render(); map.render(); });
   let fits = 0;
   mountCompactViewport(root, game, {
@@ -459,6 +462,18 @@ function compactOfficeFixture() {
     store.setPresence("self", state, state === PresenceState.IN_MEETING ? "CALENDAR" : "SYSTEM");
   }
   Object.assign(window, { showInvitation, showStatus, toolbarFits: () => fits });
+  if (location.hash === "#minimap") {
+    const peer = { ...store.self()!, sessionId: "peer", userId: "p2", name: "Kai", x: 3, y: 6 };
+    store.upsertPlayer(peer);
+    return () => ({
+      located, color: PRESENCE_META[PresenceState.FOCUS].color,
+      move(side: "left" | "right") {
+        const x = Math.floor(floor.width * (side === "left" ? 0.25 : 0.75));
+        for (let step = 3; step >= 0; step--) store.teleportPlayer(peer.sessionId, x - step, 6);
+        store.setPresence(peer.sessionId, PresenceState.FOCUS, "MANUAL");
+      },
+    });
+  }
   showInvitation("short");
   return () => ({ actions, locked });
 }
@@ -469,7 +484,7 @@ const result = location.hash === "#pool" ? showGame(pool())
   : location.hash === "#furniture" ? furniture()
   : location.hash === "#furniture-layers" ? furnitureLayers()
   : location.hash === "#call-dock" ? callDock()
-  : location.hash === "#compact" ? compactOfficeFixture()
+  : ["#compact", "#minimap"].includes(location.hash) ? compactOfficeFixture()
   : location.hash === "#preview" ? previewCaption()
   : location.hash === "#mixed-video" ? mixedVideoGroup()
   : location.hash === "#picture" ? floorPicture()
