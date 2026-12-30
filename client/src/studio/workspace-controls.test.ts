@@ -54,6 +54,7 @@ afterEach(() => {
   Reflect.deleteProperty(HTMLDialogElement.prototype, "showModal");
   Reflect.deleteProperty(HTMLDialogElement.prototype, "close");
   Reflect.deleteProperty(document, "elementFromPoint");
+  Reflect.deleteProperty(HTMLElement.prototype, "scrollIntoView");
   document.body.replaceChildren();
 });
 
@@ -96,6 +97,64 @@ it("keeps shortcut help isolated from edits and removes it on access loss", () =
   expect(help.open).toBe(false);
   expect(studio.isOpen).toBe(false);
 });
+
+const childPanels = [
+  ["shortcuts", ".ms-shortcuts", () => part("shortcuts").click()],
+  ["floors", ".ms-floors", () => tool("floors").click()],
+  ["add", ".ms-add-menu", () => tool("add").click()],
+  ["placement", ".ms-placement", () => {
+    tool("add").click();
+    find<HTMLButtonElement>(".ms-add-menu > button:nth-of-type(2)").click();
+  }],
+  ["compare", ".ms-review", () => part("compare").click()],
+  ["drafts", ".ms-drafts", () => tool("drafts").click()],
+] as const;
+
+for (const [name, selector, open] of childPanels) {
+  it.each(["ordinary", "throws", "delayed"])("retires only the current " + name + " on a %s child close", async mode => {
+    const pending = vi.spyOn(HttpDraftStore.prototype, "overview").mockImplementation(() => new Promise(() => {}));
+    const compare = vi.spyOn(HttpDraftStore.prototype, "active").mockImplementation(() => new Promise(() => {}));
+    const edit = vi.spyOn(StudioDocument.prototype, "apply");
+    const parent = find<HTMLDialogElement>(".ms-shell");
+    const unrelated = document.createElement("dialog");
+    document.body.append(unrelated);
+    unrelated.showModal();
+    open();
+    const child = find<HTMLDialogElement>(selector);
+    expect(child?.open).toBe(true);
+    const read = () => name === "drafts" ? pending.mock.calls.at(-1)?.[0] :
+      name === "compare" ? compare.mock.calls.at(-1)?.[0] : undefined;
+    const first = read();
+    if (name === "compare" || name === "drafts") expect(first?.aborted).toBe(false);
+    const close = vi.spyOn(child, "close");
+    if (mode === "throws") close.mockImplementation(() => { throw new Error("failed child close"); });
+    if (mode === "delayed") close.mockImplementation(() => child.removeAttribute("open"));
+    studio.close();
+    studio.close();
+    expect(close).toHaveBeenCalledOnce();
+    expect(child.open || child.isConnected).toBe(false);
+    expect(unrelated.open && unrelated.isConnected).toBe(true);
+    expect(parent.open).toBe(false);
+    if (first) expect(first.aborted).toBe(true);
+    studio.open();
+    open();
+    const current = find<HTMLDialogElement>(selector);
+    expect(current).not.toBe(child);
+    const next = read();
+    child.dispatchEvent(new Event("close"));
+    await Promise.resolve();
+    expect(parent.querySelectorAll("dialog[open]")).toHaveLength(1);
+    expect(current.open && current.isConnected).toBe(true);
+    if (first) expect(next?.aborted).toBe(false);
+    studio.close();
+    expect(current.open || current.isConnected).toBe(false);
+    if (next) expect(next.aborted).toBe(true);
+    expect(edit).not.toHaveBeenCalled();
+    expect(studio.dirty).toBe(false);
+    expect(fetch).not.toHaveBeenCalled();
+    unrelated.remove();
+  });
+}
 
 it("selects the exact desk and seat, keeps Delete outside the coordinate form and clears them on floor change", () => {
   const floor = part<HTMLSelectElement>("floor");
@@ -191,6 +250,52 @@ async function separateElevator() {
   apply.focus();
   return { imported, inventory, form, apply };
 }
+
+it("retains the unsaved plan and both history directions after an exceptional child close", async () => {
+  const { imported, form } = await separateElevator();
+  const edit = vi.spyOn(StudioDocument.prototype, "apply");
+  form.requestSubmit();
+  const owner = edit.mock.contexts[0];
+  if (!(owner instanceof StudioDocument)) throw new Error("Expected the local Studio document.");
+  const retained = owner.export();
+  tool("floors").click();
+  const child = find<HTMLDialogElement>(".ms-floors");
+  vi.spyOn(child, "close").mockImplementation(() => { throw new Error("close"); });
+  studio.close();
+  studio.open();
+  expect(studio.dirty).toBe(true);
+  expect(owner.export()).toBe(retained);
+  expect(edit).toHaveBeenCalledOnce();
+  tool("undo").click();
+  expect(studio.dirty).toBe(false);
+  expect(JSON.parse(owner.export())).toEqual(imported);
+  tool("redo").click();
+  expect(owner.export()).toBe(retained);
+  expect(fetch).not.toHaveBeenCalled();
+});
+
+it("ignores a late close after returning from aim to the very same placement form", () => {
+  Object.defineProperty(HTMLElement.prototype, "scrollIntoView", { configurable: true, value: vi.fn() });
+  tool("add").click();
+  find<HTMLButtonElement>(".ms-add-menu > button:last-child").click();
+  const dialog = find<HTMLDialogElement>(".ms-placement");
+  const form = dialog.querySelector("form")!;
+  Object.defineProperty(form, "getClientRects", { value: () => [new DOMRect()] });
+  const close = vi.spyOn(dialog, "close").mockImplementationOnce(() => dialog.removeAttribute("open"));
+  dialog.querySelector<HTMLButtonElement>(".ms-shelf button")!.click();
+  form.requestSubmit();
+  expect(dialog.isConnected).toBe(false);
+  part("trip-back").click();
+  expect(find(".ms-placement")).toBe(dialog);
+  dialog.dispatchEvent(new Event("close"));
+  expect(dialog.isConnected && dialog.open).toBe(true);
+  close.mockImplementationOnce(() => { throw new Error("second close"); });
+  studio.close();
+  expect(close).toHaveBeenCalledTimes(2);
+  expect(dialog.isConnected || dialog.open).toBe(false);
+  expect(studio.dirty).toBe(false);
+  expect(fetch).not.toHaveBeenCalled();
+});
 
 it("reports the exact File export outcome and preserves the selected edit until an explicit undo", async () => {
   const { inventory, form } = await separateElevator();
