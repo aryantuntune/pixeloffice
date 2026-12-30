@@ -18,7 +18,9 @@ export function mountPeerPlayback(
   const retry = document.createElement("button");
   retry.className = "call-btn call-playback-retry";
   retry.type = "button";
-  retry.textContent = "Retry playback";
+  const buttonText = document.createElement("span");
+  buttonText.textContent = "Retry playback";
+  retry.append(buttonText);
   let attempt = 0;
   let confirmation: number | undefined;
   const current = () => video.srcObject === stream && dock.contains(video);
@@ -52,7 +54,7 @@ export function mountPeerPlayback(
     const owner = ++attempt;
     if (again) {
       retry.setAttribute("aria-disabled", "true");
-      retry.textContent = "Retrying…";
+      buttonText.textContent = "Retrying…";
       message.textContent = "Retrying playback…";
     }
     try {
@@ -61,7 +63,7 @@ export function mountPeerPlayback(
       if (owner !== attempt || !current()) return;
       message.textContent = again ? "Playback failed again" : "Playback didn’t start";
       rename(name);
-      retry.textContent = "Retry playback";
+      buttonText.textContent = "Retry playback";
       retry.removeAttribute("aria-disabled");
       if (!again) {
         row.append(retry);
@@ -73,7 +75,7 @@ export function mountPeerPlayback(
       message.textContent = "Playback started";
       // Keep the same footprint briefly. In the shortest dock, removing
       // a button mid-double-click could expose Mic or Leave underneath.
-      retry.textContent = "Started";
+      buttonText.textContent = "Started";
       retry.setAttribute("aria-label", "Playback started for " + peer.textContent);
       retry.tabIndex = -1;
       confirmation = window.setTimeout(retireButton, 2000);

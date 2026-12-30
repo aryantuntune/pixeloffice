@@ -16,9 +16,14 @@ export async function checkPlayback(page) {
     assert(!player.moving && player.same);
   }
 
+  // A user style that enlarges the control must not reveal a clipped
+  // second label beside the confirmation mark in the normal dock.
+  await retry("Nia").evaluate(button => button.style.setProperty("font-size", "18px", "important"));
   await retry("Nia").press("Enter");
   await expect(started("Nia")).toBeDisabled();
   await expect(started("Nia")).toBeFocused();
+  assert(await started("Nia").evaluate(button => button.scrollWidth <= button.clientWidth + 1),
+    "the enlarged confirmation must fit its button");
   await expect(started("Nia")).toHaveCount(0);
   await expect(page.locator(".call-root")).toBeFocused();
   const afterVoice = await read();
@@ -39,5 +44,5 @@ export async function checkPlayback(page) {
   if (native) assert(last.video.moving && last.video.width === 160);
   await page.evaluate(() => window.result(true));
   return (native ? "native NotAllowedError and playback time" : "controlled refusal and success") +
-    ", independent voice and video retries, focus restored or retained";
+    ", independent voice and video retries, 150% confirmation fits, focus restored or retained";
 }

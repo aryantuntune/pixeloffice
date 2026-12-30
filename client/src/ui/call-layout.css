@@ -188,8 +188,11 @@
 .call-surfaces:not(.playback-strip) .call-playback-retry[aria-disabled] {
   width: 42px;
   padding: 0;
-  white-space: nowrap;
-  font-size: 0;
+}
+/* The status and accessible name remain readable at any text size. A
+   minimum font size must not reveal a second label beside the icon. */
+.call-surfaces:not(.playback-strip) .call-playback-retry[aria-disabled] > span {
+  display: none;
 }
 .call-surfaces:not(.playback-strip) .call-playback-retry[aria-disabled]::before {
   content: "…";
