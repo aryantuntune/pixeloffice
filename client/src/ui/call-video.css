@@ -90,8 +90,16 @@
   /* Reserve two lines for Starting camera and one for You. Shrink the
      decorative portrait first when the reader enlarges the text. */
   .call-tile-self .call-video-fallback span {
-    --portrait-size: clamp(0px, 100cqh - 3lh - 16px, 20px);
+    --portrait-room: clamp(0px, 100cqh - 3lh - 16px, 20px);
+    --portrait-size: var(--portrait-room);
     gap: min(2px, var(--portrait-size));
+  }
+  /* A fragment above the label looks like a stray pixel. Reserve a recognizable
+     portrait or give its space, including the gap, back to the text. */
+  @supports (width: round(down, 12px, 10px)) {
+    .call-tile-self .call-video-fallback span {
+      --portrait-size: round(down, var(--portrait-room), 10px);
+    }
   }
   .call-tile-self .call-video-fallback span::before { width: var(--portrait-size); }
 }

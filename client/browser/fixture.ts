@@ -8,6 +8,7 @@ import "../src/ui/call-offers.css";
 import "../src/ui/call-layout.css";
 import { mountCallLayout } from "../src/ui/call-layout";
 import { mountVideoTile } from "../src/ui/call-video";
+import { mountDockTool } from "../src/ui/call-tools";
 import { compactOffice } from "../src/office-viewport";
 import { createHud } from "../src/ui/hud";
 import { hudRows } from "../src/ui/hud-rows";
@@ -137,9 +138,9 @@ function callDock(ringing = false) {
       <div class="call-panel-header">Video call · 2 people</div>
       <div class="call-tiles is-1on1"></div>
       <div class="call-controls">
-        <button class="call-btn call-btn-mic">🎤 Mute</button>
-        <button class="call-btn call-btn-cam">📹 Camera on</button>
-        <button class="call-btn call-btn-hangup">✖ Leave</button>
+        <button class="call-btn call-btn-mic">Mute</button>
+        <button class="call-btn call-btn-cam">Camera on</button>
+        <button class="call-btn call-btn-hangup">Leave</button>
       </div>
       <div class="call-resize-handle"></div>
     </div>`;
@@ -164,13 +165,17 @@ function callDock(ringing = false) {
       </div>
       <div class="call-ringing-cue" aria-hidden="true">↕</div>
       <div class="call-panel-header-actions">
-        <button class="call-panel-tool-btn" aria-label="Hide my video">👁</button>
-        <button class="call-panel-tool-btn" aria-label="Expand theater mode">⛶</button>
+        <button class="call-panel-tool-btn"></button>
+        <button class="call-panel-tool-btn"></button>
       </div>`;
-    panel.querySelector(".call-btn-mic")!.textContent = "🔇 Unmute";
-    panel.querySelector(".call-btn-cam")!.textContent = "📹 Camera off";
-    panel.querySelector<HTMLButtonElement>(".call-panel-tool-btn:last-child")!.onclick = () => {
-      panel.classList.toggle("is-theater");
+    panel.querySelector(".call-btn-mic")!.textContent = "Unmute";
+    panel.querySelector(".call-btn-cam")!.textContent = "Camera off";
+    const [preview, theater] = panel.querySelectorAll<HTMLButtonElement>(".call-panel-tool-btn");
+    mountDockTool(preview, "preview")(false);
+    const drawTheater = mountDockTool(theater, "theater");
+    drawTheater(false);
+    theater.onclick = () => {
+      drawTheater(panel.classList.toggle("is-theater"));
       layout.schedule();
     };
   }

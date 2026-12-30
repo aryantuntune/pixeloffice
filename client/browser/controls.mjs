@@ -631,7 +631,9 @@ export async function checkMixedVideo(page) {
       range.selectNodeContents(preview);
       const message = range.getBoundingClientRect(), selfCaption = name(self);
       const inPreview = box => inside(box, frame) && inside(box, self.getBoundingClientRect());
-      const selfClear = inPreview(message) && inPreview(selfCaption) && message.bottom <= selfCaption.top;
+      const portrait = parseFloat(getComputedStyle(preview, "::before").width);
+      const selfClear = inPreview(message) && inPreview(selfCaption) && message.bottom <= selfCaption.top &&
+        (portrait === 0 || portrait >= 10);
       el.scrollTop = el.scrollHeight;
       const other = name(second);
       return {
@@ -913,8 +915,16 @@ function waitForLayout(page) {
 
 export async function checkCallDock(page) {
   const panel = page.locator(".call-panel");
-  const leave = panel.getByRole("button", { name: /Leave/ });
+  const leave = panel.getByRole("button", { name: "Leave", exact: true });
   const grip = panel.locator(".call-resize-handle");
+  await waitForLayout(page);
+  const background = () => leave.evaluate(el => getComputedStyle(el).backgroundImage);
+  const normal = await background();
+  assert.match(normal, /gradient/);
+  await leave.hover();
+  await waitForLayout(page);
+  assert.equal(await background(), normal, "Leave must retain its distinct background on hover");
+  await page.mouse.move(0, 0);
   await waitForLayout(page);
   await leave.focus();
   await page.keyboard.press("Shift+Tab");
@@ -938,7 +948,7 @@ export async function checkCallDock(page) {
   await page.mouse.move(start.x + 31, start.y + 7);
   await page.mouse.up();
   await page.waitForFunction(w => document.querySelector(".call-panel").getBoundingClientRect().width > w, width);
-  assert.deepEqual(await result(page), ["✖ Leave"]);
+  assert.deepEqual(await result(page), ["Leave"]);
   return "27 hits, full Leave outline, one callback, independent resize";
 }
 
@@ -976,7 +986,7 @@ async function clickLeaveCorner(page, panel) {
   assert.equal(report.hits, 27);
   assert.deepEqual(await result(page), []);
   await page.mouse.click(report.x, report.y);
-  assert.deepEqual(await result(page), ["✖ Leave"]);
+  assert.deepEqual(await result(page), ["Leave"]);
 }
 
 export async function checkTicTacToe(page) {

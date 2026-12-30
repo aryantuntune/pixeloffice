@@ -232,6 +232,12 @@
 .call-panel-header:is([data-ringing="short"], [data-ringing="cue"]) .call-ringing-count.is-short {
   display: block;
 }
+.call-panel-tool-btn { padding: 0; }
+.call-panel-tool-btn svg {
+  width: 18px;
+  height: 18px;
+  pointer-events: none;
+}
 .call-panel-header[data-ringing]:not([data-ringing="list"]) .call-panel-tool-btn:last-child {
   flex-direction: column;
   gap: 1px;

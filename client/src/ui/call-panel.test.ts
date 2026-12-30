@@ -84,6 +84,53 @@ describe("explicit call controls", () => {
     clearMedia();
   });
 
+  it("keeps distinct decorative drawings on the same named dock buttons through toggles and roster updates", async () => {
+    media.preferences.set("pixeloffice.camera.enabled", "false");
+    start("video");
+    await settle();
+    const self = by('[aria-label="Hide my video"]'), expand = by('[aria-label="Expand theater mode"]');
+    const preview = by(".call-tile-self");
+    const drawings = new Set<string>();
+    const check = (control: HTMLButtonElement, label: string) => {
+      expect(control.title).toBe(label);
+      expect(control.getAttribute("aria-label")).toBe(label);
+      expect(control.textContent).toBe("");
+      const svg = control.querySelector('svg[aria-hidden="true"][focusable="false"]')!;
+      expect(svg.getAttribute("stroke")).toBe("currentColor");
+      const path = svg.querySelector("path")!.getAttribute("d");
+      expect(path).toBeTruthy();
+      drawings.add(path!);
+      return svg;
+    };
+    const hide = check(self, "Hide my video");
+    const grow = check(expand, "Expand theater mode");
+    const buttons = () => Array.from(root.querySelectorAll(".call-controls button"), b => b.textContent);
+    expect(buttons()).toEqual(["Mute", "Camera on", "Leave"]);
+    const calls = [media.capture, media.request, sendInvite, sendAnswer, sendSignal, sendLeave];
+    const before = calls.map(fn => fn.mock.calls.length);
+    self.focus();
+    self.click();
+    expect(preview.hidden).toBe(true);
+    expect(check(self, "Show my video")).toBe(hide);
+    panel.handleState({ ...state(2, "active", 1, "video"), pending: [{ sessionId: "three", name: "李明" }] });
+    expect(document.activeElement).toBe(self);
+    expect(by(".call-pending").textContent).toContain("李明");
+    expand.focus();
+    expand.click();
+    expect(check(expand, "Restore compact dock")).toBe(grow);
+    expect(document.activeElement).toBe(expand);
+    expect(preview.hidden).toBe(true);
+    expect(drawings.size).toBe(4);
+    expand.click();
+    self.click();
+    expect(preview.hidden).toBe(false);
+    expect(check(expand, "Expand theater mode")).toBe(grow);
+    expect(check(self, "Hide my video")).toBe(hide);
+    expect(drawings.size).toBe(4);
+    expect(buttons()).toEqual(["Mute", "Camera on", "Leave"]);
+    expect(calls.map(fn => fn.mock.calls.length)).toEqual(before);
+  });
+
   it("counts invitations separately from attendees and retains their complete names", () => {
     start("video");
     const names = [
@@ -120,7 +167,7 @@ describe("explicit call controls", () => {
     expect(by(".call-panel-title").textContent).toBe("Calling Robin…");
     expect(by(".call-ringing-count").textContent).toBe("");
     expect(by(".call-ringing-count.is-short").textContent).toBe("");
-    expect(by(".call-btn-hangup").textContent).toContain("Cancel");
+    expect(by(".call-btn-hangup").textContent).toBe("Cancel");
   });
 
   it("anchors a single remote caption to the dock grid and reserves only a visible preview", () => {
@@ -536,7 +583,7 @@ describe("explicit call controls", () => {
     await settle();
     expect(media.capture).toHaveBeenCalledTimes(2);
     expect(media.capture).toHaveBeenLastCalledWith(expect.objectContaining({ video: false }));
-    expect(by(".call-btn-mic").textContent).toContain("Unmute");
+    expect(by(".call-btn-mic").textContent).toBe("Unmute");
     expect(sendLeave).not.toHaveBeenCalled();
   });
 
@@ -722,7 +769,7 @@ describe("explicit call controls", () => {
     const attempts = media.capture.mock.calls.length;
     mic.click();
     expect(by(".call-btn-mic")).toBe(mic);
-    expect(mic.textContent).toContain("Unmute");
+    expect(mic.textContent).toBe("Unmute");
     panel.handleState(state(3, "active", 1, "video"));
     expect(media.capture).toHaveBeenCalledTimes(attempts);
     expect(root.querySelectorAll(".call-tile:not(.call-tile-self)")).toHaveLength(1);
