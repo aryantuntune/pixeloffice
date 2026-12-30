@@ -24,6 +24,7 @@ class Visual {
   x: number;
   y: number;
   displayWidth = 20;
+  setVisible = vi.fn();
   anims = { stop: vi.fn() };
   play = vi.fn();
   setFrame = vi.fn();
@@ -84,7 +85,7 @@ function fixture() {
   const events = { emit: vi.fn() };
   const callbacks = {
     onLocalMove: vi.fn((...args: Wire) => { moves.push(args); }),
-    onAreaChange: vi.fn(), onInteractPrompt: vi.fn(),
+    onAreaChange: vi.fn(), onInteractPrompt: vi.fn(), onPathOccupied: vi.fn(),
   };
   scene.init({ self: snapshot, floor, cb: callbacks });
   const key = () => ({ isDown: false, justDown: false });
@@ -124,6 +125,68 @@ function fixture() {
 }
 
 describe("OfficeScene stock client output and pose lifecycle", () => {
+  it("shows a hidden obstacle once per hold, then retires it when the aisle clears", () => {
+    const f = fixture(), bot = f.remote(2, 3);
+    bot.snap.isNpc = true;
+    f.scene.apiSetNpcVisibility(false);
+    expect(bot.sprite.setVisible).toHaveBeenCalledWith(false);
+    f.press("down");
+    for (let i = 0; i < 432; i++) f.scene.update();
+    f.press("down", true); f.release("down"); f.scene.update();
+    expect(f.callbacks.onPathOccupied.mock.calls).toEqual([[true]]);
+    expect(f.moves).toEqual([[2, 2, "down", false]]);
+    expect(f.local.snap).toMatchObject({ x: 2, y: 2 });
+    f.scene.apiMovePlayer("other", 3, 3, "right", true);
+    f.scene.update();
+    expect(f.callbacks.onPathOccupied.mock.calls).toEqual([[true], [false]]);
+    expect(f.moves).toEqual([[2, 2, "down", false], [2, 3, "down", true]]);
+  });
+
+  it.each(["release", "turn", "lock", "floor", "correction", "remove", "show", "interact"] as const)(
+    "clears the hidden obstruction on %s without duplicating a stop", reason => {
+      const f = fixture();
+      f.remote(2, 3).snap.isNpc = true;
+      f.scene.apiSetNpcVisibility(false);
+      f.press("down"); f.scene.update();
+      if (reason === "release") f.release("down");
+      if (reason === "turn") f.press("up");
+      if (reason === "lock") f.scene.setInputLocked(true);
+      if (reason === "floor") f.scene.setFloorPending(true);
+      if (reason === "correction") f.scene.apiTeleportPlayer("self", 2, 2);
+      if (reason === "remove") { f.scene.apiRemovePlayer("other"); f.scene.update(); }
+      if (reason === "show") {
+        f.scene.apiSetNpcVisibility(true); f.scene.update();
+        f.scene.apiSetNpcVisibility(false); f.scene.update();
+      }
+      if (reason === "interact") { f.keyE.justDown = true; f.scene.update(); f.scene.update(); }
+      expect(f.callbacks.onPathOccupied.mock.calls).toEqual([[true], [false]]);
+      expect(f.moves.filter(m => !m[3])).toEqual([[2, 2, "down", false]]);
+      expect(f.moves.filter(m => m[3])).toHaveLength(reason === "remove" ? 1 : 0);
+    },
+  );
+
+  it("clears the cue if a coworker takes the tile without an empty frame", () => {
+    const f = fixture();
+    f.remote(2, 3).snap.isNpc = true;
+    f.scene.apiSetNpcVisibility(false);
+    f.press("down"); f.scene.update();
+    f.scene.apiRemovePlayer("other");
+    f.remote(2, 3);
+    f.scene.update(); f.scene.update();
+    expect(f.callbacks.onPathOccupied.mock.calls).toEqual([[true], [false]]);
+    expect(f.moves).toEqual([[2, 2, "down", false]]);
+  });
+
+  it.each(["wall", "visible bot", "coworker"])("keeps the ordinary blocked turn quiet for a %s", kind => {
+    const f = fixture();
+    f.remote(2, 3).snap.isNpc = kind !== "coworker";
+    if (kind === "wall") f.floor.solid[3][2] = true;
+    f.scene.apiSetNpcVisibility(kind === "visible bot");
+    f.press("down"); f.scene.update(); f.scene.update();
+    expect(f.callbacks.onPathOccupied).not.toHaveBeenCalled();
+    expect(f.moves).toEqual([[2, 2, "down", false]]);
+  });
+
   for (const fps of [30, 60, 120, 144]) {
     for (const obstacle of ["solid", "occupied"] as const) {
       it("one stopped wire/pose for a " + fps + " Hz " + obstacle + " hold", () => {

@@ -151,7 +151,7 @@ export function createAdminRouter(
       res.status(400).json({ error: "message too long" });
       return;
     }
-    const toast: ToastPayload = { message, kind: "broadcast" };
+    const toast: ToastPayload = { message, kind: "broadcast", purpose: "announcement" };
     const result = container.registry.enqueueToast(toast);
     if (result.accepted === 0) {
       res.status(503).json({ error: "No active recipient confirmed announcement acceptance" });

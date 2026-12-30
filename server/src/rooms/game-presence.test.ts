@@ -191,7 +191,7 @@ it("keeps the scratched rack and both idle clocks intact until the shooter place
   a.play(retry);
   expect(b.game()).toEqual(before);
   expect(b.send.mock.calls).toEqual(illegal.map(() => [
-    S2C.TOAST, { kind: "info", message: expect.stringMatching(/cue/i) },
+    S2C.TOAST, { kind: "info", purpose: "action-result", message: expect.stringMatching(/cue/i) },
   ]));
   expect(a.send).not.toHaveBeenCalled();
   expect(peer.send).not.toHaveBeenCalled();

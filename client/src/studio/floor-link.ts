@@ -1,10 +1,23 @@
 import { FloorNavigation, type BuildingJSON, type Floor, type Portal, type PortalKind, type TilePos } from "@pixeloffice/shared";
 import { replaceFloor } from "./document";
 import { FloorAccess, linksTo } from "./placement";
-import { hits, itemsFor } from "./items";
+import { hits, itemsFor, type Item } from "./items";
 import { isCoveringKind, isWalkableCovering } from "./floor-covering";
 
 const same = (a: TilePos, b: TilePos) => a.x === b.x && a.y === b.y;
+
+/** Only an explicit edit removes a saved caption. The reverse link, landing
+ * and any floors sharing the same immutable portal records stay untouched. */
+export function useDestinationName(plan: BuildingJSON, item: Item): BuildingJSON {
+  const { floor, layer, index } = item;
+  const portal = floor.portals[index];
+  if (layer !== "portal" || !portal || !plan.floors.includes(floor)) throw new Error("Select the floor link again.");
+  if (portal.label === undefined) return plan;
+  const portals = floor.portals.slice();
+  portals[index] = { ...portal };
+  delete portals[index].label;
+  return replaceFloor(plan, floor, { ...floor, portals });
+}
 
 function addEntrance(plan: BuildingJSON, from: Floor, portal: Portal): BuildingJSON {
   const next = { ...from, portals: [...from.portals, portal] };

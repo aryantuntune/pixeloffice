@@ -1,5 +1,5 @@
 import {
-  canLayerObstacles, FloorNavigation, isDeskBody, isWalkable,
+  canLayerObstacles, FloorNavigation, isDeskBody, isWalkable, portalSignage,
   type BuildingJSON, type Floor, type FurnitureKind, type TilePos,
 } from "@pixeloffice/shared";
 import { FurnitureFit } from "./furniture-fit";
@@ -39,7 +39,7 @@ export function furnitureName(kind: FurnitureKind): string {
 
 /** Front-to-back hit list. Association is by exact recorded coordinates,
  * never by a computed seat offset or a neighboring chair's color. */
-export function itemsFor(floor: Floor): Item[] {
+export function itemsFor(floor: Floor, plan?: BuildingJSON): Item[] {
   const items: Item[] = [];
   function add(layer: Layer, index: number, label: string, p: TilePos & Partial<Box>, extra: Partial<Item> = {}) {
     items.push({
@@ -74,7 +74,7 @@ export function itemsFor(floor: Floor): Item[] {
   });
   floor.portals.forEach((p, i) => {
     const artwork = take(p, (kind, w, h) => kind === "elevator" && w === 1 && h === 1);
-    add("portal", i, p.label || (p.kind === "elevator" ? "Elevator" : "Stairs"), p, { artwork });
+    add("portal", i, portalSignage(plan, floor.id, p).label, p, { artwork });
   });
   add("spawn", 0, "Arrival point", floor.spawn);
   // Reverse the surface's ground -> walls -> fixtures paint passes while

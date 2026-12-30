@@ -620,6 +620,9 @@ describe("versioned floor handoff", () => {
       expect(onUnavailable).toHaveBeenLastCalledWith(false);
       expect(scene["floorPending"]).toBe(false);
       expect(rebuild).toHaveBeenCalledOnce();
+      expect(rebuild.mock.calls[0][0]).toBe(store.get().floor);
+      expect(store.get().floor?.portals?.[0].label).toBe("Elevator ↓ 1 · Office");
+      expect(office.floors[2].portals[0]).not.toHaveProperty("label");
     },
   );
 

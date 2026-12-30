@@ -53,7 +53,7 @@ class DelayedStore extends MemoryLayoutStore {
   }
 }
 
-const profile = { name: "Test", department: "Design", avatarId: "ruby" };
+const profile = { name: "Test", department: "Design", avatarId: "ruby", liveLayoutVersion: 1 };
 const rooms: OfficeRoom[] = [];
 let layouts: LiveLayoutService;
 let store: DelayedStore;
@@ -261,6 +261,64 @@ describe("publication with real office rooms", () => {
     }
   });
 
+  it("refuses unsupported publishing clients before creating any office membership", async () => {
+    const room = create();
+    const auth = vi.spyOn(container.auth, "authenticate");
+    const save = vi.spyOn(container.users, "save");
+    const seats = vi.spyOn(container.arrivals, "enter");
+    const track = vi.spyOn(container.presence, "track");
+    const legacy = { name: "Guest", department: "Design", avatarId: "ruby" };
+    const inherited = Object.assign(Object.create({ liveLayoutVersion: 1 }), legacy);
+    const cases = [legacy, inherited, null, [], ...[undefined, null, false, true, "1", {}, [1],
+      -1, 0, 1.1, 2, Infinity, NaN].map(liveLayoutVersion => ({ ...legacy, liveLayoutVersion }))];
+    for (const [index, options] of cases.entries()) {
+      const rejected = socket(room, "old-" + index);
+      await expect(room.onJoin(rejected.client, options)).rejects.toMatchObject({
+        code: 4412, message: "Please refresh the office to continue.",
+      });
+      room.onLeave(rejected.client);
+      expect(rejected.send).not.toHaveBeenCalled();
+    }
+    expect(room["sessionClients"].size).toBe(0);
+    for (const spy of [auth, save, seats, track]) expect(spy).not.toHaveBeenCalled();
+  });
+
+  it.each(["authentication", "save"])("rechecks the layout declaration after %s", async stage => {
+    const room = create();
+    const pending = socket(room, "changed");
+    const options = { ...profile };
+    const entered = signal(), done = signal();
+    const authenticate = container.auth.authenticate.bind(container.auth);
+    const save = vi.spyOn(container.users, "save");
+    const seats = vi.spyOn(container.arrivals, "enter");
+    const track = vi.spyOn(container.presence, "track");
+    if (stage === "authentication") {
+      vi.spyOn(container.auth, "authenticate").mockImplementationOnce(async input => {
+        const identity = await authenticate(input);
+        entered.release();
+        await done.wait;
+        return identity;
+      });
+    } else {
+      save.mockImplementationOnce(async user => {
+        entered.release();
+        await done.wait;
+        return user;
+      });
+    }
+    const joining = room.onJoin(pending.client, options);
+    await entered.wait;
+    options.liveLayoutVersion++;
+    done.release();
+    await expect(joining).rejects.toMatchObject({ code: 4412 });
+    room.clock.tick();
+    expect(save).toHaveBeenCalledTimes(stage === "save" ? 1 : 0);
+    expect(seats).not.toHaveBeenCalled();
+    expect(track).not.toHaveBeenCalled();
+    expect(pending.send).not.toHaveBeenCalled();
+    expect(room["sessionClients"].has(pending.client.sessionId)).toBe(false);
+  });
+
   it("blocks new and in-flight joins throughout drain and requires every room to detach", async () => {
     const room = create(), other = create();
     await join(room, "here");
@@ -393,7 +451,12 @@ describe("publication with real office rooms", () => {
       room["handleJoinGame"](walker.client, { gameId: "lounge:pool" });
       room["handleWhiteboardOpen"](walker.client, { board: "Design" });
       room["handleCallStartRoom"](walker.client, { kind: "audio", roomName: "Meeting Room A" });
-      expect(walker.send.mock.calls.filter(([type]) => type === S2C.TOAST)).toHaveLength(5);
+      // Same text for all five refusals. The board and call already own
+      // their feedback, so only the other explicit actions use this status.
+      const notices = walker.send.mock.calls.filter(([type]) => type === S2C.TOAST);
+      expect(notices.map(([, payload]) => payload.purpose)).toEqual([
+        "action-result", "action-result", "action-result", undefined, undefined,
+      ]);
       expect(room["layoutDependencies"]()).toMatchObject({ meetings: [], games: [], boards: [] });
       expect(event.participantIds).toEqual([]);
       expect(walker.snap).toMatchObject(from);
@@ -577,7 +640,8 @@ describe("publication with real office rooms", () => {
     Object.assign(snap, { floorId: "floor-2", x: 43, y: 20 });
     joinTable("station:v1:unknown");
     joinTable("lounge:connect-four");
-    expect(send.mock.calls.filter(([t]) => t === S2C.TOAST)).toHaveLength(4);
+    expect(send.mock.calls.filter(([t]) => t === S2C.TOAST).map(([, p]) => p.purpose))
+      .toEqual(Array(4).fill("action-result"));
     expect(room["layoutDependencies"]().games).toEqual([]);
     expect(activity).not.toHaveBeenCalled();
     expect(manual).not.toHaveBeenCalled();
