@@ -46,6 +46,47 @@ afterEach(() => vi.useRealTimers());
 const flush = () => vi.advanceTimersByTimeAsync(0);
 
 describe("sign-in attempts", () => {
+  it.each([null, "signed"])("preserves the %s session until explicit refresh after an incompatible join", async token => {
+    const f = setup(token);
+    f.flow.recover("incompatible", token ?? undefined, true);
+    const first = f.view();
+    expect(first.kind).toBe("incompatible");
+    f.flow.retry(first);
+    f.flow.switchAccount(first);
+    f.flow.suspend();
+    expect(f.flow.canRefresh(first)).toBe(false);
+    f.flow.restore();
+    const next = f.view();
+    expect(next.kind).toBe("incompatible");
+    expect(f.flow.canRefresh(first)).toBe(false);
+    expect(f.flow.canRefresh(next)).toBe(true);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(f.session.read()).toBe(token);
+    expect(f.session.replace).not.toHaveBeenCalled();
+    expect(f.events.resetGuest).not.toHaveBeenCalled();
+    expect(f.events.join).not.toHaveBeenCalled();
+    for (const method of Object.values(f.source)) expect(method).not.toHaveBeenCalled();
+    f.flow.hide();
+    expect(f.flow.canRefresh(next)).toBe(false);
+  });
+
+  it.each(["refusal", "refresh", "restore"])("protects a replacement sign-in during %s", async phase => {
+    const f = setup("old");
+    if (phase === "refusal") f.change("new");
+    f.flow.recover("incompatible", "old");
+    const original = f.view();
+    if (phase === "restore") f.flow.suspend();
+    f.change("new");
+    if (phase === "restore") f.flow.restore();
+    expect(f.flow.canRefresh(original)).toBe(false);
+    await flush();
+    expect(f.view()).toMatchObject({ kind: "problem", message: expect.stringContaining("changed") });
+    expect(f.session.read()).toBe("new");
+    expect(f.session.replace).not.toHaveBeenCalled();
+    expect(f.events.join).not.toHaveBeenCalled();
+    for (const method of Object.values(f.source)) expect(method).not.toHaveBeenCalled();
+  });
+
   it.each(["success", "cancel", "suspend", "changed", "denied"])(
     "binds a company popup to the explicit login attempt on %s", async result => {
       const f = setup();

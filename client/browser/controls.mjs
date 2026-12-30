@@ -3,6 +3,57 @@ import { observeDock } from "./dock-placement.mjs";
 
 const result = page => page.evaluate(() => window.result());
 
+export async function checkPausedChat(page) {
+  const chat = page.getByRole("textbox", { name: "Office chat" });
+  await chat.fill("unsent draft");
+  const original = await chat.elementHandle();
+  const [ink, heading] = await page.evaluate(() => {
+    const color = getComputedStyle(document.querySelector(".hud-chat")).color;
+    window.pauseChat();
+    return [color, getComputedStyle(document.querySelector(".conn-banner h2")).color];
+  });
+  assert.equal(heading, ink, "paused heading should be legible on the first frame");
+  const draft = page.getByRole("textbox", { name: "Chat draft" });
+  assert(await draft.isVisible(), "the shared row host hid the paused draft");
+  assert.equal(await page.getByRole("button", { name: "Office action" }).count(), 0);
+  const reload = page.getByRole("button", { name: "Reload page" });
+  const copy = page.getByRole("button", { name: "Download map copy" });
+  assert.equal(await reload.count(), 0);
+  await page.evaluate(() => window.delayChat(true));
+  assert(await original.evaluate(el => el === document.activeElement));
+  await draft.press("Enter");
+  assert.equal(await draft.inputValue(), "unsent draft");
+  assert.deepEqual(await result(page), { sends: 0, reloads: 0, copies: 0 });
+  await copy.click();
+  assert(await page.getByText("JSON download requested.").isVisible());
+  let warning;
+  page.once("dialog", dialog => { warning = dialog.message(); return dialog.dismiss(); });
+  await reload.click();
+  assert.match(warning, /unsent chat and unsaved map edits/);
+  await page.evaluate(() => window.resumeChat());
+  assert.equal(await reload.count(), 0);
+  assert.equal(await chat.inputValue(), "unsent draft");
+  assert(await original.evaluate(el => el.isConnected));
+  assert.deepEqual(await result(page), { sends: 0, reloads: 0, copies: 1 });
+  await chat.press("Enter");
+  assert.equal(await chat.inputValue(), "");
+  assert.equal((await result(page)).sends, 1);
+
+  await chat.fill("private draft");
+  await page.evaluate(() => {
+    document.querySelector("#hud-root").classList.add("hud-hidden");
+    window.pauseChat();
+    window.delayChat(false);
+  });
+  assert.equal(await draft.count(), 0);
+  assert.equal(await copy.count(), 0);
+  assert(await reload.isVisible());
+  await page.getByRole("button", { name: "Show chat draft" }).click();
+  assert.equal(await draft.inputValue(), "private draft");
+  assert(await original.evaluate(el => el === document.activeElement));
+  return "draft visibility, explicit copy, cancelled reload, same field restored, explicit send, private reveal";
+}
+
 export async function checkCallBounds(page) {
   for (const mode of ["normal", "system", "office"]) {
     await page.emulateMedia({ reducedMotion: mode === "system" ? "reduce" : "no-preference" });

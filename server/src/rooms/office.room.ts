@@ -17,9 +17,10 @@
 
 import { ClientState, Clock, ErrorCode, Room, ServerError, type Client, type Presence } from "colyseus";
 import type { Arrival, Occupancy } from "../maps/arrival.service";
+import { acceptsLayoutClient } from "../maps/layout-protocol";
 import { canCommitStep, matchesView, validStep } from "../maps/movement";
 import {
-  C2S, OFFICE_SESSION_EXPIRED_CLOSE_CODE,
+  C2S, OFFICE_SESSION_EXPIRED_CLOSE_CODE, OFFICE_UPDATE_REQUIRED_JOIN_CODE,
   EMOTES,
   S2C,
   AVATAR_IDS,
@@ -580,8 +581,7 @@ export class OfficeRoom extends Room {
     if (this.disposed || this.sessionClients.has(id) || client.state === ClientState.LEAVING) {
       throw cancelled();
     }
-    if (!container.layouts.admitting || !container.admissionAllowed()) throw this.unavailableJoin();
-    if (container.layouts.paused) throw this.updatingOffice();
+    this.checkAdmission(options);
     this.sessionClients.set(id, client);
     try {
       // A socket can close during either await before the transport calls
@@ -594,7 +594,7 @@ export class OfficeRoom extends Room {
       }
       if (!this.owns(client)) throw cancelled();
       this.checkDeadline(identity);
-      if (!container.admissionAllowed()) throw this.unavailableJoin();
+      this.checkAdmission(options);
       try {
         await container.users.save({
           id: identity.userId,
@@ -609,8 +609,7 @@ export class OfficeRoom extends Room {
       this.checkDeadline(identity);
       // Recheck after the last await. A crossing or arrival must not enter
       // the gap between the occupancy read and durable installation.
-      if (!container.layouts.admitting || !container.admissionAllowed()) throw this.unavailableJoin();
-      if (container.layouts.paused) throw this.updatingOffice();
+      this.checkAdmission(options);
       try {
         if (this.registerPlayer(client, identity)) return;
       } catch (error) {
@@ -622,6 +621,15 @@ export class OfficeRoom extends Room {
       this.onLeave(client);
       throw error;
     }
+  }
+
+  private checkAdmission(options: unknown): void {
+    const { layouts } = container;
+    if (!layouts.admitting || !container.admissionAllowed()) throw this.unavailableJoin();
+    if (!acceptsLayoutClient(layouts.publicationStoreId, options)) {
+      throw new ServerError(OFFICE_UPDATE_REQUIRED_JOIN_CODE, "Please refresh the office to continue.");
+    }
+    if (layouts.paused) throw this.updatingOffice();
   }
 
   private updatingOffice(): ServerError {
