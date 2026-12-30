@@ -21,7 +21,8 @@ const controls = [
   ".hud-chat", "#hud-bl-stack", ".minimap", ".admin-trigger", ".ms-trigger", ".hud-interact-prompt",
 ].join(",");
 const transientPanels = ".toast-stack,.follow-chip,.path-feedback,.onboard-callout";
-const announcementObstacles = ".call-root,.call-invitations,.map-retry";
+const protectedUpdates = ".toast-stack:is(.has-announcement, .has-peer)";
+const updateObstacles = ".call-root,.call-invitations,.map-retry";
 const compactPopovers = ".hud-floor-menu,.hud-status-menu,.settings-pop";
 export const stationObstacles = [controls, compactPopovers, transientPanels, ".hud-toggle-btn",
   ".compact-play-warning", ".office-tools-trigger", ".map-retry"].join(",");
@@ -356,8 +357,8 @@ export function mountCompactViewport(hud: HTMLElement, game: HTMLElement, option
   function fitUpdates(region: PlayRect, safe: PlayRect | null, hidden: boolean, desktop = false) {
     // Transient notices share the measured play area. They never resize the
     // camera or cover a primary control. No extra geometry reads on movement.
-    const obstacles = hud.querySelector(".toast-stack.has-announcement")
-      ? Array.from(hud.querySelectorAll<HTMLElement>(announcementObstacles)).map(renderedRect).filter((r): r is PlayRect => !!r)
+    const obstacles = hud.querySelector(protectedUpdates)
+      ? Array.from(hud.querySelectorAll<HTMLElement>(updateObstacles)).map(renderedRect).filter((r): r is PlayRect => !!r)
       : [];
     if (desktop) {
       // Removing and reapplying fitted properties on each measurement
@@ -741,7 +742,7 @@ export function mountCompactViewport(hud: HTMLElement, game: HTMLElement, option
     schedule();
   });
   function observeControls() {
-    const obstacles = hud.querySelector(".toast-stack.has-announcement") ? "," + announcementObstacles : "";
+    const obstacles = hud.querySelector(protectedUpdates) ? "," + updateObstacles : "";
     const elements = controls + "," + compactPopovers + "," + transientPanels + ",.onboard-overlay,.hud-events,.hud-status-pill,.hud-self-place" + obstacles;
     const current = new Set(Array.from(hud.querySelectorAll<HTMLElement>(elements)));
     for (const el of watched) if (!current.has(el)) {
@@ -762,7 +763,7 @@ export function mountCompactViewport(hud: HTMLElement, game: HTMLElement, option
       // visibility/open state changes are sufficient for another measurement.
       // Calls move without resizing. A replacement station can have the same
       // size, but its fitting styles and hidden reserve must not retrigger us.
-      const attributes = el.matches(announcementObstacles) ? ["class","hidden","style"] : ["class","hidden","data-step"];
+      const attributes = el.matches(updateObstacles) ? ["class","hidden","style"] : ["class","hidden","data-step"];
       mutations.observe(el, { attributes: true, attributeFilter: attributes,
         childList: el.matches(".hud-interact-prompt,.hud-status-pill,.hud-self-place") });
     }
