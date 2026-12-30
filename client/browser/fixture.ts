@@ -20,9 +20,39 @@ import { blankOffice } from "../src/studio/floor-edits";
 import { openFurniture } from "../src/studio/furniture-dialog";
 import { studioFixture } from "./studio.fixture";
 import { mountGameOverlay } from "../src/ui/games";
+import { showEmoteFeedback } from "../src/emote-feedback";
 import { Store } from "../src/ui/state";
 
-// Keep the production controls, native dialogs and browser defaults. No room or persistence.
+// Keep production controls in a disposable browser context. No office session.
+function popups() {
+  let attempts = 0, requests = 0;
+  Object.defineProperty(window, "Notification", {
+    value: class {
+      static permission = "granted";
+      static async requestPermission() { requests++; return "granted"; }
+      constructor() { attempts++; }
+    },
+  });
+  const unexpected = () => { throw Error("Unexpected Settings action"); };
+  const hud = document.body.appendChild(document.createElement("div"));
+  hud.id = "hud-root";
+  const settings = mountSettings(hud, {
+    onZoom: unexpected, onReducedMotion: unexpected, onHideNpcs: unexpected,
+    onShowTour: unexpected, onLocationSync: unexpected, onLocationRequest: unexpected,
+  });
+  settings.desktopPopups.connect(() => true);
+  return () => {
+    let bubbles = 0, messages = 0;
+    showEmoteFeedback(
+      { sessionId: "peer", emote: "WAVE" }, "Test", "self",
+      { showEmote: () => { bubbles++; } },
+      { show: () => { messages++; return () => {}; } },
+      settings.desktopPopups,
+    );
+    return { attempts, requests, bubbles, messages };
+  };
+}
+
 function floors() {
   const shell = document.createElement("dialog");
   shell.className = "ms-shell";
@@ -391,5 +421,6 @@ const result = location.hash === "#pool" ? showGame(pool())
   : location.hash === "#picture" ? floorPicture()
   : location.hash === "#ringing" ? callDock(true)
   : location.hash === "#pong" ? showGame(pong())
+  : location.hash === "#popups" ? popups()
   : location.hash === "#tic-tac-toe" ? showGame(ticTacToe()) : floors();
 Object.assign(window, { result });

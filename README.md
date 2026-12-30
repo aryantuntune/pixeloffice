@@ -99,8 +99,19 @@ Everything below is **built and working today** in the zero-config dev experienc
 
 ### Social & communication
 
-- **Chat & emotes.** Send a short message that pops as a speech bubble over your
-  avatar; trigger quick **emotes** from the emote bar.
+- **Chat & reactions.** Send a short message that pops as a speech bubble over
+  your avatar. While exploring, use the buttons by Chat or press **1** for Wave,
+  **2** for Thumbs up, **3** for Coffee or **4** for Heart. Each press sends once
+  to your floor. **Wave to this floor** on a profile has the same audience.
+  Your bubble appears on confirmation. Colleagues also see a message in Office
+  updates.
+- **Desktop popups for greetings and reactions** are off by default. Turn them
+  on in Settings or allow just incoming calls. Browser permission is shared
+  with call alerts. Turning reactions off keeps the in-office feedback and
+  leaves call alerts alone. A saved Off applies across open tabs for this
+  site in the same browser profile. A saved On applies to new tabs and
+  reloads. In a tab that was already off, turn it on explicitly. If the
+  browser blocks saving, the choice lasts only in this tab until reload.
 - **Profiles.** Choose ⓘ on a Team row for a live profile. It follows the person's
   current room and closes when they leave the visible roster. Double-click your own
   avatar or use the status menu to edit your display name, department and color
@@ -609,6 +620,16 @@ context, checks the image dimensions and verifies that taking a picture
 preserves the editable plan, selection and history. Undo and Redo while a
 PNG is encoding must discard the late result. Closing the context removes
 the test downloads. The fixture never saves or publishes a draft.
+
+The reaction popup check opens Settings in two tabs in the same disposable
+browser context. It checks saved Off, a deliberate On in an existing tab
+and clearing site storage. Each simulated wave still produces one bubble
+and one in-office message. A fake notification interface counts attempts.
+No browser permission or desktop notification is requested from the OS.
+The Office symbols check exercises the same four reaction buttons at
+1920×1080 and 390×844. It checks their names, keyboard and pointer
+activation, artwork and forced colors. The client type check also covers
+the TypeScript browser fixtures.
 
 The one-to-one video check uses synthetic tiles without media. It checks
 the **You** caption beside a long remote name through short picture strips,

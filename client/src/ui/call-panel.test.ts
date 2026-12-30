@@ -84,6 +84,24 @@ describe("explicit call controls", () => {
     clearMedia();
   });
 
+  it("keeps the primary ring and choices when an already allowed call popup fails", () => {
+    const attempted = vi.fn();
+    vi.stubGlobal("Notification", class {
+      static permission = "granted";
+      constructor() {
+        attempted(notices());
+        throw Error("Desktop popups unavailable");
+      }
+    });
+    panel.handleRing(ring(1));
+    expect(attempted).toHaveBeenCalledWith(["Morgan is video calling…"]);
+    expect(by(".call-btn-accept").textContent).toBe("Accept video");
+    expect(by(".call-btn-reject").textContent).toBe("Reject");
+    expect(startRingtone).toHaveBeenCalledOnce();
+    expect(sendAnswer).not.toHaveBeenCalled();
+    idle();
+  });
+
   it("counts invitations separately from attendees and retains their complete names", () => {
     start("video");
     const names = [

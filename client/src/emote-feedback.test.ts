@@ -1,11 +1,12 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Emote } from "@pixeloffice/shared";
+import { DesktopPopups } from "./desktop-popups";
 import { showEmoteFeedback } from "./emote-feedback";
 
 describe("confirmed floor reactions", () => {
   afterEach(() => { vi.unstubAllGlobals(); });
 
-  function fixture(permission: string, fails = false) {
+  function fixture(permission: string, fails = false, saved = true) {
     const game = { showEmote: vi.fn() };
     const toasts = { show: vi.fn(() => () => {}) };
     const notify = vi.fn();
@@ -18,10 +19,37 @@ describe("confirmed floor reactions", () => {
         if (fails) throw new TypeError("Desktop notifications unsupported");
       }
     });
+    vi.stubGlobal("localStorage", {
+      getItem: () => saved ? "1" : null,
+      setItem: () => { saved = true; },
+      removeItem: () => { saved = false; },
+    });
+    const desktop = new DesktopPopups(() => {});
+    desktop.connect(() => true);
     const receive = (emote: Emote, sessionId = "peer") =>
-      showEmoteFeedback({ sessionId, emote }, "Mina", "self", game, toasts);
-    return { receive, bubble: game.showEmote, info: toasts.show, notify, requestPermission };
+      showEmoteFeedback({ sessionId, emote }, "Mina", "self", game, toasts, desktop);
+    return { receive, bubble: game.showEmote, info: toasts.show, notify, requestPermission, desktop };
   }
+
+  it("keeps in-office feedback independent of consent, a saved Off in another tab and disconnect", () => {
+    const { receive, bubble, info, notify, requestPermission, desktop } = fixture("granted", false, false);
+    receive("WAVE");
+    expect(notify).not.toHaveBeenCalled();
+    desktop.setReactions(true);
+    receive("THUMBS_UP");
+    expect(notify).toHaveBeenCalledWith("PixelOffice", { body: "Mina gave a thumbs up 👍" });
+    const otherTab = new DesktopPopups(() => {});
+    otherTab.connect(() => true);
+    otherTab.setReactions(false);
+    receive("COFFEE");
+    desktop.setReactions(true);
+    desktop.disconnect();
+    receive("HEART");
+    expect(bubble).toHaveBeenCalledTimes(4);
+    expect(info).toHaveBeenCalledTimes(4);
+    expect(notify).toHaveBeenCalledOnce();
+    expect(requestPermission).not.toHaveBeenCalled();
+  });
 
   it.each([
     ["WAVE", "Mina waved 👋"],

@@ -1,19 +1,22 @@
 // ---------------------------------------------------------------------------
 // Settings popover. A ⚙ button in the top bar (distinct from the bottom-right
-// Admin button) opens a small popover with three preferences:
+// Admin button) opens a small popover with game preferences:
 //   • camera zoom slider (1.0–2.0) → game.setZoom
 //   • reduced-motion toggle → body.reduced-motion class (CSS) + game.setReducedMotion
 //   • hide-NPCs toggle → game.setNpcVisibility + filter roster + minimap dots
-// All three persist in localStorage and are applied on boot. A "Show tour" link
+// All three persist in localStorage and are applied on boot. Desktop popups
+// and floor sync have independent consent controls. A "Show tour" link
 // re-arms the onboarding tour. Pure preferences UI: it stores/forwards intents
 // through callbacks; no presence/meeting business logic lives here.
 // ---------------------------------------------------------------------------
 
 import { CAMERA_ZOOM, WALK_KEY_CODES, ZOOM_MAX as ZOOM_MAX_CONST, ZOOM_MIN as ZOOM_MIN_CONST } from "../game/constants";
 import type { FloorSyncView } from "../floor-sync";
+import { watchPopupChoice, type DesktopPopups } from "../desktop-popups";
+import { createDesktopPopupControls } from "./desktop-popups";
 import { createFloorSyncControls, type FloorSyncActions } from "./floor-sync";
 import { fitCompactMenu } from "./compact-viewport";
-import { watchControlVisibility } from "./control-visibility";
+import { watchSettingsVisibility } from "./settings-visibility";
 
 // v2: reset stale stored zooms so the 1.5x default takes effect for everyone.
 const ZOOM_KEY = "pixeloffice.settings.zoom.v2";
@@ -40,6 +43,7 @@ export interface SettingsCallbacks extends FloorSyncActions {
 }
 
 export interface SettingsHandle {
+  readonly desktopPopups: DesktopPopups;
   /** Re-apply the persisted values to the game/body (call after each (re)boot
    *  since the game handle is recreated). Does NOT toggle the popover. */
   applyToGame(): void;
@@ -175,6 +179,8 @@ export function mountSettings(parent: HTMLElement, cb: SettingsCallbacks): Setti
   npcField.append(npcText, npcInput);
 
   const floor = createFloorSyncControls(cb);
+  const popups = createDesktopPopupControls();
+  const stopWatchingPopups = watchPopupChoice(popups.controller);
   pop.id = "office-settings";
   trigger.setAttribute("aria-controls", pop.id);
   trigger.setAttribute("aria-expanded", "false");
@@ -200,7 +206,7 @@ export function mountSettings(parent: HTMLElement, cb: SettingsCallbacks): Setti
   });
   tourRow.appendChild(tourLink);
 
-  pop.append(heading, zoomField, motionField, npcField, floor.root, tourRow);
+  pop.append(heading, zoomField, motionField, npcField, floor.root, popups.root, tourRow);
 
   const wrap = document.createElement("div");
   wrap.className = "settings-wrap";
@@ -269,13 +275,17 @@ export function mountSettings(parent: HTMLElement, cb: SettingsCallbacks): Setti
       pop.style.removeProperty("max-height");
     }
   }
+  function refreshPermission() {
+    if (!document.hidden) popups.controller.restore();
+  }
   trigger.addEventListener("click", (e) => {
     e.stopPropagation();
     if (pop.hidden) {
       pop.hidden = false;
+      refreshPermission();
       trigger.setAttribute("aria-expanded", "true");
       fit();
-      stopWatching = watchControlVisibility(pop);
+      stopWatching = watchSettingsVisibility(pop);
     } else close();
   });
   const onOutside = (e: Event): void => {
@@ -290,6 +300,9 @@ export function mountSettings(parent: HTMLElement, cb: SettingsCallbacks): Setti
   document.addEventListener("click", onOutside, true);
   document.addEventListener("focusin", onOutside, true);
   document.addEventListener("keydown", onKey);
+  document.addEventListener("visibilitychange", refreshPermission);
+  window.addEventListener("focus", refreshPermission);
+  window.addEventListener("pageshow", refreshPermission);
   const visual = window.visualViewport;
   window.addEventListener("resize",fit);
   visual?.addEventListener("resize",fit);
@@ -299,6 +312,7 @@ export function mountSettings(parent: HTMLElement, cb: SettingsCallbacks): Setti
   fitObserver.observe(wrap);
 
   return {
+    desktopPopups: popups.controller,
     applyToGame(): void {
       cb.onZoom(state.zoom);
       cb.onReducedMotion(state.reducedMotion);
@@ -310,10 +324,15 @@ export function mountSettings(parent: HTMLElement, cb: SettingsCallbacks): Setti
     renderFloorSync: floor.render,
     fitPopup: fit,
     destroy(): void {
+      stopWatchingPopups();
+      popups.controller.disconnect();
       stopWatching?.();
       document.removeEventListener("click", onOutside, true);
       document.removeEventListener("focusin", onOutside, true);
       document.removeEventListener("keydown", onKey);
+      document.removeEventListener("visibilitychange", refreshPermission);
+      window.removeEventListener("focus", refreshPermission);
+      window.removeEventListener("pageshow", refreshPermission);
       window.removeEventListener("resize",fit);
       visual?.removeEventListener("resize",fit);
       visual?.removeEventListener("scroll",fit);
