@@ -783,7 +783,21 @@ function table(c: Pen, w: number, h: number) {
 /** A flat woven rug, including a long narrow landing runner. Only darken
  * edges; the middle stays quiet under avatars, seats and coffee tables. */
 function wovenRug(c: Pen, w: number, h: number) {
-  const runner = h >= 1.5 * w;
+  const runner = Math.max(w, h) >= 1.5 * Math.min(w, h);
+  if (!runner || h >= w) return weaveRug(c, w, h, runner);
+
+  // Turn the portrait runner clockwise so its fringe stays at both short ends.
+  c.save();
+  try {
+    c.translate(w, 0);
+    c.rotate(Math.PI / 2);
+    weaveRug(c, h, w, runner);
+  } finally {
+    c.restore();
+  }
+}
+
+function weaveRug(c: Pen, w: number, h: number, runner: boolean) {
   const field = runner ? "#ac7958" : "#7c917b";
   const hem = runner ? "#795d49" : "#566f5c";
   px(c, 3, 3, w - 6, h - 6, hem);
