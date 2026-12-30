@@ -1,8 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { parseBuilding, type Floor, type PortalKind } from "@pixeloffice/shared";
+import { displayFloor } from "../floor-display";
 import { StudioDocument, withCollision } from "./document";
 import { addFloor, blankOffice, linksTo, removeFloor, updateFloor } from "./floor-edits";
-import { LinkPlacement } from "./floor-link";
+import { LinkPlacement, useDestinationName } from "./floor-link";
 import { editItem, itemsFor } from "./items";
 import { PreviewWalk } from "./preview";
 
@@ -19,6 +20,23 @@ function placement(doc: StudioDocument, kind: PortalKind = "elevator", paired = 
 }
 
 describe("floor connections", () => {
+  it.each(["Elevator ↑ Garden", " Atrium & Caffè ", ""])("keeps an imported caption %j until explicit reset", label => {
+    const raw = pair();
+    raw.floors[0].portals.push({ ...start, kind: "elevator", toFloorId: "garden", toX: exit.x, toY: exit.y, label });
+    const doc = new StudioDocument(raw);
+    const target = doc.plan.floors[1];
+    doc.apply(updateFloor(doc.plan, target, { ...target, name: "Nursery" }, 0));
+    const source = doc.plan.floors[1];
+    const shown = displayFloor(doc.plan, source);
+    expect(shown.portals[0].label).toBe(label || "Elevator ↓ Nursery");
+    expect(JSON.parse(doc.export()).floors[1].portals[0]).toEqual(raw.floors[0].portals[0]);
+    const item = itemsFor(source, doc.plan).find(i => i.layer === "portal")!;
+    doc.apply(useDestinationName(doc.plan, item));
+    expect(doc.plan.floors[1].portals[0]).not.toHaveProperty("label");
+    expect(displayFloor(doc.plan, doc.plan.floors[1]).portals[0].label).toBe("Elevator ↓ Nursery");
+    expect(() => useDestinationName(doc.plan, item)).toThrow("Select the floor link again");
+  });
+
   it.each(["stairs", "elevator"] as const)("commits a %s round trip in one undoable edit", kind => {
     const doc = new StudioDocument(pair());
     const original = doc.export();

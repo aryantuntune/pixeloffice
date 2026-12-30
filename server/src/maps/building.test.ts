@@ -4,6 +4,7 @@
 
 import { describe, it, expect } from "vitest";
 import {
+  areaAt,
   buildDefaultBuilding,
   buildOfficeMap,
   serializeBuilding,
@@ -121,9 +122,27 @@ describe("buildDefaultBuilding seed", () => {
         }
       });
 
-      it("has at least one walkable desk seat", () => {
-        expect(floor.desks.length).toBeGreaterThan(0);
-        for (const d of floor.desks) expectWalkable(floor, d.seatX, d.seatY);
+      it("places all eight walkable seats at Central desks on Floor 1", () => {
+        expect(floor.name).toBe("Floor 1");
+        expect(floor.desks).toHaveLength(8);
+        const desks = floor.areas.find((a) => a.type === "DEPARTMENT");
+        expect(desks).toMatchObject({
+          name: "Central desks", department: "Engineering", x: 16, y: 11, w: 16, h: 12,
+        });
+        for (const { seatX, seatY } of floor.desks) {
+          expectWalkable(floor, seatX, seatY);
+          expect(areaAt(floor, seatX, seatY)).toBe(desks);
+        }
+      });
+
+      it("keeps anchors in their named cabins and Coffee Area", () => {
+        expect(Object.keys(floor.anchors).sort()).toEqual([
+          "Cabin NE", "Cabin NW", "Cabin SE", "Cabin SW", "Coffee Area",
+        ]);
+        for (const [name, anchors] of Object.entries(floor.anchors)) {
+          expect(anchors.length).toBeGreaterThan(0);
+          for (const { x, y } of anchors) expect(areaAt(floor, x, y)?.name).toBe(name);
+        }
       });
 
       it("every portal tile is walkable and targets a valid walkable tile", () => {
@@ -226,6 +245,20 @@ describe("serialize -> parse round-trip", () => {
     const parsed = parseBuilding(json);
     // Re-serialize both to compare structurally (parse sorts floors by index).
     expect(serializeBuilding(parsed)).toEqual(json);
+  });
+
+  it.each([
+    ["Floor 1", "Floor 1 Floor"],
+    ["Design Floor", "Studio Floor"],
+  ])("preserves saved names on %s without applying starter labels", (floorName, areaName) => {
+    const saved = serializeBuilding(buildDefaultBuilding());
+    const floor = floorById(saved, FLOOR_1_ID)!;
+    floor.name = floorName;
+    floor.areas.find((a) => a.type === "DEPARTMENT")!.name = areaName;
+    const reopened = floorById(parseBuilding(saved), FLOOR_1_ID)!;
+    expect(reopened.name).toBe(floorName);
+    const seat = reopened.desks[0];
+    expect(areaAt(reopened, seat.seatX, seat.seatY)?.name).toBe(areaName);
   });
 
   it("parses a minimal valid building", () => {

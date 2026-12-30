@@ -4658,6 +4658,9 @@ body.reduced-motion *::after {
   color: var(--muted);
 }
 .minimap-toggle {
+  /* The inset focus ring must fit on the first frame. The global
+     reduced-motion duration can otherwise animate it from outside. */
+  transition-property: none;
   background: transparent;
   border: 0;
   color: var(--po-deep);
