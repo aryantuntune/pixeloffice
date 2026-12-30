@@ -18,7 +18,7 @@ const controls = [
   ".hud-topbar", ".hud-toolbar", ".hud-primary", ".hud-invitation", ".settings-wrap", ".hud-sidebar-toggle", ".hud-sidebar",
   ".hud-chat", "#hud-bl-stack", ".minimap", ".admin-trigger", ".ms-trigger", ".hud-interact-prompt",
 ].join(",");
-const transientPanels = ".toast-stack,.follow-chip,.onboard-callout";
+const transientPanels = ".toast-stack,.follow-chip,.path-feedback,.onboard-callout";
 const announcementObstacles = ".call-root,.call-invitations,.map-retry";
 const compactPopovers = ".hud-floor-menu,.hud-status-menu,.settings-pop";
 export const stationObstacles = [controls, compactPopovers, transientPanels, ".hud-toggle-btn",
@@ -374,7 +374,7 @@ export function mountCompactViewport(hud: HTMLElement, game: HTMLElement, option
       // The dialog temporarily borrows both the stack and the follow label.
       // Refit their desktop positions when it returns them to the HUD.
       if (tools?.open) return;
-      const chip = hud.querySelector<HTMLElement>(":scope > .follow-chip:not([hidden])");
+      const chip = hud.querySelector<HTMLElement>(":scope > .follow-chip:not([hidden]), :scope > .path-feedback:not(:empty)");
       // Hiding the main HUD leaves the follow label and updates visible.
       if (chip) {
         const box = hud.classList.contains("fold-office-notices") ? chip.getBoundingClientRect() : renderedRect(chip);
@@ -390,8 +390,8 @@ export function mountCompactViewport(hud: HTMLElement, game: HTMLElement, option
     property(hud,"--notice-top",safe ? safe.top - region.top + (desktop ? 0 : 6) : 0);
     property(hud,"--notice-height",safe ? rectHeight(safe) : 0);
     property(hud,"--notice-bottom",safe ? region.bottom - safe.bottom + 6 : 0);
-    const locating = !desktop && !!hud.querySelector(".follow-chip:not([hidden])");
-    const tooSmall = !safe || !fitsOfficeUpdate(rectWidth(safe), rectHeight(safe), locating);
+    const hasFeedback = !desktop && !!hud.querySelector(".follow-chip:not([hidden]), .path-feedback:not(:empty)");
+    const tooSmall = !safe || !fitsOfficeUpdate(rectWidth(safe), rectHeight(safe), hasFeedback);
     tools?.fitNotices(!hidden && (tooSmall || (!desktop && !!hud.querySelector(".minimap:not(.collapsed)"))));
   }
 

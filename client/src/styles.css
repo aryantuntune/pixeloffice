@@ -249,7 +249,7 @@ body.office-route #game-root {
   --hud-radius: 8px;
 }
 :is(.hud-topbar, .hud-sidebar, .hud-chat, .settings-wrap, .minimap, .toast-stack,
-    .follow-chip, .hud-interact-prompt, .admin-trigger, .ms-trigger, .compact-play-warning, .attendance-widget, .attendance-modal-overlay, .calendar-connect) {
+    .follow-chip, .path-feedback, .hud-interact-prompt, .admin-trigger, .ms-trigger, .compact-play-warning, .attendance-widget, .attendance-modal-overlay, .calendar-connect) {
   --font: var(--po-font);
   --text: var(--po-ink);
   --muted: var(--po-secondary);
@@ -291,7 +291,7 @@ body.office-route #game-root {
 .hud-location, .hud-status-pill, .hud-sidebar-toggle, .hud-invitation,
 .hud-status-menu, .hud-floor-menu, .hud-sidebar, .settings-trigger, .minimap,
 .hud-chat-input, .emote-btn, .attendance-widget, .calendar-connect, .ms-trigger, .admin-trigger, .follow-chip,
-.hud-interact-prompt, .toast {
+.path-feedback:not(:empty), .hud-interact-prompt, .toast {
   border: 1px solid var(--po-line);
   border-radius: var(--hud-radius);
   background: var(--po-paper);
@@ -890,7 +890,8 @@ body.office-route #game-root {
 .toast-icon { flex: none; }
 .toast-text { min-width: 0; }
 .follow-chip[hidden] { display: none; }
-.follow-chip {
+.path-feedback:empty { position: absolute; pointer-events: none; }
+.follow-chip, .path-feedback:not(:empty) {
   position: absolute;
   left: 50%;
   bottom: var(--office-follow-bottom, 110px);
@@ -4786,6 +4787,12 @@ body.reduced-motion *::after {
   accent-color: var(--accent-2);
   cursor: pointer;
 }
+.settings-bot-note:not(:empty) {
+  margin: -6px 0 12px;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--muted);
+}
 .settings-tour-link {
   background: transparent;
   border: none;
@@ -5689,7 +5696,7 @@ body.office-route:has(#game-root.compact-play) {
   min-height: 44px;
 }
 #hud-root.compact-office .event-progress { margin-bottom: 0; }
-#hud-root.compact-office :is(.toast-stack, .follow-chip) {
+#hud-root.compact-office :is(.toast-stack, .follow-chip, .path-feedback) {
   left: var(--notice-center, 50%);
   max-width: min(400px, var(--notice-width, 100%) - 16px);
 }
@@ -5701,10 +5708,10 @@ body.office-route:has(#game-root.compact-play) {
   width: 100%;
   max-height: max(0px, min(300px, var(--notice-height, 100%) - 12px));
 }
-#hud-root.compact-office:has(.follow-chip:not([hidden])) > .toast-stack {
+#hud-root.compact-office:has(.follow-chip:not([hidden]), .path-feedback:not(:empty)) > .toast-stack {
   max-height: max(0px, min(300px, var(--notice-height, 100%) - 64px));
 }
-#hud-root.compact-office .follow-chip { bottom: var(--notice-bottom, 132px); }
+#hud-root.compact-office :is(.follow-chip, .path-feedback) { bottom: var(--notice-bottom, 132px); }
 #hud-root.compact-office .toast { font-size: 13px; }
 #hud-root.compact-office:has(.hud-sidebar:not(.collapsed), .minimap:not(.collapsed)) .follow-chip {
   visibility: hidden;

@@ -199,11 +199,12 @@ describe("compact viewport session ownership",()=>{
     await vi.waitFor(()=>expect(values()).toEqual(["","","","",""]));
   });
 
-  it("fits a desktop announcement above the current follow label without moving the camera", async () => {
+  it("fits a desktop announcement above follow and blocked-path feedback without moving the camera", async () => {
     dimensionsLike(1440,900);
     child("toast-stack has-announcement",()=>rect(520,474,920,774));
     child("call-invitations",()=>rect(525,88,915,468));
     const chip = child("follow-chip",()=>rect(540,761,900,790));
+    const path = child("path-feedback",()=>rect(620,761,820,790));
     const resizeGame = vi.fn();
     sessions.push(mountCompactViewport(hud,game,{resizeGame,onInputLock:vi.fn()}));
     const height = () => hud.style.getPropertyValue("--notice-height");
@@ -220,6 +221,17 @@ describe("compact viewport session ownership",()=>{
     chip.hidden = false;
     await vi.waitFor(()=>expect(height()).toBe("281px"));
     expect(chip.style.cssText).toBe("");
+    // A blocked walk ends Locate. The live region remains mounted after release.
+    chip.hidden = true;
+    await vi.waitFor(()=>expect(height()).toBe("426px"));
+    const observer = callbacks[0];
+    expect(observer.observed.has(path)).toBe(true);
+    path.textContent = "Path occupied.";
+    observer.cb([], {} as ResizeObserver);
+    await vi.waitFor(()=>expect(height()).toBe("281px"));
+    path.textContent = "";
+    observer.cb([], {} as ResizeObserver);
+    await vi.waitFor(()=>expect(height()).toBe("426px"));
     expect(resizeGame).not.toHaveBeenCalled();
   });
 
