@@ -617,6 +617,13 @@ the same caption can move beside the title. If the title also needs that
 space, the caption stays in the picture and may be clipped. Changing text
 spacing tests both transitions while the dock stays the same size.
 
+**Playback retry** checks two independent players, one hidden for voice
+and one visible for video. Chromium uses generated silence and a blank
+canvas. The check requires a native autoplay refusal followed by advancing
+playback after Enter or a double click. WebKit uses controlled play promises.
+Both check that focus returns to the dock or stays on Mute when moved there.
+The fixture never connects to a call or requests a microphone or camera.
+
 The call layout check uses inert buttons and the real positioning code. It checks
 the Leave outline, all three buttons and a separate drag on the resize
 handle. It does not create a call or request a device.

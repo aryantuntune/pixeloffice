@@ -5311,6 +5311,7 @@ body.reduced-motion *::after {
 }
 .call-controls .call-btn-hangup {
   margin-left: auto;
+  color: #1c1305;
 }
 
 .call-btn {
@@ -5368,10 +5369,11 @@ body.reduced-motion *::after {
   filter: brightness(1.1);
   box-shadow: 0 0 18px rgba(62, 207, 110, 0.5);
 }
+/* Keep the destructive action red even when the generic button hover applies. */
+.call-btn-reject { color: #fff; }
 .call-btn-reject,
-.call-btn-hangup {
+.call-controls .call-btn-hangup {
   background: linear-gradient(135deg, #ef6258, #e5544b);
-  color: #fff;
   border-color: transparent;
   box-shadow: 0 0 12px rgba(229, 84, 75, 0.35);
 }
