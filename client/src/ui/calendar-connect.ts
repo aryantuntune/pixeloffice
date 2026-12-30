@@ -13,7 +13,8 @@ export interface MountCalendarConnectOptions {
   /** Missing only on older servers. Explicit false means no widget or request. */
   offered?: boolean;
   fetchFn?: typeof fetch;
-  onConnected?(): void;
+  /** A confirmation can supply its own exact removal handle. */
+  onConnected?(): void | (() => void);
   /** Explicit navigation seam for local tests. */
   navigate?(url: string): void;
 }
@@ -63,9 +64,15 @@ export function mountCalendarConnect(container: HTMLElement, opts: MountCalendar
   let state: Status = owner.offered === true ? "unknown" : "hidden";
   let destroyed = false, absent = false;
   let pending: "status" | "disconnect" | undefined;
+  let removeConfirmation: (() => void) | undefined;
   let generation = 0;
   const active = () => !destroyed && !absent && !!owner.sessionId && owner.isCurrent();
   const owns = (value: number) => generation === value && active();
+
+  function clearConfirmation() {
+    removeConfirmation?.();
+    removeConfirmation = undefined;
+  }
 
   function render() {
     root.hidden = state === "hidden" || !active();
@@ -96,7 +103,8 @@ export function mountCalendarConnect(container: HTMLElement, opts: MountCalendar
     if (flag === undefined) state = "unknown";
     else state = flag ? "connected" : "disconnected";
     render();
-    if (state === "connected") owner.onConnected?.();
+    if (state !== "connected") clearConfirmation();
+    else if (!removeConfirmation) removeConfirmation = owner.onConnected?.() || undefined;
   }
 
   function connect() {
@@ -109,6 +117,7 @@ export function mountCalendarConnect(container: HTMLElement, opts: MountCalendar
     if (!active() || pending || state !== "connected") return;
     const attempt = ++generation;
     pending = "disconnect";
+    clearConfirmation();
     render();
     const reply = await request.send(`${base}/api/auth/google/calendar/disconnect`, owner.token, { sessionId: owner.sessionId });
     if (!reply || !owns(attempt)) return;
@@ -123,6 +132,7 @@ export function mountCalendarConnect(container: HTMLElement, opts: MountCalendar
     if (destroyed) return;
     destroyed = true;
     generation++;
+    clearConfirmation();
     pending = undefined;
     request.cancel();
     connectBtn.removeEventListener("click", connect);

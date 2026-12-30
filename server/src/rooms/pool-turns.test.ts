@@ -70,7 +70,7 @@ describe("pool transitions in the room", () => {
     room["handleGameInput"](b, { ...retry, input: { ...shot, cueX: 140, cueY: 50 } });
     expect(game).toEqual(before);
     expect(first).not.toHaveBeenCalled();
-    expect(second.mock.calls).toEqual([[S2C.TOAST, { kind: "info", message: expect.stringMatching(/cue/i) }]]);
+    expect(second.mock.calls).toEqual([[S2C.TOAST, { kind: "info", purpose: "action-result", message: expect.stringMatching(/cue/i) }]]);
     second.mockClear();
     room["handleGameInput"](b, retry);
     room["handleGameInput"](b, retry);
