@@ -15,6 +15,7 @@ import { build } from "vite";
 import { checkCompactWords } from "./compact-words.mjs";
 import { checkOfficeUpdates } from "./office-updates.mjs";
 import { checkFurniture, checkFurnitureLayers } from "./furniture.mjs";
+import { checkDirectory } from "./directory.mjs";
 import {
   checkCallBounds, checkCallDock, checkCompactOffice, checkFloor, checkInvitationChange,
   checkMixedVideo, checkPausedChat, checkPong, checkPool, checkPopups, checkPreview, checkShortOffice, checkTicTacToe,
@@ -96,6 +97,7 @@ async function run(browser, viewport, check, action) {
       : check === checkRinging ? "ringing"
       : check === checkPlayback ? (browser.browserType() === chromium ? "playback-native" : "playback-controlled")
       : check === checkPong ? "pong"
+      : check === checkDirectory ? "directory"
       : check === checkPopups ? "popups"
       : check === checkFurniture ? "furniture"
       : check === checkFurnitureLayers ? "furniture-layers"
@@ -136,6 +138,7 @@ try {
         [checkFurnitureLayers, "Furniture layers", [[1440, 900], [390, 844]]],
         [checkFurniture, "Furniture library", [[320, 640], [390, 844], [568, 320], [640, 360],
           [840, 540], [841, 540], [1280, 720], [1440, 900]]],
+        [checkDirectory, "Directory Refresh", [[1280, 720], [390, 844]]],
         [checkCallBounds, "Call bounds", [[520, 480]]],
         [checkTicTacToe, "Tic-Tac-Toe", [[560, 320], [740, 360]]],
         [checkPong, "Pong rotation", [[1280, 720]]],

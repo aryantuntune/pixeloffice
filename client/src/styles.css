@@ -2449,6 +2449,20 @@ body.office-route #game-root {
 
 .admin-check.unavailable { color: #ffaf9e; }
 
+.admin-participants-list .admin-check > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.admin-participants-list .admin-check small {
+  display: block;
+  margin-top: 2px;
+  font-size: 12px;
+  line-height: 1.35;
+}
+
+.admin-participants-list .admin-check:has(input:disabled) { cursor: default; }
+
 .admin-participants-list {
   display: flex;
   flex-direction: column;
@@ -2508,6 +2522,13 @@ body.office-route #game-root {
 }
 .admin-refresh:active {
   transform: translateY(0) scale(0.98);
+}
+.admin-users-bar .admin-refresh[aria-disabled="true"] {
+  background: var(--panel-2);
+  border-style: dashed;
+  border-color: var(--muted);
+  cursor: progress;
+  transform: none;
 }
 
 .admin-status {

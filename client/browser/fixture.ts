@@ -21,6 +21,7 @@ import { openFloors } from "../src/studio/floor-dialog";
 import { blankOffice } from "../src/studio/floor-edits";
 import { openFurniture } from "../src/studio/furniture-dialog";
 import { studioFixture } from "./studio.fixture";
+import { directoryFixture } from "./directory.fixture";
 import { playbackFixture } from "./playback.fixture";
 import { mountGameOverlay } from "../src/ui/games";
 import { showEmoteFeedback } from "../src/emote-feedback";
@@ -519,6 +520,7 @@ const result = location.hash === "#pool" ? showGame(pool())
   : location.hash === "#paused-chat" ? pausedChat()
   : ["#compact", "#minimap", "#updates"].includes(location.hash) ? compactOfficeFixture()
   : location.hash === "#preview" ? previewCaption()
+  : location.hash === "#directory" ? directoryFixture()
   : location.hash === "#mixed-video" ? mixedVideoGroup()
   : location.hash === "#picture" ? floorPicture()
   : location.hash === "#ringing" ? callDock(true)

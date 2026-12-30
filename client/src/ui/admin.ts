@@ -7,6 +7,7 @@ import {
 } from "@pixeloffice/shared";
 import { AdminPanel, type AdminSession } from "../admin-session";
 import { meetingConfirmation } from "../meeting-audience";
+import { directoryRefresh } from "./directory-refresh";
 import { createMeetingPicker } from "./meeting-picker";
 import { revealFocusedControl } from "./control-visibility";
 import { EVENT_DISPLAY } from "./event-display";
@@ -654,28 +655,24 @@ export function createAdmin(parent: HTMLElement, options: AdminOptions) {
 
     const bar = document.createElement("div");
     bar.className = "admin-users-bar";
-    const refresh = document.createElement("button");
-    refresh.type = "button";
-    refresh.className = "admin-refresh";
-    refresh.textContent = "Refresh";
-    bar.appendChild(refresh);
-
     const status = statusLine();
     const tableWrap = document.createElement("div");
     tableWrap.className = "admin-users-table";
+    const refresh = directoryRefresh(tableWrap, () => void load());
+    bar.appendChild(refresh.button);
 
     wrap.append(bar, status, tableWrap);
 
     async function load(): Promise<void> {
-      if (refresh.disabled || !scope.current) return;
+      if (!scope.current) return;
       showUsers = undefined;
+      refresh.setPending(true);
       status.className = "admin-status";
       status.textContent = "Loading…";
       tableWrap.innerHTML = "";
-      refresh.disabled = true;
       const result = await scope.read<{ users: UserRow[] }>("/api/users");
       if (!result || !scope.current) return;
-      refresh.disabled = false;
+      refresh.setPending(false);
       if (!result.ok || !Array.isArray(result.data?.users)) {
         status.className = "admin-status error";
         status.textContent = !result.ok ? result.error : "Could not load users.";
@@ -725,7 +722,6 @@ export function createAdmin(parent: HTMLElement, options: AdminOptions) {
       tableWrap.appendChild(table);
     }
 
-    refresh.addEventListener("click", () => void load());
     void load();
     return wrap;
   }
