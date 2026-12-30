@@ -63,6 +63,83 @@ describe("Transient office updates", () => {
     expect(document.activeElement).toBe(draft);
   });
 
+  it("aligns the newest complete announcement when its scroll arrives after a refit", () => {
+    updates.show("Two");
+    updates.receive({ kind: "broadcast", purpose: "announcement", message: "Three" });
+    expect(list().scrollTop).toBe(50);
+    // The fit boundary moves before either the scroll event or resize observer runs.
+    height = 75;
+    list().dispatchEvent(new Event("scroll"));
+    expect(list().scrollTop).toBe(75);
+    expect(latest().hidden).toBe(true);
+    resize();
+    expect(list().scrollTop).toBe(75);
+  });
+
+  it("coalesces consecutive alignments, then consumes the matching position once", () => {
+    updates.show("Two");
+    updates.show("Three");
+    height = 85;
+    resize();
+    height = 70;
+    resize();
+    expect(list().scrollTop).toBe(80);
+    list().dispatchEvent(new Event("scroll"));
+    height = 55;
+    list().dispatchEvent(new Event("scroll"));
+    expect(latest().hidden).toBe(false);
+    expect(list().scrollTop).toBe(80);
+  });
+
+  it("does not keep a missing scroll event pending across later frames", () => {
+    // jsdom's animation frames and the fake timer clock can advance independently.
+    vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => window.setTimeout(() => cb(16), 16));
+    vi.stubGlobal("cancelAnimationFrame", (id: number) => window.clearTimeout(id));
+    updates.show("Two");
+    updates.show("Three");
+    vi.advanceTimersByTime(100);
+    height = 70;
+    list().dispatchEvent(new Event("scroll"));
+    expect(latest().hidden).toBe(false);
+    expect(list().scrollTop).toBe(50);
+  });
+
+  it("keeps a different reading position even if resize runs before the scroll event", () => {
+    updates.show("Two");
+    updates.show("Three");
+    list().focus();
+    list().scrollTop = 16;
+    height = 70;
+    resize();
+    list().dispatchEvent(new Event("scroll"));
+    expect(list().scrollTop).toBe(16);
+    expect(latest().hidden).toBe(false);
+    latest().focus();
+    latest().click();
+    expect(document.activeElement).toBe(list());
+    expect(latest().hidden).toBe(true);
+    expect(list().scrollTop).toBe(80);
+  });
+
+  it("forgets alignment when Office tools takes over and after the last card leaves", () => {
+    updates.show("Two");
+    updates.show("Three");
+    root.classList.add("office-tools");
+    resize();
+    expect(list().hasAttribute("tabindex")).toBe(false);
+    root.classList.remove("office-tools");
+    height = 70;
+    list().dispatchEvent(new Event("scroll"));
+    expect(latest().hidden).toBe(false);
+    latest().click();
+    expect(list().scrollTop).toBe(80);
+    vi.advanceTimersByTime(6250);
+    height = 100;
+    updates.show("First after empty");
+    expect(list().scrollTop).toBe(0);
+    expect(latest().hidden).toBe(true);
+  });
+
   it("offers Latest immediately on reading back, without waiting for another update", () => {
     updates.show("Two");
     updates.show("Three");

@@ -837,11 +837,20 @@ body.office-route #game-root {
   pointer-events: none;
 }
 .toast-stack:not(:empty) { pointer-events: auto; }
+#hud-root:not(.compact-office) > .toast-stack.has-announcement {
+  top: var(--notice-top, var(--team-top, 64px));
+  left: var(--notice-center, 50%);
+  max-width: var(--notice-width, 400px);
+  max-height: min(36%, 300px, var(--notice-height, 300px));
+}
 .toast-list {
   display: flex;
   flex-direction: column;
   gap: 6px;
   overflow-y: auto;
+  /* Toasts keeps the newest card in view until the reader scrolls back.
+     A restored browser anchor after resize can look like that first scroll. */
+  overflow-anchor: none;
   overscroll-behavior: contain;
   scrollbar-width: thin;
 }
@@ -2627,7 +2636,7 @@ body.office-route #game-root {
 /* A disconnected office cannot show live presence. Keep the draft in its
    original input and expose only that control during the reconnect. */
 .hud-chat .conn-banner { display: none; }
-.chat-status:not(.chat-status--error) {
+.chat-status:not(.chat-status--error), .toast-status {
   position: absolute;
   width: 1px;
   height: 1px;
@@ -6095,7 +6104,11 @@ body.office-route:has(#game-root.compact-play) {
 /* On a short screen, keep one scroll area and a visible exit. The existing
    cards and transient notices move here only on an explicit open. */
 #hud-root.fold-office-cards > #hud-bl-stack:not(:has(.attendance-modal-overlay[open])),
-#hud-root.fold-office-notices > :is(.toast-stack,.follow-chip) { display: none; }
+#hud-root.fold-office-notices > .toast-stack,
+#hud-root.compact-office.fold-office-notices > .follow-chip { display: none; }
+/* Keep the desktop label measurable while folded. Losing its box would
+   immediately free the same space and toggle Tools back off. */
+#hud-root:not(.compact-office).fold-office-notices > .follow-chip { visibility: hidden; }
 .office-tools-trigger {
   position: relative;
   width: 44px;
