@@ -35,7 +35,7 @@ export interface CallPanelDeps extends CallActions {
   onChoicesChange?(visible: boolean): void;
 }
 
-export interface CallPanelHandle extends Pick<CallSession, "snapshot" | "subscribe" | "invite" | "room"> {
+export interface CallPanelHandle extends Pick<CallSession, "snapshot" | "subscribe" | "watchIncoming" | "invite" | "room"> {
   readonly surface: HTMLElement;
   fit(): void;
   handleOffers(p: CallOffersS2C): void;
@@ -475,6 +475,7 @@ export function mountCallPanel(parent: HTMLElement, deps: CallPanelDeps): CallPa
     fit: layout.schedule,
     snapshot: () => session.snapshot(),
     subscribe: listener => session.subscribe(listener),
+    watchIncoming: (from, changed) => session.watchIncoming(from, changed),
     invite: (to, kind, shown) => session.invite(to, kind, shown),
     room: (room, kind, shown) => session.room(room, kind, shown),
     handleDecision: message => session.decision(message),
