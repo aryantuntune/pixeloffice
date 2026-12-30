@@ -15,7 +15,7 @@ import { checkCompactWords } from "./compact-words.mjs";
 import { checkFurniture, checkFurnitureLayers } from "./furniture.mjs";
 import {
   checkCallBounds, checkCallDock, checkCompactOffice, checkFloor, checkInvitationChange,
-  checkMixedVideo, checkPong, checkPool, checkPopups, checkPreview, checkShortOffice, checkTicTacToe,
+  checkMixedVideo, checkPausedChat, checkPong, checkPool, checkPopups, checkPreview, checkShortOffice, checkTicTacToe,
 } from "./controls.mjs";
 
 const engines = new Map([["chromium", chromium], ["webkit", webkit]]);
@@ -84,6 +84,7 @@ async function run(browser, viewport, check, action) {
       : check === checkFloorPicture ? "picture"
       : check === checkMinimap ? "minimap"
       : [checkCompactOffice, checkShortOffice, checkInvitationChange, checkCompactWords].includes(check) ? "compact"
+      : check === checkPausedChat ? "paused-chat"
       : check === checkRinging ? "ringing"
       : check === checkPlayback ? (browser.browserType() === chromium ? "playback-native" : "playback-controlled")
       : check === checkPong ? "pong"
@@ -117,6 +118,7 @@ try {
         [checkRinging, "Pending video invitations", [[304, 152]]],
         [checkPlayback, "Playback retry", [[390, 844], [740, 360]]],
         [checkInvitationChange, "Invitation rotation", [[390, 844]]],
+        [checkPausedChat, "Paused chat recovery", [[390, 844], [740, 360], [1280, 720]]],
         [checkCompactOffice, "Meeting invitation", [[300, 240], [360, 200], [280, 210], [320, 186], [280, 180], [320, 216], [320, 266]]],
         [checkShortOffice, "Scroll office controls", [[320, 160], [320, 144], [320, 113], [260, 144], [280, 160]]],
         [checkCompactWords, "Status words", [[259, 180]]],

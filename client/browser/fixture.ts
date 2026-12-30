@@ -391,6 +391,33 @@ function ticTacToe(): ActiveGame {
   };
 }
 
+// Use the real shared row host. A paused Chat must stay visible without
+// exposing controls in that row or elsewhere in the disconnected office.
+function pausedChat() {
+  document.body.className = "office-route";
+  const root = document.createElement("div");
+  root.id = "hud-root";
+  document.body.append(root);
+  for (const parent of [root, hudRows(root)]) {
+    const button = document.createElement("button");
+    button.textContent = "Office action";
+    parent.append(button);
+  }
+  const owner = {}, chat = mountOfficeChat(root, () => {});
+  let sends = 0, reloads = 0, copies = 0;
+  function resume() {
+    chat.welcome(owner, null);
+    chat.ready(() => { sends++; return true; });
+  }
+  Object.assign(window, {
+    pauseChat: chat.pause, resumeChat: resume,
+    delayChat: (dirty: boolean) => chat.setJoinDelay(() => { reloads++; },
+      dirty ? () => { copies++; return "JSON download requested."; } : undefined),
+  });
+  resume();
+  return () => ({ sends, reloads, copies });
+}
+
 function compactOfficeFixture() {
   document.body.className = "office-route";
   const game = document.createElement("div"), root = document.createElement("div");
@@ -484,6 +511,7 @@ const result = location.hash === "#pool" ? showGame(pool())
   : location.hash === "#furniture" ? furniture()
   : location.hash === "#furniture-layers" ? furnitureLayers()
   : location.hash === "#call-dock" ? callDock()
+  : location.hash === "#paused-chat" ? pausedChat()
   : ["#compact", "#minimap"].includes(location.hash) ? compactOfficeFixture()
   : location.hash === "#preview" ? previewCaption()
   : location.hash === "#mixed-video" ? mixedVideoGroup()

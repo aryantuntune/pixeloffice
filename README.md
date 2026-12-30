@@ -201,8 +201,12 @@ Everything below is **built and working today** in the zero-config dev experienc
   before a restart. Drafts and previews leave the live office unchanged.
 - **Admin console.** The **Admin** button opens a dialog for administrators and local development to create events,
   schedule meetings, send broadcasts, and view the live roster.
-- **Auto-reconnect.** If the server restarts, the client shows a "Reconnecting…"
-  banner and re-joins automatically with your identity — no refresh needed.
+- **Connection recovery.** After an unexpected drop the office tries to
+  reconnect with the same identity. If a join takes 20 seconds, you can keep
+  waiting for that attempt or choose **Reload page**. The office won't start a
+  second join while the first is pending. Copy any unsent chat and download
+  unsaved map edits before reloading. Waiting keeps local work in the tab.
+  After you reconnect, press Enter to send your draft.
 
 ---
 
@@ -660,6 +664,12 @@ controls with a short invitation open. It expands and collapses Map, checking
 the full picture for other controls, room for a complete Chat row, the focus
 gap beside the launchers and the unsent selection. It never joins a meeting
 or opens an external link.
+
+The paused chat check keeps the original field in the shared HUD row while
+the other controls disappear. It checks the ordinary and delayed notices,
+cancelled reload, a local copy request, explicit send after recovery and
+private drafts. These callbacks are inert. The check starts no network
+connection and writes no file.
 
 The status check resizes the toolbar across the word-wrap boundaries,
 including larger text and a change during a press. In a narrow toolbar
