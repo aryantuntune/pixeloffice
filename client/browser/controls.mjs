@@ -99,8 +99,53 @@ export async function checkInvitationChange(page) {
   await page.evaluate(() => window.showInvitation("short"));
   await frame();
   await tabThroughOffice(page, frame, "phone");
+  await checkMapFocus(page, frame);
   await checkMapPicture(page, frame, false);
-  return "held Chat, replaced Join, portrait to landscape and back, draft and focus retained, both Tab directions, Map, no actions";
+  return "held Chat, replaced Join, portrait to landscape and back, draft and focus retained, both Tab directions, Map focus at three motion settings, no actions";
+}
+
+// Keyboard modality comes from the complete Tab traversal above. A deferred
+// locator read can miss the first frame of a clipped reduced-motion outline.
+async function checkMapFocus(page, frame) {
+  const map = page.locator(".minimap-toggle");
+  const input = page.locator(".hud-chat-input");
+  for (const mode of ["normal", "office", "system"]) {
+    await page.emulateMedia({ reducedMotion: mode === "system" ? "reduce" : "no-preference" });
+    await page.evaluate(office => document.body.classList.toggle("reduced-motion", office), mode === "office");
+    await input.focus();
+    await frame();
+    const samples = await map.evaluate(async el => {
+      const next = () => new Promise(resolve => requestAnimationFrame(resolve));
+      const measure = () => {
+        const style = getComputedStyle(el);
+        const parent = el.parentElement;
+        const box = el.getBoundingClientRect();
+        const clip = parent.getBoundingClientRect();
+        const left = clip.left + parent.clientLeft, top = clip.top + parent.clientTop;
+        return {
+          focused: el === document.activeElement && el.matches(":focus-visible"),
+          ring: [style.outlineStyle, style.outlineWidth, style.outlineOffset],
+          button: [box.left, box.top, box.right, box.bottom],
+          panel: [left, top, left + parent.clientWidth, top + parent.clientHeight],
+        };
+      };
+      el.focus();
+      const immediate = measure();
+      await next();
+      const first = measure();
+      await next();
+      return [immediate, first, measure()];
+    });
+    for (const [index, sample] of samples.entries()) {
+      const detail = `Map focus ${mode} sample ${index} ${JSON.stringify(sample)}`;
+      const [l, t, r, b] = sample.button;
+      const [left, top, right, bottom] = sample.panel;
+      assert(sample.focused, detail);
+      assert.deepEqual(sample.ring, ["solid", "2px", "-3px"], detail);
+      assert(l >= left && r <= right && t >= top && b <= bottom && r > l && b > t, detail);
+      assert.deepEqual(sample.button, samples[0].button, detail);
+    }
+  }
 }
 
 export async function checkCompactOffice(page) {
@@ -361,11 +406,14 @@ async function tabThroughOffice(page, frame, layout = "short") {
         }
         const points = [box.left + 7, box.x + box.width / 2, box.right - 7].flatMap(x =>
           [box.top + 6, box.y + box.height / 2, box.bottom - 6].map(y => document.elementFromPoint(x, y)));
-        return { index, name: el.className, clear, hits: points.filter(point => el.contains(point)).length };
+        return {
+          index, name: el.className, clear, hits: points.filter(point => el.contains(point)).length,
+          clip: clear ? "" : ` at y=${box.top}…${box.bottom}, ${style.outlineWidth} ${style.outlineStyle} offset ${style.outlineOffset}`,
+        };
       }, layout);
       if (!hit) continue;
       assert.equal(hit.hits, 9, key + " on " + hit.name);
-      assert(hit.clear, key + " clipped " + hit.name);
+      assert(hit.clear, key + " clipped " + hit.name + hit.clip);
       reached.add(hit.index);
     }
     const missing = await buttons.evaluateAll((items, visited) =>
