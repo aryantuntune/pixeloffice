@@ -415,11 +415,45 @@ describe("attendance across devices", () => {
     expect(await action).toMatchObject({ ok: true });
     releaseRead();
     expect(await older).toMatchObject({ status: "CHECKED_IN", remote: null });
+    const receipt = { status: "CHECKED_IN", lastCheckInMs: 123, lastActionAtMs: 123 };
+    expect(svc.getState("member")).toMatchObject(receipt);
+    expect(transport).toHaveBeenCalledTimes(2);
+
+    // Only a fresh confirmation can replace the receipt's clock. It cannot
+    // undo the explicit action or borrow its timestamp for an unknown time.
+    transport.mockRejectedValueOnce(new Error("synthetic outage"))
+      .mockResolvedValueOnce(jsonResponse({ success: true, data: { signedIn: true } }));
+    expect(await svc.describeStatus("member", undefined, a)).toMatchObject({ ...receipt, remote: null });
+    expect(await svc.describeStatus("member", undefined, a)).toMatchObject({
+      ...receipt, lastCheckInMs: null, lastCheckOutMs: null, remote: { status: "CHECKED_IN" },
+    });
+    expect(transport).toHaveBeenCalledTimes(4);
+  });
+
+  const checkedIn = { signedIn: true, firstInTime: "123" };
+  const absent = { signedIn: false, firstInTime: null, lastOutTime: null };
+  it("does not clear or disclose a cached time when the reader retires during a read", async () => {
+    const { AttendanceService } = await import("./attendance.service");
+    const a = owner("member"), sessions = storeWith("member", "first");
+    const transport = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(jsonResponse({ success: true, data: checkedIn }))
+      .mockImplementationOnce(async () => {
+        sessions.retire(a);
+        return jsonResponse({ success: true, data: absent });
+      });
+    const svc = new AttendanceService(new GreytHrEssAttendanceAdapter({ baseUrl: BASE, sessions, fetchFn: transport }));
+    const first = await svc.describeStatus("member", undefined, a);
+    expect(first.stillConfirmed?.()).toBe(true);
+    expect(await svc.describeStatus("member", undefined, a)).toEqual({ ...svc.emptyState("member"), remote: null });
+    expect(first.stillConfirmed?.()).toBe(false);
     expect(svc.getState("member")).toMatchObject({ status: "CHECKED_IN", lastCheckInMs: 123 });
     expect(transport).toHaveBeenCalledTimes(2);
   });
 
-  it("rejects an older successful read even if a newer read already returned", async () => {
+  it.each([
+    { early: absent, latest: checkedIn, status: "CHECKED_IN", lastCheckInMs: 123 },
+    { early: checkedIn, latest: absent, status: "NOT_CHECKED_IN", lastCheckInMs: null },
+  ])("rejects an older successful read after a newer $status snapshot", async ({ early, latest, status, lastCheckInMs }) => {
     const { AttendanceService } = await import("./attendance.service");
     const a = owner("member"), sessions = storeWith("member", "first");
     let started!: () => void, release!: () => void;
@@ -427,14 +461,19 @@ describe("attendance across devices", () => {
     const gate = new Promise<void>(resolve => { release = resolve; });
     const transport = vi.fn<typeof fetch>().mockImplementationOnce(async () => {
       started(); await gate;
-      return jsonResponse({ success: true, data: { signedIn: false } });
-    }).mockResolvedValueOnce(jsonResponse({ success: true, data: { signedIn: true } }));
+      return jsonResponse({ success: true, data: early });
+    }).mockResolvedValueOnce(jsonResponse({ success: true, data: latest }));
     const svc = new AttendanceService(new GreytHrEssAttendanceAdapter({ baseUrl: BASE, sessions, fetchFn: transport }));
     const old = svc.describeStatus("member", undefined, a);
     await reading;
-    expect(await svc.describeStatus("member", undefined, a)).toMatchObject({ status: "CHECKED_IN" });
+    const current = await svc.describeStatus("member", undefined, a);
+    const expected = { status, lastCheckInMs, lastCheckOutMs: null };
+    expect(current).toMatchObject({ ...expected, remote: { status } });
     release();
-    expect(await old).toMatchObject({ status: "CHECKED_IN", remote: null });
+    expect(await old).toMatchObject({ ...expected, remote: null });
+    expect(current.stillConfirmed?.()).toBe(true);
+    expect(svc.getState("member")).toMatchObject(expected);
+    expect(transport).toHaveBeenCalledTimes(2);
   });
 });
 
