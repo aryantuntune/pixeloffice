@@ -93,6 +93,8 @@ export interface HudCallbacks {
   onLeaveEvent(eventId: string): void;
   onJoinMeeting(meeting: MeetingInfo): void;
   onLeaveMeeting(meetingId: string): void;
+  /** The session's native game dialog already contains the live call controls. */
+  gameForeground?: HTMLDialogElement;
   onGameOpenChange?(open: boolean): void;
   onPuzzleOpenChange?(open: boolean): void;
   hasCallChoices?(): boolean;

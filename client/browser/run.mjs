@@ -20,7 +20,7 @@ import { checkJoinedEvents } from "./joined-events.mjs";
 import { checkFurniture, checkFurnitureLayers } from "./furniture.mjs";
 import { checkDirectory } from "./directory.mjs";
 import {
-  checkCallBounds, checkCallDock, checkCompactOffice, checkFloor, checkInvitationChange,
+  checkCallBounds, checkCallDock, checkCompactOffice, checkFloor, checkGameCalls, checkInvitationChange,
   checkMixedVideo, checkPausedChat, checkPong, checkPool, checkPopups, checkPreview, checkShortOffice, checkTicTacToe,
 } from "./controls.mjs";
 
@@ -92,6 +92,7 @@ async function run(browser, viewport, check, action) {
     });
     const fixtureId = check === checkCallBounds ? "call-bounds"
       : check === checkCallDock ? "call-dock"
+      : check === checkGameCalls ? "game-calls"
       : check === checkFloorPicture ? "picture"
       : check === checkMinimap ? "minimap"
       : check === checkOfficeUpdates ? "updates"
@@ -130,6 +131,7 @@ try {
       record: result => results.push(result),
       groups: [
         [checkCallDock, "Call dock", [[320, 568], [390, 844], [740, 360], [1280, 720]]],
+        [checkGameCalls, "Game and call controls", [[1440, 900], [1280, 720], [390, 844], [740, 360]]],
         [checkRinging, "Pending video invitations", [[304, 152]]],
         [checkWhiteboardMenu, "Whiteboard menu", [[1440, 900]]],
         [checkPlayback, "Playback retry", [[390, 844], [740, 360]]],
