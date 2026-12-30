@@ -180,6 +180,12 @@ people a smaller space. Anyone in the office can walk in. A team area labels
 a department and leaves desk assignments alone. For events, keep the exact
 destination name **Coffee Area**, **Lounge** or **Reception** on the event floor.
 
+- **Canteen** adds a dining area. The furnished layout has two shared tables,
+  eight chairs and three standing spots at the coffee counter. Allow at least
+  9 × 7 tiles with **No walls** or 11 × 9 with a doorway. **Empty** starts
+  with one spot. Studio saves the name, furniture and spots as an ordinary
+  `COFFEE` area. Coffee and tea breaks still look for **Coffee Area** by
+  its exact name. Anyone can walk in. There are no orders or seat reservations.
 - **Furnished** places walls (if selected), furniture and spots together.
   **Empty** starts without furniture and picks one reachable spot where
   needed. **No walls** lets you mark out an area around existing objects.
@@ -292,12 +298,21 @@ applying the stroke. Undo reverses one entire stroke.
 
 - Select an object or choose it in the inspector. **Layers here** selects items
   sharing a tile. The inspector folds into the bottom of a narrow screen.
+  If pieces with the same name start at the same tile, both lists show
+  their size first. For example, `2×3 (1/2) · Rug · 2, 2` is the front
+  one of two matching rugs at X 2, Y 2. The number counts pieces with
+  the same name, starting coordinates and size, from front to back. It stays
+  the same on every tile that rug covers and can change if you reorder the
+  layers. Check **Layers here** for the full origin if a narrow selector
+  cuts off the end. In browsers that match the start
+  of an option as you type, type the width for these entries. Other
+  choices in **Find an object** still start with the name.
 - Drag an object, use **Move on map** then tap a tile, or enter exact zero-based
   coordinates and use **Apply**. The position refers to the top left. A desk
   moves with its recorded seat and matching chair. Moving a room boundary
   moves its named spots. Its walls and contents stay in place.
 - **View** shows blocked or reachable tiles, room labels, a grid and spots.
-  Yellow marks seats, white marks standing spots, blue marks floor links and
+  Yellow squares mark seats, white plus signs mark standing spots, blue marks floor links and
   green marks the arrival point. Explicit collision-only cells have a red marker.
 - Focus the canvas and use arrow keys to move the cursor. Enter selects,
   M begins a move, Enter places, and Escape cancels. Delete removes a selection.
@@ -314,6 +329,10 @@ applying the stroke. Undo reverses one entire stroke.
   unsaved changes. **Import JSON** accepts files up to 4 MiB and checks them
   before replacement. Unrecognized fields are reported so an import cannot
   silently remove them. Keep your source file until you have reviewed any edits.
+- **File → Download floor picture (PNG)** saves a picture of the current working
+  floor, including unsaved edits. It shows the entire floor at any zoom, with
+  the floor name, tile dimensions and room names where they fit. The picture
+  excludes people and editor controls. Use **Export JSON** for an editable copy.
 
 The editor keeps local changes in memory. Preview, import and export make
 no server writes. Save or export before leaving the tab or changing accounts.

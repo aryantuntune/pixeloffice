@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from "vitest";
-import { watchControlVisibility } from "./control-visibility";
+import { measureControlReveal, watchControlVisibility } from "./control-visibility";
 
 let stop: (() => void) | undefined;
 
@@ -13,6 +13,7 @@ function panel(useObserver = true) {
   const field = host.querySelector("input")!;
   const click = vi.fn();
   button.onclick = click;
+  button.style.outlineStyle = "solid";
   button.style.outlineWidth = "2px";
   button.style.outlineOffset = "2px";
   const box = { width: 380, height: 200, top: 15 };
@@ -59,6 +60,24 @@ afterEach(() => {
   document.body.replaceChildren();
 });
 
+it("allows a wider focus backing without shrinking the normal outline", () => {
+  const { box, host, button } = panel();
+  box.height = 195; // The last 1.5px of the viewport is outside the button.
+  expect(measureControlReveal(host, button, 2)?.offset).toBe(3);
+  button.style.outlineOffset = "-1px";
+  expect(measureControlReveal(host, button)?.offset).toBe(0);
+  expect(measureControlReveal(host, button, 2)?.offset).toBe(1);
+});
+
+it("counts only the backing when an unpainted outline still reports a width", () => {
+  const { box, host, button } = panel();
+  box.height = 195;
+  button.style.outlineStyle = "none";
+  button.style.outlineWidth = "3px";
+  expect(measureControlReveal(host, button)?.offset).toBe(0);
+  expect(measureControlReveal(host, button, 2)?.offset).toBe(1);
+});
+
 it("keeps initial delivery, repeated notifications and manual scrolling independent of focus", () => {
   const { host, view, notify, resize, flush, frames, rect } = panel();
   host.scrollTop = 200;
@@ -89,6 +108,23 @@ it("coalesces a late fit and moves only this panel the minimum distance includin
   notify();
   flush();
   expect(host.scrollTop).toBe(48);
+});
+
+it("reveals a focused account disclosure on rotation without toggling it", () => {
+  const { host, box, resize, flush, bounds } = panel();
+  const details = document.createElement("details");
+  const summary = document.createElement("summary");
+  summary.textContent = "Account ID";
+  details.append(summary);
+  host.append(details);
+  summary.getBoundingClientRect = () => bounds(170 - host.scrollTop, 25);
+  summary.focus();
+  box.height = 150;
+  resize();
+  flush();
+  expect(host.scrollTop).toBe(28);
+  expect(document.activeElement).toBe(summary);
+  expect(details.open).toBe(false);
 });
 
 it("keeps only the chosen busy button visible on resize and still respects disabled ancestors", () => {

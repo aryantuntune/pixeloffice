@@ -17,8 +17,11 @@ import type {
 } from "@pixeloffice/shared";
 import { CallSession, type CallActions, type CallSnapshot } from "../rtc/call-session";
 import type { CallOffer } from "../rtc/call-offers";
+import { mountVideoTile } from "./call-video";
+import { mountDockTool } from "./call-tools";
 import "./call-offers.css";
 import { mountCallLayout } from "./call-layout";
+import { mountPeerPlayback } from "./call-playback";
 import { CallManager } from "../rtc/call-manager";
 import { startRingtone, stopRingtone, playJoinTone, playLeaveTone } from "../rtc/call-audio";
 
@@ -28,9 +31,11 @@ export interface CallPanelDeps extends CallActions {
   sendSignal(p: RtcSignalC2S): void;
   toast?(message: string): void;
   ringNotice?(message: string): () => void;
+  /** Incoming choices can appear without changing the active call. */
+  onChoicesChange?(visible: boolean): void;
 }
 
-export interface CallPanelHandle extends Pick<CallSession, "snapshot" | "subscribe" | "invite" | "room"> {
+export interface CallPanelHandle extends Pick<CallSession, "snapshot" | "subscribe" | "watchIncoming" | "invite" | "room"> {
   readonly surface: HTMLElement;
   fit(): void;
   handleOffers(p: CallOffersS2C): void;
@@ -44,8 +49,10 @@ export interface CallPanelHandle extends Pick<CallSession, "snapshot" | "subscri
 
 interface PeerTile {
   tile: HTMLElement;
+  picture?: ReturnType<typeof mountVideoTile>;
   video: HTMLVideoElement;
   caption: HTMLElement;
+  playback?: ReturnType<typeof mountPeerPlayback>;
 }
 
 export function mountCallPanel(parent: HTMLElement, deps: CallPanelDeps): CallPanelHandle {
@@ -66,8 +73,10 @@ export function mountCallPanel(parent: HTMLElement, deps: CallPanelDeps): CallPa
   let ringing = false;
   let call: CallStateS2C | null = null;
   const tiles = new Map<string, PeerTile>();
+  const playback = document.createElement("div");
+  playback.className = "call-playbacks";
   let localStream: MediaStream | null = null;
-  let selfVideo: HTMLVideoElement | undefined;
+  let selfTile: PeerTile | undefined;
   let dock: ReturnType<typeof createDock> | undefined;
   let destroyed = false;
   let isTheaterMode = false;
@@ -78,24 +87,23 @@ export function mountCallPanel(parent: HTMLElement, deps: CallPanelDeps): CallPa
     sendSignal: (to, data, stamp) => deps.sendSignal({ to, data, ...stamp }),
     events: {
       onRemoteStream(peerId, stream) {
+        if (!call || destroyed || manager.failedPeer(peerId)) return;
         let entry = tiles.get(peerId);
         if (!entry) {
           entry = createPeerTile(peerId);
           tiles.set(peerId, entry);
         }
         if (entry.video.srcObject !== stream) {
+          entry.playback?.destroy();
           entry.video.srcObject = stream;
-          void entry.video.play().catch(() => {});
+          entry.playback = mountPeerPlayback(entry.video, stream, getPeerName(peerId), {
+            list: playback, dock: root, schedule: layout.schedule,
+          });
         }
         render();
       },
       onRemoteGone(peerId) {
-        const entry = tiles.get(peerId);
-        if (entry) {
-          entry.video.srcObject = null;
-          entry.tile.remove();
-          tiles.delete(peerId);
-        }
+        removePeer(peerId);
         render();
       },
       onLocalStream(stream, _kind) {
@@ -140,17 +148,25 @@ export function mountCallPanel(parent: HTMLElement, deps: CallPanelDeps): CallPa
           if (call) releaseTiles();
           playJoinTone();
         }
-        for (const [id, entry] of tiles) {
+        for (const id of tiles.keys()) {
           if (next.participants.some(p => p.sessionId === id)) continue;
-          entry.video.srcObject = null;
-          entry.tile.remove();
-          tiles.delete(id);
+          removePeer(id);
         }
       }
       call = next;
       render();
     },
   });
+
+  function removePeer(id: string): void {
+    const entry = tiles.get(id);
+    if (!entry) return;
+    entry.playback?.destroy();
+    entry.picture?.destroy();
+    entry.video.srcObject = null;
+    entry.tile.remove();
+    tiles.delete(id);
+  }
 
   function releaseTiles(): void {
     layout.cancelGesture();
@@ -160,11 +176,13 @@ export function mountCallPanel(parent: HTMLElement, deps: CallPanelDeps): CallPa
     }
     root.replaceChildren();
     layout.schedule();
-    if (selfVideo) selfVideo.srcObject = null;
-    selfVideo = undefined;
+    if (selfTile) {
+      selfTile.picture?.destroy();
+      selfTile.video.srcObject = null;
+      selfTile = undefined;
+    }
     localStream = null;
-    for (const entry of tiles.values()) entry.video.srcObject = null;
-    tiles.clear();
+    for (const id of tiles.keys()) removePeer(id);
   }
 
   const hide = () => session.suspend();
@@ -182,7 +200,8 @@ export function mountCallPanel(parent: HTMLElement, deps: CallPanelDeps): CallPa
     caption.className = "call-tile-name";
     caption.textContent = getPeerName(peerId);
     tile.append(video, caption);
-    return { tile, video, caption };
+    const picture = call?.kind === "video" ? mountVideoTile(tile, video, caption) : undefined;
+    return { tile, video, caption, picture };
   }
 
   function getPeerName(peerId: string): string {
@@ -199,6 +218,7 @@ export function mountCallPanel(parent: HTMLElement, deps: CallPanelDeps): CallPa
       else stopRingtone();
     }
     if (destroyed) return;
+    deps.onChoicesChange?.(offers.length > 0 || !!recovery);
     const shown = session.snapshot();
     inbox.classList.toggle("is-busy", !!shown.current);
     const focused = document.hasFocus() && inbox.contains(document.activeElement) ? document.activeElement : null;
@@ -352,26 +372,35 @@ export function mountCallPanel(parent: HTMLElement, deps: CallPanelDeps): CallPa
     const info = box(header, "call-panel-header-left");
     const title = box(info, "call-panel-title").appendChild(document.createElement("span"));
     const pending = box(info, "call-pending");
+    pending.id = "call-ringing-names";
+    const count = box(info, "call-ringing-count");
+    const shortCount = box(info, "call-ringing-count is-short");
+    const cue = box(header, "call-ringing-cue");
+    cue.setAttribute("aria-hidden", "true");
+    cue.textContent = "↕";
     const actions = box(header, "call-panel-header-actions");
     const video = shown.kind === "video";
-    const selfToggle = video ? button(actions, "call-panel-tool-btn", () => {
+    const selfToggle = video ? mountDockTool(button(actions, "call-panel-tool-btn", () => {
       isSelfHidden = !isSelfHidden;
       render();
-    }) : null;
-    const theater = button(actions, "call-panel-tool-btn", () => {
+    }), "preview") : null;
+    const theater = mountDockTool(button(actions, "call-panel-tool-btn", () => {
       isTheaterMode = !isTheaterMode;
       render();
-    });
+    }), "theater");
     const grid = box(panel, "call-tiles");
     const preview = video ? createPeerTile(deps.getSelfId()) : null;
     if (preview) {
       preview.tile.classList.add("call-tile-self");
       preview.caption.textContent = "You";
-      selfVideo = preview.video;
-      selfVideo.muted = true;
+      selfTile = preview;
+      preview.video.muted = true;
       grid.appendChild(preview.tile);
     }
 
+    // The audio player and even the entire tile grid can be hidden in a
+    // compact dock. Recovery stays next to the existing safety controls.
+    panel.append(playback);
     const controls = box(panel, "call-controls");
     const mic = button(controls, "call-btn call-btn-mic", () => manager.setMicEnabled(!manager.wantsMic()));
     const camera = video ? button(controls, "call-btn call-btn-cam", () => {
@@ -387,11 +416,11 @@ export function mountCallPanel(parent: HTMLElement, deps: CallPanelDeps): CallPa
         `${video ? "Video" : "Voice"} call · ${next.participants.length} people`;
       pending.hidden = outgoing || !next.pending.length;
       pending.textContent = pending.hidden ? "" : `Ringing ${next.pending.map(p => p.name).join(", ")}…`;
+      count.textContent = pending.hidden || !video ? "" : next.pending.length === 1
+        ? "Ringing 1 person…" : `Ringing ${next.pending.length} people…`;
+      shortCount.textContent = count.textContent ? `${next.pending.length} ringing` : "";
       panel.classList.toggle("is-theater", isTheaterMode);
-      theater.classList.toggle("is-active", isTheaterMode);
-      theater.title = isTheaterMode ? "Restore compact dock" : "Expand theater mode";
-      theater.setAttribute("aria-label", theater.title);
-      theater.textContent = isTheaterMode ? "🗗" : "⛶";
+      theater(isTheaterMode);
 
       const remotes = next.participants.filter(p => p.sessionId !== deps.getSelfId());
       grid.className = "call-tiles" + (video ? "" : " is-audio") +
@@ -402,14 +431,15 @@ export function mountCallPanel(parent: HTMLElement, deps: CallPanelDeps): CallPa
           entry = createPeerTile(peer.sessionId);
           tiles.set(peer.sessionId, entry);
         }
-        entry.caption.textContent = manager.failedPeer(peer.sessionId) ? peer.name + " · Disconnected" : peer.name;
+        const name = video && !peer.name.trim() ? "Participant" : peer.name;
+        const failed = manager.failedPeer(peer.sessionId);
+        entry.caption.textContent = failed && !entry.picture ? name + " · Disconnected" : name;
+        entry.playback?.rename(name);
+        entry.picture?.update(failed ? "disconnected" : "media");
         if (entry.tile.parentElement !== grid) grid.insertBefore(entry.tile, preview?.tile ?? null);
       }
       if (selfToggle && preview) {
-        selfToggle.classList.toggle("is-active", isSelfHidden);
-        selfToggle.title = isSelfHidden ? "Show my video" : "Hide my video";
-        selfToggle.setAttribute("aria-label", selfToggle.title);
-        selfToggle.textContent = isSelfHidden ? "👁️‍🗨️" : "👁";
+        selfToggle(isSelfHidden);
         preview.tile.hidden = isSelfHidden;
         const stream = isSelfHidden ? null : localStream;
         if (preview.video.srcObject !== stream) {
@@ -420,15 +450,16 @@ export function mountCallPanel(parent: HTMLElement, deps: CallPanelDeps): CallPa
 
       const startingMic = manager.wantsMic() && !manager.isMicEnabled();
       mic.classList.toggle("is-muted", !manager.isMicEnabled());
-      mic.textContent = startingMic ? "Cancel mic" : manager.isMicEnabled() ? "🎤 Mute" : "🔇 Unmute";
+      mic.textContent = startingMic ? "Cancel mic" : manager.isMicEnabled() ? "Mute" : "Unmute";
       mic.title = startingMic ? "Starting microphone. Click to mute." : "";
       if (camera) {
         const startingCam = manager.wantsCamera() && !manager.isCamEnabled();
+        preview?.picture?.update(startingCam ? "starting" : manager.wantsCamera() ? "media" : "camera-off");
         camera.classList.toggle("is-off", !manager.isCamEnabled());
-        camera.textContent = startingCam ? "Cancel video" : manager.isCamEnabled() ? "📹 Camera off" : "📹 Camera on";
+        camera.textContent = startingCam ? "Cancel video" : manager.isCamEnabled() ? "Camera off" : "Camera on";
         camera.title = startingCam ? "Starting camera. Click to cancel." : "";
       }
-      leave.textContent = outgoing ? "✖ Cancel" : "✖ Leave";
+      leave.textContent = outgoing ? "Cancel" : "Leave";
     };
   }
 
@@ -444,6 +475,7 @@ export function mountCallPanel(parent: HTMLElement, deps: CallPanelDeps): CallPa
     fit: layout.schedule,
     snapshot: () => session.snapshot(),
     subscribe: listener => session.subscribe(listener),
+    watchIncoming: (from, changed) => session.watchIncoming(from, changed),
     invite: (to, kind, shown) => session.invite(to, kind, shown),
     room: (room, kind, shown) => session.room(room, kind, shown),
     handleDecision: message => session.decision(message),

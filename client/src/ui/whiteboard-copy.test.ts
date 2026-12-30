@@ -4,11 +4,12 @@ import type { BoardView } from "../whiteboard-session";
 import { mountWhiteboard } from "./whiteboard";
 
 // A failed local view with one unsent shape. No editor, provider or download.
-const local = vi.hoisted(() => ({ close: vi.fn(), scene: vi.fn() }));
+const local = vi.hoisted(() => ({ close: vi.fn(), scene: vi.fn(), missing: false }));
 vi.mock("../whiteboard-session", () => ({
   WhiteboardSession: class {
     failed = true;
     hasLocalEdits = true;
+    hasImages = local.missing;
     constructor(readonly board: string, _wire: unknown, private view: BoardView) {}
     start() { this.view.show("failed", "delivery"); }
     exportScene() { return local.scene(); }
@@ -17,6 +18,7 @@ vi.mock("../whiteboard-session", () => ({
 }));
 
 afterEach(() => {
+  local.missing = false;
   vi.useRealTimers();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
@@ -44,7 +46,7 @@ function fixture() {
   dialog.close = () => { dialog.open = false; };
   api.open("Engineering");
   const copy = dialog.querySelector<HTMLButtonElement>(".wb-notice button")!;
-  const status = dialog.querySelector('[role="status"]')!;
+  const status = dialog.querySelector('.wb-notice [role="status"]')!;
   function retired() {
     expect(dialog.isConnected).toBe(false);
     expect(local.close.mock.calls).toEqual([[true]]);
@@ -55,6 +57,20 @@ function fixture() {
 }
 
 const fail = () => { throw Error("local test failure"); };
+
+it("describes missing images before requesting a shapes-only copy on disconnect", () => {
+  local.missing = true;
+  const { api, dialog, copy, choose, click, retired } = fixture();
+  const hint = dialog.querySelector("#wb-scope")!;
+  expect(dialog.getAttribute("aria-describedby")).toBe(hint.id);
+  expect(hint.getAttribute("aria-live")).toBe("polite");
+  expect(hint.textContent).toMatch(/image data unavailable.*shapes and text only/i);
+  expect(copy.textContent).toBe("Download shapes and text");
+  api.destroy();
+  expect(choose).toHaveBeenCalledWith(expect.stringMatching(/unavailable.*shapes and text only/i));
+  expect(click.mock.contexts[0]).toMatchObject({ download: "Engineering-shapes-and-text.excalidraw" });
+  retired();
+});
 
 it.each(["scene", "URL"] as const)("warns before retiring when %s preparation fails", step => {
   const { api, dialog, allocate, warn, choose, click, revoke, retired } = fixture();

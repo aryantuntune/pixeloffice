@@ -2,6 +2,7 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { buildDefaultBuilding } from "@pixeloffice/shared";
 import * as downloads from "./map-download";
+import * as pictures from "./floor-picture";
 import { StudioDocument } from "./document";
 import { addFloor, blankOffice } from "./floor-edits";
 import { mountWorkspace } from "./workspace";
@@ -53,6 +54,7 @@ afterEach(() => {
   Reflect.deleteProperty(HTMLDialogElement.prototype, "showModal");
   Reflect.deleteProperty(HTMLDialogElement.prototype, "close");
   Reflect.deleteProperty(document, "elementFromPoint");
+  Reflect.deleteProperty(HTMLElement.prototype, "scrollIntoView");
   document.body.replaceChildren();
 });
 
@@ -96,6 +98,64 @@ it("keeps shortcut help isolated from edits and removes it on access loss", () =
   expect(studio.isOpen).toBe(false);
 });
 
+const childPanels = [
+  ["shortcuts", ".ms-shortcuts", () => part("shortcuts").click()],
+  ["floors", ".ms-floors", () => tool("floors").click()],
+  ["add", ".ms-add-menu", () => tool("add").click()],
+  ["placement", ".ms-placement", () => {
+    tool("add").click();
+    find<HTMLButtonElement>(".ms-add-menu > button:nth-of-type(2)").click();
+  }],
+  ["compare", ".ms-review", () => part("compare").click()],
+  ["drafts", ".ms-drafts", () => tool("drafts").click()],
+] as const;
+
+for (const [name, selector, open] of childPanels) {
+  it.each(["ordinary", "throws", "delayed"])("retires only the current " + name + " on a %s child close", async mode => {
+    const pending = vi.spyOn(HttpDraftStore.prototype, "overview").mockImplementation(() => new Promise(() => {}));
+    const compare = vi.spyOn(HttpDraftStore.prototype, "active").mockImplementation(() => new Promise(() => {}));
+    const edit = vi.spyOn(StudioDocument.prototype, "apply");
+    const parent = find<HTMLDialogElement>(".ms-shell");
+    const unrelated = document.createElement("dialog");
+    document.body.append(unrelated);
+    unrelated.showModal();
+    open();
+    const child = find<HTMLDialogElement>(selector);
+    expect(child?.open).toBe(true);
+    const read = () => name === "drafts" ? pending.mock.calls.at(-1)?.[0] :
+      name === "compare" ? compare.mock.calls.at(-1)?.[0] : undefined;
+    const first = read();
+    if (name === "compare" || name === "drafts") expect(first?.aborted).toBe(false);
+    const close = vi.spyOn(child, "close");
+    if (mode === "throws") close.mockImplementation(() => { throw new Error("failed child close"); });
+    if (mode === "delayed") close.mockImplementation(() => child.removeAttribute("open"));
+    studio.close();
+    studio.close();
+    expect(close).toHaveBeenCalledOnce();
+    expect(child.open || child.isConnected).toBe(false);
+    expect(unrelated.open && unrelated.isConnected).toBe(true);
+    expect(parent.open).toBe(false);
+    if (first) expect(first.aborted).toBe(true);
+    studio.open();
+    open();
+    const current = find<HTMLDialogElement>(selector);
+    expect(current).not.toBe(child);
+    const next = read();
+    child.dispatchEvent(new Event("close"));
+    await Promise.resolve();
+    expect(parent.querySelectorAll("dialog[open]")).toHaveLength(1);
+    expect(current.open && current.isConnected).toBe(true);
+    if (first) expect(next?.aborted).toBe(false);
+    studio.close();
+    expect(current.open || current.isConnected).toBe(false);
+    if (next) expect(next.aborted).toBe(true);
+    expect(edit).not.toHaveBeenCalled();
+    expect(studio.dirty).toBe(false);
+    expect(fetch).not.toHaveBeenCalled();
+    unrelated.remove();
+  });
+}
+
 it("selects the exact desk and seat, keeps Delete outside the coordinate form and clears them on floor change", () => {
   const floor = part<HTMLSelectElement>("floor");
   const inventory = part<HTMLSelectElement>("items");
@@ -120,21 +180,68 @@ it("selects the exact desk and seat, keeps Delete outside the coordinate form an
   expect(studio.dirty).toBe(false);
 });
 
-async function separateElevator() {
-  const imported = structuredClone(plan);
-  const ground = imported.floors.find(f => f.name === "Ground Floor")!;
-  const art = ground.furniture.find(piece => piece.kind === "elevator")!;
-  // A valid file can have a standalone nonsolid sprite next to its portal.
-  art.x = 23;
+async function importGround(imported: typeof plan) {
   const file = part<HTMLInputElement>("file");
   const text = JSON.stringify(imported);
   Object.defineProperty(file, "files", { value: [{ size: text.length, text: async () => text }] });
   file.dispatchEvent(new Event("change"));
   await vi.waitFor(() => expect(part("state").textContent).toBe("Imported copy"));
   const floor = part<HTMLSelectElement>("floor");
-  floor.value = ground.id;
+  floor.value = imported.floors[0].id;
   floor.dispatchEvent(new Event("change"));
-  const inventory = part<HTMLSelectElement>("items");
+  return part<HTMLSelectElement>("items");
+}
+
+it("resets only the selected saved caption, preserves focus and restores the exact import on Undo", async () => {
+  const imported = structuredClone(plan);
+  imported.floors[0].portals[0].label = "Elevator ↑ Floor 1";
+  imported.floors[1].name = "Engineering";
+  imported.floors[1].portals[0].label = "Return to the lobby";
+  const inventory = await importGround(imported);
+  const select = () => {
+    inventory.selectedIndex = Array.from(inventory.options).findIndex(o => o.text.startsWith("Elevator ↑"));
+    inventory.dispatchEvent(new Event("change"));
+  };
+  const reset = () => Array.from(part("inspector").querySelectorAll("button"))
+    .find(b => b.textContent === "Use destination name");
+  select();
+  expect(part("inspector").textContent).toContain("To Engineering at 19, 27");
+  expect(inventory.selectedOptions[0].text).toBe("Elevator ↑ Floor 1 · 24, 18");
+  const stale = reset()!;
+  const edit = vi.spyOn(StudioDocument.prototype, "apply");
+  tool("preview").click();
+  stale.click();
+  expect(find("#ms-hint").textContent).toContain("Up · Elevator ↑ Engineering (“Elevator ↑ Floor 1”)");
+  tool("preview").click();
+  select();
+  stale.click();
+  expect(edit).not.toHaveBeenCalled();
+  const current = reset()!;
+  current.focus();
+  current.click();
+  expect(edit).toHaveBeenCalledOnce();
+  expect(reset()).toBeUndefined();
+  expect(inventory.selectedOptions[0].text).toBe("Elevator ↑ Engineering · 24, 18");
+  expect(document.activeElement).toBe(inventory);
+  const owner = edit.mock.contexts[0] as StudioDocument;
+  const changed = structuredClone(imported);
+  delete changed.floors[0].portals[0].label;
+  expect(owner.plan).toEqual(changed);
+  expect(owner.dirty).toBe(true);
+  tool("undo").click();
+  expect(JSON.parse(owner.export())).toEqual(imported);
+  expect(owner.dirty).toBe(false);
+  tool("redo").click();
+  expect(owner.plan).toEqual(changed);
+  expect(fetch).not.toHaveBeenCalled();
+});
+
+async function separateElevator() {
+  const imported = structuredClone(plan);
+  const art = imported.floors[0].furniture.find(piece => piece.kind === "elevator")!;
+  // A valid file can have a standalone nonsolid sprite next to its portal.
+  art.x = 23;
+  const inventory = await importGround(imported);
   inventory.selectedIndex = Array.from(inventory.options).findIndex(o => o.text === "Elevator · 23, 18");
   inventory.dispatchEvent(new Event("change"));
   part("drawer").click();
@@ -143,6 +250,52 @@ async function separateElevator() {
   apply.focus();
   return { imported, inventory, form, apply };
 }
+
+it("retains the unsaved plan and both history directions after an exceptional child close", async () => {
+  const { imported, form } = await separateElevator();
+  const edit = vi.spyOn(StudioDocument.prototype, "apply");
+  form.requestSubmit();
+  const owner = edit.mock.contexts[0];
+  if (!(owner instanceof StudioDocument)) throw new Error("Expected the local Studio document.");
+  const retained = owner.export();
+  tool("floors").click();
+  const child = find<HTMLDialogElement>(".ms-floors");
+  vi.spyOn(child, "close").mockImplementation(() => { throw new Error("close"); });
+  studio.close();
+  studio.open();
+  expect(studio.dirty).toBe(true);
+  expect(owner.export()).toBe(retained);
+  expect(edit).toHaveBeenCalledOnce();
+  tool("undo").click();
+  expect(studio.dirty).toBe(false);
+  expect(JSON.parse(owner.export())).toEqual(imported);
+  tool("redo").click();
+  expect(owner.export()).toBe(retained);
+  expect(fetch).not.toHaveBeenCalled();
+});
+
+it("ignores a late close after returning from aim to the very same placement form", () => {
+  Object.defineProperty(HTMLElement.prototype, "scrollIntoView", { configurable: true, value: vi.fn() });
+  tool("add").click();
+  find<HTMLButtonElement>(".ms-add-menu > button:last-child").click();
+  const dialog = find<HTMLDialogElement>(".ms-placement");
+  const form = dialog.querySelector("form")!;
+  Object.defineProperty(form, "getClientRects", { value: () => [new DOMRect()] });
+  const close = vi.spyOn(dialog, "close").mockImplementationOnce(() => dialog.removeAttribute("open"));
+  dialog.querySelector<HTMLButtonElement>(".ms-shelf button")!.click();
+  form.requestSubmit();
+  expect(dialog.isConnected).toBe(false);
+  part("trip-back").click();
+  expect(find(".ms-placement")).toBe(dialog);
+  dialog.dispatchEvent(new Event("close"));
+  expect(dialog.isConnected && dialog.open).toBe(true);
+  close.mockImplementationOnce(() => { throw new Error("second close"); });
+  studio.close();
+  expect(close).toHaveBeenCalledTimes(2);
+  expect(dialog.isConnected || dialog.open).toBe(false);
+  expect(studio.dirty).toBe(false);
+  expect(fetch).not.toHaveBeenCalled();
+});
 
 it("reports the exact File export outcome and preserves the selected edit until an explicit undo", async () => {
   const { inventory, form } = await separateElevator();
@@ -181,6 +334,139 @@ it("reports the exact File export outcome and preserves the selected edit until 
   studio.close();
   tool("export").click();
   expect(request).toHaveBeenCalledTimes(3);
+});
+
+it("offers a floor picture beside JSON, keeps File focus and reports unavailable artwork", async () => {
+  const files = part<HTMLDetailsElement>("files");
+  const summary = files.querySelector("summary")!;
+  files.open = true;
+  const picture = tool("picture");
+  expect(picture).toBe(tool("export").nextElementSibling);
+  expect(picture.getAttribute("aria-label")).toBe("Download floor picture (PNG)");
+  const json = vi.spyOn(downloads, "requestMapDownload");
+  const anchor = vi.spyOn(HTMLAnchorElement.prototype, "click");
+  picture.focus();
+  picture.click();
+  await vi.waitFor(() => expect(find("#ms-hint").textContent).toMatch(/artwork/i));
+  expect(files.open).toBe(false);
+  expect(document.activeElement).toBe(summary);
+  expect(part("file-result").textContent).toBe(find("#ms-hint").textContent);
+  expect(find("#ms-hint").classList.contains("ms-alert")).toBe(true);
+  expect(picture.disabled).toBe(false);
+  expect(studio.dirty).toBe(false);
+  expect(json).not.toHaveBeenCalled();
+  expect(anchor).not.toHaveBeenCalled();
+  expect(fetch).not.toHaveBeenCalled();
+});
+
+function holdPicture() {
+  let finish!: () => void;
+  let owned!: () => boolean;
+  const request = vi.spyOn(pictures, "requestFloorPicture").mockImplementationOnce(async (_, __, current) => {
+    owned = current;
+    await new Promise<void>(resolve => { finish = resolve; });
+    return current() ? "requested" : "cancelled";
+  });
+  const picture = tool("picture");
+  picture.click();
+  expect(owned()).toBe(true);
+  expect(picture.disabled).toBe(true);
+  expect(picture.getAttribute("aria-busy")).toBe("true");
+  expect(find("#ms-hint").textContent).toMatch(/Preparing/);
+  picture.click();
+  expect(request).toHaveBeenCalledTimes(1);
+  return { owned, finish: async () => {
+    finish();
+    await request.mock.results[0].value;
+    expect(owned()).toBe(false);
+    expect(picture.getAttribute("aria-busy")).toBe("false");
+  } };
+}
+
+it.each(["edit", "floor", "close", "preview"])("retires a picture through %s and return to the same plan", async action => {
+  const { form, x } = arrival();
+  const attempt = holdPicture();
+  if (action === "floor") {
+    const picker = part<HTMLSelectElement>("floor");
+    const original = picker.value;
+    for (const id of ["floor-1", original]) {
+      picker.value = id;
+      picker.dispatchEvent(new Event("change"));
+    }
+  } else if (action === "edit") {
+    x.value = "23";
+    form.requestSubmit();
+    expect(studio.dirty).toBe(true);
+    tool("undo").click();
+    expect(studio.dirty).toBe(false);
+    expect(tool("redo").disabled).toBe(false);
+  } else if (action === "preview") {
+    tool("preview").click();
+    tool("preview").click();
+  } else {
+    studio.close();
+    studio.open();
+  }
+  expect(attempt.owned()).toBe(false);
+  const status = find("#ms-hint").textContent;
+  await attempt.finish();
+  expect(find("#ms-hint").textContent).toBe(status);
+  expect(tool("picture").disabled).toBe(false);
+  expect(fetch).not.toHaveBeenCalled();
+});
+
+it("never activates a held picture for a detached editor", async () => {
+  const attempt = holdPicture();
+  find(".ms-shell").remove();
+  expect(attempt.owned()).toBe(false);
+  await attempt.finish();
+});
+
+it("leaves the selected edit, zoom and JSON available while preparing the current floor", async () => {
+  const { form, inventory } = await separateElevator();
+  form.requestSubmit();
+  inventory.selectedIndex = 1;
+  inventory.dispatchEvent(new Event("change"));
+  const selected = inventory.value;
+  const attempt = holdPicture();
+  tool("plus").click();
+  vi.spyOn(downloads, "requestMapDownload").mockReturnValue("requested");
+  tool("export").click();
+  expect(attempt.owned()).toBe(true);
+  await attempt.finish();
+  expect(find("#ms-hint").textContent).toBe("JSON download requested.");
+  expect(inventory.value).toBe(selected);
+  expect(studio.dirty).toBe(true);
+  expect(tool("undo").disabled).toBe(false);
+  expect(fetch).not.toHaveBeenCalled();
+});
+
+it.each(["admission", "lease", "check", "previous office"])("rechecks picture access after a change of %s", async change => {
+  studio.destroy();
+  const room = { current: { storeId: active.storeId } };
+  const access = new AbortController();
+  const guard = {
+    lifetime: () => access.signal, check: vi.fn(), beforeWrite: vi.fn(), complete: vi.fn(), denied: vi.fn(),
+  };
+  studio = mountWorkspace(document.body, {
+    storage: { base: "", token: null, guard, room }, texture, onOpenChange: vi.fn(),
+  });
+  studio.open();
+  await vi.waitFor(() => expect(part("state").textContent).toBe("Live v1"));
+  const attempt = holdPicture();
+  if (change === "admission") room.current = { ...room.current };
+  if (change === "lease") access.abort();
+  if (change === "check") guard.check.mockImplementation(() => { throw new Error("No access"); });
+  if (change === "previous office") room.current = { storeId: "7a449b02-6c86-4619-abc2-666399a3e857" };
+  expect(attempt.owned()).toBe(false);
+  await attempt.finish();
+  expect(find("#ms-hint").textContent).toMatch(/cancelled/);
+  if (change === "previous office") {
+    expect(tool("picture").disabled).toBe(true);
+    expect(tool("export").disabled).toBe(false);
+  }
+  expect(guard.beforeWrite).not.toHaveBeenCalled();
+  expect(fetch).not.toHaveBeenCalled();
 });
 
 it("returns to the object picker when an accepted move attaches loose elevator art to a portal", async () => {

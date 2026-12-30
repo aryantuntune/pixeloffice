@@ -1,5 +1,5 @@
 import {
-  buildDefaultBuilding, parseBuildingDraft, serializeBuilding, type ActiveGame, type BuildingJSON, type PoolBall,
+  buildDefaultBuilding, parseBuildingDraft, PRESENCE_META, PresenceState, serializeBuilding, type ActiveGame, type BuildingJSON, type JoinedEvent, type PoolBall,
 } from "@pixeloffice/shared";
 import "../src/styles.css";
 import "../src/atelier.css";
@@ -7,12 +7,62 @@ import "../src/ui/map-studio.css";
 import "../src/ui/call-offers.css";
 import "../src/ui/call-layout.css";
 import { mountCallLayout } from "../src/ui/call-layout";
+import { mountVideoTile } from "../src/ui/call-video";
+import { mountDockTool } from "../src/ui/call-tools";
 import { compactOffice } from "../src/office-viewport";
+import { createHud } from "../src/ui/hud";
+import { hudRows } from "../src/ui/hud-rows";
+import { mountCompactViewport } from "../src/ui/compact-viewport";
+import { mountOfficeChat } from "../src/ui/office-chat";
+import { mountEmoteBar } from "../src/ui/emote-bar";
+import { mountSettings } from "../src/ui/settings";
+import { mountMinimap } from "../src/ui/minimap";
 import { openFloors } from "../src/studio/floor-dialog";
+import { blankOffice } from "../src/studio/floor-edits";
+import { openFurniture } from "../src/studio/furniture-dialog";
+import { studioFixture } from "./studio.fixture";
+import { directoryFixture } from "./directory.fixture";
+import { playbackFixture } from "./playback.fixture";
 import { mountGameOverlay } from "../src/ui/games";
+import { ProfileEditor } from "../src/ui/profile";
+import { showEmoteFeedback } from "../src/emote-feedback";
 import { Store } from "../src/ui/state";
+import { Toasts } from "../src/ui/toasts";
 
-// Keep the production controls, native dialogs and browser defaults. No room or persistence.
+// Keep production controls in a disposable browser context. No office session.
+function popups() {
+  let attempts = 0, requests = 0;
+  Object.defineProperty(window, "Notification", {
+    value: class {
+      static permission = "granted";
+      static async requestPermission() { requests++; return "granted"; }
+      constructor() { attempts++; }
+    },
+  });
+  const unexpected = () => { throw Error("Unexpected Settings action"); };
+  const hud = document.body.appendChild(document.createElement("div"));
+  hud.id = "hud-root";
+  const settings = mountSettings(hud, {
+    onZoom: unexpected, onReducedMotion: unexpected, onHideNpcs: unexpected,
+    onShowTour: unexpected, onLocationSync: unexpected, onLocationRequest: unexpected,
+  });
+  settings.desktopPopups.connect(() => true);
+  return () => {
+    let bubbles = 0, messages = 0;
+    showEmoteFeedback(
+      { sessionId: "peer", emote: "WAVE" }, "Test", "self",
+      { showEmote: () => { bubbles++; } },
+      { showReaction: (message, emote) => {
+        if (message !== "Test waved" || emote !== "WAVE") throw Error("Unexpected reaction notice");
+        messages++;
+        return () => {};
+      } },
+      settings.desktopPopups,
+    );
+    return { attempts, requests, bubbles, messages };
+  };
+}
+
 function floors() {
   const shell = document.createElement("dialog");
   shell.className = "ms-shell";
@@ -43,6 +93,25 @@ function floors() {
   return () => ({
     added, declined, unexpected, ...(proposal && { proposal }), unchanged: JSON.stringify(plan) === original,
   });
+}
+
+function furnitureLayers() {
+  const plan = blankOffice("layers", "Workshop", { name: "Ground", width: 12, height: 8 });
+  const rug = (x: number) => ({ kind: "rug" as const, x, y: 2, w: 1, h: 1, solid: false });
+  plan.floors[0].furniture.push(rug(2), rug(2), rug(7));
+  return studioFixture(plan);
+}
+
+function furniture() {
+  const shell = document.createElement("dialog");
+  shell.className = "ms-shell";
+  document.body.append(shell);
+  shell.showModal();
+  const plan = blankOffice("library", "Workshop", { name: "Ground", width: 7, height: 5 });
+  let actions = 0;
+  const unexpected = () => { actions++; };
+  openFurniture(shell, plan, plan.floors[0], { x: 1, y: 1 }, { accept: unexpected, aim: unexpected });
+  return () => actions;
 }
 
 // Use real placement styles and inert, fixed-size panel contents.
@@ -94,7 +163,7 @@ function callBounds() {
 
 // Exercise the placement controller and CSS with inert controls. There is no
 // call session, device, media element or signaling in this fixture.
-function callDock() {
+function callDock(ringing = false) {
   const hud = document.createElement("div");
   hud.id = "hud-root";
   hud.classList.toggle("compact-office", compactOffice(innerWidth, innerHeight));
@@ -106,9 +175,9 @@ function callDock() {
       <div class="call-panel-header">Video call · 2 people</div>
       <div class="call-tiles is-1on1"></div>
       <div class="call-controls">
-        <button class="call-btn call-btn-mic">🎤 Mute</button>
-        <button class="call-btn call-btn-cam">📹 Camera on</button>
-        <button class="call-btn call-btn-hangup">✖ Leave</button>
+        <button class="call-btn call-btn-mic">Mute</button>
+        <button class="call-btn call-btn-cam">Camera on</button>
+        <button class="call-btn call-btn-hangup">Leave</button>
       </div>
       <div class="call-resize-handle"></div>
     </div>`;
@@ -118,8 +187,82 @@ function callDock() {
   });
   const inbox = document.createElement("section");
   inbox.className = "call-invitations";
-  mountCallLayout(hud, dock, inbox).schedule();
+  const layout = mountCallLayout(hud, dock, inbox);
+  if (ringing) {
+    const panel = dock.querySelector<HTMLElement>(".call-panel")!;
+    panel.querySelector(".call-tiles")!.innerHTML = `
+      <div class="call-tile"><span class="call-tile-name">Bailey</span></div>
+      <div class="call-tile call-tile-self"><span class="call-tile-name">You</span></div>`;
+    panel.querySelector(".call-panel-header")!.innerHTML = `
+      <div class="call-panel-header-left">
+        <div class="call-panel-title"><span>Video call · 2 people</span></div>
+        <div class="call-pending" id="call-ringing-names">Ringing Alexandra Montgomery, Priyanka Venkataraman…</div>
+        <div class="call-ringing-count">Ringing 2 people…</div>
+        <div class="call-ringing-count is-short">2 ringing</div>
+      </div>
+      <div class="call-ringing-cue" aria-hidden="true">↕</div>
+      <div class="call-panel-header-actions">
+        <button class="call-panel-tool-btn"></button>
+        <button class="call-panel-tool-btn"></button>
+      </div>`;
+    panel.querySelector(".call-btn-mic")!.textContent = "Unmute";
+    panel.querySelector(".call-btn-cam")!.textContent = "Camera off";
+    const [preview, theater] = Array.from(panel.querySelectorAll<HTMLButtonElement>(".call-panel-tool-btn"));
+    mountDockTool(preview, "preview")(false);
+    const drawTheater = mountDockTool(theater, "theater");
+    drawTheater(false);
+    theater.onclick = () => {
+      drawTheater(panel.classList.toggle("is-theater"));
+      layout.schedule();
+    };
+  }
+  layout.schedule();
   return () => pressed;
+}
+
+// Real tile presentation in a mixed group. No session, source or playback.
+function mixedVideoGroup() {
+  const hud = document.body.appendChild(document.createElement("div"));
+  hud.id = "hud-root";
+  const dock = document.createElement("div");
+  dock.className = "call-root";
+  dock.innerHTML = `
+    <div class="call-panel">
+      <div class="call-panel-header">Video call · 3 people</div>
+      <div class="call-tiles is-group">
+        <div class="call-tile"><video></video><span class="call-tile-name">Robin Morgan</span></div>
+        <div class="call-tile"><video></video><span class="call-tile-name">Riley</span></div>
+        <div class="call-tile call-tile-self"><video></video><span class="call-tile-name">You</span></div>
+      </div>
+      <div class="call-controls"><button class="call-btn call-btn-mic">Mute</button></div>
+    </div>`;
+  const grid = dock.querySelector<HTMLElement>(".call-tiles")!;
+  // The short office leaves 97px after the header, controls and HUD.
+  grid.style.height = innerHeight <= 360 ? "97px" : "280px";
+  const picture = (tile: HTMLElement) =>
+    mountVideoTile(tile, tile.querySelector("video")!, tile.querySelector<HTMLElement>(".call-tile-name")!);
+  const remote = picture(grid.querySelector<HTMLElement>(".call-tile")!);
+  const self = picture(grid.querySelector<HTMLElement>(".call-tile-self")!);
+  remote.update("media");
+  self.update("camera-off");
+  const inbox = document.createElement("section");
+  inbox.className = "call-invitations";
+  mountCallLayout(hud, dock, inbox).schedule();
+  return (larger = false) => {
+    remote.update("disconnected");
+    if (!larger) return;
+    self.update("starting");
+    // Two pending names leave 76px for the picture in the short office.
+    if (innerHeight <= 360) {
+      grid.style.height = "76px";
+      dock.style.setProperty("--dock-width", "442px");
+    }
+    const labels = grid.querySelectorAll<HTMLElement>(".call-tile-name, .call-video-fallback span");
+    const sizes = Array.from(labels, label => parseFloat(getComputedStyle(label).fontSize));
+    labels.forEach((label, i) => { label.style.fontSize = sizes[i] * 1.5 + "px"; });
+    // Let the new line heights reach the portrait's container query.
+    return new Promise<number>(done => requestAnimationFrame(() => requestAnimationFrame(done)));
+  };
 }
 
 // Inert one-to-one dock. Never request a video source or a session.
@@ -227,6 +370,12 @@ function pool(): ActiveGame {
   };
 }
 
+function floorPicture() {
+  const plan = blankOffice("picture", "Workshop", { name: "Ground", width: 20, height: 12 });
+  plan.floors[0].furniture.push({ kind: "rug", x: 2, y: 2, w: 1, h: 1, solid: false });
+  return studioFixture(plan);
+}
+
 function pong(): ActiveGame {
   // Same names on purpose. The local seat is on the right.
   const name = "W".repeat(24);
@@ -249,10 +398,197 @@ function ticTacToe(): ActiveGame {
   };
 }
 
+function editProfile() {
+  document.body.className = "office-route";
+  const parent = document.createElement("div");
+  parent.id = "hud-root";
+  const opener = document.createElement("button"), background = document.createElement("button");
+  opener.textContent = "Edit profile";
+  background.textContent = "Background";
+  parent.append(opener, background);
+  document.body.append(parent);
+  let locked = false, actions = 0;
+  const count = () => { actions++; };
+  const editor = new ProfileEditor(open => { locked = open; }, count);
+  background.onclick = count;
+  opener.onclick = () => editor.open({
+    parent, opener,
+    current: { name: "Riley", department: "Engineering", avatarId: "ruby" },
+    account: { id: "synthetic", eligible: true },
+    onSave: count, onLogout: count, confirmLogout: () => false,
+  });
+  return () => ({ locked, actions });
+}
+
+// Use the real shared row host. A paused Chat must stay visible without
+// exposing controls in that row or elsewhere in the disconnected office.
+function pausedChat() {
+  document.body.className = "office-route";
+  const root = document.createElement("div");
+  root.id = "hud-root";
+  document.body.append(root);
+  for (const parent of [root, hudRows(root)]) {
+    const button = document.createElement("button");
+    button.textContent = "Office action";
+    parent.append(button);
+  }
+  const owner = {}, chat = mountOfficeChat(root, () => {});
+  let sends = 0, reloads = 0, copies = 0;
+  function resume() {
+    chat.welcome(owner, null);
+    chat.ready(() => { sends++; return true; });
+  }
+  Object.assign(window, {
+    pauseChat: chat.pause, resumeChat: resume,
+    delayChat: (dirty: boolean) => chat.setJoinDelay(() => { reloads++; },
+      dirty ? () => { copies++; return "JSON download requested."; } : undefined),
+  });
+  resume();
+  return () => ({ sends, reloads, copies });
+}
+
+function compactOfficeFixture(mode: "invitation" | "joined-events" = "invitation") {
+  document.body.className = "office-route";
+  const game = document.createElement("div"), root = document.createElement("div");
+  game.id = "game-root";
+  root.id = "hud-root";
+  document.body.append(game, root);
+  const building = buildDefaultBuilding(), floor = building.floors.find(f => f.index === 2)!;
+  const store = new Store("self");
+  store.welcome({
+    self: {
+      sessionId: "self", userId: "p1", name: "Riley", department: "Engineering", avatarId: "ruby",
+      x: 1, y: 1, dir: "down", floorId: floor.id, presence: PresenceState.AVAILABLE, source: "SYSTEM",
+    },
+    building, players: [], events: [], meeting: null,
+  });
+  store.acceptFloor(floor);
+  let actions = 0, locked = false;
+  const leaves: string[] = [];
+  const count = () => { actions++; };
+  const updates = location.hash === "#updates" ? new Toasts(root) : null;
+  if (!updates && mode === "invitation") {
+    // Keep Tools available throughout both passes. The ordinary toast
+    // expires after six seconds, which would change the tab order mid-test.
+    const notices = document.createElement("div");
+    notices.className = "toast-stack";
+    const tip = document.createElement("div");
+    tip.className = "toast toast-invitation";
+    tip.textContent = "Studio review is starting in Studio. Choose Join to attend.";
+    notices.append(tip);
+    root.append(notices);
+  }
+  const chat = mountOfficeChat(root, () => {});
+  chat.welcome({}, null);
+  chat.ready(() => { count(); return false; });
+  const hud = createHud(root, store, {
+    onJoinMeeting: count, onLeaveMeeting: count, onJoinEvent: count,
+    onLeaveEvent(id) { count(); leaves.push(id); },
+    onSetStatus: count, onGameInput: count, onLeaveGame: count,
+  });
+  mountEmoteBar(chat.bar, {
+    onEmote: () => { count(); return true; },
+    keysBlocked: () => locked,
+  });
+  // System preference changes update the scene without dispatching an office action.
+  const motionChanges: boolean[] = [];
+  Object.assign(window, { motionChanges });
+  const settings = mountSettings(root, {
+    onZoom: count, onReducedMotion: value => { motionChanges.push(value); },
+    onHideNpcs: count, onShowTour: count,
+    onLocationSync: count, onLocationRequest: count,
+  });
+  // Same launcher labels and production styles, without loading either editor.
+  for (const [kind, title] of [["admin", "Admin"], ["ms", "Map Studio"]]) {
+    const trigger = document.createElement("button");
+    trigger.className = kind + "-trigger";
+    trigger.textContent = title;
+    trigger.onclick = count;
+    hudRows(root).append(trigger);
+  }
+  const located: string[] = [];
+  const map = mountMinimap(root, store, {
+    onLocate: id => { located.push(id); count(); }, isNpcHidden: () => false,
+  });
+  store.subscribe(() => { hud.render(); map.render(); });
+  let fits = 0;
+  mountCompactViewport(root, game, {
+    resizeGame() {}, onInputLock: active => { locked = active; },
+    onInvitationPriority: defer => map.deferForInvitation(defer),
+    onSettled: () => { fits++; hud.fitMenus(); settings.fitPopup(); },
+  });
+  if (mode === "joined-events") {
+    const away = building.floors.find(f => f.index === 1)!;
+    const players = ["Sam", "Alex"].map(name => ({
+      ...store.self()!, name, sessionId: name, userId: name, floorId: away.id,
+    }));
+    store.setPresence("self", PresenceState.BREAK, "EVENT");
+    store.changeFloor({
+      selfFloorId: away.id, x: 1, y: 1, dir: "down", players, events: [],
+      joinedEvents: [{ id: "coffee", title: "Fresh coffee" }, { id: "tea", title: "Tea with design" }],
+    });
+    Object.assign(window, {
+      showDestination: (ready: boolean) => ready ? store.acceptFloor(away) : store.invalidateFloor(),
+      replaceMembership: (joinedEvents: JoinedEvent[]) => store.setJoinedEvents({ sessionId: "self", joinedEvents }),
+    });
+    return () => ({ actions, leaves });
+  }
+  const showInvitation = (kind: "none" | "short" | "both") => store.setMeeting(kind === "none" ? null : {
+    id: kind, startTime: 1, endTime: 2, participantIds: [], roomName: "Studio",
+    title: kind === "short" ? "Studio review" : "Planning the next workshop with all engineering teams",
+    meetLink: kind === "both" ? "https://example.invalid/meeting" : undefined,
+  });
+  function showStatus(state: PresenceState, place?: "OFFICE" | "REMOTE") {
+    store.setPlace("self", place);
+    store.setPresence("self", state, state === PresenceState.IN_MEETING ? "CALENDAR" : "SYSTEM");
+  }
+  // Drive the real store with private messages from a single current offer.
+  function reviewMeeting(roomName = "Studio", displayId = "current") {
+    store.setMeeting({
+      id: "series", roomName, title: "Design review", startTime: 1, endTime: 600_001,
+      participantIds: ["p1"], audience: { kind: "personal-calendar" }, meetLink: "https://example.invalid/first",
+    }, displayId);
+  }
+  function editMeeting(revision: number, meetLink?: string) {
+    store.refreshMeeting({
+      meetingId: "series", meetingDisplayId: "current", revision,
+      title: "Review " + revision, startTime: 1, endTime: 900_001, audience: { kind: "personal-calendar" }, meetLink,
+    });
+  }
+  Object.assign(window, { showInvitation, showStatus, reviewMeeting, editMeeting, toolbarFits: () => fits });
+  if (updates) return (message: string) => updates.receive({ kind: "broadcast", purpose: "announcement", message });
+  if (location.hash === "#minimap") {
+    const peer = { ...store.self()!, sessionId: "peer", userId: "p2", name: "Kai", x: 3, y: 6 };
+    store.upsertPlayer(peer);
+    return () => ({
+      located, color: PRESENCE_META[PresenceState.FOCUS].color,
+      move(side: "left" | "right") {
+        const x = Math.floor(floor.width * (side === "left" ? 0.25 : 0.75));
+        for (let step = 3; step >= 0; step--) store.teleportPlayer(peer.sessionId, x - step, 6);
+        store.setPresence(peer.sessionId, PresenceState.FOCUS, "MANUAL");
+      },
+    });
+  }
+  showInvitation("short");
+  return () => ({ actions, locked });
+}
+
 const result = location.hash === "#pool" ? showGame(pool())
   : location.hash === "#call-bounds" ? callBounds()
+  : location.hash.startsWith("#playback-") ? playbackFixture(location.hash === "#playback-native")
+  : location.hash === "#joined-events" ? compactOfficeFixture("joined-events")
+  : location.hash === "#furniture" ? furniture()
+  : location.hash === "#furniture-layers" ? furnitureLayers()
   : location.hash === "#call-dock" ? callDock()
+  : location.hash === "#profile" ? editProfile()
+  : location.hash === "#paused-chat" ? pausedChat()
+  : ["#compact", "#minimap", "#updates"].includes(location.hash) ? compactOfficeFixture()
   : location.hash === "#preview" ? previewCaption()
+  : location.hash === "#directory" ? directoryFixture()
+  : location.hash === "#mixed-video" ? mixedVideoGroup()
+  : location.hash === "#picture" ? floorPicture()
+  : location.hash === "#ringing" ? callDock(true)
   : location.hash === "#pong" ? showGame(pong())
+  : location.hash === "#popups" ? popups()
   : location.hash === "#tic-tac-toe" ? showGame(ticTacToe()) : floors();
 Object.assign(window, { result });

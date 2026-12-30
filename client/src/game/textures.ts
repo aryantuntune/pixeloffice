@@ -2,25 +2,25 @@
 // Runtime texture + animation generation. NO external asset files.
 // Everything is drawn into Phaser CanvasTextures via the 2D context, then
 // registered in the texture manager. Drawing is data-driven (palette tables
-// in constants.ts) so the six avatars share a single draw routine.
+// and the shared sprite painter) so the six avatars share a single draw routine.
 //
 // Pure presentation: this module knows nothing about presence/meetings/etc.
 // All generation happens ONCE at scene preload — no per-frame allocations.
 // ---------------------------------------------------------------------------
 
 import type Phaser from "phaser";
+import { AVATAR_FRAME_SIZE, AVATAR_PALETTES, drawAvatarFrame, REST_POSE, type PoseParams } from "./avatar-art";
 import { px } from "./pixels";
+import { OFFICE_SYMBOLS, paintSymbol, SYMBOL_SHEET, SYMBOL_SIZE } from "./office-symbols";
 import { FURNITURE_SPECS, paintFurniture } from "./furniture-art";
 import { nativeFrame, type FurnitureFrame } from "./furniture-plan";
 import type { AreaType, Department, FurnitureKind } from "@pixeloffice/shared";
 import { AVATAR_IDS, type AvatarId } from "@pixeloffice/shared";
 import {
-  AVATAR_PALETTES,
   COFFEE_FLOOR,
   DEPARTMENT_FLOOR,
   FLOOR_VARIANTS,
   type FloorStyle,
-  type HairStyle,
   HALLWAY_FLOOR,
   LOUNGE_FLOOR,
   MEETING_FLOOR,
@@ -446,6 +446,21 @@ function drawSteam(scene: Phaser.Scene): void {
   tex.refresh();
 }
 
+/** Shared by all avatars and reaction bubbles for the life of this game. */
+export function installOfficeSymbols(scene: Phaser.Scene): void {
+  if (scene.textures.exists(SYMBOL_SHEET)) return;
+  const { tex, ctx } = makeCanvas(scene, SYMBOL_SHEET, OFFICE_SYMBOLS.length * SYMBOL_SIZE, SYMBOL_SIZE);
+  OFFICE_SYMBOLS.forEach((symbol, i) => {
+    const left = i * SYMBOL_SIZE;
+    paintSymbol(symbol, (x, y, width, { color }) => {
+      ctx.fillStyle = color;
+      ctx.fillRect(left + x, y, width, 1);
+    });
+    tex.add(symbol, 0, left, 0, SYMBOL_SIZE, SYMBOL_SIZE);
+  });
+  tex.refresh();
+}
+
 function drawDust(scene: Phaser.Scene): void {
   const s = 6;
   const { tex, ctx } = makeCanvas(scene, TEX.dust, s, s);
@@ -464,7 +479,7 @@ function drawDust(scene: Phaser.Scene): void {
 // 32x32 frames, GBA-ish proportions: head ~40% height, 2px outline.
 // ---------------------------------------------------------------------------
 
-const FRAME = TILE; // 32
+const FRAME = AVATAR_FRAME_SIZE;
 const DIRS_ORDER = ["down", "left", "right", "up"] as const;
 type SheetDir = (typeof DIRS_ORDER)[number];
 
@@ -488,170 +503,10 @@ export function frameIndex(dir: SheetDir, _pose?: string): number {
   return sheetFrame(dir, IDLE_COLS[0]);
 }
 
-interface PoseParams {
-  /** Whole-body vertical bob (idle breathe). */
-  bob: number;
-  /** Forward arm offset (positive = the near arm swings forward), per side. */
-  armL: number;
-  armR: number;
-  /** Leg lift: which foot is forward/up this frame. */
-  legL: number;
-  legR: number;
-}
-
-function drawHair(
-  p: (x: number, y: number, w: number, h: number, c: string) => void,
-  style: HairStyle,
-  dir: SheetDir,
-  hair: string,
-  hairLight: string,
-  by: number,
-): void {
-  const back = dir === "up";
-  if (style === "buzz") {
-    // Close-cropped: thin cap hugging the skull.
-    p(9, 3 + by, 14, back ? 9 : 3, hair);
-    if (!back) {
-      p(9, 6 + by, 2, 1, hair);
-      p(21, 6 + by, 2, 1, hair);
-    }
-    p(10, 3 + by, 12, 1, hairLight);
-    return;
-  }
-  if (style === "cap") {
-    // Baseball cap: solid brim + dome.
-    p(8, 2 + by, 16, 4, hair);
-    p(9, 1 + by, 14, 1, hair);
-    p(10, 1 + by, 12, 1, hairLight);
-    if (dir === "down") p(8, 6 + by, 16, 2, hair); // brim shadow line
-    if (dir === "left") p(6, 6 + by, 4, 2, hair); // brim juts left
-    if (dir === "right") p(22, 6 + by, 4, 2, hair); // brim juts right
-    if (dir === "up") p(9, 3 + by, 14, 6, hair);
-    return;
-  }
-  if (style === "spiky") {
-    p(9, 3 + by, 14, back ? 9 : 4, hair);
-    // Spikes poking up across the top.
-    for (let sx = 9; sx <= 21; sx += 3) {
-      p(sx, 1 + by, 2, 2, hair);
-    }
-    p(10, 3 + by, 4, 1, hairLight);
-    if (!back) {
-      p(9, 7 + by, 2, 2, hair);
-      p(21, 7 + by, 2, 2, hair);
-    }
-    return;
-  }
-  if (style === "bob") {
-    // Rounded bob framing the face down to the jaw.
-    p(8, 3 + by, 16, back ? 10 : 5, hair);
-    p(8, 7 + by, 2, back ? 5 : 6, hair); // left fall
-    p(22, 7 + by, 2, back ? 5 : 6, hair); // right fall
-    p(10, 3 + by, 10, 1, hairLight);
-    return;
-  }
-  if (style === "curly") {
-    // Bumpy curly top via stacked dots.
-    p(9, 4 + by, 14, back ? 8 : 4, hair);
-    for (let cx = 8; cx <= 22; cx += 3) {
-      p(cx, 2 + by, 3, 3, hair);
-    }
-    p(8, 6 + by, 2, 2, hair);
-    p(22, 6 + by, 2, 2, hair);
-    p(11, 3 + by, 3, 1, hairLight);
-    return;
-  }
-  // long: shoulder-length hair with side curtains.
-  p(8, 3 + by, 16, back ? 12 : 5, hair);
-  p(8, 7 + by, 3, back ? 7 : 9, hair); // left curtain
-  p(21, 7 + by, 3, back ? 7 : 9, hair); // right curtain
-  p(10, 3 + by, 11, 1, hairLight);
-}
-
-function drawAvatarFrame(
-  ctx: CanvasRenderingContext2D,
-  ox: number,
-  oy: number,
-  pal: typeof AVATAR_PALETTES[AvatarId],
-  dir: SheetDir,
-  pose: PoseParams,
-): void {
-  const p = (x: number, y: number, w: number, h: number, c: string) => px(ctx, ox + x, oy + y, w, h, c);
-  const by = pose.bob; // body bob
-
-  const OUT = pal.outline;
-
-  // --- Legs / shoes (behind body) ---
-  p(11, 22 + by, 10, 5, pal.pants);
-  p(11, 25 + by, 10, 1, pal.pantsDark); // pant cuff shadow
-  p(15, 22 + by, 2, 5, OUT); // leg split
-  // Shoes step up/down per frame.
-  p(11, 27 + by - pose.legL, 4, 2 + pose.legL, pal.shoes);
-  p(17, 27 + by - pose.legR, 4, 2 + pose.legR, pal.shoes);
-
-  // --- Body / shirt ---
-  p(9, 14 + by, 14, 9, OUT); // torso outline
-  p(10, 15 + by, 12, 7, pal.shirt);
-  p(10, 15 + by, 12, 2, pal.shirtLight); // top-lit highlight
-  p(10, 20 + by, 12, 2, pal.shirtDark); // lower shading
-
-  // Arms depend on facing + swing.
-  if (dir === "down" || dir === "up") {
-    const ly = 15 + by - pose.armL;
-    const ry = 15 + by - pose.armR;
-    p(8, ly, 3, 6, OUT);
-    p(21, ry, 3, 6, OUT);
-    p(9, ly + 1, 1, 4, pal.shirtDark);
-    p(22, ry + 1, 1, 4, pal.shirtDark);
-    p(8, ly + 5, 2, 2, pal.skin); // hands
-    p(22, ry + 5, 2, 2, pal.skin);
-  } else if (dir === "left") {
-    const ly = 15 + by - pose.armL;
-    p(9, ly, 3, 6, OUT);
-    p(10, ly + 1, 1, 4, pal.shirtDark);
-    p(9, ly + 5, 2, 2, pal.skin);
-  } else {
-    const ry = 15 + by - pose.armR;
-    p(20, ry, 3, 6, OUT);
-    p(21, ry + 1, 1, 4, pal.shirtDark);
-    p(21, ry + 5, 2, 2, pal.skin);
-  }
-
-  // --- Head (big, ~13px tall ≈ 40% of 32) ---
-  p(8, 2 + by, 16, 14, OUT); // outline
-  p(9, 3 + by, 14, 12, pal.skin); // face
-
-  // Hair silhouette per avatar style.
-  drawHair(p, pal.hairStyle, dir, pal.hair, pal.hairLight, by);
-
-  // Face features by direction.
-  if (dir === "down") {
-    p(12, 9 + by, 2, 3, OUT); // eyes
-    p(18, 9 + by, 2, 3, OUT);
-    p(12, 9 + by, 1, 1, "#ffffff"); // eye glints
-    p(18, 9 + by, 1, 1, "#ffffff");
-    p(15, 11 + by, 2, 1, pal.skinDark); // nose
-    p(14, 13 + by, 4, 1, "#8a5a44"); // mouth
-  } else if (dir === "up") {
-    // Back of head: hair already covers it; add a nape shadow.
-    p(10, 14 + by, 12, 1, pal.hair);
-  } else if (dir === "left") {
-    p(11, 9 + by, 2, 3, OUT); // visible eye
-    p(11, 9 + by, 1, 1, "#ffffff");
-    p(9, 11 + by, 1, 2, pal.skinDark); // nose at facing edge
-    p(11, 13 + by, 3, 1, "#8a5a44"); // mouth
-  } else {
-    p(19, 9 + by, 2, 3, OUT);
-    p(20, 9 + by, 1, 1, "#ffffff");
-    p(22, 11 + by, 1, 2, pal.skinDark);
-    p(18, 13 + by, 3, 1, "#8a5a44");
-  }
-}
-
 // Pose tables. Idle = gentle breathe bob; walk = 4-frame contact/passing cycle
 // with opposing arm/leg swing. Defined once (module scope) — no per-frame alloc.
 const IDLE_POSES: PoseParams[] = [
-  { bob: 0, armL: 0, armR: 0, legL: 0, legR: 0 },
+  REST_POSE,
   { bob: 1, armL: 0, armR: 0, legL: 0, legR: 0 },
 ];
 const WALK_POSES: PoseParams[] = [
@@ -731,6 +586,7 @@ export function buildAllTextures(scene: Phaser.Scene): void {
   drawShadow(scene);
   drawSteam(scene);
   drawDust(scene);
+  installOfficeSymbols(scene);
 
   // Avatars + animations.
   for (const id of AVATAR_IDS) {

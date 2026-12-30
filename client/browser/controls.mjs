@@ -1,6 +1,96 @@
 import assert from "node:assert/strict";
+import { observeDock } from "./dock-placement.mjs";
 
 const result = page => page.evaluate(() => window.result());
+
+export async function checkPopups(first) {
+  const open = async page => {
+    await page.getByRole("button", { name: "Settings", exact: true }).click();
+    return page.getByRole("checkbox", { name: "Desktop popups for greetings and reactions" });
+  };
+  const a = await open(first);
+  assert.equal(await a.isChecked(), false);
+  await a.check();
+  const second = await first.context().newPage();
+  const errors = [];
+  second.on("pageerror", error => errors.push(error.message));
+  await second.goto(first.url());
+  const b = await open(second);
+  const waitForOff = () => second.waitForFunction(() => !document.querySelector(".settings-popups input").checked);
+  assert.equal(await b.isChecked(), true, "fresh tab honors saved On");
+  const quiet = { attempts: 0, requests: 0, bubbles: 1, messages: 1 };
+  const delivered = { ...quiet, attempts: 1 };
+  await a.uncheck();
+  await waitForOff();
+  assert.deepEqual(await result(first), quiet);
+  assert.deepEqual(await result(second), quiet);
+  await a.check();
+  await second.getByText(/off in this tab/).waitFor();
+  assert.equal(await b.isChecked(), false);
+  assert.deepEqual(await result(second), quiet);
+  await b.check();
+  assert.deepEqual(await result(second), delivered);
+  await first.evaluate(() => localStorage.clear());
+  await waitForOff();
+  assert.deepEqual(await result(second), delivered);
+  await second.reload();
+  const restored = await open(second);
+  assert.equal(await restored.isChecked(), false, "reloading keeps cleared preferences off");
+  assert.deepEqual(await result(second), quiet);
+  assert.deepEqual(errors, []);
+  return "two tabs, saved Off, explicit On and storage clear, fake notifications, one bubble and message per wave";
+}
+
+export async function checkPausedChat(page) {
+  const chat = page.getByRole("textbox", { name: "Office chat" });
+  await chat.fill("unsent draft");
+  const original = await chat.elementHandle();
+  const [ink, heading] = await page.evaluate(() => {
+    const color = getComputedStyle(document.querySelector(".hud-chat")).color;
+    window.pauseChat();
+    return [color, getComputedStyle(document.querySelector(".conn-banner h2")).color];
+  });
+  assert.equal(heading, ink, "paused heading should be legible on the first frame");
+  const draft = page.getByRole("textbox", { name: "Chat draft" });
+  assert(await draft.isVisible(), "the shared row host hid the paused draft");
+  assert.equal(await page.getByRole("button", { name: "Office action" }).count(), 0);
+  const reload = page.getByRole("button", { name: "Reload page" });
+  const copy = page.getByRole("button", { name: "Download map copy" });
+  assert.equal(await reload.count(), 0);
+  await page.evaluate(() => window.delayChat(true));
+  assert(await original.evaluate(el => el === document.activeElement));
+  await draft.press("Enter");
+  assert.equal(await draft.inputValue(), "unsent draft");
+  assert.deepEqual(await result(page), { sends: 0, reloads: 0, copies: 0 });
+  await copy.click();
+  assert(await page.getByText("JSON download requested.").isVisible());
+  let warning;
+  page.once("dialog", dialog => { warning = dialog.message(); return dialog.dismiss(); });
+  await reload.click();
+  assert.match(warning, /unsent chat and unsaved map edits/);
+  await page.evaluate(() => window.resumeChat());
+  assert.equal(await reload.count(), 0);
+  assert.equal(await chat.inputValue(), "unsent draft");
+  assert(await original.evaluate(el => el.isConnected));
+  assert.deepEqual(await result(page), { sends: 0, reloads: 0, copies: 1 });
+  await chat.press("Enter");
+  assert.equal(await chat.inputValue(), "");
+  assert.equal((await result(page)).sends, 1);
+
+  await chat.fill("private draft");
+  await page.evaluate(() => {
+    document.querySelector("#hud-root").classList.add("hud-hidden");
+    window.pauseChat();
+    window.delayChat(false);
+  });
+  assert.equal(await draft.count(), 0);
+  assert.equal(await copy.count(), 0);
+  assert(await reload.isVisible());
+  await page.getByRole("button", { name: "Show chat draft" }).click();
+  assert.equal(await draft.inputValue(), "private draft");
+  assert(await original.evaluate(el => el === document.activeElement));
+  return "draft visibility, explicit copy, cancelled reload, same field restored, explicit send, private reveal";
+}
 
 export async function checkCallBounds(page) {
   for (const mode of ["normal", "system", "office"]) {
@@ -19,20 +109,668 @@ export async function checkCallBounds(page) {
   return "immediate invitation sizes and dock positions with normal, system and office motion preferences";
 }
 
+// Exercise an invitation change on an ordinary phone, then rotate the same
+// HUD with a draft. Each destination is inert. No server, Meet or editor.
+export async function checkInvitationChange(page) {
+  const frame = () => page.evaluate(() => new Promise(done =>
+    requestAnimationFrame(() => requestAnimationFrame(() => done()))));
+  await frame();
+  const warning = page.getByRole("button", { name: "Dismiss warning" });
+  if (await warning.isVisible()) await warning.click();
+  const input = page.locator(".hud-chat-input");
+  await input.fill("unsent draft");
+  await checkInvitationRow(page, frame, true);
+  const join = page.locator(".hud-meeting-btn");
+  const old = await join.elementHandle();
+  await join.hover();
+  assert(await join.evaluate(el => el.matches(":hover")), "Join must receive the initial press");
+  await page.mouse.down();
+  try {
+    await page.evaluate(() => window.showInvitation("both"));
+    await frame();
+    assert.equal(await old.evaluate(el => el.isConnected), false);
+    assert.match(await join.textContent(), /Planning the next workshop/);
+  } finally {
+    await page.mouse.up();
+    await old.dispose();
+  }
+  await frame();
+  assert.equal((await result(page)).actions, 0, "released press acted on a replacement");
+  assert.equal(await input.inputValue(), "unsent draft");
+  await input.focus();
+  await input.evaluate(el => el.setSelectionRange(1, 4));
+  for (const [width, height] of [[740, 360], [390, 844]]) {
+    await page.setViewportSize({ width, height });
+    await frame();
+    assert.deepEqual(await input.evaluate(el =>
+      [el === document.activeElement, el.value, el.selectionStart, el.selectionEnd]),
+      [true, "unsent draft", 1, 4]);
+    assert.equal(await page.locator("[data-scroll-rows]").count(), 0);
+  }
+  await page.evaluate(() => window.showInvitation("short"));
+  await frame();
+  await tabThroughOffice(page, frame, "phone");
+  await checkMapFocus(page, frame);
+  // Each context starts with reduced motion. The two system changes are
+  // independent of the zero office actions checked by checkMapPicture.
+  assert.deepEqual(await page.evaluate(() => window.motionChanges), [false, true]);
+  await checkMapPicture(page, frame, false);
+  return "held Chat, replaced Join, portrait to landscape and back, draft and focus retained, both Tab directions, Map focus at three motion settings, no actions";
+}
+
+// Keyboard modality comes from the complete Tab traversal above. A deferred
+// locator read can miss the first frame of a clipped reduced-motion outline.
+async function checkMapFocus(page, frame) {
+  const map = page.locator(".minimap-toggle");
+  const input = page.locator(".hud-chat-input");
+  for (const mode of ["normal", "office", "system"]) {
+    await page.emulateMedia({ reducedMotion: mode === "system" ? "reduce" : "no-preference" });
+    await page.evaluate(office => document.body.classList.toggle("reduced-motion", office), mode === "office");
+    await input.focus();
+    await frame();
+    const samples = await map.evaluate(async el => {
+      const next = () => new Promise(resolve => requestAnimationFrame(resolve));
+      const measure = () => {
+        const style = getComputedStyle(el);
+        const parent = el.parentElement;
+        const box = el.getBoundingClientRect();
+        const clip = parent.getBoundingClientRect();
+        const left = clip.left + parent.clientLeft, top = clip.top + parent.clientTop;
+        return {
+          focused: el === document.activeElement && el.matches(":focus-visible"),
+          ring: [style.outlineStyle, style.outlineWidth, style.outlineOffset],
+          button: [box.left, box.top, box.right, box.bottom],
+          panel: [left, top, left + parent.clientWidth, top + parent.clientHeight],
+        };
+      };
+      el.focus();
+      const immediate = measure();
+      await next();
+      const first = measure();
+      await next();
+      return [immediate, first, measure()];
+    });
+    for (const [index, sample] of samples.entries()) {
+      const detail = `Map focus ${mode} sample ${index} ${JSON.stringify(sample)}`;
+      const [l, t, r, b] = sample.button;
+      const [left, top, right, bottom] = sample.panel;
+      assert(sample.focused, detail);
+      assert.deepEqual(sample.ring, ["solid", "2px", "-3px"], detail);
+      assert(l >= left && r <= right && t >= top && b <= bottom && r > l && b > t, detail);
+      assert.deepEqual(sample.button, samples[0].button, detail);
+    }
+  }
+}
+
+export async function checkCompactOffice(page) {
+  const frame = () => page.evaluate(() => new Promise(done =>
+    requestAnimationFrame(() => requestAnimationFrame(() => done()))));
+  await frame();
+  const notice = page.locator(".compact-play-warning");
+  const dismiss = page.getByRole("button", { name: "Dismiss warning" });
+  const { width, height } = page.viewportSize();
+  const controls = async () => {
+    const layout = await checkInvitationRow(page, frame);
+    await tabThroughOffice(page, frame);
+    await checkMapPicture(page, frame);
+    return layout;
+  };
+  const fallback = async () => {
+    assert(await notice.isVisible() && await dismiss.isVisible(), "preserve the no-fit escape");
+    await dismiss.click();
+    assert(await notice.isHidden(), "the warning can still be dismissed");
+    assert.deepEqual(await result(page), { actions: 0, locked: true });
+    return "dismissible, " + await controls();
+  };
+  if (height <= 186) return fallback();
+
+  // A wider system font can push the launchers into separate scrolling
+  // rows. Prove the real fallback first, then isolate the brief notice
+  // with less button padding. Keep the same label, font and viewport.
+  const studio = page.getByRole("button", { name: "Map Studio", exact: true });
+  const rows = page.locator("[data-scroll-rows] .hud-rows");
+  const brief = height !== 266;
+  let report = "";
+  if (brief && await rows.isVisible()) {
+    const [content, available] = await rows.evaluate(el => [el.scrollHeight, el.clientHeight]);
+    assert(content > available, "a scrolling fallback needs actual overflow");
+    const natural = await studio.evaluate(el => el.getBoundingClientRect().width);
+    report = `natural ${content}/${available}px ${await fallback()}; `;
+    await page.reload();
+    await page.waitForFunction(() => window.result && document.fonts.status === "loaded");
+    await page.addStyleTag({
+      content: "#hud-root.compact-office[data-tight-rows] .ms-trigger { padding-inline: 4px }",
+    });
+    await page.evaluate(() => window.dispatchEvent(new Event("resize")));
+    await frame();
+    await frame();
+    const fit = await studio.evaluate(el => {
+      const r = el.getBoundingClientRect();
+      const input = document.querySelector(".hud-chat-input").getBoundingClientRect();
+      return { width: r.width, space: r.right - input.right - 4 };
+    });
+    assert(fit.width <= fit.space && natural > fit.space, JSON.stringify({ natural, ...fit }));
+    report += `Studio ${natural}→${fit.width}px in ${fit.space}px, `;
+  }
+  assert(await rows.isHidden(), "the fitting layout must have room for fixed controls");
+  assert(await studio.evaluate(el => el.textContent === "Map Studio" &&
+    el.clientWidth > 0 && el.clientHeight > 0 && el.scrollWidth <= el.clientWidth &&
+    el.scrollHeight <= el.clientHeight), "readable Studio launcher");
+  await checkFittedWarning(page, frame, notice, dismiss, brief);
+  assert.deepEqual(await result(page), { actions: 0, locked: true }, `${width}x${height} status`);
+  if (height === 240) await checkToolsRefit(page, frame, width, height);
+  return report + (brief ? "brief, " : "full, ") + await controls();
+}
+
+async function checkFittedWarning(page, frame, notice, dismiss, brief) {
+  assert(await notice.isVisible() && await dismiss.isHidden(), "use a clear status when it fits");
+  const bounds = await notice.evaluate(el => {
+    const box = el.getBoundingClientRect();
+    const gap = target => {
+      const r = target.getBoundingClientRect();
+      return Math.max(r.left - box.right, box.left - r.right, r.top - box.bottom, box.top - r.bottom);
+    };
+    const neighbors = [...document.querySelectorAll(".hud-invitation,.minimap,.hud-chat,.ms-trigger,.admin-trigger")];
+    const panel = document.querySelector(".hud-chat");
+    const dock = panel.getBoundingClientRect();
+    const input = document.querySelector(".hud-chat-input").getBoundingClientRect();
+    return {
+      clear: Math.min(...neighbors.map(gap)),
+      inputClear: getComputedStyle(panel).overflowY === "visible" ||
+        Math.min(input.top - dock.top, dock.bottom - input.bottom) >= 2,
+      fits: el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight,
+    };
+  });
+  assert(bounds.clear >= 4 && bounds.inputClear && bounds.fits, JSON.stringify(bounds));
+  const short = notice.locator('[aria-hidden="true"]');
+  assert.equal(await short.isVisible(), brief, "prefer the full explanation");
+  assert((await notice.textContent()).includes("Use the eye button to hide the HUD."));
+  if (brief) assert.equal(await short.innerText(), "Walking paused. Hide HUD.");
+  // Reserving the invitation must not reset a scrolled draft when the
+  // viewport reports a position-only change, even at a tight height.
+  const dock = page.locator(".hud-chat");
+  const saved = await dock.evaluate(panel => {
+    const field = panel.querySelector("input");
+    field.value = "unsent local draft";
+    field.setSelectionRange(1, 6);
+    panel.scrollTop = panel.scrollHeight;
+    return panel.scrollTop;
+  });
+  await page.evaluate(() => visualViewport.dispatchEvent(new Event("scroll")));
+  await frame();
+  assert.deepEqual(await dock.evaluate(panel => {
+    const field = panel.querySelector("input");
+    return [panel.scrollTop, field.value, field.selectionStart, field.selectionEnd];
+  }), [saved, "unsent local draft", 1, 6]);
+  await dock.evaluate(panel => { panel.scrollTop = 0; });
+}
+
+async function checkToolsRefit(page, frame, width, height) {
+  // No new focus event occurs when a previously roomy dock shrinks.
+  const tools = page.locator(".office-tools-trigger");
+  await tools.focus();
+  await page.keyboard.press("Shift+Tab");
+  await page.keyboard.press("Tab");
+  await frame();
+  await page.setViewportSize({ width, height: 216 });
+  // WebKit may deliver the first two frames before ResizeObserver has
+  // applied the short warning. Only scroll away after Tools was revealed.
+  await page.waitForFunction(() => {
+    const dock = document.querySelector(".hud-chat");
+    return dock.scrollHeight > dock.clientHeight && dock.scrollTop > 0;
+  });
+  assert(await tools.evaluate(el => {
+    const port = el.closest(".hud-chat").getBoundingClientRect();
+    const r = el.getBoundingClientRect();
+    return el === document.activeElement && el.matches(":focus-visible") &&
+      r.top - 2 >= port.top && r.bottom + 2 <= port.bottom;
+  }), "Tools and its backing stay in view");
+  const dock = page.locator(".hud-chat");
+  await dock.evaluate(el => { el.scrollTop = 0; });
+  assert(await tools.evaluate(el => {
+    const port = el.closest(".hud-chat").getBoundingClientRect();
+    return el.getBoundingClientRect().bottom > port.bottom;
+  }), "manual scroll actually clipped Tools");
+  await page.setViewportSize({ width, height: 210 });
+  await page.waitForFunction(() => {
+    const dock = document.querySelector(".hud-chat");
+    return dock.getBoundingClientRect().bottom <= innerHeight && dock.scrollHeight > dock.clientHeight;
+  });
+  await frame();
+  assert.equal(await dock.evaluate(el => el.scrollTop), 0, "leave a manually clipped Tools alone");
+  await page.setViewportSize({ width, height });
+  await frame();
+}
+
+// The same invitation can occupy a reserved slot or add a scrolling row.
+// A held press must never move. Only after release can a new row reflow.
+async function checkInvitationRow(page, frame, requireFixed = false) {
+  const invitation = async value => {
+    await page.evaluate(value => window.showInvitation(value), value);
+    await frame();
+  };
+  const positions = () => page.evaluate(() => {
+    const rect = el => {
+      const { x, y, width, height } = el.getBoundingClientRect();
+      return [x, y, width, height];
+    };
+    return {
+      fixed: [...document.querySelectorAll(".settings-trigger")].map(rect),
+      input: rect(document.querySelector(".hud-chat-input")),
+      map: rect(document.querySelector(".minimap-toggle")),
+    };
+  });
+  const port = page.locator("[data-scroll-rows] .hud-rows");
+  const row = page.locator(".hud-invitation");
+  const input = page.locator(".hud-chat-input");
+  await invitation("none");
+  assert.equal(await row.isVisible(), false, "the reserved area stays unpainted");
+  const scrolling = await port.isVisible();
+  if (requireFixed) assert(!scrolling, "a roomy office must use the reserved slot");
+  if (scrolling) {
+    await input.focus();
+    await frame();
+  }
+  const empty = await positions();
+  assert.equal(empty.fixed.length, 2, "eye and Settings");
+  const [x, y, width, height] = empty.input;
+  const onTarget = () => input.evaluate(el => {
+    const r = el.getBoundingClientRect();
+    return document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2) === el;
+  });
+  assert(await onTarget(), "Chat receives the original press");
+  await page.mouse.move(x + width / 2, y + height / 2);
+  await page.mouse.down();
+  try {
+    await invitation("both");
+    assert.deepEqual(await positions(), empty, "all controls stay still through the press");
+    assert(await onTarget(), "Chat stays uncovered during the press");
+  } finally {
+    await page.mouse.up();
+  }
+  await frame();
+  const settled = async label => {
+    const current = await positions();
+    assert.equal(await port.isVisible(), scrolling, label + " changed the layout mode");
+    if (!scrolling) return assert.deepEqual(current, empty, label);
+    assert.deepEqual(current.fixed, empty.fixed, label + " moved eye or Settings");
+    assert(await input.evaluate(el => {
+      const field = el.getBoundingClientRect(), bounds = el.closest(".hud-rows").getBoundingClientRect();
+      return document.activeElement === el && field.top >= bounds.top + 3 && field.bottom <= bounds.bottom - 3;
+    }) && await onTarget(), label + " clipped focused Chat");
+  };
+  assert(await row.getByRole("link", { name: "Open Meet" }).isVisible());
+  if (scrolling) {
+    const [content, available] = await port.evaluate(el => [el.scrollHeight, el.clientHeight]);
+    assert(content > available, "expected real overflow, got " + content + " in " + available);
+  }
+  await settled("long title and external link");
+  await invitation("none");
+  assert.equal(await row.isVisible(), false, "retired invitation is gone");
+  await settled("after retirement");
+  await invitation("short");
+  assert(await row.isVisible(), "the short invitation appears");
+  await settled("short invitation");
+  return scrolling ? "scrolling" : "fixed";
+}
+
+async function tabThroughOffice(page, frame, layout = "short") {
+  const expectTools = layout === "short";
+  assert.equal(await page.locator(".office-tools-trigger").isVisible(), expectTools);
+  const eye = page.getByRole("button", { name: "Hide HUD" });
+  const targets = ".hud-chat-input,.emote-btn,.office-tools-trigger,.hud-floor-btn,.hud-status-pill," +
+    ".hud-sidebar-toggle,.hud-meeting-btn,.hud-meeting-dismiss-btn,.admin-trigger,.ms-trigger,.minimap-toggle,.settings-trigger";
+  for (const key of ["Tab", "Shift+Tab"]) {
+    const buttons = page.locator(targets).filter({ visible: true });
+    const count = await buttons.count();
+    assert.equal(count, expectTools ? 16 : 15,
+      "Chat, four emotes, navigation, meeting, launchers, Map, eye, Settings and Tools when needed");
+    await eye.focus();
+    const reached = new Set();
+    for (let i = 0; i < count + 3 && reached.size < count; i++) {
+      await page.keyboard.press(key);
+      await frame();
+      const hit = await buttons.evaluateAll((elements, layout) => {
+        const el = document.activeElement, index = elements.indexOf(el);
+        if (index < 0) return; // Tab may traverse the browser chrome.
+        const box = el.getBoundingClientRect(), style = getComputedStyle(el);
+        const outline = parseFloat(style.outlineOffset) + parseFloat(style.outlineWidth);
+        const gap = Math.max(layout === "phone" ? 0 : 2, outline);
+        const fits = (top, bottom) => box.top - gap >= top && box.bottom + gap <= bottom;
+        const notice = document.querySelector(".compact-play-warning").getBoundingClientRect();
+        let clear = fits(0, innerHeight) &&
+          (!notice.height || box.top - gap >= notice.bottom || box.bottom + gap <= notice.top ||
+            box.left - gap >= notice.right || box.right + gap <= notice.left);
+        if (layout === "phone") {
+          // Preserve the phone check against each clipping ancestor using
+          // the painted outline. Map draws its outline inside the button.
+          for (let parent = el.parentElement; parent && clear; parent = parent.parentElement) {
+            if (getComputedStyle(parent).overflowY === "visible") continue;
+            const top = parent.getBoundingClientRect().top + parent.clientTop;
+            clear = fits(top, top + parent.clientHeight);
+          }
+        } else {
+          const rows = el.closest("[data-scroll-rows] .hud-rows");
+          const dock = el.closest(".hud-chat");
+          // The ordinary dock allows its outline to paint outside the box.
+          // Only a real scrollport clips the ring. The toolbar is fixed.
+          const scroll = rows ?? (dock && getComputedStyle(dock).overflowY !== "visible" ? dock : null);
+          const port = el.closest(".hud-toolbar") ? null : scroll?.getBoundingClientRect();
+          if (port) clear &&= fits(port.top, port.bottom);
+        }
+        const points = [box.left + 7, box.x + box.width / 2, box.right - 7].flatMap(x =>
+          [box.top + 6, box.y + box.height / 2, box.bottom - 6].map(y => document.elementFromPoint(x, y)));
+        return {
+          index, name: el.className, clear, hits: points.filter(point => el.contains(point)).length,
+          clip: clear ? "" : ` at y=${box.top}…${box.bottom}, ${style.outlineWidth} ${style.outlineStyle} offset ${style.outlineOffset}`,
+        };
+      }, layout);
+      if (!hit) continue;
+      assert.equal(hit.hits, 9, key + " on " + hit.name);
+      assert(hit.clear, key + " clipped " + hit.name + hit.clip);
+      reached.add(hit.index);
+    }
+    const missing = await buttons.evaluateAll((items, visited) =>
+      items.filter((_, i) => !visited.includes(i)).map(el => el.className), [...reached]);
+    assert.deepEqual(missing, [], key + " missed a control");
+  }
+}
+
+async function checkMapPicture(page, frame, locked = true) {
+  const input = page.locator(".hud-chat-input");
+  const positions = () => page.evaluate(() => [".hud-chat", ".minimap", ".ms-trigger"].map(selector => {
+    const { x, y, width, height } = document.querySelector(selector).getBoundingClientRect();
+    return [x, y + (document.querySelector("[data-scroll-rows] .hud-rows")?.scrollTop ?? 0), width, height];
+  }));
+  // The header alone can be usable while Studio covers the picture.
+  const map = page.locator(".minimap-toggle");
+  await input.fill("unsent draft");
+  await map.focus();
+  await frame();
+  await input.evaluate(el => el.setSelectionRange(1, 4));
+  const folded = await positions();
+  const checkMap = async open => {
+    const state = await page.evaluate(() => {
+      const rect = selector => document.querySelector(selector).getBoundingClientRect();
+      const map = rect(".minimap"), dock = rect(".hud-chat");
+      const gaps = [rect(".ms-trigger"), rect(".admin-trigger")].map(button =>
+        Math.max(button.left - map.right, button.top - map.bottom));
+      const canvas = document.querySelector(".minimap-canvas");
+      const { left, right, top, bottom } = canvas.getBoundingClientRect();
+      // Sample the interior of every full CSS pixel, excluding the
+      // rounded bottom corners and counting only other HUD controls.
+      let blocked = 0;
+      for (let y = Math.ceil(top); y < Math.floor(bottom); y++) {
+        for (let x = Math.ceil(left); x < Math.floor(right); x++) {
+          const node = document.elementFromPoint(x + 0.5, y + 0.5);
+          if (node?.closest("button, input, a, .hud-chat")) blocked++;
+        }
+      }
+      const port = document.querySelector("[data-scroll-rows] .hud-rows")?.getBoundingClientRect();
+      const clear = !port || map.top >= port.top + 2 && map.bottom <= port.bottom - 2;
+      return { clear, gap: Math.min(...gaps), chat: dock.top - map.bottom, blocked,
+        edge: Math.min(map.left, innerWidth - map.right), height: dock.height, visible: !canvas.hidden };
+    });
+    assert.equal(state.visible, open);
+    assert(state.clear, "Map or collapse target clipped by the scrollport");
+    assert(state.gap >= 4, "Map overlaps the launcher focus space " + JSON.stringify(state));
+    assert(state.edge >= 4, "Map outside the safe area");
+    assert.equal(state.blocked, 0, "another control covered the picture");
+    if (open) {
+      assert(state.chat >= 4, "Chat touches the open Map");
+      assert(state.height >= 48, "not enough space for one Chat control");
+    }
+  };
+  await checkMap(false);
+  await map.press("Enter");
+  await frame();
+  await checkMap(true);
+  await map.click();
+  await frame();
+  await checkMap(false);
+  assert.deepEqual(await positions(), folded, "collapse restores the original rows");
+  assert.deepEqual(await input.evaluate(el => [el.value, el.selectionStart, el.selectionEnd]), ["unsent draft", 1, 4]);
+  assert.deepEqual(await result(page), { actions: 0, locked });
+}
+
+export async function checkShortOffice(page) {
+  const frame = () => page.evaluate(() => new Promise(done =>
+    requestAnimationFrame(() => requestAnimationFrame(() => done()))));
+  await frame();
+  await page.getByRole("button", { name: "Dismiss warning" }).click();
+  await frame();
+  const port = page.locator("[data-scroll-rows] .hud-rows");
+  assert.equal(await port.count(), 1, "a single scrolling area protects the controls");
+  await tabThroughOffice(page, frame);
+  const input = page.locator(".hud-chat-input");
+  await input.fill("keep this draft");
+  // A passive invitation update must not move the original pointer
+  // target, even when it inserts or removes an entire scrollable row.
+  for (const meeting of ["none", "both", "short"]) {
+    await frame();
+    const { x, y, width, height } = await input.boundingBox();
+    await page.mouse.move(x + width / 2, y + height / 2);
+    await page.mouse.down();
+    try {
+      await page.evaluate(kind => window.showInvitation(kind), meeting);
+      await frame();
+      assert.deepEqual(await input.boundingBox(), { x, y, width, height });
+      assert(await input.evaluate(el => {
+        const r = el.getBoundingClientRect();
+        return document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2) === el;
+      }), "Chat stays under the press on " + meeting);
+    } finally {
+      await page.mouse.up();
+    }
+  }
+  await frame();
+  const map = page.locator(".minimap-toggle");
+  await map.focus();
+  await frame();
+  await input.evaluate(el => el.setSelectionRange(1, 4));
+  await map.press("Enter");
+  await frame();
+  assert.equal(await map.getAttribute("aria-expanded"), "true");
+  assert(await map.evaluate(el => {
+    const box = el.closest(".minimap").getBoundingClientRect();
+    // Near the boundary an open Map can sit beside Studio even when
+    // the narrower folded button has no space directly above Studio.
+    const port = (el.closest("[data-scroll-rows] .hud-rows") ?? el.closest("#hud-root")).getBoundingClientRect();
+    return port.top + 2 <= box.top && box.bottom + 2 <= port.bottom &&
+      el.contains(document.elementFromPoint(box.left + 12, box.top + 11));
+  }), "picture and collapse control fully visible");
+  await map.click();
+  await port.waitFor({ state: "visible" });
+  await frame();
+  assert.equal(await map.getAttribute("aria-expanded"), "false");
+  assert.deepEqual(await input.evaluate(el => [el.value, el.selectionStart, el.selectionEnd]), ["keep this draft", 1, 4]);
+  const settings = page.locator(".settings-trigger:not(.hud-toggle-btn)");
+  await settings.click();
+  await page.locator(".settings-pop").waitFor({ state: "visible" });
+  await page.keyboard.press("Escape");
+  await page.locator(".settings-pop").waitFor({ state: "hidden" });
+  const tools = page.locator(".office-tools-trigger");
+  await tools.press("Enter");
+  const dialog = page.locator("dialog.office-tools[open]");
+  await dialog.waitFor({ state: "visible" });
+  await page.keyboard.press("Escape");
+  await dialog.waitFor({ state: "detached" });
+  await frame();
+  assert(await tools.evaluate(el => document.activeElement === el), "Tools restores its trigger");
+  const endpoints = [];
+  for (const end of [false, true]) {
+    await port.evaluate((el, end) => el.scrollTop = end ? el.scrollHeight : 0, end);
+    await frame();
+    const before = await port.evaluate(el => el.scrollTop);
+    await page.evaluate(() => window.dispatchEvent(new Event("resize")));
+    await frame();
+    assert.equal(await port.evaluate(el => el.scrollTop), before, "steady refit moved the controls");
+    assert.equal(before > 0, end);
+    endpoints.push(await page.locator(".settings-trigger").evaluateAll(buttons => buttons.map(el => {
+      const b = el.getBoundingClientRect();
+      return [b.left, b.top, el.contains(document.elementFromPoint(b.x + b.width / 2, b.y + b.height / 2))];
+    })));
+  }
+  assert.deepEqual(endpoints[0], endpoints[1]);
+  assert.equal(endpoints[0].length, 2);
+  assert(endpoints[0].every(([, , hit]) => hit), "eye and Settings reachable");
+  assert(await port.evaluate(el => el.scrollWidth === el.clientWidth &&
+    el.querySelector(".hud-chat").clientHeight === el.querySelector(".hud-chat").scrollHeight));
+  if (page.viewportSize().width === 260) {
+    const studio = page.locator(".ms-trigger");
+    await studio.evaluate(el => { el.style.width = "112px"; });
+    await page.waitForFunction(() => {
+      const admin = document.querySelector(".admin-trigger").getBoundingClientRect();
+      return document.querySelector(".ms-trigger").getBoundingClientRect().top >= admin.bottom + 8;
+    });
+    for (const button of [page.locator(".admin-trigger"), studio]) {
+      await button.focus();
+      await frame();
+      assert(await button.evaluate(el => {
+        const port = el.closest(".hud-rows"), box = el.getBoundingClientRect();
+        const bounds = port.getBoundingClientRect();
+        return box.left >= bounds.left + 16 && box.right <= bounds.left + port.clientWidth - 24 &&
+          box.top >= bounds.top + 2 && box.bottom <= bounds.bottom - 2 &&
+          el.contains(document.elementFromPoint(box.right - 4, box.top + 4));
+      }), "full-width row keeps the launcher and its outline inside the scroll gutters");
+    }
+    assert.equal((await studio.boundingBox()).width, 112);
+    await studio.evaluate(el => { el.style.removeProperty("width"); });
+    await page.waitForFunction(() => !document.querySelector("[data-stack-launchers]"));
+  }
+  assert.deepEqual(await result(page), { actions: 0, locked: true });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await port.waitFor({ state: "detached" });
+  await frame();
+  assert.equal(await port.count(), 0, "restore the ordinary dock at a size that fits");
+  await checkInvitationRow(page, frame, true);
+  await checkMapPicture(page, frame, false);
+  return "both Tab directions, held Chat, Map, draft, menus, steady scroll, fixed recovery and normal layout restored";
+}
+
+// The baseline and pressure assertions still measure the ordinary tile.
+// Observations can also find the label while it is in the header.
+function previewSpace(page, observe = false) {
+  return page.evaluate(observe => {
+    const title = document.querySelector(".call-panel-title > span");
+    const picture = document.querySelector(".call-tile-self .call-tile-name");
+    const captions = document.querySelectorAll(".call-tile-self .call-tile-name, .call-panel-header > .call-tile-name");
+    const caption = observe ? captions[0] : picture;
+    if (!observe && !picture) throw Error("Expected the self caption in the picture");
+    const tools = document.querySelector(".call-panel-header-actions");
+    const box = el => {
+      const { x, y, width, height } = el.getBoundingClientRect();
+      return { x, y, width, height };
+    };
+    const range = document.createRange();
+    range.selectNodeContents(title);
+    const row = range.getBoundingClientRect();
+    const lines = range.getClientRects().length;
+    if (caption) range.selectNodeContents(caption);
+    const label = caption && range.getBoundingClientRect();
+    const controls = box(tools);
+    const style = getComputedStyle(title);
+    return {
+      family: style.fontFamily, letters: title.textContent.length, lines,
+      gap: controls.x - row.right, titleRight: row.right, toolLeft: controls.x,
+      // 2px padding and 2px separation per side, plus 4px for the tools.
+      needed: label ? label.width + 12 : null, row: row.height, line: label?.height ?? null,
+      fonts: document.fonts.status, applied: title.parentElement.style.letterSpacing, computed: style.letterSpacing,
+      strip: document.querySelector(".call-tiles").getBoundingClientRect().height,
+      titleBox: box(title), controls, dock: box(document.querySelector(".call-root")),
+      count: captions.length, parent: captions.length !== 1 ? null : picture ? "picture" : "header",
+    };
+  }, observe);
+}
+
+// There is no readable location when neither the strip nor the header
+// fits. Check the specific physical limit, not just a false clearance flag.
+async function checkClippedPreview(page) {
+  const limit = await page.evaluate(() => {
+    const rect = selector => document.querySelector(selector).getBoundingClientRect();
+    const grid = rect(".call-tiles"), tile = rect(".call-tile-self");
+    const label = rect(".call-tile-self .call-tile-name");
+    const other = rect(".call-tile:not(.call-tile-self) .call-tile-name");
+    return label.height > grid.height && label.top < grid.top && label.bottom > grid.bottom &&
+      label.left >= tile.left && label.right <= tile.right && other.right < tile.left &&
+      !document.querySelector(".call-panel-header > .call-tile-name");
+  });
+  assert(limit, "only the sub-line picture may crop the name when the header has no room");
+}
+
+export async function checkMixedVideo(page) {
+  const grid = page.locator(".call-tiles.is-group");
+  await page.getByRole("button", { name: "Mute" }).focus();
+  for (const phase of ["waiting", "disconnected", "larger"]) {
+    if (phase !== "waiting") await page.evaluate(larger => window.result(larger), phase === "larger");
+    await waitForLayout(page);
+    const report = await grid.evaluate(el => {
+      el.scrollTop = 0;
+      const [first, second, self] = el.children;
+      const tile = first.getBoundingClientRect(), next = second.getBoundingClientRect();
+      const frame = el.getBoundingClientRect();
+      const name = node => node.querySelector(".call-tile-name").getBoundingClientRect();
+      const label = first.querySelector(".call-video-fallback span");
+      const range = document.createRange();
+      range.selectNodeContents(label);
+      const text = range.getBoundingClientRect(), caption = name(first);
+      const separate = (a, b) => a.right <= b.left || b.right <= a.left || a.bottom <= b.top || b.bottom <= a.top;
+      const inside = (box, bounds) => box.top >= bounds.top && box.bottom <= bounds.bottom &&
+        box.left >= bounds.left && box.right <= bounds.right;
+      const visible = (box, owner) => inside(box, frame) && inside(box, owner) && separate(box, self.getBoundingClientRect());
+      const clear = visible(text, tile) && visible(caption, tile) && text.bottom <= caption.top;
+      const preview = self.querySelector(".call-video-fallback span");
+      range.selectNodeContents(preview);
+      const message = range.getBoundingClientRect(), selfCaption = name(self);
+      const inPreview = box => inside(box, frame) && inside(box, self.getBoundingClientRect());
+      const portrait = parseFloat(getComputedStyle(preview, "::before").width);
+      const selfClear = inPreview(message) && inPreview(selfCaption) && message.bottom <= selfCaption.top &&
+        (portrait === 0 || portrait >= 10);
+      el.scrollTop = el.scrollHeight;
+      const other = name(second);
+      return {
+        status: label.textContent, separate: separate(tile, next), clear, selfClear, self: preview.textContent,
+        last: visible(other, second.getBoundingClientRect()),
+        focused: document.activeElement.classList.contains("call-btn-mic"),
+      };
+    });
+    assert.deepEqual(report, {
+      status: phase === "waiting" ? "Waiting for media" : "Disconnected",
+      self: phase === "larger" ? "Starting camera" : "Camera off",
+      separate: true, clear: true, selfClear: true, last: true, focused: true,
+    }, phase);
+  }
+  return "distinct group pictures, separate names and statuses at 100% and 150%, stable Mute focus";
+}
+
 export async function checkPreview(page) {
   const measure = (height, hidden = false) => page.evaluate(
     ([h, hide]) => window.result(h, hide), [height, hidden],
   );
+  let evidence;
   for (const height of [86, 42, 37, 36, 35, 28, 18, 14, 7.5, 120, 14, 86]) {
+    const space = height === 7.5 ? await previewSpace(page) : null;
+    if (space) {
+      assert.equal(space.lines, 1, "single-line title before pressure");
+      assert(space.line > height && space.row >= space.line && space.needed > 12, JSON.stringify(space));
+      if (page.viewportSize().width === 390) assert(space.gap >= space.needed, "expected room " + JSON.stringify(space));
+      evidence = `${space.family} gap=${space.gap}px required=${space.needed}px`;
+    }
+    const clipped = !!space && space.gap < space.needed;
     const expected = {
-      moved: height === 7.5, visible: true, clear: true, stable: true, one: true, inset: true,
+      moved: !!space && !clipped, visible: true, clear: !clipped, stable: true, one: true, inset: true,
       font: "11px", ink: "rgb(255, 255, 255)", plate: "rgba(0, 0, 0, 0.6)",
     };
     assert.deepEqual(await measure(height), expected, "caption at " + height + "px");
+    if (clipped) await checkClippedPreview(page);
     const picture = await page.locator(".call-tile-self").boundingBox();
     await page.mouse.move(picture.x + picture.width / 2, picture.y + picture.height / 2);
     assert(await page.locator(".call-tile-self").evaluate(el => el.matches(":hover")), "hover must reach the picture");
     assert.deepEqual(await measure(height), expected, "hover at " + height + "px");
+    if (clipped) {
+      await checkClippedPreview(page);
+      evidence += " no header space, picture clipped";
+    }
     if (expected.moved) {
       // More space between letters can exhaust the header pocket without
       // changing the dock, the flex column or the height of the title.
@@ -40,13 +778,48 @@ export async function checkPreview(page) {
       const headerName = page.locator(".call-panel-header > .call-tile-name");
       const pictureName = page.locator(".call-tile-self .call-tile-name");
       const dock = await page.locator(".call-root").boundingBox();
-      await title.evaluate(el => { el.style.letterSpacing = "1.5px"; });
-      await pictureName.waitFor({ state: "attached" });
-      assert.equal(await headerName.count(), 0);
-      assert.deepEqual(await page.locator(".call-root").boundingBox(), dock);
-      await title.evaluate(el => { el.style.letterSpacing = ""; });
-      await headerName.waitFor({ state: "attached" });
-      assert.deepEqual(await measure(height), expected, "return after the title shrinks");
+      const controls = page.locator(".call-panel-header-actions");
+      const before = await controls.boundingBox();
+      // Leave about 20px, well short of a complete label without wrapping.
+      const spacing = (space.gap - 20) / space.letters;
+      let phase = "pressure", initial = null, tight = null;
+      try {
+        initial = await previewSpace(page, true);
+        await title.evaluate((el, px) => { el.style.letterSpacing = px + "px"; }, spacing);
+        await pictureName.waitFor({ state: "attached" });
+        tight = await previewSpace(page);
+        assert.equal(tight.lines, 1, "single-line title under pressure");
+        assert(tight.gap > 0 && tight.gap < tight.needed, "expected insufficient room " + JSON.stringify(tight));
+        await checkClippedPreview(page);
+        assert.equal(await headerName.count(), 0);
+        assert.deepEqual(await page.locator(".call-root").boundingBox(), dock);
+        assert.deepEqual(await controls.boundingBox(), before);
+        phase = "release";
+        await title.evaluate(el => { el.style.letterSpacing = ""; });
+        await headerName.waitFor({ state: "attached" });
+        const released = await previewSpace(page, true);
+        assert.deepEqual(await measure(height), expected, "return after the title shrinks");
+        assert.deepEqual(await controls.boundingBox(), before);
+        evidence += ` pressure=${tight.gap}px, label returned after release`;
+        const widths = [initial, tight, released].map(m => m.titleBox.width);
+        evidence += ` title widths=${widths.join("/")}px released gap=${released.gap}px`;
+      } catch (error) {
+        // A stalled renderer must not hold up reporting the original failure.
+        // Only this optional read gets a short deadline.
+        const diagnostic = { phase, height, spacing, initial, tight, engine: null, viewport: null, current: "unavailable" };
+        let deadline;
+        try {
+          diagnostic.engine = page.context().browser()?.browserType().name() ?? null;
+          diagnostic.viewport = page.viewportSize();
+          diagnostic.current = await Promise.race([
+            previewSpace(page, true),
+            new Promise(resolve => { deadline = setTimeout(() => resolve("unavailable"), 250); }),
+          ]);
+        } catch { /* Keep the fields we already have. */ }
+        finally { clearTimeout(deadline); }
+        console.error("Preview caption transition", JSON.stringify(diagnostic));
+        throw error;
+      }
 
       // The placeholder can change while the dock keeps the same size.
       const fallback = page.locator(".call-video-fallback");
@@ -54,12 +827,14 @@ export async function checkPreview(page) {
       await page.locator(".call-tile-self .call-tile-name").waitFor({ state: "attached" });
       await fallback.evaluate(el => { el.hidden = true; });
       await page.locator(".call-panel-header .call-tile-name").waitFor({ state: "attached" });
+    }
+    if (space) {
       const hidden = await measure(height, true);
       assert(!hidden.visible && !hidden.moved && hidden.one, "Hide my video must retire the header caption");
       assert.deepEqual(await measure(height), expected, "restore the same caption");
     }
   }
-  return "one readable preview caption through hover, short strips, hide and restore";
+  return "preview caption, hover, hide and restore. " + evidence;
 }
 
 export async function checkFloor(page, action) {
@@ -232,12 +1007,45 @@ function waitForLayout(page) {
 
 export async function checkCallDock(page) {
   const panel = page.locator(".call-panel");
-  const leave = panel.getByRole("button", { name: /Leave/ });
+  const leave = panel.getByRole("button", { name: "Leave", exact: true });
   const grip = panel.locator(".call-resize-handle");
+  await waitForLayout(page);
+  const background = () => leave.evaluate(el => getComputedStyle(el).backgroundImage);
+  const normal = await background();
+  assert.match(normal, /gradient/);
+  await leave.hover();
+  await waitForLayout(page);
+  assert.equal(await background(), normal, "Leave must retain its distinct background on hover");
+  await page.mouse.move(0, 0);
   await waitForLayout(page);
   await leave.focus();
   await page.keyboard.press("Shift+Tab");
   await page.keyboard.press("Tab");
+  const probe = await panel.evaluateHandle(observeDock);
+  try {
+    await page.waitForFunction(p => p.ready(), probe, { polling: "raf" });
+    await clickLeaveCorner(page, panel);
+  } catch (error) {
+    const info = await probe.evaluate(p => p.diagnostic()).catch(() => "fixture unavailable");
+    throw new Error("Call dock placement and click " + JSON.stringify(info), { cause: error });
+  } finally {
+    await probe.dispose();
+  }
+
+  // The narrowest case is already at both width limits.
+  if (page.viewportSize().width === 320) return "27 hits, full Leave outline, one callback at minimum width";
+  const start = await grip.boundingBox(), width = (await panel.boundingBox()).width;
+  await page.mouse.move(start.x + start.width / 2, start.y + start.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(start.x + 31, start.y + 7);
+  await page.mouse.up();
+  await page.waitForFunction(w => document.querySelector(".call-panel").getBoundingClientRect().width > w, width);
+  assert.deepEqual(await result(page), ["Leave"]);
+  return "27 hits, full Leave outline, one callback, independent resize";
+}
+
+async function clickLeaveCorner(page, panel) {
+  assert.deepEqual(await result(page), []);
   const report = await panel.evaluate(dock => {
     const end = dock.querySelector(".call-btn-hangup");
     const handle = dock.querySelector(".call-resize-handle");
@@ -270,18 +1078,7 @@ export async function checkCallDock(page) {
   assert.equal(report.hits, 27);
   assert.deepEqual(await result(page), []);
   await page.mouse.click(report.x, report.y);
-  assert.deepEqual(await result(page), ["✖ Leave"]);
-
-  // The narrowest case is already at both width limits.
-  if (page.viewportSize().width === 320) return "27 hits, full Leave outline, one callback at minimum width";
-  const start = await grip.boundingBox(), width = (await panel.boundingBox()).width;
-  await page.mouse.move(start.x + start.width / 2, start.y + start.height / 2);
-  await page.mouse.down();
-  await page.mouse.move(start.x + 31, start.y + 7);
-  await page.mouse.up();
-  await page.waitForFunction(w => document.querySelector(".call-panel").getBoundingClientRect().width > w, width);
-  assert.deepEqual(await result(page), ["✖ Leave"]);
-  return "27 hits, full Leave outline, one callback, independent resize";
+  assert.deepEqual(await result(page), ["Leave"]);
 }
 
 export async function checkTicTacToe(page) {

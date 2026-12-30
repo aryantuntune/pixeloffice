@@ -97,7 +97,7 @@ export interface OnboardingHandle {
   /** Refit after compact controls, Team and notifications settle. */
   fit(): void;
   /** Force-start the tour (Settings "Show tour again"), ignoring the seen flag. */
-  start(): void;
+  start(launcher?: HTMLButtonElement): void;
   destroy(): void;
 }
 
@@ -140,17 +140,17 @@ export function mountOnboarding(parent: HTMLElement): OnboardingHandle {
   let pending: number | undefined;
   let stepIndex = 0;
   const doc = parent.ownerDocument;
-  let handoff: { listeners: AbortController; target?: HTMLElement } | undefined;
+  let handoff: { listeners: AbortController; target?: HTMLElement; fromSettings: boolean } | undefined;
 
   function cancelHandoff() {
     handoff?.listeners.abort();
     handoff = undefined;
   }
 
-  function pauseFocus() {
+  function pauseFocus(launcher?: HTMLButtonElement) {
     cancelHandoff();
     const listeners = new AbortController();
-    handoff = { listeners };
+    handoff = { listeners, target: launcher, fromSettings: !!launcher };
     const options = { capture: true, signal: listeners.signal };
     doc.addEventListener("pointerdown", cancelHandoff, options);
     doc.addEventListener("keydown", cancelHandoff, options);
@@ -170,11 +170,19 @@ export function mountOnboarding(parent: HTMLElement): OnboardingHandle {
     if (!handoff) return;
     const current = doc.activeElement;
     if (current !== doc.body && current !== handoff.target && !overlay.contains(current)) return cancelHandoff();
+    if (handoff.fromSettings && !overlay.hidden) {
+      cancelHandoff();
+      focusCard();
+      return;
+    }
     if (current === handoff.target && visibleAnchor(handoff.target, view)) {
       if (!overlay.hidden) cancelHandoff();
       return;
     }
-    for (const selector of [".hud-sidebar-toggle", ".hud-toggle-btn", ".hud-status-pill"]) {
+    const controls = handoff.fromSettings
+      ? [".settings-trigger:not(.hud-toggle-btn)", ".hud-toggle-btn"]
+      : [".hud-sidebar-toggle", ".hud-toggle-btn", ".hud-status-pill"];
+    for (const selector of controls) {
       const target = parent.querySelector<HTMLElement>(selector);
       if (!target || target.matches(":disabled") || !visibleAnchor(target, view)) continue;
       handoff.target = target;
@@ -193,7 +201,7 @@ export function mountOnboarding(parent: HTMLElement): OnboardingHandle {
     if (!active || destroyed) return;
     const controls = [
       ".hud-topbar", ".hud-invitation", ".hud-sidebar", ".settings-wrap", ".settings-pop",
-      ".hud-status-menu", ".hud-floor-menu", ".toast-stack", ".follow-chip", ".minimap",
+      ".hud-status-menu", ".hud-floor-menu", ".toast-stack", ".follow-chip", ".path-feedback", ".minimap",
       "#hud-bl-stack", ".hud-chat", ".hud-interact-prompt", ".admin-trigger", ".ms-trigger",
       ".compact-play-warning", ".call-panel", ".call-invitations", ".profile-card",
     ];
@@ -280,12 +288,16 @@ export function mountOnboarding(parent: HTMLElement): OnboardingHandle {
     if (e.repeat && e.key === "Enter") e.preventDefault();
   });
 
-  function begin() {
+  function begin(launcher?: HTMLButtonElement) {
     if (destroyed) return;
     window.clearTimeout(pending);
     cancelHandoff();
     active = true;
     stepIndex = 0;
+    // Closing Settings can leave focus on the hidden launcher or on the
+    // document. Only a deliberate replay that displaced it owns this move.
+    if (launcher && parent.contains(launcher) && launcher.closest("[hidden]") &&
+        (doc.activeElement === launcher || doc.activeElement === doc.body)) pauseFocus(launcher);
     renderStep();
   }
 

@@ -3,8 +3,8 @@ import {
   type Area, type BuildingJSON, type Floor, type TilePos,
 } from "@pixeloffice/shared";
 import { replaceFloor, withCollision } from "./document";
-import { contains, intersects, itemKey, itemsFor, type Box, type Item } from "./items";
-import { FloorAccess, PlacementGrid, roomSpotGrid, type Placement, type PlacementEdit, type PlacementPreview } from "./placement";
+import { contains, intersects, itemKey, itemsFor, roomSpotCheck, type Box, type Item } from "./items";
+import { FloorAccess, PlacementGrid, type Placement, type PlacementEdit, type PlacementPreview } from "./placement";
 import { checkDimensions, roomLayout, ROOMS, type RoomDetails, type RoomKind, type RoomOptions } from "./room-presets";
 
 const tile = (p: TilePos) => ({ x: p.x, y: p.y, w: 1, h: 1 });
@@ -188,21 +188,18 @@ export class RoomSpot implements Placement {
   readonly label: string;
   readonly start: TilePos;
   private readonly area: Area;
-  private readonly grid: PlacementGrid;
-  private readonly nav: FloorNavigation;
+  private readonly check: ReturnType<typeof roomSpotCheck>;
 
   constructor(readonly plan: BuildingJSON, item: Item) {
     const area = this.area = sourceArea(plan, item);
     const floor = this.floor = item.floor;
     this.label = "Add spot · " + area.name;
     this.start = { x: area.x + Math.floor(area.w / 2), y: area.y + Math.floor(area.h / 2) };
-    this.nav = new FloorNavigation(floor);
-    this.grid = roomSpotGrid(plan, floor, itemsFor(floor));
+    this.check = roomSpotCheck(plan, floor, itemsFor(floor), area);
   }
 
   preview(point: TilePos): PlacementPreview {
-    const problem = !contains(this.area, point) ? "Choose a spot inside " + this.area.name + "." :
-      this.grid.conflict(tile(point)) ?? (this.nav.canStand(point.x, point.y) ? null : "Choose a reachable spot.");
+    const problem = this.check(point);
     return { boxes: [tile(point)], artwork: [], spots: [point], problem };
   }
 
