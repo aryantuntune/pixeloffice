@@ -185,7 +185,11 @@ describe("local playback recovery", () => {
     failed.add("a");
     events.onRemoteGone("a");
     expect(first.isConnected).toBe(false);
-    expect(document.body.textContent).toContain("Lee · Disconnected");
+    const gone = document.querySelector<HTMLElement>('.call-tile[aria-label="Lee · Disconnected"]')!;
+    expect(computeAccessibleName(gone)).toBe("Lee · Disconnected");
+    expect(gone.querySelector(".call-tile-name")?.textContent).toBe("Lee");
+    expect(gone.querySelector(".call-video-fallback:not([hidden])")?.textContent).toBe("Disconnected");
+    expect(document.querySelectorAll(".call-playback-retry")).toHaveLength(1);
     expect(retry()).toBe(second);
     expect(document.activeElement).toBe(second);
     first.click();

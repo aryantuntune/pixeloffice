@@ -7,6 +7,7 @@ import "../src/ui/map-studio.css";
 import "../src/ui/call-offers.css";
 import "../src/ui/call-layout.css";
 import { mountCallLayout } from "../src/ui/call-layout";
+import { mountVideoTile } from "../src/ui/call-video";
 import { compactOffice } from "../src/office-viewport";
 import { createHud } from "../src/ui/hud";
 import { hudRows } from "../src/ui/hud-rows";
@@ -175,6 +176,51 @@ function callDock(ringing = false) {
   }
   layout.schedule();
   return () => pressed;
+}
+
+// Real tile presentation in a mixed group. No session, source or playback.
+function mixedVideoGroup() {
+  const hud = document.body.appendChild(document.createElement("div"));
+  hud.id = "hud-root";
+  const dock = document.createElement("div");
+  dock.className = "call-root";
+  dock.innerHTML = `
+    <div class="call-panel">
+      <div class="call-panel-header">Video call · 3 people</div>
+      <div class="call-tiles is-group">
+        <div class="call-tile"><video></video><span class="call-tile-name">Robin Morgan</span></div>
+        <div class="call-tile"><video></video><span class="call-tile-name">Riley</span></div>
+        <div class="call-tile call-tile-self"><video></video><span class="call-tile-name">You</span></div>
+      </div>
+      <div class="call-controls"><button class="call-btn call-btn-mic">Mute</button></div>
+    </div>`;
+  const grid = dock.querySelector<HTMLElement>(".call-tiles")!;
+  // The short office leaves 97px after the header, controls and HUD.
+  grid.style.height = innerHeight <= 360 ? "97px" : "280px";
+  const picture = (tile: HTMLElement) =>
+    mountVideoTile(tile, tile.querySelector("video")!, tile.querySelector<HTMLElement>(".call-tile-name")!);
+  const remote = picture(grid.querySelector<HTMLElement>(".call-tile")!);
+  const self = picture(grid.querySelector<HTMLElement>(".call-tile-self")!);
+  remote.update("media");
+  self.update("camera-off");
+  const inbox = document.createElement("section");
+  inbox.className = "call-invitations";
+  mountCallLayout(hud, dock, inbox).schedule();
+  return (larger = false) => {
+    remote.update("disconnected");
+    if (!larger) return;
+    self.update("starting");
+    // Two pending names leave 76px for the picture in the short office.
+    if (innerHeight <= 360) {
+      grid.style.height = "76px";
+      dock.style.setProperty("--dock-width", "442px");
+    }
+    const labels = grid.querySelectorAll<HTMLElement>(".call-tile-name, .call-video-fallback span");
+    const sizes = Array.from(labels, label => parseFloat(getComputedStyle(label).fontSize));
+    labels.forEach((label, i) => { label.style.fontSize = sizes[i] * 1.5 + "px"; });
+    // Let the new line heights reach the portrait's container query.
+    return new Promise<number>(done => requestAnimationFrame(() => requestAnimationFrame(done)));
+  };
 }
 
 // Inert one-to-one dock. Never request a video source or a session.
@@ -387,6 +433,7 @@ const result = location.hash === "#pool" ? showGame(pool())
   : location.hash === "#call-dock" ? callDock()
   : location.hash === "#compact" ? compactOfficeFixture()
   : location.hash === "#preview" ? previewCaption()
+  : location.hash === "#mixed-video" ? mixedVideoGroup()
   : location.hash === "#picture" ? floorPicture()
   : location.hash === "#ringing" ? callDock(true)
   : location.hash === "#pong" ? showGame(pong())

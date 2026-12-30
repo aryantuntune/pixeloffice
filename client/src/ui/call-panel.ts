@@ -17,6 +17,7 @@ import type {
 } from "@pixeloffice/shared";
 import { CallSession, type CallActions, type CallSnapshot } from "../rtc/call-session";
 import type { CallOffer } from "../rtc/call-offers";
+import { mountVideoTile } from "./call-video";
 import "./call-offers.css";
 import { mountCallLayout } from "./call-layout";
 import { mountPeerPlayback } from "./call-playback";
@@ -47,6 +48,7 @@ export interface CallPanelHandle extends Pick<CallSession, "snapshot" | "subscri
 
 interface PeerTile {
   tile: HTMLElement;
+  picture?: ReturnType<typeof mountVideoTile>;
   video: HTMLVideoElement;
   caption: HTMLElement;
   playback?: ReturnType<typeof mountPeerPlayback>;
@@ -73,7 +75,7 @@ export function mountCallPanel(parent: HTMLElement, deps: CallPanelDeps): CallPa
   const playback = document.createElement("div");
   playback.className = "call-playbacks";
   let localStream: MediaStream | null = null;
-  let selfVideo: HTMLVideoElement | undefined;
+  let selfTile: PeerTile | undefined;
   let dock: ReturnType<typeof createDock> | undefined;
   let destroyed = false;
   let isTheaterMode = false;
@@ -159,6 +161,7 @@ export function mountCallPanel(parent: HTMLElement, deps: CallPanelDeps): CallPa
     const entry = tiles.get(id);
     if (!entry) return;
     entry.playback?.destroy();
+    entry.picture?.destroy();
     entry.video.srcObject = null;
     entry.tile.remove();
     tiles.delete(id);
@@ -172,8 +175,11 @@ export function mountCallPanel(parent: HTMLElement, deps: CallPanelDeps): CallPa
     }
     root.replaceChildren();
     layout.schedule();
-    if (selfVideo) selfVideo.srcObject = null;
-    selfVideo = undefined;
+    if (selfTile) {
+      selfTile.picture?.destroy();
+      selfTile.video.srcObject = null;
+      selfTile = undefined;
+    }
     localStream = null;
     for (const id of tiles.keys()) removePeer(id);
   }
@@ -193,7 +199,8 @@ export function mountCallPanel(parent: HTMLElement, deps: CallPanelDeps): CallPa
     caption.className = "call-tile-name";
     caption.textContent = getPeerName(peerId);
     tile.append(video, caption);
-    return { tile, video, caption };
+    const picture = call?.kind === "video" ? mountVideoTile(tile, video, caption) : undefined;
+    return { tile, video, caption, picture };
   }
 
   function getPeerName(peerId: string): string {
@@ -385,8 +392,8 @@ export function mountCallPanel(parent: HTMLElement, deps: CallPanelDeps): CallPa
     if (preview) {
       preview.tile.classList.add("call-tile-self");
       preview.caption.textContent = "You";
-      selfVideo = preview.video;
-      selfVideo.muted = true;
+      selfTile = preview;
+      preview.video.muted = true;
       grid.appendChild(preview.tile);
     }
 
@@ -426,8 +433,11 @@ export function mountCallPanel(parent: HTMLElement, deps: CallPanelDeps): CallPa
           entry = createPeerTile(peer.sessionId);
           tiles.set(peer.sessionId, entry);
         }
-        entry.caption.textContent = manager.failedPeer(peer.sessionId) ? peer.name + " · Disconnected" : peer.name;
-        entry.playback?.rename(peer.name);
+        const name = video && !peer.name.trim() ? "Participant" : peer.name;
+        const failed = manager.failedPeer(peer.sessionId);
+        entry.caption.textContent = failed && !entry.picture ? name + " · Disconnected" : name;
+        entry.playback?.rename(name);
+        entry.picture?.update(failed ? "disconnected" : "media");
         if (entry.tile.parentElement !== grid) grid.insertBefore(entry.tile, preview?.tile ?? null);
       }
       if (selfToggle && preview) {
@@ -449,6 +459,7 @@ export function mountCallPanel(parent: HTMLElement, deps: CallPanelDeps): CallPa
       mic.title = startingMic ? "Starting microphone. Click to mute." : "";
       if (camera) {
         const startingCam = manager.wantsCamera() && !manager.isCamEnabled();
+        preview?.picture?.update(startingCam ? "starting" : manager.wantsCamera() ? "media" : "camera-off");
         camera.classList.toggle("is-off", !manager.isCamEnabled());
         camera.textContent = startingCam ? "Cancel video" : manager.isCamEnabled() ? "📹 Camera off" : "📹 Camera on";
         camera.title = startingCam ? "Starting camera. Click to cancel." : "";
