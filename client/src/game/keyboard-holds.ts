@@ -3,7 +3,7 @@ import Phaser from "phaser";
 /**
  * After a lock, blur or floor change Phaser sees a released key. The browser
  * may still be repeating the original press. Reset only that new transition
- * before the scene reads isDown or JustDown. An uninterrupted hold stays down.
+ * before the scene reads a direction or accepts an interaction. An uninterrupted hold stays down.
  */
 function requireFreshPress(key: Phaser.Input.Keyboard.Key, event: KeyboardEvent): void {
   if (event.repeat && key.repeats === 1) key.reset();

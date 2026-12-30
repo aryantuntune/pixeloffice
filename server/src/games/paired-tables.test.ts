@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { PONG_WIN_SCORE, type ActiveGame, type GamePlayer, type PongState } from "@pixeloffice/shared";
+import { PONG_COURT_H, PONG_COURT_W, PONG_WIN_SCORE, type ActiveGame, type GamePlayer, type PongState } from "@pixeloffice/shared";
 import { OfficeTableGames, type PairedStation, type PairedTables } from "./paired-tables";
 
 const service = new OfficeTableGames();
@@ -141,6 +141,63 @@ describe("board outcomes", () => {
 });
 
 describe("court simulation", () => {
+  it("holds only the opening ball at center while both players can position their paddles", () => {
+    const t = service.create();
+    const game = start(t, pong);
+    const state = () => game.state as PongState;
+    const center = { ballX: PONG_COURT_W / 2, ballY: PONG_COURT_H / 2 };
+    expect(game).toMatchObject({ status: "playing", score1: 0, score2: 0, state: { ...center, serveIn: 1500 } });
+    const opening = state();
+    expect(opening.ballVelX).toBeGreaterThan(0);
+    const input = (who: string, dir: string) => t.input(who, { gameId: game.id, turnId: game.turnId, input: { dir } });
+    expect(input("a", "up")).toEqual({});
+    expect(input("b", "down")).toEqual({});
+
+    // Stop just before the boundary using ordinary 16 ms patches.
+    for (let ms = 16; ms <= 1488; ms += 16) {
+      if (!t.tick(1000 + ms).length) continue;
+      expect(state()).toMatchObject({ ...center, serveIn: 1500 - ms });
+      expect(game.score1 + game.score2).toBe(0);
+      if (ms === 32) {
+        expect(state().paddle1Y).toBeLessThan(opening.paddle1Y);
+        expect(state().paddle2Y).toBeGreaterThan(opening.paddle2Y);
+        expect(input("a", "stop")).toEqual({});
+        expect(input("b", "stop")).toEqual({});
+      }
+    }
+    t.tick(2504);
+    expect(state()).toMatchObject({ ...center, serveIn: 0 });
+    t.tick(2536);
+    expect(state().ballX).toBeGreaterThan(center.ballX);
+    expect(state().ballVelX).toBe(opening.ballVelX);
+    expect(state().ballVelY).toBe(opening.ballVelY);
+    for (let ms = 2552; ms < 30000 && !game.score1 && !game.score2; ms += 16) t.tick(ms);
+    expect(game.score1 + game.score2).toBe(1);
+    expect(state()).toMatchObject({ ...center, serveIn: 700 });
+    expect(Math.sign(state().ballVelX!)).toBe(game.score1 ? 1 : -1);
+  });
+
+  it("gives a replacement pair its own full opening without resetting a neighboring court", () => {
+    const t = service.create();
+    const first = start(t, pong);
+    const neighbor = start(t, { ...pong, id: "second" }, "c", "d");
+    const turnId = first.turnId;
+    expect(t.input("a", { gameId: pong.id, turnId, input: { dir: "down" } })).toEqual({});
+    for (let ms = 16; ms <= 960; ms += 16) t.tick(1000 + ms);
+    expect(first.state).toMatchObject({ serveIn: 540 });
+    t.leave("b", pong.id);
+    expect(first.state).toBeNull();
+    const next = t.join(pong, player("e"), at(1960))!.game;
+    expect(next.turnId).not.toBe(turnId);
+    expect(t.input("a", { gameId: pong.id, turnId, input: { dir: "up" } })).toBeNull();
+    expect(next.state).toMatchObject({ serveIn: 1500 });
+    const initial = next.state as PongState;
+    for (let ms = 16; ms <= 640; ms += 16) t.tick(1960 + ms);
+    expect(next.state).toEqual({ ...initial, serveIn: 860 });
+    expect(neighbor.state).toMatchObject({ serveIn: 0 });
+    expect((neighbor.state as PongState).ballX).toBeGreaterThan(PONG_COURT_W / 2);
+  });
+
   it("seeds serves with wall time independently of elapsed origin, including replacement", () => {
     const match = (origin: number, wallMs: number) => {
       const t = service.create();

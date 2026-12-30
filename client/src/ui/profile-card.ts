@@ -2,7 +2,7 @@
 // Profile card. A small, dismissable card that shows a single player's identity
 // and live presence: avatar color swatch, name (+"·bot" for NPCs), department
 // chip, presence dot + label + source ("In Meeting · calendar"), current area,
-// and a "👋 Wave" button that sends the WAVE emote FROM YOU (your own emote —
+// and a "Wave to this floor" button that sends the WAVE emote FROM YOU (your own emote —
 // kept enabled even when viewing an NPC, since waving is your action).
 //
 // The card reads the latest visible roster entry on every store update.
@@ -16,7 +16,9 @@ import {
   type RtcCallKind,
 } from "@pixeloffice/shared";
 import type { Store } from "./state";
-import type { CallSnapshot } from "../rtc/call-session";
+import type { CallSnapshot, IncomingWatch } from "../rtc/call-session";
+import { preventHeldReaction } from "./emote-bar";
+import { emoteIcon } from "./emote-icon";
 import { areaNameFor } from "../floor-display";
 
 // Avatar swatch colors — mirror the in-game palette order (AVATAR_IDS) so the
@@ -50,6 +52,7 @@ export interface ProfileCardCallbacks {
   onCall?(sessionId: string, kind: RtcCallKind, shown: CallSnapshot): boolean;
   onOpenChange?(open: boolean): void;
   callSnapshot?(): CallSnapshot;
+  watchIncoming?(sessionId: string, changed: () => void): IncomingWatch;
   isNpcHidden(): boolean;
 }
 
@@ -61,6 +64,20 @@ export interface ProfileCardHandle {
 }
 
 let nextReasonId = 0;
+
+function areaPin(): SVGSVGElement {
+  const ns = "http://www.w3.org/2000/svg";
+  const icon = document.createElementNS(ns, "svg");
+  icon.classList.add("profile-area-icon");
+  icon.setAttribute("viewBox", "0 0 16 16");
+  icon.setAttribute("aria-hidden", "true");
+  icon.setAttribute("focusable", "false");
+  const pin = icon.appendChild(document.createElementNS(ns, "path"));
+  pin.setAttribute("fill", "currentColor");
+  pin.setAttribute("fill-rule", "evenodd");
+  pin.setAttribute("d", "M5 1h6v1h2v2h1v5h-1v2h-2v2H9v2H7v-2H5v-2H3V9H2V4h1V2h2zM6 4v4h4V4z");
+  return icon;
+}
 
 export function mountProfileCard(parent: HTMLElement, store: Store, cb: ProfileCardCallbacks): ProfileCardHandle {
   const card = document.createElement("div");
@@ -98,11 +115,16 @@ export function mountProfileCard(parent: HTMLElement, store: Store, cb: ProfileC
   const dot = node("span", "presence-dot", presence);
   const label = node("span", "profile-presence-label", presence);
   const area = node("div", "profile-row profile-area", card);
-  node("span", "profile-area-icon", area).textContent = "📍";
+  area.append(areaPin());
   const room = node("span", "profile-area-name", area);
+  const hint = node("div", "profile-incoming", card);
+  hint.setAttribute("role", "status");
+  hint.tabIndex = -1;
+  hint.hidden = true;
   const calls = node("div", "profile-call-btns", card);
   const reason = node("div", "profile-call-reason", card);
   reason.id = "profile-call-reason-" + ++nextReasonId;
+  hint.id = reason.id + "-incoming";
   reason.setAttribute("role", "status");
   reason.tabIndex = -1;
   reason.hidden = true;
@@ -110,7 +132,8 @@ export function mountProfileCard(parent: HTMLElement, store: Store, cb: ProfileC
   const owner = parent.classList.contains("call-surfaces") ? parent : card;
   const hud = parent.closest<HTMLElement>("#hud-root") ?? parent;
   let destroyed = false;
-  type Choice = { id: string; shown: CallSnapshot; status: string };
+  let incoming: IncomingWatch | undefined;
+  type Choice = { id: string; shown: CallSnapshot; status: string; kinds: IncomingWatch["kinds"] };
   let rendered: Choice | undefined;
   name.setAttribute("role", "heading");
   name.setAttribute("aria-level", "2");
@@ -128,6 +151,7 @@ export function mountProfileCard(parent: HTMLElement, store: Store, cb: ProfileC
     btn.type = "button";
     btn.disabled = !reason.hidden;
     if (btn.disabled) btn.setAttribute("aria-describedby", reason.id);
+    else if (view.kinds) btn.setAttribute("aria-describedby", hint.id);
     text(btn, label);
     btn.onclick = () => {
       const { id, shown } = view;
@@ -143,15 +167,21 @@ export function mountProfileCard(parent: HTMLElement, store: Store, cb: ProfileC
 
   function choices(id: string, hidden: boolean) {
     const shown = cb.callSnapshot?.();
-    const hadFocus = calls.contains(document.activeElement) || document.activeElement === reason;
+    const hadFocus = calls.contains(document.activeElement) ||
+      document.activeElement === reason || document.activeElement === hint;
     calls.hidden = hidden || !shown || !cb.onCall;
     if (!shown || calls.hidden) {
       clearCalls();
       if (hadFocus) name.focus();
       return;
     }
-    if (rendered?.id === id && rendered.shown === shown) return;
+    if (rendered?.id !== id) {
+      incoming?.destroy();
+      incoming = cb.watchIncoming?.(id, render);
+    }
     const current = shown.current;
+    const kinds = !current && shown.available && !shown.waiting ? incoming?.kinds : undefined;
+    if (rendered?.id === id && rendered.shown === shown && rendered.kinds === kinds) return;
     const status = current?.participants.some(p => p.sessionId === id) ? "Already in this call" :
       current?.pending.some(p => p.sessionId === id) ? "Invitation pending" : "";
     const previous = rendered?.shown.current;
@@ -163,13 +193,17 @@ export function mountProfileCard(parent: HTMLElement, store: Store, cb: ProfileC
           const next = current.participants[i];
           return p.sessionId === next.sessionId && p.membership === next.membership;
         }));
-    if (rendered?.id === id && rendered.status === status && rendered.shown.available === shown.available &&
+    if (rendered?.id === id && rendered.kinds === kinds && rendered.status === status &&
+        rendered.shown.available === shown.available &&
         rendered.shown.waiting === shown.waiting && sameListeners && previous?.callId === current?.callId &&
         previous?.membership === current?.membership && previous?.kind === current?.kind) {
       rendered.shown = shown;
       return;
     }
-    const view = rendered = { id, shown, status };
+    const view = rendered = { id, shown, status, kinds };
+    hint.hidden = !kinds;
+    const media = kinds === "both" ? "voice and video calls" : kinds === "audio" ? "voice call" : "video call";
+    text(hint, kinds ? "Incoming " + media + ". Answer in the call panel." : "");
     const message = status ? "" : !shown.available ? "This session doesn’t support calls."
       : shown.waiting ? "Waiting for the office to confirm your request." : "";
     reason.hidden = !message;
@@ -186,22 +220,30 @@ export function mountProfileCard(parent: HTMLElement, store: Store, cb: ProfileC
     } else if (current) {
       action(view, current.kind, current.kind === "audio" ? "Invite to voice call" : "Invite to video call");
     } else {
-      action(view, "audio", "🎤 Voice");
-      action(view, "video", "📹 Video");
+      if (kinds) neutral = hint;
+      action(view, "audio", kinds ? "Start separate voice call" : "Voice");
+      action(view, "video", kinds ? "Start separate video call" : "Video");
     }
-    if (hadFocus && (document.activeElement === document.body || document.activeElement === reason)) neutral.focus();
+    if (hadFocus && (document.activeElement === document.body ||
+        document.activeElement === reason || document.activeElement === hint)) neutral.focus();
   }
   const wave = node("button", "profile-wave-btn", card);
   wave.type = "button";
-  wave.textContent = "👋 Wave";
+  wave.append(emoteIcon("WAVE"), "Wave to this floor");
+  wave.onkeydown = preventHeldReaction;
   wave.onclick = () => {
-    if (selected && visiblePlayer(selected)) cb.onWave();
+    if (destroyed || !selected || !wave.isConnected || wave.closest("[hidden], [inert], .hud-hidden")) return;
+    if (visiblePlayer(selected)) cb.onWave();
     close();
   };
 
   function clearCalls(): void {
     if (!rendered) return;
     rendered = undefined;
+    incoming?.destroy();
+    incoming = undefined;
+    hint.hidden = true;
+    text(hint, "");
     calls.replaceChildren();
     reason.hidden = true;
     text(reason, "");
@@ -214,10 +256,20 @@ export function mountProfileCard(parent: HTMLElement, store: Store, cb: ProfileC
     return style.visibility !== "hidden" && style.display !== "none";
   }
 
+  // Holding Enter on Wave can continue on the button that regains focus.
+  // Guard only that return target and only while it keeps focus.
+  let waveReturn: HTMLElement | undefined;
+  function clearWaveReturn(): void {
+    waveReturn?.removeEventListener("keydown", preventHeldReaction);
+    waveReturn?.removeEventListener("blur", clearWaveReturn);
+    waveReturn = undefined;
+  }
+
   // Explicit dismissal ends the whole interaction. A roster or floor change
   // retires only the card: Mute and the incoming choices can still be live.
   function close(restoreFrom: HTMLElement | null = owner): void {
     if (!selected) return;
+    const fromWave = document.activeElement === wave;
     const focused = restoreFrom && (restoreFrom.contains(document.activeElement) || document.activeElement === document.body);
     const origin = hud.querySelector<HTMLElement>('.roster-row[data-session="' + CSS.escape(selected) + '"] .roster-info-btn');
     selected = null;
@@ -236,6 +288,12 @@ export function mountProfileCard(parent: HTMLElement, store: Store, cb: ProfileC
       const destination = canFocus(origin) ? origin : canFocus(fallback) ? fallback :
         hud.querySelector<HTMLElement>(".hud-status-pill");
       destination?.focus({ preventScroll: true });
+      if (fromWave && destination && document.activeElement === destination && !destroyed) {
+        clearWaveReturn();
+        waveReturn = destination;
+        destination.addEventListener("keydown", preventHeldReaction);
+        destination.addEventListener("blur", clearWaveReturn);
+      }
     }
     cb.onOpenChange?.(false);
   }
@@ -315,6 +373,7 @@ export function mountProfileCard(parent: HTMLElement, store: Store, cb: ProfileC
     close: () => close(card),
     destroy() {
       destroyed = true;
+      clearWaveReturn();
       close(null);
       card.remove();
     },

@@ -80,6 +80,30 @@ function walkSurface(texture: () => HTMLCanvasElement | null = () => null) {
   return { view, canvas, controls, render, resize: () => resize(), paint: () => paint(0), ctx };
 }
 
+it("draws the optional room guide as one fitted run with no canvas width override", () => {
+  const { view, canvas, controls, paint, ctx } = walkSurface();
+  controls.length = 0;
+  const floor = blankOffice("test", "Office", { name: "Lobby", width: 48, height: 34 }).floors[0];
+  const name = "Product Engineering and Customer Success";
+  floor.areas.push({ type: "MEETING_ROOM", name, x: 1, y: 2, w: 6, h: 7 });
+  Object.assign(canvas, { clientWidth: 420, clientHeight: 303 }); // Fit is 8px per tile.
+  const strokeText = vi.fn(), fillText = vi.fn();
+  const measureText = vi.fn((s: string) => ({
+    width: s.length * 7, actualBoundingBoxLeft: s.length * 3.5, actualBoundingBoxRight: s.length * 3.5,
+    actualBoundingBoxAscent: 8, actualBoundingBoxDescent: 2,
+  }));
+  Object.assign(ctx, { strokeText, fillText, measureText });
+  view.setFloor(floor);
+  paint();
+  expect(measureText).not.toHaveBeenCalled();
+  view.refresh({ guides: new Set(["rooms"]) });
+  paint();
+  expect(strokeText.mock.calls).toEqual([["Produ…", 32, 28]]);
+  expect(fillText.mock.calls).toEqual(strokeText.mock.calls);
+  expect(floor.areas[0].name).toBe(name);
+  view.destroy();
+});
+
 it("only consumes wheel events with vertical motion and zooms about the local pointer", () => {
   const { view } = walkSurface();
   const canvas = view.canvas;

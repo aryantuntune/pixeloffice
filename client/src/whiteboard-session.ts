@@ -1,11 +1,12 @@
 import {
-  BOARD_LIMITS, BOARD_TIMING, BoardDataError, MAX_BOARD_CHUNKS, boardCursor, boardId, readBoardUpdate,
+  BOARD_LIMITS, BOARD_TIMING, BoardDataError, MAX_BOARD_CHUNKS, boardCursor, boardId, isLiveBoardImage, readBoardUpdate,
   type BoardRecord, type Department, type WhiteboardAckS2C, type WhiteboardClearC2S, type WhiteboardClearS2C,
   type WhiteboardCloseC2S, type WhiteboardConfirmC2S, type WhiteboardCursor, type WhiteboardElement,
   type WhiteboardOpenC2S, type WhiteboardReadyS2C, type WhiteboardRejectedS2C, type WhiteboardStateChunkS2C,
   type WhiteboardUpdateC2S, type WhiteboardUpdateS2C,
 } from "@pixeloffice/shared";
 import { WhiteboardDrawing } from "./whiteboard-drawing";
+import type { LayerMove } from "./whiteboard-layers";
 
 export interface BoardTransport {
   open(request: WhiteboardOpenC2S): void;
@@ -19,12 +20,16 @@ interface BoardEditor {
   updateScene(elements: WhiteboardElement[]): void;
   destroy(): void;
 }
-type EditorFactory = (initial: WhiteboardElement[], change: (elements: WhiteboardElement[]) => void) => BoardEditor;
+export type BoardNotice = "image" | "import" | "size" | "changed";
+type EditorFactory = (initial: WhiteboardElement[], change: (elements: WhiteboardElement[], move?: LayerMove) => void,
+  refuse: (reason: BoardNotice) => void) => BoardEditor;
 export type BoardProblem = WhiteboardRejectedS2C["reason"] | "timeout" | "load" | "upgrade";
 type Phase = "loading" | "editing" | "clearing" | "closing" | "failed" | "closed";
 export interface BoardView {
   load(): Promise<EditorFactory>;
   show(phase: Phase, problem?: BoardProblem): void;
+  layerBlocked?(multiple: boolean): void;
+  sharing?(notice?: BoardNotice): void;
 }
 type Timer = ReturnType<typeof setTimeout>;
 type Operation = { action: "update"; elements: WhiteboardElement[] } | { action: "clear" };
@@ -58,6 +63,7 @@ export class WhiteboardSession {
 
   get failed() { return this.phase === "failed"; }
   get hasLocalEdits() { return this.drawing.dirty || this.sent?.action === "update"; }
+  get hasImages() { return this.drawing.hasImages; }
 
   private address() { return { board: this.board, attemptId: this.attemptId }; }
   private cursor() { return { ...this.address(), epoch: this.epoch, revision: this.revision }; }
@@ -121,14 +127,33 @@ export class WhiteboardSession {
     if (!this.baseline || !this.factory || this.phase !== "loading") return;
     const drawing = this.drawing;
     const startingRevision = this.revision;
+    const current = () => this.phase === "editing" && this.drawing === drawing;
+    const refuse = (notice: BoardNotice) => { if (current()) this.view.sharing?.(notice); };
+    let restoring = false;
     try {
-      const editor = this.editor = this.factory(drawing.visible(), elements => {
-        if (this.phase !== "editing" || this.drawing !== drawing) return;
+      const editor = this.editor = this.factory(drawing.visible(), (elements, move) => {
+        if (!current()) return;
         try {
-          drawing.local(elements);
+          const result = drawing.local(elements, move);
+          if (result === "unsupported") {
+            // An unexpected SDK change bypassed the ordinary input guards.
+            // Restore the optimistic diagram once, never an older snapshot.
+            if (!restoring) {
+              restoring = true;
+              refuse("image");
+              this.editor?.updateScene(drawing.visible());
+            }
+            return;
+          }
+          restoring = false;
+          if (result === "changed") this.view.sharing?.();
+          if (result === "blocked") {
+            this.editor?.updateScene(drawing.visible());
+            this.view.layerBlocked?.((move?.moved.size ?? 0) > 1);
+          }
           this.schedule(150);
         } catch (error) { this.dataError(error); }
-      });
+      }, refuse);
       void editor.ready.then(() => {
         if (!this.subscribed || this.editor !== editor) return;
         // The editor's asynchronous initial scene may supersede an earlier
@@ -183,9 +208,11 @@ export class WhiteboardSession {
     // A Clear must not cover changes that arrived while flushing earlier work.
     if (this.phase === "clearing") return this.fail("resync");
     try {
+      const hadImages = this.hasImages;
       if (this.drawing.remote(message.elements) && (this.phase !== "loading" || this.awaitingReady)) {
         this.editor?.updateScene(this.drawing.visible());
       }
+      if (hadImages !== this.hasImages) this.view.sharing?.();
       this.revision++;
     } catch (error) { this.dataError(error); }
   }
@@ -203,8 +230,8 @@ export class WhiteboardSession {
     this.epoch++;
     this.revision++;
     this.phase = "loading";
-    this.view.show(this.phase);
     this.drawing = new WhiteboardDrawing();
+    this.view.show(this.phase);
     this.editor?.destroy();
     this.editor = undefined;
     // Never extend the deadline of a provisional subscription.
@@ -267,7 +294,9 @@ export class WhiteboardSession {
       return;
     }
     try {
+      const hadImages = this.hasImages;
       if (this.drawing.reconcile(this.sent.elements, message.elements)) this.editor?.updateScene(this.drawing.visible());
+      if (hadImages !== this.hasImages) this.view.sharing?.();
     } catch (error) { return this.dataError(error); }
     this.revision = message.revision;
     this.sent = undefined;
@@ -306,8 +335,8 @@ export class WhiteboardSession {
   }
 
   exportScene() {
-    return JSON.stringify({ type: "excalidraw", version: 2, source: "PixelOffice", elements: this.drawing.visible(),
-      appState: {}, files: {} });
+    const elements = this.drawing.visible().filter(element => !isLiveBoardImage(element));
+    return JSON.stringify({ type: "excalidraw", version: 2, source: "PixelOffice", elements, appState: {}, files: {} });
   }
 
   close(force = false): boolean {

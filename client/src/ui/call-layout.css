@@ -50,7 +50,7 @@
 }
 .call-surfaces .profile-close { min-width: 36px; min-height: 36px; }
 .call-surfaces .profile-wave-btn { min-height: 42px; line-height: 1.3; }
-.call-surfaces .profile-call-btn:enabled {
+.call-surfaces .profile-wave-btn:enabled {
   background: linear-gradient(180deg, #2b66c6, #2459b0);
 }
 /* The waiting explanation sits between the call choices and Wave.
@@ -62,6 +62,16 @@
 }
 .call-surfaces .profile-call-btns { flex-wrap: wrap; }
 .call-surfaces .profile-call-btn { flex: 1 1 90px; }
+.profile-incoming {
+  margin-top: 10px;
+  color: #bdebd6;
+  font-size: 13px;
+  line-height: 1.4;
+}
+.call-surfaces .profile-incoming:not([hidden]) + .profile-call-btns .profile-call-btn {
+  flex-basis: 100%;
+  white-space: normal;
+}
 .profile-call-status {
   width: 100%;
   padding: 10px 6px;
@@ -124,6 +134,83 @@
 .call-surfaces .call-controls { position: sticky; bottom: 0; }
 .call-surfaces .call-btn { min-width: 0; overflow-wrap: anywhere; }
 
+/* Keep a polite status mounted per remote source. Only a failed or
+   retrying player needs visible space, even when its video is hidden. */
+.call-playbacks:not(:has(button)), .call-playback:not(:has(button)),
+.playback-strip .call-playback [role="status"] {
+  position: absolute;
+  inset: 0 auto auto 0;
+  white-space: nowrap;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+.call-playbacks:has(button) {
+  position: relative;
+  flex: none;
+  max-height: 120px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scroll-padding-block: 4px;
+}
+.call-playback:has(button) {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 6px 8px;
+  background: #342c26;
+  color: #ffdfb1;
+  border-radius: var(--r-sm);
+  font-size: 12px;
+  line-height: 1.35;
+}
+.call-playback:has(button) ~ .call-playback:has(button) { margin-top: 4px; }
+.call-playback [role="status"] { min-width: 0; overflow-wrap: anywhere; }
+.call-playback strong {
+  display: block;
+  color: #fff;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.call-playback .call-playback-retry {
+  flex: none;
+  width: 112px;
+  padding: 6px;
+  min-height: 42px;
+  color: #2f2418;
+  background: #ffce89;
+  font-size: 12px;
+  line-height: 1.2;
+}
+.call-playback .call-playback-retry:hover { background: #ffdfa8; }
+.call-playback .call-playback-retry[aria-disabled] {
+  background: #e1cbae;
+  cursor: progress;
+  transform: none;
+}
+.call-playback .call-playback-retry[tabindex="-1"] {
+  background: #b5e5ce;
+  cursor: default;
+}
+.call-surfaces:not(.playback-strip) .call-playback-retry[aria-disabled] {
+  width: 42px;
+  padding: 0;
+}
+/* The status and accessible name remain readable at any text size. A
+   minimum font size must not reveal a second label beside the icon. */
+.call-surfaces:not(.playback-strip) .call-playback-retry[aria-disabled] > span {
+  display: none;
+}
+.call-surfaces:not(.playback-strip) .call-playback-retry[aria-disabled]::before {
+  content: "…";
+  font-size: 18px;
+}
+.call-surfaces:not(.playback-strip) .call-playback-retry[tabindex="-1"]::before { content: "✓"; }
+.call-surfaces .call-playback-retry:focus-visible { outline-offset: 2px; }
+
 /* A single expand button still owns theater mode. The count is plain text. */
 .call-ringing-count, .call-ringing-cue { display: none; }
 .call-panel-header:has(.call-ringing-count:not(:empty)) .call-panel-header-left {
@@ -154,6 +241,12 @@
 .call-panel-header:is([data-ringing="summary"], [data-ringing="count"]) .call-ringing-count:not(.is-short),
 .call-panel-header:is([data-ringing="short"], [data-ringing="cue"]) .call-ringing-count.is-short {
   display: block;
+}
+.call-panel-tool-btn { padding: 0; }
+.call-panel-tool-btn svg {
+  width: 18px;
+  height: 18px;
+  pointer-events: none;
 }
 .call-panel-header[data-ringing]:not([data-ringing="list"]) .call-panel-tool-btn:last-child {
   flex-direction: column;
@@ -300,6 +393,50 @@
   font-size: 12px;
   padding: 2px;
 }
+
+/* Keep the same button in reach in a single-row safety strip. The
+   full status remains exposed to assistive technology. */
+.call-surfaces.playback-strip .call-panel {
+  display: grid;
+  grid-auto-columns: minmax(0, 1fr);
+  grid-auto-flow: column;
+  align-items: center;
+  gap: 3px;
+}
+.call-surfaces.playback-strip .call-controls { display: contents; }
+.call-surfaces.playback-strip .call-playbacks:has(button) {
+  min-height: 0;
+  max-height: 42px;
+  scroll-padding: 0;
+  scroll-snap-type: y mandatory;
+}
+.playback-strip .call-playback:has(button) {
+  height: 42px;
+  padding: 0;
+  scroll-snap-align: start;
+}
+.call-surfaces.playback-strip .call-panel .call-btn {
+  width: 100%;
+  min-height: 42px;
+  padding: 1px;
+  font-size: 12px;
+  line-height: 1.05;
+  margin: 0;
+  white-space: normal;
+}
+.playback-strip .call-playback-retry::after {
+  content: attr(data-peer);
+  display: block;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.call-surfaces.narrow-strip.playback-strip .call-panel {
+  grid-template-columns: repeat(2, minmax(0,1fr));
+  grid-auto-flow: row;
+  gap: 2px;
+}
+.call-surfaces.narrow-strip.playback-strip .call-btn-hangup:nth-child(3) { grid-column: auto; }
 
 /* The visible height can be much smaller than the layout viewport with
    safe insets or the keyboard open. Keep a whole incoming choice visible. */

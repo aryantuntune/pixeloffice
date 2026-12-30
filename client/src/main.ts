@@ -79,28 +79,30 @@ import { mountOfficeChat } from "./ui/office-chat";
 import { mountAttendance } from "./ui/attendance";
 import { mountCalendarConnect } from "./ui/calendar-connect";
 import { integrationPolicy, linkedHrForOfficeLogout, OfficeIntegrationWidgets } from "./integrations/office-integrations";
+import { showEmoteFeedback } from "./emote-feedback";
 import { mountEmoteBar, type EmoteBarHandle } from "./ui/emote-bar";
 import { mountProfileCard, type ProfileCardHandle } from "./ui/profile-card";
 import { mountMinimap, type MinimapHandle } from "./ui/minimap";
-import { mountSettings, readHideNpcs, type SettingsHandle } from "./ui/settings";
+import { mountSettings, type SettingsHandle } from "./ui/settings";
 import { mountOnboarding, type OnboardingHandle } from "./ui/onboarding";
 import { OfficeInputLocks } from "./input-locks";
 import { mountCompactViewport } from "./ui/compact-viewport";
 import { createMapStudio } from "./ui/map-studio";
 import { StudioSession } from "./studio/session";
+import { exportFeedback } from "./studio/map-download";
 import { mountCallPanel, type CallPanelHandle } from "./ui/call-panel";
 import { mountWhiteboard, type WhiteboardHandle } from "./ui/whiteboard";
 
 export function bootOffice(): void {
-  if (typeof Notification !== "undefined" && Notification.permission === "default") {
-    void Notification.requestPermission();
-  }
   document.body.classList.remove("public-route");
   document.body.classList.add("office-route");
 
 const gameRoot = document.getElementById("game-root")!;
 const hudRoot = document.getElementById("hud-root")!;
 const loginRoot = document.getElementById("login-root")!;
+// Persistent settings and tour controls must not receive keyboard focus
+// behind sign-in or the update screen. Only a fresh welcome releases them.
+hudRoot.inert = true;
 
 // Bottom-left widget stack. The calendar-connect + attendance cards are
 // independently mounted (and self-hide when their integration is absent), but
@@ -159,6 +161,9 @@ let emoteBar: EmoteBarHandle | null = null;
 let profileCard: ProfileCardHandle | null = null;
 let minimap: MinimapHandle | null = null;
 let settings: SettingsHandle | null = null;
+// The mounted Settings outlive individual welcomes, including when a write
+// failed and the last saved value is still the opposite of the user's choice.
+const isNpcHidden = () => settings?.values().hideNpcs ?? false;
 const floorSync = new FloorSyncController({
   send: payload => activeConn?.send(C2S.SET_LOCATION_SYNC, payload),
   render: view => settings?.renderFloorSync(view),
@@ -200,7 +205,13 @@ const profileEditor = new ProfileEditor(
 const followChip = document.createElement("div");
 followChip.className = "follow-chip";
 followChip.hidden = true;
-hudRoot.appendChild(followChip);
+// Keep a live region mounted. A blocked turn must never evict a meeting
+// notice, move focus, or leave an entry in the office updates list.
+const pathStatus = document.createElement("div");
+pathStatus.className = "path-feedback";
+pathStatus.setAttribute("role", "status");
+pathStatus.setAttribute("aria-atomic", "true");
+hudRoot.append(followChip, pathStatus);
 let following: string | null = null;
 
 function clearFollowChip(): void {
@@ -212,45 +223,19 @@ function clearFollowChip(): void {
 function renderFollowChip(): void {
   if (!following || !store) return;
   const p = store.get().players.get(following);
-  if (!p || !onFloor(store.get().floor, p) || (p.isNpc && readHideNpcs())) return clearFollowChip();
+  if (!p || !onFloor(store.get().floor, p) || (p.isNpc && isNpcHidden())) return clearFollowChip();
   const label = "Viewing → " + (p.sessionId === selfId ? "you" : p.name);
   if (followChip.textContent !== label) followChip.textContent = label;
   followChip.hidden = false;
 }
 
-/** True when a modal/popover/typed field would swallow a 1-4 keypress. */
-function emoteKeysBlocked(): boolean {
-  if (inputLocks.locked) return true;
-  const ae = document.activeElement as HTMLElement | null;
-  if (ae && (ae.tagName === "INPUT" || ae.tagName === "TEXTAREA" || ae.isContentEditable)) {
-    return true;
-  }
-  // Also check overlays that do not use input locks.
-  return !!document.querySelector(
-    ".settings-pop:not([hidden]), .profile-card:not([hidden]), .onboard-overlay:not([hidden])",
-  );
-}
-
-// Global keys-1-4 → emote. Registered ONCE (module scope); defers to the live
-// emoteBar handle and the focus/modal guard above so it never fires while typing.
-let blockedEmoteRepeats = new Set<string>();
-window.addEventListener("keydown", (e) => {
-  if (e.key < "1" || e.key > "4") return;
-  if (e.ctrlKey || e.metaKey || e.altKey) return;
-  if (!emoteBar || emoteKeysBlocked()) return;
-  // A fresh digit must not re-enable a different one held across Find.
-  if (e.repeat && blockedEmoteRepeats.has(e.key)) return;
-  blockedEmoteRepeats.delete(e.key);
-  emoteBar.triggerIndex(Number(e.key) - 1);
-});
-
 async function start(opts: JoinSubmission): Promise<void> {
-  // A relogin (after going offline) builds a fresh Connection; close the old one
-  // so its retained handlers/room/client do not linger across cycles.
+  // Only finish() may return to sign-in. A duplicate submission cannot
+  // replace a pending matchmaking request that has no cancellation handle.
+  if (activeConn) return;
   floorSync.reset();
-  const previous = activeConn;
-  activeConn = null;
-  previous?.close();
+  toasts.clearOfficeUpdates();
+  settings?.desktopPopups.disconnect();
   chat.clear();
   integrationWidgets.dispose();
   const conn = new Connection();
@@ -265,12 +250,32 @@ async function start(opts: JoinSubmission): Promise<void> {
     chat.clear();
     floorSync.reset(false);
     teardown();
+    hudRoot.inert = true;
     login.recover(reason, opts.token, linkedHr);
   }
 
   conn.onState(state => {
     if (conn !== activeConn) return;
-    if (state === "offline") return finish(conn.sessionExpired ? "expired" : conn.authRejected ? "rejected" : "interrupted");
+    if (state === "offline") {
+      if (conn.updateRequired) return finish("incompatible");
+      return finish(conn.sessionExpired ? "expired" : conn.authRejected ? "rejected" : "interrupted");
+    }
+    if (state === "stalled") {
+      const current = () => activeConn === conn && conn.connectionState === "stalled";
+      const reload = () => { if (current()) location.reload(); };
+      const draft = studio.current;
+      login.setJoinDelay(reload);
+      chat.setJoinDelay(reload, draft?.dirty ? () => {
+        if (!current() || draft !== studio.current) return "";
+        const result = draft.exportCopy();
+        return result === "preparation-failed" ? "Couldn’t prepare the map. Try again." : exportFeedback[result];
+      } : undefined);
+      return;
+    }
+    if (state !== "connecting") {
+      login.setJoinDelay();
+      chat.setJoinDelay();
+    }
     if (state === "reconnecting") {
       // No previous presence, actions or game input while waiting for a fresh
       // office. Keep only the local draft and the suspended Studio workspace.
@@ -362,6 +367,8 @@ async function boot(
     toast: (m) => toasts.show(m, "info"),
   });
 
+  const ownsHud = () => activeConn === conn && store === localStore &&
+    conn.connectionState === "online" && conn.sessionId === welcome.self.sessionId;
   // Boot the Phaser game (it owns/controls the local avatar).
   const localGame: OfficeGameHandle = await createOfficeGame({
     parent: gameRoot,
@@ -369,8 +376,7 @@ async function boot(
     floor: initial ?? undefined,
     waitForFloor: !initial,
     onLocalMove: (x, y, dir, moving) => {
-      if (store !== localStore || activeConn !== conn || conn.connectionState !== "online" ||
-          conn.sessionId !== selfId) return;
+      if (!ownsHud()) return;
       const step = localStep(localStore, { x, y, dir, moving });
       if (!step) return;
       conn.send(C2S.MOVE, step);
@@ -382,6 +388,9 @@ async function boot(
         clearFollowChip();
         onboarding?.notifyMoved();
       }
+    },
+    onPathOccupied: active => {
+      if (ownsHud()) pathStatus.textContent = active ? "Path occupied." : "";
     },
     onInteractPrompt: (prompt, gameId) => localStore.setInteractPrompt(prompt, gameId),
     onGameInteract: (gameId) => {
@@ -446,6 +455,16 @@ async function boot(
   }
 
   // Build the HUD now that we can wire its actions to the connection + game.
+  // A retained dot or row must never locate a new session's bot with the same id.
+  function locate(sessionId: string) {
+    if (!ownsHud()) return;
+    const p = localStore.get().players.get(sessionId);
+    if (!p || !onFloor(localStore.get().floor, p) || (p.isNpc && isNpcHidden())) return;
+    localGame.panToPlayer(sessionId);
+    localHud.flashRow(sessionId);
+    following = sessionId;
+    renderFollowChip();
+  }
   hud = createHud(hudRoot, localStore, {
     onSetStatus: (state: SetStatusPayload["state"]) => conn.send(C2S.SET_STATUS, { state }),
     onJoinEvent: (eventId) => conn.send(C2S.JOIN_EVENT, { eventId }),
@@ -462,19 +481,16 @@ async function boot(
     onPuzzleOpenChange: open => inputLocks.set("puzzle", open),
     hasCallChoices: () => callChoices,
     onMenuOpenChange: open => inputLocks.set("hudMenu", open),
-    onTeamFindFocus: active => {
-      if (active) blockedEmoteRepeats = new Set(["1", "2", "3", "4"]);
-      inputLocks.set("teamFind", active);
-    },
+    onTeamFindFocus: active => inputLocks.set("teamFind", active),
     onLeaveGame: (gameId) => conn.send(C2S.LEAVE_GAME, { gameId }),
     onGameInput: (gameId, input, turnId) => conn.send(C2S.GAME_INPUT, { gameId, input, turnId }),
     onJoinGame: (gameId, mode, turnId) => conn.send(C2S.JOIN_GAME, { gameId, mode, turnId }),
-    onLocate: (sessionId) => locate(sessionId),
-    onOpenProfile: (sessionId) => openProfile(sessionId),
+    onLocate: locate,
+    onOpenProfile: sessionId => { if (ownsHud()) profileCard?.open(sessionId); },
     callSnapshot: calls.snapshot,
     onRoomCall: calls.room,
     onEditSelfProfile: () => openSelfProfileEditor(),
-    isNpcHidden: () => readHideNpcs(),
+    isNpcHidden,
     // Camera-only "Find the elevator": pan to the nearest portal on the current
     // floor. Never moves the avatar (human agency — the player walks in to ride).
     onLocateElevator: () => {
@@ -497,8 +513,8 @@ async function boot(
     store: localStore,
     token: token ?? null,
     base: serverHttpBase(),
-    isCurrent: () => activeConn === conn && store === localStore &&
-      conn.connectionState === "online" && conn.sessionId === welcome.self.sessionId,
+    isCurrent: ownsHud,
+    isNpcHidden,
     onOpenChange: open => inputLocks.set("admin", open),
     onInterrupted: () => toasts.show("Submission unconfirmed. Check the office and your calendar before retrying."),
   });
@@ -506,23 +522,23 @@ async function boot(
   // of the next room's session. Missing flags retain legacy discovery; false
   // mounts no DOM, handlers, timer, or requests for that feature.
   const policy = integrationPolicy(welcome.integrations);
-  const ownsIntegrations = () => activeConn === conn && store === localStore &&
+  const ownsWelcome = () => activeConn === conn && store === localStore &&
     conn.connectionState === "online" && conn.sessionId === welcome.self.sessionId;
   integrationWidgets.replace(policy, {
     calendar: () => mountCalendarConnect(bottomLeftStack, {
       fetchBase: serverHttpBase(), sessionId: welcome.self.sessionId, token,
-      offered: policy.googleCalendar, isCurrent: ownsIntegrations,
+      offered: policy.googleCalendar, isCurrent: ownsWelcome,
       onConnected: () => {
         if (returnedFromCalendarConnect && !calendarToastShown) {
           calendarToastShown = true;
-          toasts.show("Google Calendar connected", "meeting");
+          return toasts.showCalendarConnected();
         }
       },
     }),
     attendance: onOpenChange => mountAttendance(bottomLeftStack, {
       fetchBase: serverHttpBase(), userId: welcome.self.userId, sessionId: welcome.self.sessionId,
       token, review: attendanceReview, offered: policy.attendance, hrSignInOffered: policy.hrSignIn,
-      isCurrent: ownsIntegrations, onOpenChange,
+      isCurrent: ownsWelcome, onOpenChange,
     }),
   }, open => inputLocks.set("attendance", open));
 
@@ -535,8 +551,11 @@ async function boot(
   // welcome owns the HUD, including when a previous boot finished late.
   chat.ready(text => activeConn === conn && store === localStore &&
     conn.trySend(welcome.self.sessionId, C2S.CHAT, { text }));
+  const sendEmote = (emote: Emote) => activeConn === conn && store === localStore &&
+    conn.trySend(welcome.self.sessionId, C2S.EMOTE, { emote });
   emoteBar = mountEmoteBar(chat.bar, {
-    onEmote: (emote: Emote) => conn.send(C2S.EMOTE, { emote }),
+    onEmote: sendEmote,
+    keysBlocked: () => inputLocks.locked,
   });
 
   // Per-department Excalidraw whiteboard (per session). Opened by walking to a
@@ -568,10 +587,11 @@ async function boot(
       inputLocks.set("profileCard", open);
       calls.fit();
     },
-    onWave: () => conn.send(C2S.EMOTE, { emote: "WAVE" }),
+    onWave: () => sendEmote("WAVE"),
     onCall: calls.invite,
+    watchIncoming: calls.watchIncoming,
     callSnapshot: calls.snapshot,
-    isNpcHidden: () => readHideNpcs(),
+    isNpcHidden,
   });
 
   calls.subscribe(() => {
@@ -580,11 +600,11 @@ async function boot(
     hud?.refreshRoomCall();
   });
 
-  // Minimap (per session — binds to this store). Dots redraw on every store
-  // change via the subscribe() above; clicking a dot locates (pans) the player.
+  // The per-session minimap batches visible store updates into one frame.
+  // Clicking a painted dot pans the camera to that player.
   minimap = mountMinimap(hudRoot, localStore, {
-    onLocate: (sessionId) => locate(sessionId),
-    isNpcHidden: () => readHideNpcs(),
+    onLocate: locate,
+    isNpcHidden,
   });
   floorView = new FloorView({
     store: localStore,
@@ -608,10 +628,11 @@ async function boot(
       onReducedMotion: (on) => game?.setReducedMotion(on),
       onHideNpcs: (hidden) => {
         game?.setNpcVisibility(!hidden);
-        // Roster + minimap read readHideNpcs() live; re-render to reflect it.
+        renderFollowChip();
         hud?.render();
         minimap?.render();
         profileCard?.render();
+        admin?.refreshUserVisibility();
       },
       onLocationSync: enabled => floorSync.enable(enabled),
       onLocationRequest: kind => floorSync.request(kind),
@@ -631,40 +652,21 @@ async function boot(
   compactViewport = mountCompactViewport(hudRoot, gameRoot, {
     resizeGame: () => localGame.refreshViewport(),
     onInputLock: open => inputLocks.set("compactHud", open),
+    onTightChange: localHud.setStationPaused,
     onLabelObstacles: rects => localGame.setLabelObstacles(rects),
     onInvitationPriority: defer => minimap?.deferForInvitation(defer),
     onSettled: () => { localHud.fitMenus(); settings?.fitPopup(); onboarding?.fit(); calls.fit(); },
   });
-  // Re-apply persisted settings to the freshly-built game handle every boot
+  // Re-apply current settings to the freshly-built game handle every boot
   // (the game is recreated on each WELCOME, so zoom/motion/NPC must be re-pushed).
   settings.applyToGame();
+  settings.desktopPopups.connect(ownsWelcome);
 
   floorSync.connected(selfId, token ? welcome.self.userId : undefined, networkCheck(serverHttpBase(), token));
 
   login.hide();
+  hudRoot.inert = false;
 
-}
-
-// ----------------------------------------------------------------------
-// Locate + profile helpers (camera-only; never move an avatar — agency rule).
-// ----------------------------------------------------------------------
-
-/** Pan the CAMERA to a player, flash their roster row, and show the follow chip
- *  (which clears on the user's next local movement). Never moves any avatar. */
-function locate(sessionId: string): void {
-  if (!game || !store) return;
-  const p = store.get().players.get(sessionId);
-  if (!p || !onFloor(store.get().floor, p) || (p.isNpc && readHideNpcs())) return;
-  game.panToPlayer(sessionId);
-  hud?.flashRow(sessionId);
-  following = sessionId;
-  renderFollowChip();
-}
-
-/** Open the profile card for a player from the live store snapshot. */
-function openProfile(sessionId: string): void {
-  if (!store || !profileCard) return;
-  profileCard.open(sessionId);
 }
 
 // ----------------------------------------------------------------------
@@ -674,12 +676,15 @@ function openProfile(sessionId: string): void {
 // targets the current session correctly.
 // ----------------------------------------------------------------------
 function registerBridge(conn: Connection): void {
+  const ownsUpdates = () => conn === activeConn && !!store &&
+    conn.connectionState === "online" && conn.sessionId === store.get().selfId;
+
   conn.on<PlayerJoinedPayload>(S2C.PLAYER_JOINED, (payload) => {
     if (activeConn !== conn || !store) return;
     const player = playerFromWire(payload.player);
     store.upsertPlayer(player);
     if (onFloor(store.get().floor, player)) game?.addPlayer(player);
-    toasts.show(`${player.name} joined the office.`, "info");
+    if (ownsUpdates()) toasts.showArrival(player.name);
   });
 
   conn.on<PlayerLeftPayload>(S2C.PLAYER_LEFT, ({ sessionId }) => {
@@ -723,33 +728,26 @@ function registerBridge(conn: Connection): void {
   // Emote broadcast (includes the sender): the game pops a bubble over the
   // emoting player's avatar. No local echo needed — this single path covers
   // self + everyone (presence, not surveillance: ephemeral, nothing stored).
-  conn.on<EmoteBroadcastPayload>(S2C.EMOTE, ({ sessionId, emote }) => {
-    game?.showEmote(sessionId, emote);
-    const player = store?.get().players.get(sessionId);
-    if (player && sessionId !== selfId) {
-      const typeKey = String(emote).toUpperCase();
-      const action =
-        typeKey === "WAVE" ? "waved 👋" :
-        typeKey === "THUMB" ? "gave a thumbs up 👍" :
-        typeKey === "COFFEE" ? "wants a coffee break ☕" :
-        typeKey === "HEART" ? "sent a heart ❤️" : "sent an emote";
-      
-      const msg = `${player.name} ${action}`;
-      toasts.show(msg, "info");
-      
-      if (typeof Notification !== "undefined" && Notification.permission === "granted") {
-        new Notification("PixelOffice", { body: msg });
-      }
-    }
+  conn.on<EmoteBroadcastPayload>(S2C.EMOTE, payload => {
+    if (activeConn !== conn || !store || !game ||
+        conn.connectionState !== "online" || conn.sessionId !== selfId) return;
+    const { players, floor } = store.get();
+    const player = players.get(payload.sessionId);
+    if (!player || !onFloor(floor, player)) return;
+    showEmoteFeedback(payload, player.name, selfId, game, toasts, settings?.desktopPopups);
   });
 
   conn.on<EventCreatedPayload>(S2C.EVENT_CREATED, ({ event }) => {
-    store?.upsertEvent(event);
+    if (ownsUpdates()) store?.upsertEvent(event);
   });
   conn.on<EventUpdatedPayload>(S2C.EVENT_UPDATED, ({ event }) => {
+    if (!ownsUpdates()) return;
+    if (event.participantIds.includes(selfId)) toasts.clearActionResults(event.id);
     store?.upsertEvent(event);
   });
   conn.on<EventEndedPayload>(S2C.EVENT_ENDED, ({ eventId }) => {
+    if (!ownsUpdates()) return;
+    toasts.clearActionResults(eventId);
     store?.removeEvent(eventId);
   });
 
@@ -780,8 +778,8 @@ function registerBridge(conn: Connection): void {
     if (store.clearMeeting(ended.meetingId, ended.unconfirmed)) toasts.withdrawInvitation(ended);
   });
 
-  conn.on<ToastPayload>(S2C.TOAST, ({ message, kind, eventType }) => {
-    toasts.show(message, kind, eventType);
+  conn.on<ToastPayload>(S2C.TOAST, payload => {
+    if (ownsUpdates()) toasts.receive(payload);
   });
 
   conn.on<GameUpdatePayload>(S2C.GAME_UPDATE, ({ game }) => {
@@ -831,6 +829,7 @@ function registerBridge(conn: Connection): void {
 
   conn.on<FloorChangedPayload>(S2C.FLOOR_CHANGED, (payload) => {
     if (activeConn !== conn || !store) return;
+    toasts.clearActionResults();
     profileCard?.close();
     store.changeFloor(floorFromWire(payload));
     void floorView?.show("floor");
@@ -839,7 +838,10 @@ function registerBridge(conn: Connection): void {
   conn.on<BuildingUpdatedPayload>(S2C.BUILDING_UPDATED, (payload) => {
     if (activeConn !== conn || !store) return;
     const update = payload.floor ? { ...payload, floor: floorFromWire(payload.floor) } : payload;
-    if (receivePublication(store, update) || store.requiresBaseline) void floorView?.show("publication");
+    if (receivePublication(store, update) || store.requiresBaseline) {
+      toasts.clearActionResults();
+      void floorView?.show("publication");
+    }
   });
 }
 
@@ -852,6 +854,8 @@ function disposeCallSurfaces(): void {
 
 /** Tear down the per-session game/HUD/store (used on reconnect + on offline). */
 function teardownSession(): void {
+  toasts.clearOfficeUpdates();
+  settings?.desktopPopups.disconnect();
   toasts.clearInvitation();
   compactViewport?.destroy();
   compactViewport = null;
@@ -873,6 +877,7 @@ function teardownSession(): void {
   minimap?.destroy();
   minimap = null;
   clearFollowChip();
+  pathStatus.textContent = "";
   hud?.destroy();
   hud = null;
   if (game) {
