@@ -18,6 +18,12 @@ export async function checkAvatarProfile(page) {
   const mobile = page.viewportSize().width < 800;
   const read = () => page.evaluate(() => window.result.read());
   const change = action => page.evaluate(action => window.result.change(action), action);
+  const checkName = async () => {
+    const [name, text] = await page.locator(".profile-name").evaluate(el => [
+      getComputedStyle(el).color, getComputedStyle(document.getElementById("hud-root")).color,
+    ]);
+    assert.equal(name, text, "The closed foreground must leave the profile name legible");
+  };
   const settled = () => page.evaluate(() => new Promise(done =>
     requestAnimationFrame(() => requestAnimationFrame(() => done()))));
   const tap = async ({ x, y }) => {
@@ -43,6 +49,7 @@ export async function checkAvatarProfile(page) {
     await tap(point);
     const state = await read();
     assert.equal(state.name, name);
+    await checkName();
     assert.equal(state.open, true);
     assert.equal(state.locked, true);
     assert.equal(state.focus, "profile-close");
@@ -53,10 +60,15 @@ export async function checkAvatarProfile(page) {
   }
 
   // Use the actual Team Info control and check the same card and return path.
+  await change("game");
+  await page.locator(".game-foreground[open]").waitFor();
+  await change("endGame");
+  await page.locator(".game-foreground[open]").waitFor({ state: "detached" });
   if (mobile) await page.locator(".hud-sidebar-toggle").click();
   const info = page.getByRole("button", { name: "Open profile for Ari, Design" });
   await info.press("Enter");
   assert.equal((await read()).name, "Ari");
+  await checkName();
   await page.keyboard.press("Escape");
   // The compact drawer folds when focus moves to the modal. Its visible
   // Team toggle owns the return, while desktop keeps the exact row.
@@ -100,5 +112,5 @@ export async function checkAvatarProfile(page) {
   await tap(a);
   assert.equal((await read()).open, false);
   assert.equal((await read()).actions, 0);
-  return "direct profile, Team keyboard return, self edit, replacement, hidden NPC and ambiguous stack";
+  return "direct profile, readable names after a game, Team return, self edit, replacement, hidden NPC and ambiguous stack";
 }

@@ -1,6 +1,6 @@
 // Two distinct teammates, one NPC and the local player on the production floor.
 // This offline fixture owns the entire game, roster and profile lifetime.
-import { buildDefaultBuilding, PresenceState, type PlayerSnapshot } from "@pixeloffice/shared";
+import { buildDefaultBuilding, PresenceState, type ActiveGame, type PlayerSnapshot } from "@pixeloffice/shared";
 import "../src/styles.css";
 import "../src/atelier.css";
 import "../src/ui/call-layout.css";
@@ -66,6 +66,8 @@ async function office() {
     isNpcHidden: () => npcHidden,
   });
   const hud = createHud(root, store, {
+    gameForeground: calls.foreground,
+    onGameOpenChange: open => locks.set("game", open),
     onSetStatus: count, onJoinEvent: count, onLeaveEvent: count, onJoinMeeting: count,
     onLeaveMeeting: count, onLeaveGame: count, onGameInput: count, onLocate: count,
     isNpcHidden: () => npcHidden,
@@ -86,8 +88,16 @@ async function office() {
     game.addPlayer(player);
   }
 
+  const seat: ActiveGame = {
+    id: "lounge:tic-tac-toe", type: "tic-tac-toe", status: "waiting", turnId: 1,
+    player1: { sessionId: self.sessionId, avatarId: self.avatarId, name: self.name },
+    player2: null, score1: 0, score2: 0, winnerSessionId: null, state: null,
+  };
   function change(action: string) {
     switch (action) {
+      case "game": store.setGame(seat); break;
+      case "endGame": store.setGame({ ...seat, status: "idle", player1: null }); break;
+      case "longName": show({ ...a, name: "AlexandriaMontgomeryWest" }); break;
       case "replace": show({ ...a, name: "New Ari", userId: "new" }); break;
       case "remove": game.removePlayer(a.sessionId); store.removePlayer(a.sessionId); break;
       case "move": game.movePlayer(a.sessionId, a.x + 1, a.y, "right", true);
