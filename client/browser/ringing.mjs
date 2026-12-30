@@ -81,6 +81,11 @@ export async function checkRinging(page) {
   await mode("summary");
   const large = await page.addStyleTag({ content: `
     .call-panel-title { font-size: 17px !important; line-height: 1.25 }
+    /* The shorter text-only controls leave room for a normal caption.
+       Enlarge the caption as well to exercise both constrained placements. */
+    .call-tile-self .call-tile-name, .call-panel-header > .call-tile-name {
+      font-size: 14px !important; line-height: 1.2 !important;
+    }
     .call-pending, .call-ringing-count { font-size: 16px !important; line-height: 1.25 }` });
   await mode("count");
   await expect(header.locator(".call-panel-title")).toBeHidden();
@@ -199,7 +204,7 @@ export async function checkRinging(page) {
   await expect(region).toHaveCount(1);
   await expect(header).toHaveCount(1);
   await expect(list.locator(".call-pending")).toHaveText(original[1]);
-  await expand.focus();
+  await header.getByRole("button", { name: "Restore compact dock", exact: true }).focus();
   await page.keyboard.press("Space");
   await mode("count");
   assert.equal(await list.getAttribute("tabindex"), null);

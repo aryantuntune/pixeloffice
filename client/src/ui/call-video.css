@@ -1,0 +1,155 @@
+/* An overlay keeps the attached player, audio and dock dimensions intact. */
+.call-video-fallback {
+  --portrait: #a2ded2;
+  --shirt: #64b6a9;
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  background: radial-gradient(ellipse at 50% 35%, #214450, #142532);
+  color: #edf6f8;
+  pointer-events: none;
+  container: call-picture / size;
+}
+.call-video-fallback[hidden] { display: none; }
+.call-tile-self .call-video-fallback {
+  --portrait: #c9ceff;
+  --shirt: #929de1;
+  background: radial-gradient(ellipse at 50% 35%, #323d61, #1c253f);
+}
+.call-video-fallback span {
+  display: grid;
+  transition-property: none;
+  justify-items: center;
+  gap: 8px;
+  margin-bottom: min(56px, 27cqh);
+  font-size: 13px;
+  line-height: 1.2;
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+/* Stepped head and shoulders on a 16px grid. */
+.call-video-fallback span::before {
+  content: "";
+  transition-property: none;
+  width: clamp(22px, 24cqh, 64px);
+  aspect-ratio: 1;
+  background: linear-gradient(var(--portrait) 50%, transparent 50% 56.25%, var(--shirt) 56.25%);
+  clip-path: polygon(
+    37.5% 0, 62.5% 0, 62.5% 6.25%, 68.75% 6.25%, 68.75% 12.5%, 75% 12.5%,
+    75% 37.5%, 68.75% 37.5%, 68.75% 43.75%, 62.5% 43.75%, 62.5% 56.25%,
+    75% 56.25%, 75% 62.5%, 87.5% 62.5%, 87.5% 68.75%, 93.75% 68.75%,
+    93.75% 81.25%, 100% 81.25%, 100% 100%, 0 100%, 0 81.25%, 6.25% 81.25%,
+    6.25% 68.75%, 12.5% 68.75%, 12.5% 62.5%, 25% 62.5%, 25% 56.25%,
+    37.5% 56.25%, 37.5% 43.75%, 31.25% 43.75%, 31.25% 37.5%, 25% 37.5%,
+    25% 12.5%, 31.25% 12.5%, 31.25% 6.25%, 37.5% 6.25%
+  );
+}
+.call-tile[role="group"] .call-tile-name { z-index: 1; }
+/* A 4:3 player must stay in its own row. Let the first row shrink with
+   a short dock and scroll the rest. Voice chips keep their own grid. */
+.call-tiles.is-group:not(.is-audio) {
+  grid-auto-rows: minmax(min(78px, 100%), 1fr);
+  place-items: stretch;
+}
+.call-tiles.is-group:not(.is-audio):has(.call-tile-self:not([hidden])) {
+  /* Keep 136px for status beside the 104px preview and 12px inset. */
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 252px), 1fr));
+}
+.call-tiles.is-1on1 .call-tile:not(.call-tile-self):has(.call-video-fallback:not([hidden])) {
+  /* Anchor the overlay and caption to the visible grid. The underlying
+     video can keep its full aspect ratio when a short dock crops it. */
+  position: static;
+}
+.call-tiles:is(.is-1on1, .is-group) .call-tile-self:has(.call-video-fallback:not([hidden])) {
+  bottom: clamp(2px, 100% - 80px, 12px);
+  max-height: calc(100% - 4px);
+}
+.call-tiles:is(.is-1on1, .is-group):has(.call-tile-self:not([hidden])) .call-tile:not(.call-tile-self) .call-tile-name {
+  max-width: calc(100% - 132px);
+}
+/* Keep the status clear of the floating self preview on short tiles. */
+@container call-picture (max-height: 210px) {
+  .call-tiles:is(.is-1on1, .is-group):has(.call-tile-self:not([hidden])) .call-tile:not(.call-tile-self) .call-video-fallback span {
+    margin-right: 116px;
+  }
+}
+@container call-picture (max-height: 108px) {
+  .call-video-fallback span {
+    gap: 4px;
+    font-size: 12px;
+    margin-bottom: 24px;
+  }
+}
+@container call-picture (max-width: 130px) {
+  .call-video-fallback span {
+    font-size: 11px;
+    gap: 2px;
+    margin-bottom: 28px;
+  }
+  /* Reserve two lines for Starting camera and one for You. Shrink the
+     decorative portrait first when the reader enlarges the text. */
+  .call-tile-self .call-video-fallback span {
+    --portrait-room: clamp(0px, 100cqh - 3lh - 16px, 20px);
+    --portrait-size: var(--portrait-room);
+    gap: min(2px, var(--portrait-size));
+  }
+  /* A fragment above the label looks like a stray pixel. Reserve a recognizable
+     portrait or give its space, including the gap, back to the text. */
+  @supports (width: round(down, 12px, 10px)) {
+    .call-tile-self .call-video-fallback span {
+      --portrait-size: round(down, var(--portrait-room), 10px);
+    }
+  }
+  .call-tile-self .call-video-fallback span::before { width: var(--portrait-size); }
+}
+@container call-picture (max-height: 68px) {
+  .call-video-fallback span {
+    display: flex;
+    align-items: center;
+    margin-bottom: 18px;
+    font-size: 11px;
+  }
+  .call-video-fallback span::before { flex: none; width: 16px; }
+  .call-tile-self .call-video-fallback span {
+    margin-bottom: 14px;
+    font-size: 10px;
+  }
+  .call-tile-self .call-video-fallback span::before { width: 13px; }
+}
+@container call-picture (max-height: 108px) and (width > 130px) {
+  .call-video-fallback span { margin-bottom: max(24px, 1lh + 9px); }
+  .call-video-fallback span::before { width: clamp(0px, 100cqh - 2lh - 16px, 22px); }
+}
+@container (max-height: 320px) {
+  .call-tiles.is-1on1 .call-tile:has(.call-video-fallback:not([hidden])) .call-tile-name {
+    bottom: 1px;
+    line-height: 1;
+    padding-block: 1px;
+  }
+}
+/* The last visible row before the compact dock switches to controls only. */
+@container call-picture (max-height: 30px) {
+  .call-tile-self .call-video-fallback span {
+    display: block;
+    justify-self: end;
+    max-width: calc(100% - 33px);
+    margin: 0 3px 0 0;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+  .call-tile-self .call-video-fallback span::before {
+    display: inline-block;
+    width: 10px;
+    vertical-align: middle;
+    margin-right: 2px;
+  }
+}
+@container (max-height: 282px) {
+  .call-tiles.is-1on1 .call-tile-self:has(.call-video-fallback:not([hidden])) .call-tile-name {
+    left: 2px;
+    padding-inline: 2px;
+    max-width: 52px;
+  }
+}
