@@ -56,31 +56,17 @@ const GROUP_LABEL: Record<PresenceState, string> = {
 /** Status options the user can pick (maps to C2S.SET_STATUS). */
 const STATUS_OPTIONS: SetStatusPayload["state"][] = ["AVAILABLE", "FOCUS", "BREAK", "AWAY"];
 
-/**
- * Build the OPT-IN physical-location pill for a player, or `null` when the player
- * has not enabled floor sync (absent `place` => render nothing — never a "Remote"
- * default; that would be surveillance-by-omission). `floorLabel` is appended for
- * an OFFICE tag when known (e.g. "📍 Office · Floor 2"). Display-only: it mirrors
- * the server-pushed tag and never derives presence from it (orthogonal).
- */
-function placePill(place: PlayerSnapshot["place"], floorLabel?: string): HTMLElement | null {
+/** Only the last confirmed network classification. The virtual floor can
+ * change independently. An absent or unrecognized signal has no badge. */
+function placePill(place: PlayerSnapshot["place"]): HTMLElement | null {
   if (place !== "OFFICE" && place !== "REMOTE") return null;
   const pill = document.createElement("span");
   pill.className = "place-pill";
   pill.dataset.place = place;
-  if (place === "OFFICE") {
-    pill.textContent = "📍 Office";
-    if (floorLabel) {
-      const label = document.createElement("span");
-      label.className = "place-floor";
-      label.textContent = " · " + floorLabel;
-      pill.append(label);
-    }
-    pill.title = "Synced to your office network (you can turn this off in Settings)";
-  } else {
-    pill.textContent = "🏠 Remote";
-    pill.title = "Working remotely";
-  }
+  pill.textContent = place === "OFFICE" ? "Office network" : "Remote";
+  pill.title = place === "OFFICE" ? "Office network at last check" : "Remote at last network check";
+  pill.setAttribute("role", "img");
+  pill.setAttribute("aria-label", pill.title);
   return pill;
 }
 
@@ -216,9 +202,7 @@ export function createHud(parent: HTMLElement, store: Store, cb: HudCallbacks): 
   floorWidget.append(floorButton, floorMenu);
 
   // --- Self location pill (OPT-IN floor sync) ------------------------------
-  // A compact, dismissible Office/Remote indicator for SELF, docked beside the
-  // floor indicator. Hidden when the user has not enabled floor sync (absent
-  // place). Display-only; the toggle lives in Settings (honest + revocable).
+  // Display-only beside status. The opt-in control lives in Settings.
   const selfPlace = document.createElement("div");
   selfPlace.className = "hud-self-place";
   selfPlace.hidden = true;
@@ -663,7 +647,7 @@ export function createHud(parent: HTMLElement, store: Store, cb: HudCallbacks): 
     floorButton.title = label.textContent;
     floorButton.setAttribute(
       "aria-label",
-      `Current floor: ${label.textContent}. ${instruction}`,
+      `Current virtual floor ${badge.textContent}, ${label.textContent}. ${instruction}`,
     );
 
     // The menu lists every floor (top floor first so it reads like a lift panel),
@@ -710,14 +694,10 @@ export function createHud(parent: HTMLElement, store: Store, cb: HudCallbacks): 
   }
 
   let shownPlace: PlayerSnapshot["place"];
-  let shownFloorLabel: string | undefined;
-  function renderSelfPlace(state: UiState): void {
-    const place = store.self()?.place;
-    const floorLabel = place === "OFFICE" ? state.floor?.name : undefined;
-    if (place === shownPlace && floorLabel === shownFloorLabel) return;
+  function renderSelfPlace(place: PlayerSnapshot["place"]): void {
+    if (place === shownPlace) return;
     shownPlace = place;
-    shownFloorLabel = floorLabel;
-    const pill = placePill(place, floorLabel);
+    const pill = placePill(place);
     selfPlace.replaceChildren(...(pill ? [pill] : []));
     selfPlace.hidden = !pill;
   }
@@ -816,14 +796,17 @@ export function createHud(parent: HTMLElement, store: Store, cb: HudCallbacks): 
         }
         tag.title = other?.name ?? "";
       }
-      if (changed || place !== p.place) {
-        const label = state.floor && p.floorId && (state.building?.floors.length ?? 0) > 1
-          ? floorNameFor(state, p.floorId) : undefined;
-        const nextPill = placePill(p.place, label);
+      if (place !== p.place) {
+        const nextPill = placePill(p.place);
         if (prior && pill?.textContent !== nextPill?.textContent) beforeChange?.();
         pill?.remove();
         pill = nextPill;
-        if (pill) sub.append(pill);
+        // The button's accessible name describes its virtual destination.
+        // Expose the network label even when child content is flattened.
+        if (pill) {
+          sub.append(pill);
+          locate.setAttribute("aria-description", pill.title);
+        } else locate.removeAttribute("aria-description");
       }
       if (changed || x !== p.x || y !== p.y) {
         const location = areaNameFor(state.floor, p);
@@ -1220,7 +1203,7 @@ export function createHud(parent: HTMLElement, store: Store, cb: HudCallbacks): 
       areaName.title = state.selfArea ?? "";
     }
     renderFloorWidget(state);
-    renderSelfPlace(state);
+    renderSelfPlace(self?.place);
     renderStatusPill(self);
     renderMeeting(state);
     renderMeetingDetails(state.myMeeting);

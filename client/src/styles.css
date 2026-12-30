@@ -326,7 +326,7 @@ body.office-route #game-root {
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.roster-sub .place-pill { max-width: 45%; }
+.roster-sub .place-pill { max-width: 100%; }
 .hud-topbar :is(button, a), .settings-trigger {
   font: 600 13px/1.35 var(--po-font);
   cursor: pointer;
@@ -4993,9 +4993,9 @@ body.reduced-motion *::after {
   display: inline-flex;
   align-items: center;
   gap: 3px;
-  font-size: 10px;
-  font-weight: 700;
-  line-height: 1;
+  font-size: 11px;
+  font-weight: 650;
+  line-height: 1.25;
   padding: 2px 6px;
   border-radius: 999px;
   white-space: nowrap;
@@ -5011,7 +5011,7 @@ body.reduced-motion *::after {
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--muted) 30%, transparent);
 }
 
-/* Self location indicator in the top bar (docked beside the floor widget). */
+/* The network label sits beside status, separate from the virtual floor. */
 .hud-self-place[hidden] {
   display: none;
 }
@@ -5657,18 +5657,23 @@ body.office-route:has(#game-root.compact-play) {
   gap: 6px;
 }
 #hud-root.compact-office .hud-area { display: none; }
-/* Keep the current place visible without adding a toolbar row or repeating
-   the floor name. The full label remains in the floor menu and Team. */
 .compact-office .hud-location { max-width: max(50px, calc(100% - 186px)); }
+/* Size the shared track to the longer label, including short statuses like
+   Away. The status button keeps the entire hit area. */
+#hud-root.compact-office .hud-status:has(.hud-self-place:not([hidden])) { display: grid; }
 #hud-root.compact-office .hud-self-place:not([hidden]) {
-  position: absolute;
-  left: 50%;
-  bottom: 4px;
-  transform: translateX(-50%);
+  grid-area: 1 / 1;
+  place-self: end center;
+  margin: 0 4px 4px;
+  z-index: 1;
   pointer-events: none;
 }
-#hud-root.compact-office .hud-self-place .place-floor { display: none; }
-#hud-root.compact-office .hud-self-place:not([hidden]) + .hud-status-pill { padding-bottom: 16px; }
+#hud-root.compact-office .hud-self-place .place-pill { font-size: 10px; padding: 1px 5px; }
+#hud-root.compact-office .hud-self-place:not([hidden]) + .hud-status-pill {
+  grid-area: 1 / 1;
+  justify-content: center;
+  padding-bottom: 16px;
+}
 #hud-root.compact-office .hud-floor-btn { padding-inline: 7px; gap: 4px; }
 #hud-root.compact-office .settings-wrap { top: 8px; right: 8px; gap: 6px; }
 #hud-root.compact-office :is(.hud-status-pill, .hud-sidebar-toggle) { padding-inline: 9px; gap: 6px; }

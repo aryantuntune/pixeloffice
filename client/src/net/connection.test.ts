@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { OFFICE_SESSION_EXPIRED_CLOSE_CODE } from "@pixeloffice/shared";
+import { OFFICE_SESSION_EXPIRED_CLOSE_CODE, S2C } from "@pixeloffice/shared";
 import { ErrorCode } from "colyseus.js";
 import { Connection, isRejectedJoin } from "./connection";
 
@@ -44,6 +44,30 @@ afterEach(() => {
 });
 
 describe("connection recovery", () => {
+  it("ignores delayed network classifications from a retired room across reconnect and close", async () => {
+    const first = room("first"), second = room("second");
+    join.mockResolvedValueOnce(first).mockResolvedValueOnce(second);
+    const conn = new Connection({ baseDelayMs: 5 });
+    const receive = vi.fn();
+    conn.on(S2C.LOCATION, receive);
+    const location = (source: ReturnType<typeof room>) =>
+      source.onMessage.mock.calls.find(([type]) => type === S2C.LOCATION)![1];
+    const office = { sessionId: "peer", place: "OFFICE" };
+    const cleared = { sessionId: "peer", place: "REMOTE", cleared: true };
+    await conn.connect(profile);
+    location(first)(office);
+    first.disconnect();
+    location(first)(cleared);
+    await vi.advanceTimersByTimeAsync(10);
+    location(second)(cleared);
+    location(first)(office);
+    conn.close();
+    location(second)(office);
+    expect(receive.mock.calls).toEqual([[office], [cleared]]);
+    expect(first.send).not.toHaveBeenCalled();
+    expect(second.send).not.toHaveBeenCalled();
+  });
+
   it.each(["entry", "rejoin"])("offers recovery for one slow %s and accepts its still-current success", async phase => {
     const initial = room("first"), current = room("current");
     const conn = new Connection({ baseDelayMs: 10, maxAttempts: 3 });
