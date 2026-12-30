@@ -35,6 +35,7 @@ import {
   type PlayerLeftPayload,
   type PlayerMovedPayload,
   type PlayerUpdatedPayload,
+  type ProfileSaveResultPayload,
   type PlayerTeleportedPayload,
   type PresencePayload,
   type SetStatusPayload,
@@ -73,6 +74,7 @@ import {
   type JoinSubmission,
 } from "./ui/login";
 import { persistLoginProfile } from "./auth/guest-preferences";
+import { ProfileSaves } from "./auth/profile-saves";
 import { ProfileEditor } from "./ui/profile";
 import { createHud, type HudHandle } from "./ui/hud";
 import { Toasts } from "./ui/toasts";
@@ -118,6 +120,7 @@ bottomLeftStack.id = "hud-bl-stack";
 hudRoot.appendChild(bottomLeftStack);
 
 const toasts = new Toasts(hudRoot);
+const profileSaves = new ProfileSaves(message => toasts.showProfileStatus(message));
 
 // Strip Calendar consent separately from the sign-in return before mounting the card.
 function consumeCalendarFragment(): boolean {
@@ -313,7 +316,7 @@ async function start(opts: JoinSubmission): Promise<void> {
   // offline->relogin builds a brand-new Connection that gets its own bridge.
   // Handlers read the live game/store/selfId module refs, so they target the
   // current session correctly after each WELCOME re-seed.
-  registerBridge(conn);
+  registerBridge(conn, !!opts.token);
 
   try {
     await conn.connect({ ...opts, meetingUpdates: true }, opts.token);
@@ -459,13 +462,8 @@ async function boot(
       onSave: (draft) => {
         if (activeConn !== conn || store !== localStore || game !== localGame ||
             conn.connectionState !== "online" || conn.sessionId !== self.sessionId) return;
-        if (!localStore.updateProfile(self.sessionId, draft)) return;
-        conn.send(C2S.UPDATE_PROFILE, draft);
-        // Keep reconnects + the next session in sync with the edit.
-        conn.updateJoinProfile(draft);
-        persistLoginProfile(draft, !!token);
-        // Optimistic local apply; the server also broadcasts PLAYER_UPDATED.
-        if (localStore.get().floor) localGame.updatePlayer(self.sessionId, draft);
+        profileSaves.submit(self, draft, changes =>
+          conn.trySend(self.sessionId, C2S.UPDATE_PROFILE, changes));
       },
       confirmLogout: () => activeConn === conn && store === localStore &&
         (!studio.current?.dirty || confirm("Signing out discards your local map edits. Sign out anyway?")),
@@ -687,7 +685,7 @@ async function boot(
 // read the live `game`/`store`/`selfId` module refs so a re-seed (each WELCOME)
 // targets the current session correctly.
 // ----------------------------------------------------------------------
-function registerBridge(conn: Connection): void {
+function registerBridge(conn: Connection, signedIn: boolean): void {
   const ownsUpdates = () => conn === activeConn && !!store &&
     conn.connectionState === "online" && conn.sessionId === store.get().selfId;
 
@@ -708,7 +706,16 @@ function registerBridge(conn: Connection): void {
   conn.on<PlayerUpdatedPayload>(S2C.PLAYER_UPDATED, ({ sessionId, name, department, avatarId }) => {
     if (activeConn !== conn || !store) return;
     const identity = { name, department, avatarId };
-    if (store.updateProfile(sessionId, identity) && store.get().floor) game?.updatePlayer(sessionId, identity);
+    if (!store.updateProfile(sessionId, identity)) return;
+    if (store.get().floor) game?.updatePlayer(sessionId, identity);
+    if (sessionId === selfId && ownsUpdates() && !signedIn) {
+      conn.updateJoinProfile(identity);
+      persistLoginProfile(identity, false);
+    }
+  });
+
+  conn.on<ProfileSaveResultPayload>(S2C.PROFILE_SAVE_RESULT, result => {
+    if (ownsUpdates()) profileSaves.receive(result);
   });
 
   conn.on<PlayerMovedPayload>(S2C.PLAYER_MOVED, ({ sessionId, x, y, dir, moving }) => {
@@ -881,6 +888,7 @@ function teardownSession(): void {
   disposeAdmin();
   inputLocks.detach();
   profileEditor.endSession();
+  profileSaves.clear();
   floorView?.dispose();
   floorView = null;
   retryMap.hidden = waitingMap.hidden = true;
