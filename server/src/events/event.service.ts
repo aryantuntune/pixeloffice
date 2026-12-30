@@ -36,6 +36,10 @@ export class EventVenueUnavailable extends Error {
   }
 }
 
+export class InvalidEventDuration extends Error {
+  constructor() { super("The event duration is too short or too long. Check the number of minutes."); }
+}
+
 export interface JoinResult {
   event: SocialEvent;
   /** Stable seat slot (lowest free index) — used to pick the seating anchor. */
@@ -83,6 +87,11 @@ export class EventService extends EventEmitter {
     const kind = VENUE_TYPE[type];
     if (!this.hasVenue(areaName, kind)) throw new EventVenueUnavailable(areaName, kind);
     const start = nowMs;
+    const end = start + Math.round(durationMinutes * 60_000);
+    // A positive duration can round to zero or exceed the Date range after addition.
+    if (!Number.isSafeInteger(start) || start < 0 || !(end > start) || !Number.isFinite(new Date(end).getTime())) {
+      throw new InvalidEventDuration();
+    }
     const event: SocialEvent = {
       // Derive the id from the injected clock (honors the "never reads the
       // system clock" contract and keeps ids deterministic under test).
@@ -91,7 +100,7 @@ export class EventService extends EventEmitter {
       title,
       areaName,
       startTime: start,
-      endTime: start + Math.round(durationMinutes * 60_000),
+      endTime: end,
       participantIds: [],
     };
     this.events.set(event.id, event);

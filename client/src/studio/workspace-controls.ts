@@ -1,3 +1,5 @@
+import { closePanel, ownPanel } from "./panel-lifetime";
+
 /** File and View are native disclosures, so keyboard users keep the platform's
  * Tab order and summary semantics. Escape dismisses a disclosure first. */
 export function workspaceMenus(shell: HTMLElement, files: HTMLDetailsElement, guides: HTMLDetailsElement) {
@@ -48,13 +50,13 @@ export function showShortcuts(shell: HTMLDialogElement) {
       <dt>Cancel or close</dt><dd><kbd>Esc</kbd></dd>
     </dl>
     <p>On a Mac, use Command in place of Ctrl. Save a draft explicitly in the Drafts window.</p>`;
-  dialog.querySelector("button")!.onclick = () => dialog.close();
+  dialog.querySelector("button")!.onclick = () => closePanel(dialog);
   dialog.onkeydown = event => {
     event.stopPropagation();
     if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s") event.preventDefault();
   };
   dialog.oncancel = event => event.stopPropagation();
-  dialog.onclose = () => dialog.remove();
+  ownPanel(dialog);
   shell.append(dialog);
   dialog.showModal();
   return dialog;

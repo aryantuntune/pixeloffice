@@ -2,6 +2,10 @@ import { PONG_WIN_SCORE, type ActiveGame, type PongState } from "@pixeloffice/sh
 import type { Prng } from "../pool/prng";
 import { freshPongSim, stepPong, type PongDir, type PongSim } from "./pong-engine";
 
+// Give both players time to orient when the second seat joins. Later
+// serves keep the engine's shorter pause after a point.
+const OPENING_SERVE_MS = 1500;
+
 function snapshot(sim: PongSim): PongState {
   const round = (n: number) => Math.round(n * 100) / 100;
   return {
@@ -21,6 +25,7 @@ export class Court {
 
   constructor(readonly game: ActiveGame, private last: number, private readonly random: Prng) {
     this.sim = freshPongSim(random, 1);
+    this.sim.serveIn = OPENING_SERVE_MS;
     game.state = snapshot(this.sim);
   }
 

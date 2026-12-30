@@ -85,5 +85,5 @@ export function measureControlReveal(scrollport: HTMLElement, target: Element, m
   // With no full fit, use one stable edge instead of alternating on each resize.
   const offset = rect.height + 2 * ring > bottom - top ? Math.round(above)
     : above < 0 ? Math.floor(above) : below > 0 ? Math.ceil(below) : 0;
-  return { visible: above >= 0 && below <= 0, offset };
+  return { visible: above >= 0 && below <= 0, offset, rect, ring, top, bottom };
 }
