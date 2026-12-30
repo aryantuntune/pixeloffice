@@ -80,3 +80,38 @@ it("can keep only the most recent legal center while replacing it", () => {
   expect(c.origin).toEqual({ x: 65, y: 50 });
   expect(state).toEqual(rack(true));
 });
+
+it("uses the same placement and shot contracts for a keyboard draft", () => {
+  const state = rack(true);
+  const control = new PoolControls(state);
+  for (const [x, y, issue] of [[140, 50, "ball"], [100, 4, "pocket"], [NaN, 40, "rail"]] as const) {
+    control.previewCue({ x, y });
+    expect(control.candidate?.issue).toBe(issue);
+    expect(control.placeCue()).toBe(false);
+    expect(control.shoot()).toBeNull();
+  }
+  control.previewCue({ x: 53.5, y: 60 });
+  expect(control.origin).toBeUndefined();
+  expect(control.placeCue()).toBe(true);
+  control.aim(90, 50);
+  control.move(1, { x: 10, y: 10 });
+  expect(control.canShoot).toBe(true);
+  expect(control.shoot()).toEqual({ angleRad: Math.PI / 2, power: .5, cueX: 53.5, cueY: 60 });
+  expect(control.shoot()).toBeNull();
+  expect(state).toEqual(rack(true));
+});
+
+it("rejects weak, missing or out-of-range keyboard inputs and cancels the draft on a pull", () => {
+  const control = new PoolControls(rack(false));
+  for (const [degrees, power] of [[0, 2], [360, 100], [NaN, 50], [0, 101], [0, -1]]) {
+    control.aim(0, 50);
+    control.aim(degrees, power);
+    expect(control.canShoot).toBe(false);
+    expect(control.shoot()).toBeNull();
+  }
+  control.aim(359.5, 100);
+  control.begin(1, { x: 50, y: 50 });
+  control.aim(90, 90);
+  expect(control.canShoot).toBe(false);
+  expect(control.end(1, { x: 30, y: 50 })).toEqual({ angleRad: 0, power: .2, cueX: 50, cueY: 50 });
+});

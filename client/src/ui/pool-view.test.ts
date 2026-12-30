@@ -115,7 +115,7 @@ it("stops immediately for the chooser and result, then draws the rematch once", 
   f.quiet();
 });
 
-it("resets replay time on visibility changes and paints the authoritative rest exactly once", () => {
+it("retires a hidden replay and paints the authoritative rest exactly once on return", () => {
   const f = table();
   f.show(rolling(90));
   f.frame(0);
@@ -131,14 +131,12 @@ it("resets replay time on visibility changes and paints the authoritative rest e
   obsolete(10000);
   expect(f.seen.paints).toBe(2);
   f.frame(10000);
-  expect(f.seen.cueX).toBeCloseTo(35);
-  f.frame(10050);
   expect(f.status()).toContain("Your shot");
   expect(f.seen.cueX).toBe(90);
   f.quiet();
   f.visibility(true);
-  f.show(rolling(110));
-  f.show(rolling(122));
+  f.show(rolling(110), { turnId: 8 });
+  f.show(rolling(122), { turnId: 9 });
   f.quiet();
   f.visibility(false);
   f.frame(11000);
@@ -146,6 +144,127 @@ it("resets replay time on visibility changes and paints the authoritative rest e
   expect(f.status()).toContain("Your shot");
   f.quiet();
   expect(f.input).not.toHaveBeenCalled();
+});
+
+function path(from: number, to: number, extra: Partial<PoolState> = {}): PoolState {
+  const state = rack(to, extra);
+  const frame = (x: number) => state.balls.map(({ id, x: old, y, pocketed }) =>
+    ({ id, x: id === 0 ? x : old, y, pocketed: id === 0 ? false : pocketed }));
+  return { ...state, trajectory: [frame(from), frame((from + to) / 2), frame(to)] };
+}
+
+it("finishes the first shot on its own resting rack before drawing the second", () => {
+  const f = table();
+  f.show(path(20, 40, { currentTurn: "b" }), { turnId: 8 });
+  f.frame(0);
+  f.frame(5);
+  expect(f.seen.cueX).toBeCloseTo(26);
+  const next = f.show(path(40, 90), { turnId: 13 });
+  expect(f.status()).toContain("rolling");
+  f.frame(10);
+  expect(f.seen.cueX).toBeCloseTo(32);
+  overlay.render(structuredClone(next));
+  f.show(path(10, 12), { turnId: 9 });
+  f.frame(20);
+  expect(f.seen.cueX).toBeCloseTo(40);
+  expect(f.status()).toContain("rolling");
+  f.frame(25);
+  expect(f.seen.cueX).toBeCloseTo(55);
+  f.frame(50);
+  expect(f.seen.cueX).toBe(90);
+  expect(f.status()).toContain("Your shot");
+  overlay.render(structuredClone(next));
+  f.quiet();
+  expect(f.input).not.toHaveBeenCalled();
+});
+
+it("retires a queued replay on hide, reduction, an owner change or a fresh rack", async () => {
+  const f = table();
+  f.show(path(20, 40), { turnId: 9 });
+  f.frame(0);
+  f.show(path(40, 90), { turnId: 10 });
+  f.visibility(true);
+  f.quiet();
+  f.visibility(false);
+  f.frame(15);
+  expect(f.seen.cueX).toBe(90);
+  f.quiet();
+
+  f.show(path(90, 110), { turnId: 11 });
+  f.frame(20);
+  document.body.classList.add("reduced-motion");
+  try {
+    await Promise.resolve();
+    f.frame(30);
+    expect(f.seen.cueX).toBe(110);
+    f.show(path(110, 120), { turnId: 12 });
+    f.frame(40);
+    expect(f.seen.cueX).toBe(120);
+    f.quiet();
+  } finally {
+    document.body.classList.remove("reduced-motion");
+  }
+
+  f.show(path(120, 132), { turnId: 13 });
+  f.frame(50);
+  f.show(path(132, 140), { turnId: 14, player2: { sessionId: "c", name: "C", avatarId: "slate" } });
+  f.frame(55);
+  expect(f.seen.cueX).toBe(140);
+  f.quiet();
+  f.show(rack(45), { turnId: 17 });
+  f.frame(60);
+  expect(f.seen.cueX).toBe(45);
+  f.quiet();
+});
+
+it("snaps to the latest rack for discontinuous, old-format, over-budget and overdue sequences", () => {
+  const f = table();
+  const first = path(20, 40);
+  f.show(first, { turnId: 1 });
+  f.frame();
+  const invalid = path(40, 60);
+  invalid.trajectory![0][1].x++;
+  f.show(invalid, { turnId: 3 });
+  f.frame(5);
+  expect(f.seen.cueX).toBe(60);
+  f.quiet();
+  f.show(path(60, 75), { turnId: undefined });
+  f.frame(10);
+  expect(f.seen.cueX).toBe(75);
+  f.quiet();
+  f.show(rack(20), { turnId: 5 });
+  f.frame(15);
+  for (let i = 0; i < 4; i++) f.show(path(20 + i, 21 + i), { turnId: 6 + i });
+  f.frame(25);
+  expect(f.seen.cueX).toBe(24);
+  f.quiet();
+
+  const long = path(24, 75);
+  long.trajectory = Array.from({ length: 901 }, () => long.trajectory![0]);
+  f.show(long, { turnId: 10 });
+  f.frame(30);
+  f.show(path(75, 80), { turnId: 11 });
+  f.frame(9030);
+  expect(f.seen.cueX).toBe(80);
+  f.quiet();
+});
+
+it("allows the new cue position after a foul but never drops the first shot", () => {
+  const f = table();
+  const first = path(45, 60, { ballInHand: true, currentTurn: "b" });
+  first.balls[0].pocketed = true;
+  f.show(first, { turnId: 1 });
+  f.frame(0);
+  f.show(path(35, 90), { turnId: 3 });
+  f.frame(5);
+  expect(f.seen.cueX).toBeCloseTo(49.5);
+  f.frame(20);
+  expect(f.seen.cueX).toBe(-1);
+  f.frame(25);
+  expect(f.seen.cueX).toBeCloseTo(51.5);
+  f.frame(50);
+  expect(f.seen.cueX).toBe(90);
+  f.quiet();
 });
 
 it("coalesces resize, replaces an obsolete trajectory, and rejects callbacks after teardown", () => {
@@ -162,7 +281,7 @@ it("coalesces resize, replaces an obsolete trajectory, and rejects callbacks aft
   f.frame();
   expect(f.seen.paints).toBe(3);
   f.quiet();
-  f.show(rolling(92));
+  f.show(rolling(92), { turnId: 10 });
   const stale = f.next();
   overlay.destroy();
   f.visibility(false);
