@@ -5,6 +5,7 @@ import { OfficeInputLocks } from "../input-locks";
 import { intersectRect, type PlayRect } from "../office-viewport";
 import { mountCompactViewport, fitCompactMenu } from "./compact-viewport";
 import { mountSettings } from "./settings";
+import { mountOnboarding } from "./onboarding";
 
 const sheet = readFileSync(existsSync("src/styles.css") ? "src/styles.css" : "client/src/styles.css","utf8");
 
@@ -75,6 +76,38 @@ describe("hiding the office controls", () => {
     onShowTour: vi.fn(), onLocationSync: vi.fn(), onLocationRequest: vi.fn(),
   });
   const eye = () => hud.querySelector<HTMLButtonElement>(".hud-toggle-btn")!;
+
+  it("hands off the focused Settings replay once, without activating an action", () => {
+    const tour = mountOnboarding(hud);
+    const onShowTour = vi.fn(tour.start);
+    const settings = mountSettings(hud, {
+      onZoom: vi.fn(), onReducedMotion: vi.fn(), onHideNpcs: vi.fn(),
+      onShowTour, onLocationSync: vi.fn(), onLocationRequest: vi.fn(),
+    });
+    try {
+      const gear = hud.querySelector<HTMLButtonElement>('[aria-label="Settings"]')!;
+      const launch = hud.querySelector<HTMLButtonElement>(".settings-tour-link")!;
+      const card = hud.querySelector<HTMLElement>(".onboard-callout")!;
+      gear.click();
+      launch.focus();
+      launch.click();
+      expect(onShowTour).toHaveBeenCalledWith(launch);
+      expect(document.activeElement).toBe(card);
+      expect(gear.getAttribute("aria-expanded")).toBe("false");
+      launch.click();
+      expect(onShowTour).toHaveBeenCalledOnce();
+      gear.focus();
+      gear.click();
+      launch.click();
+      expect(onShowTour).toHaveBeenLastCalledWith(undefined);
+      expect(document.activeElement).toBe(gear);
+      const held = new KeyboardEvent("keydown", { key: "Enter", repeat: true, bubbles: true, cancelable: true });
+      expect(gear.dispatchEvent(held)).toBe(false);
+    } finally {
+      settings.destroy();
+      tour.destroy();
+    }
+  });
 
   it("yields the puzzle invitation to keyboard feedback when the last call choice retires", () => {
     const style = hud.appendChild(document.createElement("style"));
