@@ -40,19 +40,9 @@ export interface AttendanceState {
   status: AttendanceStatus;
   /** Epoch ms of the last successful attendance action, or null. */
   lastActionAtMs: number | null;
-  /**
-   * Epoch ms of the last successful CHECK-IN, sourced from the ADAPTER result's
-   * `recordedAtMs`. On the real GreytHR path this is greytHR's accepted swipe
-   * time (the authoritative "when you checked in"); on the dev/mock path it is
-   * the mock's echoed server clock. null until the user has ever checked in.
-   *
-   * Sourced from the adapter result rather than greythr.adapter.ts's swipe
-   * history because that history query is tenant-specific and not reliably
-   * available; the timestamp GreytHR returns when it ACCEPTS our swipe is the
-   * reliable source. (See the "do not touch greythr.adapter.ts" note.)
-   */
+  /** Epoch ms from a check-in receipt or a later confirmed first-in, null when unknown. */
   lastCheckInMs: number | null;
-  /** Epoch ms of the last successful CHECK-OUT (adapter `recordedAtMs`), or null. */
+  /** Epoch ms from a check-out receipt or a later confirmed last-out, null when unknown. */
   lastCheckOutMs: number | null;
 }
 
@@ -143,8 +133,10 @@ export class AttendanceService extends EventEmitter {
       const local = this.getState(userId);
       const reconciled: AttendanceState = {
         ...local, userId, status: remote.status,
-        lastCheckInMs: remote.firstInMs ?? local.lastCheckInMs,
-        lastCheckOutMs: remote.lastOutMs ?? local.lastCheckOutMs,
+        // A confirmed snapshot owns both clocks. An absent or unreadable
+        // time must not inherit a receipt or a time from another shift.
+        lastCheckInMs: remote.firstInMs,
+        lastCheckOutMs: remote.lastOutMs,
       };
       this.states.set(userId, reconciled);
       work.needsReview = false;
