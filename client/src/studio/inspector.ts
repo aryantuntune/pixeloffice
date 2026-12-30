@@ -1,4 +1,4 @@
-import type { Floor, TilePos } from "@pixeloffice/shared";
+import type { Floor, Portal, TilePos } from "@pixeloffice/shared";
 import type { Item } from "./items";
 import { entryFor, isLooseKind } from "./furniture-catalog";
 import { spotsFor } from "./rooms";
@@ -20,7 +20,8 @@ export type PositionResult = "retained" | "retired" | undefined;
 
 interface Actions {
   sample(canvas: HTMLCanvasElement, item: Item): void;
-  destinationName(id: string): string;
+  destinationName(portal: Portal): string | undefined;
+  useDestinationName?(): boolean;
   pick(item: Item): void;
   inventory: HTMLSelectElement;
   apply(point: TilePos | null): PositionResult;
@@ -109,7 +110,23 @@ export function inspect(
   if (layer === "area") panel.append(element("p", "Moves the boundary and named spots. Furniture and walls stay in place."));
   if (layer === "portal") {
     const p = floor.portals[index];
-    panel.append(element("p", "To " + actions.destinationName(p.toFloorId) + " at " + p.toX + ", " + p.toY));
+    const to = actions.destinationName(p);
+    panel.append(element("p", "To " + (to ?? "Missing floor") + " at " + p.toX + ", " + p.toY));
+    const useName = actions.useDestinationName;
+    if (p.label !== undefined && to && useName) {
+      const row = element("div");
+      row.className = "ms-row";
+      const reset = button("Use destination name", () => {
+        if (!reset.isConnected || !panel.contains(reset)) return;
+        const focused = document.activeElement === reset;
+        if (useName() && focused && !reset.isConnected && document.activeElement === document.body) {
+          actions.inventory.focus();
+        }
+      });
+      reset.title = "Replace this saved caption in the draft. Undo restores it.";
+      row.append(reset);
+      panel.append(row);
+    }
   }
 
   const location = element("div");

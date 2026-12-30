@@ -57,6 +57,36 @@ function setup() {
   return { store, session, actions, open };
 }
 
+it("retires the exact pending list and owner even when close and a cleanup step throw", async () => {
+  const { open, store, actions, session } = setup();
+  const first = deferred<StudioOverview>(), second = deferred<StudioOverview>();
+  store.overview.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+  const panel = open();
+  const dialog = document.querySelector("dialog")!;
+  const cancel = vi.spyOn(session, "cancel").mockImplementationOnce(() => { throw Error("cancel"); });
+  vi.spyOn(dialog, "close").mockImplementation(() => { throw Error("close"); });
+  panel.close();
+  expect(dialog.isConnected || dialog.open).toBe(false);
+  expect(store.overview.mock.calls[0][0].aborted).toBe(true);
+  expect(actions.closed).toHaveBeenCalledWith(false);
+  const next = open();
+  first.release(overview);
+  await Promise.resolve();
+  dialog.dispatchEvent(new Event("close"));
+  panel.close();
+  expect(store.history).not.toHaveBeenCalled();
+  expect(store.overview.mock.calls[1][0].aborted).toBe(false);
+  expect(actions.closed).toHaveBeenCalledOnce();
+  expect(cancel).toHaveBeenCalledOnce();
+  second.release(overview);
+  await idle();
+  expect(store.history).toHaveBeenCalledOnce();
+  next.close();
+  expect(actions.closed).toHaveBeenCalledTimes(2);
+  expect(cancel).toHaveBeenCalledTimes(2);
+  expect(actions.accept).not.toHaveBeenCalled();
+});
+
 it("keeps native values and exposes the distinguishing end of long names in both pickers", async () => {
   const { open, store } = setup();
   const prefix = "W".repeat(119);

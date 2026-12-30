@@ -172,7 +172,9 @@ describe("office admission, crossings and explicit seating", () => {
     room["handleMove"](rider.client, { x: lift.x, y: lift.y, dir: "right", moving: true });
     expect(rider.snap).toEqual(before);
     expect(rider.send).toHaveBeenCalledWith(S2C.PLAYER_TELEPORTED, { sessionId: "player", ...start });
-    expect(rider.send).toHaveBeenCalledWith(S2C.TOAST, expect.anything());
+    expect(rider.send).toHaveBeenCalledWith(S2C.TOAST, {
+      kind: "info", purpose: "action-result", message: "That landing is full or unavailable. Please try again.",
+    });
     expect(rider.send).not.toHaveBeenCalledWith(S2C.FLOOR_CHANGED, expect.anything());
     expect(observer.send).not.toHaveBeenCalled();
     if (mode === "full") {
@@ -459,7 +461,7 @@ describe("office admission, crossings and explicit seating", () => {
     current = { ...current, roomFloorId: main.id };
     room["handleJoinMeeting"](client, before);
     expect(send).toHaveBeenCalledWith(S2C.MEETING_STARTED, { meeting: current });
-    expect(send).toHaveBeenCalledWith(S2C.TOAST, expect.anything());
+    expect(send).toHaveBeenCalledWith(S2C.TOAST, expect.objectContaining({ purpose: "action-result" }));
     container.presence.tick(Date.now());
     for (const stale of [before, { meetingId }, { meetingId, roomName }, { ...after, roomName: "Old" }]) {
       room["handleJoinMeeting"](client, stale);
@@ -620,7 +622,9 @@ describe("office admission, crossings and explicit seating", () => {
     room["handleJoinEvent"](client, payload);
     expect(snap).toEqual(before);
     expect(event.participantIds).toEqual([]);
-    expect(send.mock.calls.map(([type]) => type)).toEqual([S2C.TOAST]);
+    expect(send.mock.calls).toEqual([[S2C.TOAST, {
+      kind: "info", purpose: "action-result", eventId: event.id, message: "This event has no free seats. Please try again.",
+    }]]);
     room["players"].delete("chair1");
     snap.floorId = middle.id;
     const otherFloor = { ...snap };
@@ -632,6 +636,7 @@ describe("office admission, crossings and explicit seating", () => {
     expect(event.participantIds).toEqual([client.sessionId]);
     expect(snap).toMatchObject(seats[1]);
     expect(snap.presence).toBe(PresenceState.BREAK);
+    expect(send.mock.calls.filter(([type]) => type === S2C.TOAST)).toHaveLength(1);
   });
 
   it.each(["ordinary", "focus", "calendar"])("leaves exactly once after a lift crossing with %s precedence", async mode => {
@@ -772,6 +777,6 @@ describe("office admission, crossings and explicit seating", () => {
     const before = { ...snap };
     room["landOnDetectedFloor"](client, snap, middle);
     expect(snap).toEqual(before);
-    expect(send.mock.calls.map(([type]) => type)).toEqual([S2C.TOAST]);
+    expect(send.mock.calls).toEqual([[S2C.TOAST, { kind: "info", message: expect.stringContaining("detected floor") }]]);
   });
 });

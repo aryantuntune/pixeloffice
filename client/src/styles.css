@@ -249,7 +249,7 @@ body.office-route #game-root {
   --hud-radius: 8px;
 }
 :is(.hud-topbar, .hud-sidebar, .hud-chat, .settings-wrap, .minimap, .toast-stack,
-    .follow-chip, .hud-interact-prompt, .admin-trigger, .ms-trigger, .compact-play-warning, .attendance-widget, .attendance-modal-overlay, .calendar-connect) {
+    .follow-chip, .path-feedback, .hud-interact-prompt, .admin-trigger, .ms-trigger, .compact-play-warning, .attendance-widget, .attendance-modal-overlay, .calendar-connect) {
   --font: var(--po-font);
   --text: var(--po-ink);
   --muted: var(--po-secondary);
@@ -291,7 +291,7 @@ body.office-route #game-root {
 .hud-location, .hud-status-pill, .hud-sidebar-toggle, .hud-invitation,
 .hud-status-menu, .hud-floor-menu, .hud-sidebar, .settings-trigger, .minimap,
 .hud-chat-input, .emote-btn, .attendance-widget, .calendar-connect, .ms-trigger, .admin-trigger, .follow-chip,
-.hud-interact-prompt, .toast {
+.path-feedback:not(:empty), .hud-interact-prompt, .toast {
   border: 1px solid var(--po-line);
   border-radius: var(--hud-radius);
   background: var(--po-paper);
@@ -326,7 +326,7 @@ body.office-route #game-root {
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.roster-sub .place-pill { max-width: 45%; }
+.roster-sub .place-pill { max-width: 100%; }
 .hud-topbar :is(button, a), .settings-trigger {
   font: 600 13px/1.35 var(--po-font);
   cursor: pointer;
@@ -845,11 +845,20 @@ body.office-route #game-root {
   pointer-events: none;
 }
 .toast-stack:not(:empty) { pointer-events: auto; }
+#hud-root:not(.compact-office) > .toast-stack.has-announcement {
+  top: var(--notice-top, var(--team-top, 64px));
+  left: var(--notice-center, 50%);
+  max-width: var(--notice-width, 400px);
+  max-height: min(36%, 300px, var(--notice-height, 300px));
+}
 .toast-list {
   display: flex;
   flex-direction: column;
   gap: 6px;
   overflow-y: auto;
+  /* Toasts keeps the newest card in view until the reader scrolls back.
+     A restored browser anchor after resize can look like that first scroll. */
+  overflow-anchor: none;
   overscroll-behavior: contain;
   scrollbar-width: thin;
 }
@@ -889,7 +898,8 @@ body.office-route #game-root {
 .toast-icon { flex: none; }
 .toast-text { min-width: 0; }
 .follow-chip[hidden] { display: none; }
-.follow-chip {
+.path-feedback:empty { position: absolute; pointer-events: none; }
+.follow-chip, .path-feedback:not(:empty) {
   position: absolute;
   left: 50%;
   bottom: var(--office-follow-bottom, 110px);
@@ -1865,13 +1875,33 @@ body.office-route #game-root {
   to   { transform: translate(-50%, -50%) rotate(360deg); }
 }
 
-/* The account identifier appears only in the signed-in user's own editor. */
+/* The full-screen dialog owns the backdrop. Only its card scrolls. */
+.profile-overlay[open] {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  inset: 0;
+  margin: 0;
+  border: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  max-height: none;
+  color: inherit;
+  background: transparent;
+  pointer-events: auto;
+}
+.profile-overlay::backdrop { background: rgba(8,11,16,0.62); }
 .profile-overlay .login-card {
+  width: calc(100% - 32px);
+  max-width: 340px;
   max-height: calc(100vh - 24px);
   max-height: calc(100dvh - 24px);
   overflow-y: auto;
   overscroll-behavior: contain;
   scrollbar-width: thin;
+  scroll-padding-block: 6px;
 }
 
 /* WebKit paints the closed native select independently of its CSS background. */
@@ -1898,6 +1928,7 @@ body.office-route #game-root {
 .profile-overlay .profile-logout { color: #fff; box-shadow: none; }
 .profile-overlay .profile-cancel { background: #39424f; }
 .profile-overlay .profile-logout { background: #7a2f2f; }
+/* The account identifier appears only in the signed-in user's own editor. */
 .profile-account {
   font-size: 13px;
   color: var(--text);
@@ -2447,6 +2478,20 @@ body.office-route #game-root {
 
 .admin-check.unavailable { color: #ffaf9e; }
 
+.admin-participants-list .admin-check > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.admin-participants-list .admin-check small {
+  display: block;
+  margin-top: 2px;
+  font-size: 12px;
+  line-height: 1.35;
+}
+
+.admin-participants-list .admin-check:has(input:disabled) { cursor: default; }
+
 .admin-participants-list {
   display: flex;
   flex-direction: column;
@@ -2506,6 +2551,13 @@ body.office-route #game-root {
 }
 .admin-refresh:active {
   transform: translateY(0) scale(0.98);
+}
+.admin-users-bar .admin-refresh[aria-disabled="true"] {
+  background: var(--panel-2);
+  border-style: dashed;
+  border-color: var(--muted);
+  cursor: progress;
+  transform: none;
 }
 
 .admin-status {
@@ -2635,7 +2687,7 @@ body.office-route #game-root {
 /* A disconnected office cannot show live presence. Keep the draft in its
    original input and expose only that control during the reconnect. */
 .hud-chat .conn-banner { display: none; }
-.chat-status:not(.chat-status--error) {
+.chat-status:not(.chat-status--error), .toast-status {
   position: absolute;
   width: 1px;
   height: 1px;
@@ -2664,8 +2716,11 @@ body.office-route #game-root {
   background-size: 20px 20px;
   font: 16px/1.5 var(--po-font);
 }
-#hud-root.chat-paused > :not(.chat-offline) { display: none; }
+#hud-root.chat-paused > :not(.hud-rows),
+#hud-root.chat-paused > .hud-rows > :not(.chat-offline) { display: none; }
 .chat-offline {
+  /* Keep the live field's ink while WebKit transitions the parent HUD. */
+  color: var(--po-ink);
   position: relative;
   width: min(100%, 456px);
   min-width: 0;
@@ -2700,6 +2755,20 @@ body.office-route #game-root {
 }
 .conn-banner button:hover { background: var(--po-deep); }
 .conn-banner button:focus-visible { outline: var(--po-focus); outline-offset: 3px; }
+.chat-recovery:not(:empty) {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-bottom: 16px;
+}
+.chat-recovery button:last-of-type:not([hidden]) {
+  color: var(--po-evergreen);
+  background: var(--po-paper);
+  border: 1px solid currentColor;
+}
+.chat-recovery button:last-of-type:hover { text-decoration: underline; }
+.chat-recovery span:empty { display: none; }
+.chat-recovery span { flex-basis: 100%; font-size: 14px; }
 .conn-banner label:not([hidden]) {
   display: block;
   margin-bottom: 7px;
@@ -4374,9 +4443,11 @@ body.office-route #game-root {
    animation/transition while keeping the layout and final states intact.
 --------------------------------------------------------------------------- */
 @media (prefers-reduced-motion: reduce) {
-  *,
-  *::before,
-  *::after {
+  /* Only an explicit office choice can opt HUD effects back in. Public,
+     sign-in and Map Studio (including the in-office editor) keep OS rules. */
+  :where(:not(#hud-root.allow-office-motion *), .ms-trigger, .ms-shell, .ms-shell *),
+  :where(:not(#hud-root.allow-office-motion *), .ms-trigger, .ms-shell, .ms-shell *)::before,
+  :where(:not(#hud-root.allow-office-motion *), .ms-trigger, .ms-shell, .ms-shell *)::after {
     animation-duration: 0.001ms !important;
     animation-iteration-count: 1 !important;
     transition-duration: 0.001ms !important;
@@ -4434,6 +4505,12 @@ body.reduced-motion *::after {
   font-size: 18px;
   line-height: 1;
   cursor: pointer;
+}
+.emote-icon { pointer-events: none; flex: none; }
+@media (forced-colors: active) {
+  .emote-icon { forced-color-adjust: none; }
+  .emote-icon path { fill: ButtonFace; }
+  .emote-icon .ink { fill: ButtonText; }
 }
 .emote-btn:hover { background: var(--po-moss); border-color: var(--po-evergreen); }
 .emote-btn:active {
@@ -4538,7 +4615,17 @@ body.reduced-motion *::after {
   color: var(--muted);
 }
 .profile-area-icon {
-  font-size: 12px;
+  width: 16px;
+  height: 16px;
+  flex: none;
+  pointer-events: none;
+}
+.profile-wave-btn:not(.profile-call-btn) {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  overflow-wrap: anywhere;
 }
 
 .profile-wave-btn {
@@ -4649,6 +4736,9 @@ body.reduced-motion *::after {
   color: var(--muted);
 }
 .minimap-toggle {
+  /* The inset focus ring must fit on the first frame. The global
+     reduced-motion duration can otherwise animate it from outside. */
+  transition-property: none;
   background: transparent;
   border: 0;
   color: var(--po-deep);
@@ -4691,6 +4781,7 @@ body.reduced-motion *::after {
 }
 .settings-pop {
   --settings-link: var(--po-deep);
+  scroll-padding-block: 6px;
   position: absolute;
   top: 120%;
   right: calc(264px + 24px);
@@ -4737,6 +4828,13 @@ body.reduced-motion *::after {
   font-size: 12px;
   color: var(--text);
 }
+.settings-motion-source {
+  margin-left: auto;
+  margin-right: 6px;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--muted);
+}
 .settings-slider {
   width: 100%;
   accent-color: var(--accent-2);
@@ -4747,6 +4845,12 @@ body.reduced-motion *::after {
   height: 16px;
   accent-color: var(--accent-2);
   cursor: pointer;
+}
+.settings-bot-note:not(:empty) {
+  margin: -6px 0 12px;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--muted);
 }
 .settings-tour-link {
   background: transparent;
@@ -4839,6 +4943,14 @@ body.reduced-motion *::after {
   padding: 12px 0;
   margin-bottom: 10px;
 }
+.settings-popups {
+  border-bottom: 1px solid var(--border);
+  padding-bottom: 10px;
+  margin-bottom: 8px;
+}
+.settings-popups .settings-toggle { margin-bottom: 6px; }
+.settings-popups input { flex: 0 0 auto; }
+.settings-popups input:disabled { cursor: default; }
 .settings-floor .settings-loc {
   align-items: flex-start;
   gap: 12px;
@@ -4849,7 +4961,7 @@ body.reduced-motion *::after {
   gap: 5px;
 }
 .settings-floor .settings-note,
-.settings-floor p {
+:is(.settings-floor, .settings-popups) p {
   margin: 0;
   font-size: 12px;
   line-height: 1.45;
@@ -4859,12 +4971,12 @@ body.reduced-motion *::after {
   flex: 0 0 auto;
   margin-top: 2px;
 }
-.settings-floor [hidden],
+:is(.settings-floor, .settings-popups) [hidden],
 .settings-floor p:empty { display: none; }
 .settings-floor p:not(:empty) { margin-top: 8px; }
 .settings-floor .settings-sync-state,
 .settings-floor .settings-copy-note { color: var(--text); }
-.settings-floor button,
+:is(.settings-floor, .settings-popups) button,
 .settings-floor summary {
   font: inherit;
   font-size: 12px;
@@ -4874,7 +4986,7 @@ body.reduced-motion *::after {
   cursor: pointer;
 }
 .settings-floor summary { line-height: 34px; }
-.settings-floor button {
+:is(.settings-floor, .settings-popups) button {
   display: block;
   border-radius: var(--radius-sm);
   border: 1px solid var(--border);
@@ -4882,8 +4994,8 @@ body.reduced-motion *::after {
   background: var(--panel-2);
   margin-top: 8px;
 }
-.settings-floor button:hover { border-color: var(--accent-2); }
-.settings-floor button[aria-disabled="true"] { opacity: .65; cursor: wait; }
+:is(.settings-floor, .settings-popups) button:hover { border-color: var(--accent-2); }
+:is(.settings-floor, .settings-popups) button[aria-disabled="true"] { opacity: .65; cursor: wait; }
 .settings-pop :focus-visible {
   outline: 2px solid var(--settings-link);
   outline-offset: 2px;
@@ -4907,7 +5019,7 @@ body.reduced-motion *::after {
   cursor: text;
 }
 @media (pointer: coarse) {
-  .settings-floor button, .settings-floor summary { min-height: 44px; }
+  :is(.settings-floor, .settings-popups) button, .settings-floor summary { min-height: 44px; }
   .settings-floor summary { line-height: 44px; }
 }
 
@@ -4919,9 +5031,9 @@ body.reduced-motion *::after {
   display: inline-flex;
   align-items: center;
   gap: 3px;
-  font-size: 10px;
-  font-weight: 700;
-  line-height: 1;
+  font-size: 11px;
+  font-weight: 650;
+  line-height: 1.25;
   padding: 2px 6px;
   border-radius: 999px;
   white-space: nowrap;
@@ -4937,7 +5049,7 @@ body.reduced-motion *::after {
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--muted) 30%, transparent);
 }
 
-/* Self location indicator in the top bar (docked beside the floor widget). */
+/* The network label sits beside status, separate from the virtual floor. */
 .hud-self-place[hidden] {
   display: none;
 }
@@ -5299,6 +5411,7 @@ body.reduced-motion *::after {
 }
 .call-controls .call-btn-hangup {
   margin-left: auto;
+  color: #1c1305;
 }
 
 .call-btn {
@@ -5356,10 +5469,11 @@ body.reduced-motion *::after {
   filter: brightness(1.1);
   box-shadow: 0 0 18px rgba(62, 207, 110, 0.5);
 }
+/* Keep the destructive action red even when the generic button hover applies. */
+.call-btn-reject { color: #fff; }
 .call-btn-reject,
-.call-btn-hangup {
+.call-controls .call-btn-hangup {
   background: linear-gradient(135deg, #ef6258, #e5544b);
-  color: #fff;
   border-color: transparent;
   box-shadow: 0 0 12px rgba(229, 84, 75, 0.35);
 }
@@ -5377,6 +5491,10 @@ body.reduced-motion *::after {
 
 /* Room decisions belong to the light Team panel. Invitations use a separate dock. */
 .hud-room-call .hud-panel-body { padding: 0 12px 12px; }
+/* Team already preserves the focused action through a name reflow.
+   A second, browser-rounded anchor adjustment can clip its outline. */
+.hud-sidebar:has(.room-call-btn:focus) { overflow-anchor: none; }
+.room-call-people, .room-call-audience { overflow-wrap: anywhere; }
 .room-call-head {
   font-size: 13px;
   font-weight: 600;
@@ -5425,7 +5543,7 @@ body.reduced-motion *::after {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .call-ring, .call-panel { animation: none; }
+  :is(.call-ring, .call-panel):not(#hud-root.allow-office-motion *) { animation: none; }
 }
 /* The immersive whiteboard and its connection/unsaved-change notices. */
 .wb-overlay {
@@ -5452,7 +5570,18 @@ body.reduced-motion *::after {
   border-bottom: 1px solid var(--border);
   background: var(--panel);
 }
-#wb-title { flex: 1; }
+.wb-heading {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  column-gap: 12px;
+}
+.wb-layer-note { color: var(--text); font-size: 13px; }
+#wb-export-status { color: var(--muted); font-size: 13px; }
+#wb-scope { color: var(--muted); font-size: 13px; }
+#wb-scope.wb-warning { color: var(--c-warn); font-weight: 600; }
 .wb-tool {
   min-height: 40px;
   padding: 8px 12px;
@@ -5482,9 +5611,23 @@ body.reduced-motion *::after {
 .wb-surface { position: relative; flex: 1; min-height: 0; }
 .wb-surface[inert] { position: absolute; inset: 0; visibility: hidden; pointer-events: none; }
 .wb-surface > div { width: 100%; height: 100%; }
+@media (max-width: 640px) {
+  .wb-header:has(.wb-export) {
+    display: grid;
+    grid-template-columns: 1.8fr 1fr 1fr;
+  }
+  .wb-header:has(.wb-export) .wb-heading { grid-column: 1 / -1; }
+  .wb-header:has(.wb-export) .wb-tool { min-height: 44px; padding: 5px; }
+}
+/* Only the SDK menu's unguarded Paste. On an empty canvas the first
+   separator belongs to that one command. Keep the selection menu intact. */
+.wb-surface .excalidraw .context-menu > li[data-testid="paste"],
+.wb-surface .excalidraw .context-menu > li[data-testid="paste"]:first-child + hr {
+  display: none;
+}
 @media (max-width: 460px) {
   .wb-header { flex-wrap: wrap; justify-content: space-between; }
-  #wb-title { flex-basis: 100%; }
+  .wb-heading { flex-basis: 100%; }
   .wb-tool { min-height: 44px; }
 }
 
@@ -5556,18 +5699,23 @@ body.office-route:has(#game-root.compact-play) {
   gap: 6px;
 }
 #hud-root.compact-office .hud-area { display: none; }
-/* Keep the current place visible without adding a toolbar row or repeating
-   the floor name. The full label remains in the floor menu and Team. */
 .compact-office .hud-location { max-width: max(50px, calc(100% - 186px)); }
+/* Size the shared track to the longer label, including short statuses like
+   Away. The status button keeps the entire hit area. */
+#hud-root.compact-office .hud-status:has(.hud-self-place:not([hidden])) { display: grid; }
 #hud-root.compact-office .hud-self-place:not([hidden]) {
-  position: absolute;
-  left: 50%;
-  bottom: 4px;
-  transform: translateX(-50%);
+  grid-area: 1 / 1;
+  place-self: end center;
+  margin: 0 4px 4px;
+  z-index: 1;
   pointer-events: none;
 }
-#hud-root.compact-office .hud-self-place .place-floor { display: none; }
-#hud-root.compact-office .hud-self-place:not([hidden]) + .hud-status-pill { padding-bottom: 16px; }
+#hud-root.compact-office .hud-self-place .place-pill { font-size: 10px; padding: 1px 5px; }
+#hud-root.compact-office .hud-self-place:not([hidden]) + .hud-status-pill {
+  grid-area: 1 / 1;
+  justify-content: center;
+  padding-bottom: 16px;
+}
 #hud-root.compact-office .hud-floor-btn { padding-inline: 7px; gap: 4px; }
 #hud-root.compact-office .settings-wrap { top: 8px; right: 8px; gap: 6px; }
 #hud-root.compact-office :is(.hud-status-pill, .hud-sidebar-toggle) { padding-inline: 9px; gap: 6px; }
@@ -5616,7 +5764,7 @@ body.office-route:has(#game-root.compact-play) {
   min-height: 44px;
 }
 #hud-root.compact-office .event-progress { margin-bottom: 0; }
-#hud-root.compact-office :is(.toast-stack, .follow-chip) {
+#hud-root.compact-office :is(.toast-stack, .follow-chip, .path-feedback) {
   left: var(--notice-center, 50%);
   max-width: min(400px, var(--notice-width, 100%) - 16px);
 }
@@ -5628,10 +5776,10 @@ body.office-route:has(#game-root.compact-play) {
   width: 100%;
   max-height: max(0px, min(300px, var(--notice-height, 100%) - 12px));
 }
-#hud-root.compact-office:has(.follow-chip:not([hidden])) > .toast-stack {
+#hud-root.compact-office:has(.follow-chip:not([hidden]), .path-feedback:not(:empty)) > .toast-stack {
   max-height: max(0px, min(300px, var(--notice-height, 100%) - 64px));
 }
-#hud-root.compact-office .follow-chip { bottom: var(--notice-bottom, 132px); }
+#hud-root.compact-office :is(.follow-chip, .path-feedback) { bottom: var(--notice-bottom, 132px); }
 #hud-root.compact-office .toast { font-size: 13px; }
 #hud-root.compact-office:has(.hud-sidebar:not(.collapsed), .minimap:not(.collapsed)) .follow-chip {
   visibility: hidden;
@@ -5678,6 +5826,16 @@ body.office-route:has(#game-root.compact-play) {
   text-align: center;
   white-space: normal;
   overflow-wrap: anywhere;
+}
+/* Let the same words size both normal and repositioned hints. Only
+   the visible message changes when the measured play area is tight. */
+.station-instruction[aria-hidden="true"] { visibility: hidden; }
+.station-paused {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-content: center;
+  pointer-events: none;
 }
 /* Retain the exact normal-flow text metrics for the camera and warning.
    Only the single visible, noninteractive label can leave this box. */
@@ -6031,7 +6189,11 @@ body.office-route:has(#game-root.compact-play) {
 /* On a short screen, keep one scroll area and a visible exit. The existing
    cards and transient notices move here only on an explicit open. */
 #hud-root.fold-office-cards > #hud-bl-stack:not(:has(.attendance-modal-overlay[open])),
-#hud-root.fold-office-notices > :is(.toast-stack,.follow-chip) { display: none; }
+#hud-root.fold-office-notices > .toast-stack,
+#hud-root.compact-office.fold-office-notices > .follow-chip { display: none; }
+/* Keep the desktop label measurable while folded. Losing its box would
+   immediately free the same space and toggle Tools back off. */
+#hud-root:not(.compact-office).fold-office-notices > .follow-chip { visibility: hidden; }
 .office-tools-trigger {
   position: relative;
   width: 44px;

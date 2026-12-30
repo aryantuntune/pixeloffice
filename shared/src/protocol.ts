@@ -22,6 +22,11 @@ export const ROOM_NAME = "office";
 export const DEFAULT_SERVER_PORT = 2567;
 /** Realtime session reached its signed office deadline; reauthenticate, not reconnect. */
 export const OFFICE_SESSION_EXPIRED_CLOSE_CODE = 4401;
+/** A publishing office requires this exact protocol. This declaration is
+ * compatibility metadata only. It grants no access or publishing rights. */
+export const LIVE_LAYOUT_VERSION = 1;
+/** Colyseus join rejection, distinct from auth failure and socket close codes. */
+export const OFFICE_UPDATE_REQUIRED_JOIN_CODE = 4412;
 
 // ---------------------------- client -> server ----------------------------
 
@@ -78,6 +83,8 @@ export const C2S = {
 
 /** Options sent when joining the room (dev auth profile). */
 export interface JoinOptions {
+  /** Absent in clients without the complete live layout protocol. */
+  liveLayoutVersion?: number;
   name: string;
   department: Department;
   avatarId: AvatarId;
@@ -469,6 +476,10 @@ export interface MeetingEndedPayload {
 export interface ToastPayload {
   message: string;
   kind: "info" | "event" | "meeting" | "broadcast";
+  /** Semantic source, independent of appearance. Older messages remain visual only. */
+  purpose?: "announcement" | "action-result";
+  /** A full event's already visible id, so joining it can retire its refusal. */
+  eventId?: string;
   /** Presentation hint for social starts. Older servers send only the message and kind. */
   eventType?: SocialEventType;
 }

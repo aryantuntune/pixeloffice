@@ -8,6 +8,7 @@
 // ---------------------------------------------------------------------------
 
 import { fitCompactMenu } from "./compact-viewport";
+import { createStationHint } from "./station-hint";
 import { hudRows } from "./hud-rows";
 import { createHudMenus, bindTeamPanel } from "./hud-controls";
 import { createTeamFind } from "./team-find";
@@ -54,31 +55,17 @@ const GROUP_LABEL: Record<PresenceState, string> = {
 /** Status options the user can pick (maps to C2S.SET_STATUS). */
 const STATUS_OPTIONS: SetStatusPayload["state"][] = ["AVAILABLE", "FOCUS", "BREAK", "AWAY"];
 
-/**
- * Build the OPT-IN physical-location pill for a player, or `null` when the player
- * has not enabled floor sync (absent `place` => render nothing — never a "Remote"
- * default; that would be surveillance-by-omission). `floorLabel` is appended for
- * an OFFICE tag when known (e.g. "📍 Office · Floor 2"). Display-only: it mirrors
- * the server-pushed tag and never derives presence from it (orthogonal).
- */
-function placePill(place: PlayerSnapshot["place"], floorLabel?: string): HTMLElement | null {
+/** Only the last confirmed network classification. The virtual floor can
+ * change independently. An absent or unrecognized signal has no badge. */
+function placePill(place: PlayerSnapshot["place"]): HTMLElement | null {
   if (place !== "OFFICE" && place !== "REMOTE") return null;
   const pill = document.createElement("span");
   pill.className = "place-pill";
   pill.dataset.place = place;
-  if (place === "OFFICE") {
-    pill.textContent = "📍 Office";
-    if (floorLabel) {
-      const label = document.createElement("span");
-      label.className = "place-floor";
-      label.textContent = " · " + floorLabel;
-      pill.append(label);
-    }
-    pill.title = "Synced to your office network (you can turn this off in Settings)";
-  } else {
-    pill.textContent = "🏠 Remote";
-    pill.title = "Working remotely";
-  }
+  pill.textContent = place === "OFFICE" ? "Office network" : "Remote";
+  pill.title = place === "OFFICE" ? "Office network at last check" : "Remote at last network check";
+  pill.setAttribute("role", "img");
+  pill.setAttribute("aria-label", pill.title);
   return pill;
 }
 
@@ -124,7 +111,7 @@ export interface HudCallbacks {
    * double-click-your-own-avatar gesture. Same handler the scene's double-click
    * calls. No-op / item hidden if the integrator does not wire it.
    */
-  onEditSelfProfile?(): void;
+  onEditSelfProfile?(opener: HTMLButtonElement): void;
   isNpcHidden?(): boolean;
   /**
    * Optional: pan the CAMERA toward the nearest elevator/portal on the current
@@ -141,6 +128,7 @@ export interface HudHandle {
   /** Render once from the current store snapshot (called on every change). */
   render(): void;
   refreshRoomCall(): void;
+  setStationPaused(paused: boolean): void;
   /** Briefly flash a roster row (used by Locate so the user sees who they
    *  panned to). No-op if the row is not currently rendered. */
   flashRow(sessionId: string): void;
@@ -213,9 +201,7 @@ export function createHud(parent: HTMLElement, store: Store, cb: HudCallbacks): 
   floorWidget.append(floorButton, floorMenu);
 
   // --- Self location pill (OPT-IN floor sync) ------------------------------
-  // A compact, dismissible Office/Remote indicator for SELF, docked beside the
-  // floor indicator. Hidden when the user has not enabled floor sync (absent
-  // place). Display-only; the toggle lives in Settings (honest + revocable).
+  // Display-only beside status. The opt-in control lives in Settings.
   const selfPlace = document.createElement("div");
   selfPlace.className = "hud-self-place";
   selfPlace.hidden = true;
@@ -258,7 +244,7 @@ export function createHud(parent: HTMLElement, store: Store, cb: HudCallbacks): 
     editItem.className = "hud-status-item hud-status-edit";
     editItem.textContent = "Edit profile";
     editItem.addEventListener("click", () => {
-      statusControl.choose(editItem, () => cb.onEditSelfProfile?.());
+      statusControl.choose(editItem, () => cb.onEditSelfProfile?.(statusPill));
     });
     statusMenu.appendChild(editItem);
   }
@@ -660,7 +646,7 @@ export function createHud(parent: HTMLElement, store: Store, cb: HudCallbacks): 
     floorButton.title = label.textContent;
     floorButton.setAttribute(
       "aria-label",
-      `Current floor: ${label.textContent}. ${instruction}`,
+      `Current virtual floor ${badge.textContent}, ${label.textContent}. ${instruction}`,
     );
 
     // The menu lists every floor (top floor first so it reads like a lift panel),
@@ -707,14 +693,10 @@ export function createHud(parent: HTMLElement, store: Store, cb: HudCallbacks): 
   }
 
   let shownPlace: PlayerSnapshot["place"];
-  let shownFloorLabel: string | undefined;
-  function renderSelfPlace(state: UiState): void {
-    const place = store.self()?.place;
-    const floorLabel = place === "OFFICE" ? state.floor?.name : undefined;
-    if (place === shownPlace && floorLabel === shownFloorLabel) return;
+  function renderSelfPlace(place: PlayerSnapshot["place"]): void {
+    if (place === shownPlace) return;
     shownPlace = place;
-    shownFloorLabel = floorLabel;
-    const pill = placePill(place, floorLabel);
+    const pill = placePill(place);
     selfPlace.replaceChildren(...(pill ? [pill] : []));
     selfPlace.hidden = !pill;
   }
@@ -813,14 +795,17 @@ export function createHud(parent: HTMLElement, store: Store, cb: HudCallbacks): 
         }
         tag.title = other?.name ?? "";
       }
-      if (changed || place !== p.place) {
-        const label = state.floor && p.floorId && (state.building?.floors.length ?? 0) > 1
-          ? floorNameFor(state, p.floorId) : undefined;
-        const nextPill = placePill(p.place, label);
+      if (place !== p.place) {
+        const nextPill = placePill(p.place);
         if (prior && pill?.textContent !== nextPill?.textContent) beforeChange?.();
         pill?.remove();
         pill = nextPill;
-        if (pill) sub.append(pill);
+        // The button's accessible name describes its virtual destination.
+        // Expose the network label even when child content is flattened.
+        if (pill) {
+          sub.append(pill);
+          locate.setAttribute("aria-description", pill.title);
+        } else locate.removeAttribute("aria-description");
       }
       if (changed || x !== p.x || y !== p.y) {
         const location = areaNameFor(state.floor, p);
@@ -1048,6 +1033,7 @@ export function createHud(parent: HTMLElement, store: Store, cb: HudCallbacks): 
     call?: CallSnapshot;
     head: HTMLElement;
     people: HTMLElement;
+    names?: HTMLElement;
   };
   let shownRoom: RoomChoice | undefined;
 
@@ -1057,7 +1043,7 @@ export function createHud(parent: HTMLElement, store: Store, cb: HudCallbacks): 
     const before = a.callId ? roomAudience(a) : a.occupants;
     const next = b.callId ? roomAudience(b) : b.occupants;
     return before === next || (!!before && !!next && before.length === next.length &&
-      before.every((p, i) => p.sessionId === next[i].sessionId && p.name === next[i].name));
+      before.every((p, i) => p.sessionId === next[i].sessionId));
   }
 
   function sameEligibility(a?: CallSnapshot, b?: CallSnapshot): boolean {
@@ -1066,7 +1052,7 @@ export function createHud(parent: HTMLElement, store: Store, cb: HudCallbacks): 
       a?.current?.kind === b?.current?.kind);
   }
 
-  function renderRoomCall(state: UiState): void {
+  function renderRoomCall(state: UiState, beforeChange?: () => void): void {
     const rc = state.roomCall;
     if (!state.floor || !rc || !rc.roomName || rc.occupants.length < (rc.callId ? 1 : 2) ||
         (rc.floorId !== null && rc.floorId !== state.floor.id)) {
@@ -1093,8 +1079,28 @@ export function createHud(parent: HTMLElement, store: Store, cb: HudCallbacks): 
       sameEligibility(shownRoom.call, shown) ? shownRoom : undefined;
     const head = keep?.head ?? document.createElement("div");
     const people = keep?.people ?? document.createElement("div");
-    head.textContent = `${rc.roomName} · ${rc.occupants.length} here`;
-    people.textContent = rc.occupants.map((o) => o.name).join(", ");
+    const participants = roomAudience(rc);
+    const names = participants ? keep?.names ?? document.createElement("div") : undefined;
+    // Keep distinct people with the same name visible. A person appearing
+    // in both rows is still just one person.
+    const owners = new Map<string, string>();
+    const ambiguous = [...rc.occupants, ...(participants ?? [])].some(({ name, sessionId }) => {
+      const other = owners.get(name);
+      owners.set(name, sessionId);
+      return other !== undefined && other !== sessionId;
+    });
+    const note = ambiguous ? " · Different people share a name." : "";
+    const heading = `${rc.roomName} · ${rc.occupants.length} here`;
+    const occupants = rc.occupants.map(o => o.name).join(", ") + (participants ? "" : note);
+    const listeners = participants ? participants.map(p => p.name).join(", ") + note : undefined;
+    // A room snapshot may arrive after the Team roster has already settled.
+    // Measure before either row wraps, including when People is collapsed.
+    if (keep && (head.textContent !== heading || people.textContent !== occupants || names?.textContent !== listeners)) {
+      beforeChange?.();
+    }
+    if (head.textContent !== heading) head.textContent = heading;
+    if (people.textContent !== occupants) people.textContent = occupants;
+    if (names && listeners !== undefined && names.textContent !== listeners) names.textContent = listeners;
     if (keep) {
       // The same controls must send the latest authoritative packet and snapshot.
       keep.room = rc;
@@ -1103,7 +1109,7 @@ export function createHud(parent: HTMLElement, store: Store, cb: HudCallbacks): 
     }
 
     const focused = roomCallBody.contains(document.activeElement) || document.activeElement === roomClosed;
-    const view = { room: rc, call: shown, head, people };
+    const view = { room: rc, call: shown, head, people, names };
     shownRoom = view;
     const choose = (kind: RtcCallKind) => {
       const { room, call } = view;
@@ -1116,6 +1122,7 @@ export function createHud(parent: HTMLElement, store: Store, cb: HudCallbacks): 
     head.setAttribute("role", "heading");
     head.setAttribute("aria-level", "3");
     people.className = "room-call-people";
+    people.id = "room-call-people";
     roomCallBody.replaceChildren(head, people);
     let neutral = head;
     function status(text: string) {
@@ -1126,15 +1133,12 @@ export function createHud(parent: HTMLElement, store: Store, cb: HudCallbacks): 
       roomCallBody.appendChild(message);
       neutral = message;
     }
-    const participants = roomAudience(rc);
-    if (participants) {
+    if (participants && names) {
       const audience = document.createElement("div");
       audience.className = "room-call-audience";
       audience.id = "room-call-audience";
       const title = document.createElement("strong");
       title.textContent = (rc.kind === "video" ? "Video" : "Voice") + " · " + participants.length + " in call";
-      const names = document.createElement("div");
-      names.textContent = participants.map(p => p.name).join(", ");
       audience.append(title, names);
       if (changed && !rc.joined) {
         const note = document.createElement("div");
@@ -1157,6 +1161,7 @@ export function createHud(parent: HTMLElement, store: Store, cb: HudCallbacks): 
 
       const startAudioBtn = document.createElement("button");
       startAudioBtn.type = "button";
+      startAudioBtn.setAttribute("aria-describedby", "room-call-people");
       startAudioBtn.className = "event-btn room-call-btn";
       startAudioBtn.textContent = "🎤 Start room call";
       startAudioBtn.addEventListener("click", () => {
@@ -1165,6 +1170,7 @@ export function createHud(parent: HTMLElement, store: Store, cb: HudCallbacks): 
 
       const startVideoBtn = document.createElement("button");
       startVideoBtn.type = "button";
+      startVideoBtn.setAttribute("aria-describedby", "room-call-people");
       startVideoBtn.className = "event-btn room-call-btn";
       startVideoBtn.textContent = "📹 Start video call";
       startVideoBtn.addEventListener("click", () => {
@@ -1227,13 +1233,13 @@ export function createHud(parent: HTMLElement, store: Store, cb: HudCallbacks): 
       areaName.title = state.selfArea ?? "";
     }
     renderFloorWidget(state);
-    renderSelfPlace(state);
+    renderSelfPlace(self?.place);
     renderStatusPill(self);
     renderMeeting(state);
     renderMeetingDetails(state.myMeeting);
     const focus = teamFocus(sidebar, rosterBody, rosterTitle, sidebarToggle, find.field);
-    renderRoster(state, focus?.beforeChange);
-    renderRoomCall(state);
+    renderRoster(state, rosterBody.hidden ? undefined : focus?.beforeChange);
+    renderRoomCall(state, focus?.beforeChange);
     renderEvents(state);
 
     renderInteractPrompt(state);
@@ -1249,6 +1255,8 @@ export function createHud(parent: HTMLElement, store: Store, cb: HudCallbacks): 
 
   let roomInvitation: MeetingInfo | null = null;
   let displayedPrompt: string | null = null;
+  let stationPaused = false;
+  let station: ReturnType<typeof createStationHint> | undefined;
   let stationId: string | null = null;
   let stationFloor: UiState["floor"] = null;
   function renderInteractPrompt(state: UiState, playing = !!gameOverlay): void {
@@ -1270,11 +1278,10 @@ export function createHud(parent: HTMLElement, store: Store, cb: HudCallbacks): 
     stationId = prompt ? state.interactGameId : null;
     stationFloor = prompt ? state.floor : null;
     delete promptEl.dataset.stationReserve;
-    if (prompt) {
-      const label = document.createElement("span");
-      label.className = "station-hint";
-      label.textContent = prompt;
-      promptEl.replaceChildren(label);
+    station = prompt ? createStationHint(prompt) : undefined;
+    if (station) {
+      station.setPaused(stationPaused);
+      promptEl.replaceChildren(station.label);
     } else promptEl.replaceChildren();
     if (room?.meetLink) {
       const anchor = createMeetLink("hud-room-meet-link");
@@ -1304,6 +1311,10 @@ export function createHud(parent: HTMLElement, store: Store, cb: HudCallbacks): 
   render();
   return {
     render,
+    setStationPaused(paused) {
+      stationPaused = paused;
+      station?.setPaused(paused);
+    },
     refreshRoomCall() {
       renderRoomCall(store.get());
       renderInteractPrompt(store.get());
@@ -1321,6 +1332,9 @@ export function createHud(parent: HTMLElement, store: Store, cb: HudCallbacks): 
     fitMenus,
     destroy(): void {
       shownRoom = undefined;
+      station = undefined;
+      delete promptEl.dataset.stationReserve;
+      promptEl.replaceChildren();
       window.clearInterval(timerId);
       eventCards.clear();
       unsubscribeGame();

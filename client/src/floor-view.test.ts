@@ -43,7 +43,7 @@ function fixture(reducedMotion = false) {
   store.upsertPlayer(player("self"));
   arrive(store, "floor-2");
   const camera = Object.assign(new EventEmitter(), {
-    fadeIn: vi.fn(), fadeOut: vi.fn(), fadeEffect: { reset: vi.fn() },
+    fadeIn: vi.fn(), fadeOut: vi.fn(), fadeEffect: { reset: vi.fn(), isRunning: false },
     panEffect: { isRunning: false, reset: vi.fn(), destination: { x: 48, y: 96 } },
     zoomEffect: { isRunning: false, reset: vi.fn(), destination: 1.75 },
     setZoom: vi.fn(), centerOn: vi.fn(), setBounds: vi.fn(),
@@ -150,7 +150,7 @@ describe("active building and scene handoff", () => {
     expect(camera.centerOn).toHaveBeenCalledWith(16, 16);
   });
 
-  it("finishes an in-flight zoom and locate when motion is reduced without cancelling the floor fade", () => {
+  it("finishes an in-flight zoom and locate without touching an idle fade", () => {
     const { camera, scene } = fixture();
     camera.panEffect.isRunning = camera.zoomEffect.isRunning = true;
     scene.apiSetReducedMotion(true);
@@ -264,23 +264,178 @@ describe("active building and scene handoff", () => {
     expect(onUnavailable).not.toHaveBeenCalledWith(true);
   });
 
-  it("switches to reduced motion during a fade and renders the replacement exactly once", async () => {
+  it("finishes the current fade immediately with the latest frame before a later switch", async () => {
     const { view, camera, scene, loads, store, rebuild, onSwap } = fixture();
     const welcome = view.show("welcome");
     loads[0].resolve(building("HQ"));
     await welcome;
-    expect(camera.listenerCount("black")).toBe(1);
+    const stale = camera.listeners("black")[0];
+    store.teleportPlayer("self", 7, 9);
+    store.upsertPlayer(player("joined"));
+    camera.fadeEffect.reset.mockImplementationOnce(() => {
+      expect(scene["reducedMotion"]).toBe(true);
+      expect(camera.listenerCount("black")).toBe(0);
+      stale();
+    });
+    scene.apiSetReducedMotion(true);
+    expect(onSwap).toHaveBeenCalledOnce();
+    expect(store.get().floor?.id).toBe("floor-2");
+    expect(scene["floorPending"]).toBe(false);
+    expect(rebuild).toHaveBeenCalledWith(
+      expect.objectContaining({ name: "HQ" }), expect.objectContaining({ x: 7, y: 9 }),
+      [player("joined")], [{ x: 32, y: 31 }],
+    );
+    stale();
+    scene.apiSetReducedMotion(false);
     scene.apiSetReducedMotion(true);
     arrive(store, "ground");
     await view.show("floor");
     expect(camera.fadeEffect.reset).toHaveBeenCalledTimes(1);
     expect(camera.listenerCount("black")).toBe(0);
     camera.emit("black");
-    expect(rebuild).toHaveBeenCalledTimes(1);
-    expect(rebuild.mock.calls[0][0].id).toBe("ground");
-    expect(onSwap).toHaveBeenCalledTimes(1);
+    expect(rebuild).toHaveBeenCalledTimes(2);
+    expect(rebuild.mock.calls[1][0].id).toBe("ground");
+    expect(onSwap).toHaveBeenCalledTimes(2);
     expect(camera.fadeIn).not.toHaveBeenCalled();
     expect(scene["floorPending"]).toBe(false);
+  });
+
+  it("stops only the reveal when the renderer already accepted the frame", async () => {
+    const { view, camera, scene, loads, rebuild, onSwap } = fixture();
+    const welcome = view.show("welcome");
+    loads[0].resolve(building("HQ"));
+    await welcome;
+    const stale = camera.listeners("black")[0];
+    camera.emit("black");
+    camera.fadeEffect.isRunning = true;
+    scene.apiSetReducedMotion(true);
+    expect(camera.fadeEffect.reset).toHaveBeenCalledOnce();
+    stale();
+    expect(camera.fadeIn).toHaveBeenCalledOnce();
+    expect(rebuild).toHaveBeenCalledOnce();
+    expect(onSwap).toHaveBeenCalledOnce();
+    expect(scene["floorPending"]).toBe(false);
+  });
+
+  it("keeps a real load pending and uses the current setting only when its geometry arrives", async () => {
+    const { view, camera, scene, loads, store, onSwap } = fixture();
+    const welcome = view.show("welcome");
+    for (const value of [true, false, true]) scene.apiSetReducedMotion(value);
+    expect(store.get().floor).toBeNull();
+    expect(scene["floorPending"]).toBe(true);
+    expect(onSwap).not.toHaveBeenCalled();
+    loads[0].resolve(building("HQ"));
+    await welcome;
+    expect(onSwap).toHaveBeenCalledOnce();
+    expect(camera.fadeOut).not.toHaveBeenCalled();
+    expect(camera.fadeIn).not.toHaveBeenCalled();
+  });
+
+  it.each(["replacement", "disposal"] as const)("fences a retained fade callback after %s", async reason => {
+    const { view, camera, scene, loads, rebuild, store, onSwap } = fixture();
+    const welcome = view.show("welcome");
+    loads[0].resolve(building("Old"));
+    await welcome;
+    const stale = camera.listeners("black")[0];
+    if (reason === "replacement") {
+      arrive(store, "ground");
+      await view.show("floor");
+    } else view.dispose();
+    stale();
+    expect(rebuild).not.toHaveBeenCalled();
+    expect(camera.listenerCount("black")).toBe(reason === "replacement" ? 1 : 0);
+    scene.apiSetReducedMotion(true);
+    stale();
+    expect(onSwap).toHaveBeenCalledTimes(reason === "replacement" ? 1 : 0);
+    expect(store.get().floor?.id).toBe(reason === "replacement" ? "ground" : undefined);
+    expect(camera.fadeIn).not.toHaveBeenCalled();
+  });
+
+  it("discards the interrupted swap if resetting the camera starts a newer load", async () => {
+    const { view, scene, camera, loads, store, rebuild } = fixture();
+    const welcome = view.show("welcome");
+    loads[0].resolve(building("Retired"));
+    await welcome;
+    let replacement: Promise<void> | undefined;
+    camera.fadeEffect.reset.mockImplementationOnce(() => {
+      replacement = view.show("publication");
+    });
+    scene.apiSetReducedMotion(true);
+    expect(rebuild).not.toHaveBeenCalled();
+    expect(store.get().floor).toBeNull();
+    expect(scene["floorPending"]).toBe(true);
+    loads[1].resolve(building("Current"));
+    await replacement;
+    expect(rebuild).toHaveBeenCalledOnce();
+    expect(store.get().floor?.name).toBe("Current");
+    expect(camera.fadeIn).not.toHaveBeenCalled();
+  });
+
+  it("drops the callback when fade-out fails to start", async () => {
+    const { view, scene, camera, loads, onUnavailable, rebuild } = fixture();
+    camera.fadeOut.mockImplementationOnce(() => { throw new Error("camera unavailable"); });
+    const welcome = view.show("welcome");
+    loads[0].resolve(building("HQ"));
+    await welcome;
+    expect(camera.listenerCount("black")).toBe(0);
+    expect(onUnavailable).toHaveBeenLastCalledWith(true);
+    scene.apiSetReducedMotion(true);
+    expect(rebuild).not.toHaveBeenCalled();
+    expect(scene["floorPending"]).toBe(true);
+  });
+
+  it("keeps failed instant completion locked until a successful retry", async () => {
+    const { view, camera, scene, loads, rebuild, store, onSwap, onUnavailable } = fixture();
+    rebuild.mockImplementationOnce(() => { throw new Error("missing texture"); });
+    const welcome = view.show("welcome");
+    loads[0].resolve(building("Broken"));
+    await welcome;
+    const stale = camera.listeners("black")[0];
+    scene.apiSetReducedMotion(true);
+    expect(store.get().floor).toBeNull();
+    expect(scene["floorPending"]).toBe(true);
+    expect(onUnavailable).toHaveBeenLastCalledWith(true);
+    const retry = view.show("retry");
+    stale();
+    expect(onSwap).not.toHaveBeenCalled();
+    loads[1].resolve(building("Recovered"));
+    await retry;
+    expect(onSwap).toHaveBeenCalledOnce();
+    expect(store.get().floor?.name).toBe("Recovered");
+    expect(camera.fadeIn).not.toHaveBeenCalled();
+  });
+
+  it("does not start an old reveal when acceptance synchronously begins a new handoff", async () => {
+    const { view, camera, scene, loads, store, onSwap } = fixture();
+    let replacement: Promise<void> | undefined;
+    const stop = store.subscribe(state => {
+      if (state.floor?.name === "Old") replacement = view.show("publication");
+    });
+    const welcome = view.show("welcome");
+    loads[0].resolve(building("Old"));
+    await welcome;
+    camera.emit("black");
+    expect(camera.fadeIn).not.toHaveBeenCalled();
+    expect(scene["floorPending"]).toBe(true);
+    expect(store.get().floor).toBeNull();
+    loads[1].resolve(building("New"));
+    await replacement;
+    camera.emit("black");
+    stop();
+    expect(camera.fadeIn).toHaveBeenCalledOnce();
+    expect(store.get().floor?.name).toBe("New");
+    expect(onSwap).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([false, true])("never retries a throwing completion as a second failure (interrupted %s)", interrupted => {
+    const { scene, camera } = fixture();
+    const done = vi.fn(() => { throw new Error("owner retired"); });
+    scene.apiLoadFloor(() => null, done);
+    expect(() => interrupted ? scene.apiSetReducedMotion(true) : camera.emit("black")).toThrow("owner retired");
+    camera.emit("black");
+    expect(done.mock.calls).toEqual([[false]]);
+    expect(camera.fadeEffect.reset).toHaveBeenCalledOnce();
+    expect(camera.fadeIn).not.toHaveBeenCalled();
   });
 
   it("never substitutes another floor and allows retry after a failure", async () => {
@@ -620,6 +775,9 @@ describe("versioned floor handoff", () => {
       expect(onUnavailable).toHaveBeenLastCalledWith(false);
       expect(scene["floorPending"]).toBe(false);
       expect(rebuild).toHaveBeenCalledOnce();
+      expect(rebuild.mock.calls[0][0]).toBe(store.get().floor);
+      expect(store.get().floor?.portals?.[0].label).toBe("Elevator ↓ 1 · Office");
+      expect(office.floors[2].portals[0]).not.toHaveProperty("label");
     },
   );
 

@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import { EventCreationPaused, EventService, EventVenueUnavailable } from "./event.service";
+import { EventCreationPaused, EventService, EventVenueUnavailable, InvalidEventDuration } from "./event.service";
 import type { SocialEvent } from "@pixeloffice/shared";
 
 const NOW = 1_000_000;
@@ -52,6 +52,51 @@ describe("EventService — create + activeEvents", () => {
     const svc = new EventService(() => true);
     const e = svc.createEvent("TEA_BREAK", "Tea", 5, 4242);
     expect(e.id.startsWith("event_4242_")).toBe(true);
+  });
+});
+
+describe("EventService — event duration", () => {
+  const lastInstant = 8_640_000_000_000_000;
+  const millisecond = 1 / MIN;
+
+  it("rejects an unusable interval before ID allocation, venue registration or notification", () => {
+    const svc = new EventService(() => true);
+    const first = makeEvent(svc);
+    const second = makeEvent(svc);
+    svc.join(first.id, "member", NOW);
+    const created: SocialEvent[] = [];
+    svc.on("created", e => created.push(e));
+    for (const [start, minutes] of [
+      [NOW, 0.000001], [NOW, 200_000_000_000], [NOW, 1e307], [NOW, NaN],
+      [NOW, 0], [NOW, -1], [lastInstant, millisecond], [NOW + 0.5, 5], [-1, 5],
+    ]) {
+      expect(() => svc.createEvent("TEAM_GATHERING", "Gathering", minutes, start)).toThrow(InvalidEventDuration);
+    }
+    expect(created).toEqual([]);
+    expect(svc.activeEvents(NOW)).toEqual([first, second]);
+    expect(first.participantIds).toEqual(["member"]);
+    expect(svc.previewJoin(first.id, "other", NOW)?.anchorIndex).toBe(1);
+    const hold = svc.holdDestinations(NOW);
+    expect(hold.names).toEqual([first.areaName, second.areaName]);
+    expect(() => svc.createEvent("COFFEE_BREAK", "Held", 1e307, NOW)).toThrow(/layout is changing/);
+    hold.release();
+    const next = makeEvent(svc);
+    expect(Number(next.id.split("_").at(-1))).toBe(Number(second.id.split("_").at(-1)) + 1);
+    expect(created).toEqual([next]);
+  });
+
+  it.each([
+    [NOW, millisecond, NOW + 1],
+    [NOW, 0.5, NOW + 30_000],
+    [NOW, 15, NOW + 15 * MIN],
+    [lastInstant - 1, millisecond, lastInstant],
+  ])("keeps a valid start %i and duration %f through expiry", (start, minutes, end) => {
+    const svc = new EventService(() => true);
+    const event = svc.createEvent("COFFEE_BREAK", "Coffee", minutes, start);
+    expect(JSON.parse(JSON.stringify(event))).toMatchObject({ startTime: start, endTime: end });
+    expect(svc.activeEvents(end - 1)).toEqual([event]);
+    svc.tick(end);
+    expect(svc.getEvent(event.id)).toBeNull();
   });
 });
 

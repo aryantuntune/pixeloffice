@@ -9,6 +9,7 @@ export interface OfficeChat {
   readonly bar: HTMLElement;
   welcome(connection: object, account: string | null): void;
   pause(): void;
+  setJoinDelay(reload?: () => void, copyMap?: () => string): void;
   ready(send: (text: string) => boolean): void;
   clear(): void;
 }
@@ -25,6 +26,12 @@ export function mountOfficeChat(root: HTMLElement, focus: (active: boolean) => v
     <p id="chat-paused">You can keep writing. Press Enter to send once you’re back in the office.</p>
     <label for="office-chat">Chat draft</label>`;
   const label = notice.querySelector("label")!;
+  const title = notice.querySelector("h2")!;
+  const instructions = notice.querySelector("p")!;
+  const normalInstructions = instructions.textContent;
+  const recovery = document.createElement("div");
+  recovery.className = "chat-recovery";
+  label.before(recovery);
   const reveal = document.createElement("button");
   reveal.type = "button";
   reveal.textContent = "Show chat draft";
@@ -60,12 +67,53 @@ export function mountOfficeChat(root: HTMLElement, focus: (active: boolean) => v
 
   function leavePause() {
     if (!root.classList.contains("chat-paused")) return;
+    resetDelay();
     viewport?.removeEventListener("resize", fitDraft);
     viewport?.removeEventListener("scroll", fitDraft);
     window.removeEventListener("resize", fitDraft);
     root.classList.remove("chat-paused");
     setPausedViewport(root, null);
     root.scrollTop = 0;
+  }
+
+  function resetDelay() {
+    recovery.replaceChildren();
+    title.textContent = "Reconnecting…";
+    instructions.textContent = normalInstructions;
+  }
+
+  function setJoinDelay(reload?: () => void, copyMap?: () => string) {
+    if (!input || !root.classList.contains("chat-paused")) return;
+    if (!reload) {
+      if (!recovery.childElementCount) return;
+      resetDelay();
+      report("Reconnecting. Sending is paused.");
+      return;
+    }
+    title.textContent = "Still reconnecting";
+    instructions.textContent = "You can keep writing while you wait. Reloading clears unsent chat and unsaved map edits.";
+    report("Still reconnecting. Sending is paused. You can wait or reload the page.");
+    const action = (text: string, run: () => void) => {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.textContent = text;
+      button.addEventListener("click", () => {
+        if (recovery.contains(button)) run();
+      });
+      return button;
+    };
+    const refresh = action("Reload page", () => {
+      if (confirm("Reload and discard any unsent chat and unsaved map edits? Cancel to keep waiting.") &&
+          recovery.contains(refresh)) reload();
+    });
+    recovery.replaceChildren(refresh);
+    if (copyMap) {
+      const feedback = document.createElement("span");
+      feedback.setAttribute("role", "status");
+      recovery.prepend(action("Download map copy", () => { feedback.textContent = copyMap(); }));
+      recovery.append(feedback);
+    }
+    fitDraft();
   }
 
   function report(message: string, error = false): void {
@@ -123,6 +171,7 @@ export function mountOfficeChat(root: HTMLElement, focus: (active: boolean) => v
   return {
     bar,
     clear,
+    setJoinDelay,
     welcome(connection, account) {
       submit = undefined;
       // Dev guests get a new synthetic ID on each room join. A signed-in
@@ -136,6 +185,7 @@ export function mountOfficeChat(root: HTMLElement, focus: (active: boolean) => v
     pause() {
       submit = undefined;
       if (!input) return;
+      resetDelay();
       // A network drop must not reveal a draft hidden with the HUD.
       if (!root.classList.contains("chat-paused")) {
         label.hidden = input.hidden = root.classList.contains("hud-hidden");

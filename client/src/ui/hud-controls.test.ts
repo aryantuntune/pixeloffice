@@ -301,10 +301,11 @@ describe("office controls", () => {
     const changes = vi.fn();
     locks.attach({ setInputLocked: changes });
     hud.destroy();
+    const editProfile = vi.fn(() => locks.set("profile", true));
     hud = createHud(parent, store, {
       ...callbacks,
       onMenuOpenChange: open => locks.set("hudMenu", open),
-      onEditSelfProfile: () => locks.set("profile", true),
+      onEditSelfProfile: editProfile,
     });
     btn("hud-status-pill").click();
     expect(changes.mock.calls).toEqual([[false], [true]]);
@@ -316,6 +317,7 @@ describe("office controls", () => {
     const edit = btn("hud-status-edit");
     edit.focus();
     edit.click();
+    expect(editProfile).toHaveBeenCalledWith(btn("hud-status-pill"));
     expect(btn("hud-status-menu").hidden).toBe(true);
     expect(changes.mock.calls).toEqual([[false], [true]]);
     locks.set("profile", false);
@@ -803,6 +805,43 @@ describe("office controls", () => {
     expect(prompt.childNodes).toHaveLength(0);
   });
 
+  it("pauses only the visible instruction, retaining the exact current measurement and placement", () => {
+    const prompt = btn("hud-interact-prompt");
+    const first = "Press [E] to play Table Tennis";
+    store.setInteractPrompt(first, "table");
+    hud.render();
+    const label = prompt.firstElementChild!;
+    const text = label.firstChild!;
+    prompt.dataset.stationReserve = first;
+    hud.setStationPaused(true);
+    const message = prompt.querySelector(".station-paused");
+    expect(message?.textContent).toBe("Interaction paused");
+    expect(label.firstChild).toBe(text);
+    expect(label.querySelector('[aria-hidden="true"]')?.textContent).toBe(first);
+    expect(prompt.dataset.stationReserve).toBe(first);
+    hud.setStationPaused(true);
+    hud.render();
+    expect(prompt.querySelector(".station-paused")).toBe(message);
+    expect(prompt.querySelector("button, a, [tabindex]")).toBeNull();
+
+    const board = "Press [E] to open the Design Whiteboard";
+    store.setInteractPrompt(board);
+    hud.render();
+    expect(prompt.dataset.stationReserve).toBeUndefined();
+    expect(prompt.querySelector('[aria-hidden="true"]')?.textContent).toBe(board);
+    expect(prompt.querySelectorAll(".station-paused")).toHaveLength(1);
+    expect(prompt.textContent).not.toContain(first);
+    hud.setStationPaused(false);
+    expect(prompt.querySelector('[aria-hidden="true"], .station-paused')).toBeNull();
+    expect(prompt.textContent).toBe(board);
+    hud.setStationPaused(true);
+    store.setInteractPrompt(null);
+    hud.render();
+    expect(prompt.childNodes).toHaveLength(0);
+    hud.setStationPaused(false);
+    expect(prompt.childNodes).toHaveLength(0);
+  });
+
   it("keeps the focused room link through office traffic and retires a replaced destination", () => {
     const m = {
       id: "room", title: "Review", roomName: area.name, roomFloorId: office.id, startTime: 1, endTime: 2,
@@ -812,6 +851,9 @@ describe("office controls", () => {
     hud.render();
     const inRoom = btn("hud-room-meet-link");
     inRoom.focus();
+    hud.setStationPaused(true);
+    expect(btn("hud-interact-prompt").querySelector(".station-paused")).toBeNull();
+    hud.setStationPaused(false);
     store.upsertPlayer({ ...self, sessionId: "peer", userId: "peer" });
     hud.render();
     expect(document.activeElement).toBe(inRoom);

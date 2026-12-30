@@ -49,6 +49,14 @@
   padding-left: 12px;
   color: #73391d;
 }
+.studio-copy-result:not(:empty) {
+  margin: 0 0 8px;
+  color: var(--po-evergreen);
+  font-size: 14px;
+  line-height: 1.4;
+}
+.studio-copy-result[data-problem] { color: #73391d; }
+.studio-copy-result:not(:empty) + .login-form .login-submit { scroll-margin-block: 6px; }
 .studio-entry-card .login-form { gap: 8px; margin-top: 0; }
 .studio-entry-card .login-submit {
   margin: 0;

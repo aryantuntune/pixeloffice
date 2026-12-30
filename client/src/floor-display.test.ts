@@ -52,8 +52,24 @@ describe("location on the displayed floor", () => {
       { ...link, kind: "elevator" as const }, { ...link, kind: "stairs" as const }, { ...link, label: "Rooftop" },
     ] };
     const named = displayFloor({ ...building, floors: [floor, target] }, floor);
-    expect(named.portals.map(t => t.label)).toEqual(["Elevator → Garden", "Stairs → Garden", "Rooftop"]);
+    expect(named.portals.map(t => t.label)).toEqual(["Elevator ↑ Garden", "Stairs ↑ Garden", "Rooftop"]);
     expect(displayFloor(building, named)).toBe(named);
     expect(floor.portals[0].label).toBeUndefined();
+  });
+
+  it("uses linked IDs and floor numbers even with duplicate names, gaps and unordered drafts", () => {
+    const [ground, first, top] = building.floors;
+    const below = { ...ground, name: "Gallery", index: -4 };
+    const above = { ...top, name: "Gallery", index: 7 };
+    const named = displayFloor({ ...building, floors: [above, first, below] }, first);
+    expect(named.portals.map(p => p.label)).toEqual(["Elevator ↓ -4 · Gallery", "Elevator ↑ 7 · Gallery"]);
+  });
+
+  it("never guesses a direction or leaks an ID for a tied or missing destination", () => {
+    const [ground, first] = building.floors;
+    const plan = { ...building, floors: [first, { ...ground, index: first.index }] };
+    expect(displayFloor(plan, first).portals.map(p => p.label)).toEqual(["Elevator → Ground Floor", "Elevator"]);
+    const saved = { ...first, portals: first.portals.map(p => ({ ...p, label: "Elevator ↓ Custom" })) };
+    expect(displayFloor(plan, saved)).toBe(saved);
   });
 });
