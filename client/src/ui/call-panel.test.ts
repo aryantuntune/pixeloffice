@@ -5,6 +5,8 @@ import type { CallRingS2C, CallStateS2C, PlayerSnapshot, RtcCallKind } from "@pi
 import { clearMedia, delayed, fakeMedia, FakePeerConnection, FakeTrack, settle } from "../rtc/media.fixture";
 import { startRingtone, stopRingtone } from "../rtc/call-audio";
 import { mountCallPanel, type CallPanelHandle } from "./call-panel";
+import { mountGameOverlay } from "./games";
+import type { HudCallbacks } from "./hud";
 import { mountProfileCard } from "./profile-card";
 import { Store } from "./state";
 import { Toasts } from "./toasts";
@@ -766,6 +768,71 @@ describe("explicit call controls", () => {
       expect(onWave).not.toHaveBeenCalled();
       idle();
     } finally { profile.destroy(); }
+  });
+
+  it("keeps a live dock and invitation usable through a pending game leave and its acknowledgement", async () => {
+    start("video");
+    await settle();
+    const modal = panel.gameForeground;
+    // Only emulate the dialog API. Native tab order and hit testing run in the browser.
+    modal.showModal = () => {
+      modal.open = true;
+      by(".game-leave-btn").focus();
+    };
+    modal.close = () => { modal.open = false; };
+    const gameLeave = vi.fn(), input = vi.fn();
+    const overlay = mountGameOverlay(root, new Store("self"), {
+      gameForeground: modal, onLeaveGame: gameLeave, onGameInput: input,
+    } as unknown as HudCallbacks);
+    const mic = by(".call-btn-mic"), camera = by(".call-btn-cam"), leave = by(".call-btn-hangup");
+    const preview = root.querySelector(".call-tile-self video");
+    const capture = media.capture.mock.calls.length;
+    const cancel = () => modal.dispatchEvent(new Event("cancel", { cancelable: true }));
+    try {
+      const player1 = { sessionId: "self", name: "You", avatarId: "ruby" };
+      const player2 = { sessionId: "peer", name: "Robin", avatarId: "sapphire" };
+      const game = { id: "table", type: "tic-tac-toe", player1, player2,
+        score1: 0, score2: 0, winnerSessionId: null } as const;
+      overlay.render({ ...game, status: "waiting", player2: null, state: null, turnId: 1 });
+      expect(modal.open).toBe(true);
+      expect(modal.contains(mic)).toBe(true);
+      expect(modal.contains(preview)).toBe(true);
+      expect(media.capture).toHaveBeenCalledTimes(capture);
+      panel.handleRing(ring(2));
+      const stay = by(".call-btn-reject"), change = by(".call-btn-switch");
+      expect(modal.contains(change)).toBe(true);
+      expect(document.activeElement).toBe(by(".game-leave-btn"));
+      overlay.render({ ...game, status: "playing", turnId: 2, state: { board: Array(9).fill(""), turn: "self" } });
+      mic.focus();
+      expect(cancel()).toBe(false);
+      expect(gameLeave).not.toHaveBeenCalled();
+      mic.click();
+      expect(mic.textContent).toBe("Unmute");
+      by(".game-leave-btn").click();
+      expect(gameLeave.mock.calls).toEqual([["table"]]);
+      expect(by(".game-leave-btn").getAttribute("aria-disabled")).toBe("true");
+      expect(modal.open).toBe(true);
+      expect(document.activeElement).toBe(mic);
+      stay.focus();
+      stay.click();
+      expect(sendAnswer).toHaveBeenCalledOnce();
+      expect(sendAnswer).toHaveBeenCalledWith(expect.objectContaining({ answer: "reject", callId: "incoming" }));
+      expect(gameLeave).toHaveBeenCalledOnce();
+      expect(input).not.toHaveBeenCalled();
+      expect(sendLeave).not.toHaveBeenCalled();
+      expect(by(".call-btn-cam")).toBe(camera);
+      expect(by(".call-btn-hangup")).toBe(leave);
+      expect(root.querySelector(".call-tile-self video")).toBe(preview);
+      camera.focus();
+      overlay.destroy();
+      expect(modal.open).toBe(false);
+      expect(document.activeElement).toBe(camera);
+      expect(by(".call-btn-mic")).toBe(mic);
+      expect(modal.getAttribute("role")).toBe("none");
+      expect(panel.snapshot().current?.callId).toBe("live");
+    } finally {
+      overlay.destroy();
+    }
   });
 
   it("retains the real controls and tiles across roster and media updates for one admitted seat", async () => {

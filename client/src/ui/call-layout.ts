@@ -5,6 +5,7 @@ import { fitSelfPreview } from "./call-preview";
 import { fitRinging } from "./call-ringing";
 import { stationHintLayout } from "./station-hint";
 import "./call-layout.css";
+import "./game-foreground.css";
 
 /** A session owns one placement surface. All children keep their media, focus
  * and event handlers when the usable viewport needs a stacked layout. */
@@ -15,7 +16,14 @@ export function mountCallLayout(hud: HTMLElement, dock: HTMLElement, inbox: HTML
   dock.setAttribute("aria-label", "Call controls");
   dock.tabIndex = -1;
   surface.append(dock, inbox);
-  hud.appendChild(surface);
+  // Mount the real call controls once. Opening the foreground must never
+  // detach a playing video, replace a button or move a pending invitation.
+  const foreground = document.createElement("dialog");
+  foreground.className = "game-foreground";
+  foreground.setAttribute("role", "none");
+  foreground.style.display = "contents";
+  foreground.append(surface);
+  hud.append(foreground);
   const hint = stationHintLayout(hud);
   let profile: HTMLElement | null = null;
   let position: { left: number; top: number } | undefined;
@@ -88,6 +96,26 @@ export function mountCallLayout(hud: HTMLElement, dock: HTMLElement, inbox: HTML
     const active = !!dock.firstElementChild;
     const incoming = !!inbox.querySelector(":scope > :not(.call-choice-status), .call-choice-status:focus-visible");
     const opened = surface.classList.contains("profile-open");
+    if (foreground.open) {
+      // The game owns the viewport. Its reserved rail replaces free dragging
+      // and HUD avoidance until the game retires, including during Leave.
+      limitTeam();
+      cancelGesture();
+      surface.classList.remove("with-team", "narrow-strip", "is-obscured", "split-choices");
+      surface.classList.add("is-stacked");
+      const view = visualRect();
+      foreground.style.setProperty("--game-x", view.left + "px");
+      foreground.style.setProperty("--game-y", view.top + "px");
+      foreground.style.setProperty("--game-width", rectWidth(view) + "px");
+      foreground.style.setProperty("--game-height", rectHeight(view) + "px");
+      const tight = rectWidth(view) < 1060 || rectHeight(view) < 560;
+      if (tight && dock.contains(document.activeElement) && document.activeElement?.closest(".call-panel-header")) {
+        dock.focus({ preventScroll: true });
+      }
+      surface.classList.toggle("controls-only", tight);
+      surface.classList.toggle("playback-strip", tight && !!recovery?.querySelector("button"));
+      return;
+    }
     if (!active && !incoming && !opened) {
       limitTeam();
       surface.classList.remove("with-team", "controls-only", "narrow-strip", "is-stacked", "is-obscured", "split-choices", "playback-strip");
@@ -265,12 +293,13 @@ export function mountCallLayout(hud: HTMLElement, dock: HTMLElement, inbox: HTML
   // same size. Refit its caption on visibility changes as well as resize.
   const visibility = new MutationObserver(schedule);
   visibility.observe(dock, { subtree: true, attributes: true, attributeFilter: ["hidden"] });
+  visibility.observe(foreground, { attributes: true, attributeFilter: ["open"] });
   const viewport = window.visualViewport;
   viewport?.addEventListener("resize", schedule, { signal });
   viewport?.addEventListener("scroll", schedule, { signal });
   window.addEventListener("resize", schedule, { signal });
   return {
-    surface, schedule, cancelGesture,
+    surface, foreground, schedule, cancelGesture,
     destroy() {
       if (destroyed) return;
       destroyed = true;
@@ -281,7 +310,7 @@ export function mountCallLayout(hud: HTMLElement, dock: HTMLElement, inbox: HTML
       visibility.disconnect();
       hint.reset();
       limitTeam();
-      surface.remove();
+      foreground.remove();
     },
   };
 }
