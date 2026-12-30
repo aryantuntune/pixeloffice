@@ -521,15 +521,24 @@ export function mountWorkspace(parent: HTMLElement, options: MapStudioOptions): 
     generation++;
     cancelGesture();
     setMode("select");
-    const plan = doc.plan;
+    const owner = doc, plan = owner.plan, target = floor;
+    function checkOwner() {
+      if (doc !== owner || owner.plan !== plan || floor !== target || destroyed || !modal.open) {
+        throw new Error("The plan changed. Open the tool again.");
+      }
+    }
     const start = cursor ?? floor.spawn;
     placementPanel = open(modal, plan, floor, start, {
+      checkEdit(next) {
+        checkOwner();
+        owner.checkEdit(next);
+      },
       accept(change) {
-        if (doc?.plan !== plan) throw new Error("The plan changed. Open the tool again.");
+        checkOwner();
         acceptPlacement(change);
       },
       aim(placement, back) {
-        if (doc?.plan !== plan || placement.floor !== floor || destroyed || !modal.open) return;
+        if (doc !== owner || owner.plan !== plan || placement.floor !== floor || destroyed || !modal.open) return;
         aiming = { placement, back };
         updatePicking();
         part("trip-step").textContent = placement.label;

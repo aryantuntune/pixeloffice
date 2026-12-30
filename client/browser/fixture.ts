@@ -19,6 +19,7 @@ import { mountSettings } from "../src/ui/settings";
 import { mountMinimap } from "../src/ui/minimap";
 import { openFloors } from "../src/studio/floor-dialog";
 import { blankOffice } from "../src/studio/floor-edits";
+import { withCollision } from "../src/studio/document";
 import { openFurniture } from "../src/studio/furniture-dialog";
 import { studioFixture } from "./studio.fixture";
 import { directoryFixture } from "./directory.fixture";
@@ -102,6 +103,23 @@ function furnitureLayers() {
   return studioFixture(plan);
 }
 
+function arrangements() {
+  const plan = blankOffice("library", "Library", { name: "Ground", width: 20, height: 12 });
+  const floor = plan.floors[0];
+  floor.areas = [{ name: "Reading room", type: "DEPARTMENT", department: "Design", x: 1, y: 1, w: 18, h: 10 }];
+  floor.furniture = [
+    { kind: "rug", x: 2, y: 1, w: 6, h: 4, solid: false },
+    { kind: "rug", x: 11, y: 1, w: 7, h: 4, solid: false },
+    { kind: "table", x: 8, y: 8, w: 4, h: 2, solid: true },
+    { kind: "chair-design", x: 8, y: 10, w: 1, h: 1, solid: false },
+    { kind: "chair-design", x: 11, y: 10, w: 1, h: 1, solid: false },
+    { kind: "plant", x: 2, y: 9, w: 1, h: 1, solid: true },
+    { kind: "plant", x: 17, y: 9, w: 1, h: 1, solid: true },
+  ];
+  plan.floors[0] = withCollision(floor);
+  return studioFixture(plan);
+}
+
 function furniture() {
   const shell = document.createElement("dialog");
   shell.className = "ms-shell";
@@ -110,7 +128,9 @@ function furniture() {
   const plan = blankOffice("library", "Workshop", { name: "Ground", width: 7, height: 5 });
   let actions = 0;
   const unexpected = () => { actions++; };
-  openFurniture(shell, plan, plan.floors[0], { x: 1, y: 1 }, { accept: unexpected, aim: unexpected });
+  openFurniture(shell, plan, plan.floors[0], { x: 1, y: 1 }, {
+    checkEdit: unexpected, accept: unexpected, aim: unexpected,
+  });
   return () => actions;
 }
 
@@ -639,6 +659,7 @@ const result = location.hash === "#pool" ? showGame(pool())
   : location.hash === "#joined-events" ? compactOfficeFixture("joined-events")
   : location.hash === "#furniture" ? furniture()
   : location.hash === "#furniture-layers" ? furnitureLayers()
+  : location.hash === "#arrangements" ? arrangements()
   : location.hash === "#call-dock" ? callDock()
   : location.hash === "#game-calls" ? gameCalls()
   : location.hash === "#profile" ? editProfile()

@@ -120,3 +120,68 @@ export async function checkFurnitureLayers(page) {
   assert.deepEqual(await page.evaluate(() => window.result()), { reads: 1, unexpected: 0, dirty: true });
   return "picker and Layers agree, blocked overlap, moved selected rug, undo, delete, updated sibling, no save";
 }
+
+// Exercise the real draft owner and ordinary keyboard placement. Inspect the
+// inventory as well as the ghost feedback, including after undo and redo.
+export async function checkArrangements(page) {
+  const tool = id => page.locator('[data-tool="' + id + '"]');
+  const button = name => page.getByRole("button", { name, exact: true });
+  const panel = page.locator(".ms-catalog");
+  const canvas = page.locator(".ms-stage canvas");
+  const hint = page.locator("#ms-hint");
+  const inventory = async () => (await page.locator("#ms-items option").allTextContents()).sort();
+  const status = () => page.evaluate(() => window.result());
+  const clean = { reads: 1, unexpected: 0, dirty: false };
+  await page.getByText("Live v1", { exact: true }).waitFor();
+  const before = await inventory();
+  async function choose(name) {
+    await tool("add").click();
+    await page.locator(".ms-add-menu > button").last().click();
+    await button("Decor arrangements").click();
+    assert.equal(await panel.locator(".ms-shelf button").count(), 2);
+    assert.equal(await panel.locator(".ms-sample strong").textContent(), "Bookend display");
+    if (name === "Soft-lit alcove") await button("Bookend display").press("ArrowRight");
+    await button(name).press("Enter");
+    assert.equal(await panel.locator(".ms-sample strong").textContent(), name);
+    assert.equal(await panel.locator("form input:enabled").count(), 0);
+    await button("Choose on plan").press("Enter");
+    assert.ok(await canvas.evaluate(el => el === document.activeElement));
+    assert.ok((await page.locator('[data-id="trip-step"]').textContent()).startsWith(name));
+  }
+  async function step(key, times) {
+    for (let i = 0; i < times; i++) await page.keyboard.press("Arrow" + key);
+  }
+  await choose("Bookend display");
+  await step("Left", 1);
+  await step("Down", 1);
+  await page.keyboard.press("Enter");
+  assert.equal(await hint.textContent(), "Keep Arrival point clear at 10, 6.");
+  assert.deepEqual(await status(), clean);
+  assert.deepEqual(await inventory(), before);
+  await page.keyboard.press("Escape");
+  assert.deepEqual(await status(), clean);
+  await choose("Bookend display");
+  await step("Left", 5);
+  await step("Up", 2);
+  await page.keyboard.press("Enter");
+  const book = [...before, "Plant · 3, 2", "Bookshelf · 4, 2", "Bookshelf · 5, 2", "Desk lamp · 6, 3"].sort();
+  assert.deepEqual(await inventory(), book);
+  assert.equal((await status()).dirty, true);
+  await page.keyboard.press("Control+z");
+  assert.deepEqual(await inventory(), before);
+  assert.deepEqual(await status(), clean);
+  await page.keyboard.press("Control+y");
+  assert.deepEqual(await inventory(), book);
+  await choose("Soft-lit alcove");
+  await step("Right", 5);
+  await step("Up", 2);
+  await page.keyboard.press("Enter");
+  const both = [...book, "Sofa · 13, 2", "Desk lamp · 12, 3", "Plant · 16, 3"].sort();
+  assert.deepEqual(await inventory(), both);
+  assert.deepEqual(await status(), { ...clean, dirty: true });
+  await page.keyboard.press("Control+z");
+  assert.deepEqual(await inventory(), book);
+  await page.keyboard.press("Control+y");
+  assert.deepEqual(await inventory(), both);
+  return "Two whole placements, blocked arrival, cancel, single-step undo and redo, no writes";
+}
