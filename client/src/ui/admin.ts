@@ -8,11 +8,11 @@ import {
 import { AdminPanel, type AdminSession } from "../admin-session";
 import { DEFAULT_EVENT_MINUTES, DEFAULT_MEETING_MINUTES } from "../scheduling-receipt";
 import { meetingConfirmation } from "../meeting-audience";
+import { directoryRefresh } from "./directory-refresh";
 import { createMeetingPicker } from "./meeting-picker";
 import { revealFocusedControl } from "./control-visibility";
 import { EVENT_DISPLAY } from "./event-display";
 import type { Store } from "./state";
-import { readHideNpcs } from "./settings";
 import { hudRows } from "./hud-rows";
 import { localDate, MEETING_STEP_MINUTES, MeetingStartField } from "../meeting-time";
 
@@ -31,6 +31,7 @@ interface UserRow {
 interface AdminOptions extends AdminSession {
   manage: boolean;
   store: Store;
+  isNpcHidden?(): boolean;
   onOpenChange(open: boolean): void;
   onInterrupted(): void;
 }
@@ -42,6 +43,7 @@ export function createAdmin(parent: HTMLElement, options: AdminOptions) {
   let eventDraft: { type: string; title: string; duration: string } | undefined;
   let announcement: string | undefined;
   let keepDraft: (() => void) | undefined;
+  let showUsers: (() => void) | undefined;
   // A lost receipt leaves an inert, read-only copy in this open console.
   // Checking another tab must never turn those fields into a second POST.
   const unconfirmed = new Map<TabId, { scope: AdminPanel; form: HTMLFormElement; status: HTMLElement }>();
@@ -49,7 +51,7 @@ export function createAdmin(parent: HTMLElement, options: AdminOptions) {
   const trigger = document.createElement("button");
   trigger.type = "button";
   trigger.className = "admin-trigger";
-  trigger.textContent = manage ? "🛠 Admin" : "Meetings";
+  trigger.textContent = manage ? "Admin" : "Meetings";
   trigger.setAttribute("aria-haspopup", "dialog");
   const modal = document.createElement("dialog");
   modal.className = "admin-modal";
@@ -81,6 +83,7 @@ export function createAdmin(parent: HTMLElement, options: AdminOptions) {
     active?.dispose();
     active = undefined;
     keepDraft = undefined;
+    showUsers = undefined;
     panel.replaceChildren();
   }
 
@@ -156,6 +159,9 @@ export function createAdmin(parent: HTMLElement, options: AdminOptions) {
   }
 
   return {
+    refreshUserVisibility() {
+      if (active?.current) showUsers?.();
+    },
     destroy() {
       destroyed = true;
       close();
@@ -686,27 +692,24 @@ export function createAdmin(parent: HTMLElement, options: AdminOptions) {
 
     const bar = document.createElement("div");
     bar.className = "admin-users-bar";
-    const refresh = document.createElement("button");
-    refresh.type = "button";
-    refresh.className = "admin-refresh";
-    refresh.textContent = "Refresh";
-    bar.appendChild(refresh);
-
     const status = statusLine();
     const tableWrap = document.createElement("div");
     tableWrap.className = "admin-users-table";
+    const refresh = directoryRefresh(tableWrap, () => void load());
+    bar.appendChild(refresh.button);
 
     wrap.append(bar, status, tableWrap);
 
     async function load(): Promise<void> {
-      if (refresh.disabled || !scope.current) return;
+      if (!scope.current) return;
+      showUsers = undefined;
+      refresh.setPending(true);
       status.className = "admin-status";
       status.textContent = "Loading…";
       tableWrap.innerHTML = "";
-      refresh.disabled = true;
       const result = await scope.read<{ users: UserRow[] }>("/api/users");
-      if (!result) return;
-      refresh.disabled = false;
+      if (!result || !scope.current) return;
+      refresh.setPending(false);
       if (!result.ok || !Array.isArray(result.data?.users)) {
         status.className = "admin-status error";
         status.textContent = !result.ok ? result.error : "Could not load users.";
@@ -714,7 +717,9 @@ export function createAdmin(parent: HTMLElement, options: AdminOptions) {
       }
       status.textContent = "";
       const rows = result.data.users;
-      renderTable(readHideNpcs() ? rows.filter((r) => !r.isNpc) : rows);
+      // Refilter this open panel's result without another roster request.
+      showUsers = () => renderTable(options.isNpcHidden?.() ? rows.filter(r => !r.isNpc) : rows);
+      showUsers();
     }
 
     function renderTable(rows: UserRow[]): void {
@@ -754,7 +759,6 @@ export function createAdmin(parent: HTMLElement, options: AdminOptions) {
       tableWrap.appendChild(table);
     }
 
-    refresh.addEventListener("click", () => void load());
     void load();
     return wrap;
   }

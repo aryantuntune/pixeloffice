@@ -110,6 +110,23 @@ it("coalesces a late fit and moves only this panel the minimum distance includin
   expect(host.scrollTop).toBe(48);
 });
 
+it("reveals a focused account disclosure on rotation without toggling it", () => {
+  const { host, box, resize, flush, bounds } = panel();
+  const details = document.createElement("details");
+  const summary = document.createElement("summary");
+  summary.textContent = "Account ID";
+  details.append(summary);
+  host.append(details);
+  summary.getBoundingClientRect = () => bounds(170 - host.scrollTop, 25);
+  summary.focus();
+  box.height = 150;
+  resize();
+  flush();
+  expect(host.scrollTop).toBe(28);
+  expect(document.activeElement).toBe(summary);
+  expect(details.open).toBe(false);
+});
+
 it("keeps only the chosen busy button visible on resize and still respects disabled ancestors", () => {
   const { host, button, field, box, resize, flush, click } = panel();
   stop!();

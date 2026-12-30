@@ -71,9 +71,112 @@ describe("meeting audience", () => {
     expect(new MeetingAudience({ userId: "" }).invitation("self").ok).toBe(false);
   });
 
+  it("uses only office areas to distinguish equivalent labels after deduplicating live tabs", () => {
+    const audience = new MeetingAudience(self);
+    const a = { userId: "A", name: "Alex Chen", department: "Design", area: "Studio" };
+    const b = { ...a, userId: "B", name: "  ＡLEX\u200b   Chen ", department: "design", area: "Library" };
+    const c = { ...a, userId: "C", department: "Engineering" };
+    audience.refresh([a, { ...a }, b, c, { ...a, userId: "robot", isNpc: true }]);
+    expect(audience.rows()).toMatchObject([
+      { id: "A", context: "Studio" }, { id: "B", context: "Library" }, { id: "C", label: "Alex Chen · Engineering" },
+    ]);
+    expect(audience.rows()[2]).not.toHaveProperty("context");
+    audience.toggle("A", true);
+    expect(audience.refresh([b, a, c])).toBe(false);
+    expect(audience.invitation("people")).toEqual(selected("you", "A"));
+  });
+
+  it("uses verified office floor names when areas match, never a fallback floor ID or device location", () => {
+    const audience = new MeetingAudience(self);
+    const a = { userId: "A", name: "Alex", floorId: "internal-a", floor: "Garden", area: "Studio", place: "REMOTE" };
+    const b = { ...a, userId: "B", floorId: "internal-b", floor: "Annex", place: "OFFICE" };
+    const floors = [{ id: a.floorId, name: a.floor, index: 0 }, { id: b.floorId, name: b.floor, index: 1 }];
+    audience.refresh([a, b], floors);
+    expect(audience.rows().map(r => r.context)).toEqual(["Garden", "Annex"]);
+    audience.toggle("B", true);
+    expect(audience.invitation("people")).toEqual(selected("you", "B"));
+    audience.refresh([a, { ...b, floor: b.floorId }], floors);
+    expect(JSON.stringify(audience.rows())).not.toMatch(/internal-|OFFICE|REMOTE/);
+    expect(audience.rows().every(r => r.ambiguous)).toBe(true);
+    expect(audience.invitation("people").ok).toBe(false);
+  });
+
+  it("uses a floor and area together only when needed, leaving exact ties blocked", () => {
+    const floors = [{ id: "g", name: "Ground", index: 0 }, { id: "a", name: "Annex", index: 1 }];
+    const a = { userId: "A", name: "Pat", floor: "Ground", floorId: "g", area: "Studio" };
+    const b = { ...a, userId: "B", area: "Library" };
+    const c = { ...a, userId: "C", floorId: "a", floor: "Annex" };
+    const audience = new MeetingAudience(self);
+    audience.refresh([a, b, c], floors);
+    expect(audience.rows().map(row => row.context)).toEqual(["Ground · Studio", "Ground · Library", "Annex · Studio"]);
+    audience.refresh([a, b, c, { ...c, userId: "D" }], floors);
+    expect(audience.rows().filter(row => row.ambiguous).map(row => row.id)).toEqual(["C", "D"]);
+    audience.toggle("C", true);
+    audience.toggle("A", true);
+    expect(audience.invitation("people")).toEqual(selected("you", "A"));
+  });
+
+  it("blocks indistinguishable people without guessing between IDs, sessions or matching rooms", () => {
+    const a = { userId: "A", name: "Pat", department: "Product", area: "Studio" };
+    const b = { ...a, userId: "B", area: "Library" };
+    for (const roster of [
+      [a, { ...b, area: "ＳＴＵＤＩＯ " }],
+      [a, { ...b, area: undefined }],
+      [a, { ...a, area: "Atrium" }, b],
+      [a, b, { ...b, floorId: "other" }],
+      [{ userId: "A" }, { userId: "B" }],
+    ]) {
+      const audience = new MeetingAudience(self);
+      audience.refresh(roster);
+      expect(audience.rows()).toHaveLength(2);
+      expect(audience.rows().every(p => p.ambiguous)).toBe(true);
+      for (const row of audience.rows()) audience.toggle(row.id, true);
+      expect(audience.count).toBe(0);
+      expect(audience.invitation("people").ok).toBe(false);
+      expect(audience.invitation("self")).toEqual(selected("you"));
+      expect(audience.invitation("everyone")).toEqual({ ok: true, recipients: { recipientMode: "everyone", participantIds: [] } });
+    }
+  });
+
+  it("requires an explicit new selection when an identifying detail changes, disappears or returns", () => {
+    const a = { userId: "A", name: "Pat", area: "Studio" };
+    const b = { ...a, userId: "B", area: "Library" };
+    for (const changed of [[{ ...a, area: "Lobby" }, b], [a], [b], [a, { ...b, area: "Studio" }], [{ ...a, name: "Lee" }, b]]) {
+      const audience = new MeetingAudience(self);
+      audience.refresh([a, b]);
+      audience.toggle("A", true);
+      audience.refresh(changed);
+      expect(audience.invitation("people").ok).toBe(false);
+      expect(audience.rows().find(row => row.id === "A")?.checked).toBe(true);
+      audience.refresh([a, b]);
+      audience.toggle("A", true); // An already checked box cannot reconfirm itself.
+      expect(audience.invitation("people").ok).toBe(false);
+      audience.toggle("A", false);
+      audience.toggle("A", true);
+      expect(audience.invitation("people")).toEqual(selected("you", "A"));
+    }
+  });
+
+  it("keeps a unique name stable through ordinary movement and rechecks a new collision", () => {
+    const a = { userId: "A", name: "Pat", area: "Hallway" };
+    const audience = new MeetingAudience(self);
+    audience.refresh([a]);
+    audience.toggle("A", true);
+    expect(audience.refresh([{ ...a, area: "Studio" }])).toBe(false);
+    expect(audience.invitation("people")).toEqual(selected("you", "A"));
+    audience.refresh([a, { ...a, userId: "B", area: "Atrium" }]);
+    expect(audience.invitation("people").ok).toBe(false);
+    audience.toggle("A", false);
+    audience.toggle("B", true);
+    expect(audience.invitation("people")).toEqual(selected("you", "B"));
+  });
+
   it("uses exact opaque IDs and does not silently alter the selection across mode changes", () => {
     const audience = new MeetingAudience(self);
-    audience.refresh(["a", "A", "a ", "a"].map(userId => ({ userId })));
+    audience.refresh([
+      { userId: "a", name: "Ada" }, { userId: "A", name: "Mina" },
+      { userId: "a ", name: "Jo" }, { userId: "a", name: "Ada" },
+    ]);
     for (const p of audience.rows()) audience.toggle(p.id, true);
     expect(audience.invitation("people")).toEqual(selected("you", "a", "A", "a "));
     expect(audience.invitation("self")).toEqual(selected("you"));

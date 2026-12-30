@@ -184,7 +184,7 @@ describe("office session deadline", () => {
       expect(await response.json()).toEqual({ ok: true, partial: false });
       expect(oldSend).not.toHaveBeenCalled();
       expect(guestSend.mock.calls.filter(([kind]) => kind === S2C.TOAST)).toEqual([
-        [S2C.TOAST, { message: "Fixture notice", kind: "broadcast" }],
+        [S2C.TOAST, { message: "Fixture notice", kind: "broadcast", purpose: "announcement" }],
       ]);
     } finally {
       await new Promise<void>(resolve => http.close(() => resolve()));

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { BOARD_TIMING, S2C, type WhiteboardAckS2C } from "@pixeloffice/shared";
+import { BOARD_TIMING, S2C, readBoardUpdate, type WhiteboardAckS2C } from "@pixeloffice/shared";
 import { WhiteboardHub } from "./whiteboard-hub";
 import { WhiteboardService } from "./whiteboard.service";
 
@@ -104,6 +104,57 @@ describe("whiteboard admission", () => {
 });
 
 describe("whiteboard receipts", () => {
+  it.each([
+    { id: "missing", version: 1, type: "image", fileId: null },
+    { id: "missing", version: 1, fileId: "orphan" },
+    { id: shape.id, version: 1, type: "image", fileId: "losing-id" },
+  ])("rejects a mixed batch atomically, including a losing $id proposal", image => {
+    const { hub, connect, store } = fixture();
+    const author = connect(), peer = connect();
+    author.confirm(); peer.confirm();
+    hub.update(author.key, board, [shape, image], op);
+    expect(author.latest()).toEqual({ ...op, action: "update", result: "rejected", reason: "invalid" });
+    expect(hub.update(author.key, board, [shape], op)).toBe("closed");
+    expect(peer.received(S2C.WHITEBOARD_UPDATE)).toEqual([]);
+    expect(store.position(board)).toEqual({ epoch: 1, revision: 0 });
+    expect(store.elements(board)).toEqual([]);
+    const legacy = { room: {}, key: {}, deliver: vi.fn(() => true) };
+    hub.open(legacy, board);
+    expect(hub.update(legacy.key, board, [image, shape])).toBe("invalid");
+    hub.update(peer.key, board, [shape], op);
+    expect(peer.latest()).toMatchObject({ result: "applied", revision: 1, elements: [shape] });
+    expect(legacy.deliver).toHaveBeenCalledWith(S2C.WHITEBOARD_UPDATE, { board, elements: [shape] });
+    expect(connect().received(S2C.WHITEBOARD_STATE_CHUNK)[0]).toMatchObject({ elements: [shape] });
+  });
+
+  it("keeps old orphans readable, allows companion work and a tombstone but no edit or resurrection", () => {
+    const { hub, connect, store } = fixture();
+    const image = { id: "old", version: 4, versionNonce: 1, type: "image", fileId: "missing", x: 15 };
+    // Seed a pre-fix record without adding a legacy write path to production.
+    const [record] = readBoardUpdate([image]);
+    store["boards"].set(board, { bytes: record.bytes, records: new Map([[image.id, { ...record, charged: record.bytes }]]) });
+    const author = connect(), peer = connect();
+    expect(peer.received(S2C.WHITEBOARD_STATE_CHUNK)[0]).toMatchObject({ elements: [image] });
+    author.confirm(); peer.confirm();
+    hub.update(author.key, board, [{ ...image }, shape], op);
+    expect(author.latest()).toMatchObject({ result: "applied", revision: 1, elements: [image, shape] });
+    expect(peer.received(S2C.WHITEBOARD_UPDATE)).toEqual([{ ...peer.cursor(), elements: [shape] }]);
+    for (const edit of [{ version: 5 }, { versionNonce: 2 }, { fileId: "new" }, { x: 50 }]) {
+      const other = connect();
+      other.confirm();
+      hub.update(other.key, board, [{ ...shape, version: 8 }, { ...image, ...edit }], { ...op, revision: 1 });
+      expect(other.latest()).toMatchObject({ result: "rejected", reason: "invalid", revision: 1 });
+      expect(store.elements(board)).toEqual([image, shape]);
+    }
+    const tombstone = { id: image.id, version: 5, versionNonce: 1, isDeleted: true };
+    hub.update(peer.key, board, [{ ...image, ...tombstone }], { ...op, revision: 1 });
+    expect(peer.latest()).toMatchObject({ result: "applied", revision: 2, elements: [tombstone] });
+    expect(author.received(S2C.WHITEBOARD_UPDATE)).toEqual([{ ...author.cursor(), elements: [tombstone] }]);
+    hub.update(author.key, board, [{ ...image, version: 6 }], { ...op, operationId: 2, revision: 2 });
+    expect(author.latest()).toMatchObject({ result: "rejected", reason: "invalid", revision: 2 });
+    expect(store.snapshot(board)).toEqual([[tombstone, shape]]);
+  });
+
   it("acknowledges the canonical nonce winner per ID for applied, no-op and repeated operations", () => {
     const { hub, connect, store } = fixture();
     const a = connect(), b = connect({}, 71);
