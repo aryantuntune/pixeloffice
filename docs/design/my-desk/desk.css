@@ -111,7 +111,12 @@ form { display: grid; gap: 1rem; min-width: 0; }
 fieldset, legend { padding: 0; border: none; margin: 0; min-width: 0; }
 legend, label { font-size: .9rem; font-weight: 630; }
 legend { margin-bottom: .52rem; }
-.choices { display: grid; grid-template-columns: repeat(3, minmax(0,1fr)); gap: .55rem; }
+.heading { gap: .5rem; }
+.choices {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 5.8rem), 1fr));
+  gap: .55rem;
+}
 .choice {
   text-align: center;
   cursor: pointer;
@@ -124,7 +129,7 @@ legend { margin-bottom: .52rem; }
   font-weight: 560;
   overflow-wrap: anywhere;
 }
-.choice canvas { border-radius: 3px; width: 100%; margin-bottom: .25rem; }
+.choice canvas { border-radius: 3px; width: min(100%, 6rem); margin: 0 auto .25rem; }
 #setups .choice:has(canvas[hidden]) { padding-top: 1.6rem; }
 .choice[aria-pressed="true"] { box-shadow: inset 0 0 0 1px var(--pine); border-color: var(--pine); background: #e4eddb; }
 .choice:hover { border-color: var(--pine); }
@@ -236,7 +241,6 @@ form .hint { margin: -.65rem 0 0; }
   select { padding-inline: .45rem; }
 }
 @media (max-width: 23rem) {
-  .choices { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .display-row { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .display-row select { grid-column: span 2; }
   .add-display { grid-template-columns: minmax(0, 1fr); }

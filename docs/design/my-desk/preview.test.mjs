@@ -188,6 +188,11 @@ async function keyPath(browser, contrast, viewport = phone) {
   for (const size of viewport === phone ? [100, 200] : [100]) {
     await page.evaluate(percent => document.documentElement.style.fontSize = percent + "%", size);
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    assert.ok(await page.locator("#setups button").evaluateAll(buttons => buttons.every(button => {
+      const text = document.createRange();
+      text.selectNodeContents(button.lastChild);
+      return text.getClientRects().length === 1;
+    })), "setup names stay on one line");
     const buttons = await page.locator("button:visible:enabled, select:visible, input:visible").count();
     const seen = new Set();
     await page.locator("#view").focus();
