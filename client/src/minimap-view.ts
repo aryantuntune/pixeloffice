@@ -1,4 +1,4 @@
-import type { OfficeMap, PlayerSnapshot } from "@pixeloffice/shared";
+import type { OfficeMap, PlayerSnapshot, TilePos } from "@pixeloffice/shared";
 import { onFloor, type DisplayFloor } from "./floor-display";
 import { compactOffice } from "./office-viewport";
 
@@ -58,6 +58,15 @@ export function minimapFrame(
     pixelsWide: Math.round(width * dpr),
     pixelsHigh: Math.round(height * dpr),
     sidebarBottom: BOTTOM + GAP + (beside || drawer ? 0 : HEAD + (folded ? 0 : height)),
+  };
+}
+
+/** Adjacent tiles share exactly the same edge, even at subpixel scales. */
+export function minimapWall(frame: MinimapFrame, tile: TilePos) {
+  const { left, top, scale } = frame;
+  return {
+    left: left + tile.x * scale, right: left + (tile.x + 1) * scale,
+    top: top + tile.y * scale, bottom: top + (tile.y + 1) * scale,
   };
 }
 

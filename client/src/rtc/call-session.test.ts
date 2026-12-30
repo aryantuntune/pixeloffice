@@ -35,6 +35,54 @@ describe("admitted calls", () => {
   beforeEach(() => { vi.useFakeTimers(); });
   afterEach(() => { vi.useRealTimers(); });
 
+  it("observes only this caller's live kinds without publishing a new seat or copying the audience", () => {
+    const { session, events, manager } = setup();
+    const snapshot = session.snapshot();
+    const update = vi.fn();
+    session.ring({ ...ring(1), kind: "audio", remainingMs: 1000 });
+    const watch = session.watchIncoming("friend", update);
+    expect(watch.kinds).toBe("audio");
+    session.ring({ ...ring(2, "second", "other"), from: "same-name", fromName: "Friend" });
+    session.ring({ ...ring(3), kind: "audio", rosterRevision: 2, remainingMs: 1000 });
+    expect(update).not.toHaveBeenCalled();
+    session.ring(ring(4, "third", "group"));
+    expect(watch.kinds).toBe("both");
+    vi.advanceTimersByTime(1000);
+    expect(watch.kinds).toBe("video");
+    session.ended({ sequence: 5, callId: "third", offerId: "group", reason: "cancelled" });
+    expect(watch.kinds).toBeUndefined();
+    expect(update).toHaveBeenCalledTimes(3);
+    expect(session.snapshot()).toBe(snapshot);
+    watch.destroy();
+    session.ring(ring(6));
+    expect(update).toHaveBeenCalledTimes(3);
+    expect(events.sendInvite).not.toHaveBeenCalled();
+    expect(events.sendAnswer).not.toHaveBeenCalled();
+    expect(manager.join).not.toHaveBeenCalled();
+  });
+
+  it("drops replaced callers, follows restored choices and clears a subscription at teardown", () => {
+    const { session, events } = setup();
+    const update = vi.fn();
+    const watch = session.watchIncoming("friend", update);
+    session.ring(ring(1));
+    expect(watch.kinds).toBe("video");
+    session.ring({ ...ring(2, "target", "new"), from: "different" });
+    expect(watch.kinds).toBeUndefined();
+    session.ring(ring(3, "third", "restored"));
+    session.suspend();
+    expect(watch.kinds).toBeUndefined();
+    session.restore();
+    session.ring(ring(4));
+    expect(watch.kinds).toBeUndefined();
+    session.reconcile({ sequence: 5, pageGeneration: 2, offers: [ring(4)] });
+    expect(watch.kinds).toBe("video");
+    session.destroy();
+    expect(watch.kinds).toBeUndefined();
+    expect(update).toHaveBeenCalledTimes(6);
+    expect(events.sendAnswer).not.toHaveBeenCalled();
+  });
+
   it("fails closed with an old server, absent stamps and unsolicited first-page states", () => {
     const old = setup(false);
     expect(old.start()).toBe(false);

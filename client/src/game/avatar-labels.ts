@@ -1,7 +1,9 @@
+import type { Emote } from "@pixeloffice/shared";
 import type Phaser from "phaser";
 import { BUBBLE_MS, DEPTH_OVERLAY, EMOTE_MS, TILE } from "./constants";
 import { layoutLabels, type Box, type LabelInput, type Placement, type Size } from "./label-layout";
 import { shortenName, speechLines } from "./label-text";
+import { SYMBOL_SHEET, type BadgeSymbol, type OfficeSymbol } from "./office-symbols";
 
 type Text = Phaser.GameObjects.Text;
 type Group = Phaser.GameObjects.Container;
@@ -9,13 +11,12 @@ type Ink = Phaser.GameObjects.Graphics;
 type Camera = Phaser.Cameras.Scene2D.Camera;
 
 interface Effect extends Size {
-  text: Text;
+  content: Text | Phaser.GameObjects.Image;
   timer: Phaser.Time.TimerEvent;
   tween?: Phaser.Tweens.Tween;
 }
 
 const FONT = '"Segoe UI",Arial,sans-serif';
-const EMOJI = '"Apple Color Emoji","Segoe UI Emoji","Noto Color Emoji",sans-serif';
 const PAPER = 0xfff9e9, EDGE = 0x192923, AMBER = 0xffd47c, MINT = 0x97edcc;
 const mid = (r: Box) => Math.round(r.y + r.h / 2);
 
@@ -43,7 +44,7 @@ export class AvatarTag implements LabelInput {
   private full: Text;
   private small?: Text;
   private smallSize?: Size | null;
-  private icon: Text;
+  private icon?: Phaser.GameObjects.Image;
   private worldX = 0;
   private worldY = 0;
   private suffix: string;
@@ -56,10 +57,10 @@ export class AvatarTag implements LabelInput {
   reaction?: Effect;
 
   constructor(private board: AvatarLabels, readonly key: string, readonly self: boolean,
-    private title: string, badge: string) {
+    private title: string, private badge?: BadgeSymbol) {
     this.suffix = self ? " (you)" : "";
     this.full = this.nameText(this.title + this.suffix);
-    this.icon = board.text(board.names, badge, { fontFamily: EMOJI, fontSize: "14px" });
+    if (badge) this.icon = board.symbol(board.names, badge);
     this.name = this.size(this.full);
   }
 
@@ -69,8 +70,9 @@ export class AvatarTag implements LabelInput {
   }
 
   private size(text: Text): Size {
-    const badge = this.icon.text ? this.icon.width + 8 : 0;
-    return { w: text.width + 14 + badge, h: Math.max(22, text.height + 4, badge && this.icon.height + 6) };
+    const width = this.icon ? this.icon.width + 8 : 0;
+    const height = this.icon ? this.icon.height + 6 : 0;
+    return { w: text.width + 14 + width, h: Math.max(22, text.height + 4, height) };
   }
 
   short() {
@@ -90,14 +92,21 @@ export class AvatarTag implements LabelInput {
     return this.smallSize ?? undefined;
   }
 
-  update(name: string, badge: string) {
-    if (name === this.title && badge === this.icon.text) return;
+  update(name: string, badge?: BadgeSymbol) {
+    if (name === this.title && badge === this.badge) return;
     this.title = name;
     this.small?.destroy();
     this.small = undefined;
     this.smallSize = undefined;
     this.full.setText(name + this.suffix);
-    this.icon.setText(badge);
+    if (this.badge !== badge) {
+      this.badge = badge;
+      if (!badge) {
+        this.icon?.destroy();
+        this.icon = undefined;
+      } else if (this.icon) this.icon.setFrame(badge);
+      else this.icon = this.board.symbol(this.board.names, badge);
+    }
     this.name = this.size(this.full);
     this.board.invalidate();
   }
@@ -121,7 +130,7 @@ export class AvatarTag implements LabelInput {
     this[kind] = undefined;
     effect.timer.remove();
     effect.tween?.stop();
-    effect.text.destroy();
+    effect.content.destroy();
     this.board.invalidate();
   }
 
@@ -136,27 +145,27 @@ export class AvatarTag implements LabelInput {
     if (!effect?.tween) return;
     effect.tween.stop();
     effect.tween = undefined;
-    effect.text.setScale(1);
+    effect.content.setScale(1);
   }
 
-  show(kind: "speech" | "reaction", value: string) {
+  show(...[kind, value]: ["speech", string] | ["reaction", Emote]) {
     if (!this.shown || this.board.pending) return;
     this.clear(kind);
     const chat = kind === "speech";
-    const text = chat
+    const content = chat
       ? this.board.text(this.board.messages, value, { fontFamily: FONT, fontSize: "14px", color: "#172e27",
           lineSpacing: 3, align: "center", wordWrap: { callback: (s: string, t: Text) =>
             speechLines(s, line => t.context.measureText(line).width) } })
-      : this.board.text(this.board.reactions, value, { fontFamily: EMOJI, fontSize: "20px" });
+      : this.board.symbol(this.board.reactions, value);
     const timer = this.board.scene.time.delayedCall(chat ? BUBBLE_MS : EMOTE_MS, () => {
-      if (this[kind]?.text === text) this.clear(kind);
+      if (this[kind]?.content === content) this.clear(kind);
     });
-    const effect: Effect = { text, timer, w: text.width + (chat ? 18 : 10), h: text.height + 10 };
+    const effect: Effect = { content, timer, w: content.width + (chat ? 18 : 10), h: content.height + 10 };
     this[kind] = effect;
     if (!chat && !this.board.reduced) {
       // One anchored reaction. Its small overshoot stays inside the reserve.
       effect.tween = this.board.scene.tweens.add({
-        targets: text, scale: { from: 0.55, to: 1 }, duration: 240, ease: "Back.easeOut",
+        targets: content, scale: { from: 0.55, to: 1 }, duration: 240, ease: "Back.easeOut",
         onComplete: () => { effect.tween = undefined; },
       });
     }
@@ -182,9 +191,9 @@ export class AvatarTag implements LabelInput {
     this.previous = p?.marker ? undefined : p?.anchor;
     this.full.setVisible(!!p && !p.short);
     this.small?.setVisible(!!p?.short && !p.marker);
-    this.icon.setVisible(!!p && !p.marker && !!this.icon.text);
-    this.speech?.text.setVisible(!!p?.speech);
-    this.reaction?.text.setVisible(!!p?.reaction);
+    this.icon?.setVisible(!!p && !p.marker);
+    this.speech?.content.setVisible(!!p?.speech);
+    this.reaction?.content.setVisible(!!p?.reaction);
     if (!p) return;
 
     const { name, stem, speech, join, reaction } = p;
@@ -210,7 +219,7 @@ export class AvatarTag implements LabelInput {
       panel(g, name, this.self ? 0x173e35 : 0x223630, this.self || this.located ? accent : EDGE);
       const text = p.short ? this.small! : this.full;
       text.setPosition(name.x + 7 + Math.floor(text.width / 2), mid(name));
-      if (this.icon.text) {
+      if (this.icon) {
         const bx = name.x + text.width + 10;
         g.fillStyle(0x3d564c).fillRect(bx, name.y + 2, this.icon.width + 8, name.h - 4);
         this.icon.setPosition(bx + 4 + Math.floor(this.icon.width / 2), mid(name));
@@ -220,11 +229,11 @@ export class AvatarTag implements LabelInput {
       panel(g, speech, PAPER);
       g.fillStyle(EDGE).fillRect(join.x, join.y, join.w, join.h);
       g.fillStyle(PAPER).fillRect(join.x + 1, join.y, join.w - 2, join.h);
-      this.speech.text.setPosition(speech.x + Math.floor(speech.w / 2), mid(speech));
+      this.speech.content.setPosition(speech.x + Math.floor(speech.w / 2), mid(speech));
     }
     if (reaction && this.reaction) {
       panel(g, reaction, PAPER);
-      this.reaction.text.setPosition(reaction.x + Math.floor(reaction.w / 2), mid(reaction));
+      this.reaction.content.setPosition(reaction.x + Math.floor(reaction.w / 2), mid(reaction));
     }
   }
 
@@ -232,7 +241,7 @@ export class AvatarTag implements LabelInput {
     this.clearEffects();
     this.small?.destroy();
     this.full.destroy();
-    this.icon.destroy();
+    this.icon?.destroy();
     this.board.remove(this);
   }
 }
@@ -276,7 +285,13 @@ export class AvatarLabels {
     return label;
   }
 
-  add(id: string, self: boolean, name: string, icon: string) {
+  symbol(group: Group, symbol: OfficeSymbol) {
+    const image = this.scene.add.image(0, 0, SYMBOL_SHEET, symbol).setOrigin(.5).setVisible(false);
+    group.add(image);
+    return image;
+  }
+
+  add(id: string, self: boolean, name: string, icon?: BadgeSymbol) {
     const tag = new AvatarTag(this, id, self, name, icon);
     this.tags.add(tag);
     this.invalidate();

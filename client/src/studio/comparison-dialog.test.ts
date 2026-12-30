@@ -148,6 +148,26 @@ describe("Compare with live refresh", () => {
     expect(dialog.isConnected).toBe(false);
   });
 
+  it("releases rendered pictures on failed close and ignores the old Inspect action", async () => {
+    const { queue, close, dialog, live, open, ready, inspect } = setup();
+    queue[0].read(live);
+    await ready();
+    const picture = dialog.querySelector("canvas")!;
+    const retired = dialog.querySelector<HTMLButtonElement>(".ms-review-picker button")!;
+    expect(picture.width).toBeGreaterThan(0);
+    vi.spyOn(dialog, "close").mockImplementation(() => { throw Error("close"); });
+    close.click();
+    expect(picture.width).toBe(0);
+    expect(dialog.isConnected || dialog.open).toBe(false);
+    const replacement = open();
+    retired.click();
+    dialog.dispatchEvent(new Event("close"));
+    expect(inspect).not.toHaveBeenCalled();
+    expect(replacement.dialog.open).toBe(true);
+    expect(queue[1].signal.aborted).toBe(false);
+    replacement.close.click();
+  });
+
   it("cancels on close and retires stale callbacks without starting or touching a newer read", async () => {
     const { queue, refresh, close, dialog, live, open } = setup();
     close.click();
