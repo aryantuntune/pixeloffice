@@ -1081,6 +1081,74 @@ async function clickLeaveCorner(page, panel) {
   assert.deepEqual(await result(page), ["Leave"]);
 }
 
+export async function checkGameCalls(page) {
+  const modal = page.locator("dialog:modal");
+  const game = modal.locator(".game-dialog");
+  const leave = game.getByRole("button", { name: "Leave game" });
+  const mic = modal.locator(".call-btn-mic");
+  const camera = modal.locator(".call-btn-cam");
+  const stay = modal.locator(".call-btn-reject");
+  const change = modal.locator(".call-btn-switch");
+  const focused = async target => assert(await target.evaluate(el => el === document.activeElement));
+  const actions = () => page.evaluate(() => {
+    const { pressed, moves, retained } = window.result();
+    return { pressed, moves, retained };
+  });
+  await waitForLayout(page);
+  await focused(leave);
+  await page.keyboard.press("Tab");
+  await focused(mic);
+  await page.keyboard.press("Escape");
+  await page.evaluate(() => window.result().playing());
+  await focused(mic);
+  await page.evaluate(() => window.result().incoming());
+  await waitForLayout(page);
+  await focused(mic);
+  assert.deepEqual(await actions(), { pressed: [], moves: [], retained: true });
+  for (const target of [mic, camera, modal.locator(".call-btn-hangup"), stay, change]) {
+    await target.click({ trial: true });
+    assert(await target.evaluate(el => {
+      const r = el.getBoundingClientRect(), stage = document.querySelector(".game-dialog").getBoundingClientRect();
+      return r.left >= 0 && r.right <= innerWidth && r.top >= 0 && r.bottom <= innerHeight &&
+        (r.left >= stage.right || r.top >= stage.bottom);
+    }), "call action obscured by the table");
+  }
+  await leave.focus();
+  await page.keyboard.press("Shift+Tab");
+  await focused(change);
+  await page.keyboard.press("Tab");
+  await focused(leave);
+  await page.keyboard.press("Escape");
+  assert.equal(await leave.getAttribute("aria-disabled"), "true");
+  await stay.click();
+  await page.keyboard.press("Escape");
+  await camera.focus();
+  await page.keyboard.down("Enter");
+  await page.keyboard.down("Enter");
+  await page.keyboard.up("Enter");
+  await page.evaluate(() => window.result().retire());
+  await waitForLayout(page);
+  assert.equal(await page.locator("dialog:modal").count(), 0);
+  await focused(page.locator(".call-btn-cam"));
+  await page.locator(".call-btn-hangup").click();
+  await page.evaluate(() => window.result().pong());
+  await waitForLayout(page);
+  await focused(leave);
+  await page.keyboard.down("ArrowUp");
+  await mic.focus();
+  await page.keyboard.down("ArrowUp");
+  await leave.focus();
+  await page.keyboard.down("ArrowUp");
+  await page.keyboard.up("ArrowUp");
+  await page.keyboard.press("ArrowDown");
+  await page.evaluate(() => window.result().retire());
+  assert.deepEqual(await actions(), {
+    pressed: ["Stay in current call", "Camera on", "Leave"],
+    moves: ["leave", "up", "stop", "down", "stop"], retained: true,
+  });
+  return "Board and pending leave with the same dock and reachable decisions, Pong stops at the call boundary";
+}
+
 export async function checkTicTacToe(page) {
   const dialog = page.locator(".game-dialog[open]");
   await dialog.getByRole("button", { name: "Leave game" }).focus();

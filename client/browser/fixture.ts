@@ -164,6 +164,11 @@ function callBounds() {
 // Exercise the placement controller and CSS with inert controls. There is no
 // call session, device, media element or signaling in this fixture.
 function callDock(ringing = false) {
+  const { pressed } = dockFixture(ringing);
+  return () => pressed;
+}
+
+function dockFixture(ringing = false) {
   const hud = document.createElement("div");
   hud.id = "hud-root";
   hud.classList.toggle("compact-office", compactOffice(innerWidth, innerHeight));
@@ -217,7 +222,51 @@ function callDock(ringing = false) {
     };
   }
   layout.schedule();
-  return () => pressed;
+  return { hud, dock, inbox, layout, pressed };
+}
+
+// Exercise the real game modal and placement with inert call decisions.
+// The call-panel tests cover the same controls with a synthetic admission.
+function gameCalls() {
+  const { hud, dock, inbox, layout, pressed } = dockFixture();
+  const controls = Array.from(dock.querySelectorAll("button"));
+  const moves: string[] = [];
+  const mount = () => mountGameOverlay(hud, new Store("p1"), {
+    gameForeground: layout.foreground,
+    onGameInput: (_id, input) => moves.push(input.dir),
+    onLeaveGame: () => moves.push("leave"),
+    onSetStatus() {}, onJoinEvent() {}, onLeaveEvent() {}, onJoinMeeting() {}, onLeaveMeeting() {},
+  });
+  let overlay = mount();
+  const board = ticTacToe();
+  overlay.render({ ...board, player2: null, state: null, status: "waiting", turnId: 1 });
+  function incoming() {
+    inbox.innerHTML = `
+      <div class="call-ring">
+        <div class="call-ring-title">Morgan is calling</div>
+        <div class="call-ring-audience">Voice · 1 in call</div>
+        <div class="call-ring-sub">Morgan</div>
+        <div class="call-ring-note">Switching leaves your current call.</div>
+        <div class="call-ring-btns">
+          <button class="call-btn call-btn-reject">Stay in current call</button>
+          <button class="call-btn call-btn-switch">Switch to voice</button>
+        </div>
+      </div>`;
+    inbox.querySelectorAll("button").forEach(button => {
+      button.onclick = () => pressed.push(button.textContent ?? "");
+    });
+    layout.schedule();
+  }
+  return () => ({
+    pressed, moves, incoming,
+    playing: () => overlay.render(board),
+    pong() {
+      overlay = mount();
+      overlay.render(pong());
+    },
+    retire: () => overlay.destroy(),
+    retained: controls.every(node => dock.contains(node)),
+  });
 }
 
 // Real tile presentation in a mixed group. No session, source or playback.
@@ -580,6 +629,7 @@ const result = location.hash === "#pool" ? showGame(pool())
   : location.hash === "#furniture" ? furniture()
   : location.hash === "#furniture-layers" ? furnitureLayers()
   : location.hash === "#call-dock" ? callDock()
+  : location.hash === "#game-calls" ? gameCalls()
   : location.hash === "#profile" ? editProfile()
   : location.hash === "#paused-chat" ? pausedChat()
   : ["#compact", "#minimap", "#updates"].includes(location.hash) ? compactOfficeFixture()
