@@ -513,7 +513,13 @@ async function boot(
       conn.send(C2S.LEAVE_MEETING, { meetingId });
       if (!welcome.confirmsMeetingSeats) localStore.setMeetingSeat(meetingId, false);
     },
-    onGameOpenChange: open => inputLocks.set("game", open),
+    gameForeground: calls.gameForeground,
+    onGameOpenChange: open => {
+      inputLocks.set("game", open);
+      // A join acknowledgement can arrive while a profile is open. Retire
+      // its backdrop and Tab loop after the game owns the input lock.
+      if (open) profileCard?.close();
+    },
     onPuzzleOpenChange: open => inputLocks.set("puzzle", open),
     hasCallChoices: () => callChoices,
     onMenuOpenChange: open => inputLocks.set("hudMenu", open),

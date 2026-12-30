@@ -39,6 +39,7 @@ function readable(mark: string): string {
 export function mountBoardView(
   dialog: HTMLElement, store: Store, callbacks: HudCallbacks, id: string, type: BoardType, leave: () => void,
 ): BoardView {
+  const modal = dialog.closest("dialog")!;
   const ttt = type === "tic-tac-toe";
   const label = ttt ? "Tic-Tac-Toe" : "Connect Four";
   const node = <K extends keyof HTMLElementTagNameMap>(tag: K, className: string, parent?: HTMLElement) => {
@@ -280,7 +281,7 @@ export function mountBoardView(
       if (measured) return;
       measured = true;
       if (focused?.matches("button:enabled:focus-visible") && document.hasFocus() &&
-          focused.closest("dialog") === dialog && !focused.closest('[aria-disabled="true"]') &&
+          dialog.contains(focused) && focused.closest("dialog") === modal && !focused.closest('[aria-disabled="true"]') &&
           measureControlReveal(dialog, focused)?.visible) visibleAt = dialog.scrollTop;
     }
     updateFirst(next.player1, next.score1, self, beforeScoreChange);
@@ -368,7 +369,7 @@ export function mountBoardView(
     } else preferred = -1;
 
     if (visibleAt !== undefined && !destroyed && document.activeElement === focused && dialog.scrollTop === visibleAt) {
-      revealFocusedControl(dialog);
+      revealFocusedControl(modal, undefined, dialog);
     }
   }
   return {
