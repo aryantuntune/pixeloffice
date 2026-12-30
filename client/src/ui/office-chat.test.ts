@@ -26,6 +26,61 @@ afterEach(() => {
 });
 
 describe("office chat handoff", () => {
+  it("offers explicit recovery while preserving the paused draft, focus and selection", () => {
+    const { root, chat, input, connection, send, enter } = mount();
+    const reload = vi.fn(), download = vi.fn(() => "Download uncertain. Check your downloads.");
+    const confirm = vi.fn().mockReturnValueOnce(false).mockReturnValueOnce(true);
+    vi.stubGlobal("confirm", confirm);
+    input.setSelectionRange(2, 6);
+    chat.pause();
+    chat.setJoinDelay(reload, download);
+    expect(document.activeElement).toBe(input);
+    expect([input.selectionStart, input.selectionEnd]).toEqual([2, 6]);
+    expect(root.querySelector(".chat-status")?.textContent).toMatch(/wait or reload/);
+    const [copy, refresh] = Array.from(root.querySelectorAll<HTMLButtonElement>(".chat-recovery button"));
+    expect(download).not.toHaveBeenCalled();
+    copy.click();
+    expect(download).toHaveBeenCalledOnce();
+    expect(root.querySelector('.chat-recovery [role="status"]')?.textContent).toMatch(/Check your downloads/);
+    refresh.click();
+    expect(confirm).toHaveBeenCalledWith(expect.stringMatching(/unsent chat and unsaved map edits/));
+    expect(reload).not.toHaveBeenCalled();
+    enter();
+    expect(input.value).toBe("  draft  ");
+    expect(send).not.toHaveBeenCalled();
+    refresh.click();
+    expect(reload).toHaveBeenCalledOnce();
+    chat.setJoinDelay();
+    expect(root.textContent).not.toContain("Reload page");
+    chat.welcome(connection, "user");
+    chat.ready(send);
+    copy.click();
+    refresh.click();
+    expect(download).toHaveBeenCalledOnce();
+    expect(confirm).toHaveBeenCalledTimes(2);
+    expect(reload).toHaveBeenCalledOnce();
+    expect(input.value).toBe("  draft  ");
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it("keeps a hidden draft private and removes delayed actions on replacement or retirement", () => {
+    const { root, chat, input } = mount();
+    root.classList.add("hud-hidden");
+    chat.pause();
+    const reload = vi.fn();
+    chat.setJoinDelay(reload);
+    expect(input.hidden).toBe(true);
+    expect(root.textContent).not.toContain("Download map copy");
+    expect(root.textContent).not.toContain(input.value);
+    const refresh = root.querySelector<HTMLButtonElement>(".chat-recovery button")!;
+    chat.welcome({}, "other");
+    refresh.click();
+    expect(reload).not.toHaveBeenCalled();
+    expect(input.value).toBe("");
+    expect(root.querySelector(".chat-recovery button")).toBeNull();
+    chat.clear();
+  });
+
   it.each(["ready", "clear"])("follows the visible viewport only while paused and releases it on %s", end => {
     const viewport = Object.assign(new EventTarget(), { width: 390, height: 844, offsetLeft: 0, offsetTop: 0 });
     vi.stubGlobal("visualViewport", viewport);

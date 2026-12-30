@@ -1,5 +1,5 @@
 import {
-  buildDefaultBuilding, parseBuildingDraft, PresenceState, serializeBuilding, type ActiveGame, type BuildingJSON, type PoolBall,
+  buildDefaultBuilding, parseBuildingDraft, PRESENCE_META, PresenceState, serializeBuilding, type ActiveGame, type BuildingJSON, type PoolBall,
 } from "@pixeloffice/shared";
 import "../src/styles.css";
 import "../src/atelier.css";
@@ -7,6 +7,8 @@ import "../src/ui/map-studio.css";
 import "../src/ui/call-offers.css";
 import "../src/ui/call-layout.css";
 import { mountCallLayout } from "../src/ui/call-layout";
+import { mountVideoTile } from "../src/ui/call-video";
+import { mountDockTool } from "../src/ui/call-tools";
 import { compactOffice } from "../src/office-viewport";
 import { createHud } from "../src/ui/hud";
 import { hudRows } from "../src/ui/hud-rows";
@@ -19,6 +21,7 @@ import { openFloors } from "../src/studio/floor-dialog";
 import { blankOffice } from "../src/studio/floor-edits";
 import { openFurniture } from "../src/studio/furniture-dialog";
 import { studioFixture } from "./studio.fixture";
+import { playbackFixture } from "./playback.fixture";
 import { mountGameOverlay } from "../src/ui/games";
 import { Store } from "../src/ui/state";
 
@@ -135,9 +138,9 @@ function callDock(ringing = false) {
       <div class="call-panel-header">Video call · 2 people</div>
       <div class="call-tiles is-1on1"></div>
       <div class="call-controls">
-        <button class="call-btn call-btn-mic">🎤 Mute</button>
-        <button class="call-btn call-btn-cam">📹 Camera on</button>
-        <button class="call-btn call-btn-hangup">✖ Leave</button>
+        <button class="call-btn call-btn-mic">Mute</button>
+        <button class="call-btn call-btn-cam">Camera on</button>
+        <button class="call-btn call-btn-hangup">Leave</button>
       </div>
       <div class="call-resize-handle"></div>
     </div>`;
@@ -162,18 +165,67 @@ function callDock(ringing = false) {
       </div>
       <div class="call-ringing-cue" aria-hidden="true">↕</div>
       <div class="call-panel-header-actions">
-        <button class="call-panel-tool-btn" aria-label="Hide my video">👁</button>
-        <button class="call-panel-tool-btn" aria-label="Expand theater mode">⛶</button>
+        <button class="call-panel-tool-btn"></button>
+        <button class="call-panel-tool-btn"></button>
       </div>`;
-    panel.querySelector(".call-btn-mic")!.textContent = "🔇 Unmute";
-    panel.querySelector(".call-btn-cam")!.textContent = "📹 Camera off";
-    panel.querySelector<HTMLButtonElement>(".call-panel-tool-btn:last-child")!.onclick = () => {
-      panel.classList.toggle("is-theater");
+    panel.querySelector(".call-btn-mic")!.textContent = "Unmute";
+    panel.querySelector(".call-btn-cam")!.textContent = "Camera off";
+    const [preview, theater] = panel.querySelectorAll<HTMLButtonElement>(".call-panel-tool-btn");
+    mountDockTool(preview, "preview")(false);
+    const drawTheater = mountDockTool(theater, "theater");
+    drawTheater(false);
+    theater.onclick = () => {
+      drawTheater(panel.classList.toggle("is-theater"));
       layout.schedule();
     };
   }
   layout.schedule();
   return () => pressed;
+}
+
+// Real tile presentation in a mixed group. No session, source or playback.
+function mixedVideoGroup() {
+  const hud = document.body.appendChild(document.createElement("div"));
+  hud.id = "hud-root";
+  const dock = document.createElement("div");
+  dock.className = "call-root";
+  dock.innerHTML = `
+    <div class="call-panel">
+      <div class="call-panel-header">Video call · 3 people</div>
+      <div class="call-tiles is-group">
+        <div class="call-tile"><video></video><span class="call-tile-name">Robin Morgan</span></div>
+        <div class="call-tile"><video></video><span class="call-tile-name">Riley</span></div>
+        <div class="call-tile call-tile-self"><video></video><span class="call-tile-name">You</span></div>
+      </div>
+      <div class="call-controls"><button class="call-btn call-btn-mic">Mute</button></div>
+    </div>`;
+  const grid = dock.querySelector<HTMLElement>(".call-tiles")!;
+  // The short office leaves 97px after the header, controls and HUD.
+  grid.style.height = innerHeight <= 360 ? "97px" : "280px";
+  const picture = (tile: HTMLElement) =>
+    mountVideoTile(tile, tile.querySelector("video")!, tile.querySelector<HTMLElement>(".call-tile-name")!);
+  const remote = picture(grid.querySelector<HTMLElement>(".call-tile")!);
+  const self = picture(grid.querySelector<HTMLElement>(".call-tile-self")!);
+  remote.update("media");
+  self.update("camera-off");
+  const inbox = document.createElement("section");
+  inbox.className = "call-invitations";
+  mountCallLayout(hud, dock, inbox).schedule();
+  return (larger = false) => {
+    remote.update("disconnected");
+    if (!larger) return;
+    self.update("starting");
+    // Two pending names leave 76px for the picture in the short office.
+    if (innerHeight <= 360) {
+      grid.style.height = "76px";
+      dock.style.setProperty("--dock-width", "442px");
+    }
+    const labels = grid.querySelectorAll<HTMLElement>(".call-tile-name, .call-video-fallback span");
+    const sizes = Array.from(labels, label => parseFloat(getComputedStyle(label).fontSize));
+    labels.forEach((label, i) => { label.style.fontSize = sizes[i] * 1.5 + "px"; });
+    // Let the new line heights reach the portrait's container query.
+    return new Promise<number>(done => requestAnimationFrame(() => requestAnimationFrame(done)));
+  };
 }
 
 // Inert one-to-one dock. Never request a video source or a session.
@@ -309,6 +361,33 @@ function ticTacToe(): ActiveGame {
   };
 }
 
+// Use the real shared row host. A paused Chat must stay visible without
+// exposing controls in that row or elsewhere in the disconnected office.
+function pausedChat() {
+  document.body.className = "office-route";
+  const root = document.createElement("div");
+  root.id = "hud-root";
+  document.body.append(root);
+  for (const parent of [root, hudRows(root)]) {
+    const button = document.createElement("button");
+    button.textContent = "Office action";
+    parent.append(button);
+  }
+  const owner = {}, chat = mountOfficeChat(root, () => {});
+  let sends = 0, reloads = 0, copies = 0;
+  function resume() {
+    chat.welcome(owner, null);
+    chat.ready(() => { sends++; return true; });
+  }
+  Object.assign(window, {
+    pauseChat: chat.pause, resumeChat: resume,
+    delayChat: (dirty: boolean) => chat.setJoinDelay(() => { reloads++; },
+      dirty ? () => { copies++; return "JSON download requested."; } : undefined),
+  });
+  resume();
+  return () => ({ sends, reloads, copies });
+}
+
 function compactOfficeFixture() {
   document.body.className = "office-route";
   const game = document.createElement("div"), root = document.createElement("div");
@@ -356,7 +435,10 @@ function compactOfficeFixture() {
     trigger.onclick = count;
     hudRows(root).append(trigger);
   }
-  const map = mountMinimap(root, store, { onLocate: count, isNpcHidden: () => false });
+  const located: string[] = [];
+  const map = mountMinimap(root, store, {
+    onLocate: id => { located.push(id); count(); }, isNpcHidden: () => false,
+  });
   store.subscribe(() => { hud.render(); map.render(); });
   let fits = 0;
   mountCompactViewport(root, game, {
@@ -374,17 +456,32 @@ function compactOfficeFixture() {
     store.setPresence("self", state, state === PresenceState.IN_MEETING ? "CALENDAR" : "SYSTEM");
   }
   Object.assign(window, { showInvitation, showStatus, toolbarFits: () => fits });
+  if (location.hash === "#minimap") {
+    const peer = { ...store.self()!, sessionId: "peer", userId: "p2", name: "Kai", x: 3, y: 6 };
+    store.upsertPlayer(peer);
+    return () => ({
+      located, color: PRESENCE_META[PresenceState.FOCUS].color,
+      move(side: "left" | "right") {
+        const x = Math.floor(floor.width * (side === "left" ? 0.25 : 0.75));
+        for (let step = 3; step >= 0; step--) store.teleportPlayer(peer.sessionId, x - step, 6);
+        store.setPresence(peer.sessionId, PresenceState.FOCUS, "MANUAL");
+      },
+    });
+  }
   showInvitation("short");
   return () => ({ actions, locked });
 }
 
 const result = location.hash === "#pool" ? showGame(pool())
   : location.hash === "#call-bounds" ? callBounds()
+  : location.hash.startsWith("#playback-") ? playbackFixture(location.hash === "#playback-native")
   : location.hash === "#furniture" ? furniture()
   : location.hash === "#furniture-layers" ? furnitureLayers()
   : location.hash === "#call-dock" ? callDock()
-  : location.hash === "#compact" ? compactOfficeFixture()
+  : location.hash === "#paused-chat" ? pausedChat()
+  : ["#compact", "#minimap"].includes(location.hash) ? compactOfficeFixture()
   : location.hash === "#preview" ? previewCaption()
+  : location.hash === "#mixed-video" ? mixedVideoGroup()
   : location.hash === "#picture" ? floorPicture()
   : location.hash === "#ringing" ? callDock(true)
   : location.hash === "#pong" ? showGame(pong())
