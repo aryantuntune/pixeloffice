@@ -18,6 +18,7 @@ import { createDesktopPopupControls } from "./desktop-popups";
 import { createFloorSyncControls, type FloorSyncActions } from "./floor-sync";
 import { fitCompactMenu } from "./compact-viewport";
 import { watchSettingsVisibility } from "./settings-visibility";
+import { keyboardReference } from "./keyboard-reference";
 
 // v2: reset stale stored zooms so the 1.5x default takes effect for everyone.
 const ZOOM_KEY = "pixeloffice.settings.zoom.v2";
@@ -41,6 +42,8 @@ export interface SettingsCallbacks extends FloorSyncActions {
   onHideNpcs(hidden: boolean): void;
   /** Re-arm + start the onboarding tour ("Show tour" link). */
   onShowTour(launcher?: HTMLButtonElement): void;
+  /** Pause office keys while the keyboard reference owns input. */
+  onGuideLock?(locked: boolean): void;
 }
 
 export interface SettingsHandle {
@@ -52,6 +55,7 @@ export interface SettingsHandle {
   values(): SettingsValues;
   renderFloorSync(view: Readonly<FloorSyncView>): void;
   fitPopup(): void;
+  endSession(): void;
   destroy(): void;
 }
 
@@ -223,6 +227,34 @@ export function mountSettings(parent: HTMLElement, cb: SettingsCallbacks): Setti
 
   const floor = createFloorSyncControls(cb);
   const popups = createDesktopPopupControls();
+  const guide = keyboardReference();
+  const summary = guide.querySelector("summary")!;
+  let guideLocked = false;
+  const ownsGuide = () => !destroyed && !pop.hidden && parent.contains(guide) &&
+    !parent.classList.contains("hud-hidden") && !guide.closest("[inert]");
+  function lockGuide(locked: boolean) {
+    if (guideLocked === locked) return;
+    guideLocked = locked;
+    cb.onGuideLock?.(locked);
+  }
+  summary.addEventListener("focus", () => lockGuide(ownsGuide()));
+  summary.addEventListener("blur", () => lockGuide(ownsGuide() && guide.open));
+  summary.addEventListener("click", event => {
+    if (!ownsGuide()) event.preventDefault();
+  });
+  guide.addEventListener("toggle", () => {
+    if (!ownsGuide()) guide.open = false;
+    lockGuide(ownsGuide() && (guide.open || parent.ownerDocument.activeElement === summary));
+    // An expanded guide can otherwise start completely below the fold.
+    // Reveal it once in Settings' own scrollport and leave later scrolling alone.
+    if (!guide.open) return;
+    const panel = pop.getBoundingClientRect();
+    const bounds = guide.getBoundingClientRect();
+    if (bounds.bottom > panel.bottom) {
+      const inset = pop.clientTop + parseFloat(getComputedStyle(pop).paddingTop);
+      pop.scrollTop += Math.max(0, bounds.top - panel.top - inset);
+    }
+  });
   const stopWatchingPopups = watchPopupChoice(popups.controller);
   pop.id = "office-settings";
   trigger.setAttribute("aria-controls", pop.id);
@@ -232,6 +264,9 @@ export function mountSettings(parent: HTMLElement, cb: SettingsCallbacks): Setti
     stopWatching?.();
     stopWatching = undefined;
     pop.hidden = true;
+    if (parent.ownerDocument.activeElement === summary) summary.blur();
+    guide.open = false;
+    lockGuide(false);
     floor.collapse();
     trigger.setAttribute("aria-expanded", "false");
   }
@@ -251,7 +286,7 @@ export function mountSettings(parent: HTMLElement, cb: SettingsCallbacks): Setti
   });
   tourRow.appendChild(tourLink);
 
-  pop.append(heading, zoomField, motionField, npcField, floor.root, popups.root, tourRow);
+  pop.append(heading, zoomField, motionField, npcField, floor.root, popups.root, guide, tourRow);
 
   const wrap = document.createElement("div");
   wrap.className = "settings-wrap";
@@ -290,6 +325,7 @@ export function mountSettings(parent: HTMLElement, cb: SettingsCallbacks): Setti
   }
   toggleBtn.addEventListener("keydown", preventRepeat);
   trigger.addEventListener("keydown", preventRepeat);
+  summary.addEventListener("keydown", preventRepeat);
   toggleBtn.addEventListener("click", (e) => {
     e.stopPropagation();
     if (!parent.contains(toggleBtn) || toggleBtn.closest("[hidden], [inert]")) return;
@@ -372,9 +408,13 @@ export function mountSettings(parent: HTMLElement, cb: SettingsCallbacks): Setti
     },
     renderFloorSync: floor.render,
     fitPopup: fit,
+    endSession() {
+      if (guide.open || guideLocked) close();
+    },
     destroy(): void {
       if (destroyed) return;
       destroyed = true;
+      close();
       stopSystem?.();
       parent.classList.remove("allow-office-motion");
       document.body.classList.remove("reduced-motion");

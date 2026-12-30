@@ -68,6 +68,10 @@ Everything below is **built and working today** in the zero-config dev experienc
   you only see and hear players on your current floor.
 - **Pokémon-style movement.** Arrow keys / WASD step one tile at a time; tap a
   direction to turn in place. The top bar shows the current area on wider screens.
+- **Keyboard controls.** Open **Settings** and expand **Keyboard controls** for
+  movement, the current game or whiteboard prompt, chat and floor reactions.
+  Close Settings before using a shortcut. In a focused chat field, Enter sends
+  while connected and Escape leaves the field with the draft intact.
 - **Minimap and Team.** Select a dot or focus a teammate in **Team** and
   press Enter to pan the camera. The avatar stays in place. Select **Map** to
   collapse or expand it. While a floor loads, room labels and camera controls

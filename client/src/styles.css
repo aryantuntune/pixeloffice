@@ -4969,6 +4969,47 @@ body.reduced-motion *::after {
   filter: brightness(1.15);
 }
 
+.settings-keyboard {
+  margin-block: 12px;
+  border-block: 1px solid var(--border);
+  color: var(--text);
+  font: 14px/1.45 var(--font);
+  overflow-wrap: anywhere;
+}
+.settings-keyboard summary {
+  min-height: 44px;
+  padding: 12px 4px;
+  cursor: pointer;
+  color: var(--settings-link);
+  font-weight: 650;
+}
+.settings-keyboard summary:hover {
+  background: var(--panel-2);
+}
+.settings-keyboard p {
+  margin: 2px 0 12px;
+  color: var(--muted);
+}
+.settings-keyboard dl { margin: 0; }
+.settings-keyboard dt { font-weight: 650; }
+.settings-keyboard dd { margin: 3px 0 12px; }
+.settings-keyboard kbd {
+  display: inline-block;
+  min-width: 1.6em;
+  padding: 1px 5px;
+  text-align: center;
+  font: 600 .92em/1.4 var(--po-mono);
+  color: var(--po-deep);
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+}
+.settings-reactions {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 116px), 1fr));
+  gap: 6px;
+}
+
 /* ----------------------------- Onboarding ------------------------------- */
 
 .onboard-overlay[hidden] { display: none; }

@@ -388,6 +388,7 @@ async function boot(
     onLocationSync: enabled => floorSync.enable(enabled),
     onLocationRequest: kind => floorSync.request(kind),
     onShowTour: launcher => onboarding?.start(launcher),
+    onGuideLock: open => inputLocks.set("settingsGuide", open),
   });
 
   const ownsHud = () => activeConn === conn && store === localStore &&
@@ -887,6 +888,7 @@ function disposeCallSurfaces(): void {
 /** Tear down the per-session game/HUD/store (used on reconnect + on offline). */
 function teardownSession(): void {
   toasts.clearOfficeUpdates();
+  settings?.endSession();
   settings?.desktopPopups.disconnect();
   toasts.clearInvitation();
   compactViewport?.destroy();
