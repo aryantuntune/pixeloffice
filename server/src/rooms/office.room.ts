@@ -17,9 +17,10 @@
 
 import { ClientState, Clock, ErrorCode, Room, ServerError, type Client, type Presence } from "colyseus";
 import type { Arrival, Occupancy } from "../maps/arrival.service";
+import { acceptsLayoutClient } from "../maps/layout-protocol";
 import { canCommitStep, matchesView, validStep } from "../maps/movement";
 import {
-  C2S, OFFICE_SESSION_EXPIRED_CLOSE_CODE,
+  C2S, OFFICE_SESSION_EXPIRED_CLOSE_CODE, OFFICE_UPDATE_REQUIRED_JOIN_CODE,
   EMOTES,
   S2C,
   AVATAR_IDS,
@@ -580,8 +581,7 @@ export class OfficeRoom extends Room {
     if (this.disposed || this.sessionClients.has(id) || client.state === ClientState.LEAVING) {
       throw cancelled();
     }
-    if (!container.layouts.admitting || !container.admissionAllowed()) throw this.unavailableJoin();
-    if (container.layouts.paused) throw this.updatingOffice();
+    this.checkAdmission(options);
     this.sessionClients.set(id, client);
     try {
       // A socket can close during either await before the transport calls
@@ -594,7 +594,7 @@ export class OfficeRoom extends Room {
       }
       if (!this.owns(client)) throw cancelled();
       this.checkDeadline(identity);
-      if (!container.admissionAllowed()) throw this.unavailableJoin();
+      this.checkAdmission(options);
       try {
         await container.users.save({
           id: identity.userId,
@@ -609,8 +609,7 @@ export class OfficeRoom extends Room {
       this.checkDeadline(identity);
       // Recheck after the last await. A crossing or arrival must not enter
       // the gap between the occupancy read and durable installation.
-      if (!container.layouts.admitting || !container.admissionAllowed()) throw this.unavailableJoin();
-      if (container.layouts.paused) throw this.updatingOffice();
+      this.checkAdmission(options);
       try {
         if (this.registerPlayer(client, identity)) return;
       } catch (error) {
@@ -622,6 +621,15 @@ export class OfficeRoom extends Room {
       this.onLeave(client);
       throw error;
     }
+  }
+
+  private checkAdmission(options: unknown): void {
+    const { layouts } = container;
+    if (!layouts.admitting || !container.admissionAllowed()) throw this.unavailableJoin();
+    if (!acceptsLayoutClient(layouts.publicationStoreId, options)) {
+      throw new ServerError(OFFICE_UPDATE_REQUIRED_JOIN_CODE, "Please refresh the office to continue.");
+    }
+    if (layouts.paused) throw this.updatingOffice();
   }
 
   private updatingOffice(): ServerError {
@@ -989,7 +997,7 @@ export class OfficeRoom extends Room {
       if (!land) {
         const correction: PlayerTeleportedPayload = { sessionId: client.sessionId, x: snap.x, y: snap.y };
         this.deliver(client, S2C.PLAYER_TELEPORTED, correction);
-        this.unavailable(client, "That landing is full or unavailable. Please try again.");
+        this.unavailable(client, "That landing is full or unavailable. Please try again.", "action-result");
         return;
       }
       const moved: PlayerMovedPayload = { sessionId: client.sessionId, x, y, dir, moving: false };
@@ -1220,7 +1228,7 @@ export class OfficeRoom extends Room {
 
   private handleJoinEvent(client: Client, payload: JoinEventPayload): void {
     if (!this.allow(this.actionBuckets, client)) return;
-    if (this.layoutBusy(client)) return;
+    if (this.layoutBusy(client, "action-result")) return;
     const eventId = payload?.eventId;
     if (typeof eventId !== "string") return;
 
@@ -1237,7 +1245,7 @@ export class OfficeRoom extends Room {
       floor, plan.event.areaName, plan.anchorIndex, this.occupancy(client.sessionId),
     );
     if (!seat) {
-      this.unavailable(client, "This event has no free seats. Please try again.");
+      this.unavailable(client, "This event has no free seats. Please try again.", "action-result", plan.event.id);
       return;
     }
     if (!container.events.join(eventId, client.sessionId, now)) return;
@@ -1258,7 +1266,7 @@ export class OfficeRoom extends Room {
 
   private handleJoinMeeting(client: Client, payload: JoinMeetingPayload): void {
     if (!this.allow(this.actionBuckets, client)) return;
-    if (this.layoutBusy(client)) return;
+    if (this.layoutBusy(client, "action-result")) return;
     const meetingId = payload?.meetingId;
     if (typeof meetingId !== "string") return;
 
@@ -1269,7 +1277,7 @@ export class OfficeRoom extends Room {
     if (!snap || this.joining.has(client.sessionId) || this.meetingSlots.spaceFor(client.sessionId) === meetingId) return;
     const meeting = container.presence.meetingForJoin(client.sessionId, payload, now);
     if (!meeting) {
-      this.unavailable(client, "This invitation changed or ended. Check the meeting details before joining.");
+      this.unavailable(client, "This invitation changed or ended. Check the meeting details before joining.", "action-result");
       return;
     }
     const floor = container.arrivals.meetingFloor(this.building, meeting, snap.floorId ?? this.groundFloorId);
@@ -1279,7 +1287,7 @@ export class OfficeRoom extends Room {
     );
     if (!seat) {
       this.unavailable(client, floor ? "This meeting room is full. Please try again."
-        : "The meeting room is unavailable. Ask the organizer to check the room.");
+        : "The meeting room is unavailable. Ask the organizer to check the room.", "action-result");
       return;
     }
 
@@ -1295,7 +1303,7 @@ export class OfficeRoom extends Room {
 
   private handleLeaveMeeting(client: Client, requestedId?: string): void {
     if (!this.allow(this.actionBuckets, client)) return;
-    if (this.layoutBusy(client)) return;
+    if (this.layoutBusy(client, "action-result")) return;
     const snap = this.players.get(client.sessionId);
     const meetingId = this.meetingSlots.spaceFor(client.sessionId);
     if (!snap || !meetingId) return;
@@ -1311,7 +1319,7 @@ export class OfficeRoom extends Room {
     const home = this.homeSeat.get(client.sessionId);
     const seat = home && container.arrivals.returnHome(this.building, home, this.occupancy(client.sessionId));
     if (!seat) {
-      this.unavailable(client, "Your home floor is full or unavailable. You stayed where you were.");
+      this.unavailable(client, "Your home floor is full or unavailable. You stayed where you were.", "action-result");
       return;
     }
     this.moveTo(client, snap, seat);
@@ -1323,14 +1331,18 @@ export class OfficeRoom extends Room {
 
   /** Removing a dependency is safe during the commit. Acquiring a new one
    * or returning to a seat needs a fresh, explicit action after it ends. */
-  private layoutBusy(client: Client): boolean {
+  private layoutBusy(client: Client, purpose?: "action-result"): boolean {
     if (!container.layouts.paused) return false;
-    this.unavailable(client, "The office layout is updating. Please try again.");
+    this.unavailable(client, "The office layout is updating. Please try again.", purpose);
     return true;
   }
 
-  private unavailable(client: Client, message: string): void {
+  // Only explicitly marked feedback goes to the office status region.
+  // Passive floor detection, calls and boards have separate ownership.
+  private unavailable(client: Client, message: string, purpose?: "action-result", eventId?: string): void {
     const notice: ToastPayload = { kind: "info", message };
+    if (purpose) notice.purpose = purpose;
+    if (eventId) notice.eventId = eventId;
     this.deliver(client, S2C.TOAST, notice);
   }
 
@@ -1894,7 +1906,7 @@ export class OfficeRoom extends Room {
   }
 
   private handleJoinGame(client: Client, payload: JoinGamePayload): void {
-    if (!this.allow(this.actionBuckets, client) || this.layoutBusy(client)) return;
+    if (!this.allow(this.actionBuckets, client) || this.layoutBusy(client, "action-result")) return;
     const gameId = payload?.gameId;
     const snap = this.players.get(client.sessionId);
     if (typeof gameId !== "string" || !snap || !this.welcomed.has(client.sessionId) || this.tables.seat(client.sessionId)) return;
@@ -1903,19 +1915,19 @@ export class OfficeRoom extends Room {
     const pool = container.poolGames.starter(gameId);
     const paired = container.tableGames.starter(gameId);
     if (!station || station.type !== (pool?.type ?? paired?.type)) {
-      return this.unavailable(client, "Walk up to an available game table and try again.");
+      return this.unavailable(client, "Walk up to an available game table and try again.", "action-result");
     }
     const player: GamePlayer = { sessionId: client.sessionId, name: snap.name, avatarId: snap.avatarId };
     if (pool) {
       const result = this.pools.join(pool, player, payload, Date.now());
       if (result === "joined") this.gameActivity(client);
-      if (result === "full") this.unavailable(client, "Both seats at this pool table are taken.");
+      if (result === "full") this.unavailable(client, "Both seats at this pool table are taken.", "action-result");
       return;
     }
     if (!paired || this.pools.seat(client.sessionId) !== undefined || payload.turnId !== undefined ||
         (payload.mode !== undefined && payload.mode !== "group")) return;
     const change = this.tables.join(paired, player, { wallMs: Date.now(), elapsedMs: this.elapsedNow() });
-    if (!change) return this.unavailable(client, "This table already has two players.");
+    if (!change) return this.unavailable(client, "This table already has two players.", "action-result");
     this.gameActivity(client);
     this.applyTableChange(change);
     this.syncCourtClock();
@@ -1988,7 +2000,7 @@ export class OfficeRoom extends Room {
     const result = this.pools.input(client.sessionId, payload, Date.now());
     if (result === "accepted") this.gameActivity(client);
     else if (result === "invalid-placement") {
-      this.unavailable(client, "Place the cue clear of the rails, pockets and other balls. Try your shot again.");
+      this.unavailable(client, "Place the cue clear of the rails, pockets and other balls. Try your shot again.", "action-result");
     }
   }
 }
