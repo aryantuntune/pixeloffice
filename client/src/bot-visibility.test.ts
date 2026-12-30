@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from "vitest";
 import { C2S, PresenceState, S2C, type PlayerSnapshot, type WelcomePayload } from "@pixeloffice/shared";
+import type { CreateGameOptions } from "./game";
 
 // Run the real office composition across several welcomes without opening a
 // socket, touching a provider or requiring a GPU in the test environment.
@@ -28,15 +29,16 @@ vi.mock("./ui/login", () => ({
     return { hide() {}, recover() {} };
   },
 }));
-function scene() {
+function scene(options: CreateGameOptions) {
   return {
+    pathOccupied: options.onPathOccupied!,
     setNpcVisibility: vi.fn(), panToPlayer: vi.fn(), destroy: vi.fn(), addPlayer: vi.fn(),
     setInputLocked: vi.fn(), setReducedMotion: vi.fn(), setZoom: vi.fn(),
     setLabelObstacles: vi.fn(), refreshViewport: vi.fn(), setFloorPending: vi.fn(),
   };
 }
 let game: ReturnType<typeof scene>;
-vi.mock("./game", () => ({ createOfficeGame: async () => (game = scene()) }));
+vi.mock("./game", () => ({ createOfficeGame: async (opts: CreateGameOptions) => (game = scene(opts)) }));
 
 const key = "pixeloffice.settings.hideNpcs";
 const player = (id: string, x: number): PlayerSnapshot => ({
@@ -156,9 +158,23 @@ it("keeps one live bot choice across the game, Team, map, profile, admin and rep
   expect(names()).toEqual(["Human"]);
   expect(fetch).toHaveBeenCalledTimes(2);
   const calls = firstGame.setNpcVisibility.mock.calls.length;
+  const path = document.querySelector<HTMLElement>(".path-feedback[role=status]")!;
+  expect(path.textContent).toBe("");
+  const focus = document.activeElement;
+  firstGame.pathOccupied(true);
+  expect(path.textContent).toBe("Path occupied.");
+  expect(document.activeElement).toBe(focus);
   current.state("reconnecting");
+  expect(path.textContent).toBe("");
   await welcome("Rejoined", false);
   check(true);
+  firstGame.pathOccupied(true);
+  expect(path.textContent).toBe("");
+  game.pathOccupied(true);
+  firstGame.pathOccupied(false);
+  expect(path.textContent).toBe("Path occupied.");
+  game.pathOccupied(false);
+  expect(path.textContent).toBe("");
   expect(firstGame.destroy).toHaveBeenCalledOnce();
   expect(dialog.isConnected).toBe(false);
   expect(button(".admin-trigger").textContent).toBe("Meetings");

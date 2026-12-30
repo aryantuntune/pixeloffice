@@ -203,7 +203,13 @@ const profileEditor = new ProfileEditor(
 const followChip = document.createElement("div");
 followChip.className = "follow-chip";
 followChip.hidden = true;
-hudRoot.appendChild(followChip);
+// Keep a live region mounted. A blocked turn must never evict a meeting
+// notice, move focus, or leave an entry in the office updates list.
+const pathStatus = document.createElement("div");
+pathStatus.className = "path-feedback";
+pathStatus.setAttribute("role", "status");
+pathStatus.setAttribute("aria-atomic", "true");
+hudRoot.append(followChip, pathStatus);
 let following: string | null = null;
 
 function clearFollowChip(): void {
@@ -365,6 +371,8 @@ async function boot(
     toast: (m) => toasts.show(m, "info"),
   });
 
+  const ownsHud = () => activeConn === conn && store === localStore &&
+    conn.connectionState === "online" && conn.sessionId === welcome.self.sessionId;
   // Boot the Phaser game (it owns/controls the local avatar).
   const localGame: OfficeGameHandle = await createOfficeGame({
     parent: gameRoot,
@@ -372,8 +380,7 @@ async function boot(
     floor: initial ?? undefined,
     waitForFloor: !initial,
     onLocalMove: (x, y, dir, moving) => {
-      if (store !== localStore || activeConn !== conn || conn.connectionState !== "online" ||
-          conn.sessionId !== selfId) return;
+      if (!ownsHud()) return;
       const step = localStep(localStore, { x, y, dir, moving });
       if (!step) return;
       conn.send(C2S.MOVE, step);
@@ -385,6 +392,9 @@ async function boot(
         clearFollowChip();
         onboarding?.notifyMoved();
       }
+    },
+    onPathOccupied: active => {
+      if (ownsHud()) pathStatus.textContent = active ? "Path occupied." : "";
     },
     onInteractPrompt: (prompt, gameId) => localStore.setInteractPrompt(prompt, gameId),
     onGameInteract: (gameId) => {
@@ -449,8 +459,6 @@ async function boot(
   }
 
   // Build the HUD now that we can wire its actions to the connection + game.
-  const ownsHud = () => activeConn === conn && store === localStore &&
-    conn.connectionState === "online" && conn.sessionId === welcome.self.sessionId;
   // A retained dot or row must never locate a new session's bot with the same id.
   function locate(sessionId: string) {
     if (!ownsHud()) return;
@@ -867,6 +875,7 @@ function teardownSession(): void {
   minimap?.destroy();
   minimap = null;
   clearFollowChip();
+  pathStatus.textContent = "";
   hud?.destroy();
   hud = null;
   if (game) {

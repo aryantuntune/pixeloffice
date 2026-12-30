@@ -193,7 +193,7 @@ export function mountOnboarding(parent: HTMLElement): OnboardingHandle {
     if (!active || destroyed) return;
     const controls = [
       ".hud-topbar", ".hud-invitation", ".hud-sidebar", ".settings-wrap", ".settings-pop",
-      ".hud-status-menu", ".hud-floor-menu", ".toast-stack", ".follow-chip", ".minimap",
+      ".hud-status-menu", ".hud-floor-menu", ".toast-stack", ".follow-chip", ".path-feedback", ".minimap",
       "#hud-bl-stack", ".hud-chat", ".hud-interact-prompt", ".admin-trigger", ".ms-trigger",
       ".compact-play-warning", ".call-panel", ".call-invitations", ".profile-card",
     ];

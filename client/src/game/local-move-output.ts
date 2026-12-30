@@ -11,11 +11,21 @@ import type { Direction } from "@pixeloffice/shared";
  */
 export class LocalMoveOutput {
   private held: Direction | null = null;
-  private blocked?: { x: number; y: number; dir: Direction };
+  private blocked?: { x: number; y: number; dir: Direction; cue: boolean };
   private wireMoving = false;
+
+  constructor(private readonly onPathOccupied?: (active: boolean) => void) {}
+
+  /** Retire the hint without rearming the stopped packet for this hold. */
+  clearCue(): void {
+    if (!this.blocked?.cue) return;
+    this.blocked.cue = false;
+    this.onPathOccupied?.(false);
+  }
 
   observe(dir: Direction | null): void {
     if (dir === this.held) return;
+    this.clearCue();
     this.held = dir;
     this.blocked = undefined;
   }
@@ -23,18 +33,22 @@ export class LocalMoveOutput {
   /** Every committed tile step is emitted once, even in the same direction. */
   commitStep(dir: Direction): void {
     this.observe(dir);
+    this.clearCue();
     this.blocked = undefined;
     this.wireMoving = true;
   }
 
   /** A new blocked turn or walking -> idle transition is meaningful. Recheck
    * collision every frame, but don't repeat that same stopped output. */
-  turnBlocked(x: number, y: number, dir: Direction): boolean {
+  turnBlocked(x: number, y: number, dir: Direction, cue = false): boolean {
     this.observe(dir);
+    // A visible occupant may have replaced the hidden one between frames.
+    if (!cue) this.clearCue();
     if (!this.wireMoving && this.blocked?.x === x &&
         this.blocked.y === y && this.blocked.dir === dir) return false;
-    this.blocked = { x, y, dir };
+    this.blocked = { x, y, dir, cue };
     this.wireMoving = false;
+    if (cue) this.onPathOccupied?.(true);
     return true;
   }
 
@@ -50,6 +64,7 @@ export class LocalMoveOutput {
   /** A replacement floor/session/correction has its own authoritative pose.
    * Do not send an old-frame stop or remember old held input across it. */
   reset(): void {
+    this.clearCue();
     this.held = null;
     this.blocked = undefined;
     this.wireMoving = false;

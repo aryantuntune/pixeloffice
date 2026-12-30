@@ -39,7 +39,7 @@ describe("Hide office bots in the current tab", () => {
     const settings = controls();
     const input = checkbox();
     expect(input.checked).toBe(value === "1");
-    expect(computeAccessibleDescription(input)).toBe("");
+    expect(computeAccessibleDescription(input)).toBe("Hidden bots still occupy tiles.");
     settings.applyToGame();
     expect(write).not.toHaveBeenCalled();
     expect(onHideNpcs).toHaveBeenLastCalledWith(value === "1");
@@ -97,9 +97,9 @@ describe("Hide office bots in the current tab", () => {
     vi.spyOn(Storage.prototype, "setItem").mockImplementationOnce(() => { throw new Error("Full"); });
     input.click();
     expect(parent.querySelector("#office-bot-storage")?.getAttribute("role")).toBe("status");
-    expect(computeAccessibleDescription(input)).toContain("reload");
+    expect(computeAccessibleDescription(input)).toBe("Hidden bots still occupy tiles. Bot visibility may reset on reload.");
     input.click();
-    expect(computeAccessibleDescription(input)).toBe("");
+    expect(computeAccessibleDescription(input)).toBe("Hidden bots still occupy tiles.");
     expect(localStorage.getItem(key)).toBe("0");
     settings.destroy();
   });

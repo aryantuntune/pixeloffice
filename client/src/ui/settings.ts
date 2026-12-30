@@ -161,14 +161,17 @@ export function mountSettings(parent: HTMLElement, cb: SettingsCallbacks): Setti
   const npcInput = document.createElement("input");
   npcInput.type = "checkbox";
   npcInput.checked = state.hideNpcs;
+  const occupancy = document.createElement("div");
+  occupancy.id = "office-bot-occupancy";
+  occupancy.className = "settings-bot-note";
+  occupancy.textContent = "Hidden bots still occupy tiles.";
   const npcNote = document.createElement("div");
   npcNote.id = "office-bot-storage";
   npcNote.className = "settings-bot-note";
   npcNote.setAttribute("role", "status");
   function describeStorage(available: boolean) {
     npcNote.textContent = available ? "" : "Bot visibility may reset on reload.";
-    if (available) npcInput.removeAttribute("aria-describedby");
-    else npcInput.setAttribute("aria-describedby", npcNote.id);
+    npcInput.setAttribute("aria-describedby", available ? occupancy.id : occupancy.id + " " + npcNote.id);
   }
   describeStorage(savedBots !== undefined);
   npcInput.addEventListener("change", () => {
@@ -179,7 +182,7 @@ export function mountSettings(parent: HTMLElement, cb: SettingsCallbacks): Setti
     cb.onHideNpcs(state.hideNpcs);
   });
   npcLabel.append(npcText, npcInput);
-  npcField.append(npcLabel, npcNote);
+  npcField.append(npcLabel, occupancy, npcNote);
 
   const floor = createFloorSyncControls(cb);
   pop.id = "office-settings";
