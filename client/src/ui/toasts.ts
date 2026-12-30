@@ -11,6 +11,7 @@ const AUTO_DISMISS_MS = 6000;
 const MAX_STACK = 4;
 
 type ToastKind = ToastPayload["kind"];
+type OfficeUpdate = NonNullable<ToastPayload["purpose"]> | "arrival" | "calendar-connected";
 
 const KIND_ACCENT: Record<ToastKind, string> = {
   info: "#2e6fd8",
@@ -55,7 +56,12 @@ export class Toasts {
   private container: HTMLElement;
   private list = document.createElement("div");
   private latest = document.createElement("button");
+  private status = document.createElement("span");
+  private spoken?: HTMLElement;
+  private pendingResult?: HTMLElement;
+  private notices = new Map<HTMLElement, { update?: OfficeUpdate; eventId?: string; fading: boolean; cancel(): void }>();
   private reading = false;
+  private alignment?: { top: number; frame: number };
   private resize = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(() => this.fit());
 
   constructor(parent: HTMLElement) {
@@ -66,13 +72,13 @@ export class Toasts {
     this.list.setAttribute("aria-label", "Office updates");
     this.list.onkeydown = this.latest.onkeydown = scrollUpdates;
     this.list.onscroll = () => {
-      const { scrollTop, clientHeight, scrollHeight } = this.list;
-      if (!clientHeight || this.container.closest(".office-tools")) return;
-      const start = this.latestTop();
-      // A tall notice's automatic first line and its end are both live.
-      this.reading = Math.abs(scrollTop - start) > 1 && scrollTop < scrollHeight - clientHeight - 1;
-      if (scrollTop >= start - 1) this.hideLatest();
-      else this.latest.hidden = false;
+      const aligned = this.alignment?.top;
+      this.clearAlignment();
+      if (!this.list.clientHeight || this.container.closest(".office-tools")) return;
+      // The viewport can shrink between our scrollTop write and its scroll event.
+      // A matching offset can still be following the old bottom. Refit it once.
+      if (aligned !== undefined && Math.abs(this.list.scrollTop - aligned) <= 1) this.fit();
+      else this.readPosition();
     };
     this.latest.type = "button";
     this.latest.className = "toast-latest";
@@ -83,7 +89,12 @@ export class Toasts {
       this.reading = false;
       this.fit();
     };
-    parent.appendChild(this.container);
+    // A single, pre-mounted polite region. The visible stack may be folded
+    // into Office tools, reflowed or scrolled without replaying a message.
+    this.status.className = "toast-status";
+    this.status.setAttribute("role", "status");
+    this.status.setAttribute("aria-atomic", "true");
+    parent.append(this.container, this.status);
   }
 
   // Align a long update at its beginning instead of showing only its last line.
@@ -97,34 +108,76 @@ export class Toasts {
     this.latest.hidden = true;
   }
 
+  private clearAlignment(): void {
+    if (this.alignment) cancelAnimationFrame(this.alignment.frame);
+    this.alignment = undefined;
+  }
+
+  private readPosition(): void {
+    const { scrollTop, clientHeight, scrollHeight } = this.list;
+    const start = this.latestTop();
+    // A tall notice's automatic first line and its end are both live.
+    this.reading = Math.abs(scrollTop - start) > 1 && scrollTop < scrollHeight - clientHeight - 1;
+    if (scrollTop >= start - 1) this.hideLatest();
+    else this.latest.hidden = false;
+  }
+
   private fit(): void {
     // In Office tools the dialog body owns scrolling, including the cards below.
     const list = this.list;
     if (!list.clientHeight || this.container.closest(".office-tools")) {
+      this.clearAlignment();
       this.reading = false;
       this.hideLatest();
       list.removeAttribute("tabindex");
       return;
     }
+    // A different position may have arrived before the browser delivered scroll.
+    if (this.alignment && Math.abs(list.scrollTop - this.alignment.top) > 1) {
+      this.clearAlignment();
+      this.readPosition();
+    }
     if (list.scrollTop >= list.scrollHeight - list.clientHeight - 1) this.reading = false;
     if (!this.reading) {
       this.hideLatest();
-      list.scrollTop = this.latestTop();
+      const before = list.scrollTop;
+      const target = this.latestTop();
+      if (before !== target) list.scrollTop = target;
+      if (list.scrollTop !== before) {
+        // Record the actual clamped offset. Expire it if no scroll event follows.
+        this.clearAlignment();
+        this.alignment = {
+          top: list.scrollTop,
+          frame: requestAnimationFrame(() => { this.alignment = undefined; }),
+        };
+      }
     }
     // Changing to -1 keeps focus if the older entries expire under a reader.
     list.tabIndex = list.scrollHeight > list.clientHeight ? 0 : -1;
   }
 
-  private remove(el: HTMLElement): void {
-    if (el.parentElement !== this.list) return;
-    const restore = beforeToolUpdate(this.container, false);
+  private release(el: HTMLElement): void {
+    const notice = this.notices.get(el);
+    if (!notice) return;
+    notice.cancel();
+    this.notices.delete(el);
     el.remove();
+    if (notice.update === "announcement" && ![...this.notices.values()].some(n => n.update === "announcement")) {
+      this.container.classList.remove("has-announcement");
+    }
+  }
+
+  private remove(el: HTMLElement): void {
+    if (!this.notices.has(el)) return;
+    const restore = beforeToolUpdate(this.container, false);
+    this.release(el);
     if (this.list.childElementCount) this.fit();
     else {
       if (this.container.contains(document.activeElement)) {
         this.container.parentElement?.querySelector<HTMLElement>(".hud-toggle-btn")?.focus({ preventScroll: true });
       }
       this.resize?.disconnect();
+      this.clearAlignment();
       this.reading = false;
       this.hideLatest();
       this.container.replaceChildren();
@@ -154,16 +207,67 @@ export class Toasts {
     return this.append(message, kind, { eventType });
   }
 
+  receive({ message, kind, eventType, purpose, eventId }: ToastPayload): void {
+    if (purpose === "announcement" && kind === "broadcast") {
+      this.append(message, kind, { update: purpose });
+    } else if (purpose === "action-result" && kind === "info") {
+      this.append(message, kind, { update: purpose, eventId });
+    } else {
+      this.show(message, kind, eventType);
+    }
+  }
+
+  /** The calendar widget owns this exact confirmation until it disconnects. */
+  showCalendarConnected(): () => void {
+    return this.append("Google Calendar connected", "meeting", { update: "calendar-connected" });
+  }
+
+  showArrival(name: string): void {
+    // The roster still updates. Don't push a current result or announcement out of
+    // view, queue arrivals for later, or restart the six-second clock.
+    for (const notice of this.notices.values()) {
+      if (notice.update && notice.update !== "arrival" && !notice.fading) return;
+    }
+    this.append(`${name} joined the office.`, "info", { update: "arrival" });
+  }
+
+  /** Clear one event on confirmation or expiry, or all local results on a new map. */
+  clearActionResults(eventId?: string): void {
+    for (const [el, notice] of this.notices) {
+      if (notice.update === "action-result" && (eventId === undefined || eventId === notice.eventId)) this.remove(el);
+    }
+  }
+
+  clearOfficeUpdates(): void {
+    for (const [el, notice] of this.notices) {
+      if (notice.update) this.remove(el);
+    }
+  }
+
   private append(message: string, kind: ToastKind,
-    { invitation, eventType }: { invitation?: boolean; eventType?: ToastPayload["eventType"] }): () => void {
+    { invitation, eventType, update, eventId }: {
+      invitation?: boolean; eventType?: ToastPayload["eventType"]; update?: OfficeUpdate; eventId?: string;
+    }): () => void {
     const restore = beforeToolUpdate(this.container, true);
-    if (!this.list.childElementCount) {
+    // A retry replaces only this event's previous card. Keep the existing
+    // list mounted so replacing its last item doesn't bounce keyboard focus.
+    if (eventId) {
+      for (const [el, notice] of this.notices) {
+        if (notice.eventId === eventId) this.release(el);
+      }
+    }
+    if (!this.list.parentElement) {
       this.container.append(this.list, this.latest);
       this.resize?.observe(this.list);
     }
-    // Enforce the stack cap by evicting the oldest before adding.
-    while (this.list.childElementCount >= MAX_STACK) {
-      this.list.firstElementChild?.remove();
+    // Reuse a fading slot, then the oldest ordinary slot. If every slot
+    // holds an announcement, the next non-arrival replaces the oldest.
+    if (this.notices.size >= MAX_STACK) {
+      const entries = [...this.notices];
+      const [oldest] = entries.find(([, n]) => n.fading)
+        ?? entries.find(([, n]) => n.update !== "announcement")
+        ?? entries[0];
+      this.release(oldest);
     }
 
     const el = document.createElement("div");
@@ -178,29 +282,49 @@ export class Toasts {
 
     if (icon) el.appendChild(icon);
     el.appendChild(text);
+    if (invitation) el.classList.add("toast-invitation");
+    const remove = () => this.remove(el);
+    const cancel = () => {
+      cancelAnimationFrame(frame);
+      window.clearTimeout(timer);
+      el.onclick = null;
+      if (this.pendingResult === el) this.pendingResult = undefined;
+      if (this.spoken === el) {
+        this.spoken = undefined;
+        this.status.textContent = "";
+      }
+    };
+    const notice = { update, eventId, fading: false, cancel };
+    this.notices.set(el, notice);
+    if (update === "announcement") this.container.classList.add("has-announcement");
+    // Only the latest result in a frame can speak. Keep the usual visible
+    // timer and let a later deliberate retry announce even identical words.
+    const result = update === "action-result" || update === "calendar-connected";
+    if (result) this.pendingResult = el;
+    const frame = requestAnimationFrame(() => {
+      if (notice.fading || !this.notices.has(el)) return;
+      el.classList.add("toast-in");
+      const pending = this.pendingResult === el;
+      if (pending) this.pendingResult = undefined;
+      if ((update === "announcement" || pending) && el.isConnected) {
+        this.spoken = el;
+        this.status.textContent = update === "announcement" ? `Office announcement. ${message}` : message;
+      }
+    });
+    const dismiss = () => {
+      if (notice.fading || !this.notices.has(el)) return;
+      notice.fading = true;
+      cancel();
+      el.classList.remove("toast-in");
+      el.classList.add("toast-out");
+      timer = window.setTimeout(remove, 250);
+    };
+    let timer = window.setTimeout(dismiss, AUTO_DISMISS_MS);
+    el.onclick = dismiss;
     this.list.appendChild(el);
     if (this.reading) this.latest.hidden = false;
     this.fit();
     restore?.();
-
-    // Trigger slide-in on the next frame.
-    requestAnimationFrame(() => el.classList.add("toast-in"));
-
-    const dismiss = () => {
-      el.classList.remove("toast-in");
-      el.classList.add("toast-out");
-      window.setTimeout(() => this.remove(el), 250);
-    };
-    const timer = window.setTimeout(dismiss, AUTO_DISMISS_MS);
-    el.addEventListener("click", () => {
-      window.clearTimeout(timer);
-      dismiss();
-    });
-    if (invitation) el.classList.add("toast-invitation");
-    // Retire this exact notice immediately when its owner is resolved.
-    return () => {
-      window.clearTimeout(timer);
-      this.remove(el);
-    };
+    return remove;
   }
 }

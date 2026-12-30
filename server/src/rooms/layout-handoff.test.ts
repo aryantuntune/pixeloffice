@@ -451,7 +451,12 @@ describe("publication with real office rooms", () => {
       room["handleJoinGame"](walker.client, { gameId: "lounge:pool" });
       room["handleWhiteboardOpen"](walker.client, { board: "Design" });
       room["handleCallStartRoom"](walker.client, { kind: "audio", roomName: "Meeting Room A" });
-      expect(walker.send.mock.calls.filter(([type]) => type === S2C.TOAST)).toHaveLength(5);
+      // Same text for all five refusals. The board and call already own
+      // their feedback, so only the other explicit actions use this status.
+      const notices = walker.send.mock.calls.filter(([type]) => type === S2C.TOAST);
+      expect(notices.map(([, payload]) => payload.purpose)).toEqual([
+        "action-result", "action-result", "action-result", undefined, undefined,
+      ]);
       expect(room["layoutDependencies"]()).toMatchObject({ meetings: [], games: [], boards: [] });
       expect(event.participantIds).toEqual([]);
       expect(walker.snap).toMatchObject(from);
@@ -635,7 +640,8 @@ describe("publication with real office rooms", () => {
     Object.assign(snap, { floorId: "floor-2", x: 43, y: 20 });
     joinTable("station:v1:unknown");
     joinTable("lounge:connect-four");
-    expect(send.mock.calls.filter(([t]) => t === S2C.TOAST)).toHaveLength(4);
+    expect(send.mock.calls.filter(([t]) => t === S2C.TOAST).map(([, p]) => p.purpose))
+      .toEqual(Array(4).fill("action-result"));
     expect(room["layoutDependencies"]().games).toEqual([]);
     expect(activity).not.toHaveBeenCalled();
     expect(manual).not.toHaveBeenCalled();

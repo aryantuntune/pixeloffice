@@ -3,9 +3,10 @@ import { watchControlVisibility } from "./control-visibility";
 /** Allow a five-line update with padding and the stack's top/bottom gaps.
  * Measure the available slot, never the folded stack. Using the hidden
  * stack's height would repeatedly expand and collapse it on short screens. */
+export const minimumUpdateSlot = { width: 180, height: 128 } as const;
 export function fitsOfficeUpdate(width: number, height: number, following: boolean): boolean {
   const followSpace = following ? 52 : 0;
-  return width >= 180 && height >= 128 + followSpace;
+  return width >= minimumUpdateSlot.width && height >= minimumUpdateSlot.height + followSpace;
 }
 
 /** Let the focused scroller handle its own vertical arrows instead of
