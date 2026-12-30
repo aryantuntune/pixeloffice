@@ -2,6 +2,9 @@ import { describe, expect, it, vi } from "vitest";
 import { buildDefaultBuilding, PresenceState, type Direction, type PlayerSnapshot } from "@pixeloffice/shared";
 import type { DisplayFloor } from "../floor-display";
 import { TILE } from "./constants";
+import { SEATED_FRAME, animKey, frameIndex } from "./textures";
+import { chairTiles } from "./chair-poses";
+import { furniturePlan } from "./furniture-plan";
 
 // Exercise the actual OfficeScene input/collision/remote update methods with
 // only the rendering clock, keyboard state and drawing surfaces substituted.
@@ -17,6 +20,8 @@ class Visual {
   anims = { stop: vi.fn() };
   play = vi.fn();
   setFrame = vi.fn();
+  setTexture = vi.fn();
+  update = vi.fn();
   setDepth = vi.fn();
   destroy = vi.fn();
   setPosition = vi.fn((x: number, y: number) => { this.x = x; this.y = y; });
@@ -58,7 +63,8 @@ const atPixel = (v: number) => v * TILE + TILE / 2;
 function avatar(player: PlayerSnapshot) {
   return { snap: { ...player }, sprite: new Visual(atPixel(player.x), atPixel(player.y)),
     shadow: new Visual(), nameTag: new Visual(), badge: new Visual(), badgeBg: new Visual(),
-    badgeIcon: new Visual(), presence: player.presence, walking: false, stepTween: undefined as Tween | undefined };
+    badgeIcon: new Visual(), presence: player.presence, walking: false, pose: "standing" as const,
+    stepTween: undefined as Tween | undefined };
 }
 type Wire = [number, number, Direction, boolean];
 function fixture(start = snapshot, layout?: DisplayFloor) {
@@ -370,5 +376,78 @@ describe("OfficeScene stock client output and pose lifecycle", () => {
     expect(other.snap.dir).toBe("up");
     expect(other.sprite.x).toBe(atPixel(6));
     expect(other.walking).toBe(false);
+  });
+});
+
+function seating() {
+  const f = fixture();
+  f.floor.furniture.push({ kind: "chair-hr", x: 2, y: 3, w: 1, h: 1, solid: false });
+  f.scene["chairs"] = chairTiles(f.floor, [], furniturePlan(f.floor.furniture).pieces);
+  return f;
+}
+
+describe("settled chair poses", () => {
+  it("waits for a local stop, then resumes a walk without adding any output", () => {
+    const f = seating();
+    f.press("down");
+    f.scene.update();
+    f.tweens[0].finish();
+    expect(f.local.walking).toBe(false);
+    expect(f.local.sprite.setFrame).not.toHaveBeenCalledWith(SEATED_FRAME);
+    f.scene.apiUpdatePlayer("self", { ...f.local.snap, avatarId: "slate" });
+    expect(f.local.sprite.play).toHaveBeenLastCalledWith(animKey("slate", "down", "walk"), true);
+    f.release("down");
+    expect(f.local.sprite.setFrame).toHaveBeenLastCalledWith(SEATED_FRAME);
+    expect(f.local.sprite.x).toBe(atPixel(2));
+    expect(f.local.sprite.y).toBe(atPixel(3));
+    expect(f.local.shadow.y).toBe(atPixel(3) + 5);
+    expect(f.local.nameTag.y).toBe(atPixel(3));
+    f.scene.apiSetPresence("self", PresenceState.FOCUS);
+    f.scene.apiUpdatePlayer("self", { ...f.local.snap, avatarId: "emerald" });
+    expect(f.local.sprite.setFrame).toHaveBeenLastCalledWith(SEATED_FRAME);
+    f.press("right");
+    f.scene.update();
+    expect(f.local.sprite.play).toHaveBeenLastCalledWith(animKey("emerald", "right", "walk"), true);
+    expect(f.moves).toEqual([[2, 3, "down", true], [2, 3, "down", false], [3, 3, "right", true]]);
+  });
+
+  it("keeps a remote walker in motion across a completed tween, profile update and duplicate target", () => {
+    const f = seating(), remote = f.remote(2, 1);
+    f.scene.apiMovePlayer("other", 2, 3, "down", true);
+    f.tweens[0].finish();
+    f.scene.apiSetPresence("other", PresenceState.IN_MEETING);
+    f.scene.apiUpdatePlayer("other", { ...remote.snap, avatarId: "violet" });
+    f.scene.apiMovePlayer("other", 2, 3, "down", true);
+    expect(remote.sprite.play).toHaveBeenLastCalledWith(animKey("violet", "down", "walk"), true);
+    expect(remote.sprite.setFrame).not.toHaveBeenCalledWith(SEATED_FRAME);
+    expect(f.tweens).toHaveLength(1);
+    f.scene.apiMovePlayer("other", 2, 3, "down", false);
+    expect(remote.sprite.setFrame).toHaveBeenLastCalledWith(SEATED_FRAME);
+    for (const dir of ["up", "right", "left"] as const) {
+      f.scene.apiMovePlayer("other", 2, 3, dir, false);
+      expect(remote.sprite.setFrame).toHaveBeenLastCalledWith(frameIndex(dir));
+    }
+    expect(f.moves).toEqual([]);
+  });
+
+  it("retires interrupted tweens, checks collisions and drops poses on a floor replacement", () => {
+    const f = seating(), remote = f.remote(3, 3);
+    Object.assign(f.scene, { dustPuff: vi.fn() });
+    f.scene.apiTeleportPlayer("self", 2, 3);
+    expect(f.local.sprite.setFrame).toHaveBeenLastCalledWith(SEATED_FRAME);
+    f.scene.apiMovePlayer("other", 2, 3, "down", true);
+    expect(f.local.sprite.setFrame).toHaveBeenLastCalledWith(frameIndex("down"));
+    f.tweens[0].halfway();
+    f.scene.apiMovePlayer("other", 2, 3, "down", false);
+    expect(remote.sprite.setFrame).toHaveBeenLastCalledWith(frameIndex("down"));
+    f.tweens[0].lateComplete();
+    f.scene.apiRemovePlayer("other");
+    expect(f.local.sprite.setFrame).toHaveBeenLastCalledWith(SEATED_FRAME);
+    f.scene.setFloorPending(true);
+    expect(f.local.sprite.setFrame).toHaveBeenLastCalledWith(frameIndex("down"));
+    f.scene["dropFloor"]();
+    f.scene.setFloorPending(false);
+    expect(f.local.sprite.setFrame).toHaveBeenLastCalledWith(frameIndex("down"));
+    expect(f.moves).toEqual([]);
   });
 });

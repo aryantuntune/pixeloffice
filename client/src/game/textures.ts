@@ -9,7 +9,7 @@
 // ---------------------------------------------------------------------------
 
 import type Phaser from "phaser";
-import { AVATAR_FRAME_SIZE, AVATAR_PALETTES, drawAvatarFrame, REST_POSE, type PoseParams } from "./avatar-art";
+import { AVATAR_FRAME_SIZE, AVATAR_PALETTES, drawAvatarFrame, REST_POSE, SEATED_POSE, type PoseParams } from "./avatar-art";
 import { px } from "./pixels";
 import { OFFICE_SYMBOLS, paintSymbol, SYMBOL_SHEET, SYMBOL_SIZE } from "./office-symbols";
 import { FURNITURE_SPECS, paintFurniture } from "./furniture-art";
@@ -485,6 +485,8 @@ type SheetDir = (typeof DIRS_ORDER)[number];
 
 const COLS = 6;
 const ROWS = 4;
+// Leave the original direction rows and all 24 animation indices intact.
+export const SEATED_FRAME = COLS * ROWS;
 
 /** Column ranges within a direction row. */
 const IDLE_COLS = [0, 1] as const;
@@ -518,7 +520,7 @@ const WALK_POSES: PoseParams[] = [
 
 function drawAvatarSheet(scene: Phaser.Scene, id: AvatarId): void {
   const pal = AVATAR_PALETTES[id];
-  const { tex, ctx } = makeCanvas(scene, TEX.avatarSheet(id), COLS * FRAME, ROWS * FRAME);
+  const { tex, ctx } = makeCanvas(scene, TEX.avatarSheet(id), COLS * FRAME, (ROWS + 1) * FRAME);
   for (let r = 0; r < ROWS; r++) {
     const dir = DIRS_ORDER[r];
     // Idle columns.
@@ -530,6 +532,7 @@ function drawAvatarSheet(scene: Phaser.Scene, id: AvatarId): void {
       drawAvatarFrame(ctx, WALK_COLS[i] * FRAME, r * FRAME, pal, dir, WALK_POSES[i]);
     }
   }
+  drawAvatarFrame(ctx, 0, ROWS * FRAME, pal, "down", SEATED_POSE);
   tex.refresh();
   // Register the frame grid so the texture is usable as a spritesheet.
   const phaserTex = scene.textures.get(TEX.avatarSheet(id));
@@ -540,6 +543,7 @@ function drawAvatarSheet(scene: Phaser.Scene, id: AvatarId): void {
       i++;
     }
   }
+  phaserTex.add(SEATED_FRAME, 0, 0, ROWS * FRAME, FRAME, FRAME);
 }
 
 // ---------------------------------------------------------------------------

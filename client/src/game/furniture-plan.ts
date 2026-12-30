@@ -17,6 +17,8 @@ export interface FurnitureFrame {
 interface Rect { x: number; y: number; w: number; h: number }
 export interface FurniturePiece {
   frame: FurnitureFrame;
+  /** Only a native walkable chair can carry the forward rest pose. */
+  chair?: true;
   /** The footprint and rendered image are in world pixels. */
   footprint: Rect;
   image: Rect;
@@ -140,9 +142,13 @@ export function furnitureOrder(items: readonly Furniture[]) {
 export function furniturePlan(items: readonly Furniture[]) {
   const variants = chooseVariants(items);
   const pieces = furnitureOrder(items).map(({ index, ground, foot, drawAt }) => {
-    const { kind, x, y, w, h } = items[index];
+    const { kind, x, y, w, h, solid } = items[index];
     const frame = variants.get(variantKey(kind, w, h)) ?? nativeFrame(kind);
-    return place(frame, { x: x * TILE, y: y * TILE, w: w * TILE, h: h * TILE }, foot, ground, drawAt);
+    const piece = place(frame, { x: x * TILE, y: y * TILE, w: w * TILE, h: h * TILE }, foot, ground, drawAt);
+    if (!solid && w === 1 && h === 1 && !piece.backing &&
+        (kind === "chair" || kind === "chair-engineering" || kind === "chair-product" ||
+         kind === "chair-design" || kind === "chair-hr")) piece.chair = true;
+    return piece;
   });
   return { pieces, variants: Array.from(variants.values()) };
 }
