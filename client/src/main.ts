@@ -83,7 +83,7 @@ import { showEmoteFeedback } from "./emote-feedback";
 import { mountEmoteBar, type EmoteBarHandle } from "./ui/emote-bar";
 import { mountProfileCard, type ProfileCardHandle } from "./ui/profile-card";
 import { mountMinimap, type MinimapHandle } from "./ui/minimap";
-import { mountSettings, readHideNpcs, type SettingsHandle } from "./ui/settings";
+import { mountSettings, type SettingsHandle } from "./ui/settings";
 import { mountOnboarding, type OnboardingHandle } from "./ui/onboarding";
 import { OfficeInputLocks } from "./input-locks";
 import { mountCompactViewport } from "./ui/compact-viewport";
@@ -161,6 +161,9 @@ let emoteBar: EmoteBarHandle | null = null;
 let profileCard: ProfileCardHandle | null = null;
 let minimap: MinimapHandle | null = null;
 let settings: SettingsHandle | null = null;
+// The mounted Settings outlive individual welcomes, including when a write
+// failed and the last saved value is still the opposite of the user's choice.
+const isNpcHidden = () => settings?.values().hideNpcs ?? false;
 const floorSync = new FloorSyncController({
   send: payload => activeConn?.send(C2S.SET_LOCATION_SYNC, payload),
   render: view => settings?.renderFloorSync(view),
@@ -202,7 +205,13 @@ const profileEditor = new ProfileEditor(
 const followChip = document.createElement("div");
 followChip.className = "follow-chip";
 followChip.hidden = true;
-hudRoot.appendChild(followChip);
+// Keep a live region mounted. A blocked turn must never evict a meeting
+// notice, move focus, or leave an entry in the office updates list.
+const pathStatus = document.createElement("div");
+pathStatus.className = "path-feedback";
+pathStatus.setAttribute("role", "status");
+pathStatus.setAttribute("aria-atomic", "true");
+hudRoot.append(followChip, pathStatus);
 let following: string | null = null;
 
 function clearFollowChip(): void {
@@ -214,7 +223,7 @@ function clearFollowChip(): void {
 function renderFollowChip(): void {
   if (!following || !store) return;
   const p = store.get().players.get(following);
-  if (!p || !onFloor(store.get().floor, p) || (p.isNpc && readHideNpcs())) return clearFollowChip();
+  if (!p || !onFloor(store.get().floor, p) || (p.isNpc && isNpcHidden())) return clearFollowChip();
   const label = "Viewing → " + (p.sessionId === selfId ? "you" : p.name);
   if (followChip.textContent !== label) followChip.textContent = label;
   followChip.hidden = false;
@@ -358,6 +367,8 @@ async function boot(
     toast: (m) => toasts.show(m, "info"),
   });
 
+  const ownsHud = () => activeConn === conn && store === localStore &&
+    conn.connectionState === "online" && conn.sessionId === welcome.self.sessionId;
   // Boot the Phaser game (it owns/controls the local avatar).
   const localGame: OfficeGameHandle = await createOfficeGame({
     parent: gameRoot,
@@ -365,8 +376,7 @@ async function boot(
     floor: initial ?? undefined,
     waitForFloor: !initial,
     onLocalMove: (x, y, dir, moving) => {
-      if (store !== localStore || activeConn !== conn || conn.connectionState !== "online" ||
-          conn.sessionId !== selfId) return;
+      if (!ownsHud()) return;
       const step = localStep(localStore, { x, y, dir, moving });
       if (!step) return;
       conn.send(C2S.MOVE, step);
@@ -378,6 +388,9 @@ async function boot(
         clearFollowChip();
         onboarding?.notifyMoved();
       }
+    },
+    onPathOccupied: active => {
+      if (ownsHud()) pathStatus.textContent = active ? "Path occupied." : "";
     },
     onInteractPrompt: (prompt, gameId) => localStore.setInteractPrompt(prompt, gameId),
     onGameInteract: (gameId) => {
@@ -442,6 +455,16 @@ async function boot(
   }
 
   // Build the HUD now that we can wire its actions to the connection + game.
+  // A retained dot or row must never locate a new session's bot with the same id.
+  function locate(sessionId: string) {
+    if (!ownsHud()) return;
+    const p = localStore.get().players.get(sessionId);
+    if (!p || !onFloor(localStore.get().floor, p) || (p.isNpc && isNpcHidden())) return;
+    localGame.panToPlayer(sessionId);
+    localHud.flashRow(sessionId);
+    following = sessionId;
+    renderFollowChip();
+  }
   hud = createHud(hudRoot, localStore, {
     onSetStatus: (state: SetStatusPayload["state"]) => conn.send(C2S.SET_STATUS, { state }),
     onJoinEvent: (eventId) => conn.send(C2S.JOIN_EVENT, { eventId }),
@@ -462,12 +485,12 @@ async function boot(
     onLeaveGame: (gameId) => conn.send(C2S.LEAVE_GAME, { gameId }),
     onGameInput: (gameId, input, turnId) => conn.send(C2S.GAME_INPUT, { gameId, input, turnId }),
     onJoinGame: (gameId, mode, turnId) => conn.send(C2S.JOIN_GAME, { gameId, mode, turnId }),
-    onLocate: (sessionId) => locate(sessionId),
-    onOpenProfile: (sessionId) => openProfile(sessionId),
+    onLocate: locate,
+    onOpenProfile: sessionId => { if (ownsHud()) profileCard?.open(sessionId); },
     callSnapshot: calls.snapshot,
     onRoomCall: calls.room,
     onEditSelfProfile: () => openSelfProfileEditor(),
-    isNpcHidden: () => readHideNpcs(),
+    isNpcHidden,
     // Camera-only "Find the elevator": pan to the nearest portal on the current
     // floor. Never moves the avatar (human agency — the player walks in to ride).
     onLocateElevator: () => {
@@ -490,8 +513,8 @@ async function boot(
     store: localStore,
     token: token ?? null,
     base: serverHttpBase(),
-    isCurrent: () => activeConn === conn && store === localStore &&
-      conn.connectionState === "online" && conn.sessionId === welcome.self.sessionId,
+    isCurrent: ownsHud,
+    isNpcHidden,
     onOpenChange: open => inputLocks.set("admin", open),
     onInterrupted: () => toasts.show("Submission unconfirmed. Check the office and your calendar before retrying."),
   });
@@ -568,7 +591,7 @@ async function boot(
     onCall: calls.invite,
     watchIncoming: calls.watchIncoming,
     callSnapshot: calls.snapshot,
-    isNpcHidden: () => readHideNpcs(),
+    isNpcHidden,
   });
 
   calls.subscribe(() => {
@@ -580,8 +603,8 @@ async function boot(
   // The per-session minimap batches visible store updates into one frame.
   // Clicking a painted dot pans the camera to that player.
   minimap = mountMinimap(hudRoot, localStore, {
-    onLocate: (sessionId) => locate(sessionId),
-    isNpcHidden: () => readHideNpcs(),
+    onLocate: locate,
+    isNpcHidden,
   });
   floorView = new FloorView({
     store: localStore,
@@ -605,10 +628,11 @@ async function boot(
       onReducedMotion: (on) => game?.setReducedMotion(on),
       onHideNpcs: (hidden) => {
         game?.setNpcVisibility(!hidden);
-        // Roster + minimap read readHideNpcs() live; re-render to reflect it.
+        renderFollowChip();
         hud?.render();
         minimap?.render();
         profileCard?.render();
+        admin?.refreshUserVisibility();
       },
       onLocationSync: enabled => floorSync.enable(enabled),
       onLocationRequest: kind => floorSync.request(kind),
@@ -632,7 +656,7 @@ async function boot(
     onInvitationPriority: defer => minimap?.deferForInvitation(defer),
     onSettled: () => { localHud.fitMenus(); settings?.fitPopup(); onboarding?.fit(); calls.fit(); },
   });
-  // Re-apply persisted settings to the freshly-built game handle every boot
+  // Re-apply current settings to the freshly-built game handle every boot
   // (the game is recreated on each WELCOME, so zoom/motion/NPC must be re-pushed).
   settings.applyToGame();
   settings.desktopPopups.connect(ownsWelcome);
@@ -642,28 +666,6 @@ async function boot(
   login.hide();
   hudRoot.inert = false;
 
-}
-
-// ----------------------------------------------------------------------
-// Locate + profile helpers (camera-only; never move an avatar — agency rule).
-// ----------------------------------------------------------------------
-
-/** Pan the CAMERA to a player, flash their roster row, and show the follow chip
- *  (which clears on the user's next local movement). Never moves any avatar. */
-function locate(sessionId: string): void {
-  if (!game || !store) return;
-  const p = store.get().players.get(sessionId);
-  if (!p || !onFloor(store.get().floor, p) || (p.isNpc && readHideNpcs())) return;
-  game.panToPlayer(sessionId);
-  hud?.flashRow(sessionId);
-  following = sessionId;
-  renderFollowChip();
-}
-
-/** Open the profile card for a player from the live store snapshot. */
-function openProfile(sessionId: string): void {
-  if (!store || !profileCard) return;
-  profileCard.open(sessionId);
 }
 
 // ----------------------------------------------------------------------
@@ -874,6 +876,7 @@ function teardownSession(): void {
   minimap?.destroy();
   minimap = null;
   clearFollowChip();
+  pathStatus.textContent = "";
   hud?.destroy();
   hud = null;
   if (game) {
