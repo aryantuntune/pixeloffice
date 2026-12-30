@@ -119,7 +119,7 @@ const bottomLeftStack = document.createElement("div");
 bottomLeftStack.id = "hud-bl-stack";
 hudRoot.appendChild(bottomLeftStack);
 
-const toasts = new Toasts(hudRoot);
+const toasts = new Toasts(hudRoot, open => inputLocks.set("peerNotice", open));
 const profileSaves = new ProfileSaves(message => toasts.showProfileStatus(message));
 
 // Strip Calendar consent separately from the sign-in return before mounting the card.
@@ -739,9 +739,9 @@ function registerBridge(conn: Connection, signedIn: boolean): void {
   });
 
   conn.on<ChatBroadcastPayload>(S2C.CHAT, ({ sessionId, name, text }) => {
-    if (!game) return;
+    if (!game || !ownsUpdates()) return;
     game.showChatBubble(sessionId, text);
-    if (sessionId !== selfId) toasts.show(`${name}: ${text}`, "info");
+    if (sessionId !== selfId) toasts.showPeerChat(name, text);
   });
 
   // Emote broadcast (includes the sender): the game pops a bubble over the
