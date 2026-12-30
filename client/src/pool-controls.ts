@@ -7,6 +7,7 @@ import {
 export class PoolControls {
   private drag?: { id: number; start: CueCenter };
   private previousOrigin?: CueCenter;
+  private keyboard = false;
   candidate?: { center: CueCenter; issue: CuePlacementIssue | null };
   origin?: CueCenter;
   preview?: PoolShotInput;
@@ -20,16 +21,19 @@ export class PoolControls {
 
   get pointerId() { return this.drag?.id; }
   get canKeepPosition() { return this.previousOrigin !== undefined; }
+  get keyboardActive() { return this.keyboard; }
+  get canShoot() { return !this.drag && !!this.origin && (this.preview?.power ?? 0) > 0.02; }
 
   reposition(): void {
     if (!this.state.ballInHand || this.drag || !this.origin) return;
+    this.cancel();
     this.previousOrigin = this.origin;
-    this.preview = undefined;
     this.origin = undefined;
   }
 
   keepPosition(): void {
     if (this.drag || !this.previousOrigin) return;
+    this.cancel();
     this.origin = this.previousOrigin;
     this.previousOrigin = undefined;
     this.candidate = undefined;
@@ -37,13 +41,14 @@ export class PoolControls {
 
   begin(id: number, point: CueCenter): boolean {
     if (this.drag || (!this.origin && !this.state.ballInHand) || !validPoint(point)) return false;
+    if (this.keyboard) this.cancel();
     this.drag = { id, start: point };
     this.move(id, point);
     return true;
   }
 
   move(id: number, point: CueCenter): void {
-    if ((this.drag && this.drag.id !== id) || !validPoint(point)) return;
+    if (this.keyboard || (this.drag && this.drag.id !== id) || !validPoint(point)) return;
     if (!this.origin) {
       if (this.drag) this.candidate = { center: point, issue: cuePlacementIssue(point, this.state.balls) };
       return;
@@ -65,22 +70,51 @@ export class PoolControls {
     this.move(id, point);
     this.drag = undefined;
     if (!this.origin) {
-      if (this.candidate && !this.candidate.issue) {
-        this.origin = this.candidate.center;
-        this.previousOrigin = undefined;
-        this.candidate = undefined;
-      }
+      this.placeCue();
       return null;
     }
+    return this.shoot();
+  }
 
+  /** A keyboard draft uses the same table coordinates and placement test
+   * as a drag. Previewing never commits a center or sends a shot. */
+  aim(angleDegrees: number, powerPercent: number): void {
+    if (this.drag || !this.origin) return;
+    this.keyboard = true;
+    if (!Number.isFinite(angleDegrees) || !Number.isFinite(powerPercent) ||
+        angleDegrees < 0 || angleDegrees >= 360 || powerPercent < 0 || powerPercent > 100) {
+      this.preview = undefined;
+      return;
+    }
+    this.preview = { angleRad: angleDegrees * Math.PI / 180, power: powerPercent / 100 };
+  }
+
+  previewCue(point: CueCenter): void {
+    if (this.drag || this.origin || !this.state.ballInHand) return;
+    this.keyboard = true;
+    this.candidate = { center: point, issue: cuePlacementIssue(point, this.state.balls) };
+  }
+
+  placeCue(): boolean {
+    if (this.drag || this.origin || !this.state.ballInHand || !this.candidate || this.candidate.issue) return false;
+    this.origin = this.candidate.center;
+    this.previousOrigin = undefined;
+    this.candidate = undefined;
+    return true;
+  }
+
+  shoot(): PoolShotInput | null {
     const shot = this.preview;
+    if (this.drag || !this.origin || !shot) return null;
     this.preview = undefined;
-    if (!shot || shot.power <= 0.02) return null;
+    this.keyboard = false;
+    if (shot.power <= 0.02) return null;
     return this.state.ballInHand ? { ...shot, cueX: this.origin.x, cueY: this.origin.y } : shot;
   }
 
   cancel(): void {
-    if (this.drag) this.candidate = undefined;
+    if (this.drag || this.keyboard) this.candidate = undefined;
+    this.keyboard = false;
     this.drag = undefined;
     this.preview = undefined;
   }

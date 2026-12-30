@@ -4109,6 +4109,9 @@ body.office-route #game-root {
 --------------------------------------------------------------------------- */
 .game-dialog:has(.pool-canvas) {
   width: 720px;
+  max-height: 90dvh;
+  overflow-y: auto;
+  scroll-padding-block: 12px;
 }
 
 .pool-scoreboard {
@@ -4163,7 +4166,7 @@ body.office-route #game-root {
 .pool-banner.invalid {
   color: #ffcf81;
 }
-.pool-reposition {
+.pool-reposition, .pool-keyboard button {
   padding: 8px 12px;
   min-height: 44px;
   /* Reserve the longer “Keep position” label while focus stays on this action. */
@@ -4178,9 +4181,81 @@ body.office-route #game-root {
   font-weight: 700;
   cursor: pointer;
 }
-.pool-reposition:hover, .pool-reposition:focus-visible {
+.pool-reposition:hover, .pool-reposition:focus-visible,
+.pool-keyboard button:not(:disabled):is(:hover, :focus-visible) {
   border-color: var(--accent);
   color: var(--accent);
+}
+
+.pool-keyboard {
+  width: 100%;
+  font-size: 13px;
+}
+.pool-keyboard :is(button, input):focus-visible, .pool-reposition:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
+.pool-keyboard-toggle {
+  width: 100%;
+}
+.pool-keyboard-toggle[aria-expanded="true"] {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+.pool-keyboard-panel {
+  padding: 12px;
+  margin-top: 8px;
+  border: 1px solid var(--border-soft);
+  background: var(--panel-2);
+  border-radius: var(--radius-sm);
+}
+.pool-keyboard-fields:not([hidden]) {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr)) auto;
+  align-items: end;
+  gap: 10px 16px;
+}
+.pool-keyboard-fields label {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 6px;
+  font-weight: 700;
+}
+.pool-keyboard-fields label span {
+  font-variant-numeric: tabular-nums;
+  color: var(--accent);
+}
+.pool-keyboard-fields input {
+  grid-column: 1 / -1;
+  width: 100%;
+  min-width: 0;
+  height: 44px;
+  margin: 0;
+  accent-color: var(--accent);
+}
+.pool-keyboard-fields input[type="number"] {
+  background: var(--panel-3);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  font: inherit;
+  font-size: 16px;
+  padding-inline: 10px;
+}
+.pool-keyboard-fields input[aria-invalid="true"] { border-color: #ffcf81; }
+.pool-keyboard button:disabled { cursor: default; color: var(--muted); }
+.pool-keyboard .pool-shoot:enabled {
+  background: var(--accent);
+  color: #101b25;
+}
+.pool-keyboard .pool-shoot:enabled:is(:hover, :focus-visible) {
+  color: #101b25;
+  filter: brightness(1.08);
+}
+.pool-directions {
+  grid-column: 1 / -1;
+  color: var(--muted);
+  line-height: 1.45;
 }
 
 .pool-play {
@@ -4237,6 +4312,7 @@ body.office-route #game-root {
   border-radius: 999px;
   pointer-events: none;
 }
+.game-dialog:has(.pool-keyboard-panel:not([hidden])) .pool-power-label { display: none; }
 
 .pool-tray {
   display: flex;
@@ -4372,6 +4448,8 @@ body.office-route #game-root {
   .pool-chooser-row { width: 100%; gap: 8px; }
   .pool-choose-btn { min-width: 0; flex: 1; padding-inline: 4px; }
   .pool-over { padding: 16px 8px; }
+  .pool-keyboard-fields:not([hidden]) { gap: 10px; }
+  .pool-keyboard-fields button { grid-column: 1 / -1; }
 }
 
 /* Below 800px, the 90vw dialog can no longer fit its full 720px width. */
@@ -4419,6 +4497,22 @@ body.office-route #game-root {
     height: calc(100dvh - 24px);
   }
   .pool-play { grid-area: 1 / 2 / 5 / 3; gap: 10px; }
+  .game-dialog:has(.pool-keyboard-panel:not([hidden])) {
+    grid-template-rows: auto auto auto auto 1fr;
+  }
+  .game-dialog:has(.pool-keyboard-panel:not([hidden])) .pool-play {
+    grid-row-end: 6;
+    align-self: start;
+    position: sticky;
+    top: 0;
+    padding-bottom: 0;
+  }
+  .pool-keyboard-panel { margin-top: 4px; padding: 8px; }
+  .pool-keyboard-fields:not([hidden]) { gap: 4px 8px; }
+  .pool-keyboard-fields label { gap: 2px; }
+  .pool-keyboard-fields input[type="range"] { height: 32px; }
+  .pool-directions { grid-row: 2; font-size: 12px; line-height: 1.25; }
+  .pool-keyboard-fields button { grid-column: 1 / -1; }
   .pool-table-wrap {
     min-width: 0;
     max-width: min(100%, (100dvh - 100px) * 644 / 344);
