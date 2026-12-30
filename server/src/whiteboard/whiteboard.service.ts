@@ -1,5 +1,6 @@
+import { isDeepStrictEqual } from "node:util";
 import {
-  BOARD_LIMITS, BoardDataError, boardChunks, newerElement, readBoardUpdate,
+  BOARD_LIMITS, BoardDataError, boardChunks, isLiveBoardImage, newerElement, readBoardUpdate,
   type BoardRecord, type WhiteboardElement,
 } from "@pixeloffice/shared";
 
@@ -75,6 +76,11 @@ export class WhiteboardService implements BoardStore {
     const offered = readBoardUpdate(incoming);
     for (const record of offered) {
       const { element } = record;
+      // Check every proposal, even a losing or repeated ID. A legacy editor
+      // can echo an unchanged orphan alongside a supported edit.
+      if (isLiveBoardImage(element) && !isDeepStrictEqual(element, drawing.records.get(element.id)?.element)) {
+        throw new BoardDataError("invalid");
+      }
       const prior = winners.get(element.id) ?? drawing.records.get(element.id);
       if (!prior || newerElement(element, prior.element)) winners.set(element.id, retained(record));
     }

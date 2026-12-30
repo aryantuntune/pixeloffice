@@ -5507,7 +5507,18 @@ body.reduced-motion *::after {
   border-bottom: 1px solid var(--border);
   background: var(--panel);
 }
-#wb-title { flex: 1; }
+.wb-heading {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  column-gap: 12px;
+}
+.wb-layer-note { color: var(--text); font-size: 13px; }
+#wb-export-status { color: var(--muted); font-size: 13px; }
+#wb-scope { color: var(--muted); font-size: 13px; }
+#wb-scope.wb-warning { color: var(--c-warn); font-weight: 600; }
 .wb-tool {
   min-height: 40px;
   padding: 8px 12px;
@@ -5537,9 +5548,23 @@ body.reduced-motion *::after {
 .wb-surface { position: relative; flex: 1; min-height: 0; }
 .wb-surface[inert] { position: absolute; inset: 0; visibility: hidden; pointer-events: none; }
 .wb-surface > div { width: 100%; height: 100%; }
+@media (max-width: 640px) {
+  .wb-header:has(.wb-export) {
+    display: grid;
+    grid-template-columns: 1.8fr 1fr 1fr;
+  }
+  .wb-header:has(.wb-export) .wb-heading { grid-column: 1 / -1; }
+  .wb-header:has(.wb-export) .wb-tool { min-height: 44px; padding: 5px; }
+}
+/* Only the SDK menu's unguarded Paste. On an empty canvas the first
+   separator belongs to that one command. Keep the selection menu intact. */
+.wb-surface .excalidraw .context-menu > li[data-testid="paste"],
+.wb-surface .excalidraw .context-menu > li[data-testid="paste"]:first-child + hr {
+  display: none;
+}
 @media (max-width: 460px) {
   .wb-header { flex-wrap: wrap; justify-content: space-between; }
-  #wb-title { flex-basis: 100%; }
+  .wb-heading { flex-basis: 100%; }
   .wb-tool { min-height: 44px; }
 }
 
