@@ -93,8 +93,8 @@ export function buildDefaultBuilding(): Building {
   // --- Wire every inter-floor portal into a shared lift lobby ---------------
   // For each portal, land the rider on a walkable tile ADJACENT to the matching
   // RETURN portal on the destination floor (the elevator the rider would take
-  // back), never on the portal tile itself. Also give the portal a friendly
-  // label using the destination floor's display name.
+  // back), never on the portal tile itself. Leave captions unset so signage
+  // follows floor renames and reordering in the displayed revision.
   for (const floor of [ground, floor1, floor2]) {
     for (const p of floor.portals) {
       const target = floorsById.get(p.toFloorId);
@@ -106,7 +106,6 @@ export function buildDefaultBuilding(): Building {
         : landingBeside(target, target.spawn.x, target.spawn.y);
       p.toX = anchor.x;
       p.toY = anchor.y;
-      p.label = `Elevator ${p.label?.includes("↓") ? "↓" : "↑"} ${target.name}`;
     }
   }
 
@@ -236,7 +235,6 @@ function buildMainOfficeFloor(): Floor {
       // toX/toY are patched in buildDefaultBuilding() into the floor-1 lift lobby.
       toX: ex,
       toY: ey,
-      label: "Elevator ↓ Floor 1",
     },
   ];
 
@@ -351,7 +349,6 @@ function buildGroundFloor(): Floor {
       // Patched in buildDefaultBuilding() into the floor-1 lift lobby.
       toX: elevX,
       toY: elevY + 1,
-      label: "Elevator ↑ Floor 1",
     },
   ];
 
@@ -575,7 +572,6 @@ function buildUpperFloor(spec: UpperFloorSpec): Floor {
       toFloorId: spec.downToFloorId,
       toX: spec.downToTile?.x ?? elevDownX,
       toY: spec.downToTile?.y ?? elevY + 1,
-      label: `Elevator ↓ ${spec.downToFloorId}`,
     },
   ];
 
@@ -590,7 +586,6 @@ function buildUpperFloor(spec: UpperFloorSpec): Floor {
       // Patched in buildDefaultBuilding(); default lands on itself's lobby.
       toX: elevUpX,
       toY: elevY + 1,
-      label: `Elevator ↑ ${spec.upToFloorId}`,
     });
   }
 
