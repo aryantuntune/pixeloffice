@@ -11,7 +11,7 @@ import { SYMBOL_SHEET, SYMBOL_SIZE } from "./office-symbols";
 vi.mock("phaser", () => ({ default: {
   Scene: class {},
   Core: { Events: { BLUR: "blur", HIDDEN: "hidden", VISIBLE: "visible" } },
-  Cameras: { Scene2D: { Events: { PRE_RENDER: "camera" } } },
+  Cameras: { Scene2D: { Events: { PRE_RENDER: "camera", FADE_OUT_COMPLETE: "black" } } },
   Scenes: { Events: { SHUTDOWN: "shutdown", DESTROY: "destroy", PRE_RENDER: "scene" } },
   Input: { Keyboard: { KeyCodes: {} } },
 } }));
@@ -48,7 +48,7 @@ function peer(isNpc = false): PlayerSnapshot {
     presence: PresenceState.AVAILABLE, source: "SYSTEM", avatarId: "ruby", isNpc };
 }
 
-function fixture() {
+function fixture(reducedMotion = false) {
   const camera = Object.assign(new EventEmitter(), {
     width: 720, height: 640, x: 0, y: 0, zoomX: 1, zoomY: 1, left: -100, top: -40,
     setZoom: vi.fn(), setBackgroundColor: vi.fn(), panEffect: { reset: vi.fn(), isRunning: false },
@@ -82,12 +82,40 @@ function fixture() {
       } },
     time: { delayedCall: timer }, tweens: { add: tween },
   });
-  scene.init({ self: { ...peer(), sessionId: "self" }, cb: { onLocalMove: vi.fn(), onAreaChange: vi.fn() }, waitForFloor: true });
+  scene.init({
+    self: { ...peer(), sessionId: "self" }, cb: { onLocalMove: vi.fn(), onAreaChange: vi.fn() },
+    waitForFloor: true, reducedMotion,
+  });
   scene.create();
   scene.setFloorPending(false);
   const render = () => camera.emit("camera");
   return { scene, camera, events, render, texts, symbols, timer, tween, ink };
 }
+
+it("applies reduced motion to labels before the first frame", () => {
+  const reduced = vi.spyOn(AvatarLabels.prototype, "setReduced");
+  try {
+    fixture(true);
+    expect(reduced.mock.calls).toEqual([[true]]);
+  } finally {
+    reduced.mockRestore();
+  }
+});
+
+it.each(["shutdown", "destroy"])("retires a pending fade on scene %s", event => {
+  const { scene, events, camera } = fixture();
+  const reset = vi.fn();
+  Object.assign(camera, { fadeOut: vi.fn(), fadeEffect: { reset } });
+  const read = vi.fn(() => null), done = vi.fn();
+  scene.apiLoadFloor(read, done);
+  const [held] = camera.listeners("black");
+  events.emit(event);
+  expect(camera.listenerCount("black")).toBe(0);
+  expect(reset).toHaveBeenCalledOnce();
+  held();
+  expect(read).not.toHaveBeenCalled();
+  expect(done).not.toHaveBeenCalled();
+});
 
 it("distinguishes a solid Self tick from a split Locate tick within three pixels", () => {
   const { scene, ink } = fixture();

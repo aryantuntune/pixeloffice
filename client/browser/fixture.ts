@@ -461,8 +461,12 @@ function compactOfficeFixture() {
     onEmote: () => { count(); return true; },
     keysBlocked: () => locked,
   });
+  // System preference changes update the scene without dispatching an office action.
+  const motionChanges: boolean[] = [];
+  Object.assign(window, { motionChanges });
   const settings = mountSettings(root, {
-    onZoom: count, onReducedMotion: count, onHideNpcs: count, onShowTour: count,
+    onZoom: count, onReducedMotion: value => { motionChanges.push(value); },
+    onHideNpcs: count, onShowTour: count,
     onLocationSync: count, onLocationRequest: count,
   });
   // Same launcher labels and production styles, without loading either editor.

@@ -60,7 +60,7 @@ function clampZoom(z: number): number {
   return Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, z));
 }
 
-/** An explicit preference wins; otherwise the first render follows the OS. */
+/** An explicit preference wins. Missing and invalid values follow the OS. */
 export function prefersReducedMotion(saved: string | null, system: boolean): boolean {
   return saved === "1" || (saved !== "0" && system);
 }
@@ -85,15 +85,15 @@ function write(key: string, value: string): boolean {
 
 export function mountSettings(parent: HTMLElement, cb: SettingsCallbacks): SettingsHandle {
   const savedBots = read(HIDE_NPC_KEY);
+  const saved = read(MOTION_KEY);
+  let choice: "0" | "1" | null = saved === "0" || saved === "1" ? saved : null;
+  const media = choice === null ? window.matchMedia?.("(prefers-reduced-motion: reduce)") : undefined;
   const state: SettingsValues = {
     zoom: clampZoom(Number(read(ZOOM_KEY) ?? ZOOM_DEFAULT)),
-    reducedMotion: prefersReducedMotion(read(MOTION_KEY) ?? null, window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false),
+    reducedMotion: prefersReducedMotion(choice, media?.matches ?? false),
     hideNpcs: savedBots === "1",
   };
   let destroyed = false;
-  // Apply the reduced-motion body class immediately on mount so CSS animations
-  // are suppressed from the first paint when the user previously opted in.
-  document.body.classList.toggle("reduced-motion", state.reducedMotion);
 
   // Trigger button in the top bar.
   const trigger = document.createElement("button");
@@ -142,18 +142,51 @@ export function mountSettings(parent: HTMLElement, cb: SettingsCallbacks): Setti
   const motionField = document.createElement("label");
   motionField.className = "settings-field settings-toggle";
   const motionText = document.createElement("span");
+  motionText.id = "office-motion-label";
   motionText.className = "settings-label";
   motionText.textContent = "Reduce motion";
+  const source = document.createElement("span");
+  source.id = "office-motion-source";
+  source.className = "settings-motion-source";
   const motionInput = document.createElement("input");
   motionInput.type = "checkbox";
-  motionInput.checked = state.reducedMotion;
-  motionInput.addEventListener("change", () => {
-    state.reducedMotion = motionInput.checked;
-    write(MOTION_KEY, state.reducedMotion ? "1" : "0");
+  motionInput.setAttribute("aria-labelledby", motionText.id);
+  motionInput.setAttribute("aria-describedby", source.id);
+  function renderMotion(persisted = true) {
+    motionInput.checked = state.reducedMotion;
+    source.textContent = choice === null
+      ? (media ? "Follows system" : "Default")
+      : (persisted ? "Office setting" : "This tab only");
     document.body.classList.toggle("reduced-motion", state.reducedMotion);
+    parent.classList.toggle("allow-office-motion", choice === "0");
+  }
+  renderMotion();
+  function systemChanged() {
+    if (destroyed || choice !== null || !media || state.reducedMotion === media.matches) return;
+    state.reducedMotion = media.matches;
+    renderMotion();
+    cb.onReducedMotion(state.reducedMotion);
+  }
+  let stopSystem: (() => void) | undefined;
+  if (choice === null && media) {
+    if (media.addEventListener) {
+      media.addEventListener("change", systemChanged);
+      stopSystem = () => media.removeEventListener("change", systemChanged);
+    } else if (media.addListener) {
+      media.addListener(systemChanged);
+      stopSystem = () => media.removeListener(systemChanged);
+    }
+  }
+  motionInput.addEventListener("change", () => {
+    if (destroyed || !parent.contains(motionInput)) return;
+    state.reducedMotion = motionInput.checked;
+    choice = state.reducedMotion ? "1" : "0";
+    stopSystem?.();
+    stopSystem = undefined;
+    renderMotion(write(MOTION_KEY, choice));
     cb.onReducedMotion(state.reducedMotion);
   });
-  motionField.append(motionText, motionInput);
+  motionField.append(motionText, source, motionInput);
 
   // --- Hide NPCs toggle ---------------------------------------------------
   const npcField = document.createElement("div");
@@ -326,8 +359,8 @@ export function mountSettings(parent: HTMLElement, cb: SettingsCallbacks): Setti
     desktopPopups: popups.controller,
     applyToGame(): void {
       if (destroyed) return;
-      cb.onZoom(state.zoom);
       cb.onReducedMotion(state.reducedMotion);
+      cb.onZoom(state.zoom);
       cb.onHideNpcs(state.hideNpcs);
     },
     values(): SettingsValues {
@@ -336,7 +369,11 @@ export function mountSettings(parent: HTMLElement, cb: SettingsCallbacks): Setti
     renderFloorSync: floor.render,
     fitPopup: fit,
     destroy(): void {
+      if (destroyed) return;
       destroyed = true;
+      stopSystem?.();
+      parent.classList.remove("allow-office-motion");
+      document.body.classList.remove("reduced-motion");
       stopWatchingPopups();
       popups.controller.disconnect();
       stopWatching?.();

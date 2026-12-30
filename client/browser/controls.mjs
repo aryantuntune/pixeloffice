@@ -151,6 +151,9 @@ export async function checkInvitationChange(page) {
   await frame();
   await tabThroughOffice(page, frame, "phone");
   await checkMapFocus(page, frame);
+  // Each context starts with reduced motion. The two system changes are
+  // independent of the zero office actions checked by checkMapPicture.
+  assert.deepEqual(await page.evaluate(() => window.motionChanges), [false, true]);
   await checkMapPicture(page, frame, false);
   return "held Chat, replaced Join, portrait to landscape and back, draft and focus retained, both Tab directions, Map focus at three motion settings, no actions";
 }

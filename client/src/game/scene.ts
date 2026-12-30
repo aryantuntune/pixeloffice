@@ -134,7 +134,12 @@ export class OfficeScene extends Phaser.Scene {
   /** While another control owns input, the local avatar ignores key presses. */
   private inputLocked = false;
   private floorPending = false;
-  private finishFade?: () => void;
+  private floorGeneration = 0;
+  private pendingFade?: {
+    camera: Phaser.Cameras.Scene2D.Camera;
+    atBlack: () => void;
+    finishNow: () => void;
+  };
   private lastArea = "Hallway";
   /** Timestamp of the last pointerdown on the self avatar (double-click detect). */
   private lastSelfClickAt = 0;
@@ -157,12 +162,13 @@ export class OfficeScene extends Phaser.Scene {
     super({ key: "office" });
   }
 
-  init(data: { self: PlayerSnapshot; cb: SceneCallbacks; floor?: DisplayFloor; waitForFloor?: boolean }): void {
+  init(data: { self: PlayerSnapshot; cb: SceneCallbacks; floor?: DisplayFloor; waitForFloor?: boolean; reducedMotion?: boolean }): void {
     this.forgetInteraction();
     this.moveOutput.reset();
     this.selfStart = data.self;
     this.selfId = data.self.sessionId;
     this.cb = data.cb;
+    this.reducedMotion = data.reducedMotion ?? false;
     // A modern welcome has no geometry yet. Skip the starter map entirely
     // so that it cannot leak room labels, prompts, or a frame of wrong scenery.
     this.floorPending = data.waitForFloor ?? (!data.floor && data.self.floorId !== undefined);
@@ -202,6 +208,7 @@ export class OfficeScene extends Phaser.Scene {
     const event = Phaser.Cameras.Scene2D.Events.PRE_RENDER;
     camera.on(event, render);
     const release = () => {
+      this.retireFloorFade();
       camera.off(event, render);
       this.events.off(Phaser.Scenes.Events.DESTROY, release);
       labels.destroy();
@@ -694,6 +701,8 @@ export class OfficeScene extends Phaser.Scene {
   }
 
   setFloorPending(pending: boolean): void {
+    // Another fetch can supersede a fade even while input is already locked.
+    if (pending) this.retireFloorFade();
     // Drop key presses from both sides of a fetch/fade, including E pressed
     // while the next floor was still loading. Input may be absent at shutdown.
     if (pending !== this.floorPending) {
@@ -711,37 +720,67 @@ export class OfficeScene extends Phaser.Scene {
     }
   }
 
+  /** Detach the exact listener before resetting the effect. A fade-in has no
+   * outstanding frame. Only a preference change consumes a pending swap. */
+  private stopFloorFade() {
+    const pending = this.pendingFade;
+    this.pendingFade = undefined;
+    if (pending) pending.camera.off(Phaser.Cameras.Scene2D.Events.FADE_OUT_COMPLETE, pending.atBlack);
+    const effect = (pending?.camera ?? this.cameras?.main)?.fadeEffect;
+    if (pending || effect?.isRunning || effect?.isComplete) effect?.reset();
+    return pending;
+  }
+
+  private retireFloorFade(): void {
+    this.floorGeneration++;
+    this.stopFloorFade();
+  }
+
   /** The bridge supplies the latest frame when the camera is ready to swap. */
   apiLoadFloor(read: () => FloorFrame | null, done: (built: boolean) => void): void {
+    const generation = ++this.floorGeneration;
+    const current = () => this.floorGeneration === generation;
+    this.stopFloorFade();
+    if (!current()) return;
     const cam = this.cameras.main;
-    const event = Phaser.Cameras.Scene2D.Events.FADE_OUT_COMPLETE;
-    if (this.finishFade) {
-      cam.off(event, this.finishFade);
-      this.finishFade = undefined;
-    }
-    const swap = () => {
+    const swap = (animate: boolean) => {
+      if (!current()) return;
+      let built = false;
       try {
         const frame = read();
-        if (!frame) return done(false);
-        this.rebuildForFloor(frame.floor, frame.self, frame.others, frame.arrivals);
+        if (frame && current()) {
+          this.rebuildForFloor(frame.floor, frame.self, frame.others, frame.arrivals);
+          built = true;
+        }
       } catch {
-        done(false);
-        return;
+        // The owning FloorView keeps input locked and offers its existing retry.
       }
-      done(true);
+      if (!current()) return;
+      try {
+        done(built);
+      } catch (error) {
+        if (animate && current()) cam.fadeEffect.reset();
+        throw error;
+      }
+      // Acceptance may synchronously start another handoff or retire this scene.
+      if (!animate || !current()) return;
+      if (built && !this.reducedMotion) cam.fadeIn(FLOOR_FADE_MS, 14, 17, 22);
+      else cam.fadeEffect.reset();
     };
-    if (this.reducedMotion) {
-      cam.fadeEffect.reset();
-      swap();
-      return;
+    if (this.reducedMotion) return swap(false);
+    const atBlack = () => {
+      if (this.pendingFade?.atBlack !== atBlack) return;
+      this.pendingFade = undefined;
+      swap(true);
+    };
+    this.pendingFade = { camera: cam, atBlack, finishNow: () => swap(false) };
+    try {
+      cam.once(Phaser.Cameras.Scene2D.Events.FADE_OUT_COMPLETE, atBlack);
+      cam.fadeOut(FLOOR_FADE_MS, 14, 17, 22);
+    } catch (error) {
+      if (this.pendingFade?.atBlack === atBlack) this.stopFloorFade();
+      throw error;
     }
-    this.finishFade = () => {
-      this.finishFade = undefined;
-      swap();
-      cam.fadeIn(FLOOR_FADE_MS, 14, 17, 22);
-    };
-    cam.once(event, this.finishFade);
-    cam.fadeOut(FLOOR_FADE_MS, 14, 17, 22);
   }
 
   /** Tear down the old floor + every avatar, then rebuild for the new floor. */
@@ -1001,6 +1040,8 @@ export class OfficeScene extends Phaser.Scene {
   }
 
   apiSetReducedMotion(on: boolean): void {
+    this.reducedMotion = on;
+    const pending = on ? this.stopFloorFade() : undefined;
     if (on) {
       const camera = this.cameras.main;
       if (camera.zoomEffect.isRunning) {
@@ -1015,7 +1056,6 @@ export class OfficeScene extends Phaser.Scene {
         camera.centerOn(x, y);
       }
     }
-    this.reducedMotion = on;
     this.labels?.setReduced(on);
     if (this.flickerTimer) this.flickerTimer.paused = on;
     if (on) this.setFlicker(false);
@@ -1023,6 +1063,7 @@ export class OfficeScene extends Phaser.Scene {
       if (on) emitter.stop(true);
       else emitter.start();
     }
+    pending?.finishNow();
   }
 
   /** The floor id currently rendered (for the UI minimap / floor readout). */
