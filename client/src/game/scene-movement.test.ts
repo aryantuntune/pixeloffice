@@ -1,29 +1,19 @@
 import { describe, expect, it, vi } from "vitest";
-import { PresenceState, type Direction, type PlayerSnapshot } from "@pixeloffice/shared";
+import { buildDefaultBuilding, PresenceState, type Direction, type PlayerSnapshot } from "@pixeloffice/shared";
 import type { DisplayFloor } from "../floor-display";
 import { TILE } from "./constants";
 
 // Exercise the actual OfficeScene input/collision/remote update methods with
 // only the rendering clock, keyboard state and drawing surfaces substituted.
 // A real Chromium/Colyseus fixture separately checks the transport and pixels.
-vi.mock("phaser", () => ({
-  default: {
-    Scene: class {},
-    Input: { Keyboard: {
-      JustDown: (key: { justDown: boolean }) => {
-        const value = key.justDown;
-        key.justDown = false;
-        return value;
-      },
-    } },
-  },
-}));
+vi.mock("phaser", () => ({ default: { Scene: class {} } }));
 import { OfficeScene } from "./scene";
 
 class Visual {
   x: number;
   y: number;
   displayWidth = 20;
+  setVisible = vi.fn();
   anims = { stop: vi.fn() };
   play = vi.fn();
   setFrame = vi.fn();
@@ -71,28 +61,29 @@ function avatar(player: PlayerSnapshot) {
     badgeIcon: new Visual(), presence: player.presence, walking: false, stepTween: undefined as Tween | undefined };
 }
 type Wire = [number, number, Direction, boolean];
-function fixture() {
-  const floor: DisplayFloor = {
+function fixture(start = snapshot, layout?: DisplayFloor) {
+  const floor: DisplayFloor = layout ?? {
     id: "fixture", name: "Fixture", width: 8, height: 8, areas: [], desks: [], furniture: [],
     walls: [], solid: Array.from({ length: 8 }, () => Array<boolean>(8).fill(false)),
     anchors: {}, spawn: { x: 2, y: 2 }, portals: [],
   };
-  const local = avatar(snapshot);
-  const roster = new Map([[snapshot.sessionId, local]]);
+  const local = avatar(start);
+  const roster = new Map([[start.sessionId, local]]);
   const moves: Wire[] = [], tweens: Tween[] = [];
   const scene = new OfficeScene();
   const events = { emit: vi.fn() };
   const callbacks = {
     onLocalMove: vi.fn((...args: Wire) => { moves.push(args); }),
-    onAreaChange: vi.fn(), onInteractPrompt: vi.fn(),
+    onAreaChange: vi.fn(), onInteractPrompt: vi.fn(), onPathOccupied: vi.fn(),
   };
-  scene.init({ self: snapshot, floor, cb: callbacks });
-  const key = () => ({ isDown: false, justDown: false });
+  scene.init({ self: start, floor, cb: callbacks });
+  const key = () => ({ isDown: false, repeats: 0, originalEvent: { target: null } });
   const keys = () => ({ up: key(), down: key(), left: key(), right: key() });
   const cursors = keys(), wasd = keys(), keyE = key();
   const resetKeys = vi.fn(() => {
     for (const k of [...Object.values(cursors), ...Object.values(wasd), keyE]) {
-      k.isDown = k.justDown = false;
+      k.isDown = false;
+      k.repeats = 0;
     }
   });
   const add = vi.fn((value: TweenInput) => {
@@ -114,16 +105,84 @@ function fixture() {
     (alternate ? wasd : cursors)[dir].isDown = false;
     observe();
   };
+  const tapE = () => {
+    keyE.isDown = true;
+    keyE.repeats = 1;
+    scene["pressInteraction"]();
+    keyE.isDown = false;
+  };
   const remote = (x: number, y: number) => {
-    const other = avatar({ ...snapshot, sessionId: "other", userId: "fixture-other", x, y });
+    const other = avatar({ ...start, sessionId: "other", userId: "fixture-other", x, y });
     roster.set("other", other);
     return other;
   };
   return { scene, floor, roster, local, moves, callbacks, tweens, cursors, wasd,
-    press, release, events, keyE, remote, resetKeys };
+    press, release, events, tapE, remote, resetKeys };
 }
 
 describe("OfficeScene stock client output and pose lifecycle", () => {
+  it("shows a hidden obstacle once per hold, then retires it when the aisle clears", () => {
+    const f = fixture(), bot = f.remote(2, 3);
+    bot.snap.isNpc = true;
+    f.scene.apiSetNpcVisibility(false);
+    expect(bot.sprite.setVisible).toHaveBeenCalledWith(false);
+    f.press("down");
+    for (let i = 0; i < 432; i++) f.scene.update();
+    f.press("down", true); f.release("down"); f.scene.update();
+    expect(f.callbacks.onPathOccupied.mock.calls).toEqual([[true]]);
+    expect(f.moves).toEqual([[2, 2, "down", false]]);
+    expect(f.local.snap).toMatchObject({ x: 2, y: 2 });
+    f.scene.apiMovePlayer("other", 3, 3, "right", true);
+    f.scene.update();
+    expect(f.callbacks.onPathOccupied.mock.calls).toEqual([[true], [false]]);
+    expect(f.moves).toEqual([[2, 2, "down", false], [2, 3, "down", true]]);
+  });
+
+  it.each(["release", "turn", "lock", "floor", "correction", "remove", "show", "interact"] as const)(
+    "clears the hidden obstruction on %s without duplicating a stop", reason => {
+      const f = fixture();
+      f.remote(2, 3).snap.isNpc = true;
+      f.scene.apiSetNpcVisibility(false);
+      f.press("down"); f.scene.update();
+      if (reason === "release") f.release("down");
+      if (reason === "turn") f.press("up");
+      if (reason === "lock") f.scene.setInputLocked(true);
+      if (reason === "floor") f.scene.setFloorPending(true);
+      if (reason === "correction") f.scene.apiTeleportPlayer("self", 2, 2);
+      if (reason === "remove") { f.scene.apiRemovePlayer("other"); f.scene.update(); }
+      if (reason === "show") {
+        f.scene.apiSetNpcVisibility(true); f.scene.update();
+        f.scene.apiSetNpcVisibility(false); f.scene.update();
+      }
+      if (reason === "interact") { f.tapE(); f.scene.update(); f.scene.update(); }
+      expect(f.callbacks.onPathOccupied.mock.calls).toEqual([[true], [false]]);
+      expect(f.moves.filter(m => !m[3])).toEqual([[2, 2, "down", false]]);
+      expect(f.moves.filter(m => m[3])).toHaveLength(reason === "remove" ? 1 : 0);
+    },
+  );
+
+  it("clears the cue if a coworker takes the tile without an empty frame", () => {
+    const f = fixture();
+    f.remote(2, 3).snap.isNpc = true;
+    f.scene.apiSetNpcVisibility(false);
+    f.press("down"); f.scene.update();
+    f.scene.apiRemovePlayer("other");
+    f.remote(2, 3);
+    f.scene.update(); f.scene.update();
+    expect(f.callbacks.onPathOccupied.mock.calls).toEqual([[true], [false]]);
+    expect(f.moves).toEqual([[2, 2, "down", false]]);
+  });
+
+  it.each(["wall", "visible bot", "coworker"])("keeps the ordinary blocked turn quiet for a %s", kind => {
+    const f = fixture();
+    f.remote(2, 3).snap.isNpc = kind !== "coworker";
+    if (kind === "wall") f.floor.solid[3][2] = true;
+    f.scene.apiSetNpcVisibility(kind === "visible bot");
+    f.press("down"); f.scene.update(); f.scene.update();
+    expect(f.callbacks.onPathOccupied).not.toHaveBeenCalled();
+    expect(f.moves).toEqual([[2, 2, "down", false]]);
+  });
+
   for (const fps of [30, 60, 120, 144]) {
     for (const obstacle of ["solid", "occupied"] as const) {
       it("one stopped wire/pose for a " + fps + " Hz " + obstacle + " hold", () => {
@@ -214,10 +273,32 @@ describe("OfficeScene stock client output and pose lifecycle", () => {
   it("explicit interaction settles a previously committed step before any further move", () => {
     const f = fixture();
     f.press("right"); f.scene.update(); f.tweens[0].finish();
-    f.keyE.justDown = true;
+    f.tapE();
     f.scene.update(); // no station in this fixture
     expect(f.moves).toEqual([[3, 2, "right", true], [3, 2, "right", false]]);
     expect(f.events.emit).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["Engineering", 13, 13, "up", 13, 12, "whiteboard-interact"],
+    ["lounge:tic-tac-toe", 43, 15, "right", 44, 15, "lounge-game-interact"],
+  ] as const)("settles the arriving step before dispatching one quick E tap to %s", (id, x, y, dir, tx, ty, event) => {
+    const floor = buildDefaultBuilding().floors[2];
+    const f = fixture({ ...snapshot, floorId: floor.id, x, y }, floor);
+    f.press(dir);
+    f.scene.update();
+    f.tweens[0].finish();
+    expect(f.moves).toEqual([[tx, ty, dir, true]]);
+
+    // Release E before rendering while the direction is still down.
+    f.tapE();
+    expect(f.events.emit).not.toHaveBeenCalled();
+    f.scene.update();
+    f.release(dir);
+    f.scene.update();
+    expect(f.moves).toEqual([[tx, ty, dir, true], [tx, ty, dir, false]]);
+    expect(f.events.emit.mock.calls).toEqual([[event, id]]);
+    expect(f.callbacks.onLocalMove.mock.invocationCallOrder[1]).toBeLessThan(f.events.emit.mock.invocationCallOrder[0]);
   });
 
   it("drops old input and terminal wire state on pending floor, correction and replaced avatar", () => {

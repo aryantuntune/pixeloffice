@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import { EventCreationPaused, EventService, EventVenueUnavailable } from "./event.service";
+import { EventCreationPaused, EventService, EventVenueUnavailable, InvalidEventDuration } from "./event.service";
 import type { SocialEvent } from "@pixeloffice/shared";
 
 const NOW = 1_000_000;
@@ -55,6 +55,51 @@ describe("EventService — create + activeEvents", () => {
   });
 });
 
+describe("EventService — event duration", () => {
+  const lastInstant = 8_640_000_000_000_000;
+  const millisecond = 1 / MIN;
+
+  it("rejects an unusable interval before ID allocation, venue registration or notification", () => {
+    const svc = new EventService(() => true);
+    const first = makeEvent(svc);
+    const second = makeEvent(svc);
+    svc.join(first.id, "member", NOW);
+    const created: SocialEvent[] = [];
+    svc.on("created", e => created.push(e));
+    for (const [start, minutes] of [
+      [NOW, 0.000001], [NOW, 200_000_000_000], [NOW, 1e307], [NOW, NaN],
+      [NOW, 0], [NOW, -1], [lastInstant, millisecond], [NOW + 0.5, 5], [-1, 5],
+    ]) {
+      expect(() => svc.createEvent("TEAM_GATHERING", "Gathering", minutes, start)).toThrow(InvalidEventDuration);
+    }
+    expect(created).toEqual([]);
+    expect(svc.activeEvents(NOW)).toEqual([first, second]);
+    expect(first.participantIds).toEqual(["member"]);
+    expect(svc.previewJoin(first.id, "other", NOW)?.anchorIndex).toBe(1);
+    const hold = svc.holdDestinations(NOW);
+    expect(hold.names).toEqual([first.areaName, second.areaName]);
+    expect(() => svc.createEvent("COFFEE_BREAK", "Held", 1e307, NOW)).toThrow(/layout is changing/);
+    hold.release();
+    const next = makeEvent(svc);
+    expect(Number(next.id.split("_").at(-1))).toBe(Number(second.id.split("_").at(-1)) + 1);
+    expect(created).toEqual([next]);
+  });
+
+  it.each([
+    [NOW, millisecond, NOW + 1],
+    [NOW, 0.5, NOW + 30_000],
+    [NOW, 15, NOW + 15 * MIN],
+    [lastInstant - 1, millisecond, lastInstant],
+  ])("keeps a valid start %i and duration %f through expiry", (start, minutes, end) => {
+    const svc = new EventService(() => true);
+    const event = svc.createEvent("COFFEE_BREAK", "Coffee", minutes, start);
+    expect(JSON.parse(JSON.stringify(event))).toMatchObject({ startTime: start, endTime: end });
+    expect(svc.activeEvents(end - 1)).toEqual([event]);
+    svc.tick(end);
+    expect(svc.getEvent(event.id)).toBeNull();
+  });
+});
+
 describe("EventService — join / leave / re-join slot stability", () => {
   let svc: EventService;
   let e: SocialEvent;
@@ -91,6 +136,35 @@ describe("EventService — join / leave / re-join slot stability", () => {
     svc.on("updated", (ev) => updates.push(ev));
     svc.leave(e.id, "ghost");
     expect(updates).toEqual([]);
+  });
+
+  it("projects only a member's own remote titles and captures recipients before expiry", () => {
+    const local = svc.createEvent("TOWN_HALL", "All hands", 20, NOW);
+    const other = svc.createEvent("TEA_BREAK", "Private", 20, NOW);
+    const view = (id: string, now = NOW) => svc.snapshotFor(id, now, event => event === local);
+    const updates: string[] = [];
+    svc.on("updated", (_event, id) => updates.push(id));
+    svc.join(e.id, "A", NOW);
+    svc.join(e.id, "B", NOW);
+    svc.join(other.id, "B", NOW);
+    svc.join(local.id, "A", NOW);
+    expect(view("A")).toEqual({ events: [local], joinedEvents: [{ id: e.id, title: e.title }] });
+    expect(view("B").joinedEvents).toEqual([e, other].map(({ id, title }) => ({ id, title })));
+    expect(view("C")).toEqual({ events: [local] });
+    expect(view("A", e.endTime)).toEqual({ events: [local] });
+    const expired: string[][] = [];
+    svc.on("ended", (id, former) => {
+      expect(svc.getEvent(id)).toBeNull();
+      expired.push(former);
+    });
+    svc.tick(e.endTime);
+    e.participantIds.length = 0;
+    svc.tick(e.endTime);
+    expect(expired).toEqual([["A", "B"]]);
+    svc.removeParticipant("B");
+    expect(svc.leave(other.id, "B")).toBeNull();
+    expect(updates).toEqual(["A", "B", "B", "A", "B"]);
+    expect(view("B")).toEqual({ events: [local] });
   });
 });
 

@@ -4,16 +4,24 @@ import { once } from "node:events";
 import { writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { runBrowsers } from "./execute.mjs";
+import { checkOfficeSymbols } from "./office-symbols.mjs";
 import { checkFloorPicture } from "./picture.mjs";
+import { checkMinimap } from "./minimap.mjs";
 import { chromium, webkit } from "playwright";
 import { checkRinging } from "./ringing.mjs";
+import { checkWhiteboardMenu } from "./whiteboard.mjs";
+import { checkPlayback } from "./playback.mjs";
+import { checkProfileFocus } from "./profile-focus.mjs";
 import { build } from "vite";
 import { checkCompactWords } from "./compact-words.mjs";
+import { checkOfficeUpdates } from "./office-updates.mjs";
 import { checkMeetingRefresh } from "./meeting-refresh.mjs";
+import { checkJoinedEvents } from "./joined-events.mjs";
 import { checkFurniture, checkFurnitureLayers } from "./furniture.mjs";
+import { checkDirectory } from "./directory.mjs";
 import {
   checkCallBounds, checkCallDock, checkCompactOffice, checkFloor, checkInvitationChange,
-  checkPong, checkPool, checkPreview, checkShortOffice, checkTicTacToe,
+  checkMixedVideo, checkPausedChat, checkPong, checkPool, checkPopups, checkPreview, checkShortOffice, checkTicTacToe,
 } from "./controls.mjs";
 
 const engines = new Map([["chromium", chromium], ["webkit", webkit]]);
@@ -21,14 +29,16 @@ const requested = process.argv.slice(2);
 if (!requested.length) requested.push("chromium");
 if (requested.some(name => !engines.has(name))) throw Error("Use chromium or webkit");
 
-async function fixture() {
+async function fixture(entry, path) {
   const { output } = await build({
     root: fileURLToPath(new URL(".", import.meta.url)),
     configFile: false, envFile: false, publicDir: false, logLevel: "warn",
+    esbuild: { jsx: "automatic" },
+    define: { "process.env.IS_PREACT": "false" },
     build: {
-      write: false, target: "es2022", cssCodeSplit: false,
+      write: false, target: "es2022", cssCodeSplit: false, assetsInlineLimit: 65536,
       rollupOptions: {
-        input: fileURLToPath(new URL("fixture.ts", import.meta.url)),
+        input: fileURLToPath(new URL(entry, import.meta.url)),
         // Keep lazy HUD imports inside the fixture's single allowed script.
         output: { entryFileNames: "fixture.js", assetFileNames: "fixture.[ext]", inlineDynamicImports: true },
       },
@@ -38,15 +48,17 @@ async function fixture() {
   const css = output.find(file => file.fileName === "fixture.css")?.source;
   if (!js || !css || output.length !== 2) throw Error("Expected exactly one fixture script and stylesheet");
   const html = `<!doctype html><meta charset="utf-8"><link rel="icon" href="data:,">
-    <link rel="stylesheet" href="/fixture.css"><script type="module" src="/fixture.js"></script><body>`;
-  return new Map([["/", ["text/html", html]], ["/fixture.css", ["text/css", css]],
-    ["/fixture.js", ["text/javascript", js]]]);
+    <link rel="stylesheet" href="fixture.css"><script type="module" src="fixture.js"></script><body>`;
+  return new Map([[path, ["text/html", html]], [path + "fixture.css", ["text/css", css]],
+    [path + "fixture.js", ["text/javascript", js]]]);
 }
 
 const start = performance.now();
-const resources = await fixture();
+// Only the whiteboard check needs to load the full editor, React and fonts.
+const office = await fixture("fixture.ts", "/");
+const board = await fixture("whiteboard.fixture.ts", "/whiteboard/");
 const server = createServer((req, res) => {
-  const asset = req.method === "GET" && resources.get(req.url);
+  const asset = req.method === "GET" && (office.get(req.url) ?? board.get(req.url));
   if (!asset) return res.writeHead(404).end();
   res.writeHead(200, {
     "Content-Type": asset[0] + "; charset=utf-8",
@@ -62,6 +74,7 @@ async function run(browser, viewport, check, action) {
   try {
     context.setDefaultTimeout(5000);
     const errors = [];
+    const resources = check === checkWhiteboardMenu ? board : office;
     const pending = new Set(resources.keys());
     await context.route("**/*", route => {
       const url = new URL(route.request().url());
@@ -80,14 +93,24 @@ async function run(browser, viewport, check, action) {
     const fixtureId = check === checkCallBounds ? "call-bounds"
       : check === checkCallDock ? "call-dock"
       : check === checkFloorPicture ? "picture"
+      : check === checkMinimap ? "minimap"
+      : check === checkOfficeUpdates ? "updates"
       : [checkCompactOffice, checkShortOffice, checkInvitationChange, checkCompactWords, checkMeetingRefresh].includes(check) ? "compact"
+      : check === checkPausedChat ? "paused-chat"
       : check === checkRinging ? "ringing"
+      : check === checkPlayback ? (browser.browserType() === chromium ? "playback-native" : "playback-controlled")
+      : check === checkProfileFocus ? "profile"
       : check === checkPong ? "pong"
+      : check === checkDirectory ? "directory"
+      : check === checkPopups ? "popups"
+      : check === checkJoinedEvents ? "joined-events"
       : check === checkFurniture ? "furniture"
       : check === checkFurnitureLayers ? "furniture-layers"
+      : check === checkOfficeSymbols ? "compact"
       : check === checkPreview ? "preview"
+      : check === checkMixedVideo ? "mixed-video"
       : check === checkPool ? "pool" : check === checkTicTacToe ? "tic-tac-toe" : "floors";
-    await page.goto(origin + "/#" + fixtureId);
+    await page.goto(origin + (check === checkWhiteboardMenu ? "/whiteboard/" : "/#" + fixtureId));
     if (pending.size) errors.push("Missing " + [...pending].join(", "));
     if (errors.length) throw Error(errors.join("; "));
     await page.waitForFunction(() => window.result && document.fonts.status === "loaded");
@@ -108,22 +131,33 @@ try {
       groups: [
         [checkCallDock, "Call dock", [[320, 568], [390, 844], [740, 360], [1280, 720]]],
         [checkRinging, "Pending video invitations", [[304, 152]]],
+        [checkWhiteboardMenu, "Whiteboard menu", [[1440, 900]]],
+        [checkPlayback, "Playback retry", [[390, 844], [740, 360]]],
+        [checkProfileFocus, "Edit profile focus", [[390, 844]]],
         [checkInvitationChange, "Invitation rotation", [[390, 844]]],
+        [checkPausedChat, "Paused chat recovery", [[390, 844], [740, 360], [1280, 720]]],
         [checkMeetingRefresh, "Meeting refresh", [[1280, 720], [390, 844]]],
         [checkCompactOffice, "Meeting invitation", [[300, 240], [360, 200], [280, 210], [320, 186], [280, 180], [320, 216], [320, 266]]],
         [checkShortOffice, "Scroll office controls", [[320, 160], [320, 144], [320, 113], [260, 144], [280, 160]]],
         [checkCompactWords, "Status words", [[259, 180]]],
+        [checkJoinedEvents, "Leave after changing floors", [[390, 844], [740, 360], [1280, 720]]],
         [checkFloor, "Add floor", [[1440, 900], [390, 844]]],
         [checkFloor, "New office", [[1440, 900], [390, 844]]],
         [checkFurnitureLayers, "Furniture layers", [[1440, 900], [390, 844]]],
         [checkFurniture, "Furniture library", [[320, 640], [390, 844], [568, 320], [640, 360],
           [840, 540], [841, 540], [1280, 720], [1440, 900]]],
+        [checkDirectory, "Directory Refresh", [[1280, 720], [390, 844]]],
         [checkCallBounds, "Call bounds", [[520, 480]]],
         [checkTicTacToe, "Tic-Tac-Toe", [[560, 320], [740, 360]]],
         [checkPong, "Pong rotation", [[1280, 720]]],
+        [checkPopups, "Reaction popups", [[320, 360]]],
         [checkPreview, "Preview caption", [[304, 480], [390, 480]]],
+        [checkMinimap, "Minimap recovery", [[1440, 900], [390, 844]]],
+        [checkOfficeUpdates, "Office announcement scroll", [[1440, 900]]],
+        [checkMixedVideo, "Mixed video group", [[390, 844], [740, 360], [1280, 720]]],
         [checkFloorPicture, "Floor picture", [[1440, 900], [390, 844]]],
         [checkPool, "Pool", [[1440, 900], [390, 844], [740, 360], [640, 360]]],
+        [checkOfficeSymbols, "Office symbols", [[1920, 1080], [390, 844]]],
       ],
     },
   );

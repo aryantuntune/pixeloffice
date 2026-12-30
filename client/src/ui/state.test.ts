@@ -7,6 +7,32 @@ const self: PlayerSnapshot = {
   dir: "up", x: 3, y: 4, presence: PresenceState.AVAILABLE, source: "SYSTEM",
 };
 
+it("replaces private memberships atomically and ignores another session or a withdrawn offer", () => {
+  const store = new Store(self.sessionId);
+  const joined = { id: "tea", title: "Tea" };
+  const offer = { ...joined, type: "TEA_BREAK" as const, startTime: 1, endTime: 9, areaName: "Coffee Area",
+    participantIds: [self.sessionId, "other"] };
+  const welcome = { self, players: [], events: [], meeting: null };
+  const away = { ...self, selfFloorId: "away", players: [], events: [], joinedEvents: [joined] };
+  store.welcome({ ...welcome, joinedEvents: [joined] });
+  const privateCard = { ...joined, leaveOnly: true };
+  expect([...store.get().events.values()]).toEqual([privateCard]);
+  store.removeEvent(offer.id);
+  store.setJoinedEvents({ sessionId: "retired", joinedEvents: [] });
+  expect([...store.get().events.values()]).toEqual([privateCard]);
+  const counts: number[] = [];
+  store.subscribe(state => counts.push(state.events.size));
+  store.changeFloor({ ...away, selfFloorId: "home", events: [offer] });
+  expect([...store.get().events.values()]).toEqual([offer]);
+  store.changeFloor(away, { id: "office", name: "Office", floors: [] });
+  expect([...store.get().events.values()]).toEqual([privateCard]);
+  store.setJoinedEvents({ sessionId: self.sessionId, joinedEvents: [] });
+  expect(counts).toEqual([1, 1, 0]);
+  store.changeFloor(away);
+  store.welcome(welcome); // Legacy baseline cannot inherit a previous membership.
+  expect(store.get().events.size).toBe(0);
+});
+
 it("does not wake HUD subscribers for unchanged position/facing wire poses", () => {
   const store = new Store(self.sessionId);
   store.upsertPlayer(self);

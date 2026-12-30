@@ -49,6 +49,34 @@ afterEach(() => {
 });
 
 describe("presence belongs to a live connection", () => {
+  it("retires an off-floor membership with its exact connection and never transfers it to a replacement", async () => {
+    const room = createRoom();
+    const old = connect(room, "same");
+    await old.joined;
+    room.clock.tick();
+    const event = container.events.createEvent("COFFEE_BREAK", "Coffee", 1, Date.now());
+    const action = { eventId: event.id };
+    room["handleJoinEvent"](old.client, action);
+    room["players"].get("same")!.floorId = "ground";
+    old.send.mockClear();
+    room.onLeave(old.client);
+    expect(event.participantIds).toEqual([]);
+    const replacement = connect(room, "same");
+    await replacement.joined;
+    room.clock.tick();
+    const welcome = replacement.send.mock.calls.find(([kind]) => kind === S2C.WELCOME)![1];
+    expect(welcome).not.toHaveProperty("joinedEvents");
+    expect(welcome.events.find((e: { id: string }) => e.id === event.id).participantIds).toEqual([]);
+    room["handleJoinEvent"](replacement.client, action);
+    room["players"].get("same")!.floorId = "ground";
+    room["handleLeaveEvent"](old.client, action);
+    room.onLeave(old.client);
+    expect(event.participantIds).toEqual(["same"]);
+    container.events.tick(event.endTime);
+    expect(replacement.send).toHaveBeenCalledWith(S2C.JOINED_EVENTS, { sessionId: "same", joinedEvents: [] });
+    expect(old.send).not.toHaveBeenCalled();
+  });
+
   it.each([false, true])("keeps the surviving tab independent across rooms, reverse=%s", async reverse => {
     const a = createRoom();
     const b = createRoom();

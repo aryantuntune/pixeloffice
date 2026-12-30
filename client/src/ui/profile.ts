@@ -2,6 +2,7 @@
 // department, and avatar. Returns the edit via onSave/onLogout; no logic here.
 
 import { createAvatarChoice } from "./avatar-choice";
+import { revealFocusedControl, watchControlVisibility } from "./control-visibility";
 import { AVATAR_IDS, DEPARTMENTS, type AvatarId, type Department } from "@pixeloffice/shared";
 
 export interface ProfileDraft {
@@ -12,9 +13,13 @@ export interface ProfileDraft {
 
 export interface ProfileModalOptions {
   parent: HTMLElement;
+  /** The menu item disappears on activation. Its visible trigger owns the return. */
+  opener?: HTMLElement;
+  fallbackFocus?(): HTMLElement | null;
   current: ProfileDraft;
   account?: { id: string; eligible: boolean };
   onSave(profile: ProfileDraft): void;
+  confirmLogout?(): boolean;
   /** Return to sign-in, ending a linked greytHR session where available. */
   onLogout?(): void;
 }
@@ -24,14 +29,14 @@ interface ProfileModalHandle {
   destroy(): void;
 }
 
-/** Own one modal and its keyboard listener until it closes or the session ends. */
+/** Own one modal until it closes or the session ends. */
 export class ProfileEditor {
   private modal?: ProfileModalHandle;
 
   constructor(private onOpenChange: (open: boolean) => void, private onDiscard: () => void) {}
 
   open(opts: ProfileModalOptions): void {
-    if (this.modal) return;
+    if (this.modal || !opts.parent.isConnected) return;
     this.modal = openProfileModal(opts, () => {
       this.modal = undefined;
       this.onOpenChange(false);
@@ -79,11 +84,16 @@ function accountDetails(account: NonNullable<ProfileModalOptions["account"]>): H
   status.setAttribute("role", "status");
   copy.addEventListener("click", async () => {
     if (!details.isConnected || !details.open) return;
+    const from = document.activeElement;
     try {
       await navigator.clipboard.writeText(account.id);
       status.textContent = "Account ID copied.";
     } catch {
       if (!details.isConnected || !details.open) return;
+      if (document.activeElement !== from) {
+        status.textContent = "Select the account ID and copy it manually.";
+        return;
+      }
       id.focus();
       id.select();
       status.textContent = "Copy the selected ID manually.";
@@ -94,6 +104,13 @@ function accountDetails(account: NonNullable<ProfileModalOptions["account"]>): H
   return details;
 }
 
+function focusTarget(target?: HTMLElement | null): boolean {
+  if (!target?.isConnected || target.closest("[hidden], [inert], :disabled") ||
+      target.checkVisibility?.({ checkVisibilityCSS: true, checkOpacity: true }) === false) return false;
+  target.focus({ preventScroll: true });
+  return document.activeElement === target;
+}
+
 function openProfileModal(opts: ProfileModalOptions, onClose: () => void): ProfileModalHandle {
   let closed = false;
 
@@ -102,24 +119,15 @@ function openProfileModal(opts: ProfileModalOptions, onClose: () => void): Profi
     : AVATAR_IDS[0];
 
   // --- overlay + card ---
-  const overlay = document.createElement("div");
+  const overlay = document.createElement("dialog");
   overlay.className = "profile-overlay";
-  Object.assign(overlay.style, {
-    position: "fixed",
-    inset: "0",
-    background: "rgba(8,11,16,0.62)",
-    display: "flex",
-    alignItems: "center",
-    justifyContent: "center",
-    zIndex: "1000",
-  } satisfies Partial<CSSStyleDeclaration>);
 
   const card = document.createElement("div");
   card.className = "login-card";
-  card.style.maxWidth = "340px";
-  card.style.width = "calc(100% - 32px)";
 
   const title = document.createElement("h1");
+  title.id = "profile-editor-title";
+  overlay.setAttribute("aria-labelledby", title.id);
   title.className = "login-title";
   title.style.fontSize = "20px";
   title.textContent = "Edit profile";
@@ -135,6 +143,7 @@ function openProfileModal(opts: ProfileModalOptions, onClose: () => void): Profi
   const nameInput = document.createElement("input");
   nameInput.className = "login-input";
   nameInput.type = "text";
+  nameInput.autofocus = true;
   nameInput.maxLength = 24;
   nameInput.value = opts.current.name;
   nameLabel.appendChild(nameInput);
@@ -207,7 +216,11 @@ function openProfileModal(opts: ProfileModalOptions, onClose: () => void): Profi
   logout.textContent = "Log out";
   logout.addEventListener("click", () => {
     if (closed) return;
-    close();
+    if (opts.confirmLogout?.() === false) {
+      logout.focus();
+      return;
+    }
+    close(false);
     opts.onLogout?.();
   });
 
@@ -220,25 +233,48 @@ function openProfileModal(opts: ProfileModalOptions, onClose: () => void): Profi
   card.append(title, subtitle, form);
   overlay.appendChild(card);
   opts.parent.appendChild(overlay);
-  nameInput.focus();
-  nameInput.select();
 
-  // --- lifecycle ---
-  const close = () => {
+  const stop = watchControlVisibility(overlay, undefined, card);
+  const close = (restore = true) => {
     if (closed) return;
     closed = true;
-    document.removeEventListener("keydown", onKey);
+    stop();
+    // Removing the dialog directly avoids the browser refocusing a previous
+    // session, a hidden menu item or a control active before a scene gesture.
     overlay.remove();
     onClose();
+    if (restore && document.activeElement === document.body && !focusTarget(opts.opener)) {
+      focusTarget(opts.fallbackFocus?.());
+    }
   };
-  const onKey = (e: KeyboardEvent) => {
-    if (e.key === "Escape") close();
-  };
-  document.addEventListener("keydown", onKey);
-  overlay.addEventListener("mousedown", (e) => {
-    if (e.target === overlay) close(); // click backdrop to dismiss
+  overlay.addEventListener("cancel", e => {
+    if (e.target !== overlay || e.defaultPrevented) return;
+    e.preventDefault();
+    close();
   });
-  cancel.addEventListener("click", close);
+  overlay.addEventListener("close", () => close());
+  overlay.addEventListener("keydown", e => {
+    if (closed || !(e.target instanceof Element) || e.target.closest("dialog") !== overlay) return;
+    // The office must not capture the editor's native typing and activation keys.
+    e.stopPropagation();
+    if (e.defaultPrevented || e.isComposing) return;
+    if (e.repeat && (e.key === "Escape" || e.key === "Enter" ||
+        (e.key === " " && e.target instanceof HTMLButtonElement))) e.preventDefault();
+    // Only wrap the two edges. Native Tab order includes the account details
+    // as they expand, the select and every avatar choice.
+    if (e.key === "Tab" && (e.target === overlay || e.target === (e.shiftKey ? nameInput : logout))) {
+      e.preventDefault();
+      (e.shiftKey ? logout : nameInput).focus();
+    }
+  });
+  overlay.addEventListener("focusin", () => revealFocusedControl(overlay, undefined, card));
+  let backdrop = false;
+  overlay.addEventListener("pointerdown", e => { backdrop = e.target === overlay; });
+  overlay.addEventListener("click", e => {
+    if (backdrop && e.target === overlay) close();
+    backdrop = false;
+  });
+  cancel.addEventListener("click", () => close());
 
   form.addEventListener("submit", (e) => {
     e.preventDefault();
@@ -252,11 +288,14 @@ function openProfileModal(opts: ProfileModalOptions, onClose: () => void): Profi
     close();
   });
 
+  overlay.showModal();
+  nameInput.focus();
+  nameInput.select();
   return {
     get dirty() {
       return nameInput.value !== opts.current.name || deptSelect.value !== opts.current.department ||
         selectedAvatar !== opts.current.avatarId;
     },
-    destroy: close,
+    destroy: () => close(false),
   };
 }

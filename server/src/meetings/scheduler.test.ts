@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { MeetingInfo } from "@pixeloffice/shared";
+import { AdminPanel } from "../../../client/src/admin-session";
 import { MockCalendarAdapter } from "../integrations/calendar/mock-calendar.adapter";
 import type { GoogleCreateMeetingInput } from "../integrations/calendar/google-calendar.adapter";
 import { MeetingRequestError, OfficeMeetingScheduler, recipients } from "./scheduler";
@@ -215,6 +216,40 @@ describe("meeting audience", () => {
     expect(create).toHaveBeenCalledOnce();
     expect(office.getCurrentMeeting("me", now)).not.toBeNull();
     expect(office.getCurrentMeeting("somebody-else", now)).toBeNull();
+  });
+
+  it("does not replay a write after the panel times out and the provider and office commit later", async () => {
+    vi.useFakeTimers();
+    try {
+      const { scheduler, create, office, google } = setup();
+      const draft = { ...selected, participantIds: ["me", "person"] };
+      let release!: () => void;
+      google.mockImplementationOnce(input => new Promise(resolve => {
+        release = () => resolve({
+          id: "external", title: input.title, startTime: input.startTime, endTime: input.endTime,
+          roomName: input.roomName, roomFloorId: input.roomFloorId, participantIds: ["me"],
+        });
+      }));
+      const send = vi.fn<typeof fetch>(async (_url, options) => {
+        const result = await scheduler.schedule(JSON.parse(String(options?.body)), organizer, now);
+        return Response.json(result, { status: 201 });
+      });
+      const panel = new AdminPanel({ base: "", token: null, isCurrent: () => true }, send);
+      const request = panel.write("/api/meetings", draft);
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(await request).toMatchObject({ ok: false, uncertain: true });
+      expect(send.mock.calls[0][1]?.signal?.aborted).toBe(true);
+      expect(google).toHaveBeenCalledOnce();
+      expect(create).not.toHaveBeenCalled();
+      release();
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(create).toHaveBeenCalledOnce();
+      expect(office.getCurrentMeeting("person", now)?.title).toBe(draft.title);
+      expect(office.getCurrentMeeting("stranger", now)).toBeNull();
+      expect(await panel.write("/api/meetings", draft)).toBeUndefined();
+      expect(send).toHaveBeenCalledOnce();
+      expect(google).toHaveBeenCalledOnce();
+    } finally { vi.useRealTimers(); }
   });
 
   it("requires no provider for development and keeps named invitations narrow", async () => {

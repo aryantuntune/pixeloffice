@@ -1,6 +1,6 @@
 import type { Client } from "colyseus";
 import { beforeAll, expect, it, vi } from "vitest";
-import { S2C, type CallRingS2C, type CallStateS2C } from "@pixeloffice/shared";
+import { S2C, type CallRingS2C, type CallStateS2C, type RoomCallS2C } from "@pixeloffice/shared";
 import { container, initContainer } from "../container";
 import { OfficeRoom } from "./office.room";
 
@@ -52,6 +52,100 @@ it("exposes a room audience only after Welcome and clears a stale location befor
     expect(cards().at(-1)![1].participants).toBeUndefined();
     room["handleCallJoin"](guest, { ...firstAction, callId, kind: "audio", rosterRevision: 2 });
     expect(room["calls"].callOf(guest.sessionId)).toBeUndefined();
+  } finally {
+    room.onDispose();
+    room.clock.clear();
+    room.clock.stop();
+    vi.restoreAllMocks();
+  }
+});
+
+it("refreshes only authorized room names without changing consent, including when a speaker moves", async () => {
+  const room = new OfficeRoom();
+  room.setPatchRate(null);
+  room.onCreate();
+  const peers = ["Alice", "Bob", "Guest", "Neighbor", "Elsewhere"].map(sessionId => ({
+    sessionId, send: vi.fn(),
+  }));
+  const [alice, bob, guest, neighbor, outside] = peers;
+  type Peer = typeof bob;
+  const client = (peer: Peer) => peer as unknown as Client;
+  const cards = (peer: Peer): RoomCallS2C[] => peer.send.mock.calls
+    .filter(([type]) => type === S2C.ROOM_CALL).map(([, payload]) => payload);
+  const reset = () => { for (const peer of peers) peer.send.mockClear(); };
+  try {
+    for (const peer of peers) {
+      room.clients.push(client(peer));
+      await room.onJoin(client(peer), { name: peer.sessionId, department: "Design", avatarId: "ruby" });
+    }
+    room.clock.tick();
+    const floor = container.layouts.active.building.floors.find(f => f.anchors["Meeting Room A"])!;
+    const enter = (peer: Peer, label: string, slot: number) => {
+      Object.assign(room["players"].get(peer.sessionId)!, floor.anchors[label][slot], { floorId: floor.id });
+      room["refreshRoom"](peer.sessionId);
+    };
+    enter(alice, "Meeting Room A", 0);
+    enter(bob, "Meeting Room A", 1);
+    enter(guest, "Meeting Room A", 2);
+    enter(neighbor, "Meeting Room B", 0);
+    reset();
+    room["handleUpdateProfile"](client(bob), { name: "  Robert  " });
+    expect(peers.map(p => cards(p).length)).toEqual([1, 1, 1, 0, 0]);
+    expect(cards(alice)[0].occupants).toEqual([
+      { sessionId: "Alice", name: "Alice" }, { sessionId: "Bob", name: "Robert" }, { sessionId: "Guest", name: "Guest" },
+    ]);
+    expect(cards(alice)[0]).toMatchObject({ callId: null, joined: false });
+    expect(room["calls"].callOf("Bob")).toBeUndefined();
+
+    reset();
+    room["handleUpdateProfile"](client(bob), { name: "   " });
+    room["handleUpdateProfile"](client(bob), { name: "Robert", department: "Engineering" });
+    room["handleUpdateProfile"](client(outside), { name: "Robert" });
+    expect(peers.every(p => !cards(p).length)).toBe(true);
+
+    const key = floor.id + "\u0000Meeting Room A";
+    const id = room["calls"].startRoomCall("Alice", key, "video", ["Bob", "Guest"], Date.now()).updated[0];
+    room["calls"].join("Bob", id);
+    const call = room["calls"].get(id)!;
+    const original = structuredClone(call);
+    reset();
+    room["handleUpdateProfile"](client(bob), { name: "Alice" });
+    expect(peers.map(p => cards(p).length)).toEqual([1, 1, 1, 0, 0]);
+    expect(cards(guest)[0].participants).toEqual([
+      { sessionId: "Alice", name: "Alice" }, { sessionId: "Bob", name: "Alice" },
+    ]);
+    expect(cards(bob)[0].joined).toBe(true);
+    expect(cards(guest)[0].joined).toBe(false);
+    expect(call).toEqual(original);
+
+    enter(bob, "Meeting Room B", 1);
+    reset();
+    room["handleUpdateProfile"](client(bob), { name: "Robin" });
+    expect(peers.map(p => cards(p).length)).toEqual([1, 1, 1, 1, 0]);
+    expect(cards(alice)[0]).toMatchObject({ callId: id, kind: "video", rosterRevision: original.revision,
+      participants: [{ sessionId: "Alice", name: "Alice" }, { sessionId: "Bob", name: "Robin" }] });
+    expect(cards(alice)[0].occupants.map(p => p.name)).toEqual(["Alice", "Guest"]);
+    expect(cards(neighbor)[0].occupants.map(p => p.name)).toContain("Robin");
+    expect(cards(neighbor)[0].participants).toBeUndefined();
+    expect(cards(neighbor)[0].callId).toBeNull();
+    expect(call).toEqual(original);
+    for (const peer of peers) {
+      for (const [type] of peer.send.mock.calls) expect([S2C.PLAYER_UPDATED, S2C.ROOM_CALL]).toContain(type);
+    }
+
+    room.onLeave(client(bob));
+    const replacement = { sessionId: "Bob", send: vi.fn() };
+    room.clients.push(client(replacement));
+    await room.onJoin(client(replacement), { name: "Replacement", department: "Design", avatarId: "ruby" });
+    room.clock.tick();
+    enter(replacement, "Meeting Room B", 1);
+    reset();
+    replacement.send.mockClear();
+    room["handleUpdateProfile"](client(bob), { name: "Retired" });
+    expect(room["players"].get("Bob")!.name).toBe("Replacement");
+    expect(replacement.send).not.toHaveBeenCalled();
+    expect(peers.every(p => !cards(p).length)).toBe(true);
+    expect(room["calls"].callOf("Bob")).toBeUndefined();
   } finally {
     room.onDispose();
     room.clock.clear();
