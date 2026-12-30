@@ -5780,6 +5780,16 @@ body.office-route:has(#game-root.compact-play) {
   white-space: normal;
   overflow-wrap: anywhere;
 }
+/* Let the same words size both normal and repositioned hints. Only
+   the visible message changes when the measured play area is tight. */
+.station-instruction[aria-hidden="true"] { visibility: hidden; }
+.station-paused {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-content: center;
+  pointer-events: none;
+}
 /* Retain the exact normal-flow text metrics for the camera and warning.
    Only the single visible, noninteractive label can leave this box. */
 #hud-root.compact-office .hud-interact-prompt[data-station-reserve] {

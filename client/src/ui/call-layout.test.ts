@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { mountCallLayout } from "./call-layout";
+import { createStationHint } from "./station-hint";
 
 function prepare() {
   const hud = document.body.appendChild(document.createElement("div"));
@@ -74,9 +75,9 @@ describe("call surface lifecycle", () => {
     const reject = inbox.appendChild(document.createElement("button"));
     const prompt = hud.appendChild(document.createElement("div"));
     prompt.className = "hud-interact-prompt";
-    const label = prompt.appendChild(document.createElement("span"));
-    label.className = "station-hint";
-    label.textContent = "Press [E] to open the Engineering Whiteboard";
+    const original = "Press [E] to open the Engineering Whiteboard";
+    const hint = createStationHint(original);
+    const label = prompt.appendChild(hint.label);
     vi.spyOn(hud, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, w, h));
     vi.spyOn(prompt, "getBoundingClientRect").mockReturnValue(new DOMRect(8, 60, w - 16, 36));
     const pane = vi.spyOn(inbox, "getBoundingClientRect").mockReturnValue(new DOMRect(x, y, width, height));
@@ -94,7 +95,8 @@ describe("call surface lifecycle", () => {
     try {
       reject.focus();
       refresh();
-      expect(prompt.dataset.stationReserve).toBe(label.textContent);
+      expect(prompt.dataset.stationReserve).toBe(original);
+      hint.setPaused(true);
       const placed = label.getBoundingClientRect();
       expect(placed.left >= x + width + 4 || placed.right <= x - 4 || placed.top >= y + height + 4).toBe(true);
       expect(placed.bottom).toBeLessThanOrEqual(h);
@@ -107,14 +109,16 @@ describe("call surface lifecycle", () => {
       expect(prompt.dataset.stationReserve).toBeUndefined();
       pane.mockReturnValue(new DOMRect(x, y, width, height));
       refresh();
-      expect(prompt.dataset.stationReserve).toBe(label.textContent);
+      expect(prompt.dataset.stationReserve).toBe(original);
+      expect(label.getBoundingClientRect()).toEqual(placed);
+      expect(label.querySelector(".station-paused")?.textContent).toBe("Interaction paused");
       pane.mockReturnValue(new DOMRect(0, 0, w, h));
       refresh();
       expect(prompt.dataset.stationReserve).toBeUndefined();
       expect(label.style.width).toBe("");
       pane.mockReturnValue(new DOMRect(x, y, width, height));
       refresh();
-      expect(prompt.dataset.stationReserve).toBe(label.textContent);
+      expect(prompt.dataset.stationReserve).toBe(original);
       hud.classList.add("hud-hidden");
       refresh();
       expect(prompt.dataset.stationReserve).toBeUndefined();
@@ -132,7 +136,7 @@ describe("call surface lifecycle", () => {
       overflows = false;
       inbox.append(reject);
       refresh();
-      expect(prompt.dataset.stationReserve).toBe(label.textContent);
+      expect(prompt.dataset.stationReserve).toBe(original);
       reject.focus();
       refresh();
       expect(document.activeElement).toBe(reject);

@@ -7,6 +7,8 @@ import { measureControlReveal } from "./control-visibility";
 interface CompactOptions {
   resizeGame(): void;
   onInputLock(locked: boolean): void;
+  /** Tight play area only, independent of overlay locks and warning dismissal. */
+  onTightChange?(tight: boolean): void;
   /** Panels overlapping the canvas in canvas-local CSS pixels. */
   onLabelObstacles?(rects: PlayRect[]): void;
   /** Open HUD menus must use the final measured anchor, including position-only changes. */
@@ -395,6 +397,12 @@ export function mountCompactViewport(hud: HTMLElement, game: HTMLElement, option
     tools?.fitNotices(!hidden && (tooSmall || (!desktop && !!hud.querySelector(".minimap:not(.collapsed)"))));
   }
 
+  function setTight(next: boolean) {
+    if (tight === next) return;
+    tight = next;
+    options.onTightChange?.(tight);
+  }
+
   function positionControls(view: PlayRect, region: PlayRect, phase: "frame" | "resize" = "frame") {
     const hidden = hud.classList.contains("hud-hidden");
     let dock: PlayRect | null = null;
@@ -410,7 +418,7 @@ export function mountCompactViewport(hud: HTMLElement, game: HTMLElement, option
     const original = ordinaryDock;
     const safe = rows.active() ? null : safePlayRect(region, original ? occupied.map(r => r === dock ? original : r) : occupied);
     if (phase === "frame") fitUpdates(region, safe, hidden);
-    tight = !safe || rectWidth(safe) < 128 || rectHeight(safe) < 128;
+    setTight(!safe || rectWidth(safe) < 128 || rectHeight(safe) < 128);
     lock(view);
     placeWarning(region, occupied, safe, dock, phase === "frame" && !hud.matches(":active"));
     return safe;
@@ -571,7 +579,7 @@ export function mountCompactViewport(hud: HTMLElement, game: HTMLElement, option
       releaseRows();
       if (chat) chat.placeholder = chatHint;
       viewportProperties.forEach(name => hud.style.removeProperty(name));
-      tight = false;
+      setTight(false);
       lock(view);
       apply(null);
       options.onSettled?.();
@@ -818,6 +826,7 @@ export function mountCompactViewport(hud: HTMLElement, game: HTMLElement, option
       releaseRows();
       hud.style.removeProperty("--office-chat-height");
       notice.remove();
+      setTight(false);
       if (locked) options.onInputLock(false);
       apply(null);
       options.onSettled?.();
