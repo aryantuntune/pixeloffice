@@ -1063,26 +1063,29 @@ describe("compact viewport session ownership",()=>{
     }finally{handle.destroy();settings.destroy();style.remove()}
   });
 
-  it("lets movement keys reach the game after using the compact eye without taking native controls",()=>{
+  it.each(["desktop","compact"])("passes only fresh walks from the focused, closed %s toolbar",layout=>{
+    hud.classList.toggle("compact-office",layout==="compact");
     const settings=mountSettings(hud,{onZoom:vi.fn(),onReducedMotion:vi.fn(),onHideNpcs:vi.fn(),
       onShowTour:vi.fn(),onLocationSync:vi.fn(),onLocationRequest:vi.fn()});
     const eye=hud.querySelector<HTMLButtonElement>(".hud-toggle-btn")!;
     const gear=hud.querySelector<HTMLButtonElement>('button[aria-label="Settings"]')!;
     const slider=hud.querySelector<HTMLInputElement>(".settings-slider")!;
+    const checkbox=hud.querySelector<HTMLInputElement>(".settings-toggle input")!;
     const keys:string[]=[];
     hud.addEventListener("keydown",event=>keys.push(event.key));
+    const releases:string[]=[];
+    hud.addEventListener("keyup",event=>releases.push(event.key));
     const keyCodes:Record<string,number>={ArrowLeft:37,ArrowUp:38,ArrowRight:39,ArrowDown:40,
       a:65,d:68,s:83,w:87,W:87,Enter:13," ":32,Escape:27};
     const press=(el:HTMLElement,key:string,options:KeyboardEventInit={})=>
       el.dispatchEvent(new KeyboardEvent("keydown",{key,keyCode:keyCodes[key],bubbles:true,...options}));
     try {
       eye.focus();
-      press(eye,"ArrowLeft");
-      expect(keys).toEqual([]); // desktop keyboard behavior stays unchanged
-      hud.classList.add("compact-office");
       eye.click();
       expect(document.activeElement).toBe(eye);
-      // A held key from the tight viewport must be released before it can walk.
+      // The eye is the only visible control. A held key must first be released.
+      expect(hud.classList.contains("hud-hidden")).toBe(true);
+      press(gear,"ArrowRight");
       press(eye,"ArrowLeft",{repeat:true});
       press(eye,"a",{ctrlKey:true});
       press(eye,"ArrowLeft",{altKey:true});
@@ -1092,9 +1095,14 @@ describe("compact viewport session ownership",()=>{
       expect(keys).toEqual(["ArrowLeft","a"]);
       eye.click();
       press(eye,"ArrowRight");
+      gear.focus();
       gear.click();
       press(gear,"ArrowDown"); press(slider,"ArrowLeft"); press(slider,"w");
+      checkbox.focus();
+      press(checkbox," "); press(checkbox,"ArrowUp");
       expect(keys).toEqual(["ArrowLeft","a","ArrowRight"]);
+      checkbox.dispatchEvent(new KeyboardEvent("keyup",{key:"ArrowRight",bubbles:true}));
+      expect(releases).toEqual(["ArrowRight"]);
       slider.focus();
       press(slider,"Escape");
       expect(keys.pop()).toBe("Escape");
@@ -1106,6 +1114,14 @@ describe("compact viewport session ownership",()=>{
       for (const control of [eye,gear]) {
         control.focus();
         keys.length=0;
+        press(control===eye?gear:eye,"w");
+        press(control,"Enter"); press(control," "); press(control,"Tab");
+        press(control,"e",{keyCode:69}); press(control,"1",{keyCode:49});
+        hud.setAttribute("inert","");
+        press(control,"ArrowLeft");
+        hud.removeAttribute("inert");
+        control.focus();
+        expect(keys).toEqual([]);
         // Phaser looks up keyCode even on a non-Latin keyboard layout.
         press(control,"ц",{code:"KeyW",keyCode:87});
         press(control,"ф",{code:"KeyA",keyCode:65});
@@ -1113,11 +1129,13 @@ describe("compact viewport session ownership",()=>{
         press(control,"в",{code:"KeyD",keyCode:68});
         press(control,"ArrowUp");
         press(control,"ArrowDown",{shiftKey:true});
+        press(control,"ArrowLeft");
+        press(control,"ArrowRight");
         press(control,"w",{code:"KeyZ",keyCode:90});
         press(control,"ц",{keyCode:87,repeat:true});
         press(control,"ц",{keyCode:87,ctrlKey:true});
         press(control,"ц",{keyCode:87,isComposing:true});
-        expect(keys).toEqual(["ц","ф","ы","в","ArrowUp","ArrowDown"]);
+        expect(keys).toEqual(["ц","ф","ы","в","ArrowUp","ArrowDown","ArrowLeft","ArrowRight"]);
       }
     } finally {settings.destroy()}
   });

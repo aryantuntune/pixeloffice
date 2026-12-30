@@ -581,8 +581,8 @@ async function boot(
     hud?.refreshRoomCall();
   });
 
-  // Minimap (per session — binds to this store). Dots redraw on every store
-  // change via the subscribe() above; clicking a dot locates (pans) the player.
+  // The per-session minimap batches visible store updates into one frame.
+  // Clicking a painted dot pans the camera to that player.
   minimap = mountMinimap(hudRoot, localStore, {
     onLocate: (sessionId) => locate(sessionId),
     isNpcHidden: () => readHideNpcs(),
