@@ -1,18 +1,20 @@
 import { vi } from "vitest";
 import { CallManager } from "./call-manager";
 
-export class FakeTrack {
+export class FakeTrack extends EventTarget {
   enabled = true;
+  muted = false;
   readyState: MediaStreamTrackState = "live";
   onended: (() => void) | null = null;
-  constructor(readonly kind: "audio" | "video" = "audio") {}
+  onunmute: (() => void) | null = null;
+  constructor(readonly kind: "audio" | "video" = "audio") { super(); }
   stop = vi.fn(() => { this.readyState = "ended"; });
   clone = vi.fn((): FakeTrack => new FakeTrack(this.kind));
-  end(): void { this.readyState = "ended"; this.onended?.(); }
+  end(): void { this.readyState = "ended"; this.onended?.(); this.dispatchEvent(new Event("ended")); }
 }
 
-export class FakeMediaStream {
-  constructor(private readonly tracks: FakeTrack[] = []) {}
+export class FakeMediaStream extends EventTarget {
+  constructor(private readonly tracks: FakeTrack[] = []) { super(); }
   getTracks(): FakeTrack[] { return [...this.tracks]; }
   getAudioTracks(): FakeTrack[] { return this.tracks.filter(t => t.kind === "audio"); }
   getVideoTracks(): FakeTrack[] { return this.tracks.filter(t => t.kind === "video"); }

@@ -55,9 +55,9 @@ export interface AttendanceMarkOptions {
 /** The employee's current attendance as the live HR portal reports it. */
 export interface RemoteAttendanceSnapshot {
   status: "NOT_CHECKED_IN" | "CHECKED_IN" | "CHECKED_OUT";
-  /** Epoch ms of today's first sign-in, or null when not signed in. */
+  /** First sign-in in the current provider snapshot, in epoch ms. Null if absent or unparseable. */
   firstInMs: number | null;
-  /** Epoch ms of today's last sign-out, or null when not signed out. */
+  /** Last sign-out in the current provider snapshot, in epoch ms. Null if absent or unparseable. */
   lastOutMs: number | null;
   /** Work-location description currently in effect (e.g. "Office"). */
   workLocation: string | null;

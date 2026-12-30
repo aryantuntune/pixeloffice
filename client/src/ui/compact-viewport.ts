@@ -1,5 +1,5 @@
 import { compactMenu, compactOffice, intersectRect, rectHeight, rectWidth, safePlayRect, type PlayRect } from "../office-viewport";
-import { fitsOfficeUpdate, mountOfficeTools } from "./compact-tools";
+import { fitsOfficeUpdate, minimumUpdateSlot, mountOfficeTools } from "./compact-tools";
 import { compactMapPlacement } from "./compact-map-placement";
 import { mountRowScroll } from "./compact-row-scroll";
 import { measureControlReveal } from "./control-visibility";
@@ -20,7 +20,8 @@ const controls = [
   ".hud-topbar", ".hud-toolbar", ".hud-primary", ".hud-invitation", ".settings-wrap", ".hud-sidebar-toggle", ".hud-sidebar",
   ".hud-chat", "#hud-bl-stack", ".minimap", ".admin-trigger", ".ms-trigger", ".hud-interact-prompt",
 ].join(",");
-const transientPanels = ".toast-stack,.follow-chip,.onboard-callout";
+const transientPanels = ".toast-stack,.follow-chip,.path-feedback,.onboard-callout";
+const announcementObstacles = ".call-root,.call-invitations,.map-retry";
 const compactPopovers = ".hud-floor-menu,.hud-status-menu,.settings-pop";
 export const stationObstacles = [controls, compactPopovers, transientPanels, ".hud-toggle-btn",
   ".compact-play-warning", ".office-tools-trigger", ".map-retry"].join(",");
@@ -30,8 +31,8 @@ const viewportProperties = [
   "--compact-place-height", "--held-status-width", "--held-status-height",
   ...mapProperties,
   ...visibleProperties, "--compact-team-top", "--compact-dock-top", "--compact-notice-cap",
-  "--notice-top", "--notice-center", "--notice-width", "--notice-height", "--notice-bottom",
 ];
+const noticeProperties = ["--notice-top", "--notice-center", "--notice-width", "--notice-height", "--notice-bottom"];
 const playProperties = ["--office-play-left", "--office-play-top", "--office-play-width", "--office-play-height"];
 
 export function visualRect(): PlayRect {
@@ -352,17 +353,48 @@ export function mountCompactViewport(hud: HTMLElement, game: HTMLElement, option
     }
   }
 
-  function fitUpdates(region: PlayRect, safe: PlayRect | null, hidden: boolean) {
+  function fitUpdates(region: PlayRect, safe: PlayRect | null, hidden: boolean, desktop = false) {
     // Transient notices share the measured play area. They never resize the
     // camera or cover a primary control. No extra geometry reads on movement.
+    const obstacles = hud.querySelector(".toast-stack.has-announcement")
+      ? Array.from(hud.querySelectorAll<HTMLElement>(announcementObstacles)).map(renderedRect).filter((r): r is PlayRect => !!r)
+      : [];
+    if (desktop) {
+      // Removing and reapplying fitted properties on each measurement
+      // restarts transitions on the observed stack, even at rest.
+      if (!obstacles.length) {
+        noticeProperties.forEach(name => hud.style.removeProperty(name));
+        tools?.fitNotices(false);
+        return;
+      }
+      // The usual desktop column is at most 400px wide. An incoming call
+      // or map retry may occupy its top even on a wide display.
+      const center = (region.left + region.right) / 2;
+      const top = region.top + (parseFloat(hud.style.getPropertyValue("--team-top")) || 64);
+      const occupied = Array.from(hud.querySelectorAll<HTMLElement>(controls))
+        .filter(el => !el.closest(".office-tools")).map(renderedRect).filter((r): r is PlayRect => !!r);
+      // The dialog temporarily borrows both the stack and the follow label.
+      // Refit their desktop positions when it returns them to the HUD.
+      if (tools?.open) return;
+      const chip = hud.querySelector<HTMLElement>(":scope > .follow-chip:not([hidden]), :scope > .path-feedback:not(:empty)");
+      // Hiding the main HUD leaves the follow label and updates visible.
+      if (chip) {
+        const box = hud.classList.contains("fold-office-notices") ? chip.getBoundingClientRect() : renderedRect(chip);
+        if (box) occupied.push(box);
+      }
+      safe = safePlayRect({ left: center - 200, right: center + 200, top, bottom: region.bottom },
+        occupied.concat(obstacles), minimumUpdateSlot);
+    } else if (safe && obstacles.length) {
+      safe = safePlayRect(safe, obstacles);
+    }
     property(hud,"--notice-center",safe ? (safe.left + safe.right) / 2 - region.left : rectWidth(region) / 2);
     property(hud,"--notice-width",safe ? rectWidth(safe) : 0);
-    property(hud,"--notice-top",safe ? safe.top - region.top + 6 : 0);
+    property(hud,"--notice-top",safe ? safe.top - region.top + (desktop ? 0 : 6) : 0);
     property(hud,"--notice-height",safe ? rectHeight(safe) : 0);
     property(hud,"--notice-bottom",safe ? region.bottom - safe.bottom + 6 : 0);
-    const locating = !!hud.querySelector(".follow-chip:not([hidden])");
-    const tooSmall = !safe || !fitsOfficeUpdate(rectWidth(safe), rectHeight(safe), locating);
-    tools?.fitNotices(!hidden && (tooSmall || !!hud.querySelector(".minimap:not(.collapsed)")));
+    const hasFeedback = !desktop && !!hud.querySelector(".follow-chip:not([hidden]), .path-feedback:not(:empty)");
+    const tooSmall = !safe || !fitsOfficeUpdate(rectWidth(safe), rectHeight(safe), hasFeedback);
+    tools?.fitNotices(!hidden && (tooSmall || (!desktop && !!hud.querySelector(".minimap:not(.collapsed)"))));
   }
 
   function setTight(next: boolean) {
@@ -539,8 +571,9 @@ export function mountCompactViewport(hud: HTMLElement, game: HTMLElement, option
     if (!compact) {
       rows.reset();
       tools?.fitCards(false);
-      tools?.fitNotices(false);
-      hud.classList.remove("map-over-invitation");
+      // An unconditional remove also mutates an unchanged class attribute,
+      // which our HUD observer would schedule as another full layout.
+      hud.classList.toggle("map-over-invitation",false);
       hud.removeAttribute("data-tight-rows");
       hud.removeAttribute("data-packed-toolbar");
       releaseRows();
@@ -550,6 +583,7 @@ export function mountCompactViewport(hud: HTMLElement, game: HTMLElement, option
       lock(view);
       apply(null);
       options.onSettled?.();
+      fitUpdates(view, null, hud.classList.contains("hud-hidden"), true);
       const panels = hud.classList.contains("hud-hidden")
         ? ".hud-toggle-btn,.hud-interact-prompt," + transientPanels
         : controls + "," + compactPopovers + "," + transientPanels;
@@ -694,13 +728,22 @@ export function mountCompactViewport(hud: HTMLElement, game: HTMLElement, option
   });
   const watched = new Set<HTMLElement>();
   const mutations = new MutationObserver(records => {
-    if (records.some(r => r.type === "childList")) observeControls();
+    if (records.every(r => r.attributeName === "style")) {
+      // A dragged or repositioned call can change position without a resize.
+      // Refit just the notices, without triggering another call layout.
+      const view = visualRect();
+      const region = applied ? intersectRect(view, renderedRect(hud) ?? view) ?? view : view;
+      fitUpdates(region, applied, hud.classList.contains("hud-hidden"), !applied);
+      return;
+    }
+    if (records.some(r => r.type === "childList" || (r.target as Element).matches(".toast-stack"))) observeControls();
     lock();
     schedule();
   });
   function observeControls() {
-    const current = new Set(Array.from(hud.querySelectorAll<HTMLElement>(controls + "," + compactPopovers + "," + transientPanels +
-      ",.onboard-overlay,.hud-events,.hud-status-pill,.hud-self-place")));
+    const obstacles = hud.querySelector(".toast-stack.has-announcement") ? "," + announcementObstacles : "";
+    const elements = controls + "," + compactPopovers + "," + transientPanels + ",.onboard-overlay,.hud-events,.hud-status-pill,.hud-self-place" + obstacles;
+    const current = new Set(Array.from(hud.querySelectorAll<HTMLElement>(elements)));
     for (const el of watched) if (!current.has(el)) {
       resize.unobserve(el);
       watched.delete(el);
@@ -717,9 +760,10 @@ export function mountCompactViewport(hud: HTMLElement, game: HTMLElement, option
     for (const el of current) {
       // Movement never polls DOM. Element box size changes or explicit
       // visibility/open state changes are sufficient for another measurement.
-      // A replacement station can have the same size. Ignore fitting styles
-      // and the hidden sizing text so the adjustment cannot trigger itself.
-      mutations.observe(el, { attributes: true, attributeFilter: ["class","hidden","data-step"],
+      // Calls move without resizing. A replacement station can have the same
+      // size, but its fitting styles and hidden reserve must not retrigger us.
+      const attributes = el.matches(announcementObstacles) ? ["class","hidden","style"] : ["class","hidden","data-step"];
+      mutations.observe(el, { attributes: true, attributeFilter: attributes,
         childList: el.matches(".hud-interact-prompt,.hud-status-pill,.hud-self-place") });
     }
   }
@@ -778,7 +822,7 @@ export function mountCompactViewport(hud: HTMLElement, game: HTMLElement, option
       hud.removeAttribute("data-tight-rows");
       hud.removeAttribute("data-packed-toolbar");
       if (chat) chat.placeholder = chatHint;
-      viewportProperties.forEach(name => hud.style.removeProperty(name));
+      [...viewportProperties, ...noticeProperties].forEach(name => hud.style.removeProperty(name));
       releaseRows();
       hud.style.removeProperty("--office-chat-height");
       notice.remove();
