@@ -4,6 +4,7 @@ import { once } from "node:events";
 import { writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { runBrowsers } from "./execute.mjs";
+import { checkOfficeSymbols } from "./office-symbols.mjs";
 import { checkFloorPicture } from "./picture.mjs";
 import { chromium, webkit } from "playwright";
 import { checkRinging } from "./ringing.mjs";
@@ -84,6 +85,7 @@ async function run(browser, viewport, check, action) {
       : check === checkPong ? "pong"
       : check === checkFurniture ? "furniture"
       : check === checkFurnitureLayers ? "furniture-layers"
+      : check === checkOfficeSymbols ? "compact"
       : check === checkPreview ? "preview"
       : check === checkPool ? "pool" : check === checkTicTacToe ? "tic-tac-toe" : "floors";
     await page.goto(origin + "/#" + fixtureId);
@@ -122,6 +124,7 @@ try {
         [checkPreview, "Preview caption", [[304, 480], [390, 480]]],
         [checkFloorPicture, "Floor picture", [[1440, 900], [390, 844]]],
         [checkPool, "Pool", [[1440, 900], [390, 844], [740, 360], [640, 360]]],
+        [checkOfficeSymbols, "Office symbols", [[1920, 1080], [390, 844]]],
       ],
     },
   );

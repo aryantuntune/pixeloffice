@@ -85,6 +85,10 @@ Everything below is **built and working today** in the zero-config dev experienc
   meeting), `MANUAL` (you picked it), `EVENT` (you joined a coffee break), `AUTO`
   (idle timeout), or `SYSTEM` (default). Presence is resolved by a pure engine on the
   server and pushed to clients; the UI only displays it.
+- **Map symbols.** A calendar beside a name means In Meeting, headphones
+  mean Focus, a cup means Break and a crescent means Away. Team shows the
+  status in words. Badges and the four quick reactions use built-in pixel
+  art, so the map and buttons work without an emoji font.
 - **Status selector.** The top-bar pill opens a dropdown: Available / Focus / Break /
   Away. Picking **Available** clears any manual override and lets automatic rules take
   over again.

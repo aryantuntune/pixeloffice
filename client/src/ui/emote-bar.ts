@@ -1,7 +1,8 @@
 // Reactions belong to the current HUD. Buttons share the same deliberate send
 // as the number keys. Only the server's broadcast produces an avatar bubble.
-import { EMOTES, EMOTE_EMOJI, type Emote } from "@pixeloffice/shared";
+import { EMOTES, type Emote } from "@pixeloffice/shared";
 import { EMOTE_TEXT } from "../emote-feedback";
+import { emoteIcon } from "./emote-icon";
 
 export interface EmoteBarCallbacks {
   /** False when the owning session can no longer send. Never queue a reaction. */
@@ -32,7 +33,7 @@ export function mountEmoteBar(parent: HTMLElement, cb: EmoteBarCallbacks): Emote
     const btn = document.createElement("button");
     btn.type = "button";
     btn.className = "emote-btn";
-    btn.textContent = EMOTE_EMOJI[emote];
+    btn.append(emoteIcon(emote));
     const label = EMOTE_TEXT[emote].label;
     btn.title = `${label} (press ${i + 1})`;
     btn.setAttribute("aria-label", `Send reaction to this floor: ${label}`);
