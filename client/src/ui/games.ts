@@ -29,6 +29,7 @@ import { PoolControls } from "../pool-controls";
 import { PoolReplay, samePoolSeats } from "../pool-replay";
 import { poolKeyboard } from "./pool-keyboard";
 import { revealFocusedControl } from "./control-visibility";
+import { mountGameForeground } from "./game-foreground";
 import type { HudCallbacks } from "./hud";
 import { isBoardGame, mountBoardView, type BoardView } from "./board-games";
 
@@ -72,44 +73,8 @@ export function mountGameOverlay(
   store: Store,
   callbacks: HudCallbacks
 ): GameOverlayHandle {
-  const origin = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-  const dialog = document.createElement("dialog");
-  dialog.className = "game-dialog";
-  dialog.setAttribute("closedby", "any");
-  dialog.setAttribute("aria-labelledby", "game-dialog-title");
-  parent.appendChild(dialog);
-
-  // Fallback for click-outside dismissal
-  if (!("closedBy" in HTMLDialogElement.prototype)) {
-    dialog.addEventListener("click", (e) => {
-      if (e.target !== dialog) return;
-      const rect = dialog.getBoundingClientRect();
-      const clickInside = (
-        rect.top <= e.clientY &&
-        e.clientY <= rect.top + rect.height &&
-        rect.left <= e.clientX &&
-        e.clientX <= rect.left + rect.width
-      );
-      if (!clickInside) {
-        closeAndLeave();
-      }
-    });
-  }
-
-  // A held Escape must not act as a new deliberate retry after the
-  // board's no-ack cooldown. Other games keep their existing behavior.
-  dialog.addEventListener("keydown", event => {
-    if (boardView && event.repeat && event.key === "Escape") event.preventDefault();
-    // A held key can follow focus from Shoot or Place cue to the next button.
-    if (poolView && event.repeat && event.target instanceof HTMLButtonElement &&
-        (event.key === "Enter" || event.key === " ")) event.preventDefault();
-  }, true);
-
-  // Handle ESC key or cancel event
-  dialog.addEventListener("cancel", (e) => {
-    e.preventDefault();
-    closeAndLeave();
-  });
+  const foreground = mountGameForeground(parent, callbacks.gameForeground, closeAndLeave);
+  const dialog = foreground.panel;
 
   let shown = false;
   let destroyed = false;
@@ -117,7 +82,7 @@ export function mountGameOverlay(
   function show() {
     if (shown || destroyed || !dialog.isConnected) return;
     shown = true;
-    dialog.showModal();
+    foreground.show();
     // The initial snapshot was applied while the dialog was still closed.
     poolView?.requestPaint();
   }
@@ -224,16 +189,10 @@ export function mountGameOverlay(
       if (destroyed) return;
       destroyed = true;
       renderGeneration++;
-      const restore = document.hasFocus() && dialog.contains(document.activeElement);
       disposeBoardView();
       disposePoolView();
       disposePongView();
-      if (shown) dialog.close();
-      dialog.remove();
-      if (restore && origin?.isConnected &&
-          (document.activeElement === document.body || document.activeElement === dialog)) {
-        origin.focus({ preventScroll: true });
-      }
+      foreground.destroy();
     },
   };
 }
@@ -250,11 +209,12 @@ interface PongView {
 }
 
 function mountPongView(
-  dialog: HTMLDialogElement,
+  dialog: HTMLElement,
   store: Store,
   callbacks: HudCallbacks,
   leave: () => void,
 ): PongView {
+  const modal = dialog.closest("dialog")!;
   const header = document.createElement("div");
   header.className = "game-header";
   const title = document.createElement("h2");
@@ -318,7 +278,7 @@ function mountPongView(
   const typing = (target: EventTarget | null) => target instanceof HTMLElement &&
     (target.isContentEditable || !!target.closest("input, textarea, select, [role=textbox]"));
   const onKeyDown = (event: KeyboardEvent) => {
-    if (event.defaultPrevented || document.hidden || !document.hasFocus() || !dialog.open ||
+    if (event.defaultPrevented || document.hidden || !document.hasFocus() || !modal.open ||
         !dialog.contains(document.activeElement) || dialog.closest("[hidden], [inert], [aria-hidden=true]") ||
         dialog.checkVisibility?.({ checkOpacity: true, checkVisibilityCSS: true }) === false ||
         typing(event.target) || typing(document.activeElement)) return;
@@ -516,11 +476,12 @@ const POOL_BALL_COLORS: Record<number, string> = {
 };
 
 function mountPoolView(
-  dialog: HTMLDialogElement,
+  dialog: HTMLElement,
   store: Store,
   callbacks: HudCallbacks,
   leave: () => void
 ): PoolView {
+  const modal = dialog.closest("dialog")!;
   // --- DOM shell ----------------------------------------------------------
   const header = document.createElement("div");
   header.className = "game-header";
@@ -652,7 +613,7 @@ function mountPoolView(
   // Only a new authoritative turn or an explicit retry can submit another
   // shot. A lost response unlocks the controls without sending anything.
   function submitShot(owner: ActiveGame, input: PoolShotInput | null) {
-    if (!input || game !== owner || !canShoot() || !dialog.open || !canvas.isConnected) return;
+    if (!input || game !== owner || !canShoot() || !modal.open || !canvas.isConnected) return;
     uncertain = false;
     submitted = setTimeout(() => {
       if (game !== owner || leaving) return;
@@ -785,11 +746,11 @@ function mountPoolView(
   const onResize = () => {
     interruptDrag();
     requestPaint();
-    if (keyboard.open) revealFocusedControl(dialog);
+    if (keyboard.open) revealFocusedControl(modal, undefined, dialog);
   };
   const onFocus = (event: FocusEvent) => {
     if (event.target instanceof HTMLElement && event.target.matches(":focus-visible")) {
-      revealFocusedControl(dialog);
+      revealFocusedControl(modal, undefined, dialog);
     }
   };
   const onReposition = () => {
@@ -817,7 +778,7 @@ function mountPoolView(
 
   // --- Paint ownership ----------------------------------------------------
   function visible() {
-    return game?.status === "playing" && !document.hidden && dialog.open && canvas.isConnected;
+    return game?.status === "playing" && !document.hidden && modal.open && canvas.isConnected;
   }
   function stopPaint() {
     if (pending) cancelAnimationFrame(pending.id);

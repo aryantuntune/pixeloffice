@@ -37,6 +37,7 @@ export interface CallPanelDeps extends CallActions {
 
 export interface CallPanelHandle extends Pick<CallSession, "snapshot" | "subscribe" | "watchIncoming" | "invite" | "room"> {
   readonly surface: HTMLElement;
+  readonly gameForeground: HTMLDialogElement;
   fit(): void;
   handleOffers(p: CallOffersS2C): void;
   handleDecision(p: CallDecisionS2C): void;
@@ -172,7 +173,9 @@ export function mountCallPanel(parent: HTMLElement, deps: CallPanelDeps): CallPa
     layout.cancelGesture();
     dock = undefined;
     if (!destroyed && root.contains(document.activeElement)) {
-      layout.surface.querySelector<HTMLElement>(".profile-card:not([hidden]) .profile-name")?.focus();
+      const profile = layout.surface.querySelector<HTMLElement>(".profile-card:not([hidden]) .profile-name");
+      if (profile) profile.focus();
+      else if (layout.foreground.open) layout.foreground.focus({ preventScroll: true });
     }
     root.replaceChildren();
     layout.schedule();
@@ -472,6 +475,7 @@ export function mountCallPanel(parent: HTMLElement, deps: CallPanelDeps): CallPa
 
   return {
     surface: layout.surface,
+    gameForeground: layout.foreground,
     fit: layout.schedule,
     snapshot: () => session.snapshot(),
     subscribe: listener => session.subscribe(listener),
