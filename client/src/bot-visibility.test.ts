@@ -26,7 +26,7 @@ vi.mock("./net/connection", () => ({ Connection: Room, serverHttpBase: () => "ht
 vi.mock("./ui/login", () => ({
   createLogin({ onSubmit }: { onSubmit(opts: object): void }) {
     signIn = () => onSubmit({});
-    return { hide() {}, recover() {} };
+    return { hide() {}, recover() {}, setJoinDelay() {} };
   },
 }));
 function scene(options: CreateGameOptions) {
@@ -74,6 +74,8 @@ it("keeps one live bot choice across the game, Team, map, profile, admin and rep
   vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
   vi.stubGlobal("CSS", { escape: (id: string) => id });
   vi.stubGlobal("Notification", undefined);
+  vi.stubGlobal("innerWidth", 1440);
+  vi.stubGlobal("innerHeight", 900);
   const fetch = vi.fn(async () => Response.json({ users: [bot, human] }));
   vi.stubGlobal("fetch", fetch);
   const dots: number[][] = [];
@@ -95,19 +97,21 @@ it("keeps one live bot choice across the game, Team, map, profile, admin and rep
   await welcome("First", true);
   const input = Array.from(document.querySelectorAll<HTMLInputElement>(".settings-toggle input"))
     .find(el => el.closest("label")!.textContent === "Hide office bots")!;
-  function check(hidden: boolean) {
+  async function check(hidden: boolean) {
     expect(input.checked).toBe(hidden);
     expect(game.setNpcVisibility).toHaveBeenLastCalledWith(!hidden);
     expect(row("Bot") === null).toBe(hidden);
     expect(row("Human")).not.toBeNull();
+    // The map coalesces store changes into the next visible frame.
+    await new Promise<void>(resolve => window.requestAnimationFrame(() => resolve()));
     expect(dots).toHaveLength(hidden ? 2 : 3);
   }
   function choose(hidden: boolean) {
     input.checked = hidden;
     input.dispatchEvent(new Event("change", { bubbles: true }));
-    check(hidden);
+    return check(hidden);
   }
-  check(false);
+  await check(false);
   const firstGame = game;
   const canvas = document.querySelector<HTMLCanvasElement>(".minimap canvas")!;
   const firstHandler = canvas.onclick;
@@ -120,16 +124,16 @@ it("keeps one live bot choice across the game, Team, map, profile, admin and rep
   const info = button('[data-session="Bot"] .roster-info-btn');
   info.click();
   expect(card().hidden).toBe(false);
-  choose(true);
+  await choose(true);
   expect(card().hidden && follow().hidden).toBe(true);
   info.click();
   canvas.dispatchEvent(point);
   expect(card().hidden).toBe(true);
   expect(firstGame.panToPlayer).toHaveBeenCalledTimes(1);
-  choose(false);
+  await choose(false);
   button('[data-session="Human"] .roster-locate').click();
   button('[data-session="Human"] .roster-info-btn').click();
-  choose(true);
+  await choose(true);
   expect(follow().textContent).toContain("Human");
   expect(card().hidden).toBe(false);
 
@@ -140,9 +144,9 @@ it("keeps one live bot choice across the game, Team, map, profile, admin and rep
   Array.from(dialog.querySelectorAll<HTMLButtonElement>(".admin-tab")).find(tab => tab.textContent === "Users")!.click();
   const names = () => Array.from(dialog.querySelectorAll("tbody tr td:first-child")).map(td => td.lastChild?.textContent);
   await vi.waitFor(() => expect(names()).toEqual(["Human"]));
-  choose(false);
+  await choose(false);
   expect(names()).toEqual(["Bot", "Human"]);
-  choose(true);
+  await choose(true);
   expect(names()).toEqual(["Human"]);
   expect(fetch).toHaveBeenCalledOnce();
   // An in-flight refresh retires the previous list. Apply the latest choice
@@ -150,11 +154,11 @@ it("keeps one live bot choice across the game, Team, map, profile, admin and rep
   let finish!: (response: Response) => void;
   fetch.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
   button(".admin-users .admin-refresh").click();
-  choose(false);
+  await choose(false);
   expect(names()).toEqual([]);
   finish(Response.json({ users: [human, bot] }));
   await vi.waitFor(() => expect(names()).toEqual(["Human", "Bot"]));
-  choose(true);
+  await choose(true);
   expect(names()).toEqual(["Human"]);
   expect(fetch).toHaveBeenCalledTimes(2);
   const calls = firstGame.setNpcVisibility.mock.calls.length;
@@ -167,7 +171,7 @@ it("keeps one live bot choice across the game, Team, map, profile, admin and rep
   current.state("reconnecting");
   expect(path.textContent).toBe("");
   await welcome("Rejoined", false);
-  check(true);
+  await check(true);
   firstGame.pathOccupied(true);
   expect(path.textContent).toBe("");
   game.pathOccupied(true);
@@ -181,8 +185,8 @@ it("keeps one live bot choice across the game, Team, map, profile, admin and rep
   current.state("offline");
   signIn();
   await welcome("Replacement", false);
-  check(true);
-  choose(false);
+  await check(true);
+  await choose(false);
   // Simulate a retained callback after the renderer removed its listener.
   canvas.onclick = firstHandler;
   canvas.dispatchEvent(point);
