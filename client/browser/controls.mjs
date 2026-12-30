@@ -619,14 +619,19 @@ export async function checkPreview(page) {
         const widths = [initial, tight, released].map(m => m.titleBox.width);
         evidence += ` title widths=${widths.join("/")}px released gap=${released.gap}px`;
       } catch (error) {
-        // Inspect the synthetic page once before the runner disposes it. A
-        // closed or interrupted renderer must not replace the original error.
+        // A stalled renderer must not hold up reporting the original failure.
+        // Only this optional read gets a short deadline.
         const diagnostic = { phase, height, spacing, initial, tight, engine: null, viewport: null, current: "unavailable" };
+        let deadline;
         try {
           diagnostic.engine = page.context().browser()?.browserType().name() ?? null;
           diagnostic.viewport = page.viewportSize();
-          diagnostic.current = await previewSpace(page, true);
+          diagnostic.current = await Promise.race([
+            previewSpace(page, true),
+            new Promise(resolve => { deadline = setTimeout(() => resolve("unavailable"), 250); }),
+          ]);
         } catch { /* Keep the fields we already have. */ }
+        finally { clearTimeout(deadline); }
         console.error("Preview caption transition", JSON.stringify(diagnostic));
         throw error;
       }
