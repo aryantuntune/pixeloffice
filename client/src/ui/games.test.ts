@@ -372,6 +372,7 @@ describe("pool canvas gestures", () => {
         hidden.mockReturnValue(true);
         document.dispatchEvent(new Event("visibilitychange"));
         hidden.mockReturnValue(false);
+        document.dispatchEvent(new Event("visibilitychange"));
       }
       if (reason === "resize") window.dispatchEvent(new Event("resize"));
       f.pointer("pointerup", 80, 50);
@@ -446,6 +447,188 @@ describe("pool canvas gestures", () => {
     f.drag(8, 50, 8, 50);
     f.drag(50, 50, 30, 50);
     expect(f.input.mock.calls).toEqual([["pool", { angleRad: 0, power: .2 }, 11]]);
+  });
+
+  function keyboard(f: ReturnType<typeof setup>) {
+    const button = (name: string) => Array.from(f.dialog.querySelectorAll("button"))
+      .find(b => computeAccessibleName(b) === name)!;
+    const field = (name: string) => Array.from(f.dialog.querySelectorAll("input"))
+      .find(i => computeAccessibleName(i) === name)!;
+    const set = (name: string, value: string) => {
+      const input = field(name);
+      input.value = value;
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    };
+    const toggle = button("Keyboard controls");
+    const shoot = button("Shoot");
+    const open = () => {
+      toggle.focus();
+      toggle.click();
+      expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    };
+    return { button, field, set, toggle, shoot, open };
+  }
+
+  it("previews a precise shot, retains it on passive hover and submits once on explicit Shoot", () => {
+    const f = setup(false, false);
+    const k = keyboard(f);
+    k.open();
+    k.set("Angle", "90");
+    expect(k.shoot.disabled).toBe(true);
+    k.set("Power", "2");
+    expect(k.shoot.disabled).toBe(true);
+    k.set("Power", "35");
+    expect(k.field("Angle").getAttribute("aria-valuetext")).toBe("90 degrees");
+    expect(k.field("Power").getAttribute("aria-valuetext")).toBe("35%");
+    f.pointer("pointermove", 70, 40);
+    f.pointer("pointerleave", 70, 40);
+    expect(f.input).not.toHaveBeenCalled();
+    k.shoot.focus();
+    k.shoot.click();
+    k.shoot.click();
+    expect(f.input.mock.calls).toEqual([["pool", { angleRad: Math.PI / 2, power: .35 }, 11]]);
+    expect(f.status().textContent).toMatch(/shot sent/i);
+    expect(document.activeElement).toBe(f.header());
+    for (const key of ["Enter", " "]) {
+      const repeat = new KeyboardEvent("keydown", { key, repeat: true, cancelable: true, bubbles: true });
+      expect(f.header().dispatchEvent(repeat)).toBe(false);
+    }
+    f.overlay.render({ ...f.game });
+    f.drag(50, 50, 30, 50);
+    expect(f.input).toHaveBeenCalledOnce();
+    expect(f.leave).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(4000);
+    expect(f.status().textContent).toMatch(/unconfirmed/i);
+    expect(f.input).toHaveBeenCalledOnce();
+    k.open();
+    expect(k.shoot.disabled).toBe(true);
+    k.set("Power", "20");
+    k.shoot.click();
+    expect(f.input.mock.calls[1]).toEqual(["pool", { angleRad: 0, power: .2 }, 11]);
+  });
+
+  it("keeps invalid and legal placements local, restores the old center and clears stale power", () => {
+    const f = setup();
+    const k = keyboard(f);
+    k.open();
+    const place = k.button("Place cue");
+    for (const [x, y, issue] of [["140", "50", "balls"], ["100", "4", "pocket"], ["", "50", "rail"]]) {
+      k.set("Cue X", x);
+      k.set("Cue Y", y);
+      place.click();
+      expect(f.status().textContent).toContain(issue);
+      expect(k.field("Cue X").getAttribute("aria-invalid")).toBe("true");
+      expect(k.field("Angle").closest("[hidden]")).not.toBeNull();
+    }
+    k.set("Cue X", "62.5");
+    k.set("Cue Y", "36");
+    place.focus();
+    place.click();
+    expect(document.activeElement).toBe(k.field("Angle"));
+    k.set("Power", "70");
+    k.button("Reposition").click();
+    k.set("Cue X", "140");
+    k.set("Cue Y", "50");
+    k.button("Keep position").click();
+    expect(k.field("Power").value).toBe("0");
+    expect(k.shoot.disabled).toBe(true);
+    expect(f.input).not.toHaveBeenCalled();
+    k.set("Power", "30");
+    k.shoot.click();
+    expect(f.input.mock.calls).toEqual([["pool", { angleRad: 0, power: .3, cueX: 62.5, cueY: 36 }, 11]]);
+    expect(f.state.balls[0].pocketed).toBe(true);
+  });
+
+  it("switches input methods deliberately without releasing a canceled pull", () => {
+    const f = setup(false, false);
+    const k = keyboard(f);
+    f.pointer("pointerdown", 50, 50);
+    f.pointer("pointermove", 30, 50);
+    k.open();
+    expect(f.canvas.releasePointerCapture).toHaveBeenCalledWith(1);
+    f.pointer("pointerup", 30, 50);
+    k.set("Power", "50");
+    f.pointer("pointerdown", 50, 50);
+    expect(k.toggle.getAttribute("aria-expanded")).toBe("false");
+    k.shoot.click();
+    expect(f.input).not.toHaveBeenCalled();
+    f.pointer("pointerup", 20, 50);
+    expect(f.input.mock.calls).toEqual([["pool", { angleRad: 0, power: .3 }, 11]]);
+  });
+
+  it("offers no keyboard action until the exact local turn is visible and settled", () => {
+    const f = setup(false, false, true);
+    const k = keyboard(f);
+    const hidden = () => k.toggle.closest("[hidden]") !== null;
+    expect(hidden()).toBe(true);
+    f.tick(0);
+    f.tick(20);
+    expect(hidden()).toBe(false);
+    k.open();
+    k.set("Power", "55");
+    f.overlay.render({ ...f.game, turnId: 12, state: { ...f.state, currentTurn: "bob" } });
+    expect(hidden()).toBe(true);
+    k.shoot.click();
+    f.overlay.render({ ...f.game, turnId: 11 });
+    expect(hidden()).toBe(true);
+    f.overlay.render({ ...f.game, turnId: 15, state: { ...f.state, trajectory: undefined } });
+    expect(hidden()).toBe(false);
+    k.shoot.click();
+    expect(f.input).not.toHaveBeenCalled();
+    k.open();
+    k.set("Power", "70");
+    k.shoot.click();
+    expect(f.input.mock.calls).toEqual([["pool", { angleRad: 0, power: .7 }, 15]]);
+  });
+
+  it.each(["replacement", "leave", "destroy", "hidden", "blur"])("retires keyboard aim on %s", reason => {
+    const f = setup(false, false);
+    const k = keyboard(f);
+    k.open();
+    k.set("Power", "40");
+    k.shoot.focus();
+    if (reason === "replacement") f.overlay.render({ ...f.game, turnId: 12, player2: { ...bob, sessionId: "other" } });
+    if (reason === "leave") f.header().click();
+    if (reason === "destroy") f.overlay.destroy();
+    if (reason === "hidden") {
+      vi.spyOn(document, "hidden", "get").mockReturnValue(true);
+      document.dispatchEvent(new Event("visibilitychange"));
+    }
+    if (reason === "blur") window.dispatchEvent(new Event("blur"));
+    k.shoot.click();
+    expect(f.input).not.toHaveBeenCalled();
+    expect(k.toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(f.leave).toHaveBeenCalledTimes(reason === "leave" ? 1 : 0);
+  });
+
+  it("retires an unconfirmed shot and its timer when the room answers or the table closes", () => {
+    const f = setup(false, false);
+    const k = keyboard(f);
+    k.open();
+    k.set("Power", "40");
+    k.shoot.click();
+    f.overlay.render({ ...f.game, turnId: 20 });
+    vi.advanceTimersByTime(4000);
+    expect(f.status().textContent).toMatch(/your shot/i);
+    k.open();
+    k.set("Power", "50");
+    k.shoot.click();
+    f.overlay.destroy();
+    vi.advanceTimersByTime(4000);
+    expect(f.input).toHaveBeenCalledTimes(2);
+    expect(f.leave).not.toHaveBeenCalled();
+  });
+
+  it("ignores an old table before replacing the current shot or redirecting Leave", () => {
+    const f = setup(false, false);
+    const k = keyboard(f);
+    k.open();
+    k.set("Power", "40");
+    f.overlay.render({ ...f.game, id: "previous-table", turnId: 3 });
+    k.shoot.click();
+    expect(f.input.mock.calls).toEqual([["pool", { angleRad: 0, power: .4 }, 11]]);
+    f.header().click();
+    expect(f.leave.mock.calls).toEqual([["pool"]]);
   });
 });
 
