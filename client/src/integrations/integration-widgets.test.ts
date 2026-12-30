@@ -409,6 +409,97 @@ describe("real DOM optional integration widget lifecycle", () => {
     expect(parent.querySelector(".calendar-connect-label")?.textContent).not.toContain("synced");
   });
 
+  it("keeps Check status focused through a pending read, a changed grant, an error and recovery", async () => {
+    const pending = delay();
+    const fetchFn = vi.fn<typeof fetch>().mockResolvedValueOnce(status(true))
+      .mockReturnValueOnce(pending.promise)
+      .mockResolvedValueOnce(Response.json({ error: "unavailable" }, { status: 503 }))
+      .mockResolvedValueOnce(status(true));
+    const navigate = vi.fn();
+    calendar(fetchFn, { offered: true, navigate });
+    await settle();
+    const check = parent.querySelector<HTMLButtonElement>(".calendar-check-btn")!;
+    const label = parent.querySelector<HTMLElement>(".calendar-connect-label")!;
+    expect(label.getAttribute("aria-live")).toBe("off");
+    check.focus();
+    check.click();
+    check.click();
+    expect(fetchFn).toHaveBeenCalledTimes(2);
+    expect(check.disabled).toBe(false);
+    expect(check.getAttribute("aria-disabled")).toBe("true");
+    expect(check.getAttribute("aria-busy")).toBe("true");
+    expect(label.textContent).toBe("Checking Google Calendar… Last checked as connected.");
+    expect(label.getAttribute("aria-live")).toBe("polite");
+    expect(label.getAttribute("role")).toBe("status");
+    expect(document.activeElement).toBe(check);
+    pending.resolve(status(false));
+    await settle();
+    expect(label.textContent).toContain("Sign in with Google");
+    expect(check.getAttribute("aria-disabled")).toBe("false");
+    expect(check.getAttribute("aria-busy")).toBe("false");
+    expect(document.activeElement).toBe(check);
+    check.click();
+    await settle();
+    expect(label.textContent).toBe("Calendar status unavailable. Last checked as disconnected.");
+    expect(parent.querySelectorAll("button:not([hidden])")).toHaveLength(1);
+    expect(document.activeElement).toBe(check);
+    check.click();
+    await settle();
+    expect(label.textContent).toBe("Google Workspace connected");
+    expect(document.activeElement).toBe(check);
+    expect(parent.querySelector(".calendar-check-btn")).toBe(check);
+    expect(navigate).not.toHaveBeenCalled();
+    expect(fetchFn.mock.calls.map(([, init]) => init?.method)).toEqual(["GET", "GET", "GET", "GET"]);
+    expect(parent.querySelectorAll('[role="status"]')).toHaveLength(1);
+  });
+
+  it("never reclaims focus on timeout, late reply or replacement", async () => {
+    const pending = delay();
+    const fetchFn = vi.fn<typeof fetch>().mockResolvedValueOnce(status(false)).mockReturnValueOnce(pending.promise);
+    const navigate = vi.fn();
+    const handle = calendar(fetchFn, { offered: true, navigate });
+    await settle();
+    const check = parent.querySelector<HTMLButtonElement>(".calendar-check-btn")!;
+    const other = parent.appendChild(document.createElement("button"));
+    check.focus();
+    check.click();
+    parent.querySelector<HTMLButtonElement>(".calendar-connect-btn:not(.calendar-check-btn)")!.click();
+    other.focus();
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(parent.querySelector(".calendar-connect-label")?.textContent).toContain("unavailable");
+    expect(check.getAttribute("aria-disabled")).toBe("false");
+    expect(document.activeElement).toBe(other);
+    pending.resolve(status(true));
+    await settle();
+    expect(parent.querySelector(".calendar-connect-label")?.textContent).toContain("unavailable");
+    expect(fetchFn).toHaveBeenCalledTimes(2);
+    expect(navigate).not.toHaveBeenCalled();
+    handle.destroy();
+    expect(document.activeElement).toBe(other);
+  });
+
+  it.each(["office", "tools"])("returns a retired Calendar control to its visible %s owner", async location => {
+    parent.id = "hud-root";
+    const eye = parent.appendChild(document.createElement("button"));
+    eye.className = "hud-toggle-btn";
+    const tools = parent.appendChild(document.createElement("dialog"));
+    tools.className = "office-tools";
+    tools.open = true;
+    const close = tools.appendChild(document.createElement("button"));
+    close.className = "office-tools-close";
+    const fetchFn = vi.fn<typeof fetch>().mockResolvedValueOnce(status(true)).mockResolvedValueOnce(missing());
+    calendar(fetchFn);
+    await settle();
+    const check = parent.querySelector<HTMLButtonElement>(".calendar-check-btn")!;
+    if (location === "tools") tools.append(parent.querySelector(".calendar-connect")!);
+    check.focus();
+    check.click();
+    await settle();
+    expect(parent.querySelector(".calendar-connect")).toBeNull();
+    expect(document.activeElement).toBe(location === "tools" ? close : eye);
+    expect(fetchFn).toHaveBeenCalledTimes(2);
+  });
+
   it("reports confirmed connection only and withdraws the exact result on disconnect or disposal", async () => {
     const notices = new Toasts(parent);
     const live = parent.querySelector<HTMLElement>(".toast-status")!;
@@ -438,6 +529,29 @@ describe("real DOM optional integration widget lifecycle", () => {
     await vi.advanceTimersByTimeAsync(100);
     expect(live.textContent).toBe("");
     expect(parent.querySelector(".toast")).toBeNull();
+  });
+
+  it("uses a single announcement when a manual check confirms a pending Calendar return", async () => {
+    const notices = new Toasts(parent);
+    const returned = vi.fn(() => notices.showCalendarConnected());
+    const fetchFn = vi.fn<typeof fetch>().mockResolvedValueOnce(status(false)).mockImplementation(async () => status(true));
+    calendar(fetchFn, { offered: true, onConnected: returned });
+    await settle();
+    const check = parent.querySelector<HTMLButtonElement>(".calendar-check-btn")!;
+    check.focus();
+    check.click();
+    await vi.advanceTimersByTimeAsync(100);
+    expect(parent.querySelector(".toast-status")?.textContent).toBe("Google Calendar connected");
+    const label = parent.querySelector(".calendar-connect-label")!;
+    expect(label.getAttribute("aria-live")).toBe("off");
+    expect(label.textContent).toBe("Google Workspace connected");
+    expect(document.activeElement).toBe(check);
+    check.click();
+    await settle();
+    expect(label.getAttribute("aria-live")).toBe("polite");
+    expect(returned).toHaveBeenCalledOnce();
+    expect(parent.querySelectorAll(".toast")).toHaveLength(1);
+    expect(document.activeElement).toBe(check);
   });
 
   it("coalesces reads, requires explicit disconnect, and never retries an uncertain write", async () => {
