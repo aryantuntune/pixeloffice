@@ -11,7 +11,7 @@ const AUTO_DISMISS_MS = 6000;
 const MAX_STACK = 4;
 
 type ToastKind = ToastPayload["kind"];
-type OfficeUpdate = NonNullable<ToastPayload["purpose"]> | "arrival" | "calendar-connected";
+type OfficeUpdate = NonNullable<ToastPayload["purpose"]> | "arrival" | "calendar-connected" | "profile-save";
 
 const KIND_ACCENT: Record<ToastKind, string> = {
   info: "#2e6fd8",
@@ -222,6 +222,11 @@ export class Toasts {
     return this.append("Google Calendar connected", "meeting", { update: "calendar-connected" });
   }
 
+  /** Only explicit profile feedback participates in the polite status region. */
+  showProfileStatus(message: string): () => void {
+    return this.append(message, "info", { update: "profile-save" });
+  }
+
   showArrival(name: string): void {
     // The roster still updates. Don't push a current result or announcement out of
     // view, queue arrivals for later, or restart the six-second clock.
@@ -249,11 +254,11 @@ export class Toasts {
       invitation?: boolean; eventType?: ToastPayload["eventType"]; update?: OfficeUpdate; eventId?: string;
     }): () => void {
     const restore = beforeToolUpdate(this.container, true);
-    // A retry replaces only this event's previous card. Keep the existing
-    // list mounted so replacing its last item doesn't bounce keyboard focus.
-    if (eventId) {
+    // Replace only the previous result of this action. Keep the list mounted
+    // so replacing its last item doesn't bounce keyboard focus.
+    if (eventId || update === "profile-save") {
       for (const [el, notice] of this.notices) {
-        if (notice.eventId === eventId) this.release(el);
+        if (eventId ? notice.eventId === eventId : notice.update === "profile-save") this.release(el);
       }
     }
     if (!this.list.parentElement) {
@@ -299,7 +304,7 @@ export class Toasts {
     if (update === "announcement") this.container.classList.add("has-announcement");
     // Only the latest result in a frame can speak. Keep the usual visible
     // timer and let a later deliberate retry announce even identical words.
-    const result = update === "action-result" || update === "calendar-connected";
+    const result = update === "action-result" || update === "calendar-connected" || update === "profile-save";
     if (result) this.pendingResult = el;
     const frame = requestAnimationFrame(() => {
       if (notice.fading || !this.notices.has(el)) return;

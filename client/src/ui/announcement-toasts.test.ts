@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ToastPayload } from "@pixeloffice/shared";
+import { ProfileSaves } from "../auth/profile-saves";
 import { Toasts } from "./toasts";
 
 const announcement = (message: string): ToastPayload => ({ message, kind: "broadcast", purpose: "announcement" });
@@ -22,6 +23,59 @@ afterEach(() => {
 });
 
 describe("Action results", () => {
+  it("announces just the profile save outcome on the existing status region without moving focus", () => {
+    const saves = new ProfileSaves(text => notices.showProfileStatus(text));
+    const original = { name: "Member", department: "Design", avatarId: "ruby" } as const;
+    const draft = { ...original, name: "New name" };
+    const submit = () => saves.submit(original, draft, () => true);
+    const trigger = document.createElement("button");
+    document.body.append(trigger);
+    trigger.focus();
+    const live = status();
+    const check = (text: string) => {
+      vi.advanceTimersByTime(40);
+      expect(status()).toBe(live);
+      expect(live.getAttribute("aria-atomic")).toBe("true");
+      expect(live.textContent).toBe(text);
+      expect(visible()).toContain(text);
+      expect(document.querySelectorAll('[role="status"], [aria-live]')).toHaveLength(1);
+      expect(document.activeElement).toBe(trigger);
+    };
+    notices.show("Ordinary information");
+    vi.advanceTimersByTime(40);
+    expect(live.textContent).toBe("");
+    submit();
+    check("Saving profile…");
+    notices.show("Another notice");
+    notices.clearActionResults();
+    check("Saving profile…");
+    saves.receive({ requestId: 1, status: "memory" });
+    check("Profile saved until this office restarts.");
+    submit();
+    saves.receive({ requestId: 2, status: "failed" });
+    check("Couldn’t save your profile. Try again.");
+    expect(visible()).toEqual(["Ordinary information", "Another notice", "Couldn’t save your profile. Try again."]);
+    submit();
+    vi.advanceTimersByTime(6000);
+    check("Save unconfirmed. Check your profile before retrying.");
+    saves.receive({ requestId: 3, status: "saved" });
+    check("Save unconfirmed. Check your profile before retrying.");
+    submit();
+    saves.receive({ requestId: 4, status: "saved" });
+    check("Profile saved.");
+    expect(visible()).not.toContain("Save unconfirmed. Check your profile before retrying.");
+    saves.submit(original, draft, () => false);
+    check("Couldn’t send your profile changes. Try again.");
+    submit();
+    saves.receive({ requestId: 5, status: "saved" });
+    check("Saving profile…");
+    notices.clearOfficeUpdates();
+    saves.clear();
+    vi.advanceTimersByTime(6500);
+    expect(live.textContent).toBe("");
+    expect(document.activeElement).toBe(trigger);
+  });
+
   it("announces each deliberate attempt once, even with the same text, without taking focus", () => {
     const message = "This event has no free seats. Please try again.";
     const button = document.createElement("button");

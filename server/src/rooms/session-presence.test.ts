@@ -163,7 +163,7 @@ describe("presence belongs to a live connection", () => {
   it.each(["auth", "storage"])("ignores a delayed %s result after disposal", async step => {
     const room = createRoom();
     const gate = deferred();
-    const save = vi.spyOn(container.users, "save");
+    const save = vi.spyOn(container.users, "getOrInitialize");
     if (step === "auth") {
       vi.mocked(container.auth.authenticate).mockImplementationOnce(async () => {
         await gate.wait;
@@ -201,7 +201,7 @@ describe("presence belongs to a live connection", () => {
 
   it("checks transport state before the deferred onLeave runs", async () => {
     const room = createRoom();
-    const save = vi.spyOn(container.users, "save");
+    const save = vi.spyOn(container.users, "getOrInitialize");
     const early = connect(room, "early");
     early.client.state = ClientState.LEAVING;
     await expect(early.joined).rejects.toMatchObject({ code: ErrorCode.MATCHMAKE_EXPIRED });
