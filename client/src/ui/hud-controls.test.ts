@@ -300,10 +300,11 @@ describe("office controls", () => {
     const changes = vi.fn();
     locks.attach({ setInputLocked: changes });
     hud.destroy();
+    const editProfile = vi.fn(() => locks.set("profile", true));
     hud = createHud(parent, store, {
       ...callbacks,
       onMenuOpenChange: open => locks.set("hudMenu", open),
-      onEditSelfProfile: () => locks.set("profile", true),
+      onEditSelfProfile: editProfile,
     });
     btn("hud-status-pill").click();
     expect(changes.mock.calls).toEqual([[false], [true]]);
@@ -315,6 +316,7 @@ describe("office controls", () => {
     const edit = btn("hud-status-edit");
     edit.focus();
     edit.click();
+    expect(editProfile).toHaveBeenCalledWith(btn("hud-status-pill"));
     expect(btn("hud-status-menu").hidden).toBe(true);
     expect(changes.mock.calls).toEqual([[false], [true]]);
     locks.set("profile", false);

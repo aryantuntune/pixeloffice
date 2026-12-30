@@ -112,7 +112,7 @@ export interface HudCallbacks {
    * double-click-your-own-avatar gesture. Same handler the scene's double-click
    * calls. No-op / item hidden if the integrator does not wire it.
    */
-  onEditSelfProfile?(): void;
+  onEditSelfProfile?(opener: HTMLButtonElement): void;
   isNpcHidden?(): boolean;
   /**
    * Optional: pan the CAMERA toward the nearest elevator/portal on the current
@@ -245,7 +245,7 @@ export function createHud(parent: HTMLElement, store: Store, cb: HudCallbacks): 
     editItem.className = "hud-status-item hud-status-edit";
     editItem.textContent = "Edit profile";
     editItem.addEventListener("click", () => {
-      statusControl.choose(editItem, () => cb.onEditSelfProfile?.());
+      statusControl.choose(editItem, () => cb.onEditSelfProfile?.(statusPill));
     });
     statusMenu.appendChild(editItem);
   }

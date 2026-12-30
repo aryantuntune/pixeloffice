@@ -436,12 +436,21 @@ async function boot(
   // Open the LOCAL user's profile editor. Shared by the scene's double-click
   // gesture and the HUD status menu's "Edit profile" item so editing your
   // identity is discoverable, not solely behind the easy-to-miss double-click.
-  function openSelfProfileEditor(): void {
+  function openSelfProfileEditor(opener?: HTMLButtonElement): void {
     const self = localStore.self();
     if (!self || activeConn !== conn || store !== localStore ||
         conn.connectionState !== "online" || conn.sessionId !== self.sessionId) return;
     profileEditor.open({
       parent: hudRoot,
+      opener,
+      fallbackFocus: () => {
+        const canvas = gameRoot.querySelector("canvas");
+        if (canvas && !hudRoot.classList.contains("hud-hidden") && gameRoot.style.visibility !== "hidden") {
+          if (!canvas.hasAttribute("tabindex")) canvas.tabIndex = -1;
+          return canvas;
+        }
+        return hudRoot.querySelector<HTMLButtonElement>(".hud-toggle-btn");
+      },
       account: token && typeof welcome.accountIdEligible === "boolean" ?
         { id: welcome.self.userId, eligible: welcome.accountIdEligible } : undefined,
       current: { name: self.name, department: self.department, avatarId: self.avatarId },
@@ -456,9 +465,10 @@ async function boot(
         // Optimistic local apply; the server also broadcasts PLAYER_UPDATED.
         if (localStore.get().floor) localGame.updatePlayer(self.sessionId, draft);
       },
+      confirmLogout: () => activeConn === conn && store === localStore &&
+        (!studio.current?.dirty || confirm("Signing out discards your local map edits. Sign out anyway?")),
       onLogout: () => {
         if (activeConn !== conn || store !== localStore) return;
-        if (studio.current?.dirty && !confirm("Signing out discards your local map edits. Sign out anyway?")) return;
         disposeCallSurfaces();
         forgetLegacyHrLogin();
         studio.clear();
@@ -508,7 +518,7 @@ async function boot(
     onOpenProfile: sessionId => { if (ownsHud()) profileCard?.open(sessionId); },
     callSnapshot: calls.snapshot,
     onRoomCall: calls.room,
-    onEditSelfProfile: () => openSelfProfileEditor(),
+    onEditSelfProfile: openSelfProfileEditor,
     isNpcHidden,
     // Camera-only "Find the elevator": pan to the nearest portal on the current
     // floor. Never moves the avatar (human agency — the player walks in to ride).

@@ -49,7 +49,7 @@ export function revealFocusedControl(
   panel: HTMLElement, retained?: HTMLButtonElement, scrollport: HTMLElement = panel,
 ) {
   const target = panel.ownerDocument.activeElement;
-  if (!target?.matches("button, input, select, textarea, a[href]") ||
+  if (!target?.matches("button, input, select, textarea, a[href], details > summary") ||
       !panel.contains(scrollport) || !scrollport.contains(target) ||
       target.closest('dialog, [role="dialog"]') !== panel ||
       target.closest('[hidden], [inert], :disabled') ||

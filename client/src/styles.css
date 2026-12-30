@@ -1867,13 +1867,33 @@ body.office-route #game-root {
   to   { transform: translate(-50%, -50%) rotate(360deg); }
 }
 
-/* The account identifier appears only in the signed-in user's own editor. */
+/* The full-screen dialog owns the backdrop. Only its card scrolls. */
+.profile-overlay[open] {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  inset: 0;
+  margin: 0;
+  border: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  max-height: none;
+  color: inherit;
+  background: transparent;
+  pointer-events: auto;
+}
+.profile-overlay::backdrop { background: rgba(8,11,16,0.62); }
 .profile-overlay .login-card {
+  width: calc(100% - 32px);
+  max-width: 340px;
   max-height: calc(100vh - 24px);
   max-height: calc(100dvh - 24px);
   overflow-y: auto;
   overscroll-behavior: contain;
   scrollbar-width: thin;
+  scroll-padding-block: 6px;
 }
 
 /* WebKit paints the closed native select independently of its CSS background. */
@@ -1900,6 +1920,7 @@ body.office-route #game-root {
 .profile-overlay .profile-logout { color: #fff; box-shadow: none; }
 .profile-overlay .profile-cancel { background: #39424f; }
 .profile-overlay .profile-logout { background: #7a2f2f; }
+/* The account identifier appears only in the signed-in user's own editor. */
 .profile-account {
   font-size: 13px;
   color: var(--text);
