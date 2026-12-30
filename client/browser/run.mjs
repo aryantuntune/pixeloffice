@@ -4,6 +4,7 @@ import { once } from "node:events";
 import { writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { runBrowsers } from "./execute.mjs";
+import { checkOfficeSymbols } from "./office-symbols.mjs";
 import { checkFloorPicture } from "./picture.mjs";
 import { checkMinimap } from "./minimap.mjs";
 import { chromium, webkit } from "playwright";
@@ -15,7 +16,7 @@ import { checkOfficeUpdates } from "./office-updates.mjs";
 import { checkFurniture, checkFurnitureLayers } from "./furniture.mjs";
 import {
   checkCallBounds, checkCallDock, checkCompactOffice, checkFloor, checkInvitationChange,
-  checkMixedVideo, checkPausedChat, checkPong, checkPool, checkPreview, checkShortOffice, checkTicTacToe,
+  checkMixedVideo, checkPausedChat, checkPong, checkPool, checkPopups, checkPreview, checkShortOffice, checkTicTacToe,
 } from "./controls.mjs";
 
 const engines = new Map([["chromium", chromium], ["webkit", webkit]]);
@@ -89,8 +90,10 @@ async function run(browser, viewport, check, action) {
       : check === checkRinging ? "ringing"
       : check === checkPlayback ? (browser.browserType() === chromium ? "playback-native" : "playback-controlled")
       : check === checkPong ? "pong"
+      : check === checkPopups ? "popups"
       : check === checkFurniture ? "furniture"
       : check === checkFurnitureLayers ? "furniture-layers"
+      : check === checkOfficeSymbols ? "compact"
       : check === checkPreview ? "preview"
       : check === checkMixedVideo ? "mixed-video"
       : check === checkPool ? "pool" : check === checkTicTacToe ? "tic-tac-toe" : "floors";
@@ -129,12 +132,14 @@ try {
         [checkCallBounds, "Call bounds", [[520, 480]]],
         [checkTicTacToe, "Tic-Tac-Toe", [[560, 320], [740, 360]]],
         [checkPong, "Pong rotation", [[1280, 720]]],
+        [checkPopups, "Reaction popups", [[320, 360]]],
         [checkPreview, "Preview caption", [[304, 480], [390, 480]]],
         [checkMinimap, "Minimap recovery", [[1440, 900], [390, 844]]],
         [checkOfficeUpdates, "Office announcement scroll", [[1440, 900]]],
         [checkMixedVideo, "Mixed video group", [[390, 844], [740, 360], [1280, 720]]],
         [checkFloorPicture, "Floor picture", [[1440, 900], [390, 844]]],
         [checkPool, "Pool", [[1440, 900], [390, 844], [740, 360], [640, 360]]],
+        [checkOfficeSymbols, "Office symbols", [[1920, 1080], [390, 844]]],
       ],
     },
   );

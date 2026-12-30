@@ -50,7 +50,7 @@
 }
 .call-surfaces .profile-close { min-width: 36px; min-height: 36px; }
 .call-surfaces .profile-wave-btn { min-height: 42px; line-height: 1.3; }
-.call-surfaces .profile-call-btn:enabled {
+.call-surfaces .profile-wave-btn:enabled {
   background: linear-gradient(180deg, #2b66c6, #2459b0);
 }
 /* The waiting explanation sits between the call choices and Wave.
@@ -62,6 +62,16 @@
 }
 .call-surfaces .profile-call-btns { flex-wrap: wrap; }
 .call-surfaces .profile-call-btn { flex: 1 1 90px; }
+.profile-incoming {
+  margin-top: 10px;
+  color: #bdebd6;
+  font-size: 13px;
+  line-height: 1.4;
+}
+.call-surfaces .profile-incoming:not([hidden]) + .profile-call-btns .profile-call-btn {
+  flex-basis: 100%;
+  white-space: normal;
+}
 .profile-call-status {
   width: 100%;
   padding: 10px 6px;
