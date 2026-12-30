@@ -777,7 +777,7 @@ describe("explicit call controls", () => {
         vi.advanceTimersByTime(501);
         expect(document.activeElement).toBe(by(".profile-name"));
         expect(by(".profile-incoming").hidden).toBe(true);
-        expect(by(".profile-call-btn").textContent).toBe("🎤 Voice");
+        expect(by(".profile-call-btn").textContent).toBe("Voice");
         separate.click();
         accept.click();
         expect(sendInvite).not.toHaveBeenCalled();

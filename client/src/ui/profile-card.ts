@@ -2,7 +2,7 @@
 // Profile card. A small, dismissable card that shows a single player's identity
 // and live presence: avatar color swatch, name (+"·bot" for NPCs), department
 // chip, presence dot + label + source ("In Meeting · calendar"), current area,
-// and a "👋 Wave" button that sends the WAVE emote FROM YOU (your own emote —
+// and a "Wave to this floor" button that sends the WAVE emote FROM YOU (your own emote —
 // kept enabled even when viewing an NPC, since waving is your action).
 //
 // The card reads the latest visible roster entry on every store update.
@@ -18,6 +18,7 @@ import {
 import type { Store } from "./state";
 import type { CallSnapshot, IncomingWatch } from "../rtc/call-session";
 import { preventHeldReaction } from "./emote-bar";
+import { emoteIcon } from "./emote-icon";
 import { areaNameFor } from "../floor-display";
 
 // Avatar swatch colors — mirror the in-game palette order (AVATAR_IDS) so the
@@ -64,6 +65,20 @@ export interface ProfileCardHandle {
 
 let nextReasonId = 0;
 
+function areaPin(): SVGSVGElement {
+  const ns = "http://www.w3.org/2000/svg";
+  const icon = document.createElementNS(ns, "svg");
+  icon.classList.add("profile-area-icon");
+  icon.setAttribute("viewBox", "0 0 16 16");
+  icon.setAttribute("aria-hidden", "true");
+  icon.setAttribute("focusable", "false");
+  const pin = icon.appendChild(document.createElementNS(ns, "path"));
+  pin.setAttribute("fill", "currentColor");
+  pin.setAttribute("fill-rule", "evenodd");
+  pin.setAttribute("d", "M5 1h6v1h2v2h1v5h-1v2h-2v2H9v2H7v-2H5v-2H3V9H2V4h1V2h2zM6 4v4h4V4z");
+  return icon;
+}
+
 export function mountProfileCard(parent: HTMLElement, store: Store, cb: ProfileCardCallbacks): ProfileCardHandle {
   const card = document.createElement("div");
   card.className = "profile-card";
@@ -100,7 +115,7 @@ export function mountProfileCard(parent: HTMLElement, store: Store, cb: ProfileC
   const dot = node("span", "presence-dot", presence);
   const label = node("span", "profile-presence-label", presence);
   const area = node("div", "profile-row profile-area", card);
-  node("span", "profile-area-icon", area).textContent = "📍";
+  area.append(areaPin());
   const room = node("span", "profile-area-name", area);
   const hint = node("div", "profile-incoming", card);
   hint.setAttribute("role", "status");
@@ -206,15 +221,15 @@ export function mountProfileCard(parent: HTMLElement, store: Store, cb: ProfileC
       action(view, current.kind, current.kind === "audio" ? "Invite to voice call" : "Invite to video call");
     } else {
       if (kinds) neutral = hint;
-      action(view, "audio", kinds ? "Start separate voice call" : "🎤 Voice");
-      action(view, "video", kinds ? "Start separate video call" : "📹 Video");
+      action(view, "audio", kinds ? "Start separate voice call" : "Voice");
+      action(view, "video", kinds ? "Start separate video call" : "Video");
     }
     if (hadFocus && (document.activeElement === document.body ||
         document.activeElement === reason || document.activeElement === hint)) neutral.focus();
   }
   const wave = node("button", "profile-wave-btn", card);
   wave.type = "button";
-  wave.textContent = "👋 Wave to this floor";
+  wave.append(emoteIcon("WAVE"), "Wave to this floor");
   wave.onkeydown = preventHeldReaction;
   wave.onclick = () => {
     if (destroyed || !selected || !wave.isConnected || wave.closest("[hidden], [inert], .hud-hidden")) return;

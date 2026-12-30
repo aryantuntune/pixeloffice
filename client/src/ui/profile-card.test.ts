@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
+import { computeAccessibleName } from "dom-accessibility-api";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { PresenceState, type PlayerSnapshot, type RtcCallKind } from "@pixeloffice/shared";
+import { buildOfficeMap, PresenceState, type PlayerSnapshot, type RtcCallKind } from "@pixeloffice/shared";
 import type { CallSnapshot } from "../rtc/call-session";
 import { Store } from "./state";
 import { mountProfileCard, type ProfileCardHandle } from "./profile-card";
@@ -50,6 +51,37 @@ describe("profile calls", () => {
     trigger.blur();
     expect(enter(true)).toBe(true);
     expect(onWave).toHaveBeenCalledOnce();
+  });
+
+  it("keeps authored names intact and exposes each action once without decorative glyphs", () => {
+    const name = "Amélie 👋", room = "📍 Комната № 4";
+    store.upsertPlayer({ ...player("peer"), name });
+    profile.open("peer");
+    const area = root.querySelector<HTMLElement>(".profile-area")!;
+    expect(area.hidden).toBe(true);
+    const floor = { ...buildOfficeMap(), id: "one", index: 0, name: "Level one", portals: [] };
+    store.acceptFloor({ ...floor, areas: [{ name: room, type: "MEETING_ROOM", x: 1, y: 1, w: 3, h: 3 }] });
+    profile.render();
+    expect(root.querySelector(".profile-name")!.textContent).toBe(name);
+    expect(area.hidden).toBe(false);
+    expect(area.textContent).toBe(room);
+    const wave = root.querySelector<HTMLButtonElement>(".profile-wave-btn:not(.profile-call-btn)")!;
+    for (const owner of [area, wave]) {
+      expect(owner.querySelectorAll('svg[aria-hidden="true"][focusable="false"]')).toHaveLength(1);
+      expect(owner.querySelector("svg path")).not.toBeNull();
+    }
+    const labels = ["Voice", "Video", "Wave to this floor"];
+    const controls = [...buttons(), wave];
+    expect(controls.map(b => b.textContent)).toEqual(labels);
+    expect(controls.map(b => computeAccessibleName(b))).toEqual(labels);
+    wave.focus();
+    store.acceptFloor({ ...floor, areas: [] });
+    profile.render();
+    expect(area.textContent).toBe("Hallway");
+    expect(document.activeElement).toBe(wave);
+    expect(buttons()[0]).toBe(controls[0]);
+    expect(onWave).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
   });
 
   it("distinguishes a public floor wave from a private call and requires deliberate activation", () => {
@@ -132,7 +164,7 @@ describe("profile calls", () => {
       expect(send).not.toHaveBeenCalled();
       expect(hint().hidden).toBe(true);
       expect(document.activeElement).toBe(root.querySelector(".profile-name"));
-      expect(buttons()[0].textContent).toBe("🎤 Voice");
+      expect(buttons()[0].textContent).toBe("Voice");
       expect(observe).toHaveBeenCalledOnce();
     });
 
