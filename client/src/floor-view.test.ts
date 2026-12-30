@@ -63,21 +63,93 @@ function fixture(reducedMotion = false) {
     return call.promise;
   });
   const onSwap = vi.spyOn(store, "acceptFloor");
-  const onUnavailable = vi.fn();
+  const onPhase = vi.fn();
   const handles = { conn: {}, game: scene, store };
   const active = { ...handles };
   const view = new FloorView({
-    store, load, onUnavailable,
+    store, load, onPhase,
     isActive: () => active.conn === handles.conn && active.game === scene && active.store === store,
-    game: {
-      setFloorPending: (pending) => scene.setFloorPending(pending),
-      setActiveFloor: (read, done) => scene.apiLoadFloor(read, done),
-    },
   });
-  return { active, store, scene, camera, rebuild, loads, signals, onSwap, onUnavailable, view };
+  view.attach({
+    setFloorPending: (pending) => scene.setFloorPending(pending),
+    setActiveFloor: (read, done) => scene.apiLoadFloor(read, done),
+  });
+  return { active, store, scene, camera, rebuild, loads, signals, onSwap, onPhase, view };
 }
 
 describe("active building and scene handoff", () => {
+  it("shows only the latest room destination while the engine starts, then waits for the actual swap", async () => {
+    const store = new Store("self");
+    const office = buildDefaultBuilding();
+    const summary = { ...office, revision: 3 };
+    const [first, next] = office.floors;
+    store.welcome({
+      self: { ...player("self"), floorId: first.id }, building: summary, players: [], events: [], meeting: null,
+    });
+    const onPhase = vi.fn();
+    const load = vi.fn(async () => ({ building: office, revision: 3 }));
+    const view = new FloorView({ store, load, isActive: () => true, onPhase });
+    await view.show("welcome");
+    expect(onPhase).toHaveBeenLastCalledWith({ phase: "pending", floorName: first.name });
+    arrive(store, next.id);
+    await view.show("floor");
+    expect(onPhase).toHaveBeenLastCalledWith({ phase: "pending", floorName: next.name });
+    expect(load).not.toHaveBeenCalled();
+
+    const swap = vi.fn();
+    const pending = vi.fn();
+    view.attach({ setActiveFloor: swap, setFloorPending: pending });
+    await view.show("welcome");
+    expect(load).toHaveBeenCalledOnce();
+    expect(store.get().floor).toBeNull();
+    expect(onPhase).toHaveBeenLastCalledWith({ phase: "pending", floorName: next.name });
+    const [read, done] = swap.mock.calls[0];
+    expect(read().floor.id).toBe(next.id);
+    done(true);
+    expect(pending.mock.calls).toEqual([[true], [false]]);
+    expect(onPhase).toHaveBeenLastCalledWith({ phase: "accepted" });
+    expect(store.get().floor?.id).toBe(next.id);
+    done(false);
+    expect(onPhase.mock.calls.filter(([s]) => s.phase === "accepted")).toHaveLength(1);
+  });
+
+  it("opens a legacy map only on game readiness and ignores a retired boot", async () => {
+    const store = new Store("self");
+    store.welcome({ self: { ...player("self"), floorId: undefined }, players: [], events: [], meeting: null });
+    const onPhase = vi.fn();
+    const load = vi.fn();
+    const game = { setActiveFloor: vi.fn(), setFloorPending: vi.fn() };
+    const view = new FloorView({ store, load, isActive: () => true, onPhase });
+    await view.show("welcome");
+    expect(onPhase.mock.calls).toEqual([[{ phase: "pending" }]]);
+    view.attach(game);
+    expect(onPhase).toHaveBeenLastCalledWith({ phase: "accepted" });
+    expect(load).not.toHaveBeenCalled();
+    expect(game.setActiveFloor).not.toHaveBeenCalled();
+
+    const late = new FloorView({ store, load, isActive: () => true, onPhase });
+    await late.show("welcome");
+    late.dispose();
+    late.attach(game);
+    expect(onPhase).toHaveBeenLastCalledWith({ phase: "pending" });
+    expect(load).not.toHaveBeenCalled();
+  });
+
+  it("uses a generic pending message when the room cannot uniquely name the floor", async () => {
+    const { store, onPhase, view, loads } = fixture(true);
+    const office = buildDefaultBuilding();
+    const floor = { id: "floor-2", name: "South", index: 2 };
+    store.welcome({
+      self: player("self"), players: [], events: [], meeting: null,
+      building: { id: office.id, name: "New", floors: [floor, { ...floor, name: "North" }] },
+    });
+    const request = view.show("welcome");
+    expect(onPhase).toHaveBeenLastCalledWith({ phase: "pending" });
+    loads[0].reject(new Error("offline"));
+    await request;
+    expect(onPhase).toHaveBeenLastCalledWith({ phase: "unavailable", retry: true });
+  });
+
   it("discards interactions pressed before or during a floor handoff", () => {
     const { scene } = fixture();
     const resetKeys = vi.fn(), clear = vi.fn();
@@ -184,7 +256,7 @@ describe("active building and scene handoff", () => {
   });
 
   it.each(["stale first", "newest first", "stale failure"])("orders overlapping publications, %s", async (order) => {
-    const { view, loads, signals, onSwap, rebuild, onUnavailable } = fixture(true);
+    const { view, loads, signals, onSwap, rebuild, onPhase } = fixture(true);
     const a = view.show("publication");
     const b = view.show("publication");
     expect(signals[0].aborted).toBe(true);
@@ -195,7 +267,7 @@ describe("active building and scene handoff", () => {
     if (order === "stale failure") loads[0].reject(new Error("late"));
     else loads[0].resolve(building("old"));
     await a;
-    expect(onUnavailable).not.toHaveBeenCalledWith(true);
+    expect(onPhase).not.toHaveBeenCalledWith(expect.objectContaining({ phase: "unavailable" }));
     // Even after A finishes, another request for this floor must reuse B.
     const same = view.show("floor");
     expect(loads).toHaveLength(2);
@@ -256,12 +328,12 @@ describe("active building and scene handoff", () => {
   });
 
   it("drops a failed load from an inactive session before showing its retry control", async () => {
-    const { active, view, loads, onUnavailable } = fixture();
+    const { active, view, loads, onPhase } = fixture();
     const update = view.show("publication");
     active.conn = {};
     loads[0].reject(new Error("late"));
     await update;
-    expect(onUnavailable).not.toHaveBeenCalledWith(true);
+    expect(onPhase).not.toHaveBeenCalledWith(expect.objectContaining({ phase: "unavailable" }));
   });
 
   it("finishes the current fade immediately with the latest frame before a later switch", async () => {
@@ -332,7 +404,7 @@ describe("active building and scene handoff", () => {
   });
 
   it.each(["replacement", "disposal"] as const)("fences a retained fade callback after %s", async reason => {
-    const { view, camera, scene, loads, rebuild, store, onSwap } = fixture();
+    const { view, camera, scene, loads, rebuild, store, onSwap, onPhase } = fixture();
     const welcome = view.show("welcome");
     loads[0].resolve(building("Old"));
     await welcome;
@@ -347,6 +419,7 @@ describe("active building and scene handoff", () => {
     scene.apiSetReducedMotion(true);
     stale();
     expect(onSwap).toHaveBeenCalledTimes(reason === "replacement" ? 1 : 0);
+    expect(onPhase.mock.calls.filter(([state]) => state.phase === "accepted")).toHaveLength(reason === "replacement" ? 1 : 0);
     expect(store.get().floor?.id).toBe(reason === "replacement" ? "ground" : undefined);
     expect(camera.fadeIn).not.toHaveBeenCalled();
   });
@@ -372,20 +445,20 @@ describe("active building and scene handoff", () => {
   });
 
   it("drops the callback when fade-out fails to start", async () => {
-    const { view, scene, camera, loads, onUnavailable, rebuild } = fixture();
+    const { view, scene, camera, loads, onPhase, rebuild } = fixture();
     camera.fadeOut.mockImplementationOnce(() => { throw new Error("camera unavailable"); });
     const welcome = view.show("welcome");
     loads[0].resolve(building("HQ"));
     await welcome;
     expect(camera.listenerCount("black")).toBe(0);
-    expect(onUnavailable).toHaveBeenLastCalledWith(true);
+    expect(onPhase).toHaveBeenLastCalledWith({ phase: "unavailable", retry: true });
     scene.apiSetReducedMotion(true);
     expect(rebuild).not.toHaveBeenCalled();
     expect(scene["floorPending"]).toBe(true);
   });
 
   it("keeps failed instant completion locked until a successful retry", async () => {
-    const { view, camera, scene, loads, rebuild, store, onSwap, onUnavailable } = fixture();
+    const { view, camera, scene, loads, rebuild, store, onSwap, onPhase } = fixture();
     rebuild.mockImplementationOnce(() => { throw new Error("missing texture"); });
     const welcome = view.show("welcome");
     loads[0].resolve(building("Broken"));
@@ -394,7 +467,7 @@ describe("active building and scene handoff", () => {
     scene.apiSetReducedMotion(true);
     expect(store.get().floor).toBeNull();
     expect(scene["floorPending"]).toBe(true);
-    expect(onUnavailable).toHaveBeenLastCalledWith(true);
+    expect(onPhase).toHaveBeenLastCalledWith({ phase: "unavailable", retry: true });
     const retry = view.show("retry");
     stale();
     expect(onSwap).not.toHaveBeenCalled();
@@ -439,11 +512,11 @@ describe("active building and scene handoff", () => {
   });
 
   it("never substitutes another floor and allows retry after a failure", async () => {
-    const { view, loads, rebuild, scene, onUnavailable, camera } = fixture(true);
+    const { view, loads, rebuild, scene, onPhase, camera } = fixture(true);
     const missing = view.show("welcome");
     loads[0].resolve({ ...building("other"), floors: [building("other").floors[0]] });
     await missing;
-    expect(onUnavailable).toHaveBeenLastCalledWith(true);
+    expect(onPhase).toHaveBeenLastCalledWith({ phase: "unavailable", retry: true });
     const failed = view.show("retry");
     loads[1].reject(new Error("offline"));
     await failed;
@@ -455,11 +528,11 @@ describe("active building and scene handoff", () => {
     expect(rebuild).toHaveBeenCalledTimes(1);
     expect(camera.fadeOut).not.toHaveBeenCalled();
     expect(scene["floorPending"]).toBe(false);
-    expect(onUnavailable).toHaveBeenLastCalledWith(false);
+    expect(onPhase).toHaveBeenLastCalledWith({ phase: "accepted" });
   });
 
   it.each([true, false])("publishes geometry only after a successful rebuild, then invalidates on disconnect (reduced %s)", async reduced => {
-    const { store, view, scene, rebuild, camera, loads, onUnavailable } = fixture(reduced);
+    const { store, view, scene, rebuild, camera, loads, onPhase } = fixture(reduced);
     const load = async (reason: "welcome" | "retry", name: string) => {
       const pending = view.show(reason);
       loads.at(-1)!.resolve(building(name));
@@ -476,7 +549,7 @@ describe("active building and scene handoff", () => {
     expect(during).toEqual([null, null, true]);
     expect(store.get()).toMatchObject({ floor: null, selfArea: null, interactPrompt: null });
     expect(scene["floorPending"]).toBe(true);
-    expect(onUnavailable).toHaveBeenLastCalledWith(true);
+    expect(onPhase).toHaveBeenLastCalledWith({ phase: "unavailable", retry: true });
     await load("retry", "fixed");
     expect(store.get().floor?.name).toBe("fixed");
     expect(scene["floorPending"]).toBe(false);
@@ -516,18 +589,18 @@ describe("active building and scene handoff", () => {
   });
 
   it("does not guess a modern floor or accept an invalid self tile", async () => {
-    const { view, store, loads, scene, rebuild, onUnavailable } = fixture(true);
+    const { view, store, loads, scene, rebuild, onPhase } = fixture(true);
     store.upsertPlayer({ ...player("self"), floorId: undefined });
     await view.show("welcome");
     expect(loads).toHaveLength(0);
-    expect(onUnavailable).toHaveBeenLastCalledWith(true);
+    expect(onPhase).toHaveBeenLastCalledWith({ phase: "unavailable", retry: true });
     store.upsertPlayer({ ...player("self"), x: -1 });
     const next = view.show("retry");
     loads[0].resolve(building("HQ"));
     await next;
     expect(scene["floorPending"]).toBe(true);
     expect(rebuild).not.toHaveBeenCalled();
-    expect(onUnavailable).toHaveBeenLastCalledWith(true);
+    expect(onPhase).toHaveBeenLastCalledWith({ phase: "unavailable", retry: true });
   });
 
   it("cancels a departing player's Locate and rejects camera actions during a handoff", () => {
@@ -578,7 +651,7 @@ describe("versioned floor handoff", () => {
   });
 
   it("rejects another boot's geometry even when plan, revision and floor match, then accepts a matched retry", async () => {
-    const { store, view, loads, rebuild, onUnavailable, camera } = fixture();
+    const { store, view, loads, rebuild, onPhase, camera } = fixture();
     admitted(store, storeA);
     const different = structuredClone(office);
     const row = different.floors[2].solid[14];
@@ -587,7 +660,7 @@ describe("versioned floor handoff", () => {
       const pending = view.show("welcome");
       loads.at(-1)!.resolve(different, 1, id);
       await pending;
-      expect(onUnavailable).toHaveBeenLastCalledWith(true);
+      expect(onPhase).toHaveBeenLastCalledWith({ phase: "unavailable", retry: true });
       expect(localStep(store, move)).toBeNull();
       expect(rebuild).not.toHaveBeenCalled();
     }
@@ -597,23 +670,23 @@ describe("versioned floor handoff", () => {
     camera.emit("black");
     expect(rebuild).toHaveBeenCalledTimes(1);
     expect(store.get().floor?.solid[14][13]).toBe(office.floors[2].solid[14][13]);
-    expect(onUnavailable).toHaveBeenLastCalledWith(false);
+    expect(onPhase).toHaveBeenLastCalledWith({ phase: "accepted" });
   });
 
   it("rejects a malformed binding and refuses to upgrade a draft-only session via HTTP", async () => {
     for (const id of [undefined, "bad"]) {
-      const { store, view, loads, onUnavailable, rebuild } = fixture();
+      const { store, view, loads, onPhase, rebuild } = fixture();
       if (id) admitted(store, id); else welcome(store);
       const pending = view.show("welcome");
       loads[0].resolve(office, 1, id ?? storeB);
       await pending;
-      expect(onUnavailable).toHaveBeenLastCalledWith(true);
+      expect(onPhase).toHaveBeenLastCalledWith({ phase: "unavailable", retry: true });
       expect(rebuild).not.toHaveBeenCalled();
     }
   });
 
   it("requires the admitted floor even if the HTTP document contains a matching ID", async () => {
-    const { store, view, loads, onUnavailable, rebuild } = fixture();
+    const { store, view, loads, onPhase, rebuild } = fixture();
     store.welcome({
       building: { ...overview(1), storeId: storeA, floors: [] },
       self: player("self"), players: [], events: [], meeting: null,
@@ -621,12 +694,12 @@ describe("versioned floor handoff", () => {
     const pending = view.show("welcome");
     loads[0].resolve(office, 1, storeA);
     await pending;
-    expect(onUnavailable).toHaveBeenLastCalledWith(true);
+    expect(onPhase).toHaveBeenLastCalledWith({ phase: "unavailable", retry: true });
     expect(rebuild).not.toHaveBeenCalled();
   });
 
   it("locks an accepted map on an incompatible update until an authoritative baseline", async () => {
-    const { store, view, loads, scene, rebuild, onUnavailable } = fixture(true);
+    const { store, view, loads, scene, rebuild, onPhase } = fixture(true);
     admitted(store, storeA);
     const enter = view.show("welcome");
     loads[0].resolve(office, 1, storeA);
@@ -647,7 +720,7 @@ describe("versioned floor handoff", () => {
     arrive(store, "floor-2");
     for (const reason of ["floor", "retry", "welcome"] as const) await view.show(reason);
     expect(scene["floorPending"]).toBe(true);
-    expect(onUnavailable).toHaveBeenLastCalledWith(true);
+    expect(onPhase).toHaveBeenLastCalledWith({ phase: "unavailable", retry: false });
     expect(loads).toHaveLength(1);
     expect(rebuild).toHaveBeenCalledOnce();
     expect(receivePublication(store, same)).toBe(false);
@@ -662,11 +735,11 @@ describe("versioned floor handoff", () => {
     await next;
     expect(rebuild).toHaveBeenCalledTimes(2);
     expect(localStep(store, move)?.layoutRevision).toBe(2);
-    expect(onUnavailable).toHaveBeenLastCalledWith(false);
+    expect(onPhase).toHaveBeenLastCalledWith({ phase: "accepted" });
   });
 
   it.each(["fetch", "fade"])("retires the old %s even if it finishes after a foreign room baseline", async stage => {
-    const { store, view, loads, signals, camera, rebuild, onUnavailable } = fixture();
+    const { store, view, loads, signals, camera, rebuild, onPhase } = fixture();
     admitted(store, storeA);
     const original = view.show("welcome");
     if (stage === "fade") { loads[0].resolve(office, 1, storeA); await original; }
@@ -679,7 +752,7 @@ describe("versioned floor handoff", () => {
     await original;
     camera.emit("black");
     expect(rebuild).not.toHaveBeenCalled();
-    expect(onUnavailable).toHaveBeenLastCalledWith(true);
+    expect(onPhase).toHaveBeenLastCalledWith({ phase: "unavailable", retry: false });
     expect(localStep(store, move)).toBeNull();
     admitted(store, storeB);
     expect(store.requiresBaseline).toBe(false);
@@ -760,19 +833,19 @@ describe("versioned floor handoff", () => {
 
   it.each([["other", 3], [office.id, 2], [office.id, 4], [office.id, undefined], [office.id, "3"]] as const)(
     "pauses through a mismatched active read (%s, %s) and accepts only the exact retry", async (id, revision) => {
-      const { store, view, loads, rebuild, scene, onUnavailable } = fixture(true);
+      const { store, view, loads, rebuild, scene, onPhase } = fixture(true);
       welcome(store, 3);
       const first = view.show("welcome");
       loads[0].resolve({ ...office, id }, revision as number);
       await first;
       expect(store.get().floor).toBeNull();
       expect(scene["floorPending"]).toBe(true);
-      expect(onUnavailable).toHaveBeenLastCalledWith(true);
+      expect(onPhase).toHaveBeenLastCalledWith({ phase: "unavailable", retry: true });
       expect(rebuild).not.toHaveBeenCalled();
       const retry = view.show("retry");
       loads[1].resolve(office, 3);
       await retry;
-      expect(onUnavailable).toHaveBeenLastCalledWith(false);
+      expect(onPhase).toHaveBeenLastCalledWith({ phase: "accepted" });
       expect(scene["floorPending"]).toBe(false);
       expect(rebuild).toHaveBeenCalledOnce();
       expect(rebuild.mock.calls[0][0]).toBe(store.get().floor);
@@ -861,7 +934,7 @@ describe("versioned floor handoff", () => {
   });
 
   it("keeps the map unavailable when only HTTP knows the revision, including on retry", async () => {
-    const { store, view, loads, rebuild, scene, onUnavailable } = fixture(true);
+    const { store, view, loads, rebuild, scene, onPhase } = fixture(true);
     // The intermediate release included the right plan ID and floors in
     // WELCOME, but only /active carried a revision. A newer HTTP server
     // paired with a lagging room looks exactly the same.
@@ -874,7 +947,7 @@ describe("versioned floor handoff", () => {
       loads.at(-1)!.resolve(office, 3);
       await request;
       expect(store.get().building?.revision).toBeUndefined();
-      expect(onUnavailable).toHaveBeenLastCalledWith(true);
+      expect(onPhase).toHaveBeenLastCalledWith({ phase: "unavailable", retry: true });
       expect(store.get().floor).toBeNull();
       expect(localStep(store, move)).toBeNull();
       expect(scene["floorPending"]).toBe(true);

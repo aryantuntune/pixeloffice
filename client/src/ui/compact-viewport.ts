@@ -6,6 +6,8 @@ import { measureControlReveal } from "./control-visibility";
 
 interface CompactOptions {
   resizeGame(): void;
+  /** The map's live status shares its reserved rectangle outside the canvas. */
+  mapReadiness?: HTMLElement;
   onInputLock(locked: boolean): void;
   /** Tight play area only, independent of overlay locks and warning dismissal. */
   onTightChange?(tight: boolean): void;
@@ -109,6 +111,8 @@ export function setPausedViewport(hud: HTMLElement, view: VisualViewport | null)
 export function mountCompactViewport(hud: HTMLElement, game: HTMLElement, options: CompactOptions) {
   let destroyed = false, frame = 0, tight = false, locked = false;
   let applied: PlayRect | null = null;
+  const layers = options.mapReadiness ? [game, options.mapReadiness] : [game];
+  const plaque = options.mapReadiness?.querySelector<HTMLElement>(".map-plaque") ?? null;
   const chat = hud.querySelector<HTMLInputElement>(".hud-chat-input");
   const chatHint = chat?.placeholder ?? "";
   const rows = mountRowScroll(hud);
@@ -179,14 +183,19 @@ export function mountCompactViewport(hud: HTMLElement, game: HTMLElement, option
     if (!r) {
       if (!applied) return;
       applied = null;
-      game.classList.remove("compact-play");
-      playProperties.forEach(name => game.style.removeProperty(name));
+      for (const el of layers) {
+        el.classList.remove("compact-play");
+        playProperties.forEach(name => el.style.removeProperty(name));
+      }
     } else {
       if (applied && r.left === applied.left && r.right === applied.right &&
           r.top === applied.top && r.bottom === applied.bottom) return;
       applied = r;
-      game.classList.add("compact-play");
-      [r.left, r.top, rectWidth(r), rectHeight(r)].forEach((n,i) => property(game,playProperties[i],n));
+      const bounds = [r.left, r.top, rectWidth(r), rectHeight(r)];
+      for (const el of layers) {
+        el.classList.add("compact-play");
+        bounds.forEach((n,i) => property(el,playProperties[i],n));
+      }
     }
     options.resizeGame();
   }
@@ -356,9 +365,12 @@ export function mountCompactViewport(hud: HTMLElement, game: HTMLElement, option
   function fitUpdates(region: PlayRect, safe: PlayRect | null, hidden: boolean, desktop = false) {
     // Transient notices share the measured play area. They never resize the
     // camera or cover a primary control. No extra geometry reads on movement.
-    const obstacles = hud.querySelector(".toast-stack.has-announcement")
+    const announcement = hud.querySelector(".toast-stack.has-announcement");
+    const obstacles = announcement
       ? Array.from(hud.querySelectorAll<HTMLElement>(announcementObstacles)).map(renderedRect).filter((r): r is PlayRect => !!r)
       : [];
+    const map = announcement && renderedRect(plaque);
+    if (map) obstacles.push(map);
     if (desktop) {
       // Removing and reapplying fitted properties on each measurement
       // restarts transitions on the observed stack, even at rest.
@@ -768,6 +780,7 @@ export function mountCompactViewport(hud: HTMLElement, game: HTMLElement, option
     }
   }
   resize.observe(hud);
+  if (plaque) resize.observe(plaque);
   observeControls();
   const viewport = window.visualViewport;
   function changeViewport() { lock(); schedule(); }

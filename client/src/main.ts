@@ -91,6 +91,7 @@ import { mountSettings, type SettingsHandle } from "./ui/settings";
 import { mountOnboarding, type OnboardingHandle } from "./ui/onboarding";
 import { OfficeInputLocks } from "./input-locks";
 import { mountCompactViewport } from "./ui/compact-viewport";
+import { mountMapReadiness } from "./ui/map-readiness";
 import { createMapStudio } from "./ui/map-studio";
 import { StudioSession } from "./studio/session";
 import { exportFeedback } from "./studio/map-download";
@@ -186,18 +187,7 @@ let callPanel: CallPanelHandle | null = null;
 let whiteboard: WhiteboardHandle | null = null;
 
 let floorView: FloorView | null = null;
-const retryMap = document.createElement("button");
-retryMap.type = "button";
-retryMap.className = "map-retry";
-retryMap.textContent = "Map unavailable. Retry loading";
-retryMap.hidden = true;
-retryMap.addEventListener("click", () => void floorView?.show("retry"));
-const waitingMap = document.createElement("div");
-waitingMap.className = "map-retry map-waiting";
-waitingMap.setAttribute("role", "status");
-waitingMap.hidden = true;
-waitingMap.textContent = "Map paused. Waiting for an updated office map.";
-hudRoot.append(retryMap, waitingMap);
+let mapReadiness: ReturnType<typeof mountMapReadiness> | null = null;
 
 const inputLocks = new OfficeInputLocks();
 const chat = mountOfficeChat(hudRoot, focused => inputLocks.set("chat", focused));
@@ -345,7 +335,6 @@ async function boot(
 
   localStore.welcome(welcome);
   const initial = localStore.get().floor;
-  gameRoot.style.visibility = initial ? "" : "hidden";
 
   // Bind the inbox before Phaser boots so early private rings reach this session.
   // A delayed teardown must never send media or Leave on a replacement socket.
@@ -392,6 +381,22 @@ async function boot(
 
   const ownsHud = () => activeConn === conn && store === localStore &&
     conn.connectionState === "online" && conn.sessionId === welcome.self.sessionId;
+  const readiness = mapReadiness = mountMapReadiness(gameRoot, hudRoot, () => void view.show("retry"));
+  let renderer: OfficeGameHandle | null = null;
+  const view: FloorView = floorView = new FloorView({
+    store: localStore,
+    isActive: () => ownsHud() && floorView === view && game === renderer,
+    load: (signal) => fetchBuilding(serverHttpBase(), token ?? null, signal),
+    onPhase: state => {
+      gameRoot.style.visibility = state.phase === "accepted" ? "" : "hidden";
+      readiness.render(state);
+      onboarding?.fit();
+    },
+  });
+  void view.show("welcome");
+  // The room has accepted this session. Keep the HUD inert until the scene
+  // exists, but let the map report its own readiness during engine startup.
+  login.hide();
   // Boot the Phaser game (it owns/controls the local avatar).
   const localGame: OfficeGameHandle = await createOfficeGame({
     parent: gameRoot,
@@ -435,7 +440,7 @@ async function boot(
     localGame.destroy();
     return;
   }
-  game = localGame;
+  game = renderer = localGame;
   inputLocks.attach(localGame);
 
   // Open the LOCAL user's profile editor. Shared by the scene's double-click
@@ -534,10 +539,8 @@ async function boot(
   });
 
   const localHud = hud;
-  storeUnsubscribe = localStore.subscribe(state => {
+  storeUnsubscribe = localStore.subscribe(() => {
     renderFollowChip();
-    const visibility = state.floor ? "" : "hidden";
-    if (gameRoot.style.visibility !== visibility) gameRoot.style.visibility = visibility;
     localHud.render();
     minimap?.render();
     profileCard?.render();
@@ -641,22 +644,11 @@ async function boot(
     onLocate: locate,
     isNpcHidden,
   });
-  floorView = new FloorView({
-    store: localStore,
-    game: localGame,
-    isActive: () => activeConn === conn && game === localGame && store === localStore,
-    load: (signal) => fetchBuilding(serverHttpBase(), token ?? null, signal),
-    onUnavailable: (failed) => {
-      retryMap.hidden = !failed || localStore.requiresBaseline;
-      waitingMap.hidden = !failed || !localStore.requiresBaseline;
-    },
-  });
-  // A legacy single-floor server provides neither field nor a geometry route.
-  if (!localStore.get().floor) void floorView.show("welcome");
-
+  view.attach(localGame);
+  if (!localStore.get().floor) void view.show("welcome");
 
   if (!onboarding) {
-    onboarding = mountOnboarding(hudRoot);
+    onboarding = mountOnboarding(hudRoot, () => !!game && !!store?.get().floor);
   }
   enableStudio(room =>
     createMapStudio(hudRoot, {
@@ -666,6 +658,7 @@ async function boot(
     }),
   );
   compactViewport = mountCompactViewport(hudRoot, gameRoot, {
+    mapReadiness: readiness.root,
     resizeGame: () => localGame.refreshViewport(),
     onInputLock: open => inputLocks.set("compactHud", open),
     onTightChange: localHud.setStationPaused,
@@ -680,7 +673,6 @@ async function boot(
 
   floorSync.connected(selfId, token ? welcome.self.userId : undefined, networkCheck(serverHttpBase(), token));
 
-  login.hide();
   hudRoot.inert = false;
 
 }
@@ -897,7 +889,8 @@ function teardownSession(): void {
   profileSaves.clear();
   floorView?.dispose();
   floorView = null;
-  retryMap.hidden = waitingMap.hidden = true;
+  mapReadiness?.destroy();
+  mapReadiness = null;
   storeUnsubscribe?.();
   storeUnsubscribe = null;
   integrationWidgets.dispose();
