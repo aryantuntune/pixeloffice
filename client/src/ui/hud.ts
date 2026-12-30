@@ -20,7 +20,6 @@ import {
   PresenceState,
   type PlayerSnapshot,
   type SetStatusPayload,
-  type SocialEvent,
   type RtcCallKind,
   type RoomCallS2C,
 } from "@pixeloffice/shared";
@@ -29,7 +28,7 @@ import { areaNameFor, loungeAt } from "../floor-display";
 import { puzzleAction } from "./puzzle-action";
 import { eventDisplay } from "./event-display";
 import { deviceTimeLabels, isClockTime } from "./device-time";
-import type { Store, UiState } from "./state";
+import type { EventCard, Store, UiState } from "./state";
 import { mountGameOverlay, type GameOverlayHandle } from "./games";
 
 /** Roster grouping order requested by the contract. */
@@ -938,7 +937,10 @@ export function createHud(parent: HTMLElement, store: Store, cb: HudCallbacks): 
     if (!events.size && focused === jumpToEvents) rosterTitle.focus();
     jumpToEvents.hidden = !events.size;
     jumpToEvents.textContent = events.size === 1 ? "1 event" : `${events.size} events`;
-    const sorted = [...events.values()].sort((a, b) => a.startTime - b.startTime);
+    const sorted = [...events.values()].sort((a, b) => {
+      if ("leaveOnly" in a) return "leaveOnly" in b ? 0 : -1;
+      return "leaveOnly" in b ? 1 : a.startTime - b.startTime;
+    });
     if (sorted.length) emptyEvents.remove();
     else eventsBody.append(emptyEvents);
     sorted.forEach((event, index) => {
@@ -959,15 +961,16 @@ export function createHud(parent: HTMLElement, store: Store, cb: HudCallbacks): 
     }
   }
 
-  function renderEventCard(ev: SocialEvent, selfId: string, floor: string) {
+  function renderEventCard(ev: EventCard, selfId: string, floor: string) {
     const card = document.createElement("div");
     card.className = "event-card";
-    card.dataset.type = ev.type;
+    if (!("leaveOnly" in ev)) card.dataset.type = ev.type;
     const head = document.createElement("div");
     head.className = "event-head";
     const emoji = document.createElement("span");
     emoji.className = "event-emoji";
-    emoji.textContent = eventDisplay(ev.type)?.icon ?? "🎉";
+    emoji.textContent = "leaveOnly" in ev ? "✓" : eventDisplay(ev.type)?.icon ?? "🎉";
+    emoji.setAttribute("aria-hidden", "true");
     const titleEl = document.createElement("span");
     titleEl.className = "event-title";
     titleEl.textContent = ev.title;
@@ -980,6 +983,7 @@ export function createHud(parent: HTMLElement, store: Store, cb: HudCallbacks): 
     const fill = document.createElement("i");
     progress.appendChild(fill);
     function updateTime() {
+      if ("leaveOnly" in ev) return;
       const total = ev.endTime - ev.startTime;
       const text = `${ev.areaName} · ${timeLeftLabel(ev.endTime)} · ${ev.participantIds.length} joined`;
       if (meta.textContent !== text) meta.textContent = text;
@@ -989,7 +993,7 @@ export function createHud(parent: HTMLElement, store: Store, cb: HudCallbacks): 
     }
     updateTime();
 
-    const joined = ev.participantIds.includes(selfId);
+    const joined = "leaveOnly" in ev || ev.participantIds.includes(selfId);
     const btn = document.createElement("button");
     btn.type = "button";
     btn.className = joined ? "event-btn leave" : "event-btn join";
@@ -1002,12 +1006,17 @@ export function createHud(parent: HTMLElement, store: Store, cb: HudCallbacks): 
       else cb.onJoinEvent(ev.id);
     });
 
-    card.append(head, meta, progress, btn);
-    function refresh(next: SocialEvent, currentFloor: string) {
+    card.append(head, meta);
+    if ("leaveOnly" in ev) meta.textContent = "You’re still joined.";
+    else card.append(progress);
+    card.append(btn);
+    function refresh(next: EventCard, currentFloor: string) {
       if (floor !== currentFloor) return false;
       if (ev === next) return true;
-      if (ev.areaName !== next.areaName || ev.type !== next.type || ev.startTime !== next.startTime ||
-          joined !== next.participantIds.includes(selfId)) return false;
+      if ("leaveOnly" in ev || "leaveOnly" in next) {
+        if (!("leaveOnly" in ev && "leaveOnly" in next)) return false;
+      } else if (ev.areaName !== next.areaName || ev.type !== next.type || ev.startTime !== next.startTime ||
+                 joined !== next.participantIds.includes(selfId)) return false;
       if (ev.title !== next.title) {
         titleEl.textContent = next.title;
         btn.setAttribute("aria-label", btn.textContent + " " + next.title);

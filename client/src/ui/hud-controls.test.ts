@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { buildDefaultBuilding, PresenceState, type PlayerSnapshot } from "@pixeloffice/shared";
+import { buildDefaultBuilding, PresenceState, type PlayerSnapshot, type SocialEvent } from "@pixeloffice/shared";
 import { createHud } from "./hud";
 import { mountOfficeChat } from "./office-chat";
 import { OfficeInputLocks } from "../input-locks";
@@ -116,10 +116,11 @@ describe("Team focus across roster changes", () => {
   });
 
   function joining(top: number, growth = 34) {
-    store.upsertEvent({
+    const event: SocialEvent = {
       id: "event", title: "Coffee", type: "COFFEE_BREAK", areaName: "Coffee Area",
       startTime: 1, endTime: 60_000, participantIds: [],
-    });
+    };
+    store.upsertEvent(event);
     hud.render();
     const join = btn("event-btn"), panel = btn("hud-sidebar");
     Object.defineProperties(panel, {
@@ -139,7 +140,7 @@ describe("Team focus across roster changes", () => {
       store.setPresence("peer", PresenceState.FOCUS, "MANUAL");
       hud.render();
     };
-    return { panel, join, bounds, regroup };
+    return { panel, join, bounds, regroup, event };
   }
 
   it.each([
@@ -240,8 +241,8 @@ describe("Team focus across roster changes", () => {
   });
 
   it("does not scroll to a replacement decision", () => {
-    const { panel, join, regroup } = joining(90);
-    store.upsertEvent({ ...store.get().events.get("event")!, participantIds: [self.sessionId] });
+    const { panel, join, regroup, event } = joining(90);
+    store.upsertEvent({ ...event, participantIds: [self.sessionId] });
     regroup();
     expect(join.isConnected).toBe(false);
     expect(document.activeElement).toBe(btn("hud-events").querySelector("h2"));
@@ -713,6 +714,50 @@ describe("office controls", () => {
     store.removeEvent("gather");
     hud.render();
     expect(document.activeElement).toBe(btn("hud-status-pill"));
+  });
+
+  it("renders a private Leave without stale offer details, duplicates or a reusable old control", () => {
+    const joined = { id: "break", title: "Coffee <team>" };
+    const offer = { ...joined, type: "COFFEE_BREAK" as const, participantIds: ["self", "peer"],
+      areaName: "Coffee Area", startTime: 1, endTime: 100_000 };
+    store.upsertEvent(offer);
+    hud.render();
+    const old = btn("event-btn");
+    old.focus();
+    const away = { selfFloorId: "away", dir: self.dir, x: 3, y: 4, players: [], events: [], joinedEvents: [joined] };
+    store.changeFloor(away);
+    hud.render();
+    old.click();
+    expect(document.activeElement).toBe(btn("hud-events").querySelector("h2"));
+    expect(btn("event-btn").getAttribute("aria-label")).toBe("Leave Coffee <team>");
+    expect(btn("event-title").textContent).toBe(joined.title);
+    expect(btn("event-meta").textContent).toBe("You’re still joined.");
+    expect(parent.querySelector(".event-progress, .event-btn.join, .event-title team")).toBeNull();
+    expect(btn("hud-events-jump").textContent).toBe("1 event");
+    const leave = btn("event-btn");
+    leave.focus();
+    store.setJoinedEvents({ sessionId: "self", joinedEvents: [joined, { id: "later", title: "Tea" }] });
+    hud.render();
+    expect(document.activeElement).toBe(leave);
+    expect(btn("hud-events-jump").textContent).toBe("2 events");
+    expect(callbacks.onLeaveEvent).not.toHaveBeenCalled();
+    leave.click();
+    expect(callbacks.onLeaveEvent).toHaveBeenCalledWith(joined.id);
+    store.setJoinedEvents({ sessionId: "self", joinedEvents: [] });
+    hud.render();
+    leave.click();
+    expect(callbacks.onLeaveEvent).toHaveBeenCalledOnce();
+    expect(callbacks.onJoinEvent).not.toHaveBeenCalled();
+    expect(btn("hud-sidebar-toggle")).toBe(document.activeElement);
+    store.changeFloor(away);
+    hud.render();
+    const privateLeave = btn("event-btn");
+    store.changeFloor({ ...away, selfFloorId: office.id, events: [offer] });
+    hud.render();
+    expect(parent.querySelectorAll(".event-card")).toHaveLength(1);
+    expect(btn("event-meta").textContent).toContain("2 joined");
+    privateLeave.click();
+    expect(callbacks.onLeaveEvent).toHaveBeenCalledOnce();
   });
 
   it("keeps the active event reachable when another starts earlier or expires", () => {

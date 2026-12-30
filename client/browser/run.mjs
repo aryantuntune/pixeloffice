@@ -15,6 +15,7 @@ import { checkProfileFocus } from "./profile-focus.mjs";
 import { build } from "vite";
 import { checkCompactWords } from "./compact-words.mjs";
 import { checkOfficeUpdates } from "./office-updates.mjs";
+import { checkJoinedEvents } from "./joined-events.mjs";
 import { checkFurniture, checkFurnitureLayers } from "./furniture.mjs";
 import { checkDirectory } from "./directory.mjs";
 import {
@@ -101,6 +102,7 @@ async function run(browser, viewport, check, action) {
       : check === checkPong ? "pong"
       : check === checkDirectory ? "directory"
       : check === checkPopups ? "popups"
+      : check === checkJoinedEvents ? "joined-events"
       : check === checkFurniture ? "furniture"
       : check === checkFurnitureLayers ? "furniture-layers"
       : check === checkOfficeSymbols ? "compact"
@@ -136,6 +138,7 @@ try {
         [checkCompactOffice, "Meeting invitation", [[300, 240], [360, 200], [280, 210], [320, 186], [280, 180], [320, 216], [320, 266]]],
         [checkShortOffice, "Scroll office controls", [[320, 160], [320, 144], [320, 113], [260, 144], [280, 160]]],
         [checkCompactWords, "Status words", [[259, 180]]],
+        [checkJoinedEvents, "Leave after changing floors", [[390, 844], [740, 360], [1280, 720]]],
         [checkFloor, "Add floor", [[1440, 900], [390, 844]]],
         [checkFloor, "New office", [[1440, 900], [390, 844]]],
         [checkFurnitureLayers, "Furniture layers", [[1440, 900], [390, 844]]],

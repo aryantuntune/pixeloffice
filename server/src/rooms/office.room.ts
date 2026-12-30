@@ -38,6 +38,7 @@ import {
   type EmoteBroadcastPayload,
   type EmotePayload,
   type JoinEventPayload,
+  type JoinedEventsPayload,
   type JoinGamePayload,
   type GameInputPayload,
   type JoinMeetingPayload,
@@ -242,8 +243,8 @@ export class OfficeRoom extends Room {
   private onMeetingStarted?: (e: { sessionId: string; meeting: MeetingInfo }) => void;
   private onMeetingEnded?: (e: MeetingEndedPayload & { sessionId: string }) => void;
   private onEventCreated?: (event: SocialEvent) => void;
-  private onEventUpdated?: (event: SocialEvent) => void;
-  private onEventEnded?: (eventId: string) => void;
+  private onEventUpdated?: (event: SocialEvent, changedSessionId: string) => void;
+  private onEventEnded?: (eventId: string, formerMembers: readonly string[]) => void;
 
   onCreate(): void {
     if (!container.layouts.admitting || !container.admissionAllowed()) throw this.unavailableJoin();
@@ -375,7 +376,7 @@ export class OfficeRoom extends Room {
     return {
       selfFloorId, x: self.x, y: self.y, dir: self.dir,
       players: this.othersOnFloor(self.sessionId, selfFloorId),
-      events: this.activeEventsOnFloor(selfFloorId, now),
+      ...this.eventSnapshot(self.sessionId, selfFloorId, now),
     };
   }
 
@@ -495,20 +496,22 @@ export class OfficeRoom extends Room {
     };
     events.on("created", this.onEventCreated);
 
-    this.onEventUpdated = (event: SocialEvent) => {
+    this.onEventUpdated = (event, changedSessionId) => {
       const floorId = this.floorForEvent(event);
-      if (!floorId) return;
-      this.broadcastToFloor(floorId, S2C.EVENT_UPDATED, { event });
+      if (floorId) this.broadcastToFloor(floorId, S2C.EVENT_UPDATED, { event });
+      this.refreshJoinedEvents(changedSessionId, Date.now(), floorId);
     };
     events.on("updated", this.onEventUpdated);
 
-    this.onEventEnded = (eventId: string) => {
+    this.onEventEnded = (eventId, formerMembers) => {
       const floorId = this.eventFloor.get(eventId);
       this.eventFloor.delete(eventId);
       if (floorId) this.broadcastToFloor(floorId, S2C.EVENT_ENDED, { eventId });
+      const now = Date.now();
+      for (const id of formerMembers) this.refreshJoinedEvents(id, now, floorId);
       // Presence recomputes on the next tick once participants are gone; force
       // an immediate resolve so leaving an event reflects instantly.
-      container.presence.tick(Date.now());
+      container.presence.tick(now);
     };
     events.on("ended", this.onEventEnded);
   }
@@ -749,7 +752,7 @@ export class OfficeRoom extends Room {
       ...(canManageOffice && !publicationStoreId && draftStoreId && { draftStoreId }),
       accountIdEligible: this.sessionUser.get(id)?.accountIdEligible,
       players: this.othersOnFloor(id, floorId),
-      events: this.activeEventsOnFloor(floorId, at),
+      ...this.eventSnapshot(id, floorId, at),
       meeting: container.presence.welcomeMeeting(id, at),
       building: this.buildingSummary(),
     };
@@ -1262,10 +1265,11 @@ export class OfficeRoom extends Room {
     const eventId = payload?.eventId;
     if (typeof eventId !== "string") return;
 
-    container.presence.activity(client.sessionId, Date.now());
-    container.events.leave(eventId, client.sessionId);
+    if (!container.events.leave(eventId, client.sessionId)) return;
+    const now = Date.now();
+    container.presence.activity(client.sessionId, now);
     // Recompute presence now that the player has left the event.
-    container.presence.tick(Date.now());
+    container.presence.tick(now);
   }
 
   private handleJoinMeeting(client: Client, payload: JoinMeetingPayload): void {
@@ -1392,25 +1396,43 @@ export class OfficeRoom extends Room {
     return out;
   }
 
-  /** Active social events scoped to a floor (admin events default to ground). */
+  private eventSnapshot(sessionId: string, floorId: string, now: number) {
+    return container.events.snapshotFor(sessionId, now, event => this.floorForEvent(event) === floorId);
+  }
+
+  /** A local update already carries the new membership. Only the affected
+   * member away from the offer needs a separate, private replacement. */
+  private refreshJoinedEvents(sessionId: string, now: number, offerFloor?: string): void {
+    const client = this.welcomedHuman(sessionId);
+    const floor = client && this.floorIdOfClient(client);
+    if (!floor || floor === offerFloor) return;
+    const { joinedEvents = [] } = this.eventSnapshot(sessionId, floor, now);
+    const payload: JoinedEventsPayload = { sessionId, joinedEvents };
+    this.deliver(client, S2C.JOINED_EVENTS, payload);
+  }
+
   /** Reconcile the invitations visible to connected clients as well as the
    * routing used by future joins. This never moves a player or adds a member. */
   private refreshEventFloors(now: number): void {
     const previous = new Map(this.eventFloor);
+    const affected = new Set<string>();
     this.eventFloor.clear();
     for (const event of container.events.activeEvents(now)) {
       const floorId = this.floorForEvent(event);
       const old = previous.get(event.id);
       if (old === floorId) {
         previous.delete(event.id);
-      } else if (floorId) {
-        this.broadcastToFloor(floorId, S2C.EVENT_CREATED, { event });
+      } else {
+        for (const id of event.participantIds) affected.add(id);
+        if (floorId) this.broadcastToFloor(floorId, S2C.EVENT_CREATED, { event });
       }
     }
     // Also retire invitations that expired before the normal sweep.
     for (const [eventId, old] of previous) {
       this.broadcastToFloor(old, S2C.EVENT_ENDED, { eventId });
     }
+    // Withdrawing a floor offer does not end a participant's membership.
+    for (const id of affected) this.refreshJoinedEvents(id, now);
   }
 
   private floorForEvent(event: SocialEvent): string | undefined {

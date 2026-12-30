@@ -26,6 +26,7 @@ import {
   type EventCreatedPayload,
   type EventEndedPayload,
   type EventUpdatedPayload,
+  type JoinedEventsPayload,
   type MeetingEndedPayload,
   type MeetingSeatPayload,
   type MeetingStartedPayload,
@@ -759,6 +760,9 @@ function registerBridge(conn: Connection): void {
     if (!ownsUpdates()) return;
     toasts.clearActionResults(eventId);
     store?.removeEvent(eventId);
+  });
+  conn.on<JoinedEventsPayload>(S2C.JOINED_EVENTS, payload => {
+    store?.setJoinedEvents(payload);
   });
 
   conn.on<MeetingStartedPayload>(S2C.MEETING_STARTED, ({ meeting }) => {

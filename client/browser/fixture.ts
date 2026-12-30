@@ -1,5 +1,5 @@
 import {
-  buildDefaultBuilding, parseBuildingDraft, PRESENCE_META, PresenceState, serializeBuilding, type ActiveGame, type BuildingJSON, type PoolBall,
+  buildDefaultBuilding, parseBuildingDraft, PRESENCE_META, PresenceState, serializeBuilding, type ActiveGame, type BuildingJSON, type JoinedEvent, type PoolBall,
 } from "@pixeloffice/shared";
 import "../src/styles.css";
 import "../src/atelier.css";
@@ -443,7 +443,7 @@ function pausedChat() {
   return () => ({ sends, reloads, copies });
 }
 
-function compactOfficeFixture() {
+function compactOfficeFixture(mode: "invitation" | "joined-events" = "invitation") {
   document.body.className = "office-route";
   const game = document.createElement("div"), root = document.createElement("div");
   game.id = "game-root";
@@ -460,9 +460,10 @@ function compactOfficeFixture() {
   });
   store.acceptFloor(floor);
   let actions = 0, locked = false;
+  const leaves: string[] = [];
   const count = () => { actions++; };
   const updates = location.hash === "#updates" ? new Toasts(root) : null;
-  if (!updates) {
+  if (!updates && mode === "invitation") {
     // Keep Tools available throughout both passes. The ordinary toast
     // expires after six seconds, which would change the tab order mid-test.
     const notices = document.createElement("div");
@@ -477,7 +478,8 @@ function compactOfficeFixture() {
   chat.welcome({}, null);
   chat.ready(() => { count(); return false; });
   const hud = createHud(root, store, {
-    onJoinMeeting: count, onLeaveMeeting: count, onJoinEvent: count, onLeaveEvent: count,
+    onJoinMeeting: count, onLeaveMeeting: count, onJoinEvent: count,
+    onLeaveEvent(id) { count(); leaves.push(id); },
     onSetStatus: count, onGameInput: count, onLeaveGame: count,
   });
   mountEmoteBar(chat.bar, {
@@ -511,6 +513,22 @@ function compactOfficeFixture() {
     onInvitationPriority: defer => map.deferForInvitation(defer),
     onSettled: () => { fits++; hud.fitMenus(); settings.fitPopup(); },
   });
+  if (mode === "joined-events") {
+    const away = building.floors.find(f => f.index === 1)!;
+    const players = ["Sam", "Alex"].map(name => ({
+      ...store.self()!, name, sessionId: name, userId: name, floorId: away.id,
+    }));
+    store.setPresence("self", PresenceState.BREAK, "EVENT");
+    store.changeFloor({
+      selfFloorId: away.id, x: 1, y: 1, dir: "down", players, events: [],
+      joinedEvents: [{ id: "coffee", title: "Fresh coffee" }, { id: "tea", title: "Tea with design" }],
+    });
+    Object.assign(window, {
+      showDestination: (ready: boolean) => ready ? store.acceptFloor(away) : store.invalidateFloor(),
+      replaceMembership: (joinedEvents: JoinedEvent[]) => store.setJoinedEvents({ sessionId: "self", joinedEvents }),
+    });
+    return () => ({ actions, leaves });
+  }
   const showInvitation = (kind: "none" | "short" | "both") => store.setMeeting(kind === "none" ? null : {
     id: kind, startTime: 1, endTime: 2, participantIds: [], roomName: "Studio",
     title: kind === "short" ? "Studio review" : "Planning the next workshop with all engineering teams",
@@ -541,6 +559,7 @@ function compactOfficeFixture() {
 const result = location.hash === "#pool" ? showGame(pool())
   : location.hash === "#call-bounds" ? callBounds()
   : location.hash.startsWith("#playback-") ? playbackFixture(location.hash === "#playback-native")
+  : location.hash === "#joined-events" ? compactOfficeFixture("joined-events")
   : location.hash === "#furniture" ? furniture()
   : location.hash === "#furniture-layers" ? furnitureLayers()
   : location.hash === "#call-dock" ? callDock()

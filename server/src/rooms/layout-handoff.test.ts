@@ -162,6 +162,37 @@ describe("publication with real office rooms", () => {
     }
   });
 
+  it("publishes a fresh private membership baseline and observes a Leave during the next handoff", async () => {
+    const room = create();
+    const member = await join(room, "member");
+    const home = await join(room, "home");
+    const event = container.events.createEvent("COFFEE_BREAK", "Test", 1, Date.now());
+    room["handleJoinEvent"](member.client, { eventId: event.id });
+    const lift = plan.floors[2].portals[0];
+    Object.assign(member.snap, { x: lift.x - 1, y: lift.y });
+    room["handleMove"](member.client, { x: lift.x, y: lift.y, dir: "right", moving: true });
+    expect(member.snap.floorId).toBe(lift.toFloorId);
+    plan.name = "Updated";
+    await layouts.publish(await draft());
+    expect(member.updates()[0].floor?.joinedEvents).toEqual([{ id: event.id, title: event.title }]);
+    expect(member.updates()[0].floor?.events).toEqual([]);
+    expect(home.updates()[0].floor).not.toHaveProperty("joinedEvents");
+    expect(home.updates()[0].floor?.events).toEqual([event]);
+    plan.name = "Updated again";
+    const action = await draft();
+    const delay = store.delay();
+    const publication = layouts.publish(action);
+    await delay.entered;
+    try {
+      room["handleLeaveEvent"](member.client, { eventId: event.id });
+      expect(member.send).toHaveBeenCalledWith(S2C.JOINED_EVENTS, { sessionId: "member", joinedEvents: [] });
+    } finally { delay.finish(); }
+    await publication;
+    expect(member.updates()[1].floor).not.toHaveProperty("joinedEvents");
+    expect(member.updates()[1].floor?.events).toEqual([]);
+    expect(event.participantIds).toEqual([]);
+  });
+
   it("advertises the draft-only manager binding without making the floor publishable", async () => {
     const { welcome } = await join(create(), "live");
     expect(welcome.building.storeId).toBe(layouts.publicationStoreId);

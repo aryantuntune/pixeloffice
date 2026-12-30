@@ -3,6 +3,7 @@ import { onFloor, type DisplayFloor } from "../floor-display";
 import { markers, minimapCollapsed, minimapFrame, minimapPreference, minimapWall, nearestMarker, type Marker, type MinimapFrame } from "../minimap-view";
 import type { Store } from "./state";
 import { hudRows } from "./hud-rows";
+import { retainLeaveFocus } from "./team-focus";
 
 const COLLAPSE_KEY = "pixeloffice.minimap.collapsed";
 
@@ -204,9 +205,11 @@ export function mountMinimap(parent: HTMLElement, store: Store, cb: MinimapCallb
     const floor = store.get().floor;
     if (current !== floor || !frame) {
       // Even a new layout for the same floor ID retires all old hit targets.
+      const restore = !current && floor ? retainLeaveFocus(parent) : undefined;
       invalidate();
       current = floor;
       layout();
+      restore?.();
     }
     schedule();
   }

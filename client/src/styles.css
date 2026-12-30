@@ -406,6 +406,9 @@ body.office-route #game-root {
   display: flex;
   flex-direction: column;
   max-height: calc(100% - var(--team-top, 64px) - var(--team-bottom, 264px));
+  /* A reduced-motion transition can otherwise leave WebKit measuring
+     the previous height when Map reclaims space after a lift. */
+  transition-property: none;
   overflow-y: auto;
   overscroll-behavior: contain;
   pointer-events: auto;
@@ -751,6 +754,11 @@ body.office-route #game-root {
   gap: 7px;
   font-size: 13px;
   font-weight: 700;
+}
+
+.event-title {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .event-meta {
