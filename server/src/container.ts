@@ -24,6 +24,7 @@ import { OpenIdCompanyProvider } from "./auth/company/openid-provider";
 import { CompanySignIn } from "./auth/company/sign-in.service";
 import { buildAuthConfig, type AuthConfig } from "./auth/auth-config";
 import { JwtAuthProvider } from "./auth/jwt-auth.provider";
+import { Profiles } from "./profiles/profile.service";
 import {
   InMemoryUserRepository,
   type UserRepository,
@@ -184,7 +185,8 @@ const usersProxy: UserRepository = {
   get supportsIndependentIdentities() { return container.users.supportsIndependentIdentities; },
   beginSignIn: () => container.users.beginSignIn(),
   saveIdentity: (u, address) => container.users.saveIdentity(u, address),
-  save: (u) => container.users.save(u),
+  getOrInitialize: defaults => container.users.getOrInitialize(defaults),
+  save: (u, changes) => container.users.save(u, changes),
   invitationAddresses: (ids) => container.users.invitationAddresses(ids),
   findById: (id) => container.users.findById(id),
   all: () => container.users.all(),
@@ -266,6 +268,7 @@ const scheduler: MeetingScheduler = new OfficeMeetingScheduler({
 });
 
 export const container = {
+  profiles: new Profiles(usersProxy),
   scheduler,
   meetingRooms,
   mockCalendar,

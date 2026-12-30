@@ -28,13 +28,15 @@ export class FloorAccess {
   readonly before: FloorNavigation;
   private readonly required: TilePos[];
 
-  constructor(plan: BuildingJSON, private readonly floor: Floor, movingDesk?: number) {
+  constructor(plan: BuildingJSON, private readonly floor: Floor, moving?: number | "spawn") {
     this.before = new FloorNavigation(floor);
     this.required = [
-      ...floor.desks.flatMap((d, index) => index === movingDesk ? [] : [{ x: d.seatX, y: d.seatY }]),
+      ...floor.desks.flatMap((d, index) => index === moving ? [] : [{ x: d.seatX, y: d.seatY }]),
       ...Object.values(floor.anchors).flat(),
       ...linksTo(plan, floor).map(({ portal: p }) => ({ x: p.toX, y: p.toY })),
-      floor.spawn,
+      // Only the old arrival is retired. A seat, spot or landing at the same
+      // coordinate was added independently and must still be reachable.
+      ...(moving === "spawn" ? [] : [floor.spawn]),
     ].filter(p => this.before.canStand(p.x, p.y));
   }
 

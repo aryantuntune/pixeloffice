@@ -422,7 +422,7 @@ export function createLogin(opts: LoginOptions): LoginHandle {
     },
     join(profile, verifiedHrSession) {
       joiningOffice = true;
-      if (!standalone) persistLoginProfile(profile, !!profile.token);
+      if (!standalone && !profile.token) persistLoginProfile(profile, false);
       if (standalone && verifiedHrSession) opts.onSubmit(profile, true);
       else opts.onSubmit(profile);
     },

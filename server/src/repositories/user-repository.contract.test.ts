@@ -39,6 +39,26 @@ export function runUserRepositoryContract(
       expect(await repo.findById("nope")).toBeNull();
     });
 
+    contract("initializes once and reads the winning profile without replacing saved edits or contact", async repo => {
+      const first = await repo.getOrInitialize(userA);
+      expect(first).toEqual(userA);
+      first.name = "Local mutation";
+      const email = "current@example.invalid";
+      await repo.saveIdentity(userA, { revision: await repo.beginSignIn(), email });
+      const saved = await repo.save({ ...userA, name: "Edited", department: "HR", avatarId: "slate" });
+      const stale = { ...userA, email: "old@example.invalid" };
+      expect(await repo.getOrInitialize(stale)).toEqual({ ...saved, email });
+      expect(await repo.all()).toEqual([{ ...saved, email }]);
+    });
+
+    contract("updates only supplied fields when one tab has stale display defaults", async repo => {
+      await repo.getOrInitialize(userA);
+      await repo.save({ ...userA, name: "New name" }, { name: "New name" });
+      const edited = await repo.save({ ...userA, department: "Design" }, { department: "Design" });
+      expect(edited).toEqual({ ...userA, name: "New name", department: "Design" });
+      expect(await repo.findById(userA.id)).toEqual(edited);
+    });
+
     contract("saves and reads a user back by id", async repo => {
       const saved = await repo.save(userA);
       expect(saved).toEqual(userA);

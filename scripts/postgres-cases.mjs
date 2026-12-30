@@ -274,6 +274,8 @@ export const repositoryFile = "src/repositories/user-repository.contract.test.ts
 const repositoryTests = [
   group(["UserRepository contract: PostgresUserRepository"], [
     "returns null for an unknown id",
+    "initializes once and reads the winning profile without replacing saved edits or contact",
+    "updates only supplied fields when one tab has stale display defaults",
     "saves and reads a user back by id",
     "save returns a copy, not the caller's object (no aliasing)",
     "upserts: saving the same id updates fields instead of duplicating",

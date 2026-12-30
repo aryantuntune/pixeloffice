@@ -23,13 +23,12 @@ import {
   C2S, OFFICE_SESSION_EXPIRED_CLOSE_CODE, OFFICE_UPDATE_REQUIRED_JOIN_CODE,
   EMOTES,
   S2C,
-  AVATAR_IDS,
   DEPARTMENTS,
   portalAt,
   PresenceState, changeForWire, playerForWire,
-  type AvatarId,
   type Department,
   type UpdateProfilePayload,
+  type ProfileSaveResultPayload,
   type PlayerUpdatedPayload,
   type ChatBroadcastPayload,
   type ChatPayload,
@@ -97,6 +96,8 @@ import type { TableChange } from "../games/paired-tables";
 import type { CallEffect, CallSession } from "../calls/call.service";
 import type { PoolUpdate } from "../games/pool/pool-matches";
 import type { AuthenticatedUser } from "../auth/auth-provider";
+import { profileChanges } from "../profiles/profile.service";
+import type { DisplayProfile } from "../repositories/user.repository";
 import { diagnostic } from "../logging/logger";
 import { container } from "../container";
 import { TokenBucket } from "../http/rate-limit";
@@ -111,7 +112,6 @@ import type { FloorConsent } from "../location/floor-sync.service";
 
 const TICK_MS = 3000;
 const MAX_CHAT = 140;
-const MAX_NAME = 24;
 const VALID_STATUSES = new Set(["AVAILABLE", "FOCUS", "BREAK", "AWAY"]);
 
 // Per-session message rate limits (token buckets). The websocket message path
@@ -616,12 +616,7 @@ export class OfficeRoom extends Room {
       this.checkDeadline(identity);
       this.checkAdmission(options);
       try {
-        await container.users.save({
-          id: identity.userId,
-          name: identity.name,
-          department: identity.department,
-          avatarId: identity.avatarId,
-        });
+        identity = await container.profiles.enter(identity);
       } catch {
         throw this.unavailableJoin();
       }
@@ -917,7 +912,7 @@ export class OfficeRoom extends Room {
       this.handleLeaveMeeting(client, payload?.meetingId),
     );
     this.authorizedMessage(C2S.UPDATE_PROFILE, (client, payload: UpdateProfilePayload) =>
-      this.handleUpdateProfile(client, payload),
+      void this.handleUpdateProfile(client, payload),
     );
     this.authorizedMessage(C2S.SET_LOCATION_SYNC, (client, payload: SetLocationSyncPayload) =>
       this.handleSetLocationSync(client, payload),
@@ -1099,69 +1094,55 @@ export class OfficeRoom extends Room {
     container.presence.tick(Date.now());
   }
 
-  private async saveProfile(snap: PlayerSnapshot): Promise<void> {
+  private async handleUpdateProfile(client: Client, payload: UpdateProfilePayload): Promise<void> {
+    if (!this.allow(this.actionBuckets, client)) return;
+    const id = client.sessionId;
+    const snap = this.players.get(id);
+    const owner = this.sessionUser.get(id);
+    if (!snap || snap.isNpc || !owner || owner.userId !== snap.userId) return;
+
+    const requestId = payload?.requestId;
+    const reply = (status: ProfileSaveResultPayload["status"]) => {
+      if (requestId !== undefined && Number.isSafeInteger(requestId) && requestId > 0) {
+        if (this.welcomedHuman(id) === client && this.players.get(id) === snap) {
+          this.deliver(client, S2C.PROFILE_SAVE_RESULT, { requestId, status });
+        }
+      }
+    };
+    const changes = profileChanges(payload);
+    if (!Object.keys(changes).length) return reply("failed");
+    const current = { id: owner.userId, name: snap.name, department: snap.department, avatarId: snap.avatarId };
+    const saving = container.profiles.edit(current, changes);
+
+    // Dev identities are per connection. Their local preference stays usable
+    // even if the optional repository is unavailable.
+    if (owner.anonymousDev) {
+      this.applyProfile(snap, { ...current, ...changes });
+      reply("guest");
+      void saving.catch(() => diagnostic("profile.write_failed"));
+      return;
+    }
+
     try {
-      await container.users.save({
-        id: snap.userId,
-        name: snap.name,
-        department: snap.department,
-        avatarId: snap.avatarId,
-      });
+      const display = await saving;
+      if (this.welcomedHuman(id) !== client || this.players.get(id) !== snap) return;
+      this.applyProfile(snap, display);
+      reply(container.database ? "saved" : "memory");
     } catch {
       diagnostic("profile.write_failed");
+      reply("failed");
     }
   }
 
-  /**
-   * Apply a self-profile edit (name / department / avatar): update the snapshot,
-   * persist it, and broadcast PLAYER_UPDATED. Never moves the avatar.
-   */
-  private handleUpdateProfile(client: Client, payload: UpdateProfilePayload): void {
-    if (!this.allow(this.actionBuckets, client)) return;
-    const snap = this.players.get(client.sessionId);
-    if (!snap || snap.isNpc) return; // NPCs never edit profiles
-
-    const previousName = snap.name;
-    let changed = false;
-    if (typeof payload?.name === "string") {
-      const name = payload.name.trim().slice(0, MAX_NAME);
-      if (name.length > 0 && name !== snap.name) {
-        snap.name = name;
-        changed = true;
-      }
-    }
-    if (
-      typeof payload?.department === "string" &&
-      (DEPARTMENTS as readonly string[]).includes(payload.department) &&
-      payload.department !== snap.department
-    ) {
-      snap.department = payload.department as Department;
-      changed = true;
-    }
-    if (
-      typeof payload?.avatarId === "string" &&
-      (AVATAR_IDS as readonly string[]).includes(payload.avatarId) &&
-      payload.avatarId !== snap.avatarId
-    ) {
-      snap.avatarId = payload.avatarId as AvatarId;
-      changed = true;
-    }
-    if (!changed) return;
-
-    // Persist to the user record (best-effort) so the edit survives sessions.
-    void this.saveProfile(snap);
-
-    const updated: PlayerUpdatedPayload = {
-      sessionId: client.sessionId,
-      name: snap.name,
-      department: snap.department,
-      avatarId: snap.avatarId,
-    };
-    // Floor-scoped: only co-located players render this avatar.
-    this.broadcastToFloor(snap.floorId ?? this.groundFloorId, S2C.PLAYER_UPDATED, updated);
-    if (previousName !== snap.name && this.welcomedHuman(client.sessionId) === client) {
-      this.refreshRoomNames(client.sessionId);
-    }
+  private applyProfile(snap: PlayerSnapshot, display: DisplayProfile): void {
+    const { sessionId, floorId } = snap;
+    const { name, department, avatarId } = display;
+    if (snap.name === name && snap.department === department && snap.avatarId === avatarId) return;
+    const renamed = snap.name !== name;
+    Object.assign(snap, { name, department, avatarId });
+    const updated: PlayerUpdatedPayload = { sessionId, name, department, avatarId };
+    this.broadcastToFloor(floorId ?? this.groundFloorId, S2C.PLAYER_UPDATED, updated);
+    if (renamed && this.welcomedHuman(sessionId)) this.refreshRoomNames(sessionId);
   }
 
   // Only a live socket may grant or withdraw its own consent. The HTTP
