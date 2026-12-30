@@ -517,7 +517,7 @@ function buildUpperFloor(spec: UpperFloorSpec): Floor {
   // --- Central open desk cluster (a few department desks) ------------------
   // Place a 2-row desk grid in the middle, each a 2x1 desk + walkable seat below.
   const deptArea: Area = {
-    name: `${spec.name} Floor`,
+    name: "Central desks",
     type: "DEPARTMENT",
     department: DEPTS[0],
     x: 16,
