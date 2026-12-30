@@ -180,21 +180,68 @@ it("selects the exact desk and seat, keeps Delete outside the coordinate form an
   expect(studio.dirty).toBe(false);
 });
 
-async function separateElevator() {
-  const imported = structuredClone(plan);
-  const ground = imported.floors.find(f => f.name === "Ground Floor")!;
-  const art = ground.furniture.find(piece => piece.kind === "elevator")!;
-  // A valid file can have a standalone nonsolid sprite next to its portal.
-  art.x = 23;
+async function importGround(imported: typeof plan) {
   const file = part<HTMLInputElement>("file");
   const text = JSON.stringify(imported);
   Object.defineProperty(file, "files", { value: [{ size: text.length, text: async () => text }] });
   file.dispatchEvent(new Event("change"));
   await vi.waitFor(() => expect(part("state").textContent).toBe("Imported copy"));
   const floor = part<HTMLSelectElement>("floor");
-  floor.value = ground.id;
+  floor.value = imported.floors[0].id;
   floor.dispatchEvent(new Event("change"));
-  const inventory = part<HTMLSelectElement>("items");
+  return part<HTMLSelectElement>("items");
+}
+
+it("resets only the selected saved caption, preserves focus and restores the exact import on Undo", async () => {
+  const imported = structuredClone(plan);
+  imported.floors[0].portals[0].label = "Elevator ↑ Floor 1";
+  imported.floors[1].name = "Engineering";
+  imported.floors[1].portals[0].label = "Return to the lobby";
+  const inventory = await importGround(imported);
+  const select = () => {
+    inventory.selectedIndex = Array.from(inventory.options).findIndex(o => o.text.startsWith("Elevator ↑"));
+    inventory.dispatchEvent(new Event("change"));
+  };
+  const reset = () => Array.from(part("inspector").querySelectorAll("button"))
+    .find(b => b.textContent === "Use destination name");
+  select();
+  expect(part("inspector").textContent).toContain("To Engineering at 19, 27");
+  expect(inventory.selectedOptions[0].text).toBe("Elevator ↑ Floor 1 · 24, 18");
+  const stale = reset()!;
+  const edit = vi.spyOn(StudioDocument.prototype, "apply");
+  tool("preview").click();
+  stale.click();
+  expect(find("#ms-hint").textContent).toContain("Up · Elevator ↑ Engineering (“Elevator ↑ Floor 1”)");
+  tool("preview").click();
+  select();
+  stale.click();
+  expect(edit).not.toHaveBeenCalled();
+  const current = reset()!;
+  current.focus();
+  current.click();
+  expect(edit).toHaveBeenCalledOnce();
+  expect(reset()).toBeUndefined();
+  expect(inventory.selectedOptions[0].text).toBe("Elevator ↑ Engineering · 24, 18");
+  expect(document.activeElement).toBe(inventory);
+  const owner = edit.mock.contexts[0] as StudioDocument;
+  const changed = structuredClone(imported);
+  delete changed.floors[0].portals[0].label;
+  expect(owner.plan).toEqual(changed);
+  expect(owner.dirty).toBe(true);
+  tool("undo").click();
+  expect(JSON.parse(owner.export())).toEqual(imported);
+  expect(owner.dirty).toBe(false);
+  tool("redo").click();
+  expect(owner.plan).toEqual(changed);
+  expect(fetch).not.toHaveBeenCalled();
+});
+
+async function separateElevator() {
+  const imported = structuredClone(plan);
+  const art = imported.floors[0].furniture.find(piece => piece.kind === "elevator")!;
+  // A valid file can have a standalone nonsolid sprite next to its portal.
+  art.x = 23;
+  const inventory = await importGround(imported);
   inventory.selectedIndex = Array.from(inventory.options).findIndex(o => o.text === "Elevator · 23, 18");
   inventory.dispatchEvent(new Event("change"));
   part("drawer").click();

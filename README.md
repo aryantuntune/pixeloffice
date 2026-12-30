@@ -85,6 +85,10 @@ Everything below is **built and working today** in the zero-config dev experienc
   meeting), `MANUAL` (you picked it), `EVENT` (you joined a coffee break), `AUTO`
   (idle timeout), or `SYSTEM` (default). Presence is resolved by a pure engine on the
   server and pushed to clients; the UI only displays it.
+- **Map symbols.** A calendar beside a name means In Meeting, headphones
+  mean Focus, a cup means Break and a crescent means Away. Team shows the
+  status in words. Badges and the four quick reactions use built-in pixel
+  art, so the map and buttons work without an emoji font.
 - **Status selector.** The top-bar pill opens a dropdown: Available / Focus / Break /
   Away. Picking **Available** clears any manual override and lets automatic rules take
   over again.
@@ -95,8 +99,19 @@ Everything below is **built and working today** in the zero-config dev experienc
 
 ### Social & communication
 
-- **Chat & emotes.** Send a short message that pops as a speech bubble over your
-  avatar; trigger quick **emotes** from the emote bar.
+- **Chat & reactions.** Send a short message that pops as a speech bubble over
+  your avatar. While exploring, use the buttons by Chat or press **1** for Wave,
+  **2** for Thumbs up, **3** for Coffee or **4** for Heart. Each press sends once
+  to your floor. **Wave to this floor** on a profile has the same audience.
+  Your bubble appears on confirmation. Colleagues also see a message in Office
+  updates.
+- **Desktop popups for greetings and reactions** are off by default. Turn them
+  on in Settings or allow just incoming calls. Browser permission is shared
+  with call alerts. Turning reactions off keeps the in-office feedback and
+  leaves call alerts alone. A saved Off applies across open tabs for this
+  site in the same browser profile. A saved On applies to new tabs and
+  reloads. In a tab that was already off, turn it on explicitly. If the
+  browser blocks saving, the choice lasts only in this tab until reload.
 - **Profiles.** Choose ⓘ on a Team row for a live profile. It follows the person's
   current room and closes when they leave the visible roster. Double-click your own
   avatar or use the status menu to edit your display name, department and color
@@ -186,8 +201,12 @@ Everything below is **built and working today** in the zero-config dev experienc
   before a restart. Drafts and previews leave the live office unchanged.
 - **Admin console.** The **Admin** button opens a dialog for administrators and local development to create events,
   schedule meetings, send broadcasts, and view the live roster.
-- **Auto-reconnect.** If the server restarts, the client shows a "Reconnecting…"
-  banner and re-joins automatically with your identity — no refresh needed.
+- **Connection recovery.** After an unexpected drop the office tries to
+  reconnect with the same identity. If a join takes 20 seconds, you can keep
+  waiting for that attempt or choose **Reload page**. The office won't start a
+  second join while the first is pending. Copy any unsent chat and download
+  unsaved map edits before reloading. Waiting keeps local work in the tab.
+  After you reconnect, press Enter to send your draft.
 
 ---
 
@@ -557,21 +576,24 @@ npm run test:browser -- webkit           # WebKit
 npm run test:browser -- chromium webkit  # both
 ```
 
-To request the optional **browser-checks** CI job, include
-`<!-- pixeloffice-browser-checks -->` in the description of a same-repository PR
-into `nabh/improvements`. GitHub Actions matches this marker anywhere in
-the description and ignores letter case. Include it when opening the PR, or before a later
-source update or reopening. Editing the description or adding images alone
-does not start a run. Branch pushes do not run the browser job.
+On every push to `nabh/improvements`, **browser-checks** runs Chromium and
+WebKit on the resulting commit and tree. A push containing several commits
+tests its tip. Each push pays the queue, installation and execution cost of
+an additional Ubuntu job. The browser job has a 15-minute execution limit.
+Other branch pushes skip it.
 
-Open the PR's CI run and link the **browser-checks** job in the review.
-Compare its merge commit and tree with the current candidate. The Ubuntu
-job logs installation and execution times, browser versions, each named
-viewport check, and planned, executed, passed and failed counts per engine.
-Look for both `SUMMARY PASS chromium` and `SUMMARY PASS webkit` on that tree.
-A skipped job supplies no browser evidence. Missing coverage, a browser
-failure or any failed case exits nonzero. The job has a 15-minute limit.
-Keep screenshots and independent behavior review separate from this result.
+For pre-merge evidence include `<!-- pixeloffice-browser-checks -->` in the
+description of a same-repository PR into `nabh/improvements`. GitHub Actions
+matches the marker anywhere in the description and ignores letter case.
+Include it when opening the PR, or before a source update or reopening.
+Editing the description or attaching images alone does not start a run.
+
+Open the workflow run and check the **browser-checks** summary. Compare the
+tested commit and tree with the PR candidate or resulting push. The logs
+show install and execution times, engine versions and named viewport cases.
+Look for both `SUMMARY PASS chromium` and `SUMMARY PASS webkit`. A cancelled,
+skipped or incomplete job supplies no passing browser evidence. Keep screenshots
+and independent behavior review separate from this result.
 
 The runner builds a small in-memory Vite fixture and serves it on an ephemeral
 loopback port. It uses the compact office, Floor Manager, Tic-Tac-Toe, Pong
@@ -603,12 +625,29 @@ preserves the editable plan, selection and history. Undo and Redo while a
 PNG is encoding must discard the late result. Closing the context removes
 the test downloads. The fixture never saves or publishes a draft.
 
+The reaction popup check opens Settings in two tabs in the same disposable
+browser context. It checks saved Off, a deliberate On in an existing tab
+and clearing site storage. Each simulated wave still produces one bubble
+and one in-office message. A fake notification interface counts attempts.
+No browser permission or desktop notification is requested from the OS.
+The Office symbols check exercises the same four reaction buttons at
+1920×1080 and 390×844. It checks their names, keyboard and pointer
+activation, artwork and forced colors. The client type check also covers
+the TypeScript browser fixtures.
+
 The one-to-one video check uses synthetic tiles without media. It checks
 the **You** caption beside a long remote name through short picture strips,
 hover, fallback, hiding and restoring the preview. When a line cannot fit,
 the same caption can move beside the title. If the title also needs that
 space, the caption stays in the picture and may be clipped. Changing text
 spacing tests both transitions while the dock stays the same size.
+
+**Playback retry** checks two independent players, one hidden for voice
+and one visible for video. Chromium uses generated silence and a blank
+canvas. The check requires a native autoplay refusal followed by advancing
+playback after Enter or a double click. WebKit uses controlled play promises.
+Both check that focus returns to the dock or stays on Mute when moved there.
+The fixture never connects to a call or requests a microphone or camera.
 
 The call layout check uses inert buttons and the real positioning code. It checks
 the Leave outline, all three buttons and a separate drag on the resize
@@ -625,6 +664,12 @@ controls with a short invitation open. It expands and collapses Map, checking
 the full picture for other controls, room for a complete Chat row, the focus
 gap beside the launchers and the unsent selection. It never joins a meeting
 or opens an external link.
+
+The paused chat check keeps the original field in the shared HUD row while
+the other controls disappear. It checks the ordinary and delayed notices,
+cancelled reload, a local copy request, explicit send after recovery and
+private drafts. These callbacks are inert. The check starts no network
+connection and writes no file.
 
 The status check resizes the toolbar across the word-wrap boundaries,
 including larger text and a change during a press. In a narrow toolbar
@@ -660,14 +705,17 @@ warning can still cover controls. Use **Dismiss warning** to see them.
 Dismissing the warning leaves walking paused. The eye button hides the HUD.
 
 The compact check also covers the three warning presentations, the Chat
-scroll position and Tools after a resize.
+scroll position and Tools after a resize. The Directory Refresh check uses the
+Admin Users table and the meeting recipient picker with local test data.
+It checks keyboard focus during a read, failure, retry and deliberate
+Tab navigation on a laptop and phone. It sends no invitation.
 
 Each result names the engine, viewport and control. A missing engine or resource,
-page error or failed check exits nonzero. Only the opt-in PR job installs
-and launches browsers in CI. A local install, `npm test` and the app build
-skip browser checks. The runner needs no office server or account and
-saves no screenshots. Use original captures
-for visual review. Browser viewport tests do not establish physical touch behavior.
+page error or failed check exits nonzero. The browser job runs on integration
+pushes and marked same-repository PRs as described above. A local install,
+`npm test` and the app build skip browser checks. The runner needs no office
+server or account and saves no screenshots. Use original captures for visual
+review. Browser viewport tests do not establish physical touch behavior.
 
 #### Reviewing an office screenshot on Windows
 
@@ -693,12 +741,32 @@ to the renderer or layout.
 
 ### Optional PostgreSQL repository tests
 
-The normal test run uses an in-memory repository and a recording database
-boundary. It needs no database. The separate `postgres-contract` CI job
-provisions an isolated PostgreSQL service and least-privileged roles (including
-a CREATE-denied role), runs each real repository/maintenance/layout/authority
-suite, and fails if an expected live test was skipped. It uses no application
-credentials or existing database; the hosted runner disposes of its service. To exercise the real PostgreSQL repository,
+The default `npm test` still runs without any database. CI runs its type,
+server and client commands separately to keep Vitest's normal output and
+collect structured results. In **build-test-smoke** the job summary lists the
+expected server skips by file. Each must match a reviewed PostgreSQL test,
+including each separate suite name, the test title and the number of occurrences.
+Every client case must run. Unexpected skips, unfinished tests and invalid
+reports fail the job. Vitest counts files and nested suites. CI checks the
+reported totals and requires at least one suite per file. The JSON report
+does not expose the full suite tree to verify an exact upper bound.
+
+The separate **postgres-contract** job provisions a disposable PostgreSQL
+service and least-privileged roles, including a CREATE-denied role. It checks
+the corresponding live tests with zero skips, using no existing database.
+The user repository's single placeholder expands to the real contract in this
+job. Some suites also run the same memory tests in both jobs, so adding the two
+pass counts would double-count tests. Open the linked workflow to check each
+job's own result and revision.
+
+When adding a conditional database test, update `scripts/postgres-cases.mjs`
+with the ordered `ancestorTitles` and separate `title` from the JSON report.
+Keep repeated titles and retain the live checks in
+`scripts/verify-postgres-ci.mjs`. Include any new suite in the workflow.
+Run `node --test scripts/ci-coverage.test.mjs scripts/verify-postgres-ci.test.mjs`
+to exercise the coverage checks and event selection locally.
+
+To exercise the real PostgreSQL repository,
 create a disposable database with a dedicated test role allowed to connect and
 create schemas and temporary tables. Keep that role separate from the service
 account and deny it write access to unrelated data.

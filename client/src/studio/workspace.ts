@@ -1,6 +1,6 @@
 import { closePanel, ownPanel } from "./panel-lifetime";
 import {
-  BuildingParseError, LAYOUT_LIMITS, entryFloor, floorById,
+  BuildingParseError, LAYOUT_LIMITS, entryFloor, floorById, portalSignage,
   type BuildingValidationError, type Floor, type TilePos,
 } from "@pixeloffice/shared";
 import type { MapStudioHandle, MapStudioOptions } from "../ui/map-studio";
@@ -22,7 +22,7 @@ import { WallSketch } from "./walls";
 import { wallControls, wallSummary } from "./wall-controls";
 import { openComparison } from "./comparison-dialog";
 import { LocalStudioArtwork } from "./local-artwork";
-import { LinkPlacement } from "./floor-link";
+import { LinkPlacement, useDestinationName } from "./floor-link";
 import { readPlanFile, StudioDocument, UnsupportedPlanField } from "./document";
 import { button, element, inspect, type PositionResult } from "./inspector";
 import { editItem, hits, itemKey, itemsFor, moveCheck, shifted, type Box, type Item } from "./items";
@@ -179,12 +179,27 @@ export function mountWorkspace(parent: HTMLElement, options: MapStudioOptions): 
     part("drawer").setAttribute("aria-label", selected ? "Inspector, " + selected.label : "Inspector");
     const layers = cursor ? items.filter(i => hits(i, cursor!)) : [];
     const inspected = selected;
+    const plan = doc.plan;
     inspect(part("inspector"), floor, objects.layers(layers), inspected, {
       sample: (canvas, item) => surface.sample(canvas, item),
       desk: (item, edit) => configure(openDesks, item, edit), seatCount,
       room: (item, spot) => configure(openRooms, item, spot),
       furniture: (item, edit) => configure(openFurniture, item, edit),
-      destinationName: id => floorById(doc!.plan, id)?.name ?? "Missing floor",
+      destinationName: portal => portalSignage(plan, floor.id, portal).destination,
+      useDestinationName: drafts.retained ? undefined : () => {
+        if (!inspected || inspected !== selected || inspected.floor !== floor || doc?.plan !== plan ||
+            editorBusy() || drafts.busy || drafts.retained || drag || mode === "place") return false;
+        try {
+          const next = useDestinationName(plan, inspected);
+          doc.apply(next);
+          sync(floor.id, itemKey(inspected));
+          message("This link follows the destination name. Undo restores its saved caption.");
+          return !editorBusy() && doc.plan === next && selected === objects.get(itemKey(inspected));
+        } catch (error) {
+          warn(error);
+          return false;
+        }
+      },
       pick: item => select(item, cursor),
       inventory,
       apply: point => {
@@ -231,7 +246,7 @@ export function mountWorkspace(parent: HTMLElement, options: MapStudioOptions): 
       draw();
       return;
     }
-    items = itemsFor(floor);
+    items = itemsFor(floor, doc?.plan);
     seatCount = usableSeats(floor);
     objects.bind(items);
     select();
