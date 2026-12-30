@@ -11,6 +11,7 @@ import { makeArtwork, raster, renderFloor, type Sprite } from "./floor-raster";
 import type { Box, Item } from "./items";
 import type { PlacementPreview } from "./placement";
 import { paintGuideBadge, type GuideBadgeShape } from "./guide-badge";
+import { roomGuide, roomNameStroke } from "./room-guide";
 
 export { renderFloor, type Sprite };
 
@@ -35,11 +36,11 @@ function roomNames(c: CanvasRenderingContext2D, floor: Floor, t: number, picture
   c.textAlign = "center";
   c.font = "600 " + Math.min(14, Math.max(10, t * .52)) + "px system-ui";
   for (const area of floor.areas) {
-    const limit = area.w * t - 6;
-    if (limit < 35) continue;
-    let text = area.name;
-    let x = (area.x + area.w / 2) * t, y = (area.y + .5) * t;
+    let args: [text: string, x: number, y: number, maxWidth?: number];
     if (place) {
+      const limit = area.w * t - 6;
+      if (limit < 35) continue;
+      let text = area.name;
       const label = {
         get text() { return text; },
         get width() { return c.measureText(text).width; },
@@ -48,15 +49,18 @@ function roomNames(c: CanvasRenderingContext2D, floor: Floor, t: number, picture
       if (!fitSign(label, limit)) continue;
       const point = place(area, (label.width + 6) * TILE / t);
       if (!point) continue;
-      x = point.x * t / TILE;
-      y = point.y * t / TILE;
+      args = [text, point.x * t / TILE, point.y * t / TILE + 3, limit];
+    } else {
+      const guide = roomGuide(area, t, value => c.measureText(value));
+      if (!guide) continue;
+      args = [guide.text, area.x * t + guide.x, area.y * t + guide.y];
     }
-    c.lineWidth = 4;
+    c.lineWidth = roomNameStroke;
     c.lineJoin = "round";
     c.strokeStyle = "#151a21ed";
     c.fillStyle = "#fff9ee";
-    c.strokeText(text, x, y + 3, limit);
-    c.fillText(text, x, y + 3, limit);
+    c.strokeText(...args);
+    c.fillText(...args);
   }
 }
 
