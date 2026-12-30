@@ -40,7 +40,7 @@ export interface SettingsCallbacks extends FloorSyncActions {
   onReducedMotion(on: boolean): void;
   onHideNpcs(hidden: boolean): void;
   /** Re-arm + start the onboarding tour ("Show tour" link). */
-  onShowTour(): void;
+  onShowTour(launcher?: HTMLButtonElement): void;
 }
 
 export interface SettingsHandle {
@@ -244,8 +244,10 @@ export function mountSettings(parent: HTMLElement, cb: SettingsCallbacks): Setti
   tourLink.className = "settings-tour-link";
   tourLink.textContent = "Show tour again";
   tourLink.addEventListener("click", () => {
+    if (destroyed || pop.hidden || !parent.contains(tourLink)) return;
+    const launcher = parent.ownerDocument.activeElement === tourLink ? tourLink : undefined;
     close();
-    cb.onShowTour();
+    cb.onShowTour(launcher);
   });
   tourRow.appendChild(tourLink);
 
@@ -283,9 +285,11 @@ export function mountSettings(parent: HTMLElement, cb: SettingsCallbacks): Setti
 
   // Hiding controls or dismissing a compact warning can move focus here
   // before keyup. A repeat from that same press must not toggle the HUD.
-  toggleBtn.addEventListener("keydown", event => {
+  function preventRepeat(event: KeyboardEvent) {
     if (event.repeat && (event.key === "Enter" || event.key === " ")) event.preventDefault();
-  });
+  }
+  toggleBtn.addEventListener("keydown", preventRepeat);
+  trigger.addEventListener("keydown", preventRepeat);
   toggleBtn.addEventListener("click", (e) => {
     e.stopPropagation();
     if (!parent.contains(toggleBtn) || toggleBtn.closest("[hidden], [inert]")) return;
