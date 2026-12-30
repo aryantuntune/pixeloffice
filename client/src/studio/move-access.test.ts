@@ -3,6 +3,7 @@ import { type BuildingJSON, type Floor } from "@pixeloffice/shared";
 import { blankOffice, addFloor } from "./floor-edits";
 import { editItem, itemsFor, moveCheck, shifted, type Item } from "./items";
 import { StudioDocument, withCollision } from "./document";
+import { RoomSpot } from "./rooms";
 
 const size = { width: 9, height: 7, name: "Office" };
 const open = () => blankOffice("test", "Office", size);
@@ -39,6 +40,132 @@ function moving(plan: BuildingJSON, layer: Item["layer"]) {
   }
   return { doc, item, preview, apply, reject };
 }
+
+function divided() {
+  const plan = blankOffice("study", "Studio", { width: 5, height: 5, name: "Ground" });
+  const floor = plan.floors[0];
+  floor.spawn = { x: 0, y: 2 };
+  floor.walls = Array.from({ length: 5 }, (_, y) => ({ x: 2, y }));
+  floor.areas = [{ x: 0, y: 0, w: 5, h: 5, name: "Meeting", type: "MEETING_ROOM" }];
+  floor.anchors = { Meeting: [{ x: 1, y: 2 }] };
+  plan.floors[0] = withCollision(floor);
+  return plan;
+}
+
+it("uses the single-spot placement rule at preview and drop, preserving other spots and free chairs", () => {
+  const plan = divided(), floor = plan.floors[0];
+  floor.anchors.Meeting.push({ x: 1, y: 3 });
+  floor.furniture = [
+    { kind: "chair", x: 1, y: 4, w: 1, h: 1, solid: false },
+    { kind: "beanbag", x: 0, y: 4, w: 1, h: 1, solid: false },
+  ];
+  const { doc, item, preview, apply, reject } = moving(plan, "anchor");
+  const before = doc.plan, area = itemsFor(item.floor).find(i => i.layer === "area")!;
+  const add = new RoomSpot(before, area);
+  expect(doc.validate()).toEqual([]);
+  expect(preview(4, 2)).toBe(add.preview({ x: 4, y: 2 }).problem);
+  reject(4, 2, /reachable/);
+  reject(1, 3, /spot 2/);
+  reject(0, 2, /arrival/i);
+  reject(2, 3, /wall/i);
+  expect(preview(1, 2)).toBeNull();
+  expect(editItem(before, item, { x: 1, y: 2 })).toBe(before);
+  for (const x of [0, 1]) {
+    expect(preview(x, 4)).toBeNull();
+    apply(x, 4);
+    expect(doc.plan.floors[0].anchors.Meeting).toEqual([{ x, y: 4 }, { x: 1, y: 3 }]);
+    expect(doc.validate()).toEqual([]);
+    doc.undo();
+    expect(doc.plan).toBe(before);
+  }
+});
+
+it("rechecks the next arrival against reachable spots, named areas and seats", () => {
+  const plan = divided();
+  const { doc, reject, preview, apply } = moving(plan, "spawn");
+  const before = doc.plan;
+  expect(doc.validate()).toEqual([]);
+  reject(4, 2, /cut off/);
+  expect(preview(0, 4)).toBeNull();
+  apply(0, 4);
+  expect(doc.validate()).toEqual([]);
+  expect(doc.plan.floors[0].spawn).toEqual({ x: 0, y: 4 });
+  doc.undo();
+  expect(doc.plan).toBe(before);
+
+  const floor = plan.floors[0];
+  floor.anchors = {};
+  floor.areas = [{ name: "Design", type: "DEPARTMENT", department: "Design", x: 0, y: 0, w: 2, h: 2 }];
+  moving(plan, "spawn").reject(4, 2, /cut off Design/);
+  floor.areas = [];
+  floor.desks = [{ x: 0, y: 3, seatX: 1, seatY: 2, department: "Design" }];
+  plan.floors[0] = withCollision(floor);
+  moving(plan, "spawn").reject(4, 2, /cut off/);
+});
+
+it("retires the old arrival only, even when another requirement shares its coordinates", () => {
+  const plan = divided(), f = plan.floors[0];
+  f.anchors.Meeting = [{ ...f.spawn }];
+  moving(plan, "spawn").reject(4, 2, /cut off/);
+  f.anchors = {};
+  f.areas = [];
+  const { doc, preview, apply } = moving(plan, "spawn");
+  expect(preview(4, 2)).toBeNull();
+  apply(4, 2);
+  expect(doc.validate()).toEqual([]);
+});
+
+it("protects the only detour when moving an existing collision-only tile", () => {
+  const plan = divided(), f = plan.floors[0];
+  f.walls.pop();
+  f.anchors.Meeting = [{ x: 4, y: 1 }];
+  f.collisionOnly = [{ x: 4, y: 4 }];
+  plan.floors[0] = withCollision(f);
+  const { doc, reject, preview, apply } = moving(plan, "collision");
+  const before = doc.plan;
+  expect(doc.validate()).toEqual([]);
+  reject(2, 4, /cut off/);
+  expect(preview(3, 3)).toBeNull();
+  apply(3, 3);
+  expect(doc.validate()).toEqual([]);
+  expect(doc.plan.floors[0].solid[4][4]).toBe(false);
+  expect(doc.plan.floors[0].solid[3][3]).toBe(true);
+  doc.undo();
+  expect(doc.plan).toBe(before);
+});
+
+it("rechecks incoming landings on the current plan even when the local floor is shared", () => {
+  const plan = links(), f = plan.floors[0];
+  f.areas = [{ x: 0, y: 0, w: 7, h: 5, name: "Team", type: "MEETING_ROOM" }];
+  f.anchors = { Team: [{ x: 1, y: 1 }] };
+  f.collisionOnly = [{ x: 8, y: 1 }];
+  plan.floors[0] = withCollision(f);
+  const point = { x: 5, y: 1 };
+  const [floor, annex] = plan.floors;
+  const updated = { ...plan, floors: [floor, { ...annex, portals: [{ ...annex.portals[0], toX: 5, toY: 1 }] }] };
+  for (const layer of ["anchor", "spawn", "collision"] as const) {
+    const all = itemsFor(floor), item = all.find(i => i.layer === layer)!;
+    expect(moveCheck(plan, item, all)(shifted(item, point))).toBeNull();
+    expect(() => editItem(updated, item, point)).toThrow(/landing/i);
+    expect(() => editItem(plan, { ...item, x: item.x + 1 }, point)).toThrow(/again/);
+    expect(() => editItem({ ...plan, floors: [{ ...floor }, annex] }, item, point)).toThrow(/again/);
+  }
+});
+
+it("allows a local repair when other floors are still unfinished", () => {
+  const plan = addFloor(divided(), "unfinished", size);
+  const f = plan.floors[0];
+  f.anchors.Meeting = [{ x: 4, y: 2 }];
+  const { doc, preview, apply } = moving(plan, "anchor");
+  const before = doc.plan;
+  expect(doc.validate().some(p => p.code === "BAD_ANCHOR")).toBe(true);
+  expect(preview(1, 4)).toBeNull();
+  apply(1, 4);
+  expect(doc.validate().some(p => p.code === "BAD_ANCHOR")).toBe(false);
+  expect(doc.validate().length).toBeGreaterThan(0);
+  doc.undo();
+  expect(doc.plan).toBe(before);
+});
 
 it("protects an invisible inbound landing on both move paths and preserves the return trip on a valid move", () => {
   const { doc, preview, apply, reject } = moving(links(), "portal");
