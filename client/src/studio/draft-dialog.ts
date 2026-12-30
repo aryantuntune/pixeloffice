@@ -1,3 +1,4 @@
+import { closePanel, ownPanel } from "./panel-lifetime";
 import type { LayoutPublication } from "@pixeloffice/shared";
 import { revealFocusedControl, watchControlVisibility } from "../ui/control-visibility";
 import { exportFeedback, type MapDownloadResult } from "./map-download";
@@ -134,14 +135,7 @@ export function openDrafts(
   }
 
   function dismiss() {
-    if (!dialog.open) return;
-    stopWatching();
-    retireRead();
-    publisher.dismissReview();
-    session.cancel();
-    dialog.close();
-    dialog.remove();
-    actions.closed(writing || uncertain);
+    closePanel(dialog);
   }
 
   function error(e: unknown) {
@@ -404,6 +398,8 @@ export function openDrafts(
   dialog.oncancel = e => { e.preventDefault(); e.stopPropagation(); dismiss(); };
   dialog.showModal();
   const stopWatching = watchControlVisibility(dialog, refresh);
+  ownPanel(dialog, stopWatching, retireRead, () => publisher.dismissReview(), () => session.cancel(),
+    () => actions.closed(writing || uncertain));
   void load();
   return { close: dismiss };
 }

@@ -78,7 +78,7 @@ describe("admin/user meeting routes", () => {
     expect((await post("x".repeat(501), sign("admin"))).status).toBe(400);
     expect(empty).not.toHaveBeenCalled();
     expect((await post(" Notice ", sign("admin"))).status).toBe(503);
-    expect(empty).toHaveBeenCalledWith({ kind: "broadcast", message: "Notice" });
+    expect(empty).toHaveBeenCalledWith({ kind: "broadcast", purpose: "announcement", message: "Notice" });
   });
 
   it("distinguishes full, partial, and zero enqueue acceptance without exposing audience data", async () => {
@@ -102,6 +102,7 @@ describe("admin/user meeting routes", () => {
     expect(partial.status).toBe(202);
     expect(await partial.json()).toEqual({ ok: true, partial: true });
     expect(good).toHaveBeenCalledOnce(); expect(broken).toHaveBeenCalledOnce();
+    expect(good).toHaveBeenCalledWith({ kind: "broadcast", purpose: "announcement", message: "Synthetic" });
     remove();
     const accepted = await post();
     expect(accepted.status).toBe(202);

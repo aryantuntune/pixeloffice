@@ -1,3 +1,4 @@
+import { closePanel, ownPanel } from "./panel-lifetime";
 import type { BuildingJSON, Floor } from "@pixeloffice/shared";
 import type { DraftStore } from "./drafts";
 import { ComparisonRequest, type FieldChange, type FloorChange, type LayerChange, type PlanComparison } from "./comparison";
@@ -164,7 +165,7 @@ export function openComparison(parent: HTMLDialogElement, plan: BuildingJSON, fl
   dialog.setAttribute("aria-labelledby", "ms-review-title");
   const title = element("h2", "Compare with live");
   title.id = "ms-review-title";
-  const close = button("Close", () => dialog.close());
+  const close = button("Close", () => closePanel(dialog));
   const request = new ComparisonRequest(signal => options.storage.active(signal));
   const status = element("span");
   status.setAttribute("role", "status");
@@ -191,11 +192,7 @@ export function openComparison(parent: HTMLDialogElement, plan: BuildingJSON, fl
   parent.append(dialog);
   dialog.onkeydown = event => event.stopPropagation();
   dialog.oncancel = event => event.stopPropagation();
-  dialog.onclose = () => {
-    request.cancel();
-    removePictures(body);
-    dialog.remove();
-  };
+  ownPanel(dialog, () => request.cancel(), () => removePictures(body));
 
   async function load() {
     if (reading || !current()) return;
@@ -210,7 +207,8 @@ export function openComparison(parent: HTMLDialogElement, plan: BuildingJSON, fl
       if (!result || !current()) return;
       status.textContent = "Live revision " + result.revision + " → Your draft";
       renderComparison(body, result.changes, selected, options.texture, floor => {
-        dialog.close();
+        if (!current()) return;
+        closePanel(dialog);
         inspect(floor);
       });
     } catch {
