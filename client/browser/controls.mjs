@@ -3,6 +3,95 @@ import { observeDock } from "./dock-placement.mjs";
 
 const result = page => page.evaluate(() => window.result());
 
+export async function checkPopups(first) {
+  const open = async page => {
+    await page.getByRole("button", { name: "Settings", exact: true }).click();
+    return page.getByRole("checkbox", { name: "Desktop popups for greetings and reactions" });
+  };
+  const a = await open(first);
+  assert.equal(await a.isChecked(), false);
+  await a.check();
+  const second = await first.context().newPage();
+  const errors = [];
+  second.on("pageerror", error => errors.push(error.message));
+  await second.goto(first.url());
+  const b = await open(second);
+  const waitForOff = () => second.waitForFunction(() => !document.querySelector(".settings-popups input").checked);
+  assert.equal(await b.isChecked(), true, "fresh tab honors saved On");
+  const quiet = { attempts: 0, requests: 0, bubbles: 1, messages: 1 };
+  const delivered = { ...quiet, attempts: 1 };
+  await a.uncheck();
+  await waitForOff();
+  assert.deepEqual(await result(first), quiet);
+  assert.deepEqual(await result(second), quiet);
+  await a.check();
+  await second.getByText(/off in this tab/).waitFor();
+  assert.equal(await b.isChecked(), false);
+  assert.deepEqual(await result(second), quiet);
+  await b.check();
+  assert.deepEqual(await result(second), delivered);
+  await first.evaluate(() => localStorage.clear());
+  await waitForOff();
+  assert.deepEqual(await result(second), delivered);
+  await second.reload();
+  const restored = await open(second);
+  assert.equal(await restored.isChecked(), false, "reloading keeps cleared preferences off");
+  assert.deepEqual(await result(second), quiet);
+  assert.deepEqual(errors, []);
+  return "two tabs, saved Off, explicit On and storage clear, fake notifications, one bubble and message per wave";
+}
+
+export async function checkPausedChat(page) {
+  const chat = page.getByRole("textbox", { name: "Office chat" });
+  await chat.fill("unsent draft");
+  const original = await chat.elementHandle();
+  const [ink, heading] = await page.evaluate(() => {
+    const color = getComputedStyle(document.querySelector(".hud-chat")).color;
+    window.pauseChat();
+    return [color, getComputedStyle(document.querySelector(".conn-banner h2")).color];
+  });
+  assert.equal(heading, ink, "paused heading should be legible on the first frame");
+  const draft = page.getByRole("textbox", { name: "Chat draft" });
+  assert(await draft.isVisible(), "the shared row host hid the paused draft");
+  assert.equal(await page.getByRole("button", { name: "Office action" }).count(), 0);
+  const reload = page.getByRole("button", { name: "Reload page" });
+  const copy = page.getByRole("button", { name: "Download map copy" });
+  assert.equal(await reload.count(), 0);
+  await page.evaluate(() => window.delayChat(true));
+  assert(await original.evaluate(el => el === document.activeElement));
+  await draft.press("Enter");
+  assert.equal(await draft.inputValue(), "unsent draft");
+  assert.deepEqual(await result(page), { sends: 0, reloads: 0, copies: 0 });
+  await copy.click();
+  assert(await page.getByText("JSON download requested.").isVisible());
+  let warning;
+  page.once("dialog", dialog => { warning = dialog.message(); return dialog.dismiss(); });
+  await reload.click();
+  assert.match(warning, /unsent chat and unsaved map edits/);
+  await page.evaluate(() => window.resumeChat());
+  assert.equal(await reload.count(), 0);
+  assert.equal(await chat.inputValue(), "unsent draft");
+  assert(await original.evaluate(el => el.isConnected));
+  assert.deepEqual(await result(page), { sends: 0, reloads: 0, copies: 1 });
+  await chat.press("Enter");
+  assert.equal(await chat.inputValue(), "");
+  assert.equal((await result(page)).sends, 1);
+
+  await chat.fill("private draft");
+  await page.evaluate(() => {
+    document.querySelector("#hud-root").classList.add("hud-hidden");
+    window.pauseChat();
+    window.delayChat(false);
+  });
+  assert.equal(await draft.count(), 0);
+  assert.equal(await copy.count(), 0);
+  assert(await reload.isVisible());
+  await page.getByRole("button", { name: "Show chat draft" }).click();
+  assert.equal(await draft.inputValue(), "private draft");
+  assert(await original.evaluate(el => el === document.activeElement));
+  return "draft visibility, explicit copy, cancelled reload, same field restored, explicit send, private reveal";
+}
+
 export async function checkCallBounds(page) {
   for (const mode of ["normal", "system", "office"]) {
     await page.emulateMedia({ reducedMotion: mode === "system" ? "reduce" : "no-preference" });
@@ -606,6 +695,51 @@ async function checkClippedPreview(page) {
   assert(limit, "only the sub-line picture may crop the name when the header has no room");
 }
 
+export async function checkMixedVideo(page) {
+  const grid = page.locator(".call-tiles.is-group");
+  await page.getByRole("button", { name: "Mute" }).focus();
+  for (const phase of ["waiting", "disconnected", "larger"]) {
+    if (phase !== "waiting") await page.evaluate(larger => window.result(larger), phase === "larger");
+    await waitForLayout(page);
+    const report = await grid.evaluate(el => {
+      el.scrollTop = 0;
+      const [first, second, self] = el.children;
+      const tile = first.getBoundingClientRect(), next = second.getBoundingClientRect();
+      const frame = el.getBoundingClientRect();
+      const name = node => node.querySelector(".call-tile-name").getBoundingClientRect();
+      const label = first.querySelector(".call-video-fallback span");
+      const range = document.createRange();
+      range.selectNodeContents(label);
+      const text = range.getBoundingClientRect(), caption = name(first);
+      const separate = (a, b) => a.right <= b.left || b.right <= a.left || a.bottom <= b.top || b.bottom <= a.top;
+      const inside = (box, bounds) => box.top >= bounds.top && box.bottom <= bounds.bottom &&
+        box.left >= bounds.left && box.right <= bounds.right;
+      const visible = (box, owner) => inside(box, frame) && inside(box, owner) && separate(box, self.getBoundingClientRect());
+      const clear = visible(text, tile) && visible(caption, tile) && text.bottom <= caption.top;
+      const preview = self.querySelector(".call-video-fallback span");
+      range.selectNodeContents(preview);
+      const message = range.getBoundingClientRect(), selfCaption = name(self);
+      const inPreview = box => inside(box, frame) && inside(box, self.getBoundingClientRect());
+      const portrait = parseFloat(getComputedStyle(preview, "::before").width);
+      const selfClear = inPreview(message) && inPreview(selfCaption) && message.bottom <= selfCaption.top &&
+        (portrait === 0 || portrait >= 10);
+      el.scrollTop = el.scrollHeight;
+      const other = name(second);
+      return {
+        status: label.textContent, separate: separate(tile, next), clear, selfClear, self: preview.textContent,
+        last: visible(other, second.getBoundingClientRect()),
+        focused: document.activeElement.classList.contains("call-btn-mic"),
+      };
+    });
+    assert.deepEqual(report, {
+      status: phase === "waiting" ? "Waiting for media" : "Disconnected",
+      self: phase === "larger" ? "Starting camera" : "Camera off",
+      separate: true, clear: true, selfClear: true, last: true, focused: true,
+    }, phase);
+  }
+  return "distinct group pictures, separate names and statuses at 100% and 150%, stable Mute focus";
+}
+
 export async function checkPreview(page) {
   const measure = (height, hidden = false) => page.evaluate(
     ([h, hide]) => window.result(h, hide), [height, hidden],
@@ -870,8 +1004,16 @@ function waitForLayout(page) {
 
 export async function checkCallDock(page) {
   const panel = page.locator(".call-panel");
-  const leave = panel.getByRole("button", { name: /Leave/ });
+  const leave = panel.getByRole("button", { name: "Leave", exact: true });
   const grip = panel.locator(".call-resize-handle");
+  await waitForLayout(page);
+  const background = () => leave.evaluate(el => getComputedStyle(el).backgroundImage);
+  const normal = await background();
+  assert.match(normal, /gradient/);
+  await leave.hover();
+  await waitForLayout(page);
+  assert.equal(await background(), normal, "Leave must retain its distinct background on hover");
+  await page.mouse.move(0, 0);
   await waitForLayout(page);
   await leave.focus();
   await page.keyboard.press("Shift+Tab");
@@ -895,7 +1037,7 @@ export async function checkCallDock(page) {
   await page.mouse.move(start.x + 31, start.y + 7);
   await page.mouse.up();
   await page.waitForFunction(w => document.querySelector(".call-panel").getBoundingClientRect().width > w, width);
-  assert.deepEqual(await result(page), ["✖ Leave"]);
+  assert.deepEqual(await result(page), ["Leave"]);
   return "27 hits, full Leave outline, one callback, independent resize";
 }
 
@@ -933,7 +1075,7 @@ async function clickLeaveCorner(page, panel) {
   assert.equal(report.hits, 27);
   assert.deepEqual(await result(page), []);
   await page.mouse.click(report.x, report.y);
-  assert.deepEqual(await result(page), ["✖ Leave"]);
+  assert.deepEqual(await result(page), ["Leave"]);
 }
 
 export async function checkTicTacToe(page) {
