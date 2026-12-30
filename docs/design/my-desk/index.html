@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>My desk · Pixel Office design preview</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="desk.css">
+  <script defer src="displays.js"></script>
+  <script defer src="illustration.js"></script>
+  <script defer src="desk.js"></script>
+</head>
+<body>
+  <header>
+    <div class="identity">
+      <b><i aria-hidden="true"></i>Pixel Office</b>
+      <span>Design preview</span>
+    </div>
+    <nav aria-label="Preview" hidden>
+      <button id="view" aria-controls="tools" aria-expanded="true">Hide tools</button>
+      <button id="exit">Exit preview <span aria-hidden="true">↗</span></button>
+    </nav>
+  </header>
+  <main>
+    <figure aria-label="Desk illustration">
+      <div class="scene">
+        <canvas width="480" height="320" role="img" hidden></canvas>
+        <div id="fallback">
+          <strong>Illustration unavailable</strong>
+          <span id="description">Open the example with JavaScript and canvas enabled to arrange this desk.</span>
+        </div>
+      </div>
+      <figcaption><span id="name">Morning</span><span id="details">Oak desk by the window</span></figcaption>
+    </figure>
+    <div id="welcome">
+      <h1>My desk</h1>
+      <p>Choose a view, arrange your displays and make room for the little things.</p>
+      <button class="primary" id="enter" disabled>Arrange desk <span aria-hidden="true">→</span></button>
+      <p class="hint">This illustrated desk is a temporary design preview.</p>
+    </div>
+    <form id="tools" hidden autocomplete="off">
+      <div class="heading">
+        <h1 tabindex="-1">My desk</h1>
+        <button type="button" id="reset">Reset</button>
+      </div>
+      <fieldset id="setups">
+        <legend>Starting setup</legend>
+        <div class="choices"></div>
+      </fieldset>
+      <fieldset id="display" aria-describedby="display-limit">
+        <legend>Displays <span id="display-count"></span></legend>
+        <div id="screens"></div>
+        <div class="add-display">
+          <button type="button" id="add-monitor">Add monitor</button>
+          <button type="button" id="add-laptop">Add laptop</button>
+        </div>
+        <p id="display-limit" class="hint">Up to three displays, including one laptop.</p>
+      </fieldset>
+      <div class="placements">
+        <label>Left side<select name="left"></select></label>
+        <button type="button" id="swap" aria-label="Swap left and right" title="Swap left and right">
+          <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8">
+            <path d="M3 8h17l-5-5M21 16H4l5 5"/>
+          </svg>
+        </button>
+        <label>Right side<select name="right"></select></label>
+      </div>
+      <label>Picture frame
+        <select name="frame">
+          <option value="hills">Pine hills</option>
+          <option value="beacon">Lighthouse</option>
+          <option value="moon">Crescent moon</option>
+          <option value="empty">No frame</option>
+        </select>
+      </label>
+      <div class="extras">
+        <label><input type="checkbox" name="notes">Notebook &amp; pencil</label>
+        <label><input type="checkbox" name="mug">Mug</label>
+      </div>
+      <div class="actions">
+        <button type="button" id="clear">Clear desk</button>
+        <button type="button" id="undo" disabled>Undo</button>
+      </div>
+      <p class="hint">Changes last until you exit or reload.</p>
+    </form>
+    <div id="closed" hidden>
+      <h1>Preview closed</h1>
+      <p>Your desk choices have been cleared.</p>
+      <button class="primary" id="again">Start again</button>
+    </div>
+    <span class="sr-only" role="status" aria-atomic="true" id="announcement"></span>
+  </main>
+</body>
+</html>
