@@ -570,6 +570,7 @@ async function boot(
     },
     onWave: () => conn.send(C2S.EMOTE, { emote: "WAVE" }),
     onCall: calls.invite,
+    watchIncoming: calls.watchIncoming,
     callSnapshot: calls.snapshot,
     isNpcHidden: () => readHideNpcs(),
   });

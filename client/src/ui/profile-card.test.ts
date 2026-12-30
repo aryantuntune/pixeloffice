@@ -34,6 +34,116 @@ describe("profile calls", () => {
   });
   afterEach(() => { profile.destroy(); root.remove(); vi.unstubAllGlobals(); });
 
+  describe("incoming caller context", () => {
+    let incoming: RtcCallKind | "both" | undefined;
+    let change: () => void;
+    const release = vi.fn();
+    const observe = vi.fn((id: string, update: () => void) => {
+      change = update;
+      return { get kinds() { return id === "peer" ? incoming : undefined; }, destroy: release };
+    });
+    const hint = () => root.querySelector<HTMLElement>(".profile-incoming")!;
+    beforeEach(() => {
+      profile.destroy();
+      incoming = undefined;
+      profile = mountProfileCard(root, store, {
+        onCall: send, callSnapshot: () => shown, watchIncoming: observe,
+        onWave: vi.fn(), isNpcHidden: () => false,
+      });
+    });
+
+    it.each(["audio", "video"] as const)("distinguishes the deliberate separate %s action", kind => {
+      incoming = "audio";
+      profile.open("peer");
+      expect(hint().hidden).toBe(false);
+      expect(hint().textContent).toMatch(/incoming voice.*answer in the call panel/i);
+      expect(buttons().map(b => b.textContent)).toEqual(["Start separate voice call", "Start separate video call"]);
+      for (const b of buttons()) {
+        expect(b.disabled).toBe(false);
+        expect(b.getAttribute("aria-describedby")).toBe(hint().id);
+      }
+      const choice = buttons()[kind === "audio" ? 0 : 1];
+      expect(send).not.toHaveBeenCalled();
+      choice.click();
+      choice.click();
+      expect(send).toHaveBeenCalledOnce();
+      expect(send).toHaveBeenCalledWith("peer", kind, shown);
+      expect(release).toHaveBeenCalledOnce();
+      expect(hint().textContent).toBe("");
+    });
+
+    it("updates an open profile when only its caller changes and retires stale presses", () => {
+      profile.open("peer");
+      const idle = buttons()[0];
+      idle.focus();
+      incoming = "video";
+      change();
+      idle.click();
+      expect(hint().textContent).toMatch(/incoming video/i);
+      expect(document.activeElement).toBe(hint());
+      const separate = buttons()[1];
+      separate.focus();
+      profile.render();
+      expect(buttons()[1]).toBe(separate);
+      expect(document.activeElement).toBe(separate);
+      incoming = "both";
+      change();
+      expect(hint().textContent).toMatch(/voice and video/i);
+      separate.click();
+      const newest = buttons()[0];
+      newest.focus();
+      incoming = undefined;
+      change();
+      newest.click();
+      expect(send).not.toHaveBeenCalled();
+      expect(hint().hidden).toBe(true);
+      expect(document.activeElement).toBe(root.querySelector(".profile-name"));
+      expect(buttons()[0].textContent).toBe("🎤 Voice");
+      expect(observe).toHaveBeenCalledOnce();
+    });
+
+    it("respects another control's focus, same-name sessions and closing or replacing the profile", () => {
+      store.upsertPlayer(player("other"));
+      profile.open("peer");
+      const wave = root.querySelector<HTMLButtonElement>(".profile-card > .profile-wave-btn")!;
+      wave.focus();
+      incoming = "audio";
+      change();
+      expect(document.activeElement).toBe(wave);
+      const old = change;
+      profile.open("other");
+      expect(release).toHaveBeenCalledOnce();
+      old();
+      expect(hint().hidden).toBe(true);
+      expect(observe).toHaveBeenLastCalledWith("other", expect.any(Function));
+      profile.close();
+      profile.destroy();
+      change();
+      expect(release).toHaveBeenCalledTimes(2);
+      expect(send).not.toHaveBeenCalled();
+    });
+
+    it("never offers to answer or enables a disabled action during a request, unavailable session or active call", () => {
+      incoming = "audio";
+      shown = { ...shown, waiting: true };
+      profile.open("peer");
+      expect(buttons().every(b => b.disabled)).toBe(true);
+      expect(hint().hidden).toBe(true);
+      shown = { ...shown, waiting: false, available: false };
+      profile.render();
+      expect(buttons().every(b => b.disabled)).toBe(true);
+      expect(hint().hidden).toBe(true);
+      shown = { available: true, waiting: false, current: active("video") };
+      profile.render();
+      const invite = buttons()[0];
+      expect(invite.textContent).toBe("Invite to video call");
+      incoming = undefined;
+      change();
+      expect(buttons()[0]).toBe(invite);
+      expect(hint().hidden).toBe(true);
+    });
+  });
+
   it.each(["audio", "video"] as const)("renders live %s pending, membership and withdrawal", kind => {
     profile.open("peer");
     const idle = buttons();

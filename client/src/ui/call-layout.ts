@@ -111,7 +111,10 @@ export function mountCallLayout(hud: HTMLElement, dock: HTMLElement, inbox: HTML
     const bounds = surface.getBoundingClientRect();
     surface.classList.toggle("is-obscured", !bounds.width || !bounds.height);
     if (!bounds.width || !bounds.height) return limitTeam();
-    surface.classList.toggle("split-choices", opened && incoming && active && bounds.width >= 590);
+    // A caller's profile has an explanation and two separate-call actions.
+    // On short screens, keep those choices beside the original invitation.
+    surface.classList.toggle("split-choices", opened && incoming && bounds.width >= 590 &&
+      (active || !!profile?.querySelector(".profile-incoming:not([hidden])")));
 
     // Only the rendered limits change, never the user's saved drag or width.
     const room = compact ? compactCallSpace(bounds, {
