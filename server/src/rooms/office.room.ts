@@ -1091,6 +1091,7 @@ export class OfficeRoom extends Room {
     const snap = this.players.get(client.sessionId);
     if (!snap || snap.isNpc) return; // NPCs never edit profiles
 
+    const previousName = snap.name;
     let changed = false;
     if (typeof payload?.name === "string") {
       const name = payload.name.trim().slice(0, MAX_NAME);
@@ -1128,6 +1129,9 @@ export class OfficeRoom extends Room {
     };
     // Floor-scoped: only co-located players render this avatar.
     this.broadcastToFloor(snap.floorId ?? this.groundFloorId, S2C.PLAYER_UPDATED, updated);
+    if (previousName !== snap.name && this.welcomedHuman(client.sessionId) === client) {
+      this.refreshRoomNames(client.sessionId);
+    }
   }
 
   // Only a live socket may grant or withdraw its own consent. The HTTP
@@ -1556,6 +1560,16 @@ export class OfficeRoom extends Room {
       if (roomKey === key && this.currentRoom(sessionId) === key) result.push(this.players.get(sessionId)!);
     }
     return result;
+  }
+
+  /** A participant can walk away while remaining in the call. Refresh both
+   * authorized room cards once each without replaying any call effects. */
+  private refreshRoomNames(sessionId: string): void {
+    const rooms = new Set([this.currentRoom(sessionId), this.calls.callOf(sessionId)?.roomKey]);
+    for (const key of rooms) {
+      if (!key) continue;
+      for (const occupant of this.roomOccupants(key)) this.sendRoomCall(occupant.sessionId);
+    }
   }
 
   private sendRoomCall(sessionId: string): void {
