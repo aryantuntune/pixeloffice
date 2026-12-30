@@ -32,9 +32,14 @@ function picture(change: FloorChange, side: "live" | "draft", sprite: Sprite) {
   if (floor) {
     caption.append(element("span", floor.width + " × " + floor.height));
     const canvas = element("canvas");
-    canvas.setAttribute("aria-label", label.textContent + " floor plan for " + floor.name);
-    frame.append(canvas);
-    drawComparison(canvas, change, side, sprite);
+    if (drawComparison(canvas, change, side, sprite)) {
+      canvas.setAttribute("aria-label", label.textContent + " floor plan for " + floor.name);
+      frame.append(canvas);
+    } else {
+      canvas.width = 0;
+      frame.append(group("unavailable", element("b", "Floor picture unavailable"),
+        element("span", "Text changes are still available.")));
+    }
     card.append(element("span", floor.name + " · " + floor.desks.length + (floor.desks.length === 1 ? " desk" : " desks")));
   } else {
     frame.append(element("span", side === "live" ? "New floor" : "Floor removed"));

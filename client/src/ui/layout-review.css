@@ -62,6 +62,17 @@
   border: 1px solid var(--line);
   border-radius: 10px;
 }
+.ms-review-unavailable {
+  display: grid;
+  gap: 5px;
+  max-width: 24ch;
+  max-height: 100%;
+  overflow: auto;
+  text-align: center;
+  color: var(--secondary);
+  line-height: 1.4;
+}
+.ms-review-unavailable b { color: var(--ink); font-weight: 600; }
 .ms-shell .ms-review canvas {
   position: static;
   display: block;
