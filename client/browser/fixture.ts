@@ -24,6 +24,7 @@ import { studioFixture } from "./studio.fixture";
 import { playbackFixture } from "./playback.fixture";
 import { mountGameOverlay } from "../src/ui/games";
 import { Store } from "../src/ui/state";
+import { Toasts } from "../src/ui/toasts";
 
 // Keep the production controls, native dialogs and browser defaults. No room or persistence.
 function floors() {
@@ -406,15 +407,18 @@ function compactOfficeFixture() {
   store.acceptFloor(floor);
   let actions = 0, locked = false;
   const count = () => { actions++; };
-  // Keep Tools available throughout both passes. The ordinary toast
-  // expires after six seconds, which would change the tab order mid-test.
-  const notices = document.createElement("div");
-  notices.className = "toast-stack";
-  const tip = document.createElement("div");
-  tip.className = "toast toast-invitation";
-  tip.textContent = "Studio review is starting in Studio. Choose Join to attend.";
-  notices.append(tip);
-  root.append(notices);
+  const updates = location.hash === "#updates" ? new Toasts(root) : null;
+  if (!updates) {
+    // Keep Tools available throughout both passes. The ordinary toast
+    // expires after six seconds, which would change the tab order mid-test.
+    const notices = document.createElement("div");
+    notices.className = "toast-stack";
+    const tip = document.createElement("div");
+    tip.className = "toast toast-invitation";
+    tip.textContent = "Studio review is starting in Studio. Choose Join to attend.";
+    notices.append(tip);
+    root.append(notices);
+  }
   const chat = mountOfficeChat(root, () => {});
   chat.welcome({}, null);
   chat.ready(() => { count(); return false; });
@@ -456,6 +460,7 @@ function compactOfficeFixture() {
     store.setPresence("self", state, state === PresenceState.IN_MEETING ? "CALENDAR" : "SYSTEM");
   }
   Object.assign(window, { showInvitation, showStatus, toolbarFits: () => fits });
+  if (updates) return (message: string) => updates.receive({ kind: "broadcast", purpose: "announcement", message });
   if (location.hash === "#minimap") {
     const peer = { ...store.self()!, sessionId: "peer", userId: "p2", name: "Kai", x: 3, y: 6 };
     store.upsertPlayer(peer);
@@ -479,7 +484,7 @@ const result = location.hash === "#pool" ? showGame(pool())
   : location.hash === "#furniture-layers" ? furnitureLayers()
   : location.hash === "#call-dock" ? callDock()
   : location.hash === "#paused-chat" ? pausedChat()
-  : ["#compact", "#minimap"].includes(location.hash) ? compactOfficeFixture()
+  : ["#compact", "#minimap", "#updates"].includes(location.hash) ? compactOfficeFixture()
   : location.hash === "#preview" ? previewCaption()
   : location.hash === "#mixed-video" ? mixedVideoGroup()
   : location.hash === "#picture" ? floorPicture()

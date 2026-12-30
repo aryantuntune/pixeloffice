@@ -848,6 +848,9 @@ body.office-route #game-root {
   flex-direction: column;
   gap: 6px;
   overflow-y: auto;
+  /* Toasts keeps the newest card in view until the reader scrolls back.
+     A restored browser anchor after resize can look like that first scroll. */
+  overflow-anchor: none;
   overscroll-behavior: contain;
   scrollbar-width: thin;
 }
