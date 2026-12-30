@@ -387,7 +387,7 @@ async function boot(
     },
     onLocationSync: enabled => floorSync.enable(enabled),
     onLocationRequest: kind => floorSync.request(kind),
-    onShowTour: () => onboarding?.start(),
+    onShowTour: launcher => onboarding?.start(launcher),
   });
 
   const ownsHud = () => activeConn === conn && store === localStore &&
