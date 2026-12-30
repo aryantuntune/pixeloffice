@@ -247,13 +247,14 @@ export function mountSettings(parent: HTMLElement, cb: SettingsCallbacks): Setti
   // Phaser globally captures Space and arrow keys. Let native checkboxes,
   // buttons and sliders handle those keys while Settings has focus.
   wrap.addEventListener("keydown", event => {
-    // Compact recovery leaves focus on the eye or gear. Phaser holds a fresh
-    // direction until keyup. A repeat from before the input lock cleared or
-    // a browser shortcut must not start a new walk.
-    if (pop.hidden && parent.classList.contains("compact-office") &&
-        (event.target === toggleBtn || event.target === trigger) &&
+    // Escape returns focus to the gear, and hiding the HUD can focus the eye.
+    // Let Phaser see a fresh direction there at any width. A repeat from
+    // before an input lock cleared must never start another walk.
+    const control = parent.ownerDocument.activeElement;
+    const fromToolbar = control === toggleBtn || (control === trigger && !parent.classList.contains("hud-hidden"));
+    if (pop.hidden && fromToolbar && event.target === control && WALK_KEY_CODES.has(event.keyCode) &&
         !event.repeat && !event.isComposing && !event.ctrlKey && !event.altKey && !event.metaKey &&
-        WALK_KEY_CODES.has(event.keyCode)) return;
+        parent.contains(control) && !control.closest("[hidden], [inert]")) return;
     if (event.key !== "Escape") event.stopPropagation();
   });
   wrap.addEventListener("keyup", event => {
