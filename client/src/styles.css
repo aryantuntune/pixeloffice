@@ -896,6 +896,7 @@ body.office-route #game-root {
 .toast-in { opacity: 1; transform: none; }
 .toast-out { opacity: 0; pointer-events: none; }
 .toast-icon { flex: none; }
+.toast-icon svg { display: block; }
 .toast-text { min-width: 0; }
 .follow-chip[hidden] { display: none; }
 .path-feedback:empty { position: absolute; pointer-events: none; }
@@ -4608,11 +4609,11 @@ body.reduced-motion *::after {
   line-height: 1;
   cursor: pointer;
 }
-.emote-icon { pointer-events: none; flex: none; }
+.office-icon { pointer-events: none; flex: none; }
 @media (forced-colors: active) {
-  .emote-icon { forced-color-adjust: none; }
-  .emote-icon path { fill: ButtonFace; }
-  .emote-icon .ink { fill: ButtonText; }
+  .office-icon { forced-color-adjust: none; }
+  .office-icon path { fill: ButtonFace; }
+  .office-icon .ink { fill: ButtonText; }
 }
 .emote-btn:hover { background: var(--po-moss); border-color: var(--po-evergreen); }
 .emote-btn:active {
