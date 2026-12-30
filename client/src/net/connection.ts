@@ -17,7 +17,7 @@
 
 import { Client, ErrorCode, Room } from "colyseus.js";
 import {
-  ROOM_NAME, OFFICE_SESSION_EXPIRED_CLOSE_CODE,
+  ROOM_NAME, OFFICE_SESSION_EXPIRED_CLOSE_CODE, OFFICE_UPDATE_REQUIRED_JOIN_CODE,
   type JoinOptions,
 } from "@pixeloffice/shared";
 
@@ -123,6 +123,7 @@ export class Connection {
   private pending?: PendingJoin;
   private rejected = false;
   private expired = false;
+  private incompatible = false;
 
   private readonly visible = () => {
     if (document.visibilityState !== "visible") return;
@@ -136,6 +137,7 @@ export class Connection {
     void this.tryReconnect();
   };
 
+  get updateRequired(): boolean { return this.incompatible; }
   get authRejected(): boolean { return this.rejected; }
   get sessionExpired(): boolean { return this.expired; }
 
@@ -246,8 +248,12 @@ export class Connection {
   // -------------------------------------------------------------------------
 
   private joinPayload(): JoinOptions & { token?: string } {
-    const base = this.joinOptions as JoinOptions;
-    return this.authToken ? { ...base, token: this.authToken } : { ...base };
+    // Only a fully compatible build may declare a layout version. Profile
+    // edits and retained sign-in options must never supply that declaration.
+    const { name, department, avatarId } = this.joinOptions!;
+    const options: JoinOptions & { token?: string } = { name, department, avatarId };
+    if (this.authToken) options.token = this.authToken;
+    return options;
   }
 
   // colyseus.js 0.15.28 joinOrCreate exposes neither a cancellation signal
@@ -264,7 +270,14 @@ export class Connection {
       room = await this.client.joinOrCreate(ROOM_NAME, this.joinPayload());
     } catch (error) {
       if (this.pending !== pending) return;
-      this.clearPending();
+      // Only the current attempt can require an update, even if the delay
+      // notice is already visible. Set the reason before close notifies the UI.
+      if (describeJoinError(error).code === OFFICE_UPDATE_REQUIRED_JOIN_CODE) {
+        this.incompatible = true;
+        this.close();
+      } else {
+        this.clearPending();
+      }
       throw error;
     }
     if (this.pending !== pending) {

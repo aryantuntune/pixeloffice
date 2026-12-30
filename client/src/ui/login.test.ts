@@ -282,6 +282,41 @@ describe("office entry", () => {
     login.hide();
   });
 
+  it("offers only a deliberate office refresh and restores neutral focus after page caching", async () => {
+    const { parent, request, onSubmit, login } = mount(false);
+    await vi.waitFor(() => expect(parent.querySelector("form")).not.toBeNull());
+    login.recover("incompatible");
+    const status = parent.querySelector('[role="status"]')!;
+    const button = parent.querySelector("button")!;
+    expect(document.activeElement).toBe(status);
+    expect(status.textContent).toContain("Refresh to load a newer version of the app");
+    expect(computeAccessibleName(button)).toBe("Refresh office");
+    expect(parent.querySelector("h1")?.textContent).toBe("Office update needed");
+    expect(parent.querySelectorAll("button, form, a:not(.po-brand)")).toHaveLength(1);
+    for (const key of ["Enter", " "]) {
+      const repeated = new KeyboardEvent("keydown", { bubbles: true, cancelable: true, key, repeat: true });
+      button.dispatchEvent(repeated);
+      expect(repeated.defaultPrevented).toBe(true);
+      const deliberate = new KeyboardEvent("keydown", { bubbles: true, cancelable: true, key });
+      button.dispatchEvent(deliberate);
+      expect(deliberate.defaultPrevented).toBe(false);
+    }
+    window.dispatchEvent(new PageTransitionEvent("pagehide", { persisted: true }));
+    expect(button.isConnected).toBe(false);
+    window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true }));
+    expect(parent.querySelector("button")).not.toBe(button);
+    expect(parent.querySelector("button")?.textContent).toBe("Refresh office");
+    expect(document.activeElement).toBe(status);
+    button.click();
+    expect(request).toHaveBeenCalledOnce();
+    expect(onSubmit).not.toHaveBeenCalled();
+    login.recover("interrupted");
+    await vi.waitFor(() => expect(parent.querySelector("form")).not.toBeNull());
+    expect(parent.querySelector("h1")?.textContent).toBe("Enter your office");
+    expect(parent.querySelectorAll("a.login-destination")).toHaveLength(1);
+    login.hide();
+  });
+
   it("sends greytHR users to the office without presenting a Studio sign-in or taking a seat", async () => {
     const { parent, onSubmit, request, login } = mount(true, true);
     await vi.waitFor(() => expect(parent.querySelector('[role="status"]')?.textContent).toMatch(/office managers/i));

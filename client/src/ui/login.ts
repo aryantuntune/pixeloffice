@@ -60,7 +60,6 @@ export function createLogin(opts: LoginOptions): LoginHandle {
 
   const title = document.createElement("h1");
   title.className = "login-title";
-  title.textContent = standalone ? "Enter Map Studio" : "Enter your office";
 
   const subtitle = document.createElement("p");
   subtitle.className = "login-subtitle";
@@ -79,7 +78,6 @@ export function createLogin(opts: LoginOptions): LoginHandle {
   alternate.tabIndex = 0;
   alternate.href = standalone ? "/app" : "/studio";
   alternate.textContent = standalone ? "Enter office instead" : "Open Map Studio";
-  card.append(alternate);
 
   // Name field
   const nameField = document.createElement("div");
@@ -313,6 +311,11 @@ export function createLogin(opts: LoginOptions): LoginHandle {
     current = view;
     clearNameError();
     card.dataset.view = view.kind;
+    title.textContent = view.kind === "incompatible" ? "Office update needed" :
+      standalone ? "Enter Map Studio" : "Enter your office";
+    if (view.kind === "incompatible") alternate.remove();
+    else if (!alternate.parentElement) card.append(alternate);
+    subtitle.removeAttribute("tabindex");
     resetHr();
     root.style.display = "";
     content.replaceChildren();
@@ -324,6 +327,20 @@ export function createLogin(opts: LoginOptions): LoginHandle {
     }
     const actions = document.createElement("div");
     actions.className = "login-form";
+    if (view.kind === "incompatible") {
+      subtitle.textContent = "Refresh to load a newer version of the app. If this keeps happening, contact your office admin.";
+      const refresh = button("Refresh office", () => {
+        if (flow.canRefresh(view)) location.reload();
+      });
+      refresh.addEventListener("keydown", event => {
+        if (event.repeat && (event.key === "Enter" || event.key === " ")) event.preventDefault();
+      });
+      actions.append(refresh);
+      content.append(actions);
+      subtitle.tabIndex = -1;
+      subtitle.focus();
+      return;
+    }
     if (view.kind === "company") {
       subtitle.textContent = "Finish signing in using the new window. If you closed it, cancel here to try again.";
       const cancel = button("Cancel sign-in", () => flow.cancelCompany(view), "login-secondary");

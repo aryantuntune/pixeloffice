@@ -53,7 +53,7 @@ class DelayedStore extends MemoryLayoutStore {
   }
 }
 
-const profile = { name: "Test", department: "Design", avatarId: "ruby" };
+const profile = { name: "Test", department: "Design", avatarId: "ruby", liveLayoutVersion: 1 };
 const rooms: OfficeRoom[] = [];
 let layouts: LiveLayoutService;
 let store: DelayedStore;
@@ -259,6 +259,64 @@ describe("publication with real office rooms", () => {
     } finally {
       await new Promise<void>(resolve => http.close(() => resolve()));
     }
+  });
+
+  it("refuses unsupported publishing clients before creating any office membership", async () => {
+    const room = create();
+    const auth = vi.spyOn(container.auth, "authenticate");
+    const save = vi.spyOn(container.users, "save");
+    const seats = vi.spyOn(container.arrivals, "enter");
+    const track = vi.spyOn(container.presence, "track");
+    const legacy = { name: "Guest", department: "Design", avatarId: "ruby" };
+    const inherited = Object.assign(Object.create({ liveLayoutVersion: 1 }), legacy);
+    const cases = [legacy, inherited, null, [], ...[undefined, null, false, true, "1", {}, [1],
+      -1, 0, 1.1, 2, Infinity, NaN].map(liveLayoutVersion => ({ ...legacy, liveLayoutVersion }))];
+    for (const [index, options] of cases.entries()) {
+      const rejected = socket(room, "old-" + index);
+      await expect(room.onJoin(rejected.client, options)).rejects.toMatchObject({
+        code: 4412, message: "Please refresh the office to continue.",
+      });
+      room.onLeave(rejected.client);
+      expect(rejected.send).not.toHaveBeenCalled();
+    }
+    expect(room["sessionClients"].size).toBe(0);
+    for (const spy of [auth, save, seats, track]) expect(spy).not.toHaveBeenCalled();
+  });
+
+  it.each(["authentication", "save"])("rechecks the layout declaration after %s", async stage => {
+    const room = create();
+    const pending = socket(room, "changed");
+    const options = { ...profile };
+    const entered = signal(), done = signal();
+    const authenticate = container.auth.authenticate.bind(container.auth);
+    const save = vi.spyOn(container.users, "save");
+    const seats = vi.spyOn(container.arrivals, "enter");
+    const track = vi.spyOn(container.presence, "track");
+    if (stage === "authentication") {
+      vi.spyOn(container.auth, "authenticate").mockImplementationOnce(async input => {
+        const identity = await authenticate(input);
+        entered.release();
+        await done.wait;
+        return identity;
+      });
+    } else {
+      save.mockImplementationOnce(async user => {
+        entered.release();
+        await done.wait;
+        return user;
+      });
+    }
+    const joining = room.onJoin(pending.client, options);
+    await entered.wait;
+    options.liveLayoutVersion++;
+    done.release();
+    await expect(joining).rejects.toMatchObject({ code: 4412 });
+    room.clock.tick();
+    expect(save).toHaveBeenCalledTimes(stage === "save" ? 1 : 0);
+    expect(seats).not.toHaveBeenCalled();
+    expect(track).not.toHaveBeenCalled();
+    expect(pending.send).not.toHaveBeenCalled();
+    expect(room["sessionClients"].has(pending.client.sessionId)).toBe(false);
   });
 
   it("blocks new and in-flight joins throughout drain and requires every room to detach", async () => {
