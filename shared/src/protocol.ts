@@ -463,6 +463,10 @@ export interface MeetingEndedPayload {
 export interface ToastPayload {
   message: string;
   kind: "info" | "event" | "meeting" | "broadcast";
+  /** Semantic source, independent of appearance. Older messages remain visual only. */
+  purpose?: "announcement" | "action-result";
+  /** A full event's already visible id, so joining it can retire its refusal. */
+  eventId?: string;
   /** Presentation hint for social starts. Older servers send only the message and kind. */
   eventType?: SocialEventType;
 }

@@ -234,6 +234,7 @@ async function start(opts: JoinSubmission): Promise<void> {
   // replace a pending matchmaking request that has no cancellation handle.
   if (activeConn) return;
   floorSync.reset();
+  toasts.clearOfficeUpdates();
   settings?.desktopPopups.disconnect();
   chat.clear();
   integrationWidgets.dispose();
@@ -530,7 +531,7 @@ async function boot(
       onConnected: () => {
         if (returnedFromCalendarConnect && !calendarToastShown) {
           calendarToastShown = true;
-          toasts.show("Google Calendar connected", "meeting");
+          return toasts.showCalendarConnected();
         }
       },
     }),
@@ -674,12 +675,15 @@ async function boot(
 // targets the current session correctly.
 // ----------------------------------------------------------------------
 function registerBridge(conn: Connection): void {
+  const ownsUpdates = () => conn === activeConn && !!store &&
+    conn.connectionState === "online" && conn.sessionId === store.get().selfId;
+
   conn.on<PlayerJoinedPayload>(S2C.PLAYER_JOINED, (payload) => {
     if (activeConn !== conn || !store) return;
     const player = playerFromWire(payload.player);
     store.upsertPlayer(player);
     if (onFloor(store.get().floor, player)) game?.addPlayer(player);
-    toasts.show(`${player.name} joined the office.`, "info");
+    if (ownsUpdates()) toasts.showArrival(player.name);
   });
 
   conn.on<PlayerLeftPayload>(S2C.PLAYER_LEFT, ({ sessionId }) => {
@@ -733,12 +737,16 @@ function registerBridge(conn: Connection): void {
   });
 
   conn.on<EventCreatedPayload>(S2C.EVENT_CREATED, ({ event }) => {
-    store?.upsertEvent(event);
+    if (ownsUpdates()) store?.upsertEvent(event);
   });
   conn.on<EventUpdatedPayload>(S2C.EVENT_UPDATED, ({ event }) => {
+    if (!ownsUpdates()) return;
+    if (event.participantIds.includes(selfId)) toasts.clearActionResults(event.id);
     store?.upsertEvent(event);
   });
   conn.on<EventEndedPayload>(S2C.EVENT_ENDED, ({ eventId }) => {
+    if (!ownsUpdates()) return;
+    toasts.clearActionResults(eventId);
     store?.removeEvent(eventId);
   });
 
@@ -769,8 +777,8 @@ function registerBridge(conn: Connection): void {
     if (store.clearMeeting(ended.meetingId, ended.unconfirmed)) toasts.withdrawInvitation(ended);
   });
 
-  conn.on<ToastPayload>(S2C.TOAST, ({ message, kind, eventType }) => {
-    toasts.show(message, kind, eventType);
+  conn.on<ToastPayload>(S2C.TOAST, payload => {
+    if (ownsUpdates()) toasts.receive(payload);
   });
 
   conn.on<GameUpdatePayload>(S2C.GAME_UPDATE, ({ game }) => {
@@ -820,6 +828,7 @@ function registerBridge(conn: Connection): void {
 
   conn.on<FloorChangedPayload>(S2C.FLOOR_CHANGED, (payload) => {
     if (activeConn !== conn || !store) return;
+    toasts.clearActionResults();
     profileCard?.close();
     store.changeFloor(floorFromWire(payload));
     void floorView?.show("floor");
@@ -828,7 +837,10 @@ function registerBridge(conn: Connection): void {
   conn.on<BuildingUpdatedPayload>(S2C.BUILDING_UPDATED, (payload) => {
     if (activeConn !== conn || !store) return;
     const update = payload.floor ? { ...payload, floor: floorFromWire(payload.floor) } : payload;
-    if (receivePublication(store, update) || store.requiresBaseline) void floorView?.show("publication");
+    if (receivePublication(store, update) || store.requiresBaseline) {
+      toasts.clearActionResults();
+      void floorView?.show("publication");
+    }
   });
 }
 
@@ -841,6 +853,7 @@ function disposeCallSurfaces(): void {
 
 /** Tear down the per-session game/HUD/store (used on reconnect + on offline). */
 function teardownSession(): void {
+  toasts.clearOfficeUpdates();
   settings?.desktopPopups.disconnect();
   toasts.clearInvitation();
   compactViewport?.destroy();
