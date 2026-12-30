@@ -20,6 +20,7 @@ import { blankOffice } from "../src/studio/floor-edits";
 import { openFurniture } from "../src/studio/furniture-dialog";
 import { studioFixture } from "./studio.fixture";
 import { mountGameOverlay } from "../src/ui/games";
+import { ProfileEditor } from "../src/ui/profile";
 import { Store } from "../src/ui/state";
 
 // Keep the production controls, native dialogs and browser defaults. No room or persistence.
@@ -309,6 +310,28 @@ function ticTacToe(): ActiveGame {
   };
 }
 
+function editProfile() {
+  document.body.className = "office-route";
+  const parent = document.createElement("div");
+  parent.id = "hud-root";
+  const opener = document.createElement("button"), background = document.createElement("button");
+  opener.textContent = "Edit profile";
+  background.textContent = "Background";
+  parent.append(opener, background);
+  document.body.append(parent);
+  let locked = false, actions = 0;
+  const count = () => { actions++; };
+  const editor = new ProfileEditor(open => { locked = open; }, count);
+  background.onclick = count;
+  opener.onclick = () => editor.open({
+    parent, opener,
+    current: { name: "Riley", department: "Engineering", avatarId: "ruby" },
+    account: { id: "synthetic", eligible: true },
+    onSave: count, onLogout: count, confirmLogout: () => false,
+  });
+  return () => ({ locked, actions });
+}
+
 function compactOfficeFixture() {
   document.body.className = "office-route";
   const game = document.createElement("div"), root = document.createElement("div");
@@ -383,6 +406,7 @@ const result = location.hash === "#pool" ? showGame(pool())
   : location.hash === "#furniture" ? furniture()
   : location.hash === "#furniture-layers" ? furnitureLayers()
   : location.hash === "#call-dock" ? callDock()
+  : location.hash === "#profile" ? editProfile()
   : location.hash === "#compact" ? compactOfficeFixture()
   : location.hash === "#preview" ? previewCaption()
   : location.hash === "#picture" ? floorPicture()
