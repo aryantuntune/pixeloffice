@@ -515,7 +515,7 @@ function compactOfficeFixture(mode: "invitation" | "joined-events" = "invitation
   let actions = 0, locked = false;
   const leaves: string[] = [];
   const count = () => { actions++; };
-  const updates = location.hash === "#updates" ? new Toasts(root) : null;
+  const updates = ["#updates", "#peer-chat"].includes(location.hash) ? new Toasts(root) : null;
   if (!updates && mode === "invitation") {
     // Keep Tools available throughout both passes. The ordinary toast
     // expires after six seconds, which would change the tab order mid-test.
@@ -605,6 +605,17 @@ function compactOfficeFixture(mode: "invitation" | "joined-events" = "invitation
     });
   }
   Object.assign(window, { showInvitation, showStatus, reviewMeeting, editMeeting, toolbarFits: () => fits });
+  if (updates && location.hash === "#peer-chat") {
+    // A completely local sink. No permission, system clipboard or network.
+    const copied: string[] = [];
+    Object.defineProperty(navigator, "clipboard", { value: {
+      async writeText(text: string) { copied.push(text); },
+    } });
+    return (text?: string) => {
+      if (text) updates.showPeerChat("Mira: QA", text);
+      return { copied, actions };
+    };
+  }
   if (updates) return (message: string) => updates.receive({ kind: "broadcast", purpose: "announcement", message });
   if (location.hash === "#minimap") {
     const peer = { ...store.self()!, sessionId: "peer", userId: "p2", name: "Kai", x: 3, y: 6 };
@@ -632,7 +643,7 @@ const result = location.hash === "#pool" ? showGame(pool())
   : location.hash === "#game-calls" ? gameCalls()
   : location.hash === "#profile" ? editProfile()
   : location.hash === "#paused-chat" ? pausedChat()
-  : ["#compact", "#minimap", "#updates"].includes(location.hash) ? compactOfficeFixture()
+  : ["#compact", "#minimap", "#updates", "#peer-chat"].includes(location.hash) ? compactOfficeFixture()
   : location.hash === "#preview" ? previewCaption()
   : location.hash === "#directory" ? directoryFixture()
   : location.hash === "#mixed-video" ? mixedVideoGroup()
