@@ -1,5 +1,6 @@
 import type { AdminPanel } from "../admin-session";
 import { MeetingAudience, floorInvitees, type AudienceChoice, type Invitation, type Invitee } from "../meeting-audience";
+import { directoryRefresh } from "./directory-refresh";
 import type { Store } from "./state";
 
 /** Render the private audience choice without ever putting user IDs into the DOM. */
@@ -24,17 +25,14 @@ export function createMeetingPicker(scope: AdminPanel, store: Store, manage: boo
   bar.className = "admin-users-bar";
   const title = document.createElement("span");
   title.textContent = manage ? "Online colleagues" : "People on your floor";
-  const refresh = document.createElement("button");
-  refresh.type = "button";
-  refresh.className = "admin-refresh";
-  refresh.textContent = "Refresh";
-  bar.append(title, refresh);
 
   const status = document.createElement("div");
   status.className = "admin-status";
   status.setAttribute("role", "status");
   const list = document.createElement("div");
   list.className = "admin-participants-list";
+  const refresh = directoryRefresh(list, reload);
+  bar.append(title, refresh.button);
   picker.append(bar, list, status);
   const warning = document.createElement("div");
   warning.className = "admin-status";
@@ -44,7 +42,6 @@ export function createMeetingPicker(scope: AdminPanel, store: Store, manage: boo
 
   const rows = new Map<string, HTMLLabelElement>();
   let error = "";
-  let pending = false;
   function render() {
     const people = audience.rows();
     const keep = new Set(people.map(p => p.id));
@@ -74,7 +71,7 @@ export function createMeetingPicker(scope: AdminPanel, store: Store, manage: boo
       row.lastChild!.textContent = label + (unavailable ? " · Unavailable" : "");
     }
     status.className = error ? "admin-status error" : "admin-status";
-    status.textContent = error || (pending ? "Checking participants…" :
+    status.textContent = error || (refresh.pending ? "Checking participants…" :
       !audience.ready ? "Waiting for your floor…" :
       !people.length ? "No other colleagues here. You can still select Just me." :
       audience.count ? `You and ${audience.count} selected` : "Choose at least one colleague.");
@@ -83,12 +80,12 @@ export function createMeetingPicker(scope: AdminPanel, store: Store, manage: boo
   let request = 0;
   async function loadOnline() {
     const current = ++request;
-    pending = refresh.disabled = true;
+    refresh.setPending(true);
     error = "";
     render();
     const result = await scope.read<{ users: Invitee[] }>("/api/users");
-    if (!result || current !== request) return;
-    pending = refresh.disabled = false;
+    if (!result || !scope.current || current !== request) return;
+    refresh.setPending(false);
     const users = result.ok && Array.isArray(result.data?.users) ? result.data.users : null;
     audience.refresh(users);
     if (!users) error = result.ok ? "Could not read the participant list." : result.error;
@@ -115,7 +112,6 @@ export function createMeetingPicker(scope: AdminPanel, store: Store, manage: boo
       cancelAnimationFrame(frame);
     }, { once: true });
   }
-  refresh.addEventListener("click", reload);
   choice.addEventListener("change", () => {
     picker.hidden = choice.value !== "people";
     warning.hidden = choice.value !== "everyone";
@@ -134,7 +130,7 @@ export function createMeetingPicker(scope: AdminPanel, store: Store, manage: boo
         syncFloor();
         if (!audience.ready) return { ok: false, error: "Wait for your floor to load before scheduling." };
       }
-      if (choice.value === "people" && pending) return { ok: false, error: "Wait for the participant list." };
+      if (choice.value === "people" && refresh.pending) return { ok: false, error: "Wait for the participant list." };
       return audience.invitation(choice.value as AudienceChoice);
     },
   };

@@ -2499,6 +2499,13 @@ body.office-route #game-root {
 .admin-refresh:active {
   transform: translateY(0) scale(0.98);
 }
+.admin-users-bar .admin-refresh[aria-disabled="true"] {
+  background: var(--panel-2);
+  border-style: dashed;
+  border-color: var(--muted);
+  cursor: progress;
+  transform: none;
+}
 
 .admin-status {
   font-size: 12px;

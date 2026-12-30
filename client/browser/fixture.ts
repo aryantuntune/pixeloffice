@@ -19,6 +19,7 @@ import { openFloors } from "../src/studio/floor-dialog";
 import { blankOffice } from "../src/studio/floor-edits";
 import { openFurniture } from "../src/studio/furniture-dialog";
 import { studioFixture } from "./studio.fixture";
+import { directoryFixture } from "./directory.fixture";
 import { mountGameOverlay } from "../src/ui/games";
 import { Store } from "../src/ui/state";
 
@@ -385,6 +386,7 @@ const result = location.hash === "#pool" ? showGame(pool())
   : location.hash === "#call-dock" ? callDock()
   : location.hash === "#compact" ? compactOfficeFixture()
   : location.hash === "#preview" ? previewCaption()
+  : location.hash === "#directory" ? directoryFixture()
   : location.hash === "#picture" ? floorPicture()
   : location.hash === "#ringing" ? callDock(true)
   : location.hash === "#pong" ? showGame(pong())

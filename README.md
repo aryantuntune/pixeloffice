@@ -663,7 +663,10 @@ warning can still cover controls. Use **Dismiss warning** to see them.
 Dismissing the warning leaves walking paused. The eye button hides the HUD.
 
 The compact check also covers the three warning presentations, the Chat
-scroll position and Tools after a resize.
+scroll position and Tools after a resize. The Directory Refresh check uses the
+Admin Users table and the meeting recipient picker with local test data.
+It checks keyboard focus during a read, failure, retry and deliberate
+Tab navigation on a laptop and phone. It sends no invitation.
 
 Each result names the engine, viewport and control. A missing engine or resource,
 page error or failed check exits nonzero. The browser job runs on integration
