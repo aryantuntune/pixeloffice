@@ -12,7 +12,6 @@ import { createMeetingPicker } from "./meeting-picker";
 import { revealFocusedControl } from "./control-visibility";
 import { EVENT_DISPLAY } from "./event-display";
 import type { Store } from "./state";
-import { readHideNpcs } from "./settings";
 import { hudRows } from "./hud-rows";
 import { localDate, MEETING_STEP_MINUTES, MeetingStartField } from "../meeting-time";
 
@@ -31,6 +30,7 @@ interface UserRow {
 interface AdminOptions extends AdminSession {
   manage: boolean;
   store: Store;
+  isNpcHidden?(): boolean;
   onOpenChange(open: boolean): void;
   onInterrupted(): void;
 }
@@ -42,6 +42,7 @@ export function createAdmin(parent: HTMLElement, options: AdminOptions) {
   let eventDraft: { type: string; title: string; duration: string } | undefined;
   let announcement: string | undefined;
   let keepDraft: (() => void) | undefined;
+  let showUsers: (() => void) | undefined;
 
   const trigger = document.createElement("button");
   trigger.type = "button";
@@ -78,6 +79,7 @@ export function createAdmin(parent: HTMLElement, options: AdminOptions) {
     active?.dispose();
     active = undefined;
     keepDraft = undefined;
+    showUsers = undefined;
     panel.replaceChildren();
   }
 
@@ -143,6 +145,9 @@ export function createAdmin(parent: HTMLElement, options: AdminOptions) {
   }
 
   return {
+    refreshUserVisibility() {
+      if (active?.current) showUsers?.();
+    },
     destroy() {
       destroyed = true;
       close();
@@ -660,6 +665,7 @@ export function createAdmin(parent: HTMLElement, options: AdminOptions) {
 
     async function load(): Promise<void> {
       if (!scope.current) return;
+      showUsers = undefined;
       refresh.setPending(true);
       status.className = "admin-status";
       status.textContent = "Loading…";
@@ -674,7 +680,9 @@ export function createAdmin(parent: HTMLElement, options: AdminOptions) {
       }
       status.textContent = "";
       const rows = result.data.users;
-      renderTable(readHideNpcs() ? rows.filter((r) => !r.isNpc) : rows);
+      // Refilter this open panel's result without another roster request.
+      showUsers = () => renderTable(options.isNpcHidden?.() ? rows.filter(r => !r.isNpc) : rows);
+      showUsers();
     }
 
     function renderTable(rows: UserRow[]): void {
