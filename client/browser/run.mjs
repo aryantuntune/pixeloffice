@@ -15,7 +15,7 @@ import { checkProfileFocus } from "./profile-focus.mjs";
 import { checkAvatarProfile } from "./avatar-profile.mjs";
 import { build } from "vite";
 import { checkCompactWords } from "./compact-words.mjs";
-import { checkOfficeUpdates } from "./office-updates.mjs";
+import { checkOfficeUpdates, checkPeerChat } from "./office-updates.mjs";
 import { checkMeetingRefresh } from "./meeting-refresh.mjs";
 import { checkJoinedEvents } from "./joined-events.mjs";
 import { checkFurniture, checkFurnitureLayers } from "./furniture.mjs";
@@ -109,6 +109,7 @@ async function run(browser, viewport, check, action) {
       : check === checkFloorPicture ? "picture"
       : check === checkMinimap ? "minimap"
       : check === checkOfficeUpdates ? "updates"
+      : check === checkPeerChat ? "peer-chat"
       : [checkCompactOffice, checkShortOffice, checkInvitationChange, checkCompactWords, checkMeetingRefresh].includes(check) ? "compact"
       : check === checkPausedChat ? "paused-chat"
       : check === checkRinging ? "ringing"
@@ -170,6 +171,7 @@ try {
         [checkPreview, "Preview caption", [[304, 480], [390, 480]]],
         [checkMinimap, "Minimap recovery", [[1440, 900], [390, 844]]],
         [checkOfficeUpdates, "Office announcement scroll", [[1440, 900]]],
+        [checkPeerChat, "Peer chat selection", [[1440, 900], [390, 844], [740, 360]]],
         [checkMixedVideo, "Mixed video group", [[390, 844], [740, 360], [1280, 720]]],
         [checkFloorPicture, "Floor picture", [[1440, 900], [390, 844]]],
         [checkPool, "Pool", [[1440, 900], [390, 844], [740, 360], [640, 360]]],
