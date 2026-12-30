@@ -516,7 +516,7 @@ async function boot(
       onConnected: () => {
         if (returnedFromCalendarConnect && !calendarToastShown) {
           calendarToastShown = true;
-          toasts.show("Google Calendar connected", "meeting");
+          return toasts.showCalendarConnected();
         }
       },
     }),
@@ -748,12 +748,16 @@ function registerBridge(conn: Connection): void {
   });
 
   conn.on<EventCreatedPayload>(S2C.EVENT_CREATED, ({ event }) => {
-    store?.upsertEvent(event);
+    if (ownsUpdates()) store?.upsertEvent(event);
   });
   conn.on<EventUpdatedPayload>(S2C.EVENT_UPDATED, ({ event }) => {
+    if (!ownsUpdates()) return;
+    if (event.participantIds.includes(selfId)) toasts.clearActionResults(event.id);
     store?.upsertEvent(event);
   });
   conn.on<EventEndedPayload>(S2C.EVENT_ENDED, ({ eventId }) => {
+    if (!ownsUpdates()) return;
+    toasts.clearActionResults(eventId);
     store?.removeEvent(eventId);
   });
 
@@ -835,6 +839,7 @@ function registerBridge(conn: Connection): void {
 
   conn.on<FloorChangedPayload>(S2C.FLOOR_CHANGED, (payload) => {
     if (activeConn !== conn || !store) return;
+    toasts.clearActionResults();
     profileCard?.close();
     store.changeFloor(floorFromWire(payload));
     void floorView?.show("floor");
@@ -843,7 +848,10 @@ function registerBridge(conn: Connection): void {
   conn.on<BuildingUpdatedPayload>(S2C.BUILDING_UPDATED, (payload) => {
     if (activeConn !== conn || !store) return;
     const update = payload.floor ? { ...payload, floor: floorFromWire(payload.floor) } : payload;
-    if (receivePublication(store, update) || store.requiresBaseline) void floorView?.show("publication");
+    if (receivePublication(store, update) || store.requiresBaseline) {
+      toasts.clearActionResults();
+      void floorView?.show("publication");
+    }
   });
 }
 

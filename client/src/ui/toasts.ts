@@ -11,7 +11,7 @@ const AUTO_DISMISS_MS = 6000;
 const MAX_STACK = 4;
 
 type ToastKind = ToastPayload["kind"];
-type OfficeUpdate = "announcement" | "arrival";
+type OfficeUpdate = NonNullable<ToastPayload["purpose"]> | "arrival" | "calendar-connected";
 
 const KIND_ACCENT: Record<ToastKind, string> = {
   info: "#2e6fd8",
@@ -58,7 +58,8 @@ export class Toasts {
   private latest = document.createElement("button");
   private status = document.createElement("span");
   private spoken?: HTMLElement;
-  private notices = new Map<HTMLElement, { update?: OfficeUpdate; fading: boolean; cancel(): void }>();
+  private pendingResult?: HTMLElement;
+  private notices = new Map<HTMLElement, { update?: OfficeUpdate; eventId?: string; fading: boolean; cancel(): void }>();
   private reading = false;
   private alignment?: { top: number; frame: number };
   private resize = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(() => this.fit());
@@ -206,21 +207,35 @@ export class Toasts {
     return this.append(message, kind, { eventType });
   }
 
-  receive({ message, kind, eventType, purpose }: ToastPayload): void {
+  receive({ message, kind, eventType, purpose, eventId }: ToastPayload): void {
     if (purpose === "announcement" && kind === "broadcast") {
       this.append(message, kind, { update: purpose });
+    } else if (purpose === "action-result" && kind === "info") {
+      this.append(message, kind, { update: purpose, eventId });
     } else {
       this.show(message, kind, eventType);
     }
   }
 
+  /** The calendar widget owns this exact confirmation until it disconnects. */
+  showCalendarConnected(): () => void {
+    return this.append("Google Calendar connected", "meeting", { update: "calendar-connected" });
+  }
+
   showArrival(name: string): void {
-    // The roster still updates. Don't push a current announcement out of
+    // The roster still updates. Don't push a current result or announcement out of
     // view, queue arrivals for later, or restart the six-second clock.
     for (const notice of this.notices.values()) {
-      if (notice.update === "announcement" && !notice.fading) return;
+      if (notice.update && notice.update !== "arrival" && !notice.fading) return;
     }
     this.append(`${name} joined the office.`, "info", { update: "arrival" });
+  }
+
+  /** Clear one event on confirmation or expiry, or all local results on a new map. */
+  clearActionResults(eventId?: string): void {
+    for (const [el, notice] of this.notices) {
+      if (notice.update === "action-result" && (eventId === undefined || eventId === notice.eventId)) this.remove(el);
+    }
   }
 
   clearOfficeUpdates(): void {
@@ -230,11 +245,18 @@ export class Toasts {
   }
 
   private append(message: string, kind: ToastKind,
-    { invitation, eventType, update }: {
-      invitation?: boolean; eventType?: ToastPayload["eventType"]; update?: OfficeUpdate;
+    { invitation, eventType, update, eventId }: {
+      invitation?: boolean; eventType?: ToastPayload["eventType"]; update?: OfficeUpdate; eventId?: string;
     }): () => void {
     const restore = beforeToolUpdate(this.container, true);
-    if (!this.list.childElementCount) {
+    // A retry replaces only this event's previous card. Keep the existing
+    // list mounted so replacing its last item doesn't bounce keyboard focus.
+    if (eventId) {
+      for (const [el, notice] of this.notices) {
+        if (notice.eventId === eventId) this.release(el);
+      }
+    }
+    if (!this.list.parentElement) {
       this.container.append(this.list, this.latest);
       this.resize?.observe(this.list);
     }
@@ -266,20 +288,27 @@ export class Toasts {
       cancelAnimationFrame(frame);
       window.clearTimeout(timer);
       el.onclick = null;
+      if (this.pendingResult === el) this.pendingResult = undefined;
       if (this.spoken === el) {
         this.spoken = undefined;
         this.status.textContent = "";
       }
     };
-    const notice = { update, fading: false, cancel };
+    const notice = { update, eventId, fading: false, cancel };
     this.notices.set(el, notice);
     if (update === "announcement") this.container.classList.add("has-announcement");
+    // Only the latest result in a frame can speak. Keep the usual visible
+    // timer and let a later deliberate retry announce even identical words.
+    const result = update === "action-result" || update === "calendar-connected";
+    if (result) this.pendingResult = el;
     const frame = requestAnimationFrame(() => {
       if (notice.fading || !this.notices.has(el)) return;
       el.classList.add("toast-in");
-      if (update === "announcement" && el.isConnected) {
+      const pending = this.pendingResult === el;
+      if (pending) this.pendingResult = undefined;
+      if ((update === "announcement" || pending) && el.isConnected) {
         this.spoken = el;
-        this.status.textContent = `Office announcement. ${message}`;
+        this.status.textContent = update === "announcement" ? `Office announcement. ${message}` : message;
       }
     });
     const dismiss = () => {

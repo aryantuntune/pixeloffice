@@ -4,6 +4,7 @@ import type { ToastPayload } from "@pixeloffice/shared";
 import { Toasts } from "./toasts";
 
 const announcement = (message: string): ToastPayload => ({ message, kind: "broadcast", purpose: "announcement" });
+const refusal = (message: string): ToastPayload => ({ message, kind: "info", purpose: "action-result" });
 const visible = () => Array.from(document.querySelectorAll(".toast-text"), el => el.textContent);
 const first = () => document.querySelector<HTMLElement>(".toast")!;
 const status = () => document.querySelector<HTMLElement>('[role="status"]')!;
@@ -18,6 +19,135 @@ afterEach(() => {
   vi.clearAllTimers();
   vi.useRealTimers();
   document.body.replaceChildren();
+});
+
+describe("Action results", () => {
+  it("announces each deliberate attempt once, even with the same text, without taking focus", () => {
+    const message = "This event has no free seats. Please try again.";
+    const button = document.createElement("button");
+    document.body.append(button);
+    button.focus();
+    const live = status();
+    const changes = new MutationObserver(() => {});
+    changes.observe(live, { childList: true, characterData: true, subtree: true });
+    try {
+      notices.receive({ message, kind: "info" });
+      notices.receive({ ...refusal(message), kind: "event" });
+      notices.receive({ ...refusal(message), kind: "broadcast" });
+      vi.advanceTimersByTime(100);
+      expect(changes.takeRecords()).toHaveLength(0);
+      for (let attempt = 0; attempt < 2; attempt++) {
+        notices.receive(refusal(message));
+        vi.advanceTimersByTime(100);
+        expect(changes.takeRecords()).toHaveLength(1);
+        expect(live.textContent).toBe(message);
+        expect(visible().at(-1)).toBe(message);
+        for (let i = 0; i < 100; i++) notices.showArrival("Alex");
+        vi.advanceTimersByTime(100);
+        expect(changes.takeRecords()).toHaveLength(0);
+        expect(visible().at(-1)).toBe(message);
+        expect(document.activeElement).toBe(button);
+      }
+      expect(document.querySelectorAll('[role="status"],[aria-live]')).toHaveLength(1);
+      expect(document.querySelector(".toast-stack")?.contains(live)).toBe(false);
+      vi.advanceTimersByTime(6250);
+      expect(live.textContent).toBe("");
+      expect(visible()).toEqual([]);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      changes.disconnect();
+    }
+  });
+
+  it("replaces a retry in place and clears only the event that was joined or ended", () => {
+    const message = "This event has no free seats. Please try again.";
+    const a = { ...refusal(message), eventId: "a" };
+    const b = { ...refusal(message), eventId: "b" };
+    const live = status();
+    const changes = new MutationObserver(() => {});
+    changes.observe(live, { childList: true });
+    try {
+      notices.receive(announcement("Welcome"));
+      vi.advanceTimersByTime(50);
+      changes.takeRecords();
+      for (let attempt = 0; attempt < 3; attempt++) {
+        notices.receive(a);
+        vi.advanceTimersByTime(50);
+        expect(visible()).toEqual(["Welcome", message]);
+        expect(changes.takeRecords().flatMap(r => Array.from(r.addedNodes))).toHaveLength(1);
+      }
+      notices.receive(b);
+      vi.advanceTimersByTime(50);
+      expect(visible()).toEqual(["Welcome", message, message]);
+      notices.clearActionResults("a");
+      expect(visible()).toEqual(["Welcome", message]);
+      expect(live.textContent).toBe(message);
+      notices.clearActionResults("b");
+      expect(visible()).toEqual(["Welcome"]);
+      expect(live.textContent).toBe("");
+      notices.receive(a);
+      notices.clearActionResults("a");
+      vi.advanceTimersByTime(50);
+      expect(live.textContent).toBe("");
+      expect(vi.getTimerCount()).toBe(1);
+    } finally {
+      changes.disconnect();
+    }
+  });
+
+  it("coalesces a burst before paint, and never replays an older card on dismissal", () => {
+    const live = status();
+    const changes = new MutationObserver(() => {});
+    changes.observe(live, { childList: true, characterData: true, subtree: true });
+    try {
+      for (let i = 0; i < 100; i++) notices.receive(refusal("Retry " + i));
+      vi.advanceTimersByTime(50);
+      expect(visible().length).toBeLessThanOrEqual(4);
+      expect(vi.getTimerCount()).toBeLessThanOrEqual(4);
+      expect(changes.takeRecords()).toHaveLength(1);
+      expect(live.textContent).toBe("Retry 99");
+      notices.receive(refusal("Superseded"));
+      notices.receive(refusal("Dismissed"));
+      document.querySelector<HTMLElement>(".toast:last-child")!.click();
+      vi.advanceTimersByTime(300);
+      expect(changes.takeRecords()).toHaveLength(0);
+      expect(live.textContent).toBe("Retry 99");
+    } finally {
+      changes.disconnect();
+    }
+  });
+
+  it("retires only the matching feedback across floor changes, expiry and a replacement session", () => {
+    notices.receive(announcement("Town hall"));
+    vi.advanceTimersByTime(100);
+    notices.receive(refusal("Previous floor"));
+    notices.clearActionResults();
+    vi.advanceTimersByTime(100);
+    expect(visible()).toEqual(["Town hall"]);
+    expect(status().textContent).toBe("Office announcement. Town hall");
+
+    const retireConnection = notices.showCalendarConnected();
+    notices.clearInvitation();
+    notices.clearActionResults();
+    vi.advanceTimersByTime(100);
+    expect(status().textContent).toBe("Google Calendar connected");
+    notices.receive(refusal("Try a different table."));
+    vi.advanceTimersByTime(100);
+    retireConnection();
+    expect(status().textContent).toBe("Try a different table.");
+    notices.clearActionResults();
+    expect(status().textContent).toBe("");
+    expect(visible()).toEqual(["Town hall"]);
+
+    notices.receive(refusal("Old session"));
+    const cancel = notices.showCalendarConnected();
+    notices.clearOfficeUpdates();
+    notices.receive(refusal("New session"));
+    vi.advanceTimersByTime(100);
+    cancel();
+    expect(visible()).toEqual(["New session"]);
+    expect(status().textContent).toBe("New session");
+  });
 });
 
 describe("Received office announcements", () => {

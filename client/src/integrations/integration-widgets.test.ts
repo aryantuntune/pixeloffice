@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { stubDialogs } from "../ui/dialog-fixture";
 import { mountAttendance } from "../ui/attendance";
 import { mountCalendarConnect } from "../ui/calendar-connect";
+import { Toasts } from "../ui/toasts";
 import { OfficeIntegrationWidgets } from "./office-integrations";
 import { OfficeInputLocks } from "../input-locks";
 
@@ -406,6 +407,37 @@ describe("real DOM optional integration widget lifecycle", () => {
     await settle();
     expect(parent.querySelector(".calendar-connect-label")?.textContent).toBe("Google Workspace connected");
     expect(parent.querySelector(".calendar-connect-label")?.textContent).not.toContain("synced");
+  });
+
+  it("reports confirmed connection only and withdraws the exact result on disconnect or disposal", async () => {
+    const notices = new Toasts(parent);
+    const live = parent.querySelector<HTMLElement>(".toast-status")!;
+    const result = vi.fn(() => notices.showCalendarConnected());
+    const pending = delay();
+    const fetchFn = vi.fn<typeof fetch>().mockResolvedValueOnce(status(false))
+      .mockResolvedValueOnce(Response.json({ connected: true }, { status: 503 }))
+      .mockResolvedValueOnce(status(true)).mockReturnValueOnce(pending.promise);
+    const widget = calendar(fetchFn, { offered: true, onConnected: result });
+    await settle();
+    await widget.refresh();
+    expect(result).not.toHaveBeenCalled();
+    expect(live.textContent).toBe("");
+    await widget.refresh();
+    await vi.advanceTimersByTimeAsync(100);
+    expect(result).toHaveBeenCalledOnce();
+    expect(live.textContent).toBe("Google Calendar connected");
+    parent.querySelector<HTMLButtonElement>(".calendar-disconnect-btn")!.click();
+    expect(live.textContent).toBe("");
+    expect(parent.querySelector(".toast")).toBeNull();
+    pending.resolve(status(false));
+    await settle();
+    const next = calendar(vi.fn<typeof fetch>().mockResolvedValueOnce(status(true)), { offered: true, onConnected: result });
+    await settle();
+    expect(result).toHaveBeenCalledTimes(2);
+    next.destroy();
+    await vi.advanceTimersByTimeAsync(100);
+    expect(live.textContent).toBe("");
+    expect(parent.querySelector(".toast")).toBeNull();
   });
 
   it("coalesces reads, requires explicit disconnect, and never retries an uncertain write", async () => {
