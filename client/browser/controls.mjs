@@ -508,26 +508,39 @@ export async function checkShortOffice(page) {
   return "both Tab directions, held Chat, Map, draft, menus, steady scroll, fixed recovery and normal layout restored";
 }
 
-// Measure before squeezing the picture, while its name is still in the
-// ordinary tile. System fonts can put the same title on either side of fit.
-function previewSpace(page) {
-  return page.evaluate(() => {
+// The baseline and pressure assertions still measure the ordinary tile.
+// Observations can also find the label while it is in the header.
+function previewSpace(page, observe = false) {
+  return page.evaluate(observe => {
     const title = document.querySelector(".call-panel-title > span");
-    const caption = document.querySelector(".call-tile-self .call-tile-name");
+    const picture = document.querySelector(".call-tile-self .call-tile-name");
+    const captions = document.querySelectorAll(".call-tile-self .call-tile-name, .call-panel-header > .call-tile-name");
+    const caption = observe ? captions[0] : picture;
+    if (!observe && !picture) throw Error("Expected the self caption in the picture");
     const tools = document.querySelector(".call-panel-header-actions");
+    const box = el => {
+      const { x, y, width, height } = el.getBoundingClientRect();
+      return { x, y, width, height };
+    };
     const range = document.createRange();
     range.selectNodeContents(title);
     const row = range.getBoundingClientRect();
     const lines = range.getClientRects().length;
-    range.selectNodeContents(caption);
-    const label = range.getBoundingClientRect();
+    if (caption) range.selectNodeContents(caption);
+    const label = caption && range.getBoundingClientRect();
+    const controls = box(tools);
+    const style = getComputedStyle(title);
     return {
-      family: getComputedStyle(title).fontFamily, letters: title.textContent.length, lines,
-      gap: tools.getBoundingClientRect().left - row.right,
+      family: style.fontFamily, letters: title.textContent.length, lines,
+      gap: controls.x - row.right, titleRight: row.right, toolLeft: controls.x,
       // 2px padding and 2px separation per side, plus 4px for the tools.
-      needed: label.width + 12, row: row.height, line: label.height,
+      needed: label ? label.width + 12 : null, row: row.height, line: label?.height ?? null,
+      fonts: document.fonts.status, applied: title.parentElement.style.letterSpacing, computed: style.letterSpacing,
+      strip: document.querySelector(".call-tiles").getBoundingClientRect().height,
+      titleBox: box(title), controls, dock: box(document.querySelector(".call-root")),
+      count: captions.length, parent: captions.length !== 1 ? null : picture ? "picture" : "header",
     };
-  });
+  }, observe);
 }
 
 // There is no readable location when neither the strip nor the header
@@ -583,20 +596,40 @@ export async function checkPreview(page) {
       const controls = page.locator(".call-panel-header-actions");
       const before = await controls.boundingBox();
       // Leave about 20px, well short of a complete label without wrapping.
-      await title.evaluate((el, px) => { el.style.letterSpacing = px + "px"; }, (space.gap - 20) / space.letters);
-      await pictureName.waitFor({ state: "attached" });
-      const tight = await previewSpace(page);
-      assert.equal(tight.lines, 1, "single-line title under pressure");
-      assert(tight.gap > 0 && tight.gap < tight.needed, "expected insufficient room " + JSON.stringify(tight));
-      evidence += ` pressure=${tight.gap}px, label returned after release`;
-      await checkClippedPreview(page);
-      assert.equal(await headerName.count(), 0);
-      assert.deepEqual(await page.locator(".call-root").boundingBox(), dock);
-      assert.deepEqual(await controls.boundingBox(), before);
-      await title.evaluate(el => { el.style.letterSpacing = ""; });
-      await headerName.waitFor({ state: "attached" });
-      assert.deepEqual(await measure(height), expected, "return after the title shrinks");
-      assert.deepEqual(await controls.boundingBox(), before);
+      const spacing = (space.gap - 20) / space.letters;
+      let phase = "pressure", initial = null, tight = null;
+      try {
+        initial = await previewSpace(page, true);
+        await title.evaluate((el, px) => { el.style.letterSpacing = px + "px"; }, spacing);
+        await pictureName.waitFor({ state: "attached" });
+        tight = await previewSpace(page);
+        assert.equal(tight.lines, 1, "single-line title under pressure");
+        assert(tight.gap > 0 && tight.gap < tight.needed, "expected insufficient room " + JSON.stringify(tight));
+        await checkClippedPreview(page);
+        assert.equal(await headerName.count(), 0);
+        assert.deepEqual(await page.locator(".call-root").boundingBox(), dock);
+        assert.deepEqual(await controls.boundingBox(), before);
+        phase = "release";
+        await title.evaluate(el => { el.style.letterSpacing = ""; });
+        await headerName.waitFor({ state: "attached" });
+        const released = await previewSpace(page, true);
+        assert.deepEqual(await measure(height), expected, "return after the title shrinks");
+        assert.deepEqual(await controls.boundingBox(), before);
+        evidence += ` pressure=${tight.gap}px, label returned after release`;
+        const widths = [initial, tight, released].map(m => m.titleBox.width);
+        evidence += ` title widths=${widths.join("/")}px released gap=${released.gap}px`;
+      } catch (error) {
+        // Inspect the synthetic page once before the runner disposes it. A
+        // closed or interrupted renderer must not replace the original error.
+        const diagnostic = { phase, height, spacing, initial, tight, engine: null, viewport: null, current: "unavailable" };
+        try {
+          diagnostic.engine = page.context().browser()?.browserType().name() ?? null;
+          diagnostic.viewport = page.viewportSize();
+          diagnostic.current = await previewSpace(page, true);
+        } catch { /* Keep the fields we already have. */ }
+        console.error("Preview caption transition", JSON.stringify(diagnostic));
+        throw error;
+      }
 
       // The placeholder can change while the dock keeps the same size.
       const fallback = page.locator(".call-video-fallback");
