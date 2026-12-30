@@ -5,6 +5,7 @@ import { writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { runBrowsers } from "./execute.mjs";
 import { checkFloorPicture } from "./picture.mjs";
+import { checkMinimap } from "./minimap.mjs";
 import { chromium, webkit } from "playwright";
 import { checkRinging } from "./ringing.mjs";
 import { build } from "vite";
@@ -79,6 +80,7 @@ async function run(browser, viewport, check, action) {
     const fixtureId = check === checkCallBounds ? "call-bounds"
       : check === checkCallDock ? "call-dock"
       : check === checkFloorPicture ? "picture"
+      : check === checkMinimap ? "minimap"
       : [checkCompactOffice, checkShortOffice, checkInvitationChange, checkCompactWords].includes(check) ? "compact"
       : check === checkRinging ? "ringing"
       : check === checkPong ? "pong"
@@ -120,6 +122,7 @@ try {
         [checkTicTacToe, "Tic-Tac-Toe", [[560, 320], [740, 360]]],
         [checkPong, "Pong rotation", [[1280, 720]]],
         [checkPreview, "Preview caption", [[304, 480], [390, 480]]],
+        [checkMinimap, "Minimap recovery", [[1440, 900], [390, 844]]],
         [checkFloorPicture, "Floor picture", [[1440, 900], [390, 844]]],
         [checkPool, "Pool", [[1440, 900], [390, 844], [740, 360], [640, 360]]],
       ],
