@@ -380,18 +380,21 @@ describe("admin/user meeting routes", () => {
     expect(choose).not.toHaveBeenCalled();
     const named = await send({
       title: "Design", recipientMode: "selected", participantIds: ["person", "person"], organizerUserId: "ignored",
+      audience: { kind: "office-everyone" },
     });
     expect(named.status).toBe(201);
     expect(named.headers.get("cache-control")).toContain("no-store");
     expect(await named.json()).toMatchObject({
-      meeting: { participantIds: ["person", "scheduler"] }, source: "mock", calendar: { status: "office-only" },
+      meeting: { participantIds: ["person", "scheduler"], audience: { kind: "office-selected", count: 2 } },
+      source: "mock", calendar: { status: "office-only" },
     });
     expect(choose).toHaveBeenCalledWith(undefined, undefined, 2);
     expect(schedule).toHaveBeenCalledOnce();
-    const legacy = await send({ title: "Legacy office meeting" });
+    const legacy = await send({ title: "Legacy office meeting", audience: { kind: "personal-calendar" } });
     expect(legacy.status).toBe(201);
     const reply = await legacy.json();
     expect(reply.meeting.participantIds).toEqual([]);
+    expect(reply.meeting).not.toHaveProperty("audience");
     expect(reply).not.toHaveProperty("calendar");
   });
 

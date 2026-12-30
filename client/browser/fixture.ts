@@ -538,7 +538,20 @@ function compactOfficeFixture(mode: "invitation" | "joined-events" = "invitation
     store.setPlace("self", place);
     store.setPresence("self", state, state === PresenceState.IN_MEETING ? "CALENDAR" : "SYSTEM");
   }
-  Object.assign(window, { showInvitation, showStatus, toolbarFits: () => fits });
+  // Drive the real store with private messages from a single current offer.
+  function reviewMeeting(roomName = "Studio", displayId = "current") {
+    store.setMeeting({
+      id: "series", roomName, title: "Design review", startTime: 1, endTime: 600_001,
+      participantIds: ["p1"], audience: { kind: "personal-calendar" }, meetLink: "https://example.invalid/first",
+    }, displayId);
+  }
+  function editMeeting(revision: number, meetLink?: string) {
+    store.refreshMeeting({
+      meetingId: "series", meetingDisplayId: "current", revision,
+      title: "Review " + revision, startTime: 1, endTime: 900_001, audience: { kind: "personal-calendar" }, meetLink,
+    });
+  }
+  Object.assign(window, { showInvitation, showStatus, reviewMeeting, editMeeting, toolbarFits: () => fits });
   if (updates) return (message: string) => updates.receive({ kind: "broadcast", purpose: "announcement", message });
   if (location.hash === "#minimap") {
     const peer = { ...store.self()!, sessionId: "peer", userId: "p2", name: "Kai", x: 3, y: 6 };

@@ -113,13 +113,21 @@ export interface MeetingRoomOption {
   seats: number;
 }
 
+/** The office selection at scheduling time. It makes no delivery or attendance claim. */
+export type OfficeMeetingAudience =
+  | { kind: "office-selected"; count: number }
+  | { kind: "office-everyone" };
+
 export interface MeetingInfo {
   id: string;
   title: string;
   startTime: number; // epoch ms
   endTime: number; // epoch ms
-  /** Stable user identities (identity.userId) invited. Empty array = everyone in the office. */
+  /** Stable identity.userId values for delivery and presence. An empty office
+   * list means everyone. A personal calendar can include just the viewer. */
   participantIds: string[];
+  /** Display only. Omit the audience row when the source gives no summary. */
+  audience?: OfficeMeetingAudience | { kind: "personal-calendar" };
   /** Empty for calendar-only meetings. No avatar seating is offered in that case. */
   roomName: string;
   /** Older meetings carry a name only. Never substitute a different floor when set. */

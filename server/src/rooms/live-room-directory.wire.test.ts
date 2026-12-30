@@ -5,7 +5,7 @@ import { WebSocketTransport, type WebSocketClient } from "@colyseus/ws-transport
 import { Server, ClientState, type Client as ServerClient } from "colyseus";
 import { Client, type Room } from "colyseus.js";
 import { afterEach, beforeAll, expect, it, vi } from "vitest";
-import { areaAt, C2S, ROOM_NAME, S2C, type WelcomePayload } from "@pixeloffice/shared";
+import { areaAt, C2S, ROOM_NAME, S2C, type MeetingInfo, type WelcomePayload } from "@pixeloffice/shared";
 import { container, initContainer } from "../container";
 import { createAdminRouter } from "../http/admin.routes";
 import { gracefulShutdown } from "../lifecycle/shutdown";
@@ -43,9 +43,10 @@ async function fixture(npcCount = 0) {
   await game.listen(0, "127.0.0.1");
   const host = "127.0.0.1:" + (http.address() as AddressInfo).port, base = "http://" + host + "/api";
   let next = 0;
-  async function connect(mode: "match" | "create" | string = "match", token?: string): Promise<Peer> {
+  async function connect(mode: "match" | "create" | string = "match", token?: string, meetingUpdates = false): Promise<Peer> {
     const client = new Client("ws://" + host);
-    const options = { name: "Fixture " + (++next), department: "Engineering", avatarId: "ruby", ...(token && { token }) };
+    const options = { name: "Fixture " + (++next), department: "Engineering", avatarId: "ruby",
+      ...(token && { token }), ...(meetingUpdates && { meetingUpdates }) };
     const room = mode === "match" ? await client.joinOrCreate(ROOM_NAME, options) :
       mode === "create" ? await client.create(ROOM_NAME, options) : await client.joinById(mode, options);
     const peer: Peer = { room, welcome: undefined as unknown as WelcomePayload, messages: [] };
@@ -54,7 +55,8 @@ async function fixture(npcCount = 0) {
       if (kind === S2C.WELCOME) peer.welcome = payload;
       // Only retain the small protocol signals under test, not every roster.
       if ((typeof kind === "string" || typeof kind === "number") &&
-          [S2C.TOAST, S2C.EMOTE, S2C.CHAT, S2C.PRESENCE, S2C.MEETING_STARTED].some(value => value === kind)) {
+          [S2C.TOAST, S2C.EMOTE, S2C.CHAT, S2C.PRESENCE, S2C.MEETING_STARTED, S2C.MEETING_UPDATED,
+            S2C.MEETING_SEAT, S2C.MEETING_ENDED].some(value => value === kind)) {
         peer.messages.push({ kind, payload });
       }
     });
@@ -88,6 +90,85 @@ async function fixture(npcCount = 0) {
   }
   return { peers, rooms, game, http, connect, leave, roster, broadcast, postBroadcast, matching, receives, close };
 }
+
+it("updates only the matching live display, keeping older clients and an explicit seat intact", async () => {
+  const office = await fixture();
+  const sub = "google:fixture-calendar";
+  const token = container.authConfig.jwt.sign({
+    sub, email: "fixture@example.invalid", name: "Calendar", department: "Engineering", role: "member",
+  });
+  let current: MeetingInfo | null = null;
+  vi.spyOn(container.calendar, "getCurrentMeeting").mockImplementation(id => id === sub ? current : null);
+  const messages = (peer: Peer, type: string) => peer.messages.filter(m => m.kind === type).map(m => m.payload);
+  const tick = () => container.presence.tick(Date.now());
+  try {
+    const owner = await office.connect("create", token, true);
+    const room = office.rooms.get(owner.room.roomId)!;
+    const legacy = await office.connect(owner.room.roomId, token);
+    const other = await office.connect(owner.room.roomId, undefined, true);
+    const initial: MeetingInfo = {
+      id: "occurrence", title: "Planning", roomName: "Meeting Room A", participantIds: [sub],
+      startTime: Date.now() - 1000, endTime: Date.now() + 60_000, meetLink: "https://meet.example.test/one",
+    };
+    current = initial;
+    tick();
+    await vi.waitFor(() => {
+      expect(messages(owner, S2C.MEETING_STARTED)).toEqual([{ meeting: initial, meetingDisplayId: expect.any(String) }]);
+      expect(messages(legacy, S2C.MEETING_STARTED)).toEqual([{ meeting: initial }]);
+    });
+    const { meetingDisplayId } = messages(owner, S2C.MEETING_STARTED)[0];
+    owner.room.send(C2S.JOIN_MEETING, { meetingId: initial.id, roomName: initial.roomName });
+    await vi.waitFor(() => expect(messages(owner, S2C.MEETING_SEAT)).toEqual([{ meetingId: initial.id, joined: true }]));
+    const seat = { ...room["players"].get(owner.room.sessionId)! };
+    const release = vi.spyOn(room["meetingSlots"], "releaseEverywhere");
+    current = { ...initial, title: "Review", endTime: initial.endTime + 60_000, meetLink: "https://meet.example.test/two" };
+    tick();
+    tick();
+    const expected = {
+      meetingId: initial.id, meetingDisplayId, revision: 1,
+      title: current.title, startTime: current.startTime, endTime: current.endTime, meetLink: current.meetLink,
+    };
+    await vi.waitFor(() => expect(messages(owner, S2C.MEETING_UPDATED)).toEqual([expected]));
+    const prior = container.presence.currentMeetingDisplay(owner.room.sessionId)!;
+    const next = await office.connect("create", token, true);
+    expect(next.welcome.meeting).toEqual(current);
+    expect(next.welcome.meetingDisplayId).toEqual(expect.any(String));
+    expect(next.welcome.meetingDisplayId).not.toBe(meetingDisplayId);
+    const { meetLink, ...removed } = current;
+    current = removed;
+    tick();
+    tick();
+    await vi.waitFor(() => {
+      expect(messages(owner, S2C.MEETING_UPDATED)).toHaveLength(2);
+      expect(messages(next, S2C.MEETING_UPDATED)).toHaveLength(1);
+    });
+    const latest = messages(owner, S2C.MEETING_UPDATED)[1];
+    expect(latest).not.toHaveProperty("meetLink");
+    expect(latest).toMatchObject({ meetingDisplayId, revision: 2 });
+    expect(messages(next, S2C.MEETING_UPDATED)[0]).toEqual({
+      ...latest, meetingDisplayId: next.welcome.meetingDisplayId, revision: 1,
+    });
+    expect(messages(legacy, S2C.MEETING_UPDATED)).toEqual([]);
+    expect(messages(other, S2C.MEETING_UPDATED)).toEqual([]);
+    expect(messages(other, S2C.MEETING_STARTED)).toEqual([]);
+    expect(messages(owner, S2C.MEETING_STARTED)).toHaveLength(1);
+    expect(messages(owner, S2C.MEETING_SEAT)).toHaveLength(1);
+    expect(room["players"].get(owner.room.sessionId)).toEqual(seat);
+    expect(room["meetingSlots"].spaceFor(owner.room.sessionId)).toBe(initial.id);
+    expect(release).not.toHaveBeenCalled();
+
+    // Even an out-of-date local dispatch must not pass to another owner.
+    container.presence.emit("meeting-updated", { sessionId: next.room.sessionId, display: prior });
+    await office.leave(owner);
+    container.presence.emit("meeting-updated", { sessionId: owner.room.sessionId, display: prior });
+    current = null;
+    tick();
+    await vi.waitFor(() => expect(messages(next, S2C.MEETING_ENDED)).toEqual([{ meetingId: initial.id }]));
+    expect(messages(next, S2C.MEETING_UPDATED)).toHaveLength(1);
+  } finally {
+    await office.close();
+  }
+}, 15_000);
 
 it("uses two actual rooms for admin roster and one-time broadcasts, retaining tabs, floor labels and room-local wiring", async () => {
   const office = await fixture(2);

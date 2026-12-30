@@ -63,6 +63,58 @@ it("drops a vacated table and ignores game snapshots for unrelated seats", () =>
   expect(frames).toEqual([null, game, null]);
 });
 
+describe("private meeting display", () => {
+  const meeting = { id: "occurrence", title: "First", roomName: "A", roomFloorId: "north",
+    startTime: 1, endTime: 10, participantIds: [self.userId], meetLink: "http://localhost:8800/one" };
+  const update = { meetingId: meeting.id, meetingDisplayId: "view", revision: 3,
+    title: "Updated", startTime: 2, endTime: 20 };
+
+  it("applies only current display fields, drops stale edits and respects withdrawal and replacement", () => {
+    const store = new Store(self.sessionId);
+    store.welcome({ self, players: [], events: [], meeting, meetingDisplayId: "view" });
+    store.setMeetingSeat(meeting.id, true);
+    const emissions: string[] = [];
+    store.subscribe(state => emissions.push(state.myMeeting?.title ?? "none"));
+    for (const bad of [
+      { meetingDisplayId: "other" }, { meetingId: "different" }, { revision: 0 },
+      { startTime: 1e30 }, { endTime: NaN }, { endTime: 1 },
+    ]) store.refreshMeeting({ ...update, ...bad });
+    expect(store.get().myMeeting).toBe(meeting);
+    const extra = { ...update, id: "other", roomName: "Other", roomFloorId: "west", participantIds: [] };
+    store.refreshMeeting(extra);
+    store.refreshMeeting(update);
+    store.refreshMeeting({ ...update, revision: 2, title: "Stale", meetLink: meeting.meetLink });
+    expect(emissions).toEqual(["Updated"]);
+    expect(store.get().myMeeting).toEqual({ id: meeting.id, roomName: "A", roomFloorId: "north",
+      title: "Updated", startTime: 2, endTime: 20, participantIds: meeting.participantIds });
+    expect(store.get().myMeeting).not.toHaveProperty("meetLink");
+    expect(store.get().joinedMeetingId).toBe(meeting.id);
+    store.clearMeeting(meeting.id, true);
+    store.refreshMeeting({ ...update, revision: 4 });
+    expect(store.get().myMeeting).toBeNull();
+    expect(store.get().joinedMeetingId).toBe(meeting.id);
+    store.setMeeting(meeting, "recovered");
+    store.refreshMeeting({ ...update, revision: 5 });
+    expect(store.get().myMeeting).toBe(meeting);
+    store.refreshMeeting({ ...update, meetingDisplayId: "recovered", revision: 1 });
+    expect(store.get().myMeeting?.title).toBe("Updated");
+    store.welcome({ self, players: [], events: [], meeting }); // old server
+    store.refreshMeeting(update);
+    expect(store.get().myMeeting).toBe(meeting);
+    expect(store.get().joinedMeeting).toBe(false);
+  });
+
+  it.each(["", "invalid", "tel:123"])("retires a link when the new destination isn't a web page (%s)", meetLink => {
+    const store = new Store(self.sessionId);
+    store.setMeeting({ ...meeting, meetLink });
+    expect(store.get().myMeeting).not.toHaveProperty("meetLink");
+    store.setMeeting(meeting, "view");
+    expect(store.get().myMeeting?.meetLink).toBe(meeting.meetLink);
+    store.refreshMeeting({ ...update, meetLink });
+    expect(store.get().myMeeting).not.toHaveProperty("meetLink");
+  });
+});
+
 describe("meeting seat confirmation", () => {
   it("reconciles a withdrawn offer with the held seat, a confirmed end or a replacement", () => {
     const store = new Store(self.sessionId);

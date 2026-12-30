@@ -137,9 +137,20 @@ Everything below is **built and working today** in the zero-config dev experienc
   room. This is a view of connected people, not an organization directory.
 - **Meeting rooms.** Pick a room by floor or use approximate seat capacity to
   select one automatically. Rooms are shared. An office without meeting rooms
-  supports calendar-only meetings. At the scheduled time, invitees see a toast
-  and a **Join Meeting** button. Only clicking Join seats you. **Open Meet** opens
-  the video link when available.
+  supports calendar-only meetings. At the scheduled time, invitees see the
+  meeting card. **Join** seats you in the office room if one is available.
+  **Open Meet** opens the video link when available.
+  After dismissing the banner, open **Team → Meetings → Show invitation**
+  to bring the current actions back. You still choose whether to join or
+  open the link. A replacement invitation or room change shows a fresh banner.
+- **Meeting details.** An organizer's title, time or video-link edits appear
+  on the current card after a calendar refresh. Removing the link removes
+  both ways to open it. A display update keeps your seat and dismissal.
+  This requires a client and server that support live card updates.
+  **On your calendar** identifies a personal calendar event. An office
+  meeting can show **Everyone** or the number of distinct office accounts
+  selected, including the organizer when added. The row is omitted for an
+  unknown audience. No count indicates attendance or confirmed delivery.
 - **Delivery.** Office-wide meetings include people who join later. When Google
   Calendar is connected, external guest invitations for this choice use known
   addresses of online colleagues. The result reports the calendar outcome and
@@ -695,7 +706,9 @@ layout. A separate phone check holds Join across an invitation change with
 inert callbacks, then rotates the same office to landscape and back. It
 checks the unsent draft, selection and focus, visits all 15 controls in
 both directions and opens and closes Map. No meeting or chat action should
-reach a callback.
+reach a callback. **Meeting refresh** also checks a private title and link
+edit while Join has focus, a press across link replacement, stale updates,
+link removal and dismissal on desktop and phone.
 
 In a tight office, the walking notice keeps its full explanation wherever
 it fits. A shorter line can use the gap between the invitation and Chat.

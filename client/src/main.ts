@@ -30,6 +30,7 @@ import {
   type MeetingEndedPayload,
   type MeetingSeatPayload,
   type MeetingStartedPayload,
+  type MeetingUpdatedPayload,
   type PlayerJoinedPayload,
   type PlayerLeftPayload,
   type PlayerMovedPayload,
@@ -315,7 +316,7 @@ async function start(opts: JoinSubmission): Promise<void> {
   registerBridge(conn);
 
   try {
-    await conn.connect(opts, opts.token);
+    await conn.connect({ ...opts, meetingUpdates: true }, opts.token);
   } catch (err) {
     finish(isRejectedJoin(err) ? "rejected" : "interrupted");
   }
@@ -765,13 +766,13 @@ function registerBridge(conn: Connection): void {
     store?.setJoinedEvents(payload);
   });
 
-  conn.on<MeetingStartedPayload>(S2C.MEETING_STARTED, ({ meeting }) => {
+  conn.on<MeetingStartedPayload>(S2C.MEETING_STARTED, ({ meeting, meetingDisplayId }) => {
     if (activeConn !== conn || !store) return;
     // Agency rule: show the Join button, NEVER auto-teleport.
     const { myMeeting, joinedMeetingId } = store.get();
     const revised = myMeeting?.id === meeting.id;
     const recoveredSeat = !myMeeting && joinedMeetingId === meeting.id;
-    store.setMeeting(meeting);
+    store.setMeeting(meeting, meetingDisplayId);
     if (recoveredSeat) {
       toasts.clearInvitation();
       return;
@@ -781,6 +782,10 @@ function registerBridge(conn: Connection): void {
     const location = meeting.roomName ? `in ${meeting.roomName}${floor ? " on " + floor.name : ""}` : "calendar only";
     const action = meeting.roomName && !state.joinedMeeting ? " Click Join when ready." : "";
     toasts.showInvitation(`${meeting.title} is ${revised ? "now" : "starting"} ${location}.${action}`);
+  });
+  conn.on<MeetingUpdatedPayload>(S2C.MEETING_UPDATED, display => {
+    if (activeConn !== conn || !store || store.get().selfId !== conn.sessionId) return;
+    store.refreshMeeting(display);
   });
   conn.on<MeetingSeatPayload>(S2C.MEETING_SEAT, ({ meetingId, joined }) => {
     if (activeConn !== conn || !store) return;
