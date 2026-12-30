@@ -1,5 +1,5 @@
 import {
-  areaAt, buildOfficeMap, floorById, type Building, type Floor, type OfficeMap, type PlayerSnapshot, type TilePos,
+  areaAt, buildOfficeMap, portalSignage, type Building, type Floor, type OfficeMap, type PlayerSnapshot, type TilePos,
   type WelcomePayload,
 } from "@pixeloffice/shared";
 
@@ -45,12 +45,7 @@ export function arrivalTiles(building: Building, floorId: string): TilePos[] {
 
 /** Generate missing hints from this revision's names, preserving authored text and the source document. */
 export function displayFloor(building: Building, floor: Floor): Floor {
-  if (floor.portals.every(p => p.label !== undefined)) return floor;
-  const portals = floor.portals.map(p => {
-    if (p.label !== undefined) return p;
-    const destination = floorById(building, p.toFloorId)?.name;
-    const kind = p.kind === "stairs" ? "Stairs" : "Elevator";
-    return { ...p, label: destination ? kind + " → " + destination : kind };
-  });
+  if (floor.portals.every(p => p.label)) return floor;
+  const portals = floor.portals.map(p => p.label ? p : { ...p, label: portalSignage(building, floor.id, p).label });
   return { ...floor, portals };
 }

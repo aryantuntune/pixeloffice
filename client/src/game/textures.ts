@@ -11,6 +11,7 @@
 import type Phaser from "phaser";
 import { AVATAR_FRAME_SIZE, AVATAR_PALETTES, drawAvatarFrame, REST_POSE, type PoseParams } from "./avatar-art";
 import { px } from "./pixels";
+import { OFFICE_SYMBOLS, paintSymbol, SYMBOL_SHEET, SYMBOL_SIZE } from "./office-symbols";
 import { FURNITURE_SPECS, paintFurniture } from "./furniture-art";
 import { nativeFrame, type FurnitureFrame } from "./furniture-plan";
 import type { AreaType, Department, FurnitureKind } from "@pixeloffice/shared";
@@ -445,6 +446,21 @@ function drawSteam(scene: Phaser.Scene): void {
   tex.refresh();
 }
 
+/** Shared by all avatars and reaction bubbles for the life of this game. */
+export function installOfficeSymbols(scene: Phaser.Scene): void {
+  if (scene.textures.exists(SYMBOL_SHEET)) return;
+  const { tex, ctx } = makeCanvas(scene, SYMBOL_SHEET, OFFICE_SYMBOLS.length * SYMBOL_SIZE, SYMBOL_SIZE);
+  OFFICE_SYMBOLS.forEach((symbol, i) => {
+    const left = i * SYMBOL_SIZE;
+    paintSymbol(symbol, (x, y, width, { color }) => {
+      ctx.fillStyle = color;
+      ctx.fillRect(left + x, y, width, 1);
+    });
+    tex.add(symbol, 0, left, 0, SYMBOL_SIZE, SYMBOL_SIZE);
+  });
+  tex.refresh();
+}
+
 function drawDust(scene: Phaser.Scene): void {
   const s = 6;
   const { tex, ctx } = makeCanvas(scene, TEX.dust, s, s);
@@ -570,6 +586,7 @@ export function buildAllTextures(scene: Phaser.Scene): void {
   drawShadow(scene);
   drawSteam(scene);
   drawDust(scene);
+  installOfficeSymbols(scene);
 
   // Avatars + animations.
   for (const id of AVATAR_IDS) {
