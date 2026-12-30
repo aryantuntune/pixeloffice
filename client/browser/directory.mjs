@@ -54,5 +54,33 @@ export async function checkDirectory(page) {
     await previous.dispose();
     assert.deepEqual(await page.evaluate(() => window.result()), { pending: 0, completed, unexpected: 0 });
   }
-  return "Users and Meetings retain focus through failure and retry, one read per intent, deliberate Tab departure";
+  // Two people with the same visible label, one with two live sessions.
+  await region.getByRole("checkbox").uncheck();
+  await button.click();
+  await page.evaluate(() => window.replyDirectory(200, "distinct"));
+  completed++;
+  const choices = region.getByRole("checkbox");
+  await expect(choices).toHaveCount(3);
+  await expect(choices.nth(0)).toHaveAccessibleName("Alex Chen · Engineering Area · Studio");
+  await expect(choices.nth(1)).toHaveAccessibleName("Alex Chen · Engineering Area · Library");
+  await expect(choices.nth(2)).toHaveAccessibleName("Alex Chen · Product");
+  assert(!await region.evaluate(el => el.outerHTML.includes("private-")));
+  await choices.nth(1).focus();
+  await page.keyboard.press("Space");
+  await expect(choices.nth(1)).toBeChecked();
+  await page.getByRole("button", { name: "Schedule meeting", exact: true }).click();
+  await expect(region).toHaveAttribute("aria-busy", "true");
+  await page.evaluate(() => window.replyDirectory(200, "tied"));
+  completed++;
+  await expect(page.getByRole("status").filter({ hasText: "Participant details changed" })).toBeFocused();
+  await expect(choices.nth(0)).toBeDisabled();
+  await expect(choices.nth(1)).toBeChecked();
+  await expect(choices.nth(1)).toBeEnabled();
+  await expect(choices.nth(0)).toHaveAccessibleName(/Can’t tell these colleagues apart/);
+  await choices.nth(1).focus();
+  await page.keyboard.press("Space");
+  await expect(choices.nth(1)).toBeDisabled();
+  await expect(page.getByRole("combobox", { name: "Invite", exact: true })).toBeFocused();
+  assert.deepEqual(await page.evaluate(() => window.result()), { pending: 0, completed, unexpected: 0 });
+  return "Users and Meetings retain focus on retry and honor Tab. Changed recipients block scheduling before any write.";
 }

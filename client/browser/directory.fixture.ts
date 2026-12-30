@@ -26,11 +26,16 @@ export function directoryFixture() {
     throw Error("Expected a read-only directory fixture");
   };
   Object.assign(window, {
-    replyDirectory(status: number) {
+    replyDirectory(status: number, roster: "ordinary" | "distinct" | "tied" = "ordinary") {
       const settle = reads.shift();
       if (!settle) throw Error("No pending directory read");
       completed++;
-      const users = [{ userId: "peer", name: "Taylor", department: "Design", presence: "Available", area: "Studio" }];
+      const colleague = { userId: "peer", name: "Taylor", department: "Design", presence: "Available", area: "Studio" };
+      const alex = { ...colleague, name: "Alex Chen", department: "Engineering", userId: "private-a" };
+      const users = roster === "ordinary" ? [colleague] : [
+        alex, { ...alex }, { ...alex, userId: "private-b", area: roster === "tied" ? "Studio" : "Library" },
+        { ...alex, userId: "private-c", department: "Product" },
+      ];
       settle(Response.json({ users }, { status }));
     },
   });

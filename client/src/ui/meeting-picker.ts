@@ -51,7 +51,7 @@ export function createMeetingPicker(scope: AdminPanel, store: Store, manage: boo
       row.remove();
       rows.delete(id);
     }
-    for (const { id, label, checked, unavailable } of people) {
+    for (const { id, label, kind, context, ambiguous, review, checked, unavailable } of people) {
       let row = rows.get(id);
       if (!row) {
         row = document.createElement("label");
@@ -66,13 +66,27 @@ export function createMeetingPicker(scope: AdminPanel, store: Store, manage: boo
         rows.set(id, row);
         list.append(row);
       }
-      (row.firstChild as HTMLInputElement).checked = checked;
-      row.classList.toggle("unavailable", unavailable);
-      row.lastChild!.textContent = label + (unavailable ? " · Unavailable" : "");
+      const input = row.firstChild as HTMLInputElement;
+      const blocked = !!ambiguous && !checked;
+      if (blocked && input === document.activeElement) choice.focus();
+      input.checked = checked;
+      input.disabled = blocked;
+      row.classList.toggle("unavailable", !!(unavailable || ambiguous || review));
+      const name = row.lastChild as HTMLSpanElement;
+      name.textContent = label;
+      const detail = unavailable ? "Unavailable" : ambiguous ? "Can’t tell these colleagues apart" :
+        context ? kind + " · " + context : "";
+      if (detail || review) {
+        const hint = document.createElement("small");
+        hint.textContent = [detail, review ? "Details changed. Clear this choice." : ""].filter(Boolean).join(". ");
+        name.append(hint);
+      }
     }
-    status.className = error ? "admin-status error" : "admin-status";
+    const review = people.some(p => p.review);
+    status.className = error || review ? "admin-status error" : "admin-status";
     status.textContent = error || (refresh.pending ? "Checking participants…" :
       !audience.ready ? "Waiting for your floor…" :
+      review ? "Clear the marked choice and select again." :
       !people.length ? "No other colleagues here. You can still select Just me." :
       audience.count ? `You and ${audience.count} selected` : "Choose at least one colleague.");
   }
@@ -87,7 +101,7 @@ export function createMeetingPicker(scope: AdminPanel, store: Store, manage: boo
     if (!result || !scope.current || current !== request) return;
     refresh.setPending(false);
     const users = result.ok && Array.isArray(result.data?.users) ? result.data.users : null;
-    audience.refresh(users);
+    audience.refresh(users, store.get().building?.floors);
     if (!users) error = result.ok ? "Could not read the participant list." : result.error;
     render();
   }

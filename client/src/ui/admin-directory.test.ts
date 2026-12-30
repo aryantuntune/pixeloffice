@@ -155,6 +155,69 @@ describe.each(["Users", "Invite"] as const)("%s directory refresh", view => {
 });
 
 describe("directory ownership", () => {
+  it("explains blocked choices without private data and keeps an ambiguous selection removable", async () => {
+    const { picker, reply, region, done, parent, status, send } = setup("Invite");
+    const a = { ...colleague, userId: "opaque-a", sessionId: "private-tab", area: "Studio", email: "private@example.invalid" };
+    const b = { ...a, userId: "opaque-b", area: "Library" };
+    reply(0, [a, a, b]);
+    await done();
+    const choices = region.querySelectorAll<HTMLInputElement>("input");
+    expect(choices).toHaveLength(2);
+    const [first, second] = Array.from(choices);
+    expect(first.labels![0].textContent).toContain("Studio");
+    expect(second.labels![0].textContent).toContain("Library");
+    expect(region.outerHTML).not.toMatch(/opaque|private|example\.invalid/);
+    first.click();
+    second.focus();
+    const check = picker!.recheck();
+    reply(1, [a, { ...b, area: a.area }]);
+    await check;
+    expect(document.activeElement).toBe(parent.querySelector("select"));
+    expect(first.checked && !first.disabled).toBe(true);
+    expect(second.disabled).toBe(true);
+    expect(second.labels![0].textContent).toContain("Can’t tell");
+    expect(status.textContent).toMatch(/select again/);
+    second.checked = true;
+    second.dispatchEvent(new Event("change"));
+    expect(second.checked).toBe(false);
+    expect(picker!.invitation()).toMatchObject({ ok: false });
+    first.focus();
+    first.click();
+    expect(first.disabled).toBe(true);
+    expect(document.activeElement).toBe(parent.querySelector("select"));
+    expect(picker!.invitation()).toMatchObject({ ok: false });
+    expect(send).toHaveBeenCalledTimes(2);
+  });
+
+  it("rechecks member areas before scheduling even before the next animation frame", async () => {
+    const { session, store, send } = directory();
+    const [floor, above] = buildDefaultBuilding().floors;
+    const [here, there] = floor.areas;
+    store.upsertPlayer({ ...organizer, floorId: floor.id });
+    store.acceptFloor(floor);
+    const peer = { ...organizer, ...colleague, sessionId: "peer", floorId: floor.id, x: here.x, y: here.y };
+    const other = { ...peer, userId: "other", sessionId: "other", x: there.x, y: there.y };
+    store.upsertPlayer(peer);
+    store.upsertPlayer(other);
+    store.upsertPlayer({ ...peer, sessionId: "upstairs", userId: "upstairs", floorId: above.id });
+    const scope = new AdminPanel(session);
+    const picker = createMeetingPicker(scope, store, false);
+    cleanup.push(() => scope.dispose());
+    document.body.append(picker.root);
+    const choices = picker.root.querySelectorAll("input");
+    expect(choices).toHaveLength(2);
+    expect(choices[1].labels![0].textContent).toContain(there.name);
+    choices[1].click();
+    expect(picker.invitation()).toEqual({
+      ok: true, recipients: { recipientMode: "selected", participantIds: ["self", "other"] },
+    });
+    store.upsertPlayer({ ...other, x: here.x, y: here.y });
+    await picker.recheck();
+    expect(picker.invitation()).toMatchObject({ ok: false });
+    expect(choices[1].checked).toBe(true);
+    expect(choices[0].disabled).toBe(true);
+    expect(send).not.toHaveBeenCalled();
+  });
   it("keeps member refresh floor-local with no directory requests", async () => {
     const { session, store, send } = directory();
     const [floor, above] = buildDefaultBuilding().floors;
