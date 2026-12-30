@@ -1,6 +1,6 @@
 import {
   entryFloor, isLayoutId, isLayoutStoreId, parseBuildingDraft,
-  type BuildingJSON, type StudioDraft, type StudioActive, type LayoutOverview, type LayoutPublication,
+  type BuildingJSON, type StudioDraft, type StudioActive, type LayoutOverview, type LayoutPlanInfo, type LayoutPublication,
   type RestoreLayout, type SaveLayoutDraft,
 } from "@pixeloffice/shared";
 import { StudioDocument } from "./document";
@@ -31,6 +31,27 @@ export function checkedDraft(value: StudioDraft, id: string, storeId: string, ex
   if (!isLayoutStoreId(storeId) || value?.storeId !== storeId || !revision(value.draftRevision) || value.building?.id !== id ||
     (expected !== undefined && value.draftRevision !== expected)) throw new Error(invalidReply);
   return new StudioDocument(value.building);
+}
+
+/** The draft endpoint returns the latest revision. A read for inspection
+ * must still match the catalogue entry the manager chose. */
+export async function readListedDraft(
+  store: DraftStore, listed: LayoutPlanInfo, storeId: string, signal: AbortSignal,
+): Promise<BuildingJSON> {
+  const { id, name, draftRevision } = listed;
+  const changed = "This draft has changed. Refresh the list before inspecting it.";
+  if (!isLayoutStoreId(storeId) || !isLayoutId(id) || !revision(draftRevision) || store.owns?.(storeId) === false) {
+    throw new Error(invalidReply);
+  }
+  signal.throwIfAborted();
+  const saved = await store.draft(id, storeId, signal);
+  signal.throwIfAborted();
+  if (store.owns?.(storeId) === false) throw new Error(differentStore);
+  if (saved?.storeId === storeId && saved.building?.id === id && revision(saved.draftRevision) &&
+      saved.draftRevision !== draftRevision) throw new Error(changed);
+  const { plan } = checkedDraft(saved, id, storeId, draftRevision);
+  if (plan.name !== name) throw new Error(changed);
+  return plan;
 }
 
 /** Use the versioned schema at the persistence boundary. This records the

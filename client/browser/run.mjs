@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import { runBrowsers } from "./execute.mjs";
 import { checkOfficeSymbols } from "./office-symbols.mjs";
 import { checkFloorPicture } from "./picture.mjs";
+import { checkDraftInspection } from "./draft-inspection.mjs";
 import { checkMinimap } from "./minimap.mjs";
 import { chromium, webkit } from "playwright";
 import { checkRinging } from "./ringing.mjs";
@@ -94,6 +95,7 @@ async function run(browser, viewport, check, action) {
       : check === checkCallDock ? "call-dock"
       : check === checkGameCalls ? "game-calls"
       : check === checkFloorPicture ? "picture"
+      : check === checkDraftInspection ? "inspect"
       : check === checkMinimap ? "minimap"
       : check === checkOfficeUpdates ? "updates"
       : check === checkPeerChat ? "peer-chat"
@@ -160,6 +162,7 @@ try {
         [checkPeerChat, "Peer chat selection", [[1440, 900], [390, 844], [740, 360]]],
         [checkMixedVideo, "Mixed video group", [[390, 844], [740, 360], [1280, 720]]],
         [checkFloorPicture, "Floor picture", [[1440, 900], [390, 844]]],
+        [checkDraftInspection, "Inspect draft", [[1440, 900], [1280, 720], [390, 844], [740, 360]]],
         [checkPool, "Pool", [[1440, 900], [390, 844], [740, 360], [640, 360]]],
         [checkOfficeSymbols, "Office symbols", [[1920, 1080], [390, 844]]],
       ],
