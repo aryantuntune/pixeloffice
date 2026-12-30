@@ -46,7 +46,7 @@ export function createAdmin(parent: HTMLElement, options: AdminOptions) {
   const trigger = document.createElement("button");
   trigger.type = "button";
   trigger.className = "admin-trigger";
-  trigger.textContent = manage ? "🛠 Admin" : "Meetings";
+  trigger.textContent = manage ? "Admin" : "Meetings";
   trigger.setAttribute("aria-haspopup", "dialog");
   const modal = document.createElement("dialog");
   modal.className = "admin-modal";

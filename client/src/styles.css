@@ -4465,6 +4465,12 @@ body.reduced-motion *::after {
   line-height: 1;
   cursor: pointer;
 }
+.emote-icon { pointer-events: none; flex: none; }
+@media (forced-colors: active) {
+  .emote-icon { forced-color-adjust: none; }
+  .emote-icon path { fill: ButtonFace; }
+  .emote-icon .ink { fill: ButtonText; }
+}
 .emote-btn:hover { background: var(--po-moss); border-color: var(--po-evergreen); }
 .emote-btn:active {
   transform: translateY(0) scale(0.94);
@@ -4568,7 +4574,17 @@ body.reduced-motion *::after {
   color: var(--muted);
 }
 .profile-area-icon {
-  font-size: 12px;
+  width: 16px;
+  height: 16px;
+  flex: none;
+  pointer-events: none;
+}
+.profile-wave-btn:not(.profile-call-btn) {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  overflow-wrap: anywhere;
 }
 
 .profile-wave-btn {
@@ -4724,6 +4740,7 @@ body.reduced-motion *::after {
 }
 .settings-pop {
   --settings-link: var(--po-deep);
+  scroll-padding-block: 6px;
   position: absolute;
   top: 120%;
   right: calc(264px + 24px);
@@ -4872,6 +4889,14 @@ body.reduced-motion *::after {
   padding: 12px 0;
   margin-bottom: 10px;
 }
+.settings-popups {
+  border-bottom: 1px solid var(--border);
+  padding-bottom: 10px;
+  margin-bottom: 8px;
+}
+.settings-popups .settings-toggle { margin-bottom: 6px; }
+.settings-popups input { flex: 0 0 auto; }
+.settings-popups input:disabled { cursor: default; }
 .settings-floor .settings-loc {
   align-items: flex-start;
   gap: 12px;
@@ -4882,7 +4907,7 @@ body.reduced-motion *::after {
   gap: 5px;
 }
 .settings-floor .settings-note,
-.settings-floor p {
+:is(.settings-floor, .settings-popups) p {
   margin: 0;
   font-size: 12px;
   line-height: 1.45;
@@ -4892,12 +4917,12 @@ body.reduced-motion *::after {
   flex: 0 0 auto;
   margin-top: 2px;
 }
-.settings-floor [hidden],
+:is(.settings-floor, .settings-popups) [hidden],
 .settings-floor p:empty { display: none; }
 .settings-floor p:not(:empty) { margin-top: 8px; }
 .settings-floor .settings-sync-state,
 .settings-floor .settings-copy-note { color: var(--text); }
-.settings-floor button,
+:is(.settings-floor, .settings-popups) button,
 .settings-floor summary {
   font: inherit;
   font-size: 12px;
@@ -4907,7 +4932,7 @@ body.reduced-motion *::after {
   cursor: pointer;
 }
 .settings-floor summary { line-height: 34px; }
-.settings-floor button {
+:is(.settings-floor, .settings-popups) button {
   display: block;
   border-radius: var(--radius-sm);
   border: 1px solid var(--border);
@@ -4915,8 +4940,8 @@ body.reduced-motion *::after {
   background: var(--panel-2);
   margin-top: 8px;
 }
-.settings-floor button:hover { border-color: var(--accent-2); }
-.settings-floor button[aria-disabled="true"] { opacity: .65; cursor: wait; }
+:is(.settings-floor, .settings-popups) button:hover { border-color: var(--accent-2); }
+:is(.settings-floor, .settings-popups) button[aria-disabled="true"] { opacity: .65; cursor: wait; }
 .settings-pop :focus-visible {
   outline: 2px solid var(--settings-link);
   outline-offset: 2px;
@@ -4940,7 +4965,7 @@ body.reduced-motion *::after {
   cursor: text;
 }
 @media (pointer: coarse) {
-  .settings-floor button, .settings-floor summary { min-height: 44px; }
+  :is(.settings-floor, .settings-popups) button, .settings-floor summary { min-height: 44px; }
   .settings-floor summary { line-height: 44px; }
 }
 

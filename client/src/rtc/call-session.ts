@@ -21,6 +21,11 @@ export interface CallSnapshot {
   readonly available: boolean;
 }
 
+export interface IncomingWatch {
+  readonly kinds: RtcCallKind | "both" | undefined;
+  destroy(): void;
+}
+
 export interface CallActions {
   explicitCalls?: boolean;
   sendInvite(payload: CallInviteC2S): void;
@@ -80,6 +85,7 @@ export class CallSession {
   };
   private readonly offers: CallOffers;
   private view: CallSnapshot;
+  private readonly incomingListeners = new Set<(offers: readonly CallOffer[]) => void>();
   private readonly listeners = new Set<(snapshot: CallSnapshot) => void>();
 
   constructor(
@@ -103,6 +109,32 @@ export class CallSession {
     return () => { this.listeners.delete(listener); };
   }
 
+  /** A profile observes only its sender. An expiry or replacement need
+   * not change the current call or invalidate unrelated controls. */
+  watchIncoming(from: string, changed: () => void): IncomingWatch {
+    function summary(offers: readonly CallOffer[]): IncomingWatch["kinds"] {
+      let kind: RtcCallKind | undefined;
+      for (const offer of offers) {
+        if (offer.from !== from) continue;
+        if (kind && kind !== offer.kind) return "both";
+        kind = offer.kind;
+      }
+      return kind;
+    }
+    let kinds = summary(this.offers.list());
+    const update = (offers: readonly CallOffer[]) => {
+      const next = summary(offers);
+      if (kinds === next) return;
+      kinds = next;
+      changed();
+    };
+    this.incomingListeners.add(update);
+    return {
+      get kinds() { return kinds; },
+      destroy: () => { this.incomingListeners.delete(update); },
+    };
+  }
+
   private publish(): void {
     const call = this.active;
     const current = call && this.membership ? Object.freeze({
@@ -120,6 +152,7 @@ export class CallSession {
     const offers = this.offers.list();
     this.events.choices(submitted && !this.offers.has(submitted) ? [submitted, ...offers] : offers, submitted,
       !read ? undefined : read.timer === undefined ? "retry" : "checking");
+    for (const listener of this.incomingListeners) listener(offers);
   }
 
   suspend(): void {
@@ -395,6 +428,7 @@ export class CallSession {
     if (this.active) this.leave();
     else this.publish();
     this.listeners.clear();
+    this.incomingListeners.clear();
     this.leaving.clear();
   }
 }

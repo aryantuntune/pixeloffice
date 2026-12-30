@@ -24,9 +24,39 @@ import { studioFixture } from "./studio.fixture";
 import { directoryFixture } from "./directory.fixture";
 import { playbackFixture } from "./playback.fixture";
 import { mountGameOverlay } from "../src/ui/games";
+import { showEmoteFeedback } from "../src/emote-feedback";
 import { Store } from "../src/ui/state";
 
-// Keep the production controls, native dialogs and browser defaults. No room or persistence.
+// Keep production controls in a disposable browser context. No office session.
+function popups() {
+  let attempts = 0, requests = 0;
+  Object.defineProperty(window, "Notification", {
+    value: class {
+      static permission = "granted";
+      static async requestPermission() { requests++; return "granted"; }
+      constructor() { attempts++; }
+    },
+  });
+  const unexpected = () => { throw Error("Unexpected Settings action"); };
+  const hud = document.body.appendChild(document.createElement("div"));
+  hud.id = "hud-root";
+  const settings = mountSettings(hud, {
+    onZoom: unexpected, onReducedMotion: unexpected, onHideNpcs: unexpected,
+    onShowTour: unexpected, onLocationSync: unexpected, onLocationRequest: unexpected,
+  });
+  settings.desktopPopups.connect(() => true);
+  return () => {
+    let bubbles = 0, messages = 0;
+    showEmoteFeedback(
+      { sessionId: "peer", emote: "WAVE" }, "Test", "self",
+      { showEmote: () => { bubbles++; } },
+      { show: () => { messages++; return () => {}; } },
+      settings.desktopPopups,
+    );
+    return { attempts, requests, bubbles, messages };
+  };
+}
+
 function floors() {
   const shell = document.createElement("dialog");
   shell.className = "ms-shell";
@@ -171,7 +201,7 @@ function callDock(ringing = false) {
       </div>`;
     panel.querySelector(".call-btn-mic")!.textContent = "Unmute";
     panel.querySelector(".call-btn-cam")!.textContent = "Camera off";
-    const [preview, theater] = panel.querySelectorAll<HTMLButtonElement>(".call-panel-tool-btn");
+    const [preview, theater] = Array.from(panel.querySelectorAll<HTMLButtonElement>(".call-panel-tool-btn"));
     mountDockTool(preview, "preview")(false);
     const drawTheater = mountDockTool(theater, "theater");
     drawTheater(false);
@@ -423,13 +453,16 @@ function compactOfficeFixture() {
     onJoinMeeting: count, onLeaveMeeting: count, onJoinEvent: count, onLeaveEvent: count,
     onSetStatus: count, onGameInput: count, onLeaveGame: count,
   });
-  mountEmoteBar(chat.bar, { onEmote: count });
+  mountEmoteBar(chat.bar, {
+    onEmote: () => { count(); return true; },
+    keysBlocked: () => locked,
+  });
   const settings = mountSettings(root, {
     onZoom: count, onReducedMotion: count, onHideNpcs: count, onShowTour: count,
     onLocationSync: count, onLocationRequest: count,
   });
   // Same launcher labels and production styles, without loading either editor.
-  for (const [kind, title] of [["admin", "\u{1F6E0} Admin"], ["ms", "Map Studio"]]) {
+  for (const [kind, title] of [["admin", "Admin"], ["ms", "Map Studio"]]) {
     const trigger = document.createElement("button");
     trigger.className = kind + "-trigger";
     trigger.textContent = title;
@@ -487,5 +520,6 @@ const result = location.hash === "#pool" ? showGame(pool())
   : location.hash === "#picture" ? floorPicture()
   : location.hash === "#ringing" ? callDock(true)
   : location.hash === "#pong" ? showGame(pong())
+  : location.hash === "#popups" ? popups()
   : location.hash === "#tic-tac-toe" ? showGame(ticTacToe()) : floors();
 Object.assign(window, { result });

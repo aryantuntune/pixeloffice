@@ -18,17 +18,17 @@ import { fitSign, portalSign, roomSign, signPlanner, signText } from "./room-sig
 import { wallFinish } from "./wall-faces";
 import { AvatarLabels, type AvatarTag } from "./avatar-labels";
 import type { Box } from "./label-layout";
+import type { BadgeSymbol } from "./office-symbols";
 import { InteractionPrompts } from "../interactions";
 import type { DisplayFloor } from "../floor-display";
 import type { FloorFrame } from "../floor-view";
 import {
-  EMOTE_EMOJI,
+  EMOTES,
   PresenceState,
   areaAt,
   buildOfficeMap,
   isWalkable,
   type Direction,
-  type Emote,
   type Floor,
   type OfficeMap,
   type PlayerSnapshot,
@@ -98,14 +98,14 @@ export interface SceneCallbacks {
   onLocateEnd?(): void;
 }
 
-const BADGE_FOR: Record<PresenceState, string> = {
-  [PresenceState.AVAILABLE]: "",
-  [PresenceState.IN_MEETING]: "📅",
-  [PresenceState.FOCUS]: "🎧",
-  [PresenceState.BREAK]: "☕",
-  [PresenceState.AWAY]: "💤",
-  [PresenceState.OFFLINE]: "",
-  [PresenceState.UNKNOWN]: "",
+const BADGE_FOR: Record<PresenceState, BadgeSymbol | undefined> = {
+  [PresenceState.AVAILABLE]: undefined,
+  [PresenceState.IN_MEETING]: "CALENDAR",
+  [PresenceState.FOCUS]: "HEADPHONES",
+  [PresenceState.BREAK]: "COFFEE",
+  [PresenceState.AWAY]: "AWAY",
+  [PresenceState.OFFLINE]: undefined,
+  [PresenceState.UNKNOWN]: undefined,
 };
 
 export class OfficeScene extends Phaser.Scene {
@@ -1000,7 +1000,8 @@ export class OfficeScene extends Phaser.Scene {
   }
 
   apiShowEmote(sessionId: string, emote: string): void {
-    this.avatars.get(sessionId)?.nameTag.show("reaction", EMOTE_EMOJI[emote as Emote] ?? emote);
+    const symbol = EMOTES.find(key => key === emote);
+    if (symbol) this.avatars.get(sessionId)?.nameTag.show("reaction", symbol);
   }
 
   /** Apply a profile change (name / department / avatar) to a player avatar. */
