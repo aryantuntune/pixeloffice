@@ -182,6 +182,7 @@ body.office-route #game-root {
 #game-root canvas {
   display: block;
   image-rendering: pixelated;
+  touch-action: manipulation;
 }
 
 .map-retry.map-waiting {
