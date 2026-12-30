@@ -496,7 +496,7 @@ function pausedChat() {
   return () => ({ sends, reloads, copies });
 }
 
-function compactOfficeFixture(mode: "invitation" | "joined-events" = "invitation") {
+function compactOfficeFixture(mode: "invitation" | "joined-events" | "keyboard" = "invitation") {
   document.body.className = "office-route";
   const game = document.createElement("div"), root = document.createElement("div");
   game.id = "game-root";
@@ -512,7 +512,7 @@ function compactOfficeFixture(mode: "invitation" | "joined-events" = "invitation
     building, players: [], events: [], meeting: null,
   });
   store.acceptFloor(floor);
-  let actions = 0, locked = false;
+  let actions = 0, locked = false, reading = false;
   const leaves: string[] = [];
   const count = () => { actions++; };
   const updates = ["#updates", "#peer-chat"].includes(location.hash) ? new Toasts(root) : null;
@@ -537,7 +537,7 @@ function compactOfficeFixture(mode: "invitation" | "joined-events" = "invitation
   });
   mountEmoteBar(chat.bar, {
     onEmote: () => { count(); return true; },
-    keysBlocked: () => locked,
+    keysBlocked: () => locked || reading,
   });
   // System preference changes update the scene without dispatching an office action.
   const motionChanges: boolean[] = [];
@@ -545,6 +545,7 @@ function compactOfficeFixture(mode: "invitation" | "joined-events" = "invitation
   const settings = mountSettings(root, {
     onZoom: count, onReducedMotion: value => { motionChanges.push(value); },
     onHideNpcs: count, onShowTour: count,
+    onGuideLock: open => { reading = open; },
     onLocationSync: count, onLocationRequest: count,
   });
   // Same launcher labels and production styles, without loading either editor.
@@ -566,6 +567,7 @@ function compactOfficeFixture(mode: "invitation" | "joined-events" = "invitation
     onInvitationPriority: defer => map.deferForInvitation(defer),
     onSettled: () => { fits++; hud.fitMenus(); settings.fitPopup(); },
   });
+  if (mode === "keyboard") return () => ({ actions, reading, endSession: settings.endSession });
   if (mode === "joined-events") {
     const away = building.floors.find(f => f.index === 1)!;
     const players = ["Sam", "Alex"].map(name => ({
@@ -637,6 +639,7 @@ const result = location.hash === "#pool" ? showGame(pool())
   : location.hash === "#call-bounds" ? callBounds()
   : location.hash.startsWith("#playback-") ? playbackFixture(location.hash === "#playback-native")
   : location.hash === "#joined-events" ? compactOfficeFixture("joined-events")
+  : location.hash === "#keyboard" ? compactOfficeFixture("keyboard")
   : location.hash === "#furniture" ? furniture()
   : location.hash === "#furniture-layers" ? furnitureLayers()
   : location.hash === "#call-dock" ? callDock()

@@ -5001,8 +5001,8 @@ body.reduced-motion *::after {
 }
 
 .settings-keyboard {
-  margin-block: 12px;
-  border-block: 1px solid var(--border);
+  margin-bottom: 12px;
+  border-bottom: 1px solid var(--border);
   color: var(--text);
   font: 14px/1.45 var(--font);
   overflow-wrap: anywhere;
@@ -5037,7 +5037,7 @@ body.reduced-motion *::after {
 }
 .settings-reactions {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 116px), 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 8.25em), 1fr));
   gap: 6px;
 }
 
