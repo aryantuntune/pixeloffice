@@ -16,7 +16,7 @@ import {
   type RtcCallKind,
 } from "@pixeloffice/shared";
 import type { Store } from "./state";
-import type { CallSnapshot } from "../rtc/call-session";
+import type { CallSnapshot, IncomingWatch } from "../rtc/call-session";
 import { preventHeldReaction } from "./emote-bar";
 import { areaNameFor } from "../floor-display";
 
@@ -51,6 +51,7 @@ export interface ProfileCardCallbacks {
   onCall?(sessionId: string, kind: RtcCallKind, shown: CallSnapshot): boolean;
   onOpenChange?(open: boolean): void;
   callSnapshot?(): CallSnapshot;
+  watchIncoming?(sessionId: string, changed: () => void): IncomingWatch;
   isNpcHidden(): boolean;
 }
 
@@ -101,9 +102,14 @@ export function mountProfileCard(parent: HTMLElement, store: Store, cb: ProfileC
   const area = node("div", "profile-row profile-area", card);
   node("span", "profile-area-icon", area).textContent = "📍";
   const room = node("span", "profile-area-name", area);
+  const hint = node("div", "profile-incoming", card);
+  hint.setAttribute("role", "status");
+  hint.tabIndex = -1;
+  hint.hidden = true;
   const calls = node("div", "profile-call-btns", card);
   const reason = node("div", "profile-call-reason", card);
   reason.id = "profile-call-reason-" + ++nextReasonId;
+  hint.id = reason.id + "-incoming";
   reason.setAttribute("role", "status");
   reason.tabIndex = -1;
   reason.hidden = true;
@@ -111,7 +117,8 @@ export function mountProfileCard(parent: HTMLElement, store: Store, cb: ProfileC
   const owner = parent.classList.contains("call-surfaces") ? parent : card;
   const hud = parent.closest<HTMLElement>("#hud-root") ?? parent;
   let destroyed = false;
-  type Choice = { id: string; shown: CallSnapshot; status: string };
+  let incoming: IncomingWatch | undefined;
+  type Choice = { id: string; shown: CallSnapshot; status: string; kinds: IncomingWatch["kinds"] };
   let rendered: Choice | undefined;
   name.setAttribute("role", "heading");
   name.setAttribute("aria-level", "2");
@@ -129,6 +136,7 @@ export function mountProfileCard(parent: HTMLElement, store: Store, cb: ProfileC
     btn.type = "button";
     btn.disabled = !reason.hidden;
     if (btn.disabled) btn.setAttribute("aria-describedby", reason.id);
+    else if (view.kinds) btn.setAttribute("aria-describedby", hint.id);
     text(btn, label);
     btn.onclick = () => {
       const { id, shown } = view;
@@ -144,15 +152,21 @@ export function mountProfileCard(parent: HTMLElement, store: Store, cb: ProfileC
 
   function choices(id: string, hidden: boolean) {
     const shown = cb.callSnapshot?.();
-    const hadFocus = calls.contains(document.activeElement) || document.activeElement === reason;
+    const hadFocus = calls.contains(document.activeElement) ||
+      document.activeElement === reason || document.activeElement === hint;
     calls.hidden = hidden || !shown || !cb.onCall;
     if (!shown || calls.hidden) {
       clearCalls();
       if (hadFocus) name.focus();
       return;
     }
-    if (rendered?.id === id && rendered.shown === shown) return;
+    if (rendered?.id !== id) {
+      incoming?.destroy();
+      incoming = cb.watchIncoming?.(id, render);
+    }
     const current = shown.current;
+    const kinds = !current && shown.available && !shown.waiting ? incoming?.kinds : undefined;
+    if (rendered?.id === id && rendered.shown === shown && rendered.kinds === kinds) return;
     const status = current?.participants.some(p => p.sessionId === id) ? "Already in this call" :
       current?.pending.some(p => p.sessionId === id) ? "Invitation pending" : "";
     const previous = rendered?.shown.current;
@@ -164,13 +178,17 @@ export function mountProfileCard(parent: HTMLElement, store: Store, cb: ProfileC
           const next = current.participants[i];
           return p.sessionId === next.sessionId && p.membership === next.membership;
         }));
-    if (rendered?.id === id && rendered.status === status && rendered.shown.available === shown.available &&
+    if (rendered?.id === id && rendered.kinds === kinds && rendered.status === status &&
+        rendered.shown.available === shown.available &&
         rendered.shown.waiting === shown.waiting && sameListeners && previous?.callId === current?.callId &&
         previous?.membership === current?.membership && previous?.kind === current?.kind) {
       rendered.shown = shown;
       return;
     }
-    const view = rendered = { id, shown, status };
+    const view = rendered = { id, shown, status, kinds };
+    hint.hidden = !kinds;
+    const media = kinds === "both" ? "voice and video calls" : kinds === "audio" ? "voice call" : "video call";
+    text(hint, kinds ? "Incoming " + media + ". Answer in the call panel." : "");
     const message = status ? "" : !shown.available ? "This session doesn’t support calls."
       : shown.waiting ? "Waiting for the office to confirm your request." : "";
     reason.hidden = !message;
@@ -187,10 +205,12 @@ export function mountProfileCard(parent: HTMLElement, store: Store, cb: ProfileC
     } else if (current) {
       action(view, current.kind, current.kind === "audio" ? "Invite to voice call" : "Invite to video call");
     } else {
-      action(view, "audio", "🎤 Voice");
-      action(view, "video", "📹 Video");
+      if (kinds) neutral = hint;
+      action(view, "audio", kinds ? "Start separate voice call" : "🎤 Voice");
+      action(view, "video", kinds ? "Start separate video call" : "📹 Video");
     }
-    if (hadFocus && (document.activeElement === document.body || document.activeElement === reason)) neutral.focus();
+    if (hadFocus && (document.activeElement === document.body ||
+        document.activeElement === reason || document.activeElement === hint)) neutral.focus();
   }
   const wave = node("button", "profile-wave-btn", card);
   wave.type = "button";
@@ -205,6 +225,10 @@ export function mountProfileCard(parent: HTMLElement, store: Store, cb: ProfileC
   function clearCalls(): void {
     if (!rendered) return;
     rendered = undefined;
+    incoming?.destroy();
+    incoming = undefined;
+    hint.hidden = true;
+    text(hint, "");
     calls.replaceChildren();
     reason.hidden = true;
     text(reason, "");

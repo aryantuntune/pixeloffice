@@ -35,6 +35,33 @@ function prepare() {
 afterEach(() => { document.body.replaceChildren(); vi.unstubAllGlobals(); });
 
 describe("call surface lifecycle", () => {
+  it("places a ringing caller's profile beside the inbox in landscape without losing focus", () => {
+    const { layout, dock, inbox, profile, tick, visual } = prepare();
+    dock.replaceChildren();
+    inbox.appendChild(document.createElement("button"));
+    const hint = profile.appendChild(document.createElement("div"));
+    hint.className = "profile-incoming";
+    const separate = profile.appendChild(document.createElement("button"));
+    vi.mocked(profile.getBoundingClientRect).mockReturnValue(new DOMRect(0, 0, 276, 332));
+    vi.spyOn(inbox, "getBoundingClientRect").mockImplementation(
+      () => new DOMRect(0, 0, Math.min(390, visual.width - 16), 138),
+    );
+    const fit = () => { layout.schedule(); tick(); };
+    Object.assign(visual, { width: 740, height: 360 });
+    separate.focus();
+    fit();
+    expect(layout.surface.matches(".is-stacked.split-choices")).toBe(true);
+    hint.hidden = true;
+    fit();
+    expect(layout.surface.classList.contains("split-choices")).toBe(false);
+    hint.hidden = false;
+    Object.assign(visual, { width: 390, height: 844 });
+    fit();
+    expect(layout.surface.classList.contains("split-choices")).toBe(false);
+    expect(document.activeElement).toBe(separate);
+    layout.destroy();
+  });
+
   it.each([
     [740, 300, 116, 56, 390, 139],
     [568, 320, 30, 75, 390, 139],

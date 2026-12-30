@@ -714,6 +714,84 @@ describe("explicit call controls", () => {
     expect(root.querySelectorAll(".call-tile")).toHaveLength(0);
   });
 
+  it.each(["answer", "separate", "expire", "refresh"])("keeps a same-name group caller distinct in Profile on %s", decision => {
+    vi.stubGlobal("CSS", { escape: (id: string) => id });
+    vi.useFakeTimers();
+    const store = new Store("self");
+    for (const id of ["caller", "other"]) {
+      store.upsertPlayer({
+        sessionId: id, name: "Morgan", department: "Design", avatarId: "ruby", presence: "AVAILABLE", source: "SYSTEM",
+      } as PlayerSnapshot);
+    }
+    const profile = mountProfileCard(panel.surface, store, {
+      onWave: vi.fn(), isNpcHidden: () => false, callSnapshot: panel.snapshot, onCall: panel.invite,
+      watchIncoming: panel.watchIncoming,
+    });
+    const unsubscribe = panel.subscribe(() => profile.render());
+    try {
+      profile.open("other");
+      const unrelated = by(".profile-call-btn");
+      unrelated.focus();
+      panel.handleRing({ ...ring(1), remainingMs: 500, participants: [
+        { sessionId: "caller", name: "Morgan" }, { sessionId: "other", name: "Morgan" },
+      ] });
+      expect(document.activeElement).toBe(unrelated);
+      expect(by(".profile-incoming").hidden).toBe(true);
+      const accept = by(".call-btn-accept");
+      profile.open("caller");
+      const separate = by(".profile-call-btn");
+      expect(separate.textContent).toBe("Start separate voice call");
+      expect(by(".call-btn-accept")).toBe(accept);
+      expect(sendAnswer).not.toHaveBeenCalled();
+      expect(sendInvite).not.toHaveBeenCalled();
+      if (decision === "refresh") {
+        // A roster refresh changes the panel's specific offer but leaves
+        // the profile's sender, kind and separate-call intent unchanged.
+        separate.focus();
+        panel.handleRing({ ...ring(2), rosterRevision: 2 });
+        expect(by(".profile-call-btn")).toBe(separate);
+        expect(document.activeElement).toBe(separate);
+        for (const key of ["Enter", " "]) {
+          const repeat = new KeyboardEvent("keydown", { key, repeat: true, bubbles: true, cancelable: true });
+          separate.dispatchEvent(repeat);
+          expect(repeat.defaultPrevented).toBe(true);
+        }
+        panel.handleRing({ ...ring(3, "incoming", "second"), kind: "audio" });
+        expect(by(".profile-incoming").textContent).toContain("Incoming voice call");
+        expect(document.activeElement).toBe(by(".profile-incoming"));
+        separate.click();
+        expect(sendInvite).not.toHaveBeenCalled();
+        expect(sendAnswer).not.toHaveBeenCalled();
+      } else if (decision === "answer") {
+        accept.click();
+        expect(sendAnswer).toHaveBeenCalledOnce();
+        expect(sendAnswer).toHaveBeenCalledWith(expect.objectContaining({ callId: "incoming", offerId: "first", answer: "accept" }));
+        expect(sendInvite).not.toHaveBeenCalled();
+      } else if (decision === "separate") {
+        separate.click();
+        expect(sendInvite).toHaveBeenCalledOnce();
+        expect(sendInvite).toHaveBeenCalledWith(expect.objectContaining({ to: "caller", kind: "audio", intent: "start" }));
+        expect(sendAnswer).not.toHaveBeenCalled();
+      } else {
+        separate.focus();
+        vi.advanceTimersByTime(501);
+        expect(document.activeElement).toBe(by(".profile-name"));
+        expect(by(".profile-incoming").hidden).toBe(true);
+        expect(by(".profile-call-btn").textContent).toBe("🎤 Voice");
+        separate.click();
+        accept.click();
+        expect(sendInvite).not.toHaveBeenCalled();
+        expect(sendAnswer).not.toHaveBeenCalled();
+      }
+      expect(sendLeave).not.toHaveBeenCalled();
+      idle();
+    } finally {
+      unsubscribe();
+      profile.destroy();
+      vi.useRealTimers();
+    }
+  });
+
   it("invalidates profile actions on target changes and binds Add to the actual active kind", () => {
     vi.stubGlobal("CSS", { escape: (id: string) => id });
     const store = new Store("self");

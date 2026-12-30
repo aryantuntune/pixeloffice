@@ -543,6 +543,7 @@ async function boot(
     },
     onWave: () => sendEmote("WAVE"),
     onCall: calls.invite,
+    watchIncoming: calls.watchIncoming,
     callSnapshot: calls.snapshot,
     isNpcHidden: () => readHideNpcs(),
   });
