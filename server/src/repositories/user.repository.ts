@@ -1,10 +1,13 @@
 import type { AvatarId, Department } from "@pixeloffice/shared";
 
-export interface UserProfile {
-  id: string;
+export interface DisplayProfile {
   name: string;
   department: Department;
   avatarId: AvatarId;
+}
+
+export interface UserProfile extends DisplayProfile {
+  id: string;
 }
 
 export interface StoredUser extends UserProfile {
@@ -21,8 +24,10 @@ export interface SignInAddress {
 
 export interface UserRepository {
   readonly supportsIndependentIdentities: boolean;
-  /** Profile edits and socket joins can never supply, clear or restore an address. */
-  save(profile: UserProfile): Promise<StoredUser>;
+  /** First entry supplies defaults. Returning entry reads the committed display fields. */
+  getOrInitialize(defaults: UserProfile): Promise<StoredUser>;
+  /** On an existing row, only explicitly edited fields change. Neither path writes email. */
+  save(profile: UserProfile, changes?: Partial<DisplayProfile>): Promise<StoredUser>;
   /** Orders concurrent callbacks by admission to the store, independent of network completion. */
   beginSignIn(): Promise<bigint | null>;
   /** Finalize a successful provider exchange. Null rejects a superseded callback. */
@@ -64,9 +69,21 @@ export class InMemoryUserRepository implements UserRepository {
     return ++this.next;
   }
 
-  async save(profile: UserProfile): Promise<StoredUser> {
-    const email = this.users.get(profile.id)?.email;
-    const user = { ...copyProfile(profile), ...(email ? { email } : {}) };
+  async getOrInitialize(defaults: UserProfile): Promise<StoredUser> {
+    const current = this.users.get(defaults.id);
+    return current ? { ...current } : this.save(defaults);
+  }
+
+  async save(profile: UserProfile, changes: Partial<DisplayProfile> = profile): Promise<StoredUser> {
+    const existing = this.users.get(profile.id);
+    const current = existing ?? profile;
+    const user = {
+      id: profile.id,
+      name: changes.name ?? current.name,
+      department: changes.department ?? current.department,
+      avatarId: changes.avatarId ?? current.avatarId,
+      ...(existing?.email ? { email: existing.email } : {}),
+    };
     this.users.set(user.id, user);
     return { ...user };
   }

@@ -72,21 +72,100 @@ describe("provider-owned invitation addresses", () => {
     expect(token).toBeTruthy();
     expect(await container.users.findById(id)).toMatchObject({ id, email });
     const seat = await join(token, "first");
-    room["handleUpdateProfile"](seat, { name: "Edited", avatarId: "sapphire" });
-    expect(await container.users.findById(id)).toMatchObject({ id, name: "Edited", email });
+    const edited = { name: "Edited", department: "Design", avatarId: "sapphire" } as const;
+    await room["handleUpdateProfile"](seat, { ...edited, requestId: 1 });
+    expect(seat.send).toHaveBeenCalledWith(S2C.PROFILE_SAVE_RESULT, { requestId: 1, status: "memory" });
+    expect(await container.users.findById(id)).toEqual({ id, ...edited, email });
     room.onLeave(seat);
 
     const current = "changed@example.invalid";
     exchange.mockResolvedValueOnce({ ...identity, email: current });
     expect(await callback("new")).toContain("#token=");
     const previous = await join(token, "return");
-    expect(await container.users.findById(id)).toMatchObject({ email: current });
+    expect(previous.send).toHaveBeenCalledWith(S2C.WELCOME, expect.objectContaining({
+      self: expect.objectContaining(edited),
+    }));
+    expect(await container.users.findById(id)).toEqual({ id, ...edited, email: current });
     room.onLeave(previous);
 
     exchange.mockResolvedValueOnce({ ...identity, invitationVerified: undefined });
     expect(await callback("retire")).toContain("#token=");
     await join(token, "older");
-    expect(await container.users.findById(id)).not.toHaveProperty("email");
+    expect(await container.users.findById(id)).toEqual({ id, ...edited });
+  });
+
+  it("orders same-account edits and reentry while a different account can still join", async () => {
+    const token = (await callback("one")).split("#token=")[1];
+    const first = await join(token, "first");
+    const second = await join(token, "second");
+    const persist = users.save.bind(users);
+    let release!: () => void;
+    const paused = new Promise<void>(resolve => { release = resolve; });
+    const writes = vi.spyOn(users, "save").mockImplementationOnce(async (profile, changes) => {
+      await paused;
+      return persist(profile, changes);
+    });
+    const early = room["handleUpdateProfile"](first, { name: "Earlier", requestId: 1 });
+    const late = room["handleUpdateProfile"](second, { name: "Latest", department: "Design", requestId: 2 });
+    const returning = join(token, "returning");
+    try {
+      exchange.mockResolvedValueOnce({ ...identity, subject: "other", name: "Another" });
+      const other = await join((await callback("other")).split("#token=")[1], "other");
+      expect(other.send).toHaveBeenCalledWith(S2C.WELCOME, expect.objectContaining({
+        self: expect.objectContaining({ name: "Another" }),
+      }));
+      expect(writes).toHaveBeenCalledOnce();
+      expect(first.send).not.toHaveBeenCalledWith(S2C.PROFILE_SAVE_RESULT, expect.anything());
+    } finally {
+      release();
+    }
+    await Promise.all([early, late]);
+    const joined = await returning;
+    const latest = { name: "Latest", department: "Design" };
+    expect(await users.findById(id)).toMatchObject({ ...latest, email });
+    expect(joined.send).toHaveBeenCalledWith(S2C.WELCOME, expect.objectContaining({
+      self: expect.objectContaining(latest),
+    }));
+    expect(second.send).toHaveBeenCalledWith(S2C.PROFILE_SAVE_RESULT, { requestId: 2, status: "memory" });
+    expect(first.send).not.toHaveBeenCalledWith(S2C.PROFILE_SAVE_RESULT, expect.objectContaining({ requestId: 2 }));
+  });
+
+  it("keeps the prior display on failure, then accepts a retry without disclosing storage details", async () => {
+    const token = (await callback("one")).split("#token=")[1];
+    const seat = await join(token, "seat");
+    const before = await users.findById(id);
+    vi.spyOn(users, "save").mockRejectedValueOnce(new Error("private storage failure"));
+    await room["handleUpdateProfile"](seat, { name: "Edited", requestId: 1 });
+    expect(seat.send).toHaveBeenCalledWith(S2C.PROFILE_SAVE_RESULT, { requestId: 1, status: "failed" });
+    expect(seat.send).not.toHaveBeenCalledWith(S2C.PLAYER_UPDATED, expect.anything());
+    expect(room.listPlayers()).toMatchObject([{ name: before!.name }]);
+    expect(await users.findById(id)).toEqual(before);
+    await room["handleUpdateProfile"](seat, { name: "Edited", requestId: 2 });
+    expect(await users.findById(id)).toMatchObject({ name: "Edited", email });
+    expect(seat.send).toHaveBeenCalledWith(S2C.PROFILE_SAVE_RESULT, { requestId: 2, status: "memory" });
+  });
+
+  it("never publishes a late edit or receipt to a replacement socket", async () => {
+    const token = (await callback("first")).split("#token=")[1];
+    const seat = await join(token, "reused");
+    const persist = users.save.bind(users);
+    let release!: () => void;
+    const paused = new Promise<void>(resolve => { release = resolve; });
+    vi.spyOn(users, "save").mockImplementationOnce(async (profile, changes) => {
+      await paused;
+      return persist(profile, changes);
+    });
+    const pending = room["handleUpdateProfile"](seat, { name: "Edited", requestId: 1 });
+    room.onLeave(seat);
+    exchange.mockResolvedValueOnce({ ...identity, subject: "other", name: "Replacement" });
+    const replacement = await join((await callback("new")).split("#token=")[1], "reused");
+    release();
+    await pending;
+    expect(replacement.send).not.toHaveBeenCalledWith(S2C.PROFILE_SAVE_RESULT, expect.anything());
+    expect(replacement.send).not.toHaveBeenCalledWith(S2C.PLAYER_UPDATED, expect.anything());
+    expect(room.listPlayers()).toMatchObject([{ name: "Replacement" }]);
+    expect(await users.findById("google:other")).toMatchObject({ name: "Replacement" });
+    expect(await users.findById(id)).toMatchObject({ name: "Edited" });
   });
 
   it("rejects an earlier exchange that returns after a later sign-in", async () => {

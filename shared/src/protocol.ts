@@ -134,6 +134,13 @@ export interface UpdateProfilePayload {
   name?: string;
   department?: Department;
   avatarId?: AvatarId;
+  /** Optional, local to the editing tab. Only that socket receives its result. */
+  requestId?: number;
+}
+
+export interface ProfileSaveResultPayload {
+  requestId: number;
+  status: "saved" | "memory" | "guest" | "failed";
 }
 
 /** Explicit opt-in is scoped to one connection. A retry or pairing request
@@ -177,6 +184,7 @@ export const S2C = {
   GAME_UPDATE: "game-update",
   /** A player changed their name / department / avatar (profile edit). */
   PLAYER_UPDATED: "player-updated",
+  PROFILE_SAVE_RESULT: "profile-save-result",
   /**
    * A player's OPT-IN physical-location tag changed (they toggled floor sync).
    * Broadcast FLOOR-SCOPED like the other per-player updates. See LocationPayload
