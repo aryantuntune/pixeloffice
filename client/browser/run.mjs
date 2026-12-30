@@ -7,6 +7,7 @@ import { runBrowsers } from "./execute.mjs";
 import { checkFloorPicture } from "./picture.mjs";
 import { chromium, webkit } from "playwright";
 import { checkRinging } from "./ringing.mjs";
+import { checkWhiteboardMenu } from "./whiteboard.mjs";
 import { build } from "vite";
 import { checkCompactWords } from "./compact-words.mjs";
 import { checkFurniture, checkFurnitureLayers } from "./furniture.mjs";
@@ -20,14 +21,16 @@ const requested = process.argv.slice(2);
 if (!requested.length) requested.push("chromium");
 if (requested.some(name => !engines.has(name))) throw Error("Use chromium or webkit");
 
-async function fixture() {
+async function fixture(entry, path) {
   const { output } = await build({
     root: fileURLToPath(new URL(".", import.meta.url)),
     configFile: false, envFile: false, publicDir: false, logLevel: "warn",
+    esbuild: { jsx: "automatic" },
+    define: { "process.env.IS_PREACT": "false" },
     build: {
-      write: false, target: "es2022", cssCodeSplit: false,
+      write: false, target: "es2022", cssCodeSplit: false, assetsInlineLimit: 65536,
       rollupOptions: {
-        input: fileURLToPath(new URL("fixture.ts", import.meta.url)),
+        input: fileURLToPath(new URL(entry, import.meta.url)),
         // Keep lazy HUD imports inside the fixture's single allowed script.
         output: { entryFileNames: "fixture.js", assetFileNames: "fixture.[ext]", inlineDynamicImports: true },
       },
@@ -37,15 +40,17 @@ async function fixture() {
   const css = output.find(file => file.fileName === "fixture.css")?.source;
   if (!js || !css || output.length !== 2) throw Error("Expected exactly one fixture script and stylesheet");
   const html = `<!doctype html><meta charset="utf-8"><link rel="icon" href="data:,">
-    <link rel="stylesheet" href="/fixture.css"><script type="module" src="/fixture.js"></script><body>`;
-  return new Map([["/", ["text/html", html]], ["/fixture.css", ["text/css", css]],
-    ["/fixture.js", ["text/javascript", js]]]);
+    <link rel="stylesheet" href="fixture.css"><script type="module" src="fixture.js"></script><body>`;
+  return new Map([[path, ["text/html", html]], [path + "fixture.css", ["text/css", css]],
+    [path + "fixture.js", ["text/javascript", js]]]);
 }
 
 const start = performance.now();
-const resources = await fixture();
+// Only the whiteboard check needs to load the full editor, React and fonts.
+const office = await fixture("fixture.ts", "/");
+const board = await fixture("whiteboard.fixture.ts", "/whiteboard/");
 const server = createServer((req, res) => {
-  const asset = req.method === "GET" && resources.get(req.url);
+  const asset = req.method === "GET" && (office.get(req.url) ?? board.get(req.url));
   if (!asset) return res.writeHead(404).end();
   res.writeHead(200, {
     "Content-Type": asset[0] + "; charset=utf-8",
@@ -61,6 +66,7 @@ async function run(browser, viewport, check, action) {
   try {
     context.setDefaultTimeout(5000);
     const errors = [];
+    const resources = check === checkWhiteboardMenu ? board : office;
     const pending = new Set(resources.keys());
     await context.route("**/*", route => {
       const url = new URL(route.request().url());
@@ -86,7 +92,7 @@ async function run(browser, viewport, check, action) {
       : check === checkFurnitureLayers ? "furniture-layers"
       : check === checkPreview ? "preview"
       : check === checkPool ? "pool" : check === checkTicTacToe ? "tic-tac-toe" : "floors";
-    await page.goto(origin + "/#" + fixtureId);
+    await page.goto(origin + (check === checkWhiteboardMenu ? "/whiteboard/" : "/#" + fixtureId));
     if (pending.size) errors.push("Missing " + [...pending].join(", "));
     if (errors.length) throw Error(errors.join("; "));
     await page.waitForFunction(() => window.result && document.fonts.status === "loaded");
@@ -107,6 +113,7 @@ try {
       groups: [
         [checkCallDock, "Call dock", [[320, 568], [390, 844], [740, 360], [1280, 720]]],
         [checkRinging, "Pending video invitations", [[304, 152]]],
+        [checkWhiteboardMenu, "Whiteboard menu", [[1440, 900]]],
         [checkInvitationChange, "Invitation rotation", [[390, 844]]],
         [checkCompactOffice, "Meeting invitation", [[300, 240], [360, 200], [280, 210], [320, 186], [280, 180], [320, 216], [320, 266]]],
         [checkShortOffice, "Scroll office controls", [[320, 160], [320, 144], [320, 113], [260, 144], [280, 160]]],

@@ -133,9 +133,9 @@ export function createBoardIsland(container: HTMLElement, opts: BoardIslandOpts)
               <path d="M3 18V5h7l2 2h8v4M3 18h16l2-7H6l-3 7Z" strokeLinejoin="round" />
             </svg>}
           >Open…</MainMenu.Item>
+          {/* Explicit Export and SaveAsImage items bypass UIOptions. The
+              whiteboard header owns downloads inside our native dialog. */}
           <MainMenu.DefaultItems.SaveToActiveFile />
-          <MainMenu.DefaultItems.Export />
-          <MainMenu.DefaultItems.SaveAsImage />
           <MainMenu.DefaultItems.SearchMenu />
           <MainMenu.DefaultItems.Help />
           <MainMenu.DefaultItems.ClearCanvas />
