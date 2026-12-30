@@ -16,6 +16,7 @@ export interface Portal {
   /** Destination tile on the target floor (must be walkable). */
   toX: number;
   toY: number;
+  /** Saved caption. Omit to follow the linked floor's current name and position. */
   label?: string;
 }
 
@@ -85,6 +86,26 @@ export const MAIN_OFFICE_FLOOR_ID = FLOOR_2_ID;
 /** Find a floor by id (or null). */
 export function floorById(b: Building, id: string): Floor | null {
   return b.floors.find((f) => f.id === id) ?? null;
+}
+
+/** Resolve both ends within one revision. A saved caption has no provenance:
+ * even an old starter-style arrow may have been written by the map author.
+ * Geometry-only tools without a building can still identify the link kind. */
+export function portalSignage(building: Building | undefined, fromId: string, portal: Portal) {
+  const kind = portal.kind === "stairs" ? "Stairs" : "Elevator";
+  const from = building && floorById(building, fromId);
+  const to = building && floorById(building, portal.toFloorId);
+  let destination: string | undefined;
+  let generated = kind;
+  if (to && building) {
+    const duplicate = building.floors.some(f => f.id !== to.id && f.name === to.name);
+    destination = duplicate ? to.index + " · " + to.name : to.name;
+    const arrow = !from || from.index === to.index ? "→" : from.index < to.index ? "↑" : "↓";
+    generated = kind + " " + arrow + " " + destination;
+  }
+  // An imported empty string has no visible text. Keep it in the file, but
+  // give the sign and approach prompt the same readable fallback.
+  return { destination, generated, label: portal.label || generated };
 }
 
 /** The portal whose tile is exactly (x,y) on this floor, or null. */

@@ -1,5 +1,5 @@
 import {
-  floorById, isWalkable, portalAt, type BuildingJSON, type Floor, type Portal, type TilePos,
+  floorById, isWalkable, portalAt, portalSignage, type BuildingJSON, type Floor, type Portal, type TilePos,
 } from "@pixeloffice/shared";
 
 /** A local route probe on a validated immutable plan. No session, player or
@@ -30,14 +30,11 @@ export class PreviewWalk {
     for (const link of this.current.portals) {
       const dx = link.x - x, dy = link.y - y;
       if (Math.abs(dx) + Math.abs(dy) !== 1 || !isWalkable(this.current, link.x, link.y)) continue;
-      const target = this.landing(link);
-      if (!target) continue;
+      if (!this.landing(link)) continue;
       const direction = dy ? (dy < 0 ? "Up" : "Down") : (dx < 0 ? "Left" : "Right");
-      const kind = link.kind === "stairs" ? "stairs" : "elevator";
-      const label = link.label?.trim();
-      const automatic = link.kind === "elevator" && label && /^Elevator [↑↓] /.test(label);
-      const named = label && !automatic ? " (“" + label + "”)" : "";
-      exits.push(direction + " · " + kind + " to " + target.name + named);
+      const { generated } = portalSignage(this.plan, this.current.id, link);
+      const caption = link.label ? " (“" + link.label + "”)" : "";
+      exits.push(direction + " · " + generated + caption);
     }
     const status = event === "blocked" ? "Choose a clear neighboring tile." :
       event === "arrival" ? "Arrived on " + this.current.name + "." : "";
