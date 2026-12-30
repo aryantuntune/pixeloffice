@@ -8,12 +8,13 @@ import { checkOfficeSymbols } from "./office-symbols.mjs";
 import { checkFloorPicture } from "./picture.mjs";
 import { chromium, webkit } from "playwright";
 import { checkRinging } from "./ringing.mjs";
+import { checkPlayback } from "./playback.mjs";
 import { build } from "vite";
 import { checkCompactWords } from "./compact-words.mjs";
 import { checkFurniture, checkFurnitureLayers } from "./furniture.mjs";
 import {
   checkCallBounds, checkCallDock, checkCompactOffice, checkFloor, checkInvitationChange,
-  checkPong, checkPool, checkPopups, checkPreview, checkShortOffice, checkTicTacToe,
+  checkMixedVideo, checkPong, checkPool, checkPopups, checkPreview, checkShortOffice, checkTicTacToe,
 } from "./controls.mjs";
 
 const engines = new Map([["chromium", chromium], ["webkit", webkit]]);
@@ -82,12 +83,14 @@ async function run(browser, viewport, check, action) {
       : check === checkFloorPicture ? "picture"
       : [checkCompactOffice, checkShortOffice, checkInvitationChange, checkCompactWords].includes(check) ? "compact"
       : check === checkRinging ? "ringing"
+      : check === checkPlayback ? (browser.browserType() === chromium ? "playback-native" : "playback-controlled")
       : check === checkPong ? "pong"
       : check === checkPopups ? "popups"
       : check === checkFurniture ? "furniture"
       : check === checkFurnitureLayers ? "furniture-layers"
       : check === checkOfficeSymbols ? "compact"
       : check === checkPreview ? "preview"
+      : check === checkMixedVideo ? "mixed-video"
       : check === checkPool ? "pool" : check === checkTicTacToe ? "tic-tac-toe" : "floors";
     await page.goto(origin + "/#" + fixtureId);
     if (pending.size) errors.push("Missing " + [...pending].join(", "));
@@ -110,6 +113,7 @@ try {
       groups: [
         [checkCallDock, "Call dock", [[320, 568], [390, 844], [740, 360], [1280, 720]]],
         [checkRinging, "Pending video invitations", [[304, 152]]],
+        [checkPlayback, "Playback retry", [[390, 844], [740, 360]]],
         [checkInvitationChange, "Invitation rotation", [[390, 844]]],
         [checkCompactOffice, "Meeting invitation", [[300, 240], [360, 200], [280, 210], [320, 186], [280, 180], [320, 216], [320, 266]]],
         [checkShortOffice, "Scroll office controls", [[320, 160], [320, 144], [320, 113], [260, 144], [280, 160]]],
@@ -124,6 +128,7 @@ try {
         [checkPong, "Pong rotation", [[1280, 720]]],
         [checkPopups, "Reaction popups", [[320, 360]]],
         [checkPreview, "Preview caption", [[304, 480], [390, 480]]],
+        [checkMixedVideo, "Mixed video group", [[390, 844], [740, 360], [1280, 720]]],
         [checkFloorPicture, "Floor picture", [[1440, 900], [390, 844]]],
         [checkPool, "Pool", [[1440, 900], [390, 844], [740, 360], [640, 360]]],
         [checkOfficeSymbols, "Office symbols", [[1920, 1080], [390, 844]]],

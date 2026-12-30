@@ -144,6 +144,104 @@ describe("call surface lifecycle", () => {
     }
   });
 
+  it("fits the same recovery control above the safety buttons or next to them under pressure", () => {
+    const { layout, hud, dock, inbox, visual, tick } = prepare();
+    hud.className = "compact-office";
+    const surface = layout.surface;
+    surface.classList.remove("profile-open");
+    const list = dock.appendChild(document.createElement("div"));
+    list.className = "call-playbacks";
+    vi.spyOn(list, "offsetHeight", "get").mockReturnValue(54);
+    vi.spyOn(dock, "getBoundingClientRect").mockImplementation(() => new DOMRect(0, 0, 320,
+      surface.classList.contains("playback-strip") ? 48 : surface.classList.contains("controls-only") ? 110 : 150));
+    const fit = (height: number) => {
+      visual.height = height;
+      layout.schedule();
+      tick();
+    };
+    fit(166);
+    expect(surface.classList.contains("controls-only")).toBe(false);
+    const retry = list.appendChild(document.createElement("button"));
+    retry.focus();
+    fit(166);
+    expect(surface.classList.contains("controls-only")).toBe(true);
+    expect(surface.classList.contains("playback-strip")).toBe(false);
+    const second = list.appendChild(document.createElement("button"));
+    // The second player is blocked before the first row has been remeasured.
+    fit(166);
+    expect(surface.classList.contains("playback-strip")).toBe(true);
+    expect(document.activeElement).toBe(retry);
+    second.remove();
+    inbox.appendChild(document.createElement("button"));
+    vi.spyOn(inbox, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 310, 85));
+    fit(166);
+    expect(surface.classList.contains("playback-strip")).toBe(true);
+    expect(parseFloat(inbox.style.getPropertyValue("--inbox-height"))).toBeGreaterThanOrEqual(85);
+    expect(document.activeElement).toBe(retry);
+    inbox.replaceChildren();
+    fit(80);
+    expect(surface.classList.contains("playback-strip")).toBe(true);
+    fit(540);
+    expect(surface.classList.contains("playback-strip")).toBe(false);
+    expect(surface.classList.contains("controls-only")).toBe(false);
+    expect(document.activeElement).toBe(retry);
+    retry.remove();
+    fit(166);
+    expect(surface.classList.contains("controls-only")).toBe(false);
+    layout.destroy();
+  });
+
+  it.each([2, 3, 4])("preserves a manually scrolled %i-row retry strip and reveals newer focus last", rows => {
+    const { layout, hud, dock, visual, bounds, tick } = prepare();
+    hud.className = "compact-office";
+    const surface = layout.surface;
+    surface.classList.remove("profile-open");
+    visual.height = 140;
+    const list = dock.appendChild(document.createElement("div"));
+    list.className = "call-playbacks";
+    const buttons = Array.from({ length: rows }, () => list.appendChild(document.createElement("button")));
+    const fit = () => { layout.schedule(); tick(); };
+    let top = 0;
+    Object.defineProperty(list, "scrollTop", {
+      get: () => top,
+      set: (n: number) => { top = Math.max(0, Math.min(n, (list.childElementCount - 1) * 46)); },
+    });
+    bounds.mockImplementation(() => {
+      // Natural sizing can show another row. The browser clamps the old
+      // offset before the final one-row strip has been restored.
+      if (!surface.classList.contains("playback-strip")) {
+        list.scrollTop = Math.min(top, (list.childElementCount - 2) * 46);
+      }
+      return new DOMRect(37, 76, 304, 124);
+    });
+    vi.spyOn(dock, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 300, 50));
+    vi.spyOn(list, "getBoundingClientRect").mockReturnValue(new DOMRect(37, 76, 146, 46));
+    const first = buttons[0];
+    vi.spyOn(first, "getBoundingClientRect").mockImplementation(() => new DOMRect(37, 78 - top, 146, 42));
+
+    fit();
+    expect(surface.classList.contains("playback-strip")).toBe(true);
+    list.scrollTop = (rows - 1) * 46;
+    fit();
+    fit();
+    expect(top).toBe((rows - 1) * 46);
+    expect(document.activeElement).toBe(document.body);
+    first.focus({ preventScroll: true });
+    fit();
+    expect(top).toBe(0);
+    expect(document.activeElement).toBe(first);
+    first.blur();
+    list.scrollTop = (rows - 1) * 46;
+    buttons[rows - 1].remove();
+    fit();
+    expect(top).toBe((rows - 2) * 46);
+    const fresh = list.cloneNode(true) as HTMLElement;
+    list.replaceWith(fresh);
+    fit();
+    expect(fresh.scrollTop).toBe(0);
+    layout.destroy();
+  });
+
   it("coalesces geometry, follows a reduced visual viewport and retires all its observers", () => {
     const { layout, visual, resize, schedule, cancel, observe, disconnect, bounds, tick } = prepare();
     const invalidate = () => {
