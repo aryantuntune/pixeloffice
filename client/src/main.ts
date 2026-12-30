@@ -120,7 +120,7 @@ bottomLeftStack.id = "hud-bl-stack";
 hudRoot.appendChild(bottomLeftStack);
 
 const toasts = new Toasts(hudRoot);
-const profileSaves = new ProfileSaves(message => toasts.show(message));
+const profileSaves = new ProfileSaves(message => toasts.showProfileStatus(message));
 
 // Strip Calendar consent separately from the sign-in return before mounting the card.
 function consumeCalendarFragment(): boolean {
