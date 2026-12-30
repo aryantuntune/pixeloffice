@@ -88,6 +88,7 @@ import { OfficeInputLocks } from "./input-locks";
 import { mountCompactViewport } from "./ui/compact-viewport";
 import { createMapStudio } from "./ui/map-studio";
 import { StudioSession } from "./studio/session";
+import { exportFeedback } from "./studio/map-download";
 import { mountCallPanel, type CallPanelHandle } from "./ui/call-panel";
 import { mountWhiteboard, type WhiteboardHandle } from "./ui/whiteboard";
 
@@ -101,6 +102,9 @@ export function bootOffice(): void {
 const gameRoot = document.getElementById("game-root")!;
 const hudRoot = document.getElementById("hud-root")!;
 const loginRoot = document.getElementById("login-root")!;
+// Persistent settings and tour controls must not receive keyboard focus
+// behind sign-in or the update screen. Only a fresh welcome releases them.
+hudRoot.inert = true;
 
 // Bottom-left widget stack. The calendar-connect + attendance cards are
 // independently mounted (and self-hide when their integration is absent), but
@@ -245,12 +249,10 @@ window.addEventListener("keydown", (e) => {
 });
 
 async function start(opts: JoinSubmission): Promise<void> {
-  // A relogin (after going offline) builds a fresh Connection; close the old one
-  // so its retained handlers/room/client do not linger across cycles.
+  // Only finish() may return to sign-in. A duplicate submission cannot
+  // replace a pending matchmaking request that has no cancellation handle.
+  if (activeConn) return;
   floorSync.reset();
-  const previous = activeConn;
-  activeConn = null;
-  previous?.close();
   chat.clear();
   integrationWidgets.dispose();
   const conn = new Connection();
@@ -265,12 +267,32 @@ async function start(opts: JoinSubmission): Promise<void> {
     chat.clear();
     floorSync.reset(false);
     teardown();
+    hudRoot.inert = true;
     login.recover(reason, opts.token, linkedHr);
   }
 
   conn.onState(state => {
     if (conn !== activeConn) return;
-    if (state === "offline") return finish(conn.sessionExpired ? "expired" : conn.authRejected ? "rejected" : "interrupted");
+    if (state === "offline") {
+      if (conn.updateRequired) return finish("incompatible");
+      return finish(conn.sessionExpired ? "expired" : conn.authRejected ? "rejected" : "interrupted");
+    }
+    if (state === "stalled") {
+      const current = () => activeConn === conn && conn.connectionState === "stalled";
+      const reload = () => { if (current()) location.reload(); };
+      const draft = studio.current;
+      login.setJoinDelay(reload);
+      chat.setJoinDelay(reload, draft?.dirty ? () => {
+        if (!current() || draft !== studio.current) return "";
+        const result = draft.exportCopy();
+        return result === "preparation-failed" ? "Couldn’t prepare the map. Try again." : exportFeedback[result];
+      } : undefined);
+      return;
+    }
+    if (state !== "connecting") {
+      login.setJoinDelay();
+      chat.setJoinDelay();
+    }
     if (state === "reconnecting") {
       // No previous presence, actions or game input while waiting for a fresh
       // office. Keep only the local draft and the suspended Studio workspace.
@@ -580,8 +602,8 @@ async function boot(
     hud?.refreshRoomCall();
   });
 
-  // Minimap (per session — binds to this store). Dots redraw on every store
-  // change via the subscribe() above; clicking a dot locates (pans) the player.
+  // The per-session minimap batches visible store updates into one frame.
+  // Clicking a painted dot pans the camera to that player.
   minimap = mountMinimap(hudRoot, localStore, {
     onLocate: (sessionId) => locate(sessionId),
     isNpcHidden: () => readHideNpcs(),
@@ -642,6 +664,7 @@ async function boot(
   floorSync.connected(selfId, token ? welcome.self.userId : undefined, networkCheck(serverHttpBase(), token));
 
   login.hide();
+  hudRoot.inert = false;
 
 }
 
