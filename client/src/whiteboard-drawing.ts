@@ -1,5 +1,5 @@
 import {
-  BOARD_LIMITS, BoardDataError, localBoardChunks, newerElement, readBoardUpdate,
+  BOARD_LIMITS, BoardDataError, isLiveBoardImage, localBoardChunks, newerElement, readBoardUpdate,
   type WhiteboardElement,
 } from "@pixeloffice/shared";
 import { boardLayers, splitLayers, type LayerMove } from "./whiteboard-layers";
@@ -8,6 +8,7 @@ import { boardLayers, splitLayers, type LayerMove } from "./whiteboard-layers";
  * local changes share a version order. Only accepted server data can win a tie. */
 export class WhiteboardDrawing {
   private readonly merged = new Map<string, WhiteboardElement>();
+  private readonly images = new Set<string>();
   private readonly pending = new Map<string, WhiteboardElement>();
   private readonly tied = new Set<string>();
   // A moved ID can sometimes fit the original tie. Keep that mapping for
@@ -16,6 +17,7 @@ export class WhiteboardDrawing {
   private queued: WhiteboardElement[][] = [];
 
   get dirty() { return this.pending.size > 0 || this.queued.length > 0; }
+  get hasImages() { return this.images.size > 0; }
 
   visible() {
     return boardLayers(this.merged);
@@ -25,10 +27,12 @@ export class WhiteboardDrawing {
     const { id } = element;
     const prior = this.merged.get(id);
     if (prior && !newerElement(element, prior) && (!authoritative || newerElement(prior, element))) return false;
-    // The editor mutates even nested arrays. Copy the values of local
-    // winners without copying every unchanged element on each pointer move.
+    // Remote records are already detached. Copy only local winners so the
+    // working diagram and pending changes survive a refused mixed insertion.
     const record = authoritative ? element : structuredClone(element);
     this.merged.set(id, record);
+    if (isLiveBoardImage(record)) this.images.add(id);
+    else this.images.delete(id);
     return record;
   }
 
@@ -38,6 +42,16 @@ export class WhiteboardDrawing {
   }
 
   local(elements: WhiteboardElement[], move?: LayerMove) {
+    // Excalidraw reports the entire scene. An unchanged missing image from an
+    // old board must not block unrelated drawing, text or deletion.
+    for (const element of elements) {
+      if (!isLiveBoardImage(element)) continue;
+      const prior = this.merged.get(element.id);
+      if (!prior || !isLiveBoardImage(prior) || element.type !== prior.type ||
+          (element.fileId ?? null) !== (prior.fileId ?? null) ||
+          (element.version !== prior.version && element.version !== (prior.version || 1)) ||
+          (element.versionNonce ?? 0) !== (prior.versionNonce ?? 0)) return "unsupported";
+    }
     if (this.represented.size) elements = elements.map(e => {
       const key = this.represented.get(e.id);
       return key && !move?.moved.has(e.id) && !e.isDeleted && e.index === key.editor ? { ...e, index: key.saved } : e;
@@ -49,7 +63,10 @@ export class WhiteboardDrawing {
         const item = this.pending.get(id);
         if (item && !combined.has(id)) combined.set(id, item);
       }
-      try { readBoardUpdate([...combined.values()]); }
+      try {
+        if ([...combined.values()].some(isLiveBoardImage)) patch = "blocked";
+        else readBoardUpdate([...combined.values()]);
+      }
       catch { patch = "blocked"; }
     }
     if (move && patch) {
@@ -67,12 +84,20 @@ export class WhiteboardDrawing {
         }
       }
     }
+    let changed = false;
     for (const element of elements) {
+      // Never send a restored placeholder, even when the editor normalizes
+      // an old zero version to its minimum of one.
+      if (isLiveBoardImage(element)) continue;
       const record = this.merge(element);
-      if (record) this.pending.set(record.id, record);
+      if (record) {
+        this.pending.set(record.id, record);
+        changed = true;
+      }
     }
     if (this.merged.size > BOARD_LIMITS.records) throw new BoardDataError("capacity");
     if (patch === "blocked") return patch;
+    return changed ? "changed" : "unchanged";
   }
 
   remote(elements: WhiteboardElement[]) {
