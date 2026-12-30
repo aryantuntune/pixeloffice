@@ -52,7 +52,11 @@ function popups() {
     showEmoteFeedback(
       { sessionId: "peer", emote: "WAVE" }, "Test", "self",
       { showEmote: () => { bubbles++; } },
-      { show: () => { messages++; return () => {}; } },
+      { showReaction: (message, emote) => {
+        if (message !== "Test waved" || emote !== "WAVE") throw Error("Unexpected reaction notice");
+        messages++;
+        return () => {};
+      } },
       settings.desktopPopups,
     );
     return { attempts, requests, bubbles, messages };
