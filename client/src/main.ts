@@ -655,6 +655,7 @@ async function boot(
   // Clicking a painted dot pans the camera to that player.
   minimap = mountMinimap(hudRoot, localStore, {
     onLocate: locate,
+    onPlacesOpenChange: open => inputLocks.set("places", open),
     isNpcHidden,
   });
   view.attach(localGame);

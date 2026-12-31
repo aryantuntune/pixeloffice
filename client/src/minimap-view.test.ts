@@ -12,6 +12,18 @@ const compact = { width: 700, height: 320, top: 108, dpr: 3 };
 const phone = { width: 320, height: 568, top: 161, dpr: 4 };
 
 describe("minimap projection", () => {
+  it("reserves the taller Places header only on an open map", () => {
+    const normal = minimapFrame(base, wide);
+    const places = minimapFrame(base, wide, false, true);
+    expect(places.sidebarBottom).toBe(normal.sidebarBottom + 12);
+    expect(minimapFrame(base, wide, true, true)).toEqual(minimapFrame(base, wide, true));
+    const short = minimapFrame(base, compact, false, true);
+    expect(short.showPlaces).toBe(true);
+    expect(short.height + 46).toBe(minimapFrame(base, compact).height + 34);
+    const limited = { ...compact, height: compact.top + 114 + 54 };
+    expect(minimapFrame(base, limited, false, true)).toEqual(minimapFrame(base, limited));
+  });
+
   it.each([[1, 128], [128, 1], [1, 1], [80, 60], [128, 128]])(
     "fits %i × %i on wide, short and narrow screens without stretching or cropping markers", (width, height) => {
       const floor = { ...base, width, height };

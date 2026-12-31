@@ -521,7 +521,7 @@ function pausedChat() {
   return () => ({ sends, reloads, copies });
 }
 
-function compactOfficeFixture(mode: "invitation" | "joined-events" | "keyboard" | "map-readiness" = "invitation") {
+function compactOfficeFixture(mode: "invitation" | "joined-events" | "keyboard" | "map-readiness" | "places" = "invitation") {
   document.body.className = "office-route";
   const game = document.createElement("div"), root = document.createElement("div");
   game.id = "game-root";
@@ -582,8 +582,10 @@ function compactOfficeFixture(mode: "invitation" | "joined-events" | "keyboard" 
     hudRows(root).append(trigger);
   }
   const located: string[] = [];
+  let placesOpen = false;
   const map = mountMinimap(root, store, {
     onLocate: id => { located.push(id); count(); }, isNpcHidden: () => false,
+    onPlacesOpenChange: open => { placesOpen = open; },
   });
   store.subscribe(() => { hud.render(); map.render(); });
   const arrival = mode === "map-readiness" ? mapReadinessFixture(game, root, store, building) : undefined;
@@ -595,6 +597,36 @@ function compactOfficeFixture(mode: "invitation" | "joined-events" | "keyboard" 
     onSettled: () => { fits++; hud.fitMenus(); settings.fitPopup(); arrival?.fit(); },
   });
   if (mode === "keyboard") return () => ({ actions, reading, endSession: settings.endSession });
+  if (mode === "places") {
+    const copied: string[] = [];
+    let deny = false, hold = false, complete: (() => void) | undefined;
+    // Local sink only. The test never touches the host clipboard.
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: {
+      async writeText(value: string) {
+        copied.push(value);
+        if (deny) throw Error("Unavailable");
+        if (hold) await new Promise<void>(resolve => { complete = resolve; });
+      },
+    } });
+    const lounge = floor.areas.find(area => area.name === "Lounge")!;
+    return () => ({
+      actions, copied, placesOpen, located, locked,
+      policy(mode: "allow" | "deny" | "hold") { deny = mode === "deny"; hold = mode === "hold"; },
+      complete() { complete?.(); complete = undefined; },
+      replace(kind: "empty" | "duplicate" | "same" | "missing" | "renamed") {
+        if (kind === "missing") return store.invalidateFloor();
+        const areas = kind === "empty" ? [] : kind === "duplicate" ? [lounge, { ...lounge, x: 1, y: 2 }]
+          : kind === "renamed" ? [{ ...lounge, name: "Common room" }] : floor.areas;
+        store.acceptFloor({ ...floor, areas });
+      },
+      cross() {
+        const next = building.floors.find(entry => entry.index === 1)!;
+        store.changeFloor({ selfFloorId: next.id, x: 1, y: 1, dir: "down", players: [], events: [] });
+        store.acceptFloor(next);
+      },
+      leave() { map.destroy(); },
+    });
+  }
   if (arrival) return arrival.controls;
   if (mode === "joined-events") {
     const away = building.floors.find(f => f.index === 1)!;
@@ -668,6 +700,7 @@ const result = location.hash === "#pool" ? showGame(pool())
   : location.hash.startsWith("#playback-") ? playbackFixture(location.hash === "#playback-native")
   : location.hash === "#joined-events" ? compactOfficeFixture("joined-events")
   : location.hash === "#keyboard" ? compactOfficeFixture("keyboard")
+  : location.hash === "#places" ? compactOfficeFixture("places")
   : location.hash === "#map-readiness" ? compactOfficeFixture("map-readiness")
   : location.hash === "#furniture" ? furniture()
   : location.hash === "#furniture-layers" ? furnitureLayers()
