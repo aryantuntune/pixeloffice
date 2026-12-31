@@ -31,17 +31,22 @@ function edges(file: string) {
   return { imports, dynamic };
 }
 
-describe("standalone route dependency boundary", () => {
+describe("route dependency boundaries", () => {
   it("loads office and Studio only through separate explicit route branches", () => {
     const dispatcher = resolve(source, "entry.ts");
-    expect(edges(dispatcher).dynamic.sort()).toEqual(["./main", "./public-pages", "./studio/entry"]);
+    const signIn = resolve(source, "office-entry.ts");
+    const publicPage = resolve(source, "public-pages.ts");
+    expect(edges(dispatcher).dynamic.sort()).toEqual(["./office-entry", "./public-pages", "./studio/entry"]);
+    expect(edges(signIn).dynamic).toEqual(["./main"]);
+    expect(edges(publicPage).dynamic).toEqual(["./starter-office-sample"]);
     const seen = new Set<string>();
     function walk(file: string) {
       if (seen.has(file)) return;
       seen.add(file);
-      expect(file.replaceAll("\\", "/")).not.toMatch(/\/src\/(main\.ts|net\/connection\.ts|rtc\/|ui\/(attendance|hud|whiteboard|call-panel|calendar-connect)\.)/);
+      expect(file.replaceAll("\\", "/")).not.toMatch(/\/src\/(main\.ts|game\/(index|scene)\.ts|net\/connection\.ts|rtc\/|ui\/(attendance|hud|whiteboard|call-panel|calendar-connect)\.)/);
       const { imports, dynamic } = edges(file);
-      for (const specifier of [...imports, ...(file === dispatcher ? [] : dynamic)]) {
+      const deferred = file === dispatcher || file === signIn || file === publicPage;
+      for (const specifier of [...imports, ...(deferred ? [] : dynamic)]) {
         if (!specifier.startsWith(".")) {
           expect(specifier).not.toMatch(/^(phaser|colyseus\.js|livekit-client|@excalidraw\/)/);
         } else if (!specifier.endsWith(".css")) {
@@ -54,6 +59,14 @@ describe("standalone route dependency boundary", () => {
       }
     }
     walk(dispatcher);
+    walk(publicPage);
+    walk(signIn);
+    // Sign-in draws portraits. The starter-office disclosure and Studio can
+    // also share floor art, but only after their own explicit entry points.
+    for (const file of seen) {
+      expect(file.replaceAll("\\", "/")).not.toMatch(/\/src\/(studio\/|game\/(?!avatar-art\.ts$|pixels\.ts$))/);
+    }
+    walk(resolve(source, "starter-office-sample.ts"));
     walk(resolve(source, "studio/entry.ts"));
     expect(seen.has(resolve(source, "studio/workspace.ts"))).toBe(true);
   });

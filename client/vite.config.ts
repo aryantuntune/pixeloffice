@@ -1,5 +1,6 @@
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
+import { measureEntries } from "./entry-budget";
 
 // @pixeloffice/shared is consumed as raw TypeScript source (its package "main"
 // points at src/index.ts). Excluding it from dep pre-bundling lets Vite compile
@@ -9,7 +10,22 @@ import react from "@vitejs/plugin-react";
 // client is vanilla TS + Phaser). The island is dynamically imported, so React
 // + Excalidraw land in a separate lazy chunk and never bloat first paint.
 export default defineConfig({
-  plugins: [react()],
+  plugins: [
+    react(),
+    {
+      name: "pixeloffice-entry-budgets",
+      apply: "build",
+      generateBundle: {
+        order: "post",
+        handler(_, bundle) {
+          const chunks = Object.values(bundle).filter(chunk => chunk.type === "chunk");
+          for (const { name, raw, gzip, files } of measureEntries(chunks)) {
+            this.info(name + " · " + files + " files · " + raw + " bytes · " + gzip + " gzip");
+          }
+        },
+      },
+    },
+  ],
   server: {
     // Listen on 0.0.0.0 so `npm run dev` is reachable over the LAN (prints a
     // Network: http://<lan-ip>:5173 URL). Teammates open that URL and the
