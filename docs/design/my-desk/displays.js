@@ -9,7 +9,7 @@ const deskDisplays = (() => {
   const limit = 3;
 
   function canSet(screens, index, type) {
-    return types.includes(type) && index >= 0 && index <= screens.length && index < limit &&
+    return types.includes(type) && Number.isInteger(index) && index >= 0 && index <= screens.length && index < limit &&
       (type !== "Laptop" || !screens.includes(type) || screens[index] === type);
   }
 
@@ -22,7 +22,8 @@ const deskDisplays = (() => {
 
   function move(screens, index, offset) {
     const other = index + offset;
-    if (index < 0 || index >= screens.length || other < 0 || other >= screens.length) return screens;
+    if (!Number.isInteger(index) || index < 0 || index >= screens.length ||
+        Math.abs(offset) !== 1 || other < 0 || other >= screens.length) return screens;
     const next = screens.slice();
     [next[index], next[other]] = [next[other], next[index]];
     return next;
@@ -60,4 +61,5 @@ const deskDisplays = (() => {
   return { types, limit, canSet, set, move, layout };
 })();
 
+globalThis.pixelOfficeDesk = { displays: deskDisplays };
 if (typeof module !== "undefined") module.exports = deskDisplays;
