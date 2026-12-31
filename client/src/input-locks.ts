@@ -1,5 +1,5 @@
 type Reason = "studio" | "whiteboard" | "chat" | "game" | "puzzle" | "profile" | "profileCard" | "admin" | "attendance"
-  | "compactHud" | "hudMenu" | "teamFind" | "peerNotice";
+  | "compactHud" | "hudMenu" | "teamFind" | "peerNotice" | "settingsGuide";
 interface GameInput { setInputLocked(locked: boolean): void }
 
 /** Independent overlays can close in any order. Only Studio outlives a session. */

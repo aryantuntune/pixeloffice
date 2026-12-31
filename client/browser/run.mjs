@@ -7,6 +7,7 @@ import { runBrowsers } from "./execute.mjs";
 import { checkOfficeSymbols } from "./office-symbols.mjs";
 import { checkFloorPicture } from "./picture.mjs";
 import { checkMinimap } from "./minimap.mjs";
+import { checkKeyboardReference } from "./keyboard-reference.mjs";
 import { checkMapReadiness } from "./map-readiness.mjs";
 import { chromium, webkit } from "playwright";
 import { checkRinging } from "./ringing.mjs";
@@ -109,6 +110,7 @@ async function run(browser, viewport, check, action) {
       : check === checkGameCalls ? "game-calls"
       : check === checkFloorPicture ? "picture"
       : check === checkMinimap ? "minimap"
+      : check === checkKeyboardReference ? "keyboard"
       : check === checkMapReadiness ? "map-readiness"
       : check === checkOfficeUpdates ? "updates"
       : check === checkPeerChat ? "peer-chat"
@@ -174,6 +176,7 @@ try {
         [checkPopups, "Reaction popups", [[320, 360]]],
         [checkPreview, "Preview caption", [[304, 480], [390, 480]]],
         [checkMinimap, "Minimap recovery", [[1440, 900], [390, 844]]],
+        [checkKeyboardReference, "Keyboard controls", [[1440, 900], [1280, 720], [390, 844], [740, 360]]],
         [checkMapReadiness, "Map readiness", [[1440, 900], [1280, 720], [390, 844], [740, 360]]],
         [checkOfficeUpdates, "Office announcement scroll", [[1440, 900]]],
         [checkPeerChat, "Peer chat selection", [[1440, 900], [390, 844], [740, 360]]],
