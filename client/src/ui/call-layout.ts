@@ -1,5 +1,5 @@
 import { boundedCallRect, compactCallSpace, fitCallCard } from "../call-placement";
-import { intersectRect, rectHeight, rectWidth, type PlayRect } from "../office-viewport";
+import { intersectRect, rectHeight, rectWidth, safePlayRect, type PlayRect } from "../office-viewport";
 import { visualRect } from "./compact-viewport";
 import { fitSelfPreview } from "./call-preview";
 import { fitRinging } from "./call-ringing";
@@ -134,7 +134,9 @@ export function mountCallLayout(hud: HTMLElement, dock: HTMLElement, inbox: HTML
     style.setProperty("--call-y", view.top + "px");
     style.setProperty("--call-width", rectWidth(view) + "px");
     style.setProperty("--call-height", rectHeight(view) + "px");
-    const compact = !opened && hud.classList.contains("compact-office") && !hud.classList.contains("hud-hidden");
+    const walk = opened ? undefined : visible(".walk-pad");
+    const hidden = hud.classList.contains("hud-hidden");
+    const compact = !opened && hud.classList.contains("compact-office") && (!hidden || !!walk);
     const drawer = compact ? visible(".hud-sidebar:not(.collapsed)") : undefined;
     surface.classList.toggle("with-team", !!drawer);
     surface.classList.remove("is-stacked", "controls-only", "playback-strip");
@@ -148,9 +150,12 @@ export function mountCallLayout(hud: HTMLElement, dock: HTMLElement, inbox: HTML
 
     // Only the rendered limits change, never the user's saved drag or width.
     const room = compact ? compactCallSpace(bounds, {
-      toggle: visible(".hud-sidebar-toggle"), drawer, chat: visible(".hud-chat"),
-      map: visible(".minimap"), mapButton: visible(".minimap-toggle"), cards: visible("#hud-bl-stack"),
-    }, active, incoming) : { area: bounds, teamHeight: undefined, offerArea: undefined };
+      toggle: visible(hidden ? ".hud-toggle-btn" : ".hud-sidebar-toggle"), drawer, chat: visible(".hud-chat"),
+      map: visible(".minimap"), mapButton: visible(".minimap-toggle"), cards: visible("#hud-bl-stack"), walk,
+    }, active, incoming) : {
+      area: walk ? safePlayRect(bounds, [walk], { width: 320, height: 144 }) ?? bounds : bounds,
+      teamHeight: undefined, offerArea: undefined,
+    };
     limitTeam(room.teamHeight);
     const area = room.area;
     const offerArea = room.offerArea ?? area;
