@@ -134,6 +134,8 @@ export const AVATAR_PALETTES: Record<AvatarId, AvatarPalette> = {
 };
 
 export interface PoseParams {
+  /** Static, forward-facing rest on a chair. */
+  seated?: true;
   /** Whole-body vertical bob (idle breathe). */
   bob: number;
   /** Forward arm offset (positive = the near arm swings forward), per side. */
@@ -226,19 +228,31 @@ export function drawAvatarFrame(
 
   const OUT = pal.outline;
 
-  // --- Legs / shoes (behind body) ---
-  p(11, 22 + by, 10, 5, pal.pants);
-  p(11, 25 + by, 10, 1, pal.pantsDark); // pant cuff shadow
-  p(15, 22 + by, 2, 5, OUT); // leg split
-  // Shoes step up/down per frame.
-  p(11, 27 + by - pose.legL, 4, 2 + pose.legL, pal.shoes);
-  p(17, 27 + by - pose.legR, 4, 2 + pose.legR, pal.shoes);
+  if (!pose.seated) {
+    // Standing and walking legs sit behind the shirt.
+    p(11, 22 + by, 10, 5, pal.pants);
+    p(11, 25 + by, 10, 1, pal.pantsDark);
+    p(15, 22 + by, 2, 5, OUT);
+    p(11, 27 + by - pose.legL, 4, 2 + pose.legL, pal.shoes);
+    p(17, 27 + by - pose.legR, 4, 2 + pose.legR, pal.shoes);
+  }
 
   // --- Body / shirt ---
   p(9, 14 + by, 14, 9, OUT); // torso outline
   p(10, 15 + by, 12, 7, pal.shirt);
   p(10, 15 + by, 12, 2, pal.shirtLight); // top-lit highlight
   p(10, 20 + by, 12, 2, pal.shirtDark); // lower shading
+
+  if (pose.seated) {
+    // The knees project in front of the lower shirt. Keep the soles on
+    // the same row as the upright rest frame and leave the chair base visible.
+    for (const x of [9, 17]) {
+      p(x, 23, 6, 5, OUT);
+      p(x + 1, 23, 4, 3, pal.pants);
+      p(x + 1, 26, 4, 1, pal.pantsDark);
+      p(x + 1, 27, 4, 2, pal.shoes);
+    }
+  }
 
   // Arms depend on facing + swing.
   if (dir === "down" || dir === "up") {
@@ -294,6 +308,7 @@ export function drawAvatarFrame(
 }
 
 export const REST_POSE: Readonly<PoseParams> = { bob: 0, armL: 0, armR: 0, legL: 0, legR: 0 };
+export const SEATED_POSE: Readonly<PoseParams> = { ...REST_POSE, seated: true, bob: 3, armL: 1, armR: 1 };
 
 /** The same front-facing rest frame registered as frame zero in the world sheet. */
 export function paintAvatarPortrait(ctx: CanvasRenderingContext2D, id: AvatarId): void {

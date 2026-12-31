@@ -23,7 +23,7 @@ import { AvatarLabels, type AvatarTag } from "./avatar-labels";
 import type { Box } from "./label-layout";
 import type { BadgeSymbol } from "./office-symbols";
 import { InteractionPrompts } from "../interactions";
-import type { DisplayFloor } from "../floor-display";
+import { onFloor, type DisplayFloor } from "../floor-display";
 import type { FloorFrame } from "../floor-view";
 import {
   EMOTES,
@@ -33,7 +33,6 @@ import {
   isWalkable,
   type Direction,
   type Floor,
-  type OfficeMap,
   type PlayerSnapshot,
   type Portal,
 } from "@pixeloffice/shared";
@@ -63,10 +62,12 @@ import {
   animKey,
   buildAllTextures,
   frameIndex,
+  SEATED_FRAME,
   installVariants,
   type SheetDir,
 } from "./textures";
 import { availablePiece, furniturePlan } from "./furniture-plan";
+import { chairTiles } from "./chair-poses";
 
 /** Direction -> (dx,dy) in tiles. */
 const DIR_VEC: Record<Direction, { dx: number; dy: number }> = {
@@ -90,6 +91,8 @@ interface Avatar {
   stepTween?: Phaser.Tweens.Tween;
   /** Whether the avatar is mid-step (controls walk vs idle anim). */
   walking: boolean;
+  /** A committed walk can outlast its tween until the terminal stop arrives. */
+  pose: "walking" | "standing" | "seated";
 }
 
 export interface SceneCallbacks {
@@ -117,7 +120,8 @@ export class OfficeScene extends Phaser.Scene {
   // The geometry currently being rendered. Defaults to the legacy single-floor
   // map (back-compat: a caller that never supplies a Floor keeps the old office).
   // A Floor is a structural superset of OfficeMap, so this holds either.
-  private map!: OfficeMap;
+  private map!: DisplayFloor;
+  private chairs = new Set<number>();
   /** Portals on the current floor (empty for a plain single-floor OfficeMap). */
   private portals: Portal[] = [];
   /** The current floor id (for the UI bridge / minimap). Defaults to "ground". */
@@ -422,6 +426,7 @@ export class OfficeScene extends Phaser.Scene {
     // furniture was seeded there. Walking onto it is a normal MOVE; the SERVER
     // performs the floor change (human agency — the game decides no floor logic).
     this.drawPortalPads(signAt);
+    this.chairs = chairTiles(this.map, this.portals, pieces);
     this.labels?.setSigns(this.worldObjects.filter((object): object is Phaser.GameObjects.Text =>
       object instanceof Phaser.GameObjects.Text && object.depth === DEPTH_AREA_LABEL));
 
@@ -545,10 +550,11 @@ export class OfficeScene extends Phaser.Scene {
 
     const nameTag = this.labels!.add(snap.sessionId, isSelf, snap.name, BADGE_FOR[snap.presence]);
     nameTag.setPosition(px, py);
-    const avatar: Avatar = { snap: { ...snap }, sprite, shadow, nameTag, walking: false };
+    const avatar: Avatar = { snap: { ...snap }, sprite, shadow, nameTag, walking: false, pose: "standing" };
     this.avatars.set(snap.sessionId, avatar);
     this.applyDepth(avatar);
-    this.applyPresenceAnim(avatar);
+    this.applyFacing(avatar);
+    this.refreshChair(snap.x, snap.y);
     // Newly joined NPCs respect the current hide-NPCs flag immediately.
     if (avatar.snap.isNpc && !this.npcVisible) this.applyAvatarVisibility(avatar, false);
     return avatar;
@@ -566,18 +572,49 @@ export class OfficeScene extends Phaser.Scene {
     a.shadow.setDepth(DEPTH_ENTITY_BASE + a.sprite.y - 1);
   }
 
-  private applyFacing(a: Avatar): void {
-    if (a.walking) return;
-    a.sprite.anims.stop();
-    a.sprite.setFrame(frameIndex(poseDirFor(a.snap.dir)));
-    this.applyPresenceAnim(a);
+  private canSit(a: Avatar): boolean {
+    const { x, y, dir } = a.snap;
+    if (this.floorPending || !this.chairs.size || dir !== "down" || !onFloor(this.map, a.snap) ||
+        !this.chairs.has(y * this.map.width + x) ||
+        a.sprite.x !== x * TILE + TILE / 2 || a.sprite.y !== y * TILE + TILE / 2) return false;
+    for (const other of this.avatars.values()) {
+      if (other !== a && other.snap.x === x && other.snap.y === y) return false;
+    }
+    return true;
   }
 
-  /** Idle posture by presence: FOCUS/BREAK/MEETING play their loop, else static. */
-  private applyPresenceAnim(a: Avatar): void {
+  private applyFacing(a: Avatar): void {
     if (a.walking) return;
-    // Presence is purely cosmetic here; the scene plays the avatar idle anim.
+    a.pose = this.canSit(a) ? "seated" : "standing";
+    a.sprite.anims.stop();
+    if (a.pose === "seated") {
+      a.sprite.setFrame(SEATED_FRAME);
+      return;
+    }
+    a.sprite.setFrame(frameIndex(poseDirFor(a.snap.dir)));
     a.sprite.play(animKey(a.snap.avatarId, poseDirFor(a.snap.dir), "idle"), true);
+  }
+
+  /** Only changes to occupants of a chair can affect another resting sprite. */
+  private refreshChair(x: number, y: number) {
+    if (!this.chairs.size || !this.chairs.has(y * this.map.width + x)) return;
+    for (const a of this.avatars.values()) {
+      if (a.snap.x !== x || a.snap.y !== y || a.pose === "walking") continue;
+      if (this.canSit(a) !== (a.pose === "seated")) this.applyFacing(a);
+    }
+  }
+
+  private moveTarget(a: Avatar, x: number, y: number) {
+    const previous = { x: a.snap.x, y: a.snap.y };
+    a.snap.x = x;
+    a.snap.y = y;
+    this.refreshChair(previous.x, previous.y);
+    this.refreshChair(x, y);
+  }
+
+  private playWalk(a: Avatar) {
+    a.pose = "walking";
+    a.sprite.play(animKey(a.snap.avatarId, poseDirFor(a.snap.dir), "walk"), true);
   }
 
   private moveTags(a: Avatar): void {
@@ -662,11 +699,10 @@ export class OfficeScene extends Phaser.Scene {
 
   private stepLocal(a: Avatar, nx: number, ny: number, dir: Direction): void {
     this.prompts?.clear();
-    a.snap.x = nx;
-    a.snap.y = ny;
     a.snap.dir = dir;
     a.walking = true;
-    a.sprite.play(animKey(a.snap.avatarId, poseDirFor(dir), "walk"), true);
+    this.playWalk(a);
+    this.moveTarget(a, nx, ny);
 
     const tx = nx * TILE + TILE / 2;
     const ty = ny * TILE + TILE / 2;
@@ -752,6 +788,9 @@ export class OfficeScene extends Phaser.Scene {
       this.floorPending = pending;
       this.moveOutput.reset();
       this.resetOfficeKeys();
+      for (const a of this.avatars.values()) {
+        if (a.pose !== "walking" && (a.pose === "seated" || this.canSit(a))) this.applyFacing(a);
+      }
     }
     this.labels?.setPending(pending);
     if (pending) {
@@ -869,6 +908,7 @@ export class OfficeScene extends Phaser.Scene {
   private dropFloor(): void {
     this.walk.reset();
     this.moveOutput.reset();
+    this.chairs.clear();
     this.prompts?.clear();
     this.prompts = undefined;
     this.releaseFloorLayer();
@@ -914,6 +954,7 @@ export class OfficeScene extends Phaser.Scene {
     a.shadow.destroy();
     a.nameTag.destroy();
     this.avatars.delete(sessionId);
+    this.refreshChair(a.snap.x, a.snap.y);
   }
 
   apiMovePlayer(sessionId: string, x: number, y: number, dir: Direction, moving: boolean): void {
@@ -924,7 +965,10 @@ export class OfficeScene extends Phaser.Scene {
 
     if (a.snap.x === x && a.snap.y === y) {
       // A duplicate moving target is not a second step or an early stop.
-      if (moving) return;
+      if (moving) {
+        if (a.pose !== "walking") this.playWalk(a);
+        return;
+      }
       // Stop/facing changes can arrive before the observer's interpolation
       // completes. Settle on the authoritative committed tile, not midway.
       a.walking = false;
@@ -934,10 +978,9 @@ export class OfficeScene extends Phaser.Scene {
     }
 
     this.peerPress?.cancel(a);
-    a.snap.x = x;
-    a.snap.y = y;
     a.walking = true;
-    a.sprite.play(animKey(a.snap.avatarId, poseDirFor(dir), "walk"), true);
+    this.playWalk(a);
+    this.moveTarget(a, x, y);
 
     const tx = x * TILE + TILE / 2;
     const ty = y * TILE + TILE / 2;
@@ -977,8 +1020,7 @@ export class OfficeScene extends Phaser.Scene {
     a.walking = false;
     // Dust puff at the departure tile and the arrival tile for a "poof" feel.
     this.dustPuff(a.snap.x, a.snap.y);
-    a.snap.x = x;
-    a.snap.y = y;
+    this.moveTarget(a, x, y);
     this.placeInstant(a, x, y);
     this.dustPuff(x, y);
     if (sessionId === this.selfId) {
@@ -1154,12 +1196,8 @@ export class OfficeScene extends Phaser.Scene {
       // Swap the avatar sheet and re-apply the current pose/animation.
       a.sprite.anims.stop();
       a.sprite.setTexture(TEX.avatarSheet(profile.avatarId));
-      a.sprite.setFrame(frameIndex(poseDirFor(a.snap.dir)));
-      if (a.walking) {
-        a.sprite.play(animKey(profile.avatarId, poseDirFor(a.snap.dir), "walk"), true);
-      } else {
-        this.applyPresenceAnim(a);
-      }
+      if (a.pose === "walking") this.playWalk(a);
+      else this.applyFacing(a);
     }
   }
 }
