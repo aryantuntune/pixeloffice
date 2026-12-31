@@ -10,6 +10,8 @@ import { mountCallLayout } from "../src/ui/call-layout";
 import { mountVideoTile } from "../src/ui/call-video";
 import { mountDockTool } from "../src/ui/call-tools";
 import { compactOffice } from "../src/office-viewport";
+import { FloorSyncController } from "../src/floor-sync";
+import type { FloorSyncCodePayload, SetLocationSyncPayload } from "@pixeloffice/shared";
 import { createHud } from "../src/ui/hud";
 import { hudRows } from "../src/ui/hud-rows";
 import { mountCompactViewport } from "../src/ui/compact-viewport";
@@ -521,7 +523,7 @@ function pausedChat() {
   return () => ({ sends, reloads, copies });
 }
 
-function compactOfficeFixture(mode: "invitation" | "joined-events" | "keyboard" | "map-readiness" = "invitation") {
+function compactOfficeFixture(mode: "invitation" | "joined-events" | "keyboard" | "map-readiness" | "floor-sync" = "invitation") {
   document.body.className = "office-route";
   const game = document.createElement("div"), root = document.createElement("div");
   game.id = "game-root";
@@ -567,11 +569,13 @@ function compactOfficeFixture(mode: "invitation" | "joined-events" | "keyboard" 
   // System preference changes update the scene without dispatching an office action.
   const motionChanges: boolean[] = [];
   Object.assign(window, { motionChanges });
+  let sync: FloorSyncController | undefined;
   const settings = mountSettings(root, {
     onZoom: count, onReducedMotion: value => { motionChanges.push(value); },
     onHideNpcs: count, onShowTour: count,
     onGuideLock: open => { reading = open; },
-    onLocationSync: count, onLocationRequest: count,
+    onLocationSync: enabled => sync ? sync.enable(enabled) : count(),
+    onLocationRequest: request => sync ? sync.request(request) : count(),
   });
   // Same launcher labels and production styles, without loading either editor.
   for (const [kind, title] of [["admin", "Admin"], ["ms", "Map Studio"]]) {
@@ -595,6 +599,19 @@ function compactOfficeFixture(mode: "invitation" | "joined-events" | "keyboard" 
     onSettled: () => { fits++; hud.fitMenus(); settings.fitPopup(); arrival?.fit(); },
   });
   if (mode === "keyboard") return () => ({ actions, reading, endSession: settings.endSession });
+  if (mode === "floor-sync") {
+    const sent: SetLocationSyncPayload[] = [];
+    let checks = 0;
+    sync = new FloorSyncController({
+      send: payload => sent.push(payload),
+      render: settings.renderFloorSync,
+    });
+    sync.connected("fixture", undefined, async () => { checks++; return true; });
+    return (notice?: FloorSyncCodePayload) => {
+      if (notice) sync?.receive(notice);
+      return { sent, checks, actions };
+    };
+  }
   if (arrival) return arrival.controls;
   if (mode === "joined-events") {
     const away = building.floors.find(f => f.index === 1)!;
@@ -668,6 +685,7 @@ const result = location.hash === "#pool" ? showGame(pool())
   : location.hash.startsWith("#playback-") ? playbackFixture(location.hash === "#playback-native")
   : location.hash === "#joined-events" ? compactOfficeFixture("joined-events")
   : location.hash === "#keyboard" ? compactOfficeFixture("keyboard")
+  : location.hash === "#floor-sync" ? compactOfficeFixture("floor-sync")
   : location.hash === "#map-readiness" ? compactOfficeFixture("map-readiness")
   : location.hash === "#furniture" ? furniture()
   : location.hash === "#furniture-layers" ? furnitureLayers()

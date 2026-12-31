@@ -12,13 +12,16 @@ export interface FloorSyncTarget {
   anonymousDev?: boolean;
   live(): boolean;
   hasFloor(id: string): boolean;
-  apply(observation: Observation): void | "blocked";
+  apply(observation: Observation, retry?: true): void | "blocked";
   notify(payload: FloorSyncCodePayload): void;
 }
 
 export interface FloorConsent {
   readonly id?: number;
+  readonly pendingLanding?: number;
   request(kind: "network" | "pair"): void;
+  retryLanding(attempt: number): void;
+  abandonLanding(): void;
   revoke(): void;
 }
 
@@ -45,7 +48,8 @@ interface Session {
   id?: number;
   revoked: boolean;
   current?: Observation;
-  blocked?: boolean;
+  landing?: number;
+  nextLanding: number;
   lastStatus?: FloorSyncStatus;
   ticket?: Credential;
   code?: Credential;
@@ -68,13 +72,17 @@ export class SessionFloorSync implements FloorSyncService {
   ) {}
 
   open(target: FloorSyncTarget, id?: number): FloorConsent {
-    const session: Session = { target, id, revoked: false };
+    const session: Session = { target, id, revoked: false, nextLanding: 1 };
     return {
       id,
+      get pendingLanding() {
+        return session.lastStatus === "detected" ? session.landing : undefined;
+      },
       request: kind => {
         if (!this.live(session)) return;
         this.expire(session);
         if (kind === "pair") {
+          delete session.landing;
           if (!this.wifi.enabled()) return this.notify(session, "unavailable");
           // Explicit refresh supersedes both old runs and pending network reads.
           this.drop(session, "ticket");
@@ -88,6 +96,17 @@ export class SessionFloorSync implements FloorSyncService {
         this.drop(session, "code");
         const networkTicket = this.issue(session, "ticket");
         this.notify(session, "checking", { networkTicket, expiresInMs: LIFETIME.ticket });
+      },
+      retryLanding: attempt => {
+        if (!this.live(session)) return;
+        this.expire(session);
+        if (session.lastStatus !== "detected" || session.landing !== attempt || !session.current) return;
+        this.observe(session, session.current, true);
+      },
+      abandonLanding: () => {
+        if (session.landing === undefined) return;
+        delete session.landing;
+        if (session.lastStatus === "detected") this.notify(session, "detected");
       },
       revoke: () => this.revoke(session),
     };
@@ -136,9 +155,10 @@ export class SessionFloorSync implements FloorSyncService {
     return true;
   }
 
-  private observe(session: Session, reading: Observation | null, explicitCheck = false): void {
+  private observe(session: Session, reading: Observation | null, explicit = false): void {
     const before = session.current;
     if (!reading || (reading.place === "OFFICE" && reading.floorId && !session.target.hasFloor(reading.floorId))) {
+      delete session.landing;
       if (session.lastStatus !== "unavailable") this.notify(session, "unavailable");
       return;
     }
@@ -146,13 +166,19 @@ export class SessionFloorSync implements FloorSyncService {
     // Unknown does not clear this record. A confirmed Remote reading does.
     const same = before?.place === reading.place && (reading.place === "REMOTE" ||
       (before.place === "OFFICE" && before.floorId === reading.floorId));
-    // Retry only a previously blocked landing after an explicit network check.
-    // A helper poll can never move someone again on the same reading.
-    if (!same || (session.blocked && explicitCheck)) {
+    // Only a fresh network check or the current private action can retry.
+    // Consume the offer before moving. A second block needs a new action.
+    const retry = same && explicit && session.landing !== undefined;
+    if (same && !retry && session.lastStatus === "detected") return;
+    if (!same || retry) {
+      delete session.landing;
       session.current = reading;
-      session.blocked = session.target.apply(reading) === "blocked";
+      const result = retry ? session.target.apply(reading, true) : session.target.apply(reading);
+      if (result === "blocked" && reading.place === "OFFICE" && reading.floorId) {
+        session.landing = session.nextLanding++;
+      }
     }
-    if (session.lastStatus !== "detected") this.notify(session, "detected");
+    this.notify(session, "detected");
   }
 
   private notify(session: Session, status: FloorSyncStatus, fields: Partial<FloorSyncCodePayload> = {}): void {
@@ -160,6 +186,7 @@ export class SessionFloorSync implements FloorSyncService {
     session.lastStatus = status;
     session.target.notify({
       code: "", status, consentId: session.id, paired: !!session.helper,
+      ...(status === "detected" && session.landing !== undefined ? { retryLanding: session.landing } : {}),
       canPair: this.wifi.enabled(), canCheck: this.subnetsEnabled, ...fields,
     });
   }
@@ -196,7 +223,7 @@ export class SessionFloorSync implements FloorSyncService {
     this.drop(session, "code");
     this.drop(session, "helper");
     delete session.current;
-    delete session.blocked;
+    delete session.landing;
   }
 
   private live(session: Session): boolean {
@@ -210,6 +237,7 @@ export class SessionFloorSync implements FloorSyncService {
     for (const purpose of ["ticket", "code", "helper"] as const) {
       const grant = session[purpose];
       if (grant && this.now() >= grant.expires) {
+        delete session.landing;
         this.drop(session, purpose);
         this.notify(session, purpose === "ticket" ? "unavailable" : "expired");
       }

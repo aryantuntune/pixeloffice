@@ -113,6 +113,88 @@ describe("one live consent per connection", () => {
     ]);
   });
 
+  it("consumes a blocked landing once and requires a fresh choice after another block", () => {
+    const f = fixture();
+    const token = f.service.exchange(f.pair())!;
+    f.apply.mockReturnValueOnce("blocked").mockReturnValueOnce("blocked");
+    f.service.report(token, 1, "studio");
+    const first = f.last().retryLanding!;
+    expect(f.last()).toMatchObject({ status: "detected", paired: true, retryLanding: first });
+    expect(first).toBeGreaterThan(0);
+    f.service.report(token, 2, "studio");
+    expect(f.apply).toHaveBeenCalledTimes(1);
+    f.consent.retryLanding(first);
+    const next = f.last().retryLanding!;
+    expect(next).not.toBe(first);
+    f.consent.retryLanding(first);
+    f.service.report(token, 3, "studio");
+    expect(f.apply).toHaveBeenCalledTimes(2);
+    f.consent.retryLanding(next);
+    expect(f.apply).toHaveBeenCalledTimes(3);
+    expect(f.apply).toHaveBeenLastCalledWith({ place: "OFFICE", floorId: "one" }, true);
+    expect(f.last()).not.toHaveProperty("retryLanding");
+    f.consent.retryLanding(next);
+    expect(f.apply).toHaveBeenCalledTimes(3);
+  });
+
+  it.each(["unknown", "missing", "replacement", "expiry", "revoke", "disconnect"] as const)(
+    "retires the landing after %s without reviving it on a repeat",
+    mode => {
+      const f = fixture();
+      const token = f.service.exchange(f.pair())!;
+      f.apply.mockReturnValueOnce("blocked");
+      f.service.report(token, 1, "studio");
+      const attempt = f.last().retryLanding!;
+      if (mode === "unknown") f.service.report(token, 2, null);
+      if (mode === "missing") f.floors.delete("one");
+      if (mode === "replacement") f.service.report(f.service.exchange(f.pair())!, 1, "studio");
+      if (mode === "expiry") f.advance(86_400_000);
+      if (mode === "revoke") f.consent.revoke();
+      if (mode === "disconnect") f.disconnect();
+      f.consent.retryLanding(attempt);
+      f.floors.add("one");
+      f.service.report(token, 3, "studio");
+      expect(f.apply).toHaveBeenCalledTimes(1);
+      expect(f.consent.pendingLanding).toBeUndefined();
+      if (mode !== "revoke" && mode !== "disconnect") expect(f.last()).not.toHaveProperty("retryLanding");
+    },
+  );
+
+  it("binds a new blocked choice to the current observation and clears it on Remote", () => {
+    const f = fixture();
+    const token = f.service.exchange(f.pair())!;
+    f.apply.mockReturnValueOnce("blocked").mockReturnValueOnce("blocked");
+    f.service.report(token, 1, "studio");
+    const old = f.last().retryLanding!;
+    f.service.report(token, 2, "kitchen");
+    const current = f.last().retryLanding!;
+    expect(current).not.toBe(old);
+    f.consent.retryLanding(old);
+    expect(f.apply).toHaveBeenCalledTimes(2);
+    f.service.report(token, 3, "elsewhere");
+    expect(f.last().status).toBe("detected");
+    expect(f.last()).not.toHaveProperty("retryLanding");
+    f.consent.retryLanding(current);
+    expect(f.apply).toHaveBeenCalledTimes(3);
+    expect(f.apply).toHaveBeenLastCalledWith({ place: "REMOTE" });
+  });
+
+  it("retains physical deduplication when a walk supersedes a pending network check", () => {
+    const f = fixture();
+    const reading = { place: "OFFICE", floorId: "one" } as const;
+    f.apply.mockReturnValueOnce("blocked");
+    f.service.claim(f.request())!(reading);
+    const attempt = f.last().retryLanding!;
+    const finish = f.service.claim(f.request())!;
+    f.consent.abandonLanding();
+    expect(f.last().status).toBe("checking");
+    finish(reading);
+    f.consent.retryLanding(attempt);
+    expect(f.apply).toHaveBeenCalledTimes(1);
+    expect(f.last()).toMatchObject({ status: "detected", paired: false });
+    expect(f.last()).not.toHaveProperty("retryLanding");
+  });
+
   it("handles exact expiry inside a request and during periodic cleanup", () => {
     const f = fixture();
     const code = f.pair();
