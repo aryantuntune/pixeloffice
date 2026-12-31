@@ -32,22 +32,50 @@ export async function fetchBuilding(base: string, token: string | null, signal: 
   return { building: parseBuilding(building), revision, storeId };
 }
 
+export type FloorPhase =
+  | { phase: "pending"; floorName?: string }
+  | { phase: "unavailable"; retry: boolean }
+  | { phase: "accepted" };
+
 interface FloorViewOptions {
   store: Store;
-  game: FloorRenderer;
   /** Recheck connection and session handles even before teardown has run. */
   isActive(): boolean;
   load(signal: AbortSignal): Promise<ActivePlan>;
-  onUnavailable(unavailable: boolean): void;
+  onPhase(state: FloorPhase): void;
+}
+
+/** Only the room's current summary can name a floor before it is built. */
+function pendingFloor(store: Store): FloorPhase {
+  const { building } = store.get();
+  const id = store.self()?.floorId;
+  if (!id || !Array.isArray(building?.floors)) return { phase: "pending" };
+  const matches = building.floors.filter(f => f?.id === id);
+  const name = matches.length === 1 ? matches[0].name : undefined;
+  return typeof name === "string" && name.trim()
+    ? { phase: "pending", floorName: name.trim() }
+    : { phase: "pending" };
 }
 
 /** One per WELCOME. A floor change can reuse geometry, a publication cannot. */
 export class FloorView {
+  private game?: FloorRenderer;
   private request?: { controller: AbortController; result: Promise<ActivePlan> };
   private transition = 0;
   private disposed = false;
 
   constructor(private readonly options: FloorViewOptions) {}
+
+  /** The legacy map is built by the scene itself. Its ready signal is the
+   * acceptance boundary. A modern welcome still needs the active plan. */
+  attach(game: FloorRenderer): void {
+    if (this.disposed || this.game || !this.options.isActive()) return;
+    this.game = game;
+    const { store, onPhase } = this.options;
+    if (store.get().floor && !store.requiresBaseline) {
+      onPhase({ phase: "accepted" });
+    }
+  }
 
   private invalidate(): void {
     this.request?.controller.abort();
@@ -59,26 +87,36 @@ export class FloorView {
     this.disposed = true;
     this.transition++;
     this.invalidate();
-    this.options.game.setFloorPending(true);
+    this.game?.setFloorPending(true);
     this.options.store.invalidateFloor();
   }
 
   async show(reason: "welcome" | "floor" | "publication" | "retry"): Promise<void> {
-    const { store, game, isActive, load, onUnavailable } = this.options;
+    const { store, isActive, load, onPhase } = this.options;
     if (this.disposed || !isActive()) return;
+    const game = this.game;
     const transition = ++this.transition;
     const floorId = store.self()?.floorId;
     const expected = store.get().building;
-    const current = () => !this.disposed && isActive() && !store.requiresBaseline && transition === this.transition &&
-      store.self()?.floorId === floorId && store.get().building === expected;
-    game.setFloorPending(true);
-    store.invalidateFloor();
-    onUnavailable(false);
-    if (store.requiresBaseline || floorId === undefined) {
+    const owns = () => !this.disposed && isActive() && game === this.game &&
+      transition === this.transition && store.self()?.floorId === floorId && store.get().building === expected;
+    const current = () => owns() && !store.requiresBaseline;
+
+    // A floor or publication can arrive during engine startup. Update the
+    // destination immediately and let the ready renderer load the latest one.
+    if (game) {
+      game.setFloorPending(true);
+      if (!owns()) return;
+      store.invalidateFloor();
+      if (!owns()) return;
+    }
+    if (store.requiresBaseline || (game && floorId === undefined)) {
       this.invalidate();
-      onUnavailable(true);
+      if (owns()) onPhase({ phase: "unavailable", retry: !store.requiresBaseline });
       return;
     }
+    onPhase(pendingFloor(store));
+    if (!game || floorId === undefined || !current()) return;
     if (reason === "publication" || reason === "retry") this.invalidate();
 
     // The promise is the cache. A late older request cannot overwrite the
@@ -94,7 +132,7 @@ export class FloorView {
     if (!current() || request !== this.request) return;
     const failed = () => {
       this.invalidate();
-      onUnavailable(true);
+      if (current()) onPhase({ phase: "unavailable", retry: true });
     };
     // Even a newer HTTP result is unsafe until its room snapshot arrives.
     // A newer broadcast will start its own fetch, or the user can retry.
@@ -113,7 +151,9 @@ export class FloorView {
       complete = true;
       if (!built) return failed();
       store.acceptFloor(floor);
-      if (current()) game.setFloorPending(false);
+      if (!current() || store.get().floor !== floor) return;
+      game.setFloorPending(false);
+      if (current() && store.get().floor === floor) onPhase({ phase: "accepted" });
     };
     try {
       game.setActiveFloor(() => {
