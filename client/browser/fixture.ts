@@ -13,6 +13,7 @@ import { compactOffice } from "../src/office-viewport";
 import { createHud } from "../src/ui/hud";
 import { hudRows } from "../src/ui/hud-rows";
 import { mountCompactViewport } from "../src/ui/compact-viewport";
+import { mapReadinessFixture } from "./map-readiness.fixture";
 import { mountOfficeChat } from "../src/ui/office-chat";
 import { mountEmoteBar } from "../src/ui/emote-bar";
 import { mountSettings } from "../src/ui/settings";
@@ -496,7 +497,7 @@ function pausedChat() {
   return () => ({ sends, reloads, copies });
 }
 
-function compactOfficeFixture(mode: "invitation" | "joined-events" | "keyboard" = "invitation") {
+function compactOfficeFixture(mode: "invitation" | "joined-events" | "keyboard" | "map-readiness" = "invitation") {
   document.body.className = "office-route";
   const game = document.createElement("div"), root = document.createElement("div");
   game.id = "game-root";
@@ -511,7 +512,7 @@ function compactOfficeFixture(mode: "invitation" | "joined-events" | "keyboard" 
     },
     building, players: [], events: [], meeting: null,
   });
-  store.acceptFloor(floor);
+  if (mode !== "map-readiness") store.acceptFloor(floor);
   let actions = 0, locked = false, reading = false;
   const leaves: string[] = [];
   const count = () => { actions++; };
@@ -561,13 +562,16 @@ function compactOfficeFixture(mode: "invitation" | "joined-events" | "keyboard" 
     onLocate: id => { located.push(id); count(); }, isNpcHidden: () => false,
   });
   store.subscribe(() => { hud.render(); map.render(); });
+  const arrival = mode === "map-readiness" ? mapReadinessFixture(game, root, store, building) : undefined;
   let fits = 0;
   mountCompactViewport(root, game, {
+    mapReadiness: arrival?.root,
     resizeGame() {}, onInputLock: active => { locked = active; },
     onInvitationPriority: defer => map.deferForInvitation(defer),
-    onSettled: () => { fits++; hud.fitMenus(); settings.fitPopup(); },
+    onSettled: () => { fits++; hud.fitMenus(); settings.fitPopup(); arrival?.fit(); },
   });
   if (mode === "keyboard") return () => ({ actions, reading, endSession: settings.endSession });
+  if (arrival) return arrival.controls;
   if (mode === "joined-events") {
     const away = building.floors.find(f => f.index === 1)!;
     const players = ["Sam", "Alex"].map(name => ({
@@ -640,6 +644,7 @@ const result = location.hash === "#pool" ? showGame(pool())
   : location.hash.startsWith("#playback-") ? playbackFixture(location.hash === "#playback-native")
   : location.hash === "#joined-events" ? compactOfficeFixture("joined-events")
   : location.hash === "#keyboard" ? compactOfficeFixture("keyboard")
+  : location.hash === "#map-readiness" ? compactOfficeFixture("map-readiness")
   : location.hash === "#furniture" ? furniture()
   : location.hash === "#furniture-layers" ? furnitureLayers()
   : location.hash === "#call-dock" ? callDock()
