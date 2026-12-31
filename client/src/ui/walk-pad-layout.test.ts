@@ -25,6 +25,20 @@ describe("Measured walking area", () => {
     expect(phone?.play.bottom).toBe(362);
   });
 
+  it("keeps the full play height beside the arrows when a wider strip would raise the avatar into notices", () => {
+    const region = { left: 0, top: 0, right: 740, bottom: 360 };
+    const occupied = [
+      { left: 8, top: 8, right: 270, bottom: 52 },
+      { left: 454, top: 8, right: 732, bottom: 52 },
+      { left: 618, top: 230, right: 732, bottom: 264 },
+      { left: 8, top: 270, right: 348, bottom: 352 },
+      { left: 632, top: 272, right: 732, bottom: 352 },
+    ];
+    const fit = fitWalkPad(region, occupied, { left: 8, bottom: 264 });
+    expect(fit?.shape.name).toBe("arrows");
+    expect(fit?.play).toEqual({ left: 176, top: 58, right: 612, bottom: 264 });
+  });
+
   it("respects visual viewport offsets, left cutouts and an invitation", () => {
     const view = { left: 84, top: 32, right: 650, bottom: 352 };
     const invite = { left: 84, top: 84, right: 332, bottom: 166 };

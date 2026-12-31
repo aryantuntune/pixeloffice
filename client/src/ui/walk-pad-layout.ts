@@ -1,4 +1,8 @@
 import { intersectRect, rectHeight, rectWidth, safePlayRect, type PlayRect } from "../office-viewport";
+import { TILE, ZOOM_MAX } from "../game/constants";
+
+const preferredSpan = 3 * TILE * ZOOM_MAX;
+const minimumSpan = 2 * TILE * ZOOM_MAX;
 
 const shapes = [
   { name: "arrows", columns: 3, rows: 2, size: 50, gap: 6 },
@@ -23,11 +27,18 @@ export function fitWalkPad(
     };
     if (box.left < region.left || box.top < region.top || box.right > region.right || box.bottom > region.bottom ||
         occupied.some(r => intersectRect(r, box))) continue;
-    const play = safePlayRect(region, [...occupied, box]);
+    // Prefer three tiles on both axes before maximizing area. A wider,
+    // shallower strip can otherwise lift the avatar into the notice stack.
+    const obstacles = [...occupied, box];
+    let play = safePlayRect(region, obstacles, preferredSpan);
+    if (play && Math.min(rectWidth(play), rectHeight(play)) < minimumSpan) {
+      // The largest remaining strip may be too thin even for two tiles.
+      play = safePlayRect(region, obstacles, minimumSpan);
+    }
     if (!play) continue;
     const span = Math.min(rectWidth(play), rectHeight(play));
-    if (span < 128) continue;
-    if (span >= 192) return { shape, box, play };
+    if (span < minimumSpan) continue;
+    if (span >= preferredSpan) return { shape, box, play };
     if (!fallback || span > fallback.span) fallback = { shape, box, play, span };
   }
   return fallback ?? null;
