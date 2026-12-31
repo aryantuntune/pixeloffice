@@ -66,8 +66,9 @@ Everything below is **built and working today** in the zero-config dev experienc
 - **Elevators (human agency).** Walk your own avatar onto an elevator tile to ride
   between floors — nothing teleports you automatically. Each floor is floor-scoped:
   you only see and hear players on your current floor.
-- **Pokémon-style movement.** Arrow keys / WASD step one tile at a time; tap a
-  direction to turn in place. The top bar shows the current area on wider screens.
+- **Movement.** Use the arrow keys or WASD. On touch-first devices, tap an arrow
+  for one step or hold it to keep walking. **Settings → Walking buttons** controls
+  their visibility on any device. The top bar shows the current area on wider screens.
 - **Keyboard controls.** Open **Settings** and expand **Keyboard controls** for
   movement, the current game or whiteboard prompt, chat and floor reactions.
   Close Settings before using a shortcut. In a focused chat field, Enter sends
