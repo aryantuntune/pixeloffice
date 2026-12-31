@@ -26,7 +26,7 @@ function open() {
   const parent = document.createElement("dialog");
   document.body.append(parent);
   parent.showModal();
-  const actions = { aim: vi.fn(), accept: vi.fn() };
+  const actions = { checkEdit: vi.fn(), aim: vi.fn(), accept: vi.fn() };
   const dialog = openFurniture(parent, plan, floor, origin, actions);
   const search = dialog.querySelector<HTMLInputElement>('input[type="search"]')!;
   const item = dialog.querySelector<HTMLButtonElement>('.ms-shelf button[tabindex="0"]')!;
@@ -56,6 +56,33 @@ function key(target: Element, init: KeyboardEventInit, prevented = false) {
   target.dispatchEvent(event);
   return event.defaultPrevented;
 }
+
+it("switches between an arrangement and single pieces without leaking a quantity or size", () => {
+  const { dialog, actions } = open();
+  const quantity = dialog.querySelector<HTMLInputElement>("form input:enabled")!;
+  quantity.value = "3";
+  const [items, decor] = Array.from(dialog.querySelectorAll<HTMLButtonElement>(".ms-collections button"));
+  decor.click();
+  expect(dialog.querySelector(".ms-sample strong")?.textContent).toBe("Bookend display");
+  expect(dialog.dataset.step).toBe("browse");
+  const choices = dialog.querySelectorAll<HTMLButtonElement>(".ms-shelf button");
+  expect(choices).toHaveLength(2);
+  expect(choices[0].textContent).toContain("two bookshelves");
+  expect(choices[1].textContent).toContain("5 × 2");
+  choices[1].click();
+  expect(quantity.disabled).toBe(true);
+  expect(dialog.querySelector(".ms-sample strong")?.textContent).toBe("Soft-lit alcove");
+  expect(dialog.querySelector("canvas")?.width).toBeGreaterThan(0);
+  expect(dialog.querySelector("form input:enabled")).toBeNull();
+  expect(actions.accept).not.toHaveBeenCalled();
+  items.click();
+  expect(dialog.querySelector(".ms-sample strong")?.textContent).toBe("Chair");
+  dialog.querySelector<HTMLButtonElement>(".ms-shelf button")!.click();
+  expect(quantity.disabled).toBe(false);
+  expect(quantity.value).toBe("3");
+  expect(dialog.querySelector(".ms-sample strong")?.textContent).toBe("Chair");
+  expect(actions.aim).not.toHaveBeenCalled();
+});
 
 it("blocks the held Enter default at both catalog handoffs and accepts a fresh press without waiting", () => {
   const { item, change, dialog, actions } = open();
