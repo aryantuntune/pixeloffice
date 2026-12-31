@@ -1,6 +1,7 @@
 // Original artwork on a 480 × 320 pixel grid. Each placement is anchored to
 // the same drawing plane, with room for an object on each side of the display.
 const deskArt = (() => {
+  const displays = globalThis.pixelOfficeDesk.displays;
   const palettes = {
     Morning: {
       sky: ["#68b4c8", "#cce4c8", "#ffe29a"], sun: "#fff6c5", cloud: "#fff3ce",
@@ -613,7 +614,7 @@ const deskArt = (() => {
     picture(p, desk.frame, t);
     p.ctx.restore();
     table(p, desk);
-    for (const panel of deskDisplays.layout(desk.screens)) display(p, panel);
+    for (const panel of displays.layout(desk.screens)) display(p, panel);
     if (desk.screens.some(type => type !== "Laptop")) peripherals(p, desk.screens.includes("Laptop"));
     side(p, desk.left, multi ? 60 : 66, t);
     side(p, desk.right, multi ? 420 : 412, t);
@@ -644,3 +645,4 @@ const deskArt = (() => {
 
   return { draw, thumbnail };
 })();
+globalThis.pixelOfficeDesk.artwork = deskArt;

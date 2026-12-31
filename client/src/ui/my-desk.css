@@ -1,0 +1,264 @@
+/* The live call rail can change the available space without a window resize. */
+.desk-view {
+  display: grid;
+  grid-template-rows: auto auto minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr);
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  overflow: clip;
+  container: desk / size;
+  color: var(--po-ink);
+  background: var(--po-parchment);
+  border-radius: 10px;
+  font: 1rem/1.4 var(--po-font);
+  color-scheme: light;
+  scrollbar-color: var(--po-secondary) transparent;
+  accent-color: var(--po-evergreen);
+}
+.desk-view [hidden] { display: none; }
+.desk-view :is(button, select, input, a) {
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+  scroll-margin-block: 6px;
+}
+.desk-view :is(button, select, a) {
+  padding: .5rem .72rem;
+  min-height: 44px;
+  min-width: 0;
+  border-radius: var(--po-control-radius);
+  border: 1px solid #a6ae9e;
+  background: var(--po-paper);
+  font-size: .9375rem;
+  font-weight: 600;
+}
+.desk-view :is(button, select):disabled {
+  cursor: default;
+  color: #60685f;
+  background: #edeae3;
+  border-color: var(--po-line);
+}
+.desk-view button:enabled:hover, .desk-view button[aria-pressed="true"] {
+  border-color: var(--po-evergreen);
+  background: var(--po-moss);
+}
+.desk-view :is(button, select, input, a):focus-visible {
+  outline: 3px solid var(--po-evergreen);
+  outline-offset: 2px;
+}
+.desk-view header {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: .5rem;
+  padding: .75rem 1rem;
+  border-bottom: 1px solid var(--po-line);
+  background: var(--po-paper);
+}
+.desk-view h2 {
+  margin: 0 .6rem 0 0;
+  font: 400 1.65rem/1.15 var(--po-display);
+  letter-spacing: -.025em;
+}
+.desk-view header span {
+  color: var(--po-secondary);
+  font-size: .875rem;
+  flex: 1;
+}
+.desk-view .desk-return, .desk-view .desk-invitation .hud-meeting-btn:not(.joined) {
+  background: var(--po-evergreen);
+  border-color: var(--po-evergreen);
+  color: var(--po-paper);
+}
+.desk-view .desk-return:enabled:hover, .desk-view .desk-invitation .hud-meeting-btn:enabled:hover {
+  background: var(--po-deep);
+  color: var(--po-paper);
+}
+.desk-invitation {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 1rem;
+  background: var(--po-paper);
+  border-bottom: 1px solid var(--po-line);
+}
+.desk-invitation:not(:has(> :not([hidden]))) { display: none; }
+#hud-root .desk-view .desk-invitation .hud-meeting-btn { max-width: none; }
+.desk-invitation .hud-meeting-dismiss-btn { width: 44px; }
+.desk-invitation .hud-meet-link { white-space: normal; text-align: center; }
+
+.desk-workspace {
+  grid-row: 3;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  gap: 1rem;
+  min-height: 0;
+  padding: 1rem;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.desk-workspace > p { place-self: center; max-width: 40ch; text-align: center; }
+.desk-workspace figure {
+  display: grid;
+  grid-template-rows: minmax(96px, 1fr) auto;
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+  margin: 0;
+  gap: .75rem;
+}
+.desk-picture {
+  display: grid;
+  place-items: center;
+  min-width: 0;
+  min-height: 0;
+  position: relative;
+}
+.desk-picture canvas {
+  /* A different caption can change the available height without resizing
+     the window. Fit the entire scene to the live grid cell. */
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  image-rendering: pixelated;
+}
+.desk-picture p { max-width: 36ch; text-align: center; }
+.desk-workspace figcaption {
+  color: var(--po-secondary);
+  font-size: .9375rem;
+  text-align: center;
+  max-width: 84ch;
+  justify-self: center;
+}
+.desk-workspace figcaption button { display: none; }
+.desk-workspace figcaption button:focus { display: inline-block; }
+.desk-workspace figcaption span { display: block; }
+
+#desk-tools:not([hidden]) {
+  display: grid;
+  align-content: start;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 1rem;
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+  padding: 1rem;
+  background: var(--po-paper);
+  border: 1px solid var(--po-line);
+  border-radius: 8px;
+  overscroll-behavior: contain;
+  container-type: inline-size;
+}
+#desk-tools fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
+#desk-tools legend { padding: 0; margin-bottom: .5rem; font-weight: 650; max-width: 100%; }
+#desk-tools p { margin: .5rem 0 0; font-size: .875rem; color: var(--po-secondary); }
+.desk-row { display: flex; align-items: stretch; gap: .5rem; }
+.desk-row + .desk-row { margin-top: .5rem; }
+.desk-row > :is(button, label) { flex: 1; min-width: 0; }
+.desk-row button[aria-pressed]::after { content: ""; display: block; height: 3px; margin-top: 4px; }
+.desk-row button[aria-pressed="true"]::after { background: var(--po-evergreen); }
+.desk-presets button { padding: .35rem; }
+.desk-presets canvas { display: block; image-rendering: pixelated; width: 100%; margin-bottom: .25rem; }
+.desk-display span { align-self: center; font-variant-numeric: tabular-nums; }
+.desk-display select {
+  flex: 1;
+  width: 0;
+  min-width: 0;
+  padding-inline: .25rem;
+  font-size: .875rem;
+}
+.desk-display button { flex: 0 0 44px; padding: 0; font-size: 1.25rem; }
+.desk-row label {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: .25rem;
+  font-size: .9rem;
+  font-weight: 600;
+}
+.desk-row label:has(input) {
+  display: flex;
+  align-items: center;
+  flex: auto;
+  gap: .5rem;
+  min-height: 44px;
+  cursor: pointer;
+}
+.desk-row input { order: -1; width: 1.2rem; height: 1.2rem; margin: 0; }
+.desk-row:has(> label) button { align-self: end; }
+
+@container desk (width >= 600px) {
+  .desk-workspace:has(#desk-tools:not([hidden])) {
+    grid-template-columns: minmax(0, 1fr) min(47%, 23rem);
+  }
+}
+@container desk (width < 600px) {
+  .desk-view header { padding: .6rem; gap: .35rem; }
+  .desk-view h2 { margin-right: auto; font-size: 1.25rem; }
+  .desk-view header span { flex: 0 0 100%; order: 1; }
+  .desk-view header button { padding-inline: .4rem; font-size: .875rem; }
+  .desk-workspace { gap: .6rem; padding: .65rem; }
+  .desk-workspace:has(#desk-tools:not([hidden])) { grid-template-rows: minmax(0, 1fr) minmax(0, 1fr); }
+  .desk-workspace figure { gap: .5rem; }
+  #desk-tools { padding: .7rem; }
+}
+@container desk (width < 600px) and (height >= 560px) {
+  .desk-workspace:has(#desk-tools[hidden]) figure {
+    grid-template-rows: auto auto;
+    align-self: center;
+    gap: 1rem;
+  }
+  .desk-workspace:has(#desk-tools[hidden]) .desk-picture { aspect-ratio: 3 / 2; }
+}
+@container desk (height < 480px) {
+  .desk-view header { padding-block: .45rem; }
+  .desk-workspace { padding-block: .65rem; }
+  .desk-workspace figure { gap: .45rem; }
+  .desk-workspace figcaption { font-size: .875rem; }
+}
+@container desk (height < 19rem) and (width >= 600px) {
+  .desk-view header { padding: .4rem .6rem; gap: .35rem; }
+  .desk-view h2 { margin-right: 0; font-size: 1.25rem; }
+  .desk-view header span { font-size: .8rem; }
+  .desk-view header button { padding-inline: .45rem; font-size: .875rem; }
+}
+@container desk (height < 480px) and (width < 600px) {
+  .desk-workspace:has(#desk-tools:not([hidden])) {
+    grid-template-rows: minmax(180px, 1fr) minmax(200px, 1fr);
+  }
+}
+/* The call rail can leave a short, narrow landscape panel. Keep the
+   artwork beside the scroller in that case so editing never scrolls it away. */
+@container desk (height < 480px) and (width >= 400px) and (width < 600px) {
+  .desk-workspace:has(#desk-tools:not([hidden])) {
+    grid-template-columns: minmax(0, 1fr) min(53%, 19rem);
+    grid-template-rows: minmax(0, 1fr);
+  }
+  #desk-tools { padding: .55rem; }
+}
+/* At large text sizes or beside a call in landscape, keep the scene
+   readable and give the full description its own keyboard action. */
+@container desk (width < 18rem) or ((width < 32rem) and (height < 24rem)) {
+  .desk-workspace figcaption button { display: inline-block; }
+  .desk-workspace figcaption button[aria-expanded="false"] + span { display: none; }
+  .desk-workspace figcaption button[aria-expanded="true"] + span { margin-top: .5rem; }
+}
+@container (width < 17.5rem) {
+  .desk-row { flex-wrap: wrap; }
+  .desk-display { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .desk-display select { grid-column: 2 / -1; width: 100%; }
+  .desk-row > label { flex: 1 1 100%; }
+  .desk-row:not(.desk-display) button { flex-basis: min-content; }
+  .desk-presets .desk-row button { flex-basis: min(100%, 6rem); }
+  .desk-presets canvas { width: 72px; margin-inline: auto; }
+}
+
+@media (forced-colors: active) {
+  .desk-view { border: 1px solid CanvasText; }
+  .desk-view :is(button, input, select, a):focus-visible { outline-color: Highlight; }
+  .desk-row button[aria-pressed="true"] { border: 2px solid Highlight; }
+  .desk-row button[aria-pressed="true"]::after { border-bottom: 3px solid Highlight; }
+}
