@@ -1241,10 +1241,10 @@ describe("compact viewport session ownership",()=>{
     expect(field.value).toBe("unsent");
   });
 
-  it("keeps the measured game root instantaneous when entering and leaving compact play", () => {
-    // Phaser reads the parent synchronously. Even the reduced-motion duration
-    // can defer a layout transition in WebKit until after that read.
-    const rule = sheet.match(/body\.office-route #game-root\s*\{[^}]+\}/)?.[0];
+  it("keeps the measured game root and its canvas instantaneous across compact play", () => {
+    // The parent is measured synchronously. An inherited visibility transition
+    // on the canvas can also leave WebKit a frame behind the accepted map.
+    const rule = sheet.match(/body\.office-route #game-root,\s*body\.office-route #game-root canvas\s*\{[^}]+\}/)?.[0];
     const style = document.createElement("style");
     style.textContent = "* { transition-property: all; transition-duration: 0.001ms; }\n" + (rule ?? "");
     document.head.append(style);
@@ -1255,11 +1255,12 @@ describe("compact viewport session ownership",()=>{
       for (const compact of [false, true, false]) {
         game.classList.toggle("compact-play", compact);
         expect(getComputedStyle(game).transitionProperty).toBe("none");
-        expect(getComputedStyle(canvas).transitionProperty).toBe("all");
+        expect(getComputedStyle(canvas).transitionProperty).toBe("none");
         expect(getComputedStyle(hud).transitionProperty).toBe("all");
       }
       document.body.classList.remove("office-route");
       expect(getComputedStyle(game).transitionProperty).toBe("all");
+      expect(getComputedStyle(canvas).transitionProperty).toBe("all");
     } finally {
       document.body.classList.remove("office-route");
       style.remove();
