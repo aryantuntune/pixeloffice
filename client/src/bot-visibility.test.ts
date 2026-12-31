@@ -31,6 +31,7 @@ vi.mock("./ui/login", () => ({
 }));
 function scene(options: CreateGameOptions) {
   return {
+    walk: { press: vi.fn(), release: vi.fn(), cancel: vi.fn(), activate: vi.fn() },
     pathOccupied: options.onPathOccupied!,
     setNpcVisibility: vi.fn(), panToPlayer: vi.fn(), destroy: vi.fn(), addPlayer: vi.fn(),
     setInputLocked: vi.fn(), setReducedMotion: vi.fn(), setZoom: vi.fn(),
@@ -113,6 +114,7 @@ it("keeps one live bot choice across the game, Team, map, profile, admin and rep
   }
   await check(false);
   const firstGame = game;
+  const firstPad = button(".walk-right");
   const canvas = document.querySelector<HTMLCanvasElement>(".minimap canvas")!;
   const firstHandler = canvas.onclick;
   const [x, y] = dots[0];
@@ -172,6 +174,12 @@ it("keeps one live bot choice across the game, Team, map, profile, admin and rep
   expect(path.textContent).toBe("");
   await welcome("Rejoined", false);
   await check(true);
+  expect(firstPad.isConnected).toBe(false);
+  expect(firstGame.walk.cancel).toHaveBeenCalled();
+  expect(document.querySelectorAll(".walk-pad")).toHaveLength(1);
+  firstPad.click();
+  expect(firstGame.walk.activate).not.toHaveBeenCalled();
+  expect(game.walk.activate).not.toHaveBeenCalled();
   firstGame.pathOccupied(true);
   expect(path.textContent).toBe("");
   game.pathOccupied(true);

@@ -43,6 +43,22 @@ describe("profile and call placement", () => {
     }
   });
 
+  it("leaves the walking buttons uncovered with a call and a second invitation", () => {
+    for (const hidden of [false, true]) {
+      const bounds = { left: 8, top: 8, right: 732, bottom: 352 };
+      const bottom = hidden ? 352 : 264;
+      const walk = { left: 8, top: bottom - 106, right: 170, bottom };
+      const toggle = { left: 662, top: 8, right: 714, bottom: 52 };
+      const chat = hidden ? undefined : { left: 8, top: 272, right: 348, bottom: 352 };
+      const map = hidden ? undefined : { left: 600, top: 210, right: 732, bottom: 264 };
+      const { area, offerArea } = compactCallSpace(bounds, { walk, toggle, chat, map }, true, true);
+      expect(intersectRect(area, walk)).toBeNull();
+      expect(intersectRect(offerArea ?? area, walk)).toBeNull();
+      expect(area.right - area.left).toBeGreaterThanOrEqual(220);
+      expect(area.bottom - area.top).toBeGreaterThanOrEqual(100);
+    }
+  });
+
   it("prefers the free side of a landscape drawer and keeps the same height cap on repeated portrait fits", () => {
     const toggle = { left: 165, top: 8, right: 215, bottom: 52 };
     for (const width of [320, 390, 568, 740]) for (const height of [240, 320, 568, 844]) {
