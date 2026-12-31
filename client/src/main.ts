@@ -91,6 +91,7 @@ import { mountSettings, type SettingsHandle } from "./ui/settings";
 import { mountOnboarding, type OnboardingHandle } from "./ui/onboarding";
 import { OfficeInputLocks } from "./input-locks";
 import { mountCompactViewport } from "./ui/compact-viewport";
+import { mountWalkPad } from "./ui/walk-pad";
 import { mountMapReadiness } from "./ui/map-readiness";
 import { createMapStudio } from "./ui/map-studio";
 import { StudioSession } from "./studio/session";
@@ -147,6 +148,7 @@ let game: OfficeGameHandle | null = null;
 let hud: HudHandle | null = null;
 const integrationWidgets = new OfficeIntegrationWidgets();
 let compactViewport: ReturnType<typeof mountCompactViewport> | null = null;
+let walkPad: ReturnType<typeof mountWalkPad> | null = null;
 let store: Store | null = null;
 let storeUnsubscribe: (() => void) | null = null;
 let admin: ReturnType<typeof createAdmin> | null = null;
@@ -366,6 +368,7 @@ async function boot(
   const preferences = settings ??= mountSettings(hudRoot, {
     onZoom: (zoom) => game?.setZoom(zoom),
     onReducedMotion: (on) => game?.setReducedMotion(on),
+    onWalkPad: visible => walkPad?.show(visible && gameRoot.style.visibility !== "hidden"),
     onHideNpcs: (hidden) => {
       game?.setNpcVisibility(!hidden);
       renderFollowChip();
@@ -389,6 +392,7 @@ async function boot(
     load: (signal) => fetchBuilding(serverHttpBase(), token ?? null, signal),
     onPhase: state => {
       gameRoot.style.visibility = state.phase === "accepted" ? "" : "hidden";
+      walkPad?.show(state.phase === "accepted" && preferences.values().walkPad);
       readiness.render(state);
       onboarding?.fit();
     },
@@ -442,6 +446,7 @@ async function boot(
   }
   game = renderer = localGame;
   inputLocks.attach(localGame);
+  walkPad = mountWalkPad(hudRoot, localGame.walk);
 
   // Open the LOCAL user's profile editor. Shared by the scene's double-click
   // gesture and the HUD status menu's "Edit profile" item so editing your
@@ -881,6 +886,8 @@ function teardownSession(): void {
   toasts.clearOfficeUpdates();
   settings?.desktopPopups.disconnect();
   toasts.clearInvitation();
+  walkPad?.destroy();
+  walkPad = null;
   compactViewport?.destroy();
   compactViewport = null;
   disposeAdmin();

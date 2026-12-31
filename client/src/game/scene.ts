@@ -13,6 +13,7 @@
 
 import Phaser from "phaser";
 import { bindOfficeKeys } from "./keyboard-holds";
+import { WalkInput } from "./walk-input";
 import { createFloorLayer, floorKeys, floorTiles } from "./floor-tiles";
 import { fitSign, portalSign, roomSign, signPlanner, signText } from "./room-signs";
 import { wallFinish } from "./wall-faces";
@@ -156,6 +157,14 @@ export class OfficeScene extends Phaser.Scene {
   private interaction?: { self: Avatar; action: ReturnType<InteractionPrompts["actionAt"]> };
   private inputRevision = 0;
   private readonly moveOutput = new LocalMoveOutput(active => this.cb.onPathOccupied?.(active));
+  readonly walk = new WalkInput(
+    () => {
+      const self = this.avatars.get(this.selfId);
+      if (!self || this.inputLocked || this.floorPending || this.interaction || this.keyboardDirection()) return "locked";
+      return self.walking ? "stepping" : "idle";
+    },
+    () => this.observeMovementKeys(),
+  );
   private directionKeys: Phaser.Input.Keyboard.Key[] = [];
 
   constructor() {
@@ -163,7 +172,7 @@ export class OfficeScene extends Phaser.Scene {
   }
 
   init(data: { self: PlayerSnapshot; cb: SceneCallbacks; floor?: DisplayFloor; waitForFloor?: boolean; reducedMotion?: boolean }): void {
-    this.forgetInteraction();
+    this.clearPendingInput();
     this.moveOutput.reset();
     this.selfStart = data.self;
     this.selfId = data.self.sessionId;
@@ -188,10 +197,12 @@ export class OfficeScene extends Phaser.Scene {
   private refreshCameraBounds(): void {
     if (!this.map) return;
     const camera = this.cameras.main;
-    const resized = this.framing.update(camera, this.map.width * TILE, this.map.height * TILE, this.locating, this.labels?.obstacles);
+    const self = this.avatars.get(this.selfId);
+    const resized = this.framing.update(
+      camera, this.map.width * TILE, this.map.height * TILE, this.locating, this.labels?.obstacles, self?.snap,
+    );
     if (!resized || this.locating) return;
-    const self = this.avatars.get(this.selfId)?.sprite;
-    if (self) camera.centerOn(self.x, self.y);
+    if (self) camera.centerOn(self.sprite.x, self.sprite.y);
   }
 
   create(): void {
@@ -255,7 +266,7 @@ export class OfficeScene extends Phaser.Scene {
     ];
     // Reset an orphaned repeat before any direction observer reads it.
     bindOfficeKeys(this, [...this.directionKeys, this.keyE], () => {
-      this.forgetInteraction();
+      this.clearPendingInput();
       this.observeMovementKeys();
     });
     this.keyE.on("down", this.pressInteraction, this);
@@ -274,7 +285,8 @@ export class OfficeScene extends Phaser.Scene {
     const self = this.avatars.get(this.selfId);
     const press = this.interaction;
     this.interaction = undefined;
-    const dir = this.pollDirection();
+    const dir = self && !self.walking && !press
+      ? this.walk.take(this.keyboardDirection()) : this.pollDirection();
     this.moveOutput.observe(dir);
     if (!self || self.walking) return;
     if (press) {
@@ -559,6 +571,10 @@ export class OfficeScene extends Phaser.Scene {
   // -------------------------------------------------------------------------
 
   private pollDirection(): Direction | null {
+    return this.walk.held(this.keyboardDirection());
+  }
+
+  private keyboardDirection(): Direction | null {
     if (this.cursors.up.isDown || this.wasd.up.isDown) return "up";
     if (this.cursors.down.isDown || this.wasd.down.isDown) return "down";
     if (this.cursors.left.isDown || this.wasd.left.isDown) return "left";
@@ -588,21 +604,25 @@ export class OfficeScene extends Phaser.Scene {
     const target = event.target as HTMLElement | null;
     if (event.isComposing || target?.isContentEditable || target?.tagName === "INPUT" || target?.tagName === "TEXTAREA") return;
     const self = this.avatars.get(this.selfId);
-    if (self && !self.walking) this.interaction = { self, action: this.prompts?.actionAt(self.snap) };
+    if (self && !self.walking) {
+      this.walk.reset();
+      this.interaction = { self, action: this.prompts?.actionAt(self.snap) };
+    }
   }
 
-  private forgetInteraction(): void {
+  private clearPendingInput(): void {
+    this.walk.reset();
     this.interaction = undefined;
     this.inputRevision++;
   }
 
   private resetOfficeKeys(): void {
-    this.forgetInteraction();
+    this.clearPendingInput();
     this.input?.keyboard?.resetKeys();
   }
 
   private retireOfficeKeys(): void {
-    this.forgetInteraction();
+    this.clearPendingInput();
     this.keyE?.off("down", this.pressInteraction, this);
     for (const key of this.directionKeys) {
       key.off("down", this.observeMovementKeys, this);
@@ -824,6 +844,7 @@ export class OfficeScene extends Phaser.Scene {
   }
 
   private dropFloor(): void {
+    this.walk.reset();
     this.moveOutput.reset();
     this.prompts?.clear();
     this.prompts = undefined;
