@@ -76,6 +76,7 @@ import {
 import { persistLoginProfile } from "./auth/guest-preferences";
 import { ProfileSaves } from "./auth/profile-saves";
 import { ProfileEditor } from "./ui/profile";
+import { createMyDesk } from "./ui/my-desk";
 import { createHud, type HudHandle } from "./ui/hud";
 import { Toasts } from "./ui/toasts";
 import { createAdmin } from "./ui/admin";
@@ -182,6 +183,7 @@ const studio = new StudioSession();
 // relay messages are routed in here from the bridge below. Media flows over
 // LiveKit when configured, else P2P mesh WebRTC.
 let callPanel: CallPanelHandle | null = null;
+let myDesk: ReturnType<typeof createMyDesk> | null = null;
 // Per-department collaborative whiteboards. Rebuilt per session (binds to the
 // live store + connection). Strokes sync through the server; never floor-scoped.
 let whiteboard: WhiteboardHandle | null = null;
@@ -499,6 +501,12 @@ async function boot(
     following = sessionId;
     renderFollowChip();
   }
+  const desk = myDesk = createMyDesk({
+    parent: hudRoot,
+    foreground: calls.gameForeground,
+    isCurrent: ownsHud,
+    onOpenChange: open => inputLocks.set("desk", open),
+  });
   hud = createHud(hudRoot, localStore, {
     onSetStatus: (state: SetStatusPayload["state"]) => conn.send(C2S.SET_STATUS, { state }),
     onJoinEvent: (eventId) => conn.send(C2S.JOIN_EVENT, { eventId }),
@@ -516,7 +524,10 @@ async function boot(
       inputLocks.set("game", open);
       // A join acknowledgement can arrive while a profile is open. Retire
       // its backdrop and Tab loop after the game owns the input lock.
-      if (open) profileCard?.close();
+      if (open) {
+        desk.close();
+        profileCard?.close();
+      }
     },
     onPuzzleOpenChange: open => inputLocks.set("puzzle", open),
     hasCallChoices: () => callChoices,
@@ -530,6 +541,9 @@ async function boot(
     callSnapshot: calls.snapshot,
     onRoomCall: calls.room,
     onEditSelfProfile: openSelfProfileEditor,
+    onOpenDesk: (opener, invitation) => {
+      if (inputLocks.canOpenDesk) desk.open(opener, invitation);
+    },
     isNpcHidden,
     // Camera-only "Find the elevator": pan to the nearest portal on the current
     // floor. Never moves the avatar (human agency — the player walks in to ride).
@@ -870,6 +884,8 @@ function registerBridge(conn: Connection, signedIn: boolean): void {
 }
 
 function disposeCallSurfaces(): void {
+  myDesk?.destroy();
+  myDesk = null;
   profileCard?.destroy();
   profileCard = null;
   callPanel?.destroy();

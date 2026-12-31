@@ -112,6 +112,12 @@ Everything below is **built and working today** in the zero-config dev experienc
   site in the same browser profile. A saved On applies to new tabs and
   reloads. In a tab that was already off, turn it on explicitly. If the
   browser blocks saving, the choice lasts only in this tab until reload.
+- **My desk.** Open your status menu and choose **My desk** for a personal
+  illustration. **Arrange desk** lets you mix landscape and portrait monitors,
+  with up to three displays including one laptop. Change the lighting to keep
+  your setup or choose a preset to replace it. **Return to office** keeps your
+  choices and undo history until the office session ends. A fresh welcome starts
+  with Morning. This view works without an assigned desk and leaves the map alone.
 - **Profiles.** Choose ⓘ on a Team row for a live profile. It follows the person's
   current room and closes when they leave the visible roster. Double-click your own
   avatar or use the status menu to edit your display name, department and color

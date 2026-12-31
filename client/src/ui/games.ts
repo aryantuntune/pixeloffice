@@ -29,7 +29,7 @@ import { PoolControls } from "../pool-controls";
 import { PoolReplay, samePoolSeats } from "../pool-replay";
 import { poolKeyboard } from "./pool-keyboard";
 import { revealFocusedControl } from "./control-visibility";
-import { mountGameForeground } from "./game-foreground";
+import { mountOfficeForeground } from "./game-foreground";
 import type { HudCallbacks } from "./hud";
 import { isBoardGame, mountBoardView, type BoardView } from "./board-games";
 
@@ -73,7 +73,7 @@ export function mountGameOverlay(
   store: Store,
   callbacks: HudCallbacks
 ): GameOverlayHandle {
-  const foreground = mountGameForeground(parent, callbacks.gameForeground, closeAndLeave);
+  const foreground = mountOfficeForeground(parent, callbacks.gameForeground, closeAndLeave);
   const dialog = foreground.panel;
 
   let shown = false;
