@@ -15,6 +15,7 @@ import { checkRinging } from "./ringing.mjs";
 import { checkWhiteboardMenu } from "./whiteboard.mjs";
 import { checkPlayback } from "./playback.mjs";
 import { checkProfileFocus } from "./profile-focus.mjs";
+import { checkFloorRecovery } from "./floor-sync.mjs";
 import { checkAvatarProfile } from "./avatar-profile.mjs";
 import { build } from "vite";
 import { checkCompactWords } from "./compact-words.mjs";
@@ -115,6 +116,7 @@ async function run(browser, viewport, check, action) {
       : check === checkMinimap ? "minimap"
       : check === checkKeyboardReference ? "keyboard"
       : check === checkMapReadiness ? "map-readiness"
+      : check === checkFloorRecovery ? "floor-sync"
       : check === checkOfficeUpdates ? "updates"
       : check === checkPeerChat ? "peer-chat"
       : [checkCompactOffice, checkShortOffice, checkInvitationChange, checkCompactWords, checkMeetingRefresh].includes(check) ? "compact"
@@ -182,6 +184,7 @@ try {
         [checkPreview, "Preview caption", [[304, 480], [390, 480]]],
         [checkMinimap, "Minimap recovery", [[1440, 900], [390, 844]]],
         [checkKeyboardReference, "Keyboard controls", [[1440, 900], [1280, 720], [390, 844], [740, 360]]],
+        [checkFloorRecovery, "Floor landing retry", [[1440, 900], [390, 844], [740, 360]]],
         [checkMapReadiness, "Map readiness", [[1440, 900], [1280, 720], [390, 844], [740, 360]]],
         [checkOfficeUpdates, "Office announcement scroll", [[1440, 900]]],
         [checkPeerChat, "Peer chat selection", [[1440, 900], [390, 844], [740, 360]]],

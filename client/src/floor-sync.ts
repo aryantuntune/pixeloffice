@@ -1,5 +1,7 @@
 import type { FloorSyncCodePayload, FloorSyncStatus, SetLocationSyncPayload } from "@pixeloffice/shared";
 
+export type FloorSyncRequest = "pair" | "network" | "landing";
+
 export interface FloorSyncView {
   enabled: boolean;
   online: boolean;
@@ -8,6 +10,7 @@ export interface FloorSyncView {
   canPair: boolean;
   paired: boolean;
   code: string;
+  retryLanding?: number;
 }
 
 interface FloorSyncPorts {
@@ -90,15 +93,18 @@ export class FloorSyncController {
     this.request();
   }
 
-  request(request?: "pair" | "network"): void {
+  request(request?: FloorSyncRequest): void {
     if (!this.view.online || (!request && this.view.enabled)) return;
     if (request && (!this.view.enabled || this.view.status === "waiting")) return;
     if (request === "pair" && !this.view.canPair) return;
     if (request === "network" && (!this.view.canCheck || this.view.paired || this.view.status === "checking")) return;
+    const retryLanding = request === "landing" ? this.view.retryLanding : undefined;
+    if (request === "landing" && !retryLanding) return;
     this.clear();
-    this.publish({ enabled: true, code: "", status: "waiting" });
-    this.schedule("unavailable", 10000);
-    this.ports.send({ enabled: true, consentId: this.consentId, ...(request ? { request } : {}) });
+    this.publish({ enabled: true, code: "", status: "waiting", retryLanding });
+    this.schedule(retryLanding ? "busy" : "unavailable", 10000);
+    const action = request === "landing" ? { retryLanding } : request ? { request } : {};
+    this.ports.send({ enabled: true, consentId: this.consentId, ...action });
   }
 
   receive(message: FloorSyncCodePayload): void {
@@ -110,8 +116,10 @@ export class FloorSyncController {
       return;
     }
     const code = status === "code" ? message.code : "";
+    const retryLanding = (status === "detected" || status === "busy") &&
+      Number.isSafeInteger(message.retryLanding) && message.retryLanding! > 0 ? message.retryLanding : undefined;
     this.publish({
-      status, code, canPair: message.canPair ?? this.view.canPair,
+      status, code, retryLanding, canPair: message.canPair ?? this.view.canPair,
       canCheck: message.canCheck ?? this.view.canCheck, paired: message.paired ?? this.view.paired,
     });
     if (code) this.schedule("expired", message.expiresInMs ?? 120000);
@@ -133,10 +141,10 @@ export class FloorSyncController {
     this.publish({ status: "unavailable" });
   }
 
-  private schedule(status: "expired" | "unavailable", ms: number): void {
+  private schedule(status: "expired" | "unavailable" | "busy", ms: number): void {
     this.expiry = setTimeout(() => {
       this.clear();
-      this.publish({ status, code: "" });
+      this.publish({ status, code: "", retryLanding: undefined });
     }, ms);
   }
 

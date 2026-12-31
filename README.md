@@ -212,7 +212,8 @@ Everything below is **built and working today** in the zero-config dev experienc
   the same `AuthProvider` interface; JWT sessions with RBAC.
 - **Opt-in office floor detection.** Settings → Sync my floor shares an Office or
   Remote badge for this login. A network check or an explicitly paired Wi-Fi
-  helper can move you to a detected floor. Repeat readings leave a voluntary
+  helper can move you to a detected floor. When that floor is full, Settings
+  offers **Retry moving to detected floor**. Repeat readings leave a voluntary
   elevator trip alone. Turning sync off clears the badge without moving you.
 - **In-browser Map Studio.** [Edit a local copy of the office](docs/office-layout.md#working-in-map-studio),
   start a blank building, arrange floors, choose an entrance and connect levels
