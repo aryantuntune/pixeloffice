@@ -98,6 +98,7 @@ export function mountProfileCard(parent: HTMLElement, store: Store, cb: ProfileC
   // Retain focus and button identity across updates. Keep only the selected ID,
   // never a frozen copy of someone's position or a detached roster row.
   let selected: string | null = null;
+  let returnTo: { origin: HTMLElement | null; prior: HTMLElement | null; player: ReturnType<typeof visiblePlayer> } | undefined;
   const head = node("div", "profile-head", card);
   const swatch = node("span", "profile-swatch", head);
   const nameWrap = node("div", "profile-name-wrap", head);
@@ -250,10 +251,15 @@ export function mountProfileCard(parent: HTMLElement, store: Store, cb: ProfileC
   }
 
   function canFocus(el: HTMLElement | null): el is HTMLElement {
-    if (!el?.isConnected || el.matches(":disabled") || el.closest("[hidden], [inert]")) return false;
+    if (!el?.isConnected || !hud.contains(el) || el.matches(":disabled") || el.closest("[hidden], [inert]")) return false;
     if (el.closest(".compact-office .hud-sidebar.collapsed")) return false;
+    if (el.checkVisibility?.({ checkOpacity: true, checkVisibilityCSS: true }) === false) return false;
     const style = getComputedStyle(el);
-    return style.visibility !== "hidden" && style.display !== "none";
+    if (style.visibility === "hidden" || style.display === "none") return false;
+    if (!document.elementFromPoint) return true;
+    const rect = el.getBoundingClientRect();
+    return rect.width > 0 && rect.height > 0 &&
+      el.contains(document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2));
   }
 
   // Holding Enter on Wave can continue on the button that regains focus.
@@ -271,7 +277,9 @@ export function mountProfileCard(parent: HTMLElement, store: Store, cb: ProfileC
     if (!selected) return;
     const fromWave = document.activeElement === wave;
     const focused = restoreFrom && (restoreFrom.contains(document.activeElement) || document.activeElement === document.body);
-    const origin = hud.querySelector<HTMLElement>('.roster-row[data-session="' + CSS.escape(selected) + '"] .roster-info-btn');
+    const origin = returnTo?.player === visiblePlayer(selected) ? returnTo?.origin : null;
+    const prior = returnTo?.prior;
+    returnTo = undefined;
     selected = null;
     clearCalls();
     card.hidden = true;
@@ -284,9 +292,10 @@ export function mountProfileCard(parent: HTMLElement, store: Store, cb: ProfileC
     document.removeEventListener("keydown", keys, true);
     window.removeEventListener("pagehide", suspend);
     if (focused) {
-      const fallback = hud.querySelector<HTMLElement>(".hud-sidebar-toggle");
-      const destination = canFocus(origin) ? origin : canFocus(fallback) ? fallback :
-        hud.querySelector<HTMLElement>(".hud-status-pill");
+      const destination = [
+        origin, hud.querySelector<HTMLElement>(".hud-sidebar-toggle"), prior,
+        hud.querySelector<HTMLElement>(".hud-status-pill"), hud.querySelector<HTMLElement>(".hud-toggle-btn"),
+      ].find(el => canFocus(el ?? null));
       destination?.focus({ preventScroll: true });
       if (fromWave && destination && document.activeElement === destination && !destroyed) {
         clearWaveReturn();
@@ -352,7 +361,12 @@ export function mountProfileCard(parent: HTMLElement, store: Store, cb: ProfileC
   return {
     open(sessionId) {
       if (destroyed) return;
-      if (!visiblePlayer(sessionId)) return close(card);
+      const player = visiblePlayer(sessionId);
+      if (!player) return close(card);
+      const origin = hud.querySelector<HTMLElement>('.roster-row[data-session="' + CSS.escape(sessionId) + '"] .roster-info-btn');
+      const prior = document.activeElement;
+      returnTo = { origin, player, prior: prior instanceof HTMLElement && !owner.contains(prior) &&
+        !prior.closest(".roster-row") ? prior : null };
       if (!selected) {
         cb.onOpenChange?.(true);
         // A modal profile must include the actual microphone, Leave and

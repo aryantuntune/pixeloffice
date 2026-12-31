@@ -36,6 +36,7 @@
   overflow-wrap: anywhere;
   scroll-padding-top: 48px;
   background: var(--c-surface-1);
+  color: var(--c-text);
 }
 .call-surfaces .profile-head {
   position: sticky;
