@@ -5788,7 +5788,7 @@ body.reduced-motion *::after {
   height: var(--office-play-height);
   overflow: hidden;
 }
-#hud-root.compact-office, #hud-root.chat-paused {
+#hud-root.compact-office, #hud-root.chat-paused, #hud-root:has(.walk-pad:not([hidden])) {
   inset: auto;
   left: calc(var(--office-visible-left, 0px) + env(safe-area-inset-left, 0px));
   top: calc(var(--office-visible-top, 0px) + env(safe-area-inset-top, 0px));

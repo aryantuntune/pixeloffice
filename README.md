@@ -66,8 +66,9 @@ Everything below is **built and working today** in the zero-config dev experienc
 - **Elevators (human agency).** Walk your own avatar onto an elevator tile to ride
   between floors — nothing teleports you automatically. Each floor is floor-scoped:
   you only see and hear players on your current floor.
-- **Pokémon-style movement.** Arrow keys / WASD step one tile at a time; tap a
-  direction to turn in place. The top bar shows the current area on wider screens.
+- **Movement.** Use the arrow keys or WASD. On touch-first devices, tap an arrow
+  for one step or hold it to keep walking. **Settings → Walking buttons** controls
+  their visibility on any device. The top bar shows the current area on wider screens.
 - **Minimap and Team.** Select a dot or focus a teammate in **Team** and
   press Enter to pan the camera. The avatar stays in place. Select **Map** to
   collapse or expand it. While a floor loads, room labels and camera controls
