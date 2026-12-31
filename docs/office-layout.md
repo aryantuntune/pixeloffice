@@ -20,6 +20,33 @@ example is a complete playable floor without desks or integrations.
 }
 ```
 
+## A furnished example
+
+[Compact Office](examples/compact-office.json) is a fictional single-floor
+plan for a small team. Its **Workshop** floor is 32 × 22 tiles. The
+`reception-first` entrance puts the spawn at (14, 19), just above the mat.
+The two desk groups provide **eight planned usable desk seats**. This is a
+geometry count. Staffing, occupancy and concurrent capacity depend on how an
+office is run.
+
+Read the plan from the top left, using the same zero-based coordinates as in
+the JSON.
+
+| Area | Position | What to look for |
+| --- | --- | --- |
+| Glass meeting room | Upper left | Four chairs face the table. The gap at (5, 9) opens onto the main aisle. |
+| Engineering | Upper middle | Four dark desks with red chairs. |
+| Design | Upper right | Four light desks with tan chairs. |
+| Reading nook | Lower left | A sofa, rug and shelves beside the entrance. |
+| Reception | Lower middle | The mat and counter mark the arrival path. |
+| Coffee corner | Lower right | Two coffee machines share a counter. A table gives the group a place to meet. |
+
+The aisle at rows 10 and 11 connects the meeting room and both desk groups
+with the entrance. Each desk has a solid two-tile body and a walkable chair
+one row below it. The `desks` array pairs those coordinates. The meeting and
+coffee chairs serve the shared areas, so only the eight workstations appear
+in the desk count.
+
 ## Editing and runtime use
 
 1. Decode an import with `parseBuildingDraft(input)`. It copies the declared
