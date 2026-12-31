@@ -1,5 +1,5 @@
 type Reason = "studio" | "whiteboard" | "chat" | "game" | "puzzle" | "profile" | "profileCard" | "admin" | "attendance"
-  | "compactHud" | "hudMenu" | "teamFind" | "peerNotice" | "settingsGuide";
+  | "compactHud" | "hudMenu" | "teamFind" | "peerNotice" | "settingsGuide" | "desk";
 interface GameInput { setInputLocked(locked: boolean): void }
 
 /** Independent overlays can close in any order. Only Studio outlives a session. */
@@ -8,6 +8,12 @@ export class OfficeInputLocks {
   private input?: GameInput;
 
   get locked() { return this.reasons.size > 0; }
+
+  /** On compact screens the status menu also holds the layout lock. Both
+   * can still be set when a self action takes over. */
+  get canOpenDesk() {
+    return [...this.reasons].every(reason => reason === "hudMenu" || reason === "compactHud");
+  }
 
   attach(input: GameInput) {
     this.input = input;
