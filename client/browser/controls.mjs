@@ -675,12 +675,24 @@ function previewSpace(page, observe = false) {
       gap: controls.x - row.right, titleRight: row.right, toolLeft: controls.x,
       // 2px padding and 2px separation per side, plus 4px for the tools.
       needed: label ? label.width + 12 : null, row: row.height, line: label?.height ?? null,
-      fonts: document.fonts.status, applied: title.parentElement.style.letterSpacing, computed: style.letterSpacing,
+      fonts: document.fonts.status, applied: title.style.letterSpacing, computed: style.letterSpacing,
+      transition: style.transitionProperty, duration: style.transitionDuration,
       strip: document.querySelector(".call-tiles").getBoundingClientRect().height,
       titleBox: box(title), controls, dock: box(document.querySelector(".call-root")),
       count: captions.length, parent: captions.length !== 1 ? null : picture ? "picture" : "header",
     };
   }, observe);
+}
+
+function assertTitlePressure(initial, measured) {
+  assert.equal(measured.lines, 1, "single-line title under pressure");
+  assert.equal(measured.count, 1, "one self caption under pressure");
+  const spacing = Number.parseFloat(measured.computed);
+  assert(Number.isFinite(spacing) && spacing > 0 &&
+    measured.titleBox.width > initial.titleBox.width && measured.gap < initial.gap &&
+    measured.gap > 0 && measured.gap < measured.needed, "expected insufficient room " + JSON.stringify(measured));
+  assert.deepEqual(measured.controls, initial.controls);
+  assert.deepEqual(measured.dock, initial.dock);
 }
 
 // There is no readable location when neither the strip nor the header
@@ -774,7 +786,9 @@ export async function checkPreview(page) {
     if (expected.moved) {
       // More space between letters can exhaust the header pocket without
       // changing the dock, the flex column or the height of the title.
-      const title = page.locator(".call-panel-title");
+      // Set the spacing on the observed text itself. A parent style alone
+      // does not establish that the measured span actually grew in WebKit.
+      const title = page.locator(".call-panel-title > span");
       const headerName = page.locator(".call-panel-header > .call-tile-name");
       const pictureName = page.locator(".call-tile-self .call-tile-name");
       const dock = await page.locator(".call-root").boundingBox();
@@ -785,11 +799,19 @@ export async function checkPreview(page) {
       let phase = "pressure", initial = null, tight = null;
       try {
         initial = await previewSpace(page, true);
-        await title.evaluate((el, px) => { el.style.letterSpacing = px + "px"; }, spacing);
+        const priorTransition = await title.evaluate((el, px) => {
+          // The global reduced-motion rule still gives every property a
+          // 0.001ms transition. Keep this synthetic input instantaneous.
+          const prior = el.style.transitionProperty;
+          el.style.transitionProperty = "none";
+          el.style.letterSpacing = px + "px";
+          return prior;
+        }, spacing);
+        tight = await previewSpace(page, true);
+        assertTitlePressure(initial, tight);
+        phase = "transfer";
         await pictureName.waitFor({ state: "attached" });
-        tight = await previewSpace(page);
-        assert.equal(tight.lines, 1, "single-line title under pressure");
-        assert(tight.gap > 0 && tight.gap < tight.needed, "expected insufficient room " + JSON.stringify(tight));
+        assertTitlePressure(initial, await previewSpace(page));
         await checkClippedPreview(page);
         assert.equal(await headerName.count(), 0);
         assert.deepEqual(await page.locator(".call-root").boundingBox(), dock);
@@ -798,8 +820,12 @@ export async function checkPreview(page) {
         await title.evaluate(el => { el.style.letterSpacing = ""; });
         await headerName.waitFor({ state: "attached" });
         const released = await previewSpace(page, true);
+        assert.equal(released.computed, initial.computed);
+        assert.equal(released.gap, initial.gap);
+        assert.deepEqual(released.titleBox, initial.titleBox);
         assert.deepEqual(await measure(height), expected, "return after the title shrinks");
         assert.deepEqual(await controls.boundingBox(), before);
+        await title.evaluate((el, prior) => { el.style.transitionProperty = prior; }, priorTransition);
         evidence += ` pressure=${tight.gap}px, label returned after release`;
         const widths = [initial, tight, released].map(m => m.titleBox.width);
         evidence += ` title widths=${widths.join("/")}px released gap=${released.gap}px`;
