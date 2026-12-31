@@ -83,7 +83,7 @@ function fixture(start = snapshot, layout?: DisplayFloor) {
     onAreaChange: vi.fn(), onInteractPrompt: vi.fn(), onPathOccupied: vi.fn(),
   };
   scene.init({ self: start, floor, cb: callbacks });
-  const key = () => ({ isDown: false, repeats: 0, originalEvent: { target: null } });
+  const key = () => ({ isDown: false, repeats: 0, originalEvent: { target: null }, off: vi.fn() });
   const keys = () => ({ up: key(), down: key(), left: key(), right: key() });
   const cursors = keys(), wasd = keys(), keyE = key();
   const resetKeys = vi.fn(() => {
@@ -450,4 +450,162 @@ describe("settled chair poses", () => {
     expect(f.local.sprite.setFrame).toHaveBeenLastCalledWith(frameIndex("down"));
     expect(f.moves).toEqual([]);
   });
+});
+
+describe("Directional pad and keyboard share the step and stop path", () => {
+  it("consumes a complete tap between frames once, even after capture is lost", () => {
+    const f = fixture();
+    const release = vi.fn();
+    const pad = f.scene.walk;
+    expect(pad.press(7, "right", release)).toBe(true);
+    expect(pad.press(4, "up", vi.fn())).toBe(false);
+    pad.release(4);
+    pad.cancel(4);
+    expect(release).not.toHaveBeenCalled();
+    pad.release(7);
+    expect(release).toHaveBeenCalledOnce();
+    pad.cancel(7); // implicit lostpointercapture after a successful up
+    expect(pad.activate("down")).toBe(false); // already one tap pending
+    expect(f.moves).toEqual([]);
+    f.scene.update();
+    f.scene.update();
+    expect(f.moves).toEqual([[3, 2, "right", true]]);
+    f.tweens[0].finish();
+    f.scene.update();
+    expect(f.moves).toEqual([[3, 2, "right", true], [3, 2, "right", false]]);
+    expect(f.events.emit).not.toHaveBeenCalled();
+  });
+
+  it("never queues a tap made during another step", () => {
+    const f = fixture();
+    const pad = f.scene.walk;
+    expect(pad.activate("right")).toBe(true);
+    f.scene.update();
+    expect(pad.activate("down")).toBe(false);
+    expect(pad.press(7, "down", vi.fn())).toBe(true);
+    pad.release(7);
+    f.tweens[0].finish();
+    f.scene.update();
+    expect(f.moves).toEqual([[3, 2, "right", true], [3, 2, "right", false]]);
+    expect(pad.activate("down")).toBe(true);
+    f.scene.update();
+    expect(f.moves.at(-1)).toEqual([3, 3, "down", true]);
+  });
+
+  it("sends one blocked turn per hold, then follows an opening path until release", () => {
+    const f = fixture();
+    f.remote(2, 3);
+    const pad = f.scene.walk;
+    expect(pad.press(17, "down", vi.fn())).toBe(true);
+    for (let frame = 0; frame < 432; frame++) f.scene.update();
+    expect(f.moves).toEqual([[2, 2, "down", false]]);
+    f.scene.apiRemovePlayer("other");
+    f.scene.update();
+    f.tweens[0].finish();
+    f.scene.update();
+    pad.release(17);
+    f.tweens[1].finish();
+    f.scene.update();
+    expect(f.moves).toEqual([
+      [2, 2, "down", false], [2, 3, "down", true], [2, 4, "down", true], [2, 4, "down", false],
+    ]);
+  });
+
+  it("settles a release between the last tween and the next update", () => {
+    const f = fixture();
+    f.scene.walk.press(4, "left", vi.fn());
+    f.scene.update();
+    f.tweens[0].finish();
+    f.scene.walk.cancel(4);
+    expect(f.moves).toEqual([[1, 2, "left", true], [1, 2, "left", false]]);
+    f.scene.update();
+    expect(f.moves).toHaveLength(2);
+  });
+
+  it("keyboard takes priority and never revives a displaced contact", () => {
+    const f = fixture();
+    const release = vi.fn();
+    f.scene.walk.press(9, "left", release);
+    f.press("up");
+    expect(release).toHaveBeenCalledOnce();
+    expect(f.scene.walk.press(7, "down", vi.fn())).toBe(false);
+    f.scene.update();
+    f.release("up");
+    f.tweens[0].finish();
+    f.scene.update();
+    f.scene.walk.release(9);
+    expect(f.moves).toEqual([[2, 1, "up", true], [2, 1, "up", false]]);
+    f.scene.walk.activate("down");
+    f.press("right"); f.release("right");
+    f.scene.update();
+    expect(f.moves).toHaveLength(2);
+  });
+
+  it("retires a same-direction touch when keyboard takes over during the tween", () => {
+    const f = fixture();
+    const release = vi.fn();
+    f.scene.walk.press(3, "right", release);
+    f.scene.update();
+    f.press("right");
+    expect(release).toHaveBeenCalledOnce();
+    f.scene.walk.release(3);
+    f.release("right");
+    f.tweens[0].finish();
+    f.scene.update();
+    expect(f.moves).toEqual([[3, 2, "right", true], [3, 2, "right", false]]);
+    expect(f.scene.walk.activate("up")).toBe(true);
+    f.scene.update();
+    expect(f.moves.at(-1)).toEqual([3, 1, "up", true]);
+  });
+
+  it("discards the held direction during a floor handoff without settling the retired tile", () => {
+    const f = fixture();
+    const release = vi.fn();
+    f.scene.walk.press(2, "down", release);
+    f.scene.update();
+    f.scene.setFloorPending(true);
+    f.tweens[0].finish();
+    f.scene.setFloorPending(false);
+    f.scene.walk.release(2);
+    f.scene.update();
+    expect(release).toHaveBeenCalledOnce();
+    expect(f.moves).toEqual([[2, 3, "down", true]]);
+    expect(f.scene.walk.activate("right")).toBe(true);
+    f.scene.update();
+    expect(f.moves.at(-1)).toEqual([3, 3, "right", true]);
+  });
+
+  it.each(["cancel", "lock", "floor", "correction", "remove", "shutdown", "interact"] as const)(
+    "both pending and held input retire on %s", reason => {
+      for (const held of [false, true]) {
+        const f = fixture();
+        const release = vi.fn();
+        const pad = f.scene.walk;
+        expect(pad.press(9, "left", release)).toBe(true);
+        if (!held) pad.release(9);
+        if (reason === "cancel") pad.cancel();
+        if (reason === "lock") {
+          f.scene.setInputLocked(true);
+          expect(pad.press(7, "up", vi.fn())).toBe(false);
+          f.scene.setInputLocked(false);
+        }
+        if (reason === "floor") {
+          f.scene.setFloorPending(true);
+          expect(pad.activate("right")).toBe(false);
+          f.scene.setFloorPending(false);
+        }
+        if (reason === "correction") f.scene.apiTeleportPlayer("self", 3, 3);
+        if (reason === "remove") f.scene.apiRemovePlayer("self");
+        if (reason === "shutdown") f.scene["retireOfficeKeys"]();
+        if (reason === "interact") {
+          f.tapE();
+          f.scene.update();
+        }
+        pad.release(9);
+        f.scene.update();
+        expect(release).toHaveBeenCalledOnce();
+        expect(f.moves).toHaveLength(0);
+      }
+    },
+  );
 });
