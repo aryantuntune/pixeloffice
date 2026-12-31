@@ -1,21 +1,26 @@
-import type { FloorSyncView } from "../floor-sync";
+import type { FloorSyncRequest, FloorSyncView } from "../floor-sync";
 
 export interface FloorSyncActions {
   onLocationSync(enabled: boolean): void;
-  onLocationRequest(kind: "pair" | "network"): void;
+  onLocationRequest(kind: FloorSyncRequest): void;
 }
 
 function statusText(view: Readonly<FloorSyncView>): string {
   switch (view.status) {
     case "off": return "";
     case "offline": return "Disconnected. You can turn off sync now.";
-    case "waiting": return "Waiting for the office…";
+    case "waiting": return view.retryLanding ? "Trying to move to the detected floor…" : "Waiting for the office…";
     case "checking": return "Checking your network…";
-    case "detected": return view.paired ? "Wi-Fi helper connected." : "Network check complete.";
+    case "detected": {
+      const connection = view.paired ? "Wi-Fi helper connected." : "Network check complete.";
+      return view.retryLanding ? connection + " The detected floor is full or unavailable. You stayed where you were."
+        : connection;
+    }
     case "paired": return "Paired. Waiting for a reading…";
     case "code": return "Code ready. It expires in 2 minutes.";
     case "expired": return "Pairing expired. Request a new code.";
-    case "busy": return "Please wait a moment and try again.";
+    case "busy": return view.retryLanding ? "The office is busy. Try moving again in a moment."
+      : "Please wait a moment and try again.";
     case "denied": return "Sync couldn’t start. Try turning it on again.";
     case "unavailable":
       if (view.paired) return "Wi-Fi unavailable. The helper will check again.";
@@ -37,7 +42,8 @@ export function createFloorSyncControls(actions: FloorSyncActions) {
       </span>
       <input type="checkbox" aria-label="Sync my floor" aria-describedby="floor-privacy">
     </label>
-    <p class="settings-sync-state" role="status"></p>
+    <p class="settings-sync-state" id="floor-sync-status" role="status" tabindex="-1"></p>
+    <button type="button" class="settings-retry" aria-describedby="floor-sync-status" hidden>Retry moving to detected floor</button>
     <button type="button" class="settings-check" hidden>Check network again</button>
     <details class="settings-wifi" hidden>
       <summary>Pair a Wi-Fi helper</summary>
@@ -53,6 +59,7 @@ export function createFloorSyncControls(actions: FloorSyncActions) {
   `;
   const input = root.querySelector("input")!;
   const status = root.querySelector<HTMLElement>(".settings-sync-state")!;
+  const retry = root.querySelector<HTMLButtonElement>(".settings-retry")!;
   const check = root.querySelector<HTMLButtonElement>(".settings-check")!;
   const details = root.querySelector("details")!;
   const issue = root.querySelector<HTMLButtonElement>(".settings-issue")!;
@@ -62,6 +69,12 @@ export function createFloorSyncControls(actions: FloorSyncActions) {
   const copy = row.querySelector("button")!;
   const copied = root.querySelector<HTMLElement>(".settings-copy-note")!;
   input.addEventListener("change", () => actions.onLocationSync(input.checked));
+  retry.addEventListener("keydown", event => {
+    if (event.repeat && (event.key === "Enter" || event.key === " ")) event.preventDefault();
+  });
+  retry.addEventListener("click", () => {
+    if (!retry.hidden && retry.getAttribute("aria-disabled") !== "true") actions.onLocationRequest("landing");
+  });
   check.addEventListener("click", () => actions.onLocationRequest("network"));
   issue.addEventListener("click", () => actions.onLocationRequest("pair"));
   copy.addEventListener("click", async () => {
@@ -85,6 +98,10 @@ export function createFloorSyncControls(actions: FloorSyncActions) {
       check.hidden = !view.enabled || !view.canCheck || view.paired || !!view.code;
       const pending = view.status === "waiting" || view.status === "checking";
       check.setAttribute("aria-disabled", String(pending));
+      const showRetry = view.enabled && view.online && !!view.retryLanding;
+      if (!showRetry && document.activeElement === retry) (status.textContent ? status : input).focus();
+      retry.hidden = !showRetry;
+      retry.setAttribute("aria-disabled", String(pending));
       details.hidden = !view.enabled || !view.canPair;
       if (details.hidden) details.open = false;
       if (!view.code && document.activeElement === copy) issue.focus();
