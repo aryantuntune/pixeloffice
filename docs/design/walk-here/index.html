@@ -1,0 +1,156 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>Walk here · Pixel Office design study</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="study.css">
+  <script src="floor.js" defer></script>
+</head>
+<body>
+  <header>
+    <h1>Walk here</h1>
+    <span>Preview only · Sample office</span>
+  </header>
+  <nav aria-label="Design examples">
+    <a href="#places">Place</a>
+    <a href="#route">Route</a>
+    <a href="#door">Door</a>
+    <a href="#change">New pin</a>
+    <a href="#blocked">Blocked</a>
+    <a href="#unavailable">No map</a>
+    <a href="#confirm">Confirm</a>
+    <a href="#cancel">Cancel</a>
+    <a href="#floor">Floor</a>
+    <a href="#retired">Expired</a>
+  </nav>
+  <main>
+    <article id="places">
+      <figure>
+        <canvas width="384" height="240" role="img" aria-label="An outline surrounds the lounge. You are still by the desk."></canvas>
+        <figcaption>Floor 2 · Lounge</figcaption>
+      </figure>
+      <section>
+        <h2>Show the lounge</h2>
+        <p>Places highlights the whole room. Your avatar stays by the desk. You can share the room name or pick a spot on the floor.</p>
+        <div class="choices">
+          <button disabled>Copy meeting point</button>
+          <button disabled>Clear highlight</button>
+        </div>
+      </section>
+    </article>
+    <article id="route">
+      <figure>
+        <canvas width="384" height="240" role="img" aria-label="A dashed line leads from you through the doorway to a pin beside the lounge rug."></canvas>
+        <figcaption>Floor 2 · Lounge</figcaption>
+      </figure>
+      <section>
+        <h2>By the lounge</h2>
+        <p>The dashes suggest a way to the pin. The aisle can change. Choose Walk here to start or Cancel to stay put.</p>
+        <div class="choices">
+          <button disabled>Walk here</button>
+          <button disabled>Cancel</button>
+        </div>
+      </section>
+    </article>
+    <article id="door">
+      <figure>
+        <canvas width="384" height="240" role="img" aria-label="The line ends at a pin on the near side of the lounge doorway."></canvas>
+        <figcaption>Floor 2 · Lounge doorway</figcaption>
+      </figure>
+      <section>
+        <h2>Outside the lounge</h2>
+        <p>This pin stops at the doorway. Entering the room and joining a meeting each need a separate choice.</p>
+        <div class="choices">
+          <button disabled>Walk here</button>
+          <button disabled>Cancel</button>
+        </div>
+      </section>
+    </article>
+    <article id="change">
+      <figure>
+        <canvas width="384" height="240" role="img" aria-label="The only pin is now by the coffee counter. A short line leads down the aisle to it."></canvas>
+        <figcaption>Floor 2 · Coffee counter</figcaption>
+      </figure>
+      <section>
+        <h2>New pin by the counter</h2>
+        <p>You replaced the lounge pin. Review the new spot before choosing Walk here. The path can change.</p>
+        <div class="choices">
+          <button disabled>Walk here</button>
+          <button disabled>Cancel</button>
+        </div>
+      </section>
+    </article>
+    <article id="blocked">
+      <figure>
+        <canvas width="384" height="240" role="img" aria-label="A cross marks the desk surface. The open aisle is below it."></canvas>
+        <figcaption>Floor 2 · Shared desk</figcaption>
+      </figure>
+      <section>
+        <h2>Desk in the way</h2>
+        <p>This spot is on a desk. Choose an open tile beside it or cancel the preview.</p>
+        <div class="choices">
+          <button disabled>Choose another spot</button>
+          <button disabled>Cancel</button>
+        </div>
+      </section>
+    </article>
+    <article id="unavailable">
+      <figure>
+        <div class="empty" aria-hidden="true">?</div>
+        <figcaption>Floor 2 · Map unavailable</figcaption>
+      </figure>
+      <section>
+        <h2>Map unavailable</h2>
+        <p>Wait for the current floor to load before placing a pin. You can close this preview now.</p>
+        <div class="choices"><button disabled>Cancel</button></div>
+      </section>
+    </article>
+    <article id="confirm">
+      <figure>
+        <canvas width="384" height="240" role="img" aria-label="A check marks the selected lounge pin. The avatar is still at the start of the dashed line."></canvas>
+        <figcaption>Floor 2 · Lounge</figcaption>
+      </figure>
+      <section>
+        <h2>Walk here selected</h2>
+        <p>You chose the lounge pin. The next step depends on the aisle being clear. Use a direction key or walking button to take over.</p>
+        <div class="choices"><button disabled>Cancel walk</button></div>
+      </section>
+    </article>
+    <article id="cancel">
+      <figure>
+        <canvas width="384" height="240" role="img" aria-label="The pin and line are gone. You are still by the desk."></canvas>
+        <figcaption>Floor 2 · Shared desk</figcaption>
+      </figure>
+      <section>
+        <h2>Preview cancelled</h2>
+        <p>Your avatar stays by the desk. Use the arrow keys, WASD or walking buttons to move one step at a time.</p>
+      </section>
+    </article>
+    <article id="floor">
+      <figure>
+        <canvas width="384" height="240" role="img" aria-label="You are on a different floor beside a reading area. The old pin and line are gone."></canvas>
+        <figcaption>Floor 3 · Reading room</figcaption>
+      </figure>
+      <section>
+        <h2>Floor changed</h2>
+        <p>The lounge pin belonged to Floor 2. Choose a new spot on Floor 3 if you want a fresh preview.</p>
+        <div class="choices"><button disabled>Choose a spot</button></div>
+      </section>
+    </article>
+    <article id="retired">
+      <figure>
+        <canvas width="384" height="240" role="img" aria-label="The lounge has a new layout. The previous pin and line have been removed."></canvas>
+        <figcaption>Floor 2 · Updated lounge</figcaption>
+      </figure>
+      <section>
+        <h2>Pin expired</h2>
+        <p>The lounge layout changed. Check the updated floor and place a new pin before choosing a walk.</p>
+        <div class="choices"><button disabled>Choose a spot</button></div>
+      </section>
+    </article>
+  </main>
+</body>
+</html>
