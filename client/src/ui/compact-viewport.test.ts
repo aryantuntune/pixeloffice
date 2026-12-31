@@ -204,6 +204,25 @@ describe("hiding the office controls", () => {
 });
 
 describe("compact viewport session ownership",()=>{
+  it("reserves a clear play area for the pad, then pauses and recovers without a new preference", async () => {
+    const pad = child("walk-pad", () => rect(20, 622, 182, 728));
+    const chat = child("hud-chat", () => rect(20, 737, 260, 825));
+    const lock = vi.fn();
+    sessions.push(mountCompactViewport(hud, game, { resizeGame: vi.fn(), onInputLock: lock }));
+    expect(pad.dataset.layout).toBe("arrows");
+    expect(intersectRect(currentPlay(), pad.getBoundingClientRect())).toBeNull();
+    installBox(chat, () => rect(20, 568, 324, 825));
+    chat.classList.add("has-error");
+    await vi.waitFor(() => expect(pad.dataset.layout).toBe("paused"));
+    expect(lock).toHaveBeenLastCalledWith(true);
+    installBox(chat, () => rect(20, 737, 260, 825));
+    chat.classList.remove("has-error");
+    await vi.waitFor(() => expect(pad.dataset.layout).toBe("arrows"));
+    expect(lock).toHaveBeenLastCalledWith(false);
+    pad.hidden = true;
+    await vi.waitFor(() => expect(currentPlay().bottom).toBeGreaterThan(728));
+  });
+
   it("leaves a settled desktop notice untouched and releases its fit when the last obstacle leaves", async () => {
     dimensionsLike(1440,900);
     hud.classList.add("desktop-session");

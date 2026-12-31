@@ -11,11 +11,13 @@ import Phaser from "phaser";
 import type { Direction, PlayerSnapshot, PresenceState } from "@pixeloffice/shared";
 import { BG_COLOR_NUM } from "./constants";
 import { OfficeScene } from "./scene";
+import type { WalkControls } from "./walk-input";
 import type { DisplayFloor } from "../floor-display";
 import type { FloorRenderer } from "../floor-view";
 import type { PlayRect } from "../office-viewport";
 
 export interface OfficeGameHandle extends FloorRenderer {
+  readonly walk: WalkControls;
   addPlayer(p: PlayerSnapshot): void; // remote players only
   removePlayer(sessionId: string): void;
   /** Apply a profile change (name/department/avatar) to any player, incl. self. */
@@ -140,6 +142,7 @@ export function createOfficeGame(opts: CreateGameOptions): Promise<OfficeGameHan
 
 function makeHandle(game: Phaser.Game, scene: OfficeScene): OfficeGameHandle {
   return {
+    walk: scene.walk,
     addPlayer(p) {
       scene.apiAddPlayer(p);
     },

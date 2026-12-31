@@ -20,6 +20,7 @@ interface CompactControls {
   mapButton?: PlayRect;
   chat?: PlayRect;
   cards?: PlayRect;
+  walk?: PlayRect;
 }
 
 /** Keep the path to another profile usable while a second call rings.
@@ -28,7 +29,7 @@ interface CompactControls {
 export function compactCallSpace(
   bounds: PlayRect, controls: CompactControls, active: boolean, incoming: boolean,
 ): { area: PlayRect; teamHeight?: number; offerArea?: PlayRect } {
-  const { toggle, drawer, map, mapButton, chat, cards } = controls;
+  const { toggle, drawer, map, mapButton, chat, cards, walk } = controls;
   const gap = 4;
   const area = { left: bounds.left, right: bounds.right, bottom: bounds.bottom,
     top: toggle ? Math.max(bounds.top, toggle.bottom + gap) : bounds.top };
@@ -69,10 +70,14 @@ export function compactCallSpace(
   }
   // Prefer a clear Map and optional cards. If the map fills the screen,
   // protect its collapse button even when the remaining map must scroll behind the call.
-  for (const obstacles of [[map, cards], [mapButton ?? map]]) {
+  for (const obstacles of [[map, cards, walk], [mapButton ?? map, walk]]) {
     const visible = obstacles.filter((r): r is PlayRect => !!r);
     if (!visible.length) return { area: play };
-    const free = safePlayRect(play, visible, minHeight, gap);
+    const free = safePlayRect(play, visible, { width: minWidth, height: minHeight }, gap);
+    if (free && rectWidth(free) >= minWidth && rectHeight(free) >= minHeight) return { area: free };
+  }
+  if (walk) {
+    const free = safePlayRect(play, [walk], { width: minWidth, height: minHeight }, gap);
     if (free && rectWidth(free) >= minWidth && rectHeight(free) >= minHeight) return { area: free };
   }
   if (mapButton) {
