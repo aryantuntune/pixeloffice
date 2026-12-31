@@ -173,40 +173,16 @@ body.studio-route #hud-root {
   z-index: 0;
 }
 
-/* Phaser measures this box in the same pass that sets its bounds. Even a
-   reduced-motion transition can leave WebKit reporting the previous size. */
-body.office-route #game-root {
+/* Phaser measures the parent and reveals its canvas in the same handoff.
+   Even a reduced-motion transition can leave WebKit one frame behind. */
+body.office-route #game-root,
+body.office-route #game-root canvas {
   transition-property: none;
 }
 
 #game-root canvas {
   display: block;
   image-rendering: pixelated;
-}
-
-.map-retry.map-waiting {
-  top: 50%;
-  transform: translate(-50%, -50%);
-  pointer-events: none;
-  cursor: default;
-  text-align: center;
-  width: max-content;
-  box-sizing: border-box;
-}
-
-.map-retry {
-  position: fixed;
-  top: 72px;
-  left: 50%;
-  transform: translateX(-50%);
-  z-index: 50;
-  max-width: calc(100vw - 24px);
-  padding: 10px 16px;
-  border: 1px solid #f6b95b;
-  color: #fff5dc;
-  background: #352711;
-  border-radius: 8px;
-  cursor: pointer;
 }
 
 /* HUD overlay: transparent to clicks except for its interactive children. */
@@ -5803,7 +5779,7 @@ body.reduced-motion *::after {
 /* Compact walk viewport. Normal desktop keeps the original canvas and HUD.
    The session controller measures real occupied rectangles once per relevant
    resize/open change and gives the existing Phaser parent a clear rectangle. */
-#game-root.compact-play {
+#game-root.compact-play, .map-readiness.compact-play {
   inset: auto;
   left: var(--office-play-left);
   top: var(--office-play-top);
