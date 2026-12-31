@@ -1,11 +1,12 @@
 import { closePanel, ownPanel } from "./panel-lifetime";
-import { BuildingParseError, type Floor, type TilePos } from "@pixeloffice/shared";
+import { BuildingParseError, type BuildingJSON, type Floor, type TilePos } from "@pixeloffice/shared";
 import { dimension, field, row, selectField } from "./form";
 import { button, element } from "./inspector";
 import type { Box } from "./items";
 import type { Placement, PlacementEdit } from "./placement";
 
 export interface PlacementActions {
+  checkEdit(next: BuildingJSON): void;
   accept(edit: PlacementEdit): void;
   aim(placement: Placement, back: (at: TilePos, drawn?: Box) => void): void;
 }
@@ -16,7 +17,7 @@ interface Configuration {
   origin: TilePos;
   fields: HTMLElement[];
   update(): void;
-  catalog?(choose: () => void): { panel: HTMLElement; browse: HTMLButtonElement };
+  catalog?(choose: () => void, refresh: () => void): { panel: HTMLElement; browse: HTMLButtonElement };
   resize?(box: Box): void;
   place?(): Placement;
   edit?(): PlacementEdit;
@@ -54,7 +55,7 @@ export function openPlacementDialog(
     refresh();
     fields.scrollTop = 0;
     focusOptions();
-  });
+  }, refresh);
   if (catalog) {
     dialog.classList.add("ms-catalog");
     dialog.dataset.step = "browse";
