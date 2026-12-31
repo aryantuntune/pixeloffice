@@ -360,6 +360,7 @@ export class OfficeRoom extends Room {
       const self = this.players.get(id);
       if (!client || !self) continue;
       try {
+        this.floorConsents.get(id)?.abandonLanding();
         const payload: BuildingUpdatedPayload = {
           activeBuildingId: building.id, building, floor: this.floorSnapshot(self, now),
         };
@@ -1036,15 +1037,15 @@ export class OfficeRoom extends Room {
     snap.x = x;
     snap.y = y;
     snap.dir = dir;
+    if (displaced) this.floorConsents.get(client.sessionId)?.abandonLanding();
     const moved: PlayerMovedPayload = { sessionId: client.sessionId, x, y, dir, moving };
     this.broadcastToFloorExcept(client, floorId, S2C.PLAYER_MOVED, moved);
     this.refreshRoom(client.sessionId);
   }
 
   /**
-   * Move a player from one floor to another after they stepped onto a portal.
-   * Human agency is preserved: this ONLY ever runs as the direct result of the
-   * player's own committed MOVE onto a portal tile — never automatically.
+   * Commit a validated crossing for a portal, explicit seating or opted-in
+   * floor sync. Any earlier pending landing is obsolete after the crossing.
    *
    * Sequencing:
    *   - PLAYER_LEFT to the OLD floor's other occupants (the avatar is gone).
@@ -1073,6 +1074,7 @@ export class OfficeRoom extends Room {
     snap.x = toX;
     snap.y = toY;
     snap.dir = dir;
+    this.floorConsents.get(client.sessionId)?.abandonLanding();
 
     // Tell the NEW floor this avatar arrived.
     const joined: PlayerJoinedPayload = { player: playerForWire(snap) };
@@ -1167,16 +1169,21 @@ export class OfficeRoom extends Room {
       return;
     }
 
-    const { request, consentId } = payload;
+    const { request, consentId, retryLanding } = payload;
     if (consentId !== undefined && (!Number.isSafeInteger(consentId) || consentId < 1)) return;
     if (request !== undefined && request !== "network" && request !== "pair") return;
+    if (retryLanding !== undefined && (request !== undefined || consentId === undefined ||
+        !Number.isSafeInteger(retryLanding) || retryLanding < 1)) return;
     const reject = (status: "denied" | "busy") => {
       const notice: FloorSyncCodePayload = { code: "", status, consentId };
+      if (status === "busy" && current?.pendingLanding !== undefined) notice.retryLanding = current.pendingLanding;
       this.deliver(client, S2C.FLOOR_SYNC_CODE, notice);
     };
     // A queued retry or refresh can never enable sync after withdrawal.
-    if ((request && !current) || (current && current.id !== consentId)) return reject("denied");
+    if (((request || retryLanding) && !current) || (current && current.id !== consentId)) return reject("denied");
+    if (retryLanding !== undefined && current?.pendingLanding !== retryLanding) return;
     if (!this.allow(this.actionBuckets, client)) return reject(current ? "busy" : "denied");
+    if (retryLanding !== undefined) return current?.retryLanding(retryLanding);
     container.presence.activity(id, Date.now());
     if (current) return current.request(request ?? "network");
 
@@ -1185,16 +1192,18 @@ export class OfficeRoom extends Room {
       live: () => this.floorConsents.get(id) === consent && this.players.get(id) === snap &&
         this.sessionUser.get(id) === owner && this.clientFor(id) === client,
       hasFloor: floor => this.floors.has(floor),
-      apply: reading => {
+      apply: (reading, retry) => {
         let blocked = false;
-        snap.place = reading.place;
+        if (!retry) snap.place = reading.place;
         if (reading.place === "OFFICE" && reading.floorId &&
             reading.floorId !== (snap.floorId ?? this.groundFloorId)) {
           const floor = this.floors.get(reading.floorId);
           if (floor) blocked = !this.landOnDetectedFloor(client, snap, floor);
         }
-        const location: LocationPayload = { sessionId: id, place: reading.place };
-        this.broadcastToFloor(snap.floorId ?? this.groundFloorId, S2C.LOCATION, location);
+        if (!retry) {
+          const location: LocationPayload = { sessionId: id, place: reading.place };
+          this.broadcastToFloor(snap.floorId ?? this.groundFloorId, S2C.LOCATION, location);
+        }
         if (blocked) return "blocked";
       },
       notify: payload => { this.deliver(client, S2C.FLOOR_SYNC_CODE, payload); },
@@ -1383,6 +1392,7 @@ export class OfficeRoom extends Room {
     this.walking.delete(client.sessionId);
     snap.x = seat.x;
     snap.y = seat.y;
+    this.floorConsents.get(client.sessionId)?.abandonLanding();
     this.refreshRoom(client.sessionId);
     const tp: PlayerTeleportedPayload = { sessionId: client.sessionId, x: seat.x, y: seat.y };
     this.broadcastToFloor(current, S2C.PLAYER_TELEPORTED, tp);

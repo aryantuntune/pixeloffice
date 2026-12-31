@@ -48,7 +48,7 @@ export const C2S = {
    * OPT-IN physical-floor sync toggle. The user explicitly turns this ON in
    * Settings to let the server tag them OFFICE/REMOTE from their IP (and, when
    * OFFICE, move them to the detected floor). OFF by default. See
-   * SetLocationSyncPayload + S2C.LOCATION + docs/FLOOR-LOCATION-CONTRACT.md.
+   * SetLocationSyncPayload + S2C.LOCATION + docs/SSID-FLOOR-SYNC.md.
    */
   SET_LOCATION_SYNC: "set-location-sync",
   /** Ring a player anywhere in the office (or pull them into the call you are in). */
@@ -150,6 +150,8 @@ export interface SetLocationSyncPayload {
   request?: "network" | "pair";
   /** Browser-local counter to ignore late replies after toggling. */
   consentId?: number;
+  /** Echo the current private landing offer instead of requesting a new reading. */
+  retryLanding?: number;
 }
 
 // ---------------------------- server -> client ----------------------------
@@ -289,6 +291,8 @@ export interface FloorSyncCodePayload {
   paired?: boolean;
   canPair?: boolean;
   canCheck?: boolean;
+  /** One attempt for this consent. The destination stays on the server. */
+  retryLanding?: number;
 }
 
 /** A floor's identity as advertised to the client (no geometry — fetched via /api/maps). */
