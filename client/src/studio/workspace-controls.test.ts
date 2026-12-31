@@ -7,7 +7,7 @@ import { StudioDocument } from "./document";
 import { addFloor, blankOffice } from "./floor-edits";
 import { mountWorkspace } from "./workspace";
 import * as workspace from "./workspace";
-import { StudioSession } from "./session";
+import { StudioSession, type StudioRoom } from "./session";
 import { createMapStudio } from "../ui/map-studio";
 import { HttpDraftStore } from "./draft-http";
 import { PlanSurface } from "./surface";
@@ -1022,6 +1022,43 @@ it("drops a pending lazy open without stealing recovery focus from its replaceme
   expect(document.querySelector(".ms-shell")).toBeNull();
   expect(options.onOpenChange).not.toHaveBeenCalled();
   second.destroy();
+});
+
+it("retires the selected draft read when the room suspends the editor", async () => {
+  studio.destroy();
+  const owner = {}, session = new StudioSession();
+  const mount = (room: Readonly<StudioRoom>) => createMapStudio(document.body, {
+    storage: { base: "", token: null, room }, texture, onOpenChange: vi.fn(),
+  });
+  const welcome = () => session.welcome(owner, "one", true, undefined, active.storeId)(mount);
+  vi.spyOn(HttpDraftStore.prototype, "overview").mockResolvedValue({
+    activeId: active.id, activeRevision: 1, activeDraftRevision: 1,
+    storageMode: "memory", storeId: active.storeId, publicationEnabled: false,
+    maps: [{ id: plan.id, name: plan.name, draftRevision: 1, active: true, publishedRevision: null }],
+  });
+  let release!: (draft: typeof active) => void;
+  const response = new Promise<typeof active>(resolve => { release = resolve; });
+  const read = vi.spyOn(HttpDraftStore.prototype, "draft").mockReturnValueOnce(response);
+  welcome();
+  const launcher = session.current!;
+  launcher.open();
+  await vi.waitFor(() => expect(part("state").textContent).toBe("Live v1"));
+  tool("drafts").click();
+  await vi.waitFor(() => expect(find(".ms-saved-plans")).toBeTruthy());
+  find<HTMLButtonElement>(".ms-saved-plans button").click();
+  expect(read).toHaveBeenCalledOnce();
+  session.suspend();
+  expect(read.mock.calls[0][2].aborted).toBe(true);
+  expect(document.querySelector(".ms-drafts")).toBeNull();
+  welcome();
+  launcher.open();
+  release(active);
+  await response;
+  expect(document.querySelector(".ms-draft-picture")).toBeNull();
+  expect(part("name").textContent).toBe(plan.name);
+  expect(part("state").textContent).toBe("Live v1");
+  expect(launcher.dirty).toBe(false);
+  session.clear();
 });
 
 it("detaches a broken modal during suspension and reopens only on request", async () => {
