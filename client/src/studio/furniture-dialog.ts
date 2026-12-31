@@ -1,5 +1,6 @@
 import { TILE, type BuildingJSON, type Floor, type TilePos } from "@pixeloffice/shared";
 import { paintFurniture } from "../game/furniture-art";
+import { ArrangementPlacement, DECOR_ARRANGEMENTS, type Arrangement } from "./arrangements";
 import { dimension, field, row, selectField } from "./form";
 import {
   COLLECTIONS, entryFor, furnitureDefaults, furnitureSize, MAX_SIZE, searchFurniture, turnFurniture,
@@ -11,15 +12,27 @@ import { button, element } from "./inspector";
 import type { Item } from "./items";
 import { openPlacementDialog, type PlacementActions } from "./placement-dialog";
 
-function paint(canvas: HTMLCanvasElement, { kind, w, h }: Pick<FurnitureOptions, "kind" | "w" | "h">) {
+type Choice = ReturnType<typeof entryFor> | Arrangement;
+
+function paint(canvas: HTMLCanvasElement, choice: Pick<FurnitureOptions, "kind" | "w" | "h"> | Arrangement) {
   canvas.setAttribute("aria-hidden", "true");
-  canvas.width = w * TILE;
-  canvas.height = h * TILE;
+  canvas.width = choice.w * TILE;
+  canvas.height = choice.h * TILE;
   const context = canvas.getContext("2d");
-  if (context) paintFurniture(context, kind, w, h);
+  if (!context) return;
+  if ("kind" in choice) {
+    paintFurniture(context, choice.kind, choice.w, choice.h);
+    return;
+  }
+  for (const piece of choice.pieces) {
+    context.save();
+    context.translate(piece.x * TILE, piece.y * TILE);
+    paintFurniture(context, piece.kind, piece.w, piece.h);
+    context.restore();
+  }
 }
 
-function catalog(initial: LooseKind, select: (kind: LooseKind) => void) {
+function catalog(initial: LooseKind, select: (choice: Choice, openOptions: boolean) => void) {
   const panel = element("section");
   panel.className = "ms-library";
   panel.setAttribute("aria-label", "Furniture library");
@@ -37,40 +50,67 @@ function catalog(initial: LooseKind, select: (kind: LooseKind) => void) {
   const summary = element("p");
   summary.setAttribute("role", "status");
   const filters = row(search, group);
-  panel.append(filters, grid, summary);
+  const items = button("Individual items", () => show(false));
+  const arrangements = button("Decor arrangements", () => show(true));
+  const sections = row(items, arrangements);
+  sections.classList.add("ms-collections");
+  const header = element("div");
+  header.append(sections, filters);
+  panel.append(header, grid, summary);
 
-  let active = initial;
+  let item = entryFor(initial), arrangement = DECOR_ARRANGEMENTS[0];
   let choices: HTMLButtonElement[] = [];
+  function show(decor: boolean) {
+    const changed = filters.hidden !== decor;
+    filters.hidden = decor;
+    items.setAttribute("aria-pressed", String(!decor));
+    arrangements.setAttribute("aria-pressed", String(decor));
+    grid.classList.toggle("ms-arrangements", decor);
+    grid.setAttribute("aria-label", decor ? "Decor arrangements" : "Furniture choices");
+    // On a wide screen both panes are visible. Switching shelves must also
+    // update the sample and the placement command, without advancing on mobile.
+    if (changed) select(decor ? arrangement : item, false);
+    render();
+  }
   function focus(index: number, move = false) {
     for (const [i, card] of choices.entries()) card.tabIndex = index === i ? 0 : -1;
     if (move) choices[index]?.focus();
   }
   function render() {
-    const results = searchFurniture(group.value, search.value);
+    const active: Choice = filters.hidden ? arrangement : item;
+    const results: Choice[] = filters.hidden ? DECOR_ARRANGEMENTS : searchFurniture(group.value, search.value);
     choices = results.map(entry => {
       const card = button("", () => {
-        active = entry.kind;
+        if ("pieces" in entry) arrangement = entry;
+        else item = entry;
         for (const option of choices) option.setAttribute("aria-pressed", String(option === card));
         focus(choices.indexOf(card));
-        select(entry.kind);
+        select(entry, true);
       });
-      card.setAttribute("aria-pressed", String(entry.kind === active));
+      card.setAttribute("aria-pressed", String(entry === active));
       const canvas = element("canvas");
       paint(canvas, entry);
       const picture = element("span");
       picture.append(canvas);
       const size = entry.w + " × " + entry.h;
-      card.append(picture, element("strong", entry.name), element("small", size));
+      card.append(picture, element("strong", entry.name));
+      if ("pieces" in entry) {
+        card.append(element("p", entry.contents));
+        card.setAttribute("aria-description", entry.contents + ". " + size + " tiles. Blocks movement.");
+      }
+      card.append(element("small", size));
       card.setAttribute("aria-label", entry.name);
-      card.title = entry.name + " · " + size + " · " + (entry.solid ? "Blocks movement" : "Walkable");
+      card.title = entry.name + " · " + size + " · " + ("pieces" in entry || entry.solid ? "Blocks movement" : "Walkable");
       return card;
     });
     grid.replaceChildren(...choices);
-    const index = results.findIndex(entry => entry.kind === active);
+    const index = results.indexOf(active);
     focus(Math.max(index, 0));
     grid.scrollTop = 0;
     if (!choices.length) grid.append(element("p", "No matches. Try a different category or a shorter name."));
-    summary.replaceChildren(choices.length + (choices.length === 1 ? " item" : " items"), element("span", " · Use arrows to browse."));
+    const count = filters.hidden ? choices.length + " arrangements" :
+      choices.length + (choices.length === 1 ? " item" : " items");
+    summary.replaceChildren(count, element("span", " · Use arrows to browse."));
   }
   grid.onkeydown = e => {
     const i = choices.indexOf(e.target as HTMLButtonElement);
@@ -96,7 +136,7 @@ function catalog(initial: LooseKind, select: (kind: LooseKind) => void) {
     }
   };
   group.onchange = search.oninput = render;
-  render();
+  show(false);
   return panel;
 }
 
@@ -108,6 +148,7 @@ export function openFurniture(
   const importedSolidCovering = !!(piece?.solid === true && isCoveringKind(piece.kind));
   const preserveImportedSolid = edit && importedSolidCovering;
   let current = furnitureDefaults(piece?.kind ?? "chair", piece);
+  let decor: Arrangement | undefined;
   // A deliberate new catalog copy never duplicates invalid solid-covering
   // metadata. An edit of the original begins with its exact collision flag.
   if (!edit && importedSolidCovering) current = { ...current, solid: false };
@@ -153,7 +194,8 @@ export function openFurniture(
     ? "This imported covering is solid. Resizing keeps that flag unless you explicitly choose Walkable."
     : "This imported covering is solid. New copies use walkable catalog collision; the original stays unchanged."));
   fields.push(hint, dimensions, movement);
-  if (!edit) fields.push(field("Quantity", amount), spacing);
+  const quantity = field("Quantity", amount);
+  if (!edit) fields.push(quantity, spacing);
   if (edit) fields.push(element("p", "The top left stays in place."));
 
   function read(): FurnitureOptions {
@@ -167,11 +209,12 @@ export function openFurniture(
   return openPlacementDialog(parent, {
     title: edit ? "Edit furniture" : source ? "Copy furniture" : "Furnish floor",
     floor, origin, fields,
-    catalog: source ? undefined : choose => ({
+    catalog: source ? undefined : (choose, refresh) => ({
       browse,
-      panel: catalog(current.kind, kind => {
-        if (kind !== current.kind) {
-          current = furnitureDefaults(kind);
+      panel: catalog(current.kind, (choice, openOptions) => {
+        decor = "pieces" in choice ? choice : undefined;
+        if ("kind" in choice && choice.kind !== current.kind) {
+          current = furnitureDefaults(choice.kind);
           width.value = String(current.w);
           height.value = String(current.h);
           behavior.value = current.solid ? "solid" : "free";
@@ -179,10 +222,24 @@ export function openFurniture(
           axis.value = "across";
           gap.value = "0";
         }
-        choose();
+        if (openOptions) choose();
+        else refresh();
       }),
     }),
     update() {
+      browse.textContent = decor ? "Change arrangement" : "Change item";
+      quantity.hidden = amount.disabled = !!decor;
+      if (decor) {
+        dimensions.hidden = width.disabled = height.disabled = rotate.disabled = true;
+        movement.hidden = behavior.disabled = spacing.hidden = axis.disabled = gap.disabled = true;
+        name.textContent = decor.name;
+        size.textContent = decor.w + " × " + decor.h + " tiles";
+        walk.textContent = "Blocks movement";
+        hint.hidden = false;
+        hint.textContent = decor.contents + ". Place together, then edit each piece separately.";
+        paint(sample, decor);
+        return;
+      }
       const options = read();
       const entry = entryFor(options.kind);
       dimensions.hidden = width.disabled = height.disabled = !entry.resizable;
@@ -202,7 +259,8 @@ export function openFurniture(
         (total.width * total.height === 1 ? " tile" : " tiles") + (options.count > 1 ? " in total" : "");
       paint(sample, options);
     },
-    place: edit ? undefined : () => new FurnitureRow(plan, floor, read()),
+    place: edit ? undefined : () => decor ? new ArrangementPlacement(plan, floor, decor, actions.checkEdit) :
+      new FurnitureRow(plan, floor, read()),
     edit: edit && source ? () => adjustFurniture(plan, source, read()) : undefined,
   }, actions);
 }

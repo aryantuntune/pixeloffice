@@ -21,7 +21,7 @@ import { checkCompactWords } from "./compact-words.mjs";
 import { checkOfficeUpdates, checkPeerChat } from "./office-updates.mjs";
 import { checkMeetingRefresh } from "./meeting-refresh.mjs";
 import { checkJoinedEvents } from "./joined-events.mjs";
-import { checkFurniture, checkFurnitureLayers } from "./furniture.mjs";
+import { checkArrangements, checkFurniture, checkFurnitureLayers } from "./furniture.mjs";
 import { checkDirectory } from "./directory.mjs";
 import { checkRoomSample } from "./room-sample.mjs";
 import {
@@ -129,6 +129,7 @@ async function run(browser, viewport, check, action) {
       : check === checkJoinedEvents ? "joined-events"
       : check === checkFurniture ? "furniture"
       : check === checkFurnitureLayers ? "furniture-layers"
+      : check === checkArrangements ? "arrangements"
       : check === checkOfficeSymbols ? "compact"
       : check === checkPreview ? "preview"
       : check === checkMixedVideo ? "mixed-video"
@@ -170,6 +171,7 @@ try {
         [checkFloor, "New office", [[1440, 900], [390, 844]]],
         [checkRoomSample, "Add room sample", [[1440, 900], [390, 844], [740, 360]]],
         [checkFurnitureLayers, "Furniture layers", [[1440, 900], [390, 844]]],
+        [checkArrangements, "Decor arrangements", [[1440, 900], [1280, 720], [390, 844], [740, 360]]],
         [checkFurniture, "Furniture library", [[320, 640], [390, 844], [568, 320], [640, 360],
           [840, 540], [841, 540], [1280, 720], [1440, 900]]],
         [checkDirectory, "Directory Refresh", [[1280, 720], [390, 844]]],
