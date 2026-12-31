@@ -37,6 +37,15 @@ export function furnitureName(kind: FurnitureKind): string {
   return name[0].toUpperCase() + name.slice(1);
 }
 
+/** A loose piece has no associated desk, landing or seat metadata. */
+export function furnitureItem(floor: Floor, index: number): Item {
+  const { kind, solid, x, y, w, h } = floor.furniture[index];
+  return {
+    floor, layer: "furniture", index, label: furnitureName(kind),
+    x, y, w, h, obstacle: solid ? kind : undefined, artwork: [index],
+  };
+}
+
 /** Front-to-back hit list. Association is by exact recorded coordinates,
  * never by a computed seat offset or a neighboring chair's color. */
 export function itemsFor(floor: Floor, plan?: BuildingJSON): Item[] {
@@ -84,8 +93,7 @@ export function itemsFor(floor: Floor, plan?: BuildingJSON): Item[] {
     for (const piece of frontToBack) {
       const i = piece.index;
       if (piece.ground !== ground || taken.has(i)) continue;
-      const f = floor.furniture[i];
-      add("furniture", i, furnitureName(f.kind), f, { obstacle: f.solid ? f.kind : undefined, artwork: [i] });
+      items.push(furnitureItem(floor, i));
     }
   }
   addFurniture(false);
