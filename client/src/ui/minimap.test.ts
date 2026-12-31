@@ -3,6 +3,7 @@ import { afterEach,beforeEach,describe,expect,it,vi } from "vitest";
 import { buildDefaultBuilding, PRESENCE_META, PresenceState } from "@pixeloffice/shared";
 import { minimapFrame } from "../minimap-view";
 import { Store } from "./state";
+import { stubDialogs } from "./dialog-fixture";
 import { mountMinimap, type MinimapHandle } from "./minimap";
 
 let frames: Map<number, FrameRequestCallback>;
@@ -66,16 +67,54 @@ function mount() {
   const team = document.createElement("div");
   team.className = "hud-sidebar collapsed";
   parent.append(team);
-  const onLocate = vi.fn(), isNpcHidden = vi.fn(() => false);
-  const handle=mountMinimap(parent,store,{onLocate,isNpcHidden});
+  const onLocate = vi.fn(), isNpcHidden = vi.fn(() => false), onPlacesOpenChange = vi.fn();
+  const handle=mountMinimap(parent,store,{onLocate,isNpcHidden,onPlacesOpenChange});
   store.subscribe(handle.render);
   handles.push(handle);
   return {
-    handle, store, parent, team, onLocate, isNpcHidden, floor: f,
+    handle, store, parent, team, onLocate, isNpcHidden, onPlacesOpenChange, floor: f,
     canvas: parent.querySelector("canvas")!,
     toggle: parent.querySelector<HTMLButtonElement>(".minimap-toggle")!,
   };
 }
+
+it("paints a local highlight below the current markers and retires it on a floor replacement", () => {
+  viewport(1440, 900);
+  const { store, floor, parent, canvas, onLocate, onPlacesOpenChange } = mount();
+  const places = parent.querySelector<HTMLButtonElement>(".minimap-places")!;
+  expect(places.hidden).toBe(true);
+  store.invalidateFloor(buildDefaultBuilding());
+  store.acceptFloor(floor);
+  expect(places.hidden).toBe(false);
+  const ctx = canvas.getContext("2d")!;
+  ctx.strokeRect = vi.fn();
+  ctx.arc = vi.fn();
+  const append = parent.append.bind(parent);
+  vi.spyOn(parent, "append").mockImplementation((...nodes) => {
+    append(...nodes);
+    stubDialogs(parent);
+  });
+  places.click();
+  const dialog = parent.querySelector("dialog")!;
+  const choice = Array.from(dialog.querySelectorAll<HTMLButtonElement>("#places-list button"))[0];
+  choice.click();
+  dialog.querySelector<HTMLButtonElement>(".places-show")!.click();
+  flush();
+  expect(onPlacesOpenChange.mock.calls).toEqual([[true], [false]]);
+  expect(canvas.getAttribute("aria-label")).toContain(choice.textContent);
+  expect(ctx.strokeRect).toHaveBeenCalledOnce();
+  expect(vi.mocked(ctx.strokeRect).mock.invocationCallOrder[0]).toBeLessThan(vi.mocked(ctx.arc).mock.invocationCallOrder[0]);
+  expect(onLocate).not.toHaveBeenCalled();
+  expect(localStorage.getItem(key)).toBeNull();
+  places.click();
+  store.acceptFloor({ ...floor });
+  flush();
+  expect(parent.querySelector("dialog")).toBeNull();
+  expect(places.hasAttribute("data-highlight")).toBe(false);
+  expect(ctx.strokeRect).toHaveBeenCalledOnce();
+  expect(onPlacesOpenChange.mock.calls).toEqual([[true], [false], [true], [false]]);
+  expect(canvas.getAttribute("aria-label")).not.toContain(choice.textContent);
+});
 
 it("fills both runs as a single path bounded by their exact projected tiles", () => {
   viewport(390, 320);

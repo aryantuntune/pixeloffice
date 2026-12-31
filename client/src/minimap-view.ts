@@ -28,6 +28,7 @@ export interface MinimapFrame {
   pixelsWide: number;
   pixelsHigh: number;
   beside: boolean;
+  showPlaces: boolean;
   sidebarBottom: number;
 }
 
@@ -35,8 +36,14 @@ export function minimapFrame(
   floor: Pick<OfficeMap, "width" | "height">,
   viewport: { width: number; height: number; dpr: number; top: number },
   folded = false,
+  withPlaces = false,
 ): MinimapFrame {
-  const available = viewport.height - viewport.top - BOTTOM - GAP - HEAD;
+  // Keep the original collapse control and picture when the two 44px
+  // targets cannot fit above the existing dock and launchers.
+  const space = viewport.height - viewport.top - BOTTOM - GAP;
+  const showPlaces = withPlaces && !folded && space >= MIN_OPEN_MAP_HEIGHT + 12;
+  const head = showPlaces ? HEAD + 12 : HEAD;
+  const available = space - head;
   // Short desktop windows put the map next to Team. On phones Team is
   // a drawer and replaces the minimap while the drawer is open.
   const drawer = compactOffice(viewport.width, viewport.height);
@@ -52,12 +59,12 @@ export function minimapFrame(
   const scale = Math.min((width - 2 * MARGIN) / floor.width, (height - 2 * MARGIN) / floor.height);
   const dpr = Math.max(1, Math.min(3, viewport.dpr || 1));
   return {
-    width, height, scale, beside,
+    width, height, scale, beside, showPlaces,
     left: (width - floor.width * scale) / 2,
     top: (height - floor.height * scale) / 2,
     pixelsWide: Math.round(width * dpr),
     pixelsHigh: Math.round(height * dpr),
-    sidebarBottom: BOTTOM + GAP + (beside || drawer ? 0 : HEAD + (folded ? 0 : height)),
+    sidebarBottom: BOTTOM + GAP + (beside || drawer ? 0 : head + (folded ? 0 : height)),
   };
 }
 

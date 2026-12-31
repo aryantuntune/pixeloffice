@@ -1,8 +1,10 @@
 import { PRESENCE_META, type AreaType } from "@pixeloffice/shared";
 import { onFloor, type DisplayFloor } from "../floor-display";
+import { MapPlaces } from "../map-places";
 import { markers, minimapCollapsed, minimapFrame, minimapPreference, minimapWall, nearestMarker, type Marker, type MinimapFrame } from "../minimap-view";
 import type { Store } from "./state";
 import { hudRows } from "./hud-rows";
+import { openPlaces } from "./places";
 import { retainLeaveFocus } from "./team-focus";
 
 const COLLAPSE_KEY = "pixeloffice.minimap.collapsed";
@@ -22,6 +24,7 @@ const PEER_RIM = 1.2;
 export interface MinimapCallbacks {
   /** Pan the camera to a player (never moves the avatar). */
   onLocate(sessionId: string): void;
+  onPlacesOpenChange?(open: boolean): void;
   /** Live "hide NPCs" toggle — when true, NPC dots are omitted. */
   isNpcHidden(): boolean;
 }
@@ -60,15 +63,25 @@ export function mountMinimap(parent: HTMLElement, store: Store, cb: MinimapCallb
   title.textContent = "Map";
   const caret = document.createElement("span");
   toggle.append(title, caret);
+  const controls = document.createElement("div");
+  controls.className = "minimap-controls";
+  const placesButton = document.createElement("button");
+  placesButton.type = "button";
+  placesButton.className = "minimap-places";
+  placesButton.setAttribute("aria-haspopup", "dialog");
+  placesButton.textContent = "Places";
+  placesButton.hidden = true;
+  controls.append(toggle, placesButton);
 
   const canvas = document.createElement("canvas");
   canvas.className = "minimap-canvas";
   canvas.setAttribute("role", "img");
-  canvas.setAttribute("aria-label", "Current floor. Use Team to locate someone with the keyboard.");
+  const description = "Current floor. Use Team to locate someone with the keyboard.";
+  canvas.setAttribute("aria-label", description);
   const ctx = canvas.getContext("2d");
   const background = document.createElement("canvas");
   const base = background.getContext("2d");
-  wrap.append(toggle, canvas);
+  wrap.append(controls, canvas);
   hudRows(parent).append(wrap);
 
   let preference = readCollapsed();
@@ -81,8 +94,37 @@ export function mountMinimap(parent: HTMLElement, store: Store, cb: MinimapCallb
   let pending: number | undefined;
   let measure = false;
   let disposed = false;
+  const places = new MapPlaces();
+  let closePlaces: (() => void) | undefined;
   const team = parent.querySelector<HTMLElement>(".hud-sidebar");
   const topBar = parent.querySelector<HTMLElement>(".hud-topbar");
+
+  function updateHighlight() {
+    const place = places.highlight;
+    const label = place ? "Highlighted on map · " + place.name + " · " + places.floorName : "";
+    placesButton.toggleAttribute("data-highlight", !!place);
+    placesButton.textContent = place ? "Places ✓" : "Places";
+    placesButton.setAttribute("aria-label", place ? "Places. " + label : "Places");
+    placesButton.title = label;
+    canvas.setAttribute("aria-label", place ? label + ". " + description : description);
+    schedule();
+  }
+
+  placesButton.onclick = () => {
+    if (disposed || covered() || placesButton.hidden || closePlaces || !places.floorName ||
+        placesButton.closest("[inert]") || !placesButton.isConnected ||
+        placesButton.checkVisibility?.({ checkVisibilityCSS: true }) === false) return;
+    closePlaces = openPlaces({
+      parent, places, changed: updateHighlight,
+      closed() {
+        closePlaces = undefined;
+        cb.onPlacesOpenChange?.(false);
+        if (!disposed && !covered() && !placesButton.hidden && !placesButton.closest("[inert]") &&
+            document.activeElement === document.body) placesButton.focus({ preventScroll: true });
+      },
+    });
+    cb.onPlacesOpenChange?.(true);
+  };
 
   function drawMap(c: CanvasRenderingContext2D, floor: DisplayFloor, box: MinimapFrame): void {
     const { left, top, width, height, scale } = box;
@@ -122,7 +164,7 @@ export function mountMinimap(parent: HTMLElement, store: Store, cb: MinimapCallb
     const visible = usable && !collapsed && !!current && !!ctx && !!base;
     const next = minimapFrame(current ?? { width: 1, height: 1 }, {
       width: rootWidth, height: rootHeight, dpr: window.devicePixelRatio, top,
-    }, !visible);
+    }, !visible, !!places.floorName);
     frame = next;
     parent.style.setProperty("--team-top", top + "px");
     parent.style.setProperty("--team-bottom", next.sidebarBottom + "px");
@@ -130,6 +172,8 @@ export function mountMinimap(parent: HTMLElement, store: Store, cb: MinimapCallb
     wrap.classList.toggle("collapsed", !visible);
     wrap.style.width = next.width + 2 + "px";
     canvas.hidden = !visible;
+    placesButton.hidden = !next.showPlaces;
+    if (!next.showPlaces) closePlaces?.();
     toggle.setAttribute("aria-expanded", String(visible));
     toggle.setAttribute("aria-label", collapsed ? "Expand minimap" : compact ? "Collapse minimap (walking paused while expanded)" : "Collapse minimap");
     title.textContent = visible && compact ? "Map · walking paused" : "Map";
@@ -157,6 +201,19 @@ export function mountMinimap(parent: HTMLElement, store: Store, cb: MinimapCallb
     ctx.drawImage(background, 0, 0, frame.width, frame.height);
     const hits = markers(current, frame, state.players.values(), state.selfId, cb.isNpcHidden());
     ctx.save();
+    if (places.highlight) {
+      const { left, top, scale } = frame;
+      ctx.fillStyle = "rgba(255, 225, 140, .35)";
+      ctx.strokeStyle = "#fff6d2";
+      ctx.lineWidth = 1.5;
+      ctx.setLineDash([3, 2]);
+      for (const { x, y, w, h } of places.highlight.areas) {
+        const dx = left + x * scale, dy = top + y * scale;
+        ctx.fillRect(dx, dy, w * scale, h * scale);
+        ctx.strokeRect(dx, dy, w * scale, h * scale);
+      }
+      ctx.setLineDash([]);
+    }
     for (const dot of hits) {
       ctx.globalAlpha = dot.npc ? 0.5 : 1;
       ctx.beginPath();
@@ -202,13 +259,19 @@ export function mountMinimap(parent: HTMLElement, store: Store, cb: MinimapCallb
 
   function render(): void {
     if (disposed) return;
-    const floor = store.get().floor;
-    if (current !== floor || !frame) {
+    const state = store.get();
+    const floor = state.floor;
+    const replaced = places.update(state);
+    if (current !== floor || !frame || replaced) {
       // Even a new layout for the same floor ID retires all old hit targets.
       const restore = !current && floor ? retainLeaveFocus(parent) : undefined;
       invalidate();
       current = floor;
       layout();
+      if (replaced) {
+        closePlaces?.();
+        updateHighlight();
+      }
       restore?.();
     }
     schedule();
@@ -236,6 +299,7 @@ export function mountMinimap(parent: HTMLElement, store: Store, cb: MinimapCallb
   };
 
   function visibilityChanged() {
+    if (covered()) closePlaces?.();
     if (covered() || !painted) schedule();
   }
   const visibility = new MutationObserver(visibilityChanged);
@@ -264,6 +328,7 @@ export function mountMinimap(parent: HTMLElement, store: Store, cb: MinimapCallb
     },
     destroy() {
       disposed = true;
+      closePlaces?.();
       invalidate();
       observer.disconnect();
       visibility.disconnect();
@@ -272,7 +337,7 @@ export function mountMinimap(parent: HTMLElement, store: Store, cb: MinimapCallb
       viewport?.removeEventListener("resize", resize);
       parent.style.removeProperty("--team-top");
       parent.style.removeProperty("--team-bottom");
-      canvas.onclick = toggle.onclick = null;
+      canvas.onclick = toggle.onclick = placesButton.onclick = null;
       wrap.remove();
     },
   };

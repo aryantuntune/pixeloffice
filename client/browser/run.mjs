@@ -8,6 +8,7 @@ import { checkOfficeSymbols } from "./office-symbols.mjs";
 import { checkFloorPicture } from "./picture.mjs";
 import { checkDraftInspection } from "./draft-inspection.mjs";
 import { checkMinimap } from "./minimap.mjs";
+import { checkPlaces } from "./places.mjs";
 import { checkKeyboardReference } from "./keyboard-reference.mjs";
 import { checkMapReadiness } from "./map-readiness.mjs";
 import { chromium, webkit } from "playwright";
@@ -114,6 +115,7 @@ async function run(browser, viewport, check, action) {
       : check === checkFloorPicture ? "picture"
       : check === checkDraftInspection ? "inspect"
       : check === checkMinimap ? "minimap"
+      : check === checkPlaces ? "places"
       : check === checkKeyboardReference ? "keyboard"
       : check === checkMapReadiness ? "map-readiness"
       : check === checkFloorRecovery ? "floor-sync"
@@ -183,6 +185,7 @@ try {
         [checkPopups, "Reaction popups", [[320, 360]]],
         [checkPreview, "Preview caption", [[304, 480], [390, 480]]],
         [checkMinimap, "Minimap recovery", [[1440, 900], [390, 844]]],
+        [checkPlaces, "Map places", [[1440, 900], [1280, 720], [390, 844], [740, 360]]],
         [checkKeyboardReference, "Keyboard controls", [[1440, 900], [1280, 720], [390, 844], [740, 360]]],
         [checkFloorRecovery, "Floor landing retry", [[1440, 900], [390, 844], [740, 360]]],
         [checkMapReadiness, "Map readiness", [[1440, 900], [1280, 720], [390, 844], [740, 360]]],

@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { OfficeInputLocks } from "./input-locks";
 
 describe("office keyboard capture", () => {
-  it.each(["chat", "whiteboard", "game", "puzzle", "profile", "profileCard", "admin", "compactHud", "hudMenu", "desk"] as const)("restores %s when Studio closes first", reason => {
+  it.each(["chat", "whiteboard", "game", "puzzle", "profile", "profileCard", "admin", "compactHud", "hudMenu", "desk", "places"] as const)("restores %s when Studio closes first", reason => {
     const input = { setInputLocked: vi.fn() };
     const locks = new OfficeInputLocks();
     locks.attach(input);
