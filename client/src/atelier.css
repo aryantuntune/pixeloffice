@@ -30,8 +30,35 @@
 .po-nav nav{display:flex;align-items:center;gap:clamp(12px,2vw,32px)}
 .po-nav-link,.po-foot a{font-size:14px;text-decoration:none;color:var(--po-secondary);font-weight:560}
 .po-nav-link:hover,.po-foot a:hover,.po-textlink:hover{text-decoration:underline;text-underline-offset:.28em}
-.po-entry a.po-button{display:inline-flex;gap:20px;align-items:center;justify-content:center;min-height:46px;padding:0 20px;border:1px solid var(--po-evergreen);border-radius:var(--po-control-radius);text-decoration:none;color:var(--po-paper);background:var(--po-evergreen);font-size:15px;font-weight:650}
-.po-entry a.po-button:hover{background:var(--po-deep)}
+.po-entry :is(a,button).po-button{display:inline-flex;gap:20px;align-items:center;justify-content:center;min-height:46px;padding:0 20px;border:1px solid var(--po-evergreen);border-radius:var(--po-control-radius);text-decoration:none;color:var(--po-paper);background:var(--po-evergreen);font-size:15px;font-weight:650}
+.po-entry :is(a,button).po-button:hover{background:var(--po-deep)}
+#public-root.po-load-error {
+  display: grid;
+  place-items: center;
+  min-height: 100dvh;
+  padding: clamp(12px, 4vw, 32px);
+  overflow-wrap: anywhere;
+}
+.po-load-error main {
+  width: min(100%, 460px);
+  padding: clamp(20px, 4vw, 36px);
+  background: var(--po-paper);
+  border: 1px solid var(--po-line);
+  border-radius: 8px;
+}
+.po-load-error h1 {
+  font: normal clamp(25px, 5vw, 36px)/1.15 var(--po-display);
+  letter-spacing: -.04em;
+  margin-block: 24px 10px;
+}
+.po-load-error p { color: var(--po-secondary); margin-bottom: 24px; }
+.po-load-error button { font-family: inherit; cursor: pointer; }
+@media (max-height: 320px) {
+  #public-root.po-load-error { padding: 8px; }
+  .po-load-error main { padding: 12px 16px; }
+  .po-load-error h1 { font-size: 24px; margin-block: 10px 4px; }
+  .po-load-error p { font-size: 14px; margin-bottom: 12px; }
+}
 .po-entry a.po-button-small{min-height:38px;font-size:13px;padding-inline:13px;gap:12px}
 .po-arrow{display:inline-block;width:9px;height:9px;position:relative;border-top:1.5px solid currentColor;border-right:1.5px solid currentColor}
 .po-arrow::after{content:"";position:absolute;top:2.5px;right:-1px;width:11px;height:1.5px;background:currentColor;transform:rotate(-45deg)}

@@ -5,8 +5,8 @@ import { HrSignIn } from "../hr/credentials";
 import { serverHttpBase } from "../net/http-base";
 import { SignIn, type ExitReason, type JoinSubmission, type SignInScreen } from "../auth/sign-in";
 import { signInSource } from "../auth/sign-in-source";
-import { loginReturn, tabSession, type TabSession } from "../auth/tab-session";
-import { studioLoginReturn, studioSignInUrl } from "../auth/studio-return";
+import { tabSession, type LoginReturn, type TabSession } from "../auth/tab-session";
+import { studioSignInUrl } from "../auth/studio-return";
 import { loadPreferences, persistLoginProfile } from "../auth/guest-preferences";
 
 export type { JoinSubmission };
@@ -27,7 +27,7 @@ export interface LoginOptions {
   onSubmit(opts: JoinSubmission, verifiedHrSession?: true): void;
 }
 
-export function createLogin(opts: LoginOptions): LoginHandle {
+export function createLogin(opts: LoginOptions, returned?: LoginReturn): LoginHandle {
   const saved = loadPreferences();
   let selectedAvatar = saved.avatarId;
   const base = serverHttpBase();
@@ -446,8 +446,7 @@ export function createLogin(opts: LoginOptions): LoginHandle {
     flow.restore();
   });
 
-  const strip = () => history.replaceState(null, "", location.pathname + location.search);
-  flow.open(standalone ? studioLoginReturn(location.hash, strip, session) : loginReturn(location.hash, strip));
+  flow.open(returned);
   return {
     setJoinDelay(reload) {
       const view = current;

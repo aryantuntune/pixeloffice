@@ -2,6 +2,7 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { C2S, PresenceState, S2C, type PlayerSnapshot, type WelcomePayload } from "@pixeloffice/shared";
 import type { CreateGameOptions } from "./game";
+import { currentEntryReturn } from "./auth/route-return";
 
 // Run the real office composition across several welcomes without opening a
 // socket, touching a provider or requiring a GPU in the test environment.
@@ -92,9 +93,13 @@ it("keeps one live bot choice across the game, Team, map, profile, admin and rep
     if (name === key) throw new DOMException("Full", "QuotaExceededError");
     save.call(this, name, value);
   });
-  const { bootOffice } = await import("./main");
-  bootOffice();
+  const { bootSignIn } = await import("./office-entry");
+  const unavailable = vi.fn();
+  bootSignIn(currentEntryReturn("app"), unavailable);
+  expect(current).toBeUndefined();
   signIn();
+  await vi.waitFor(() => expect(current).toBeDefined());
+  expect(unavailable).not.toHaveBeenCalled();
   await welcome("First", true);
   const input = Array.from(document.querySelectorAll<HTMLInputElement>(".settings-toggle input"))
     .find(el => el.closest("label")!.textContent === "Hide office bots")!;
