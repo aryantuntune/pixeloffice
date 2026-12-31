@@ -69,10 +69,10 @@
   max-height: 100%;
   overflow: auto;
   text-align: center;
-  color: var(--secondary);
+  color: var(--ink);
   line-height: 1.4;
 }
-.ms-review-unavailable b { color: var(--ink); font-weight: 600; }
+.ms-review-unavailable b { font-weight: 600; }
 .ms-shell .ms-review canvas {
   position: static;
   display: block;
