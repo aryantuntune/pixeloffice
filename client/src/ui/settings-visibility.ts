@@ -14,7 +14,9 @@ function measureSetting(menu: HTMLElement) {
 
   const { top, bottom, rect, ring } = control;
   const popups = target.closest(".settings-popups");
-  const status = popups?.querySelector("#popup-status");
+  const status = target.matches(".settings-retry")
+    ? target.closest(".settings-floor")?.querySelector("#floor-sync-status")
+    : popups?.querySelector("#popup-status");
   const label = target.closest("label") ?? (target === status ? popups?.querySelector("label") : null);
   let first = rect.top - ring, last = rect.bottom + ring;
   for (const part of [label, status]) {
@@ -60,7 +62,7 @@ export function watchSettingsVisibility(menu: HTMLElement): () => void {
   };
   const resize = new view.ResizeObserver(schedule);
   resize.observe(menu);
-  menu.querySelectorAll(":scope > *, #popup-status").forEach(part => resize.observe(part));
+  menu.querySelectorAll(":scope > *, #popup-status, #floor-sync-status").forEach(part => resize.observe(part));
   menu.addEventListener("focusin", onFocus);
   view.addEventListener("resize", schedule);
   view.visualViewport?.addEventListener("resize", schedule);

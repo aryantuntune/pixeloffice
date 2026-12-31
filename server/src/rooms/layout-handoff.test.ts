@@ -624,6 +624,33 @@ describe("publication with real office rooms", () => {
     expect(room["activeEventsOnFloor"](main.id, Date.now())).toEqual([]);
   });
 
+  it("retires a blocked landing on publication without forgetting the reading", async () => {
+    const room = create();
+    const { client, send, snap } = await join(room, "sync");
+    const sync = new SessionFloorSync(true, new DefaultSsidFloorResolver(""), () => Date.now());
+    vi.spyOn(container.floorSync, "open").mockImplementation(sync.open.bind(sync));
+    const land = vi.spyOn(container.arrivals, "land").mockReturnValueOnce(null);
+    const check = () => {
+      send.mockClear();
+      room["handleSetLocationSync"](client, { enabled: true, consentId: 1 });
+      const ticket = send.mock.calls.find(([t]) => t === S2C.FLOOR_SYNC_CODE)![1].networkTicket;
+      expect(sync.claim(ticket, snap.userId)!({ place: "OFFICE", floorId: plan.floors[0].id })).toBe(true);
+      return send.mock.calls.filter(([t]) => t === S2C.FLOOR_SYNC_CODE).at(-1)![1];
+    };
+    const { retryLanding } = check();
+    expect(retryLanding).toBeGreaterThan(0);
+    send.mockClear();
+    plan.name = "Updated";
+    await layouts.publish(await draft());
+    const notice = send.mock.calls.find(([t]) => t === S2C.FLOOR_SYNC_CODE)![1];
+    expect(notice.status).toBe("detected");
+    expect(notice).not.toHaveProperty("retryLanding");
+    room["handleSetLocationSync"](client, { enabled: true, consentId: 1, retryLanding });
+    expect(check()).not.toHaveProperty("retryLanding");
+    expect(land).toHaveBeenCalledTimes(1);
+    expect(snap).toMatchObject({ place: "OFFICE", floorId: "floor-2" });
+  });
+
   it("keeps a delayed network report from moving anyone, including after rollback", async () => {
     const room = create();
     const { client, send, snap } = await join(room, "sync");
