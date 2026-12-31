@@ -121,12 +121,11 @@ const tests = {
     const missing:Sprite=()=>null;
     const partial:Sprite=key=>key==="furn:plant"?null:art.texture(key);
     for(const sprite of [missing,partial]){
-      const a=canvas(), b=canvas(), q=change(l,floor([49,34]));drawComparison(a,q,"live",sprite);drawComparison(b,q,"draft",sprite);
+      const a=canvas(), b=canvas(), q=change(l,floor([49,34]));
+      assert(!drawComparison(a,q,"live",sprite) && !drawComparison(b,q,"draft",sprite),"incomplete comparison");
       const direct=canvas(); const complete=renderFloor(direct,l,sprite,t*l.width);
       assert(!complete,"missing picture should remain incomplete");
-      if(strict) assert(difference(pixels(a,0,0,l.width*t,l.height*t),pixels(direct))===0,"partial/unavailable image behavior changed");
-      if(sprite===missing) assert(!pixels(a).some(v=>v!==0),"unavailable image gained fabricated pixels");
-      if(strict) assert(difference(pixels(a,0,0,l.width*t,l.height*t),pixels(b,0,0,l.width*t,l.height*t))===0,"unequal partial common images");
+      assert(!pixels(a).some(v=>v!==0) && !pixels(b).some(v=>v!==0),"partial image reached the comparison");
       a.width=b.width=direct.width=0;
     }
     return { observations, unchangedPlanDefault:[standalone.width,standalone.height], DPR:devicePixelRatio };
