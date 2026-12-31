@@ -22,7 +22,7 @@ import { openFloors } from "../src/studio/floor-dialog";
 import { blankOffice } from "../src/studio/floor-edits";
 import { withCollision } from "../src/studio/document";
 import { openFurniture } from "../src/studio/furniture-dialog";
-import { studioFixture } from "./studio.fixture";
+import { inspectionFixture, studioFixture } from "./studio.fixture";
 import { directoryFixture } from "./directory.fixture";
 import { playbackFixture } from "./playback.fixture";
 import { mountGameOverlay } from "../src/ui/games";
@@ -443,6 +443,10 @@ function pool(): ActiveGame {
 function floorPicture() {
   const plan = blankOffice("picture", "Workshop", { name: "Ground", width: 20, height: 12 });
   plan.floors[0].furniture.push({ kind: "rug", x: 2, y: 2, w: 1, h: 1, solid: false });
+  if (location.hash === "#inspect") {
+    const saved = serializeBuilding(buildDefaultBuilding());
+    return inspectionFixture(plan, { ...saved, id: "riverside", name: "Riverside" });
+  }
   return studioFixture(plan);
 }
 
@@ -676,7 +680,7 @@ const result = location.hash === "#pool" ? showGame(pool())
   : location.hash === "#preview" ? previewCaption()
   : location.hash === "#directory" ? directoryFixture()
   : location.hash === "#mixed-video" ? mixedVideoGroup()
-  : location.hash === "#picture" ? floorPicture()
+  : ["#picture", "#inspect"].includes(location.hash) ? floorPicture()
   : location.hash === "#ringing" ? callDock(true)
   : location.hash === "#pong" ? showGame(pong())
   : location.hash === "#popups" ? popups()

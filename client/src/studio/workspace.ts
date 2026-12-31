@@ -936,6 +936,7 @@ export function mountWorkspace(parent: HTMLElement, options: MapStudioOptions): 
     cancelGesture();
     setMode("select");
     const opened = openDrafts(modal, storage, drafts, publisher, {
+      texture,
       exportCopy,
       published: note => message(note),
       accept(next, note) {
