@@ -23,6 +23,7 @@ import { checkMeetingRefresh } from "./meeting-refresh.mjs";
 import { checkJoinedEvents } from "./joined-events.mjs";
 import { checkFurniture, checkFurnitureLayers } from "./furniture.mjs";
 import { checkDirectory } from "./directory.mjs";
+import { checkRoomSample } from "./room-sample.mjs";
 import {
   checkCallBounds, checkCallDock, checkCompactOffice, checkFloor, checkGameCalls, checkInvitationChange,
   checkMixedVideo, checkPausedChat, checkPong, checkPool, checkPopups, checkPreview, checkShortOffice, checkTicTacToe,
@@ -121,6 +122,7 @@ async function run(browser, viewport, check, action) {
       : check === checkRinging ? "ringing"
       : check === checkPlayback ? (browser.browserType() === chromium ? "playback-native" : "playback-controlled")
       : check === checkProfileFocus ? "profile"
+      : check === checkRoomSample ? "picture"
       : check === checkPong ? "pong"
       : check === checkDirectory ? "directory"
       : check === checkPopups ? "popups"
@@ -166,6 +168,7 @@ try {
         [checkJoinedEvents, "Leave after changing floors", [[390, 844], [740, 360], [1280, 720]]],
         [checkFloor, "Add floor", [[1440, 900], [390, 844]]],
         [checkFloor, "New office", [[1440, 900], [390, 844]]],
+        [checkRoomSample, "Add room sample", [[1440, 900], [390, 844], [740, 360]]],
         [checkFurnitureLayers, "Furniture layers", [[1440, 900], [390, 844]]],
         [checkFurniture, "Furniture library", [[320, 640], [390, 844], [568, 320], [640, 360],
           [840, 540], [841, 540], [1280, 720], [1440, 900]]],
