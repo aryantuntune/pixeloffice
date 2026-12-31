@@ -101,7 +101,7 @@ export interface OnboardingHandle {
   destroy(): void;
 }
 
-export function mountOnboarding(parent: HTMLElement): OnboardingHandle {
+export function mountOnboarding(parent: HTMLElement, mapReady: () => boolean = () => true): OnboardingHandle {
   const overlay = document.createElement("div");
   overlay.className = "onboard-overlay";
   overlay.hidden = true;
@@ -214,7 +214,8 @@ export function mountOnboarding(parent: HTMLElement): OnboardingHandle {
     const view = intersectRect(region, visualRect());
     const safe = view && safePlayRect(view, occupied, 148, 8);
     const step = STEPS[stepIndex];
-    const hidden = parent.classList.contains("hud-hidden") || parent.classList.contains("chat-paused");
+    // The first step must leave recovery reachable while the canvas is absent.
+    const hidden = !mapReady() || parent.classList.contains("hud-hidden") || parent.classList.contains("chat-paused");
     if (hidden || !view || !safe || rectWidth(safe) < 170 || rectHeight(safe) < 98) {
       // A pause is not a Skip. Capture the owner before hiding it.
       if (!overlay.hidden && overlay.contains(doc.activeElement)) pauseFocus();
