@@ -4,10 +4,11 @@ import { buildDefaultBuilding, type BuildingJSON, type Floor, type StudioActive 
 import { compareLayouts } from "./comparison";
 import { StudioDocument } from "./document";
 import { openComparison, renderComparison } from "./comparison-dialog";
+import { drawComparison } from "./comparison-picture";
 
 // Geometry and highlighting are checked with the real changedTiles in
 // comparison.test.ts. JSDOM exercises real DOM/text/pagination, not pixels.
-vi.mock("./comparison-picture", () => ({ drawComparison: vi.fn() }));
+vi.mock("./comparison-picture", () => ({ drawComparison: vi.fn(() => true) }));
 
 function office(): BuildingJSON {
   const f: Floor = {
@@ -128,6 +129,47 @@ describe("Compare with live refresh", () => {
     close.click();
   });
 
+  it("keeps the other picture and text when one side fails, then recovers on explicit refresh", async () => {
+    const { dialog, live, draft, queue, inspect, ready, refresh } = setup();
+    const paint = vi.mocked(drawComparison);
+    paint.mockReturnValueOnce(false);
+    queue[0].read(live);
+    await ready();
+    const side = (name: string) => dialog.querySelector('[data-side="' + name + '"]')!;
+    const unavailable = () => dialog.querySelectorAll(".ms-review-unavailable");
+    const selected = () => dialog.querySelector("select")!.value;
+    const fields = () => dialog.querySelector(".ms-review-fields")!.textContent;
+    const changes = fields();
+    expect(changes).toContain("Workshop");
+    expect(side("live").textContent).toContain("Floor picture unavailable");
+    expect(side("live").querySelector("canvas")).toBeNull();
+    expect(side("live").querySelector(".ms-review-caption")?.textContent).toContain("Live");
+    const drawn = side("draft").querySelector("canvas")!;
+    expect(drawn.getAttribute("aria-label")).toBe("Draft floor plan for Workshop");
+    expect(unavailable()).toHaveLength(1);
+    expect(selected()).toBe(draft.floors[0].id);
+    expect(queue).toHaveLength(1);
+    refresh.focus();
+    paint.mockReturnValueOnce(false).mockReturnValueOnce(false);
+    refresh.click();
+    expect(drawn.width).toBe(0);
+    queue[1].read(live);
+    await ready();
+    expect(unavailable()).toHaveLength(2);
+    expect(fields()).toBe(changes);
+    expect(dialog.querySelector("canvas")).toBeNull();
+    expect(document.activeElement).toBe(refresh);
+    refresh.click();
+    queue[2].read(live);
+    await ready();
+    expect(unavailable()).toHaveLength(0);
+    expect(dialog.querySelectorAll("canvas")).toHaveLength(2);
+    expect(fields()).toBe(changes);
+    expect(selected()).toBe(draft.floors[0].id);
+    expect(document.activeElement).toBe(refresh);
+    expect(inspect).not.toHaveBeenCalled();
+  });
+
   it("keeps the selected floor on refresh and shows it in the plan only on request", async () => {
     const { draft, live, dialog, inspect, queue, ready, refresh } = setup();
     queue[0].read(live);
@@ -186,6 +228,31 @@ describe("Compare with live refresh", () => {
     expect(replacement.dialog.textContent).toContain("Live revision 2");
     replacement.close.click();
   });
+});
+
+it("keeps added, removed and identical floors distinct from a missing picture", () => {
+  const live = office(), draft = office();
+  draft.floors[0].id = draft.entryFloorId = "new";
+  const parent = document.createElement("div");
+  const inspect = vi.fn();
+  const draw = (next: BuildingJSON) => {
+    renderComparison(parent, compareLayouts(live, next), "ground", () => null, inspect);
+  };
+  vi.mocked(drawComparison).mockReturnValueOnce(false);
+  draw(draft);
+  expect(parent.textContent).toContain("Floor removed");
+  expect(parent.querySelector(".ms-review-unavailable")?.closest(".ms-review-card")?.getAttribute("data-side")).toBe("live");
+  expect(parent.querySelector<HTMLButtonElement>(".ms-review-picker button")?.disabled).toBe(true);
+  const selector = parent.querySelector("select")!;
+  selector.value = "new";
+  selector.dispatchEvent(new Event("change"));
+  expect(parent.textContent).toContain("New floor");
+  expect(parent.querySelector(".ms-review-unavailable")).toBeNull();
+  expect(parent.querySelector("canvas")?.getAttribute("aria-label")).toBe("Draft floor plan for Ground");
+  draw(live);
+  expect(parent.textContent).toContain("No layout changes");
+  expect(parent.querySelector(".ms-review-unavailable")).toBeNull();
+  expect(inspect).not.toHaveBeenCalled();
 });
 
 describe("retained item order comparison details", () => {

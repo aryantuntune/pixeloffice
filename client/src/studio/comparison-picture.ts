@@ -67,16 +67,24 @@ export function drawComparison(canvas: HTMLCanvasElement, change: FloorChange, s
   const t = Math.min(TILE, Math.floor(768 / Math.max(width, height)));
   canvas.width = width * t;
   canvas.height = height * t;
-  const ctx = canvas.getContext("2d")!;
-  ctx.imageSmoothingEnabled = false;
   const base = document.createElement("canvas");
   try {
     // Rasterize directly at the shared tile size instead of scaling down a
     // differently sized source bitmap when only one floor has grown.
-    renderFloor(base, floor, sprite, t * Math.max(floor.width, floor.height));
+    if (!renderFloor(base, floor, sprite, t * Math.max(floor.width, floor.height))) return false;
+    const ctx = canvas.getContext("2d");
+    if (!ctx || ctx.isContextLost?.()) return false;
+    ctx.imageSmoothingEnabled = false;
     ctx.drawImage(base, 0, 0, floor.width * t, floor.height * t);
-  } finally { base.width = 0; }
-  if (!change.live || !change.draft) return;
-  const { mask } = changedTiles(change, side);
-  paintOutline(ctx, floor, t, side, mask);
+    if (change.live && change.draft) {
+      const { mask } = changedTiles(change, side);
+      paintOutline(ctx, floor, t, side, mask);
+    }
+    return !ctx.isContextLost?.();
+  } catch {
+    // A local drawing failure must not hide the other floor or the text diff.
+    return false;
+  } finally {
+    base.width = 0;
+  }
 }
