@@ -16,7 +16,7 @@ const STEPS: Step[] = [
   {
     name: "walk", anchor: "canvas",
     title: "Move around",
-    body: "Use WASD or the arrow keys to take a step.",
+    body: "Use WASD or the arrow keys. For touch, turn on Walking buttons in Settings.",
   },
   {
     name: "status", anchor: ".hud-status-pill",
@@ -202,7 +202,7 @@ export function mountOnboarding(parent: HTMLElement, mapReady: () => boolean = (
     const controls = [
       ".hud-topbar", ".hud-invitation", ".hud-sidebar", ".settings-wrap", ".settings-pop",
       ".hud-status-menu", ".hud-floor-menu", ".toast-stack", ".follow-chip", ".path-feedback", ".minimap",
-      "#hud-bl-stack", ".hud-chat", ".hud-interact-prompt", ".admin-trigger", ".ms-trigger",
+      "#hud-bl-stack", ".hud-chat", ".walk-pad", ".hud-interact-prompt", ".admin-trigger", ".ms-trigger",
       ".compact-play-warning", ".call-panel", ".call-invitations", ".profile-card",
     ];
     const region = parent.getBoundingClientRect();
@@ -227,7 +227,8 @@ export function mountOnboarding(parent: HTMLElement, mapReady: () => boolean = (
     const { box: button, spot, body } = step.name === "team" ? teamStep(parent, view, step) : {
       box: step.anchor === "canvas" ? undefined : visibleAnchor(parent.querySelector<HTMLElement>(step.anchor), view),
       spot: step.name,
-      body: step.body,
+      body: step.name === "walk" && parent.querySelector(".walk-pad:not([hidden])")
+        ? "Tap an arrow for one step. Hold it to keep walking." : step.body,
     };
     if (overlay.dataset.spot !== spot) overlay.dataset.spot = spot;
     if (bodyEl.textContent !== body) bodyEl.textContent = body;

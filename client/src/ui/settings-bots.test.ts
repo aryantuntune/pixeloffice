@@ -115,10 +115,10 @@ describe("Hide office bots in the current tab", () => {
     });
     const settings = controls();
     settings.applyToGame();
-    expect(settings.values()).toEqual({ zoom: 1.7, reducedMotion: true, hideNpcs: false });
+    expect(settings.values()).toEqual({ zoom: 1.7, reducedMotion: true, hideNpcs: false, walkPad: false });
     const input = checkbox();
     input.click();
-    expect(settings.values()).toEqual({ zoom: 1.7, reducedMotion: true, hideNpcs: true });
+    expect(settings.values()).toEqual({ zoom: 1.7, reducedMotion: true, hideNpcs: true, walkPad: false });
     expect(computeAccessibleDescription(input)).toContain("reload");
     expect(onZoom).toHaveBeenCalledOnce();
     expect(onReducedMotion).toHaveBeenCalledOnce();

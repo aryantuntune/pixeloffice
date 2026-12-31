@@ -80,6 +80,30 @@ describe("temporary framing while locating someone", () => {
     }
   });
 
+  it.each([1, 1.5, 2])("keeps a walk beside pool clear of Team at %sx without recentering every frame", zoom => {
+    const view = camera(zoom);
+    const framing = new FloorFraming();
+    const tile = { x: 46, y: 22 };
+    const panels = [{ x: 1004, y: 64, w: 264, h: 380 }, { x: 1090, y: 454, w: 178, h: 162 }];
+    const follow = () => framing.update(view, 48 * 32, 34 * 32, undefined, panels, tile);
+    for (let i = 0; i < 100; i++) follow();
+    const [left, top, width, height] = view.setBounds.mock.calls.at(-1)!;
+    const x = ((tile.x + 0.5) * 32 - Math.min(left + width - view.displayWidth,
+      Math.max(left, (tile.x + 0.5) * 32 - view.displayWidth / 2))) * zoom;
+    const y = ((tile.y + 0.5) * 32 - Math.min(top + height - view.displayHeight,
+      Math.max(top, (tile.y + 0.5) * 32 - view.displayHeight / 2))) * zoom;
+    expect(x + 11 * zoom < 1004 || y - 24 * zoom > 444 && y + 8 * zoom < 454).toBe(true);
+    expect(view.setBounds).toHaveBeenCalledOnce();
+    expect(view.centerOn).not.toHaveBeenCalled();
+    tile.x = 22;
+    follow();
+    expect(view.setBounds).toHaveBeenLastCalledWith(0, 0, 1536, 1088, false);
+    tile.x = 46;
+    follow();
+    framing.update(view, 1536, 1088, undefined, [], tile);
+    expect(view.setBounds).toHaveBeenLastCalledWith(0, 0, 1536, 1088, false);
+  });
+
   it("reacts to a drawer mid-pan, then restores normal follow and compact framing", () => {
     const view = camera(1.5);
     const framing = new FloorFraming(), target = { x: 2000, y: 48 };

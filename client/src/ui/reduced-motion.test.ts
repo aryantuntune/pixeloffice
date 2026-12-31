@@ -25,7 +25,8 @@ function fixture(initial: boolean, legacy = false) {
       removeEventListener: (name: string, fn: () => void) => { if (name === "change") unsubscribe(fn); },
     },
   };
-  vi.stubGlobal("matchMedia", vi.fn(() => media));
+  vi.stubGlobal("matchMedia", vi.fn((query: string) =>
+    query === "(prefers-reduced-motion: reduce)" ? media : { matches: false }));
   vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
   const hud = document.body.appendChild(document.createElement("div"));
   hud.id = "hud-root";
@@ -119,7 +120,8 @@ it.each([false, true])("keeps explicit %s across system changes and remount", ch
   expect(document.body.classList.contains("reduced-motion")).toBe(false);
   expect(mount().checked).toBe(choice);
   expect(listeners.size).toBe(0);
-  expect(window.matchMedia).toHaveBeenCalledOnce();
+  const queries = vi.mocked(window.matchMedia).mock.calls.filter(([q]) => q === "(prefers-reduced-motion: reduce)");
+  expect(queries).toHaveLength(1);
 });
 
 it.each([false, true])("keeps the current choice when writes fail, reads blocked (%s)", blocked => {
