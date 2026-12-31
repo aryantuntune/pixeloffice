@@ -542,6 +542,27 @@ describe("office controls", () => {
     expect(changes.mock.calls).toEqual([[false], [true], [false]]);
   });
 
+  it("passes the actual invitation and self control to an explicit My desk action", () => {
+    hud.destroy();
+    const open = vi.fn();
+    hud = createHud(parent, store, { ...callbacks, onOpenDesk: open, onEditSelfProfile: vi.fn() });
+    const pill = btn("hud-status-pill");
+    pill.click();
+    const action = btn("hud-status-desk");
+    expect(action.previousElementSibling).toBe(btn("hud-status-edit"));
+    action.focus();
+    action.click();
+    expect(open).toHaveBeenCalledWith(pill, btn("hud-invitation"));
+    expect(btn("hud-status-menu").hidden).toBe(true);
+    expect(callbacks.onSetStatus).not.toHaveBeenCalled();
+    action.click();
+    expect(open).toHaveBeenCalledTimes(1);
+    pill.click();
+    hud.destroy();
+    action.click();
+    expect(open).toHaveBeenCalledTimes(1);
+  });
+
   it("keeps scrolling native, lets focus leave and respects a hidden or retired HUD", async () => {
     const trigger = btn("hud-status-pill");
     trigger.click();
