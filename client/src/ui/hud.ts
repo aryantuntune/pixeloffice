@@ -114,6 +114,7 @@ export interface HudCallbacks {
    * calls. No-op / item hidden if the integrator does not wire it.
    */
   onEditSelfProfile?(opener: HTMLButtonElement): void;
+  onOpenDesk?(opener: HTMLButtonElement, invitation: HTMLElement): void;
   isNpcHidden?(): boolean;
   /**
    * Optional: pan the CAMERA toward the nearest elevator/portal on the current
@@ -234,22 +235,21 @@ export function createHud(parent: HTMLElement, store: Store, cb: HudCallbacks): 
     statusMenu.appendChild(item);
   }
   statusMenu.appendChild(statusNote);
-  // "Edit profile" entry — a discoverable path to the profile editor (the
-  // double-click-your-own-avatar gesture is easy to miss). Only added when the
-  // integrator wires the handler. Visually separated from the status options.
-  if (cb.onEditSelfProfile) {
+  if (cb.onEditSelfProfile || cb.onOpenDesk) {
     const divider = document.createElement("div");
     divider.className = "hud-status-divider";
     statusMenu.appendChild(divider);
-    const editItem = document.createElement("button");
-    editItem.type = "button";
-    editItem.className = "hud-status-item hud-status-edit";
-    editItem.textContent = "Edit profile";
-    editItem.addEventListener("click", () => {
-      statusControl.choose(editItem, () => cb.onEditSelfProfile?.(statusPill));
-    });
-    statusMenu.appendChild(editItem);
   }
+  function selfAction(label: string, className: string, choose: () => void) {
+    const item = document.createElement("button");
+    item.type = "button";
+    item.className = "hud-status-item " + className;
+    item.textContent = label;
+    item.addEventListener("click", () => statusControl.choose(item, choose));
+    statusMenu.appendChild(item);
+  }
+  if (cb.onEditSelfProfile) selfAction("Edit profile", "hud-status-edit", () => cb.onEditSelfProfile?.(statusPill));
+  if (cb.onOpenDesk) selfAction("My desk", "hud-status-desk", () => cb.onOpenDesk?.(statusPill, invitation));
   function fitStatusMenu() {
     if (statusMenu.hidden) return;
     if (!fitCompactMenu(parent,statusWrap,statusMenu,220)) {
@@ -554,7 +554,11 @@ export function createHud(parent: HTMLElement, store: Store, cb: HudCallbacks): 
     const replaceLink = replaceAction || renderedMeeting?.meetLink !== m?.meetLink;
     const meetLink = !dismissed && m?.meetLink;
     const hideDismiss = seatId !== null || dismissed || (!m?.roomName && !meetLink);
-    if (focus === dismissMeetingBtn && request === "dismiss") {
+    const dialogReturn = invitation.closest("dialog")?.querySelector<HTMLElement>("[autofocus]");
+    if (dialogReturn && invitation.contains(focus) &&
+        (replaceAction || (replaceLink && focus === meetLinkAnchor) || (focus === dismissMeetingBtn && hideDismiss))) {
+      dialogReturn.focus({ preventScroll: true });
+    } else if (focus === dismissMeetingBtn && request === "dismiss") {
       // Follow keyboard focus without opening Team or stealing another control's focus.
       (sidebar.hidden || reopenMeeting.hidden ? sidebarToggle : reopenMeeting).focus();
     } else if ((replaceAction && invitation.contains(focus)) || (replaceLink && focus === meetLinkAnchor) ||
