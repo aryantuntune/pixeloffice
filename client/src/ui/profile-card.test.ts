@@ -432,6 +432,35 @@ describe("profile calls", () => {
     expect(send).not.toHaveBeenCalled();
   });
 
+  it("never hands focus to a replacement row or a different player reusing the same session", () => {
+    const team = root.querySelector(".hud-sidebar-toggle");
+    const original = root.querySelector<HTMLElement>(".roster-info-btn")!;
+    profile.open("peer");
+    original.replaceWith(original.cloneNode(true));
+    profile.close();
+    expect(document.activeElement).toBe(team);
+    profile.open("peer");
+    store.upsertPlayer({ ...player("peer"), userId: "replacement" });
+    profile.close();
+    expect(document.activeElement).toBe(team);
+  });
+
+  it("keeps deliberate outside focus and uses the previous visible control when Team is unavailable", () => {
+    const prior = root.appendChild(document.createElement("button"));
+    const elsewhere = root.appendChild(document.createElement("button"));
+    const team = root.querySelector<HTMLElement>(".hud-sidebar-toggle")!;
+    team.hidden = true;
+    root.querySelector<HTMLElement>(".roster-row")!.hidden = true;
+    prior.focus();
+    profile.open("peer");
+    profile.close();
+    expect(document.activeElement).toBe(prior);
+    profile.open("peer");
+    elsewhere.focus();
+    profile.close();
+    expect(document.activeElement).toBe(elsewhere);
+  });
+
   it("wraps reverse Tab from a neutral heading after the focused choice retires", () => {
     shown = { ...shown, current: active("audio") };
     profile.open("peer");

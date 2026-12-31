@@ -14,6 +14,7 @@ import { checkRinging } from "./ringing.mjs";
 import { checkWhiteboardMenu } from "./whiteboard.mjs";
 import { checkPlayback } from "./playback.mjs";
 import { checkProfileFocus } from "./profile-focus.mjs";
+import { checkAvatarProfile } from "./avatar-profile.mjs";
 import { build } from "vite";
 import { checkCompactWords } from "./compact-words.mjs";
 import { checkOfficeUpdates, checkPeerChat } from "./office-updates.mjs";
@@ -59,8 +60,9 @@ const start = performance.now();
 // Only the whiteboard check needs to load the full editor, React and fonts.
 const office = await fixture("fixture.ts", "/");
 const board = await fixture("whiteboard.fixture.ts", "/whiteboard/");
+const avatars = await fixture("avatar.fixture.ts", "/avatars/");
 const server = createServer((req, res) => {
-  const asset = req.method === "GET" && (office.get(req.url) ?? board.get(req.url));
+  const asset = req.method === "GET" && (office.get(req.url) ?? board.get(req.url) ?? avatars.get(req.url));
   if (!asset) return res.writeHead(404).end();
   res.writeHead(200, {
     "Content-Type": asset[0] + "; charset=utf-8",
@@ -72,11 +74,14 @@ await once(server, "listening");
 const origin = "http://127.0.0.1:" + server.address().port;
 
 async function run(browser, viewport, check, action) {
-  const context = await browser.newContext({ viewport, serviceWorkers: "block", reducedMotion: "reduce" });
+  const avatar = check === checkAvatarProfile;
+  const context = await browser.newContext({
+    viewport, serviceWorkers: "block", reducedMotion: "reduce", hasTouch: avatar && viewport.width < 800,
+  });
   try {
     context.setDefaultTimeout(5000);
     const errors = [];
-    const resources = check === checkWhiteboardMenu ? board : office;
+    const resources = check === checkWhiteboardMenu ? board : avatar ? avatars : office;
     const pending = new Set(resources.keys());
     await context.route("**/*", route => {
       const url = new URL(route.request().url());
@@ -85,6 +90,14 @@ async function run(browser, viewport, check, action) {
       return route.abort();
     });
     const page = await context.newPage();
+    if (avatar) {
+      // This isolated scene exercises rendering and input without an audio device.
+      await page.addInitScript(() => {
+        for (const name of ["AudioContext", "webkitAudioContext"]) {
+          Object.defineProperty(window, name, { value: undefined, configurable: true });
+        }
+      });
+    }
     page.on("pageerror", e => errors.push(e.message));
     page.on("requestfailed", r => errors.push("Failed to load " + new URL(r.url()).pathname));
     page.on("response", r => {
@@ -116,7 +129,7 @@ async function run(browser, viewport, check, action) {
       : check === checkPreview ? "preview"
       : check === checkMixedVideo ? "mixed-video"
       : check === checkPool ? "pool" : check === checkTicTacToe ? "tic-tac-toe" : "floors";
-    await page.goto(origin + (check === checkWhiteboardMenu ? "/whiteboard/" : "/#" + fixtureId));
+    await page.goto(origin + (check === checkWhiteboardMenu ? "/whiteboard/" : avatar ? "/avatars/" : "/#" + fixtureId));
     if (pending.size) errors.push("Missing " + [...pending].join(", "));
     if (errors.length) throw Error(errors.join("; "));
     await page.waitForFunction(() => window.result && document.fonts.status === "loaded");
@@ -141,6 +154,7 @@ try {
         [checkWhiteboardMenu, "Whiteboard menu", [[1440, 900]]],
         [checkPlayback, "Playback retry", [[390, 844], [740, 360]]],
         [checkProfileFocus, "Edit profile focus", [[390, 844]]],
+        [checkAvatarProfile, "Avatar profile", [[1440, 900], [1280, 720], [390, 844], [740, 360]]],
         [checkInvitationChange, "Invitation rotation", [[390, 844]]],
         [checkPausedChat, "Paused chat recovery", [[390, 844], [740, 360], [1280, 720]]],
         [checkMeetingRefresh, "Meeting refresh", [[1280, 720], [390, 844]]],
