@@ -3,7 +3,7 @@
 // logic itself (presence/meeting rules live server-side; the game renders; the
 // HUD displays; this file just bridges network <-> game/HUD).
 //
-// Flow: show login -> connect (dev profile or OAuth token) -> on WELCOME boot
+// Flow: sign-in submitted -> connect (dev profile or OAuth token) -> on WELCOME boot
 // the Phaser game + HUD -> translate every S2C message into game-handle / store
 // mutations, and forward explicit user actions as C2S messages. Human agency:
 // nothing here auto-teleports — Join buttons send JOIN_* only on user click.
@@ -69,10 +69,7 @@ import { Store } from "./ui/state";
 import { onFloor } from "./floor-display";
 import { localStep, receivePublication, receiveTeleport } from "./live-floor";
 import { FloorView, fetchBuilding } from "./floor-view";
-import {
-  createLogin,
-  type JoinSubmission,
-} from "./ui/login";
+import type { JoinSubmission, LoginHandle } from "./ui/login";
 import { persistLoginProfile } from "./auth/guest-preferences";
 import { ProfileSaves } from "./auth/profile-saves";
 import { ProfileEditor } from "./ui/profile";
@@ -101,13 +98,10 @@ import { exportFeedback } from "./studio/map-download";
 import { mountCallPanel, type CallPanelHandle } from "./ui/call-panel";
 import { mountWhiteboard, type WhiteboardHandle } from "./ui/whiteboard";
 
-export function bootOffice(): void {
-  document.body.classList.remove("public-route");
-  document.body.classList.add("office-route");
+export function bootOffice(login: LoginHandle, returnedFromCalendarConnect: boolean): (profile: JoinSubmission) => void {
 
 const gameRoot = document.getElementById("game-root")!;
 const hudRoot = document.getElementById("hud-root")!;
-const loginRoot = document.getElementById("login-root")!;
 // Persistent settings and tour controls must not receive keyboard focus
 // behind sign-in or the update screen. Only a fresh welcome releases them.
 hudRoot.inert = true;
@@ -126,23 +120,8 @@ hudRoot.appendChild(bottomLeftStack);
 const toasts = new Toasts(hudRoot, open => inputLocks.set("peerNotice", open));
 const profileSaves = new ProfileSaves(message => toasts.showProfileStatus(message));
 
-// Strip Calendar consent separately from the sign-in return before mounting the card.
-function consumeCalendarFragment(): boolean {
-  const hash = location.hash.startsWith("#") ? location.hash.slice(1) : location.hash;
-  if (!hash) return false;
-  const params = new URLSearchParams(hash);
-  if (params.get("calendar") !== "connected") return false;
-  history.replaceState(null, "", location.pathname + location.search);
-  return true;
-}
-const returnedFromCalendarConnect = consumeCalendarFragment();
 // Guard so a reconnect re-boot does not re-toast the calendar-connected message.
 let calendarToastShown = false;
-
-const login = createLogin({
-  parent: loginRoot,
-  onSubmit: (opts) => void start(opts),
-});
 
 // Live UI handles for the current session. Recreated on each (re)boot so a
 // reconnect (fresh sessionId) starts from the server's authoritative truth.
@@ -957,4 +936,6 @@ function teardown(): void {
   );
   teardownSession();
 }
+
+return profile => { void start(profile); };
 }

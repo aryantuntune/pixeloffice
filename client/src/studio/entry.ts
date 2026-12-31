@@ -1,6 +1,6 @@
 import { createLogin, GREYTHR_STUDIO_GUIDANCE, type JoinSubmission } from "../ui/login";
 import { createMapStudio, type StudioLauncher } from "../ui/map-studio";
-import { tabSession } from "../auth/tab-session";
+import { currentEntryReturn } from "../auth/route-return";
 import { serverHttpBase } from "../net/http-base";
 import { ManagementAccess, verifyManagement, type AccessState } from "./access";
 import { exportFeedback } from "./map-download";
@@ -18,13 +18,13 @@ const messages = {
 
 /** This route intentionally has no game, roster, media, matchmaking or presence
  * controller. A manager uses the same protected editor as the live office. */
-export function bootStudio(): void {
+export function bootStudio(entry = currentEntryReturn("studio")): void {
   document.body.classList.add("studio-route");
   document.title = "Map Studio | Pixel Office";
   const parent = document.getElementById("public-root")!;
   const loginRoot = document.getElementById("login-root")!;
   const base = serverHttpBase();
-  const session = tabSession();
+  const session = entry.session;
   parent.hidden = true;
 
   const card = document.createElement("section");
@@ -185,7 +185,7 @@ export function bootStudio(): void {
     void gate.refresh();
   }
 
-  const login = createLogin({ parent: loginRoot, destination: "studio", session, onSubmit: start });
+  const login = createLogin({ parent: loginRoot, destination: "studio", session, onSubmit: start }, entry.takeLogin());
   window.addEventListener("pagehide", () => {
     retireCopy();
     if (editor?.isOpen) reopen = true;
