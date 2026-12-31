@@ -2,6 +2,8 @@ import {
   DEPARTMENTS, EVENT_AREA, TILE, type AreaType, type BuildingJSON, type Floor, type TilePos,
 } from "@pixeloffice/shared";
 import { paintFurniture } from "../game/furniture-art";
+import { furnitureOrder } from "../game/furniture-plan";
+import { floorTextureForArea, mapMaterials, TEX } from "../game/textures";
 import { dimension, field, row, selectField } from "./form";
 import { element } from "./inspector";
 import type { Item } from "./items";
@@ -9,7 +11,8 @@ import { openPlacementDialog, type PlacementActions } from "./placement-dialog";
 import { DOORS, ROOMS, roomLayout, type RoomKind, type RoomLayout, type RoomOptions } from "./room-presets";
 import { editRoom, RoomPlacement, RoomSpot, spotsFor, suggestRoomName } from "./rooms";
 
-function sampleRoom(canvas: HTMLCanvasElement, layout: RoomLayout, { w, h }: RoomOptions) {
+function sampleRoom(canvas: HTMLCanvasElement, layout: RoomLayout, options: RoomOptions) {
+  const { w, h, kind, department } = options;
   const unit = Math.min(104 / w, 86 / h, TILE);
   canvas.width = Math.ceil(unit * w * 2);
   canvas.height = Math.ceil(unit * h * 2);
@@ -17,9 +20,25 @@ function sampleRoom(canvas: HTMLCanvasElement, layout: RoomLayout, { w, h }: Roo
   canvas.style.height = canvas.height / 2 + "px";
   const c = canvas.getContext("2d");
   if (!c) return;
-  c.scale(2 * unit, 2 * unit);
+  c.imageSmoothingEnabled = false;
+
+  // Repeat one native tile inside the miniature, even for a 128 × 128 room.
+  const scratch = canvas.ownerDocument.createElement("canvas");
+  scratch.width = scratch.height = TILE;
+  const paint = scratch.getContext("2d");
+  const material = floorTextureForArea(ROOMS[kind].type, department);
+  const recipe = mapMaterials.get(TEX.floorVariant(material, 0));
   c.fillStyle = "#c3b397";
-  c.fillRect(0, 0, w, h);
+  if (paint && recipe) {
+    recipe(paint);
+    c.fillStyle = c.createPattern(scratch, "repeat") ?? c.fillStyle;
+  }
+  c.save();
+  c.scale(2 * unit / TILE, 2 * unit / TILE);
+  c.fillRect(0, 0, w * TILE, h * TILE);
+  c.restore();
+
+  c.scale(2 * unit, 2 * unit);
   for (const { x, y } of layout.walls) {
     c.fillStyle = "#53637b";
     c.fillRect(x, y, 1, 1);
@@ -31,12 +50,16 @@ function sampleRoom(canvas: HTMLCanvasElement, layout: RoomLayout, { w, h }: Roo
     c.fillStyle = "#61ffbf";
     c.fillRect(x, y, 1, 1);
   }
-  for (const art of layout.artwork) {
-    c.save();
-    c.translate(art.x, art.y);
-    c.scale(1 / TILE, 1 / TILE);
-    paintFurniture(c, art.kind, art.w, art.h);
-    c.restore();
+  // The sprite painters clear their own frames. Composite each one over
+  // the floor and any supporting furniture, in the same order as Studio.
+  if (paint) {
+    for (const { index } of furnitureOrder(layout.artwork)) {
+      const art = layout.artwork[index];
+      scratch.width = art.w * TILE;
+      scratch.height = art.h * TILE;
+      paintFurniture(paint, art.kind, art.w, art.h);
+      c.drawImage(scratch, art.x, art.y, art.w, art.h);
+    }
   }
   for (const { x, y } of layout.spots) {
     c.fillStyle = "#25232b";
