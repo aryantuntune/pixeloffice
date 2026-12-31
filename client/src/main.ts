@@ -90,6 +90,7 @@ import { mountMinimap, type MinimapHandle } from "./ui/minimap";
 import { mountSettings, type SettingsHandle } from "./ui/settings";
 import { mountOnboarding, type OnboardingHandle } from "./ui/onboarding";
 import { OfficeInputLocks } from "./input-locks";
+import { preparePeerProfile } from "./peer-profile";
 import { mountCompactViewport } from "./ui/compact-viewport";
 import { mountWalkPad } from "./ui/walk-pad";
 import { mountMapReadiness } from "./ui/map-readiness";
@@ -384,6 +385,9 @@ async function boot(
 
   const ownsHud = () => activeConn === conn && store === localStore &&
     conn.connectionState === "online" && conn.sessionId === welcome.self.sessionId;
+  const openProfile = (sessionId: string) => {
+    if (ownsHud() && game === localGame) profileCard?.open(sessionId);
+  };
   const readiness = mapReadiness = mountMapReadiness(gameRoot, hudRoot, () => void view.show("retry"));
   let renderer: OfficeGameHandle | null = null;
   const view: FloorView = floorView = new FloorView({
@@ -438,6 +442,9 @@ async function boot(
     // is reachable from the HUD status menu's "Edit profile" item (wired below)
     // so it is not solely behind the easy-to-miss double-click gesture.
     onProfileOpen: () => openSelfProfileEditor(),
+    preparePeerProfile: peer => preparePeerProfile(localStore, peer, () =>
+      ownsHud() && !!game && game === localGame && !!profileCard && !inputLocks.locked &&
+      !hudRoot.inert && !hudRoot.classList.contains("hud-hidden"), openProfile),
     onLocateEnd: () => { if (store === localStore) clearFollowChip(); },
   });
   if (store !== localStore || activeConn !== conn || conn.connectionState !== "online" || conn.sessionId !== selfId) {
@@ -531,7 +538,7 @@ async function boot(
     onGameInput: (gameId, input, turnId) => conn.send(C2S.GAME_INPUT, { gameId, input, turnId }),
     onJoinGame: (gameId, mode, turnId) => conn.send(C2S.JOIN_GAME, { gameId, mode, turnId }),
     onLocate: locate,
-    onOpenProfile: sessionId => { if (ownsHud()) profileCard?.open(sessionId); },
+    onOpenProfile: openProfile,
     callSnapshot: calls.snapshot,
     onRoomCall: calls.room,
     onEditSelfProfile: openSelfProfileEditor,

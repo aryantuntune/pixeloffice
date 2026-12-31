@@ -183,6 +183,7 @@ body.office-route #game-root canvas {
 #game-root canvas {
   display: block;
   image-rendering: pixelated;
+  touch-action: manipulation;
 }
 
 /* HUD overlay: transparent to clicks except for its interactive children. */

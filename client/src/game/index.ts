@@ -77,6 +77,8 @@ export interface CreateGameOptions {
   onWhiteboardInteract?(department: string): void;
   /** The local user double-clicked their own avatar (open the profile modal). */
   onProfileOpen?(): void;
+  /** Capture the exact visible teammate and current owner before the native click. */
+  preparePeerProfile?(peer: PlayerSnapshot): (() => void) | undefined;
   onLocateEnd?(): void;
 }
 
@@ -90,6 +92,9 @@ export function createOfficeGame(opts: CreateGameOptions): Promise<OfficeGameHan
       backgroundColor: BG_COLOR_NUM,
       pixelArt: true,
       roundPixels: true,
+      // Native taps need a click. Phaser's touch capture suppresses it, and
+      // enabling both touch and compatibility mouse input doubles self presses.
+      input: { touch: false },
       scale: {
         mode: Phaser.Scale.RESIZE,
         autoCenter: Phaser.Scale.CENTER_BOTH,
@@ -105,6 +110,7 @@ export function createOfficeGame(opts: CreateGameOptions): Promise<OfficeGameHan
       onAreaChange: (areaName: string) => opts.onAreaChange?.(areaName),
       onInteractPrompt: (prompt: string | null, gameId?: string) => opts.onInteractPrompt?.(prompt, gameId),
       onProfileOpen: () => opts.onProfileOpen?.(),
+      preparePeerProfile: opts.preparePeerProfile,
       onLocateEnd: () => opts.onLocateEnd?.(),
     };
 
