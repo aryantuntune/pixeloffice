@@ -4,6 +4,7 @@
 //   • camera zoom slider (1.0–2.0) → game.setZoom
 //   • reduced-motion toggle → body.reduced-motion class (CSS) + game.setReducedMotion
 //   • hide-NPCs toggle → game.setNpcVisibility + filter roster + minimap dots
+//   • walking buttons → optional directions for touch and hybrid devices
 // Local storage is best effort. The mounted controls own this tab's choices
 // across reconnects and apply them on every boot. Desktop popups
 // and floor sync have independent consent controls. A "Show tour" link
@@ -23,6 +24,7 @@ import { watchSettingsVisibility } from "./settings-visibility";
 const ZOOM_KEY = "pixeloffice.settings.zoom.v2";
 const MOTION_KEY = "pixeloffice.settings.reducedMotion";
 const HIDE_NPC_KEY = "pixeloffice.settings.hideNpcs";
+const WALK_PAD_KEY = "pixeloffice.settings.walkPad";
 
 // Slider bounds + default mirror the scene's camera constants.
 const ZOOM_MIN = ZOOM_MIN_CONST;
@@ -33,12 +35,14 @@ export interface SettingsValues {
   zoom: number;
   reducedMotion: boolean;
   hideNpcs: boolean;
+  walkPad: boolean;
 }
 
 export interface SettingsCallbacks extends FloorSyncActions {
   onZoom(zoom: number): void;
   onReducedMotion(on: boolean): void;
   onHideNpcs(hidden: boolean): void;
+  onWalkPad?(visible: boolean): void;
   /** Re-arm + start the onboarding tour ("Show tour" link). */
   onShowTour(launcher?: HTMLButtonElement): void;
 }
@@ -85,6 +89,7 @@ function write(key: string, value: string): boolean {
 
 export function mountSettings(parent: HTMLElement, cb: SettingsCallbacks): SettingsHandle {
   const savedBots = read(HIDE_NPC_KEY);
+  const savedPad = read(WALK_PAD_KEY);
   const saved = read(MOTION_KEY);
   let choice: "0" | "1" | null = saved === "0" || saved === "1" ? saved : null;
   const media = choice === null ? window.matchMedia?.("(prefers-reduced-motion: reduce)") : undefined;
@@ -92,6 +97,7 @@ export function mountSettings(parent: HTMLElement, cb: SettingsCallbacks): Setti
     zoom: clampZoom(Number(read(ZOOM_KEY) ?? ZOOM_DEFAULT)),
     reducedMotion: prefersReducedMotion(choice, media?.matches ?? false),
     hideNpcs: savedBots === "1",
+    walkPad: savedPad === "1" || (savedPad !== "0" && !!window.matchMedia?.("(pointer: coarse)").matches),
   };
   let destroyed = false;
 
@@ -188,6 +194,31 @@ export function mountSettings(parent: HTMLElement, cb: SettingsCallbacks): Setti
   });
   motionField.append(motionText, source, motionInput);
 
+  const walkField = document.createElement("label");
+  walkField.className = "settings-field settings-toggle";
+  const walkText = document.createElement("span");
+  walkText.id = "office-walk-label";
+  walkText.className = "settings-label";
+  walkText.textContent = "Walking buttons";
+  const walkInput = document.createElement("input");
+  walkInput.type = "checkbox";
+  walkInput.setAttribute("aria-labelledby", walkText.id);
+  walkInput.checked = state.walkPad;
+  const walkNote = document.createElement("span");
+  walkNote.className = "settings-motion-source";
+  walkNote.id = "office-walk-storage";
+  walkNote.setAttribute("role", "status");
+  walkInput.setAttribute("aria-describedby", walkNote.id);
+  if (savedPad === undefined) walkNote.textContent = "This tab only";
+  walkInput.addEventListener("change", () => {
+    if (destroyed || !parent.contains(walkInput)) return;
+    state.walkPad = walkInput.checked;
+    const saved = write(WALK_PAD_KEY, state.walkPad ? "1" : "0");
+    walkNote.textContent = saved && savedPad !== undefined ? "" : "This tab only";
+    cb.onWalkPad?.(state.walkPad);
+  });
+  walkField.append(walkText, walkNote, walkInput);
+
   // --- Hide NPCs toggle ---------------------------------------------------
   const npcField = document.createElement("div");
   const npcLabel = document.createElement("label");
@@ -251,7 +282,7 @@ export function mountSettings(parent: HTMLElement, cb: SettingsCallbacks): Setti
   });
   tourRow.appendChild(tourLink);
 
-  pop.append(heading, zoomField, motionField, npcField, floor.root, popups.root, tourRow);
+  pop.append(heading, zoomField, motionField, walkField, npcField, floor.root, popups.root, tourRow);
 
   const wrap = document.createElement("div");
   wrap.className = "settings-wrap";
@@ -366,6 +397,7 @@ export function mountSettings(parent: HTMLElement, cb: SettingsCallbacks): Setti
       cb.onReducedMotion(state.reducedMotion);
       cb.onZoom(state.zoom);
       cb.onHideNpcs(state.hideNpcs);
+      cb.onWalkPad?.(state.walkPad);
     },
     values(): SettingsValues {
       return { ...state };

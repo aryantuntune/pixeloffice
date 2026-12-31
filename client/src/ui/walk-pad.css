@@ -1,0 +1,68 @@
+/* Keep the spaces between the arrows click-through. */
+.walk-pad {
+  position: absolute;
+  left: 12px;
+  pointer-events: none;
+  bottom: var(--office-above-chat);
+  display: grid;
+  grid-template-areas: ". up ." "left down right";
+  gap: var(--walk-gap, 6px);
+  z-index: 19;
+}
+.walk-pad[hidden] { display: none; }
+.walk-pad[data-layout="paused"] { visibility: hidden; }
+.walk-pad[data-layout="row"] { grid-template-areas: "left up down right"; }
+.walk-left { grid-area: left; }
+.walk-up { grid-area: up; }
+.walk-down { grid-area: down; }
+.walk-right { grid-area: right; }
+.walk-pad button {
+  width: var(--walk-size, 50px);
+  height: var(--walk-size, 50px);
+  display: grid;
+  place-content: center;
+  margin: 0;
+  padding: 0;
+  font: 700 0/1 var(--po-font);
+  color: var(--po-deep);
+  background: var(--po-paper);
+  border: 1px solid var(--po-line);
+  border-bottom: 3px solid #afad97;
+  border-radius: 12px;
+  box-shadow: var(--hud-shadow);
+  touch-action: none;
+  cursor: pointer;
+  -webkit-touch-callout: none;
+  user-select: none;
+}
+.walk-pad button::before {
+  content: "";
+  width: 20px;
+  height: 20px;
+  background: currentColor;
+  clip-path: polygon(40% 0,60% 0,60% 10%,70% 10%,70% 20%,80% 20%,80% 30%,90% 30%,90% 40%,100% 40%,100% 60%,70% 60%,70% 50%,60% 50%,60% 100%,40% 100%,40% 50%,30% 50%,30% 60%,0 60%,0 40%,10% 40%,10% 30%,20% 30%,20% 20%,30% 20%,30% 10%,40% 10%);
+}
+.walk-left::before { transform: rotate(-90deg); }
+.walk-right::before { transform: rotate(90deg); }
+.walk-down::before { transform: rotate(180deg); }
+@media (forced-colors: active) {
+  .walk-pad button { font-size: 24px; }
+  .walk-pad button::before { display: none; }
+}
+.walk-pad button:focus-visible {
+  outline: 2px solid var(--po-deep);
+  outline-offset: 1px;
+  box-shadow: 0 0 0 4px var(--po-paper);
+}
+.walk-pad button:is(.is-held, :active) {
+  background: var(--po-evergreen);
+  color: var(--po-paper);
+  border-color: var(--po-deep);
+  border-bottom-width: 1px;
+}
+#hud-root.compact-office .walk-pad { left: 8px; }
+#hud-root.hud-hidden .walk-pad { bottom: 8px; }
+#hud-root:not(.hud-hidden):has(.settings-pop:not([hidden]), .hud-floor-menu:not([hidden]), .hud-status-menu:not([hidden])) .walk-pad,
+#hud-root.compact-office:not(.hud-hidden):has(.hud-sidebar:not(.collapsed), .minimap:not(.collapsed)) .walk-pad {
+  visibility: hidden;
+}

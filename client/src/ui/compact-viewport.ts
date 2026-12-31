@@ -3,6 +3,7 @@ import { fitsOfficeUpdate, minimumUpdateSlot, mountOfficeTools } from "./compact
 import { compactMapPlacement } from "./compact-map-placement";
 import { mountRowScroll } from "./compact-row-scroll";
 import { measureControlReveal } from "./control-visibility";
+import { fitWalkPad } from "./walk-pad-layout";
 
 interface CompactOptions {
   resizeGame(): void;
@@ -26,7 +27,7 @@ const transientPanels = ".toast-stack,.follow-chip,.path-feedback,.onboard-callo
 const protectedUpdates = ".toast-stack:is(.has-announcement, .has-peer)";
 const updateObstacles = ".call-root,.call-invitations,.map-retry";
 const compactPopovers = ".hud-floor-menu,.hud-status-menu,.settings-pop";
-export const stationObstacles = [controls, compactPopovers, transientPanels, ".hud-toggle-btn",
+export const stationObstacles = [controls, compactPopovers, transientPanels, ".hud-toggle-btn", ".walk-pad",
   ".compact-play-warning", ".office-tools-trigger", ".map-retry"].join(",");
 const visibleProperties = ["--office-visible-left", "--office-visible-top", "--office-visible-width", "--office-visible-height"];
 const mapProperties = ["--compact-map-left", "--compact-map-down", "--compact-launcher-down", "--compact-chat-limit"];
@@ -158,22 +159,24 @@ export function mountCompactViewport(hud: HTMLElement, game: HTMLElement, option
     if (destroyed) return;
     const compact = compactOffice(rectWidth(view),rectHeight(view));
     const hidden = hud.classList.contains("hud-hidden");
-    const overlay = compact && !hidden && Array.from(hud.querySelectorAll<HTMLElement>(
-      ".minimap:not(.collapsed),.hud-sidebar:not(.collapsed)," + compactPopovers,
+    const walking = !!hud.querySelector(".walk-pad:not([hidden])");
+    const overlay = (compact || walking) && !hidden && Array.from(hud.querySelectorAll<HTMLElement>(
+      compact ? ".minimap:not(.collapsed),.hud-sidebar:not(.collapsed)," + compactPopovers : compactPopovers,
     )).some(el => !!renderedRect(el));
     // A deliberate visible overlay owns the interaction surface already.
     // Keep the tiny-viewport notice above ordinary controls, but out of an
     // open map, Team drawer or anchored menu. Closing the overlay restores
     // the notice without releasing the separate tight/zero-size lock.
-    if (!compact || !tight) dismissed = false;
-    const hide = !compact || !tight || overlay || dismissed || !!tools?.open;
+    const reserved = compact || walking;
+    if (!reserved || !tight) dismissed = false;
+    const hide = !reserved || !tight || overlay || dismissed || !!tools?.open;
     if (hide && document.activeElement === dismiss) focusEye();
     if (hide) {
       focusRemoval.disconnect();
       warningDeferred = undefined;
     }
     notice.hidden = hide;
-    const desired = !!tools?.open || compact && (rectWidth(view) <= 0 || rectHeight(view) <= 0 || tight || overlay);
+    const desired = !!tools?.open || reserved && (rectWidth(view) <= 0 || rectHeight(view) <= 0 || tight || overlay);
     if (desired !== locked) {
       locked = desired;
       options.onInputLock(locked);
@@ -384,7 +387,7 @@ export function mountCompactViewport(hud: HTMLElement, game: HTMLElement, option
       // or map retry may occupy its top even on a wide display.
       const center = (region.left + region.right) / 2;
       const top = region.top + (parseFloat(hud.style.getPropertyValue("--team-top")) || 64);
-      const occupied = Array.from(hud.querySelectorAll<HTMLElement>(controls))
+      const occupied = Array.from(hud.querySelectorAll<HTMLElement>(controls + ",.walk-pad"))
         .filter(el => !el.closest(".office-tools")).map(renderedRect).filter((r): r is PlayRect => !!r);
       // The dialog temporarily borrows both the stack and the follow label.
       // Refit their desktop positions when it returns them to the HUD.
@@ -418,6 +421,7 @@ export function mountCompactViewport(hud: HTMLElement, game: HTMLElement, option
 
   function positionControls(view: PlayRect, region: PlayRect, phase: "frame" | "resize" = "frame") {
     const hidden = hud.classList.contains("hud-hidden");
+    const pad = hud.querySelector<HTMLElement>(".walk-pad:not([hidden])");
     let dock: PlayRect | null = null;
     const occupied = Array.from(hud.querySelectorAll<HTMLElement>(hidden ? ".hud-toggle-btn, .hud-interact-prompt" : controls))
       .flatMap(el => {
@@ -429,9 +433,22 @@ export function mountCompactViewport(hud: HTMLElement, game: HTMLElement, option
     // A resize observation may see the already capped dock. Recover its
     // ordinary rectangle for the walking decision until the next frame.
     const original = ordinaryDock;
-    const safe = rows.active() ? null : safePlayRect(region, original ? occupied.map(r => r === dock ? original : r) : occupied);
+    const avoid = original ? occupied.map(r => r === dock ? original : r) : occupied;
+    // Measure from the same lower-left anchor after a resize or a pause.
+    // The currently rendered shape must never decide whether it can recover.
+    const fit = pad && !rows.active() ? fitWalkPad(region, avoid, pad.getBoundingClientRect()) : null;
+    if (pad) {
+      const layout = fit?.shape.name ?? "paused";
+      if (pad.dataset.layout !== layout) pad.dataset.layout = layout;
+      if (fit) {
+        property(pad, "--walk-size", fit.shape.size);
+        property(pad, "--walk-gap", fit.shape.gap);
+        occupied.push(fit.box);
+      }
+    }
+    const safe = rows.active() ? null : fit?.play ?? safePlayRect(region, avoid);
     if (phase === "frame") fitUpdates(region, safe, hidden);
-    setTight(!safe || rectWidth(safe) < 128 || rectHeight(safe) < 128);
+    setTight((!!pad && !fit) || !safe || rectWidth(safe) < 128 || rectHeight(safe) < 128);
     lock(view);
     placeWarning(region, occupied, safe, dock, phase === "frame" && !hud.matches(":active"));
     return safe;
@@ -580,8 +597,9 @@ export function mountCompactViewport(hud: HTMLElement, game: HTMLElement, option
     if (destroyed) return;
     const view = visualRect();
     const compact = compactOffice(rectWidth(view),rectHeight(view));
+    const walking = !!hud.querySelector(".walk-pad:not([hidden])");
     hud.classList.toggle("compact-office",compact);
-    if (!compact) {
+    if (!compact && !walking) {
       rows.reset();
       tools?.fitCards(false);
       // An unconditional remove also mutates an unchanged class attribute,
@@ -632,7 +650,7 @@ export function mountCompactViewport(hud: HTMLElement, game: HTMLElement, option
     // Preserve room for the full attendance header and an unobscured play
     // area. An expanded Map may otherwise sit on top of keyboard actions.
     const narrow = rectWidth(region) < 500;
-    tools?.fitCards(rectWidth(region) < 380 || rectHeight(region) <= 500 ||
+    tools?.fitCards(walking || rectWidth(region) < 380 || rectHeight(region) <= 500 ||
       chatTop - top < (narrow ? 400 : 280) || (narrow && !!map));
     const safe = positionControls(view,region);
     if (saved) {
@@ -755,7 +773,7 @@ export function mountCompactViewport(hud: HTMLElement, game: HTMLElement, option
   });
   function observeControls() {
     const obstacles = hud.querySelector(protectedUpdates) ? "," + updateObstacles : "";
-    const elements = controls + "," + compactPopovers + "," + transientPanels + ",.onboard-overlay,.hud-events,.hud-status-pill,.hud-self-place" + obstacles;
+    const elements = controls + "," + compactPopovers + "," + transientPanels + ",.walk-pad,.onboard-overlay,.hud-events,.hud-status-pill,.hud-self-place" + obstacles;
     const current = new Set(Array.from(hud.querySelectorAll<HTMLElement>(elements)));
     for (const el of watched) if (!current.has(el)) {
       resize.unobserve(el);
@@ -776,6 +794,7 @@ export function mountCompactViewport(hud: HTMLElement, game: HTMLElement, option
       // Calls move without resizing. A replacement station can have the same
       // size, but its fitting styles and hidden reserve must not retrigger us.
       const attributes = el.matches(updateObstacles) ? ["class","hidden","style"] : ["class","hidden","data-step"];
+      if (el.matches(".walk-pad")) attributes.push("data-layout");
       mutations.observe(el, { attributes: true, attributeFilter: attributes,
         childList: el.matches(".hud-interact-prompt,.hud-status-pill,.hud-self-place") });
     }
