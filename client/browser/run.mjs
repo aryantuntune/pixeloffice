@@ -8,6 +8,7 @@ import { checkOfficeSymbols } from "./office-symbols.mjs";
 import { checkFloorPicture } from "./picture.mjs";
 import { checkDraftInspection } from "./draft-inspection.mjs";
 import { checkMinimap } from "./minimap.mjs";
+import { checkMapReadiness } from "./map-readiness.mjs";
 import { chromium, webkit } from "playwright";
 import { checkRinging } from "./ringing.mjs";
 import { checkWhiteboardMenu } from "./whiteboard.mjs";
@@ -97,6 +98,7 @@ async function run(browser, viewport, check, action) {
       : check === checkFloorPicture ? "picture"
       : check === checkDraftInspection ? "inspect"
       : check === checkMinimap ? "minimap"
+      : check === checkMapReadiness ? "map-readiness"
       : check === checkOfficeUpdates ? "updates"
       : check === checkPeerChat ? "peer-chat"
       : [checkCompactOffice, checkShortOffice, checkInvitationChange, checkCompactWords, checkMeetingRefresh].includes(check) ? "compact"
@@ -158,6 +160,7 @@ try {
         [checkPopups, "Reaction popups", [[320, 360]]],
         [checkPreview, "Preview caption", [[304, 480], [390, 480]]],
         [checkMinimap, "Minimap recovery", [[1440, 900], [390, 844]]],
+        [checkMapReadiness, "Map readiness", [[1440, 900], [1280, 720], [390, 844], [740, 360]]],
         [checkOfficeUpdates, "Office announcement scroll", [[1440, 900]]],
         [checkPeerChat, "Peer chat selection", [[1440, 900], [390, 844], [740, 360]]],
         [checkMixedVideo, "Mixed video group", [[390, 844], [740, 360], [1280, 720]]],

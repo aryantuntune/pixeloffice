@@ -42,6 +42,38 @@ describe("office tour", () => {
     expect(localStorage.getItem(seen)).toBe("1");
   });
 
+  it("pauses the tour through map loading and recovery without taking the retry's focus", () => {
+    guide.destroy();
+    let ready = false;
+    guide = mountOnboarding(hud, () => ready);
+    const team = find(".hud-sidebar-toggle");
+    team.focus();
+    vi.advanceTimersByTime(900);
+    const overlay = find(".onboard-overlay");
+    expect(overlay.hidden).toBe(true);
+    expect(document.activeElement).toBe(team);
+    expect(localStorage.getItem(seen)).toBeNull();
+    ready = true;
+    guide.fit();
+    expect(overlay.hidden).toBe(false);
+    expect(overlay.dataset.step).toBe("walk");
+    guide.notifyMoved();
+    expect(overlay.dataset.step).toBe("status");
+    ready = false;
+    guide.fit();
+    expect(overlay.hidden).toBe(true);
+    const retry = document.createElement("button");
+    document.body.append(retry);
+    retry.focus();
+    ready = true;
+    guide.fit();
+    expect(overlay.hidden).toBe(false);
+    expect(overlay.dataset.step).toBe("status");
+    expect(document.activeElement).toBe(retry);
+    expect(localStorage.getItem(seen)).toBeNull();
+    retry.remove();
+  });
+
   function closedSettings() {
     const popup = hud.appendChild(document.createElement("div"));
     const launch = popup.appendChild(document.createElement("button"));
