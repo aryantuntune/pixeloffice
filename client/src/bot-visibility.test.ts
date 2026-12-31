@@ -98,8 +98,9 @@ it("keeps one live bot choice across the game, Team, map, profile, admin and rep
   bootSignIn(currentEntryReturn("app"), unavailable);
   expect(current).toBeUndefined();
   signIn();
-  await vi.waitFor(() => expect(current).toBeDefined());
+  await vi.dynamicImportSettled();
   expect(unavailable).not.toHaveBeenCalled();
+  expect(current).toBeDefined();
   await welcome("First", true);
   const input = Array.from(document.querySelectorAll<HTMLInputElement>(".settings-toggle input"))
     .find(el => el.closest("label")!.textContent === "Hide office bots")!;
