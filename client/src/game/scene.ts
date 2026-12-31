@@ -13,6 +13,8 @@
 
 import Phaser from "phaser";
 import { bindOfficeKeys } from "./keyboard-holds";
+import { bindAvatarPress } from "./avatar-press";
+import { avatarAt } from "./avatar-hit";
 import { createFloorLayer, floorKeys, floorTiles } from "./floor-tiles";
 import { fitSign, portalSign, roomSign, signPlanner, signText } from "./room-signs";
 import { wallFinish } from "./wall-faces";
@@ -96,6 +98,7 @@ export interface SceneCallbacks {
   onInteractPrompt?(prompt: string | null, gameId?: string): void;
   /** Local user double-clicked their own avatar (open the profile modal). */
   onProfileOpen?(): void;
+  preparePeerProfile?(peer: PlayerSnapshot): (() => void) | undefined;
   onLocateEnd?(): void;
 }
 
@@ -123,6 +126,8 @@ export class OfficeScene extends Phaser.Scene {
   private worldObjects: Phaser.GameObjects.GameObject[] = [];
   private flickerTimer?: Phaser.Time.TimerEvent;
   private avatars = new Map<string, Avatar>();
+  private peerPress?: ReturnType<typeof bindAvatarPress<Avatar>>;
+  private furnitureImages: Phaser.GameObjects.Image[] = [];
   private labels?: AvatarLabels;
   private selfId = "";
   private selfStart!: PlayerSnapshot;
@@ -207,7 +212,13 @@ export class OfficeScene extends Phaser.Scene {
     const render = () => labels.render(camera, this.locating?.sessionId);
     const event = Phaser.Cameras.Scene2D.Events.PRE_RENDER;
     camera.on(event, render);
+    if (this.cb?.preparePeerProfile) {
+      this.peerPress = bindAvatarPress(this.game.canvas, (x, y) => this.pickPeer(x, y),
+        avatar => this.cb.preparePeerProfile?.(avatar.snap));
+    }
     const release = () => {
+      this.peerPress?.destroy();
+      this.peerPress = undefined;
       this.retireFloorFade();
       camera.off(event, render);
       this.events.off(Phaser.Scenes.Events.DESTROY, release);
@@ -389,6 +400,7 @@ export class OfficeScene extends Phaser.Scene {
       const img = this.add.image(image.x, image.y, frame.key).setOrigin(0, 0).setDepth(depth);
       if (backing !== undefined) img.setDisplaySize(image.w, image.h);
       this.track(img);
+      if (!ground) this.furnitureImages.push(img);
       if (frame.alt) this.flickerPieces.push({ img, base: frame.key, alt: frame.alt });
       if (steam && this.steamEmitters.length < 24) this.spawnSteam(steam.x, steam.y, foot);
     }
@@ -483,6 +495,15 @@ export class OfficeScene extends Phaser.Scene {
   // -------------------------------------------------------------------------
   // Avatars
   // -------------------------------------------------------------------------
+
+  private pickPeer(x: number, y: number): Avatar | undefined {
+    const camera = this.cameras.main;
+    const self = this.avatars.get(this.selfId);
+    if (!self || self.walking || this.inputLocked || this.floorPending || this.pendingFade ||
+        !camera.visible || camera.fadeEffect.isRunning || camera.panEffect.isRunning ||
+        camera.zoomEffect.isRunning) return;
+    return avatarAt(this.avatars.values(), this.furnitureImages, this.selfId, camera, x, y);
+  }
 
   private spawnAvatar(snap: PlayerSnapshot, isSelf: boolean): Avatar {
     const px = snap.x * TILE + TILE / 2;
@@ -689,6 +710,7 @@ export class OfficeScene extends Phaser.Scene {
 
   setInputLocked(locked: boolean): void {
     if (locked === this.inputLocked) return;
+    this.peerPress?.cancel();
     this.inputLocked = locked;
     this.moveOutput.observe(null);
     this.resetOfficeKeys();
@@ -701,6 +723,7 @@ export class OfficeScene extends Phaser.Scene {
   }
 
   setFloorPending(pending: boolean): void {
+    if (pending) this.peerPress?.cancel();
     // Another fetch can supersede a fade even while input is already locked.
     if (pending) this.retireFloorFade();
     // Drop key presses from both sides of a fetch/fade, including E pressed
@@ -832,6 +855,8 @@ export class OfficeScene extends Phaser.Scene {
 
   /** Destroy everything drawWorld() created so the next floor starts clean. */
   private teardownWorld(): void {
+    this.peerPress?.cancel();
+    this.furnitureImages = [];
     this.dropFloor();
     this.flickerTimer?.remove();
     this.flickerTimer = undefined;
@@ -862,6 +887,7 @@ export class OfficeScene extends Phaser.Scene {
     if (this.locating?.sessionId === sessionId) this.resumeFollowSelf();
     const a = this.avatars.get(sessionId);
     if (!a) return;
+    this.peerPress?.cancel(a);
     this.cancelStep(a);
     a.sprite.destroy();
     a.shadow.destroy();
@@ -886,6 +912,7 @@ export class OfficeScene extends Phaser.Scene {
       return;
     }
 
+    this.peerPress?.cancel(a);
     a.snap.x = x;
     a.snap.y = y;
     a.walking = true;
@@ -920,6 +947,7 @@ export class OfficeScene extends Phaser.Scene {
   apiTeleportPlayer(sessionId: string, x: number, y: number): void {
     const a = this.avatars.get(sessionId);
     if (!a) return;
+    this.peerPress?.cancel(a);
     if (sessionId === this.selfId) {
       this.moveOutput.reset();
       this.resetOfficeKeys();
@@ -1014,6 +1042,7 @@ export class OfficeScene extends Phaser.Scene {
 
   apiSetZoom(zoom: number): void {
     if (!Number.isFinite(zoom)) return;
+    this.peerPress?.cancel();
     const camera = this.cameras.main;
     const next = Phaser.Math.Clamp(zoom, ZOOM_MIN, ZOOM_MAX);
     if (this.reducedMotion) {
@@ -1092,6 +1121,7 @@ export class OfficeScene extends Phaser.Scene {
   ): void {
     const a = this.avatars.get(sessionId);
     if (!a) return;
+    this.peerPress?.cancel(a);
     a.snap.name = profile.name;
     a.snap.department = profile.department;
     const avatarChanged = a.snap.avatarId !== profile.avatarId;
