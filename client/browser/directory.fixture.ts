@@ -3,7 +3,7 @@ import { createAdmin } from "../src/ui/admin";
 import { Store } from "../src/ui/state";
 
 /** A separate fixture page with a real modal and a manually completed directory read. */
-export function directoryFixture() {
+export function directoryFixture(withRooms = false) {
   document.body.className = "office-route";
   const parent = document.createElement("div");
   parent.id = "hud-root";
@@ -19,7 +19,10 @@ export function directoryFixture() {
   let completed = 0;
   window.fetch = async (path, init) => {
     if (init?.method === "GET") {
-      if (path === "/api/meetings/rooms") return Response.json({ rooms: [] });
+      if (path === "/api/meetings/rooms") return Response.json({ rooms: withRooms ? [
+        { roomName: "Studio", floorName: "West", floorIndex: 1, roomFloorId: "west", seats: 8 },
+        { roomName: "Studio", floorName: "East", floorIndex: 2, roomFloorId: "east", seats: 4 },
+      ] : [] });
       if (path === "/api/users") return new Promise<Response>(resolve => reads.push(resolve));
     }
     unexpected++;
