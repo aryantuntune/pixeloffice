@@ -138,73 +138,52 @@ describe("GoogleCalendarAdapter — filtering", () => {
     expect(JSON.stringify(meeting)).not.toContain("example.invalid");
   });
 
-  it("honors a selected virtual floor after a poll and never substitutes another for a stale destination", async () => {
-    const plan = buildDefaultBuilding();
-    const meetingRooms = new OfficeMeetingRooms(() => plan);
-    const event = { ...live, location: "PixelOffice - Cabin NW" };
-    for (const [floor, name] of [["floor-1", "Cabin NW"], ["floor-2", ""], ["absent", ""]]) {
-      const a = await refreshWith([{
-        ...event, extendedProperties: { shared: { pixelOfficeFloorId: floor } },
-      }], { meetingRooms });
-      const current = a.getCurrentMeeting(USER, NOW);
-      expect(current?.roomName).toBe(name);
-      expect(current?.roomFloorId).toBe(name ? floor : undefined);
+  it("keeps ordinary, named and floor-marked events personal even when they name a real office room", async () => {
+    const location = "PixelOffice - Cabin NW";
+    const marked = { ...live, location, extendedProperties: { shared: { pixelOfficeFloorId: "floor-1" } } };
+    for (const event of [live, { ...live, location }, marked, { ...marked, location: "Home" },
+      { ...marked, extendedProperties: { shared: { pixelOfficeFloorId: "absent" } } }]) {
+      const calendar = await refreshWith([event]);
+      const current = calendar.getCurrentMeeting(USER, NOW);
+      expect(current).toMatchObject({ roomName: "", participantIds: [USER], audience: { kind: "personal-calendar" } });
+      expect(current).not.toHaveProperty("roomFloorId");
     }
-    const imported = await refreshWith([live], { meetingRooms });
-    expect(imported.getCurrentMeeting(USER, NOW)).toMatchObject({ roomName: "Cabin NW", roomFloorId: "floor-1" });
   });
 
   it("never treats an edited or malformed office marker as a generic invitation", async () => {
-    const plan = buildDefaultBuilding();
-    const meetingRooms = new OfficeMeetingRooms(() => plan);
-    const floorId = "floor-2";
     const location = "PixelOffice - Meeting Room C";
     const marker = (pixelOfficeFloorId: unknown) => ({ shared: { pixelOfficeFloorId } });
-    const marked = { ...live, extendedProperties: marker(floorId) };
+    const marked = { ...live, extendedProperties: marker("floor-2") };
     let current: unknown = { ...marked, location };
-    const a = adapter(makeFetch({ events: () => eventsBody([current]) }).fetchImpl, tokens, { meetingRooms });
-    const poll = async (event: unknown) => {
-      current = event;
-      await a.refreshUser(USER);
-      return a.getCurrentMeeting(USER, NOW);
-    };
-    const exact = { roomName: "Meeting Room C", roomFloorId: floorId };
-    expect(await poll(current)).toMatchObject(exact);
+    const a = adapter(makeFetch({ events: () => eventsBody([current]) }).fetchImpl, tokens);
     for (const event of [
-      marked, { ...marked, location: "Home" }, { ...marked, location: "PixelOffice - " },
+      current, marked, { ...marked, location: "Home" }, { ...marked, location: "PixelOffice - " },
       ...[null, undefined, "", 1, ["floor-2"], "absent"].map(value => ({
         ...live, location, extendedProperties: marker(value),
       })),
+      { ...marked, location }, { ...live, location }, { ...live, location: "Home" },
     ]) {
-      const meeting = await poll(event);
+      current = event;
+      await a.refreshUser(USER);
+      const meeting = a.getCurrentMeeting(USER, NOW);
       expect(meeting?.roomName).toBe("");
       expect(meeting?.roomFloorId).toBeUndefined();
     }
-    expect(await poll({ ...marked, location })).toMatchObject(exact);
-    expect(await poll({ ...live, location })).toMatchObject(exact); // legacy, unique name
-    expect(await poll({ ...live, location: "Home" })).toMatchObject({ roomName: "Cabin NW", roomFloorId: "floor-1" });
   });
 
   it.each(["HTTP 503", "an overlapping event"])("keeps delayed joins blocked across %s and a floor change", async gap => {
-    const plan = structuredClone(buildDefaultBuilding());
-    const [, middle, top] = plan.floors;
     const name = "Atlas";
-    for (const [floor, old] of [[middle, "Cabin NW"], [top, "Meeting Room A"]] as const) {
-      floor.areas.find(a => a.name === old)!.name = name;
-      floor.anchors[name] = floor.anchors[old];
-      delete floor.anchors[old];
-    }
     const event = (pixelOfficeFloorId: string) => ({
       ...live, location: "PixelOffice - " + name, extendedProperties: { shared: { pixelOfficeFloorId } },
     });
-    const overlap = { ...event(middle.id), id: "other", start: { dateTime: iso(NOW - 500) } };
+    const overlap = { ...event("floor-1"), id: "other", start: { dateTime: iso(NOW - 500) } };
     const polls = [
-      eventsBody([event(middle.id)]),
-      gap === "HTTP 503" ? { ok: false, status: 503, body: {} } : eventsBody([event(middle.id), overlap]),
-      eventsBody([event(top.id)]),
+      eventsBody([event("floor-1")]),
+      gap === "HTTP 503" ? { ok: false, status: 503, body: {} } : eventsBody([event("floor-1"), overlap]),
+      eventsBody([event("floor-2")]),
     ];
     const { fetchImpl } = makeFetch({ events: i => polls[i] });
-    const calendar = adapter(fetchImpl, tokens, { meetingRooms: new OfficeMeetingRooms(() => plan) });
+    const calendar = adapter(fetchImpl, tokens);
     const service = new PresenceService(calendar, new EventService());
     service.track("session", USER, NOW);
     const poll = async () => {
@@ -213,15 +192,15 @@ describe("GoogleCalendarAdapter — filtering", () => {
       return calendar.getCurrentMeeting(USER, NOW);
     };
     const legacy = { meetingId: live.id };
-    const stale = { ...legacy, roomName: name, roomFloorId: middle.id };
-    expect((await poll())?.roomFloorId).toBe(middle.id);
-    expect(service.meetingForJoin("session", legacy, NOW)?.roomFloorId).toBe(middle.id);
+    const stale = { ...legacy, roomName: name, roomFloorId: "floor-1" };
+    expect((await poll())?.roomName).toBe("");
+    expect(service.meetingForJoin("session", legacy, NOW)).toBeNull();
     expect((await poll())?.id).toBe(gap === "HTTP 503" ? undefined : overlap.id);
     expect(service.meetingForJoin("session", legacy, NOW)).toBeNull();
-    expect((await poll())?.roomFloorId).toBe(top.id);
+    expect((await poll())?.roomName).toBe("");
     expect(service.meetingForJoin("session", legacy, NOW)).toBeNull();
     expect(service.meetingForJoin("session", stale, NOW)).toBeNull();
-    expect(service.meetingForJoin("session", { ...stale, roomFloorId: top.id }, NOW)?.roomFloorId).toBe(top.id);
+    expect(service.meetingForJoin("session", { ...stale, roomFloorId: "floor-2" }, NOW)).toBeNull();
   });
 
   it("drops status=cancelled", async () => {
@@ -435,6 +414,53 @@ describe("GoogleCalendarAdapter — titles-off mode", () => {
 });
 
 describe("GoogleCalendarAdapter — create Google Meet-backed events", () => {
+  it("offers a room only to the selected identity when two calendar grants see the same copy", async () => {
+    const other = "google:other";
+    const live = { id: "shared", summary: "Personal event", status: "confirmed",
+      start: { dateTime: iso(NOW - 60_000) }, end: { dateTime: iso(NOW + 120_000) } };
+    const tokens = new InMemoryGoogleTokenStore();
+    for (const userId of [USER, other]) {
+      tokens.save(userId, { refreshToken: "grant-" + userId, email: "shared@example.invalid" });
+    }
+    const rooms = new OfficeMeetingRooms(buildDefaultBuilding);
+    const google = adapter(makeFetch({ events: () => eventsBody([{
+      ...live, location: "PixelOffice - Cabin NW", hangoutLink: "https://meet.example.invalid/personal",
+      extendedProperties: { shared: { pixelOfficeFloorId: "floor-1" } },
+    }]) }).fetchImpl, tokens);
+    const office = new MockCalendarAdapter();
+    const local = office.createMeeting({
+      title: "Local planning", startTime: NOW, durationMinutes: 1,
+      roomName: "Cabin NW", roomFloorId: "floor-1", participantIds: [USER, "organizer"],
+      audience: { kind: "office-selected", count: 2 },
+    }, NOW);
+    await google.refreshAll();
+    const combined = new CompositeCalendarAdapter(google, office, rooms);
+    const presence = new PresenceService(combined, new EventService());
+    for (const userId of [USER, other]) {
+      presence.track(userId, userId, NOW);
+      expect(google.getCurrentMeeting(userId, NOW)?.roomName).toBe("");
+    }
+    const selected = presence.welcomeMeeting(USER, NOW)!;
+    const personal = presence.welcomeMeeting(other, NOW)!;
+    expect(selected).toEqual({ ...local, id: expect.any(String), participantIds: [USER] });
+    expect(personal).toMatchObject({
+      title: live.summary, roomName: "", participantIds: [other],
+      audience: { kind: "personal-calendar" }, meetLink: "https://meet.example.invalid/personal",
+    });
+    expect(personal).not.toHaveProperty("roomFloorId");
+    expect(personal.id).not.toBe(selected.id);
+    const click = { meetingId: selected.id, roomName: selected.roomName, roomFloorId: selected.roomFloorId };
+    expect(presence.meetingForJoin(USER, click, NOW)).toEqual(selected);
+    expect(presence.meetingForJoin(other, click, NOW)).toBeNull();
+    expect(presence.meetingForJoin(other, { ...click, meetingId: personal.id }, NOW)).toBeNull();
+    presence.tick(NOW);
+    for (const userId of [USER, other]) {
+      expect(presence.getPresence(userId)?.state).toBe("IN_MEETING");
+    }
+    expect(presence.meetingForJoin(USER, click, local.endTime)).toBeNull();
+    expect(combined.getCurrentMeeting(USER, local.endTime)?.roomName).toBe("");
+  });
+
   it("keeps organizer, refreshed and selected office views distinct for the same scheduled event", async () => {
     const entry = {
       id: "created", status: "confirmed", summary: "Planning", start: { dateTime: iso(NOW) },
@@ -469,8 +495,11 @@ describe("GoogleCalendarAdapter — create Google Meet-backed events", () => {
     await google.refreshUser(USER);
     expect(google.getCurrentMeeting(USER, NOW)).toEqual(personal);
     expect(JSON.stringify(personal)).not.toContain("example.invalid");
-    const calendars = new CompositeCalendarAdapter(google, office);
-    expect(calendars.getCurrentMeeting(USER, NOW)).toEqual(personal);
+    const calendars = new CompositeCalendarAdapter(google, office, new OfficeMeetingRooms(buildDefaultBuilding));
+    expect(calendars.getCurrentMeeting(USER, NOW)).toMatchObject({
+      id: office.getCurrentMeeting(USER, NOW)!.id, audience: { kind: "office-selected", count: 3 },
+      participantIds: [USER],
+    });
     expect(calendars.getCurrentMeeting("second", NOW)?.audience).toEqual({ kind: "office-selected", count: 3 });
     expect(calendars.getCurrentMeeting("unknown", NOW)).toBeNull();
   });
@@ -566,8 +595,7 @@ describe("GoogleCalendarAdapter — create Google Meet-backed events", () => {
       startTime: NOW + 60_000,
       endTime: NOW + 31 * 60_000,
       participantIds: [USER],
-      roomName: "Meeting Room B",
-      roomFloorId: "floor-2",
+      roomName: "",
       meetLink: "https://meet.google.com/new-link",
     });
 
@@ -638,7 +666,7 @@ describe("GoogleCalendarAdapter — complete bounded pagination", () => {
       if (init?.method === "POST") return resp({ ok: true, status: 200, body: original });
       if (url.includes("pageToken=")) return resp({ ok: false, status: 503, body: {} });
       return page(items, partial ? "next" : undefined);
-    }, connectedStore(), { includeTitles, meetingRooms: rooms });
+    }, connectedStore(), { includeTitles });
     await calendar.refreshUser(USER);
     const created = await calendar.createMeeting({
       organizerUserId: USER, title: original.summary, ...destination, resolveAttendeeEmails: async () => [],
@@ -717,7 +745,7 @@ describe("GoogleCalendarAdapter — complete bounded pagination", () => {
       if (url.includes("/token")) return minted();
       if (++calls === 1) return page([live], "p2");
       entered(); return held;
-    }, connectedStore(), { meetingRooms: new OfficeMeetingRooms(() => buildDefaultBuilding()) });
+    }, connectedStore());
     const pending = calendar.refreshUser(USER);
     await waiting;
     expect(calendar.readCurrentMeeting(USER, NOW)).toEqual({ meeting: null, freshness: "unknown" });
@@ -728,7 +756,7 @@ describe("GoogleCalendarAdapter — complete bounded pagination", () => {
     expect(calendar.readUpcomingMeetings(USER, NOW)).toEqual({ meetings: [], freshness: "unknown" });
   });
 
-  it("withdraws stale actionable Join and neutralizes false available until a complete empty sweep succeeds", async () => {
+  it("withdraws stale personal details and neutralizes false available until a complete empty sweep succeeds", async () => {
     let calls = 0;
     const calendar = adapter(async url => {
       if (url.includes("/token")) return minted();
@@ -738,13 +766,14 @@ describe("GoogleCalendarAdapter — complete bounded pagination", () => {
         case 3: return resp({ ok: false, status: 503, body: {} });
         default: return page([]);
       }
-    }, connectedStore(), { meetingRooms: new OfficeMeetingRooms(() => buildDefaultBuilding()) });
+    }, connectedStore());
     const presence = new PresenceService(calendar, new EventService());
     presence.track("s", USER, NOW);
     await calendar.refreshUser(USER);
     presence.tick(NOW);
     expect(presence.getPresence("s")).toEqual({ state: "IN_MEETING", source: "CALENDAR" });
-    expect(presence.meetingForJoin("s", { meetingId: live.id }, NOW)?.id).toBe(live.id);
+    expect(presence.currentMeetingDisplay("s")?.meetingId).toBe(live.id);
+    expect(presence.meetingForJoin("s", { meetingId: live.id }, NOW)).toBeNull();
     await calendar.refreshUser(USER);
     expect(calendar.readCurrentMeeting(USER, NOW)).toEqual({ meeting: null, freshness: "unknown" });
     expect(presence.meetingForJoin("s", { meetingId: live.id }, NOW)).toBeNull();
@@ -766,11 +795,12 @@ describe("GoogleCalendarAdapter — complete bounded pagination", () => {
     await google.refreshUser(USER);
     const local: import("./calendar-adapter").CalendarAdapter = {
       getCurrentMeeting: () => ({ id: "local", title: "Office meeting", startTime: NOW - 1,
-        endTime: NOW + 1000, participantIds: [USER], roomName: "A" }),
+        endTime: NOW + 1000, participantIds: [USER], roomName: "Cabin NW" }),
       getUpcomingMeetings: () => [{ id: "local-upcoming", title: "Office meeting", startTime: NOW + 1,
-        endTime: NOW + 1000, participantIds: [USER], roomName: "A" }],
+        endTime: NOW + 1000, participantIds: [USER], roomName: "Cabin NW" }],
     };
-    const cal = new CompositeCalendarAdapter(google, local), presence = new PresenceService(cal, new EventService());
+    const cal = new CompositeCalendarAdapter(google, local, new OfficeMeetingRooms(buildDefaultBuilding));
+    const presence = new PresenceService(cal, new EventService());
     presence.track("s", USER, NOW);
     presence.tick(NOW);
     expect(cal.readCurrentMeeting(USER, NOW)).toMatchObject({ freshness: "unknown", meeting: { id: "local" } });
@@ -790,12 +820,12 @@ describe("GoogleCalendarAdapter — complete bounded pagination", () => {
         if (url.includes("/token")) return minted();
         return failed ? resp({ ok: false, status: 503, body: {} })
           : page([{ ...live, end: { dateTime: iso(end) } }]);
-      }, connectedStore(), { meetingRooms: new OfficeMeetingRooms(() => buildDefaultBuilding()) });
+      }, connectedStore());
       const calendars = new CompositeCalendarAdapter(google, {
         getCurrentMeeting: () => null,
         getUpcomingMeetings: () => [],
         readCurrentMeeting: () => ({ meeting: null, freshness: otherFailed ? "unknown" : "fresh" }),
-      });
+      }, new OfficeMeetingRooms(buildDefaultBuilding));
       const presence = new PresenceService(calendars, new EventService());
       const ended = vi.fn();
       presence.on("meeting-ended", ended);
@@ -805,9 +835,8 @@ describe("GoogleCalendarAdapter — complete bounded pagination", () => {
       const { id: meetingId } = presence.welcomeMeeting("s", NOW)!;
       expect(google.getCurrentMeeting(USER, NOW)?.id).toBe(live.id);
       expect(meetingId).not.toBe(live.id);
-      const request = { meetingId }; // first uninterrupted ID-only click
-      expect(presence.meetingForJoin("s", request, NOW)?.id).toBe(meetingId);
-      presence.markMeetingJoined("s", meetingId);
+      const request = { meetingId };
+      expect(presence.meetingForJoin("s", request, NOW)).toBeNull();
       const confirmed = { sessionId: "s", meetingId };
       const withdrawal = { ...confirmed, unconfirmed: true };
       if (interrupted) {
@@ -825,7 +854,7 @@ describe("GoogleCalendarAdapter — complete bounded pagination", () => {
       otherFailed = true;
       presence.tick(end);
       presence.tick(end + 1);
-      expect(ended.mock.calls).toEqual(interrupted ? [[withdrawal], [confirmed]] : [[confirmed]]);
+      expect(ended.mock.calls).toEqual(interrupted ? [[withdrawal]] : [[confirmed]]);
       expect(presence.getPresence("s")).toEqual({ state: "UNKNOWN", source: "SYSTEM" });
     },
   );

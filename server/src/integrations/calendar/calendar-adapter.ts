@@ -14,6 +14,9 @@ export type CalendarFreshness = "unconnected" | "fresh" | "unknown";
 export interface CurrentCalendar {
   readonly meeting: MeetingInfo | null;
   readonly freshness: CalendarFreshness;
+  /** A separate, fresh personal event can drive Busy while a local
+   * all-hands invitation is waiting for a newcomer to join it. */
+  readonly personalBusy?: boolean;
   /** Server-only composite evidence. An invitation belongs to one source.
    * An empty read can clear that invitation only if its own source answered. */
   readonly origin?: symbol;

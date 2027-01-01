@@ -30,7 +30,6 @@ import { createHash, randomUUID } from "node:crypto";
 import { performance } from "node:perf_hooks";
 import type { MeetingInfo } from "@pixeloffice/shared";
 import type { CalendarAdapter, CalendarFreshness, CurrentCalendar, UpcomingCalendar } from "./calendar-adapter";
-import type { MeetingRooms } from "../../maps/meeting-rooms";
 import type {
   GoogleTokenRecord,
   GoogleTokenStore,
@@ -63,7 +62,6 @@ const TOKEN_SKEW_MS = 60_000;
 export interface GoogleCalendarConfig {
   clientId: string;
   clientSecret: string;
-  meetingRooms?: Pick<MeetingRooms, "choose">;
   /** Override https://oauth2.googleapis.com (refresh-token mint). */
   tokenBase?: string;
   /** Override https://www.googleapis.com (events.list). */
@@ -351,8 +349,7 @@ export class GoogleCalendarAdapter implements CalendarAdapter {
       endTime: Number.isFinite(endTime) ? endTime : input.endTime,
       participantIds: [input.organizerUserId],
       audience: { kind: "personal-calendar" },
-      roomName: input.roomName,
-      ...(input.roomFloorId ? { roomFloorId: input.roomFloorId } : {}),
+      roomName: "",
       ...(extractMeetLink(ev) ? { meetLink: extractMeetLink(ev)! } : {}),
     };
     // A confirmed insert is not a complete calendar read. Update only an
@@ -717,25 +714,8 @@ export class GoogleCalendarAdapter implements CalendarAdapter {
 
   // --- Filtering + mapping (the API does NOT filter — we do, in code) -------
 
-  // Calendar metadata is editable by invitees. Only a destination that
-  // still exists in this office can turn into a Join action.
-  private destination(event: GEvent) {
-    const rooms = this.config.meetingRooms;
-    const prefix = "PixelOffice - ";
-    const calendarOnly = { roomName: "" };
-    if (!rooms || event.location === "PixelOffice") return calendarOnly;
-    const shared = event.extendedProperties?.shared;
-    const marked = shared != null && Object.hasOwn(shared, "pixelOfficeFloorId");
-    const floorId = shared?.pixelOfficeFloorId;
-    if (marked && (typeof floorId !== "string" || !floorId.trim())) return calendarOnly;
-    if (typeof event.location === "string" && event.location.startsWith(prefix)) {
-      const name = event.location.slice(prefix.length);
-      return (name && rooms.choose(name, floorId, 1)) || calendarOnly;
-    }
-    if (marked) return calendarOnly;
-    return rooms.choose(undefined, undefined, 1) ?? calendarOnly;
-  }
-
+  // Locations and shared properties are editable by invitees. Neither a
+  // matching room name nor a shared mailbox establishes an office invitation.
   private mapEvents(userId: string, events: GEvent[], windowStart: number, windowEnd: number): MeetingInfo[] {
     const out: MeetingInfo[] = [], seen = new Map<string, MeetingInfo | null>();
     for (const ev of events) {
@@ -753,7 +733,7 @@ export class GoogleCalendarAdapter implements CalendarAdapter {
           startTime, endTime,
           participantIds: [userId],
           audience: { kind: "personal-calendar" },
-          ...this.destination(ev),
+          roomName: "",
           ...(extractMeetLink(ev) ? { meetLink: extractMeetLink(ev)! } : {}),
         };
       }
@@ -761,7 +741,7 @@ export class GoogleCalendarAdapter implements CalendarAdapter {
       if (seen.has(id)) {
         // Repeated exact expanded event IDs are duplicates, not recurring
         // occurrences with other IDs. Conflicting duplicate state is not a
-        // coherent complete sweep and must not pick a stale Join destination.
+        // coherent complete sweep and must not pick stale details.
         if (JSON.stringify(seen.get(id)) !== JSON.stringify(meeting)) throw Error("Conflicting calendar event");
         continue;
       }

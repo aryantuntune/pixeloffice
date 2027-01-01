@@ -277,12 +277,12 @@ describe("office admission, crossings and explicit seating", () => {
         getCurrentMeeting: () => null,
         getUpcomingMeetings: () => [],
         readCurrentMeeting: () => ({ meeting: null, freshness: outage ? "unknown" : "fresh" }),
-      }, local);
+      }, local, container.meetingRooms);
       const prior = container.calendar.readCurrentMeeting;
       container.calendar.readCurrentMeeting = combined.readCurrentMeeting.bind(combined);
       try {
         const { client, snap, send, welcome } = await join();
-        const request = { meetingId: welcome.meeting!.id, roomName: invite.roomName };
+        const request = { meetingId: welcome.meeting!.id, roomName: invite.roomName, roomFloorId: middle.id };
         if (joined) room["handleJoinMeeting"](client, request);
         const position = { floorId: snap.floorId, x: snap.x, y: snap.y };
         const held = () => room["meetingSlots"].spaceFor(client.sessionId);
@@ -323,12 +323,18 @@ describe("office admission, crossings and explicit seating", () => {
         title: "Second", startsInMinutes: 0, durationMinutes: 2, roomName: "Cabin NW", roomFloorId: middle.id,
       }, Date.now() - 1000);
       const first = { ...second, title: "First" };
+      // Two successive trusted office sources can still overlap during a
+      // handoff. A personal calendar is never allowed to supply either room.
       let current: MeetingInfo | null = first;
-      const combined = new CompositeCalendarAdapter({
-        getCurrentMeeting: () => current,
+      const firstOrigin = Symbol(), secondOrigin = Symbol();
+      const combined = new CompositeCalendarAdapter(null, {
+        getCurrentMeeting: () => current ?? second,
         getUpcomingMeetings: () => [],
-        readCurrentMeeting: () => ({ meeting: current, freshness: current ? "fresh" : "unknown" }),
-      }, local);
+        readCurrentMeeting: () => ({
+          meeting: current ?? second, freshness: current ? "fresh" : "unknown",
+          origin: current ? firstOrigin : secondOrigin,
+        }),
+      }, container.meetingRooms);
       const prior = container.calendar.readCurrentMeeting;
       container.calendar.readCurrentMeeting = combined.readCurrentMeeting.bind(combined);
       try {

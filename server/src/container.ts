@@ -88,9 +88,7 @@ const mockCalendar = new MockCalendarAdapter(() => Date.now());
 // --- Google Calendar: real adapter only when OAuth creds are present --------
 // Mirrors the GreytHR env-gate. When GOOGLE_CLIENT_ID + GOOGLE_CLIENT_SECRET are
 // set, we construct a per-user refresh-token store + GoogleCalendarAdapter and
-// OVERLAY it on the mock via a dumb CompositeCalendarAdapter (admin-scheduled
-// dev meetings still work AND real Google meetings drive presence). With no env
-// the calendar stays the pure mock — the zero-config path is untouched.
+// combine personal Busy with the local scheduler's office invitations.
 //
 // Endpoint bases are env-overridable so a local stub can stand in for Google.
 const googleCalConfigured =
@@ -115,14 +113,13 @@ const googleCalendar: GoogleCalendarAdapter | null = googleCalConfigured
         pollIntervalMs: Number(process.env.GOOGLE_CAL_POLL_MS) || undefined,
         // GOOGLE_CAL_TITLES=false => read busy/free only, display "Busy".
         includeTitles: process.env.GOOGLE_CAL_TITLES !== "false",
-      meetingRooms,
       },
       googleTokenStore,
     )
   : null;
 
 const calendar: CalendarAdapter = googleCalendar
-  ? new CompositeCalendarAdapter(googleCalendar, mockCalendar)
+  ? new CompositeCalendarAdapter(googleCalendar, mockCalendar, meetingRooms)
   : mockCalendar;
 const tableGames: TableGames = new OfficeTableGames();
 const events: EventService = new EventService((name, kind) => {

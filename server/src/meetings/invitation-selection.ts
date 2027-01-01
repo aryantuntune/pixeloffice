@@ -42,7 +42,8 @@ export function selectInvitation(read: InvitationRead): SelectedInvitation | nul
   const { userId, nowMs, local, imported, rooms } = read;
   if (!validParticipantId(userId)) return null;
 
-  const invited = active(local, nowMs) && (!local.participantIds.length || local.participantIds.includes(userId));
+  const invited = active(local, nowMs) && local.audience?.kind !== "personal-calendar" &&
+    (!local.participantIds.length || local.participantIds.includes(userId));
   const importedBusy = active(imported, nowMs) && imported.participantIds.includes(userId);
   const meeting = invited ? local : importedBusy ? imported : null;
   if (!meeting) return null;
@@ -50,6 +51,7 @@ export function selectInvitation(read: InvitationRead): SelectedInvitation | nul
   const roomFloorId = invited ? liveFloor(rooms, meeting) : undefined;
   const { id, title, startTime, endTime, meetLink } = meeting;
   const inviteeCount = invited ? meeting.participantIds.length : 1;
+  const audience = invited ? meeting.audience : meeting.audience?.kind === "personal-calendar" ? meeting.audience : undefined;
   return {
     source: invited ? "local" : "imported",
     importedBusy,
@@ -59,6 +61,7 @@ export function selectInvitation(read: InvitationRead): SelectedInvitation | nul
     meeting: {
       id, title, startTime, endTime,
       participantIds: inviteeCount ? [userId] : [],
+      ...(audience && { audience: { ...audience } }),
       ...(roomFloorId ? { roomName: meeting.roomName, roomFloorId } : { roomName: "" }),
       ...(meetLink && { meetLink }),
     },
