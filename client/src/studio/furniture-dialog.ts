@@ -13,6 +13,7 @@ import type { Item } from "./items";
 import { openPlacementDialog, type PlacementActions } from "./placement-dialog";
 
 type Choice = ReturnType<typeof entryFor> | Arrangement;
+let nextCatalogId = 0;
 
 function paint(canvas: HTMLCanvasElement, choice: Pick<FurnitureOptions, "kind" | "w" | "h"> | Arrangement) {
   canvas.setAttribute("aria-hidden", "true");
@@ -50,10 +51,11 @@ function catalog(initial: LooseKind, select: (choice: Choice, openOptions: boole
   const summary = element("p");
   summary.setAttribute("role", "status");
   const filters = row(search, group);
+  const catalogId = ++nextCatalogId;
   const filterNote = element("p");
-  filterNote.id = "ms-furniture-filter-note";
+  filterNote.id = "ms-furniture-filter-note-" + catalogId;
   const actionNote = element("p");
-  actionNote.id = "ms-furniture-action-note";
+  actionNote.id = "ms-furniture-action-note-" + catalogId;
   for (const note of [filterNote, actionNote]) {
     note.className = "ms-retained-choice";
     note.hidden = true;

@@ -136,8 +136,10 @@ function catalogFocus(el) {
   const style = getComputedStyle(el);
   const ring = parseFloat(style.outlineWidth) + parseFloat(style.outlineOffset);
   const fits = port => {
-    const top = port.getBoundingClientRect().top + port.clientTop;
-    return rect.top - ring >= top - 0.5 && rect.bottom + ring <= top + port.clientHeight + 0.5;
+    const bounds = port.getBoundingClientRect();
+    const top = bounds.top + port.clientTop, left = bounds.left + port.clientLeft;
+    return rect.top - ring >= top - 0.5 && rect.bottom + ring <= top + port.clientHeight + 0.5 &&
+      rect.left - ring >= left - 0.5 && rect.right + ring <= left + port.clientWidth + 0.5;
   };
   const inner = el.closest(".ms-shelf, .ms-placement-fields");
   return {

@@ -38,6 +38,24 @@ function open() {
   return { dialog, parent, search, item, change, actions };
 }
 
+it("describes each catalog's own retained choice when two catalogs share a document", () => {
+  const first = open();
+  first.search.value = "lamp";
+  first.search.dispatchEvent(new Event("input", { bubbles: true }));
+  const second = open();
+  second.dialog.querySelector<HTMLButtonElement>('.ms-shelf button[aria-label="Pool table"]')!.click();
+  second.search.focus();
+  second.search.value = "ping";
+  second.search.dispatchEvent(new Event("input", { bubbles: true }));
+  const notes = Array.from(document.querySelectorAll<HTMLElement>(".ms-retained-choice"));
+  expect(new Set(notes.map(note => note.id)).size).toBe(4);
+  for (const [catalog, name] of [[first, "Chair"], [second, "Pool table"]] as const) {
+    const text = name + " is still selected. Choose a result to change it.";
+    expect(computeAccessibleDescription(catalog.search)).toBe(text);
+    expect(computeAccessibleDescription(catalog.dialog.querySelector(".ms-primary")!)).toBe(text);
+  }
+});
+
 it("explains the retained choice on both steps without choosing a filtered result", () => {
   const { dialog, search, actions } = open();
   const category = dialog.querySelector<HTMLSelectElement>(".ms-library select")!;
@@ -66,6 +84,7 @@ it("explains the retained choice on both steps without choosing a filtered resul
   expect(sample.textContent).toBe("Chair");
   dialog.querySelector<HTMLButtonElement>('.ms-shelf button[aria-label="Pool table"]')!.click();
   expectMessage("");
+  search.focus();
   filter("ping");
   expectMessage("Pool table is still selected. Choose a result to change it.");
   const originalCount = count.firstChild;
@@ -78,6 +97,8 @@ it("explains the retained choice on both steps without choosing a filtered resul
   expect(count.textContent).toBe("0 items");
   expect(dialog.querySelector(".ms-shelf")?.textContent).toBe("No matches.");
   expect(key(search, {})).toBe(true);
+  expect(dialog.dataset.step).toBe("browse");
+  expect(document.activeElement).toBe(search);
   expect(sample.textContent).toBe("Pool table");
   expect(submit.disabled).toBe(false);
   filter("billiards");
