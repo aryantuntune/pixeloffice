@@ -162,18 +162,28 @@ describe("Meeting audience focus in two scroll areas", () => {
     list.getBoundingClientRect = () => new DOMRect(30, 150 - panel.scrollTop, 256, 100);
     row.getBoundingClientRect = () => new DOMRect(30, list.getBoundingClientRect().top + 65 - list.scrollTop, 256, height);
     input.focus();
-    expect(frames.size).toBe(1);
-    const callback = Array.from(frames.values())[0];
-    const flush = () => {
+    const nextFrame = () => {
+      expect(frames.size).toBe(1);
+      const callback = Array.from(frames.values())[0];
       frames.clear();
-      callback(0);
+      return callback;
     };
-    return { ...view, frames, input, panel, list, row, flush };
+    const flush = () => {
+      nextFrame()(0);
+      nextFrame()(0);
+    };
+    return { ...view, frames, input, panel, list, row, nextFrame, flush };
   }
 
   it("fits the row in the list before measuring the outer panel, once per focus", async () => {
-    const { input, list, panel, row, flush, frames, request, destroy } = await choiceFrame();
-    flush();
+    const { input, list, panel, row, nextFrame, frames, request, destroy } = await choiceFrame();
+    panel.scrollTop = 44;
+    nextFrame()(0);
+    expect([list.scrollTop, panel.scrollTop]).toEqual([0, 44]);
+    // Native focus finishes moving the outer panel between frames.
+    panel.scrollTop = 12;
+    panel.dispatchEvent(new Event("scroll"));
+    nextFrame()(0);
     expect([list.scrollTop, panel.scrollTop]).toEqual([53, 30]);
     expect(row.getBoundingClientRect().bottom).toBe(220);
     expect(document.activeElement).toBe(input);
@@ -197,25 +207,62 @@ describe("Meeting audience focus in two scroll areas", () => {
 
   it("leaves an oversized row to native scrolling", async () => {
     const { list, panel, flush, destroy } = await choiceFrame(101);
+    list.scrollTop = 14;
+    panel.scrollTop = 12;
     flush();
-    expect([list.scrollTop, panel.scrollTop]).toEqual([0, 0]);
+    expect([list.scrollTop, panel.scrollTop]).toEqual([14, 12]);
     destroy();
   });
 
-  it.each(["wheel", "pointerdown", "touchmove", "blur", "disabled", "hidden", "tab", "close"])(
-    "ignores a stale correction after %s", async reason => {
+  for (const stage of ["wait", "measure"]) {
+    it.each(["wheel", "pointerdown", "touchmove", "blur", "disabled", "hidden", "tab", "close"])(
+      `ignores a stale ${stage} frame after %s`, async reason => {
+        const view = await choiceFrame();
+        if (stage === "measure") view.nextFrame()(0);
+        const stale = view.nextFrame();
+        if (reason === "blur") view.input.blur();
+        else if (reason === "disabled") view.input.disabled = true;
+        else if (reason === "hidden") view.list.hidden = true;
+        else if (reason === "tab") view.tab("Users");
+        else if (reason === "close") view.modal.querySelector<HTMLButtonElement>(".admin-close")!.click();
+        else view.list.dispatchEvent(new Event(reason, { bubbles: true }));
+        view.panel.scrollTop = 15;
+        stale(0);
+        expect(view.frames.size).toBe(0);
+        expect([view.list.scrollTop, view.panel.scrollTop]).toEqual([0, 15]);
+        view.destroy();
+      });
+
+    it.each(["PageDown", "PageUp", "ArrowDown", "ArrowUp", "End", "Home"])(
+      `preserves the user's %s scroll during the ${stage} frame`, async key => {
+        const view = await choiceFrame();
+        if (stage === "measure") view.nextFrame()(0);
+        const stale = view.nextFrame();
+        const press = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true });
+        expect(view.input.dispatchEvent(press)).toBe(true);
+        view.list.scrollTop = 14;
+        view.panel.scrollTop = 12;
+        stale(0);
+        expect(view.frames.size).toBe(0);
+        expect([view.list.scrollTop, view.panel.scrollTop]).toEqual([14, 12]);
+        expect(document.activeElement).toBe(view.input);
+        expect(view.input.checked).toBe(false);
+        view.destroy();
+      });
+
+    it(`lets a newer focus own the pending ${stage} frame`, async () => {
       const view = await choiceFrame();
-      if (reason === "blur") view.input.blur();
-      else if (reason === "disabled") view.input.disabled = true;
-      else if (reason === "hidden") view.list.hidden = true;
-      else if (reason === "tab") view.tab("Users");
-      else if (reason === "close") view.modal.querySelector<HTMLButtonElement>(".admin-close")!.click();
-      else view.list.dispatchEvent(new Event(reason, { bubbles: true }));
-      view.panel.scrollTop = 15;
+      if (stage === "measure") view.nextFrame()(0);
+      const stale = view.nextFrame();
+      view.input.blur();
+      view.input.focus();
+      stale(0);
+      expect([view.list.scrollTop, view.panel.scrollTop]).toEqual([0, 0]);
       view.flush();
-      expect([view.list.scrollTop, view.panel.scrollTop]).toEqual([0, 15]);
+      expect([view.list.scrollTop, view.panel.scrollTop]).toEqual([53, 30]);
       view.destroy();
     });
+  }
 });
 
 describe("unsent fields in one open console", () => {

@@ -95,8 +95,14 @@ export async function checkAdminFields(page) {
   const focused = async (target, direction = "Tab") => {
     await key(direction);
     await expect(target).toBeFocused();
-    // WebKit can move the panel several frames after native Tab. Check
-    // the entire focused control once its scroll has reached the target.
+    // Hold the participant through native scrolling. A brief hit on the
+    // first frame can hide a clipped row after the outer panel moves.
+    await target.evaluate(async el => {
+      if (!el.closest(".admin-participants-list")) return;
+      for (let frame = 0; frame < 6; frame++) {
+        await new Promise(resolve => requestAnimationFrame(resolve));
+      }
+    });
     const visible = () => target.evaluate(el => {
       const box = el.getBoundingClientRect();
       const style = getComputedStyle(el);
@@ -114,6 +120,12 @@ export async function checkAdminFields(page) {
         // even when the outline and the text both fit in the scrollports.
         const bounds = row.getBoundingClientRect();
         if (name.top < bounds.top - 0.25 || name.bottom > bounds.bottom + 0.25) return false;
+        if (row.nextElementSibling && bounds.bottom > row.nextElementSibling.getBoundingClientRect().top + 0.25) return false;
+        for (const x of [0.2, 0.5, 0.8]) {
+          for (const y of [0.2, 0.5, 0.8]) {
+            if (!el.contains(document.elementFromPoint(box.x + x * box.width, box.y + y * box.height))) return false;
+          }
+        }
       }
       const fits = ports.every(port => {
         const top = port.getBoundingClientRect().top + port.clientTop;
