@@ -95,8 +95,9 @@ export async function checkAdminFields(page) {
   const focused = async (target, direction = "Tab") => {
     await key(direction);
     await expect(target).toBeFocused();
-    const visible = await target.evaluate(async el => {
-      await new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)));
+    // WebKit can move the panel several frames after native Tab. Check
+    // the entire focused control once its scroll has reached the target.
+    const visible = () => target.evaluate(el => {
       const port = el.closest(".admin-panel");
       const top = port.getBoundingClientRect().top + port.clientTop;
       const box = el.getBoundingClientRect();
@@ -107,7 +108,8 @@ export async function checkAdminFields(page) {
         box.bottom + ring <= top + port.clientHeight + 0.25 &&
         el.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2));
     });
-    assert.ok(visible, direction + " clipped " + await target.evaluate(el => el.placeholder || el.textContent || el.type));
+    const name = await target.evaluate(el => el.placeholder || el.textContent || el.type);
+    await expect.poll(visible, { message: direction + " clipped " + name, timeout: 2000 }).toBe(true);
   };
 
   await trigger.click();
