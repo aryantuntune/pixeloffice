@@ -1,4 +1,4 @@
-import { itemKey, type Item } from "./items";
+import { itemKey, type Item, type Layer } from "./items";
 
 // Limit live insert/remove operations. Batch larger replacements off the page.
 const MAX_LIVE_CHANGES = 32;
@@ -12,6 +12,43 @@ interface Choice {
 
 function atOrigin(item: Item, name = item.label) {
   return name + " · " + item.x + ", " + item.y;
+}
+
+const categories: Record<Layer, string> = {
+  desk: "Desk", furniture: "Furniture", wall: "Wall", collision: "Legacy obstacle",
+  spawn: "Floor entrance", portal: "Floor link", area: "Area", anchor: "Standing spot",
+};
+
+// Apply this after coordinates, sizes and paint order. Native options and
+// layer buttons collapse spaces. Keep the original text and reserve even
+// unique labels so an authored name cannot collide with a new qualifier.
+function distinguish(items: readonly Item[], labels: string[]) {
+  const rendered = labels.map(label => label.replace(/ +/g, " ").trim());
+  const reserved = new Set<string>();
+  const repeated = new Set<string>();
+  for (const name of rendered) {
+    if (reserved.has(name)) repeated.add(name);
+    reserved.add(name);
+  }
+  if (!repeated.size) return labels;
+
+  const next = new Map<string, number>();
+  return labels.map((label, index) => {
+    const name = rendered[index];
+    if (!repeated.has(name)) return label;
+    // Lead with the category so it remains visible in a narrow select.
+    const category = categories[items[index].layer];
+    const key = category + " · " + name;
+    let count = next.get(key) ?? 1;
+    let prefix = count === 1 ? category : category + " (" + count + ")";
+    while (reserved.has(prefix + " · " + name)) {
+      count++;
+      prefix = category + " (" + count + ")";
+    }
+    next.set(key, count + 1);
+    reserved.add(prefix + " · " + name);
+    return prefix + " · " + label;
+  });
 }
 
 function groups(items: readonly Item[], key: (item: Item) => string) {
@@ -55,10 +92,12 @@ export class ObjectPicker {
 
   layers(items: readonly Item[]) {
     const names = groups(items, item => item.label);
-    return items.map(item => {
+    const labels = items.map(item => {
       const repeat = item.layer === "furniture" && names.get(item.label)!.length > 1;
-      return { item, label: this.qualified.get(item) ?? (repeat ? atOrigin(item) : item.label) };
+      return this.qualified.get(item) ?? (repeat ? atOrigin(item) : item.label);
     });
+    const distinct = distinguish(items, labels);
+    return items.map((item, index) => ({ item, label: distinct[index] }));
   }
 
   show(item?: Item) {
@@ -68,6 +107,7 @@ export class ObjectPicker {
 
   bind(items: readonly Item[]) {
     this.qualified = furnitureLabels(items);
+    const labels = distinguish(items, items.map(item => this.qualified.get(item) ?? atOrigin(item)));
     const previous = this.choices;
     const next = new Map<string, Choice>();
     let reused = 0;
@@ -76,7 +116,7 @@ export class ObjectPicker {
     items.forEach((item, index) => {
       const key = itemKey(item);
       const old = previous.get(key);
-      const text = this.qualified.get(item) ?? atOrigin(item);
+      const text = labels[index];
       const reusable = old && old.text === text;
       if (reusable) {
         reused++;

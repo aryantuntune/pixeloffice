@@ -7,6 +7,7 @@ import { runBrowsers } from "./execute.mjs";
 import { checkOfficeSymbols } from "./office-symbols.mjs";
 import { checkFloorPicture } from "./picture.mjs";
 import { checkDraftInspection } from "./draft-inspection.mjs";
+import { checkObjectLabels } from "./object-picker.mjs";
 import { checkMinimap } from "./minimap.mjs";
 import { checkPlaces } from "./places.mjs";
 import { checkKeyboardReference } from "./keyboard-reference.mjs";
@@ -133,6 +134,7 @@ async function run(browser, viewport, check, action) {
       : check === checkJoinedEvents ? "joined-events"
       : [checkFurniture, checkFurnitureReflow, checkCatalogScroll].includes(check) ? "furniture"
       : check === checkFurnitureLayers ? "furniture-layers"
+      : check === checkObjectLabels ? "object-labels"
       : check === checkArrangements ? "arrangements"
       : check === checkOfficeSymbols ? "compact"
       : check === checkPreview ? "preview"
@@ -177,6 +179,7 @@ try {
         [checkFurnitureReflow, "Furniture focus on resize", [[1280, 720]]],
         [checkCatalogScroll, "Furniture scroll on resize", [[1280, 720]]],
         [checkFurnitureLayers, "Furniture layers", [[1440, 900], [390, 844]]],
+        [checkObjectLabels, "Studio object labels", [[1440, 900], [390, 844], [740, 360]]],
         [checkArrangements, "Decor arrangements", [[1440, 900], [1280, 720], [390, 844], [740, 360]]],
         [checkFurniture, "Furniture library", [[320, 640], [390, 844], [568, 320], [640, 360],
           [840, 540], [841, 540], [1280, 720], [1440, 900]]],

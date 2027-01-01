@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { buildDefaultBuilding, parseBuilding } from "@pixeloffice/shared";
-import { blankOffice } from "./floor-edits";
+import { addFloor, blankOffice } from "./floor-edits";
 import { hits, itemKey, itemsFor, type Item } from "./items";
 import { ObjectPicker } from "./object-picker";
 
@@ -42,15 +42,103 @@ function picker() {
     }),
   };
   const inventory = new ObjectPicker(select as unknown as HTMLSelectElement);
-  function verify(items: Item[]) {
+  function verify(items: Item[], labels = items.map(item => item.label)) {
     expect(children.map(row => row.value)).toEqual(["", ...items.map(itemKey)]);
-    expect(children.slice(1).map(row => row.text)).toEqual(items.map(i => i.label + " · " + i.x + ", " + i.y));
+    expect(children.slice(1).map(row => row.text)).toEqual(items.map((item, i) => labels[i] + " · " + item.x + ", " + item.y));
     expect(select.selectedIndex).toBe(0);
   }
   return { select, children, inventory, verify };
 }
 
 describe("Studio object picker", () => {
+  it("distinguishes the entrance from an area with the same rendered name in both lists", () => {
+    const { inventory, children, select } = picker();
+    const plan = blankOffice("layers", "Workshop", { name: "Ground", width: 7, height: 5 });
+    const floor = plan.floors[0];
+    floor.spawn = { x: 2, y: 2 };
+    floor.areas = [{ name: "Arrival point", type: "DEPARTMENT", x: 2, y: 2, w: 3, h: 2 }];
+    floor.furniture = [{ kind: "rug", x: 0, y: 0, w: 1, h: 1, solid: false }];
+    const items = itemsFor(parseBuilding(plan).floors[0]);
+    const [entrance, rug, area] = items;
+    inventory.bind(items);
+    expect(children.slice(1).map(option => option.text)).toEqual([
+      "Floor entrance · Arrival point · 2, 2", "Rug · 0, 0", "Area · Arrival point · 2, 2",
+    ]);
+    const original = children[2];
+    expect(inventory.layers([entrance, area])).toEqual([
+      { item: entrance, label: "Floor entrance · Arrival point" },
+      { item: area, label: "Area · Arrival point" },
+    ]);
+    for (const item of [entrance, area]) {
+      inventory.show(item);
+      expect(inventory.get(children[select.selectedIndex].value)).toBe(item);
+      expect(item.label).toBe("Arrival point");
+    }
+    inventory.bind([entrance, rug, { ...area, x: 3 }]);
+    expect(children[1].text).toBe("Arrival point · 2, 2");
+    expect(children[2]).toBe(original);
+    expect(children[3].text).toBe("Arrival point · 3, 2");
+    expect(inventory.layers([area])[0].label).toBe("Arrival point");
+    expect(select.replaceChildren).toHaveBeenCalledOnce();
+  });
+
+  it("qualifies a collision introduced by the layer coordinates only in the overlapping list", () => {
+    const { inventory, children, verify } = picker();
+    const plan = blankOffice("layers", "Workshop", { name: "Ground", width: 7, height: 5 });
+    const floor = plan.floors[0];
+    floor.areas = [{ name: "Rug · 1, 2", type: "DEPARTMENT", x: 2, y: 2, w: 3, h: 1 }];
+    floor.furniture = [
+      { kind: "rug", x: 1, y: 2, w: 2, h: 1, solid: false },
+      { kind: "rug", x: 2, y: 2, w: 1, h: 1, solid: false },
+    ];
+    const items = itemsFor(parseBuilding(plan).floors[0]);
+    inventory.bind(items);
+    verify(items);
+    const layers = items.filter(item => hits(item, { x: 2, y: 2 }));
+    expect(inventory.layers(layers).map(c => c.label)).toEqual([
+      "Rug · 2, 2", "Furniture · Rug · 1, 2", "Area · Rug · 1, 2",
+    ]);
+    expect(inventory.layers([layers[2]])[0].label).toBe("Rug · 1, 2");
+    expect(children.at(-1)?.text).toBe("Rug · 1, 2 · 2, 2");
+  });
+
+  it("keeps furniture size and order when an area is named after a qualified layer", () => {
+    const { inventory, children } = picker();
+    const plan = blankOffice("layers", "Workshop", { name: "Ground", width: 7, height: 5 });
+    const floor = plan.floors[0];
+    floor.areas = [{ name: "1×1 (1/2) · Rug", type: "DEPARTMENT", x: 2, y: 2, w: 2, h: 2 }];
+    floor.furniture = Array.from({ length: 2 }, () => ({ kind: "rug", x: 2, y: 2, w: 1, h: 1, solid: false }));
+    const items = itemsFor(parseBuilding(plan).floors[0]).filter(item => item.layer !== "spawn");
+    inventory.bind(items);
+    const labels = [
+      "Furniture · 1×1 (1/2) · Rug · 2, 2", "1×1 (2/2) · Rug · 2, 2", "Area · 1×1 (1/2) · Rug · 2, 2",
+    ];
+    expect(children.slice(1).map(option => option.text)).toEqual(labels);
+    expect(inventory.layers(items).map(c => c.label)).toEqual([
+      "1×1 (1/2) · Rug · 2, 2", "1×1 (2/2) · Rug · 2, 2", "1×1 (1/2) · Rug",
+    ]);
+  });
+
+  it("reserves an authored qualifier and compares the text the browser displays", () => {
+    const { inventory, children } = picker();
+    const details = { name: "Ground", width: 7, height: 5 };
+    const plan = addFloor(blankOffice("layers", "Workshop", details), "upper", { ...details, name: "Upper" });
+    const [floor, upper] = plan.floors;
+    floor.portals = [{ kind: "stairs", x: 2, y: 2, toFloorId: upper.id, toX: 0, toY: 0, label: "Rug " }];
+    upper.portals = [{ kind: "stairs", x: 2, y: 2, toFloorId: floor.id, toX: 0, toY: 0 }];
+    floor.furniture = [{ kind: "rug", x: 2, y: 2, w: 1, h: 1, solid: false }];
+    floor.areas = [{ name: "Furniture · Rug", type: "DEPARTMENT", x: 2, y: 2, w: 2, h: 2 }];
+    const building = parseBuilding(plan);
+    const items = itemsFor(building.floors[0], building).filter(item => item.layer !== "spawn");
+    inventory.bind(items);
+    const rendered = children.slice(1).map(option => option.text.replace(/ +/g, " "));
+    expect(rendered).toEqual(["Floor link · Rug · 2, 2", "Furniture (2) · Rug · 2, 2", "Furniture · Rug · 2, 2"]);
+    const original = children.slice();
+    inventory.bind(items.map(item => ({ ...item })));
+    expect(children.every((option, i) => option === original[i])).toBe(true);
+    expect(inventory.get(children[2].value)?.layer).toBe("furniture");
+  });
+
   it("distinguishes valid same-origin rugs by footprint and equal layers by local paint order", () => {
     const { inventory, children, select } = picker();
     const list = rugs([2, 2, 1, 1], [2, 2, 2, 3], [2, 2, 2, 3], [1, 2, 3, 2]);
@@ -207,18 +295,23 @@ describe("Studio object picker", () => {
     const [one, two, three] = itemsFor(ground);
     const sameLabel = { ...one, index: 400, layer: "furniture" as const };
     const renamed = { ...two, label: "East <table> & seats" };
-    for (const items of [
-      [one, two, three], [three, one, two], [sameLabel, three, one, renamed], [one, renamed],
-      itemsFor(upper), itemsFor(ground),
-    ]) {
+    function check(items: Item[], labels?: string[]) {
       inventory.bind(items);
-      verify(items);
+      verify(items, labels);
       items.forEach((item, i) => {
         expect(inventory.get(itemKey(item))).toBe(item);
         inventory.show(item);
         expect(select.selectedIndex).toBe(i + 1);
       });
     }
+    check([one, two, three]);
+    check([three, one, two]);
+    check([sameLabel, three, one, renamed], [
+      "Furniture · " + one.label, three.label, "Floor link · " + one.label, renamed.label,
+    ]);
+    check([one, renamed]);
+    check(itemsFor(upper));
+    check(itemsFor(ground));
     expect(inventory.get(itemKey(sameLabel))).toBeUndefined();
   });
 });
