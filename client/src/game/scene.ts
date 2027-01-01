@@ -48,6 +48,7 @@ import {
   DEPTH_RUG,
   DEPTH_WALL,
   FLOOR_FADE_MS,
+  INTERACT_KEY_CODE,
   PAN_MS,
   PAN_RESUME_MS,
   STEP_MS,
@@ -274,7 +275,7 @@ export class OfficeScene extends Phaser.Scene {
     });
     this.cursors = directions(ARROW_KEYS);
     this.wasd = directions(WALK_KEYS);
-    this.keyE = kb.addKey(Phaser.Input.Keyboard.KeyCodes.E, false);
+    this.keyE = kb.addKey(INTERACT_KEY_CODE, false);
     this.directionKeys = [
       this.cursors.up, this.cursors.down, this.cursors.left, this.cursors.right,
       this.wasd.up, this.wasd.down, this.wasd.left, this.wasd.right,
