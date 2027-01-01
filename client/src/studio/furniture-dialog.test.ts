@@ -151,7 +151,7 @@ it("shows one neutrally named card and explains where Tic-Tac-Toe is available w
   choices[0].click();
   expect(dialog.querySelector(".ms-sample strong")?.textContent).toBe("Board-game table");
   expect(dialog.querySelector(".ms-placement-fields")?.textContent)
-    .toContain("Tic-Tac-Toe at supported stations; furniture elsewhere.");
+    .toContain("Tic-Tac-Toe uses 1 × 1 tiles. Leave a clear approach. Other sizes are decorative.");
   expect(actions.aim).not.toHaveBeenCalled();
   expect(actions.accept).not.toHaveBeenCalled();
 });

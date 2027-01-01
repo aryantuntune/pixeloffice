@@ -23,6 +23,7 @@ import { AvatarLabels, type AvatarTag } from "./avatar-labels";
 import type { Box } from "./label-layout";
 import type { BadgeSymbol } from "./office-symbols";
 import { InteractionPrompts, type StationAction } from "../interactions";
+import type { TableChoices } from "../station-actions";
 import { onFloor, type DisplayFloor } from "../floor-display";
 import type { FloorFrame } from "../floor-view";
 import {
@@ -102,6 +103,8 @@ export interface SceneCallbacks {
   onAreaChange(areaName: string): void;
   onInteractPrompt?(prompt: string | null, gameId?: string, action?: StationAction): void;
   canActivateStation?(action: StationAction): boolean;
+  stationShortcut?(offer: TableChoices): StationAction | undefined;
+  onTableChoices?(offer: TableChoices): void;
   /** Local user double-clicked their own avatar (open the profile modal). */
   onProfileOpen?(): void;
   preparePeerProfile?(peer: PlayerSnapshot): (() => void) | undefined;
@@ -140,6 +143,7 @@ export class OfficeScene extends Phaser.Scene {
   private selfStart!: PlayerSnapshot;
   private cb!: SceneCallbacks;
   private prompts?: InteractionPrompts;
+  private placedGames = false;
 
   private cursors!: Record<Direction, Phaser.Input.Keyboard.Key>;
   private wasd!: Record<Direction, Phaser.Input.Keyboard.Key>;
@@ -182,12 +186,16 @@ export class OfficeScene extends Phaser.Scene {
     super({ key: "office" });
   }
 
-  init(data: { self: PlayerSnapshot; cb: SceneCallbacks; floor?: DisplayFloor; waitForFloor?: boolean; reducedMotion?: boolean }): void {
+  init(data: {
+    self: PlayerSnapshot; cb: SceneCallbacks; floor?: DisplayFloor; waitForFloor?: boolean;
+    reducedMotion?: boolean; placedGames?: boolean;
+  }): void {
     this.clearPendingInput();
     this.moveOutput.reset();
     this.selfStart = data.self;
     this.selfId = data.self.sessionId;
     this.cb = data.cb;
+    this.placedGames = data.placedGames === true;
     this.reducedMotion = data.reducedMotion ?? false;
     // A modern welcome has no geometry yet. Skip the starter map entirely
     // so that it cannot leak room labels, prompts, or a frame of wrong scenery.
@@ -195,7 +203,7 @@ export class OfficeScene extends Phaser.Scene {
     this.floorId = data.floor?.id ?? data.self.floorId ?? "ground";
     if (!this.floorPending) {
       this.map = data.floor ?? buildOfficeMap();
-      this.prompts = new InteractionPrompts(this.map, this.cb.onInteractPrompt);
+      this.prompts = new InteractionPrompts(this.map, this.cb.onInteractPrompt, this.placedGames);
       this.portals = data.floor?.portals ?? [];
     }
   }
@@ -314,8 +322,9 @@ export class OfficeScene extends Phaser.Scene {
       // immediately restored. Every arrival also owns a new action object.
       const action = press.action;
       if (!action || press.revision !== this.inputRevision || this.avatars.get(this.selfId) !== self ||
-          this.prompts?.actionAt(self.snap) !== action || this.cb.canActivateStation?.(action) === false) return;
-      if ("department" in action) this.game.events.emit("whiteboard-interact", action.department);
+          this.prompts?.actionAt(self.snap, action) !== action || this.cb.canActivateStation?.(action) === false) return;
+      if ("choices" in action) this.cb.onTableChoices?.(action);
+      else if ("department" in action) this.game.events.emit("whiteboard-interact", action.department);
       else if (this.prompts.beginJoin(action, performance.now())) {
         this.game.events.emit("lounge-game-interact", action.gameId);
       }
@@ -672,8 +681,12 @@ export class OfficeScene extends Phaser.Scene {
     if (this.inputLocked || this.floorPending || this.interaction) return;
     const self = this.avatars.get(this.selfId);
     if (!self || self.walking) return;
-    const action = this.prompts?.actionAt(self.snap);
+    let action = this.prompts?.actionAt(self.snap, expected);
     if (expected && expected !== action) return;
+    if (!expected && action && "choices" in action) {
+      action = this.cb.stationShortcut ? this.cb.stationShortcut(action) : action.choices[0];
+      if (!action || this.prompts?.actionAt(self.snap, action) !== action) return;
+    }
     if (action && this.cb.canActivateStation?.(action) === false) return;
     this.interaction = { self, action, revision: this.inputRevision };
     this.walk.reset();
@@ -897,7 +910,7 @@ export class OfficeScene extends Phaser.Scene {
     this.floorId = floor.id;
     this.selfStart = self;
     this.lastArea = "__force__";
-    this.prompts = new InteractionPrompts(floor, this.cb.onInteractPrompt);
+    this.prompts = new InteractionPrompts(floor, this.cb.onInteractPrompt, this.placedGames);
 
     // 4. Rebuild the world + camera bounds for the new floor.
     this.drawWorld(arrivals);

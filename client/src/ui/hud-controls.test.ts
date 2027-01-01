@@ -23,6 +23,7 @@ const callbacks = {
   onJoinEvent: vi.fn(), onLeaveEvent: vi.fn(),
   onGameInput: vi.fn(), onLeaveGame: vi.fn(), onLocateElevator: vi.fn(),
   onStationAction: vi.fn(),
+  onTablePickerOpenChange: vi.fn(),
 };
 function escape(el: HTMLElement) {
   el.focus();
@@ -1091,6 +1092,44 @@ describe("office controls", () => {
     hud.render();
     expect(prompt.dataset.stationReserve).toBeUndefined();
     expect(prompt.childNodes).toHaveLength(0);
+  });
+
+  it("retains only the current table choices through keyboard selection, cancellation and floor replacement", () => {
+    Object.defineProperties(HTMLDialogElement.prototype, {
+      showModal: { configurable: true, value(this: HTMLDialogElement) { this.open = true; } },
+      close: { configurable: true, value(this: HTMLDialogElement) { this.open = false; } },
+    });
+    const offer = {
+      label: "Choose a table (3)",
+      choices: [
+        { gameId: "left", label: "Play Pool · left" },
+        { gameId: "right", label: "Play Pool · right" },
+        { gameId: "above", label: "Play Table Tennis" },
+      ],
+    };
+    callbacks.onTablePickerOpenChange.mockImplementation(open => hud.setStationPaused(open));
+    store.setInteractPrompt(offer.label, undefined, offer);
+    hud.render();
+    expect(hud.stationShortcut(offer)).toBe(offer);
+    hud.openTablePicker(offer);
+    expect(hud.canActivateStation(offer)).toBe(false);
+    btn("table-picker").dispatchEvent(new Event("cancel", { cancelable: true }));
+    expect(document.activeElement).toBe(btn("station-action"));
+    expect(callbacks.onStationAction).not.toHaveBeenCalled();
+    hud.openTablePicker(offer);
+    btn("table-picker-list").querySelectorAll("button")[1].click();
+    expect(callbacks.onStationAction.mock.calls[0][0]).toBe(offer.choices[1]);
+    hud.openTablePicker(offer);
+    const old = btn("table-picker-list").querySelector("button")!;
+    store.setInteractPrompt(offer.label, undefined, { ...offer, choices: offer.choices.map(c => ({ ...c })) });
+    hud.render();
+    expect(parent.querySelector("dialog.table-picker")).toBeNull();
+    old.click();
+    hud.openTablePicker(offer);
+    expect(parent.querySelector("dialog.table-picker")).toBeNull();
+    expect(callbacks.onStationAction).toHaveBeenCalledOnce();
+    expect(callbacks.onTablePickerOpenChange.mock.calls).toEqual([[true], [false], [true], [false], [true], [false]]);
+    callbacks.onTablePickerOpenChange.mockReset();
   });
 
   it("keeps a focused station action through unrelated renders and retires a same-label arrival", () => {

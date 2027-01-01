@@ -1,25 +1,21 @@
 import {
-  FloorInteractions, MAIN_OFFICE_FLOOR_ID, type Department, type GameType, type TilePos,
+  FloorInteractions, MAIN_OFFICE_FLOOR_ID, type Department, type TilePos,
 } from "@pixeloffice/shared";
 import type { DisplayFloor } from "./floor-display";
-
-const names: Record<GameType, string> = {
-  pool: "Pool", "ping-pong": "Table Tennis", "tic-tac-toe": "Tic-Tac-Toe", "connect-four": "Connect Four",
-  "window-weave": "Window Weave",
-};
+import { GAME_NAMES, tableAction, type GameAction, type TableChoices } from "./station-actions";
 
 /** The same object is the ticket for one arrival and the name of its action. */
-export type StationAction = Readonly<{ label: string } & ({ gameId: string } | { department: Department })>;
+export type StationAction = GameAction | TableChoices | Readonly<{ department: Department; label: string }>;
 type Show = (text: string | null, gameId?: string, action?: StationAction) => void;
 const JOIN_RETRY_MS = 4_000;
 
-/** A single action belongs to a particular tile on one accepted floor.
+/** An action or a set of choices belongs to a particular tile on one accepted floor.
  * A portal label is informational and can never retain an earlier action. */
 export class InteractionPrompts {
   private readonly index: FloorInteractions;
-  private current?: TilePos & { action: StationAction; retryAt?: number };
+  private current?: TilePos & { action: StationAction; pending?: { gameId: string; retryAt: number } };
 
-  constructor(floor: DisplayFloor, private readonly show?: Show) {
+  constructor(floor: DisplayFloor, private readonly show?: Show, private readonly placedGames = false) {
     this.index = new FloorInteractions({
       ...floor, id: floor.id ?? MAIN_OFFICE_FLOOR_ID,
       name: floor.name ?? "", index: 0, portals: floor.portals ?? [],
@@ -47,33 +43,36 @@ export class InteractionPrompts {
       this.show?.("Press [E] to open the " + board, undefined, action);
       return;
     }
-    const station = target?.choices.find(s => s.starter || s.type === "window-weave");
-    if (station) {
-      const name = names[station.type];
-      const action = { gameId: station.id, label: "Play " + name };
+    const action = target && tableAction(target.choices, { x, y }, this.placedGames);
+    if (action) {
       this.current = { x, y, action };
-      this.show?.("Press [E] to play " + name, station.id, action);
+      if ("choices" in action) this.show?.(action.label, undefined, action);
+      else {
+        const station = this.index.get(action.gameId)!;
+        this.show?.("Press [E] to play " + GAME_NAMES[station.type], station.id, action);
+      }
       return;
     }
     this.show?.(null);
   }
 
-  actionAt({ x, y }: TilePos): StationAction | undefined {
-    return this.current?.x === x && this.current.y === y ? this.current.action : undefined;
+  actionAt({ x, y }: TilePos, selected?: StationAction): StationAction | undefined {
+    if (this.current?.x !== x || this.current.y !== y) return;
+    const offer = this.current.action;
+    if (!selected || selected === offer) return offer;
+    if ("choices" in offer && offer.choices.some(action => action === selected)) return selected;
   }
 
   /** The room can decline or drop a request. Only a fresh press can retry. */
-  beginJoin(action: StationAction, now: number): boolean {
+  beginJoin(action: GameAction, now: number): boolean {
     const current = this.current;
-    if (!current || current.action !== action || !("gameId" in action) || now < (current.retryAt ?? 0)) return false;
-    current.retryAt = now + JOIN_RETRY_MS;
+    if (!current || this.actionAt(current, action) !== action || now < (current.pending?.retryAt ?? 0)) return false;
+    current.pending = { gameId: action.gameId, retryAt: now + JOIN_RETRY_MS };
     return true;
   }
 
   confirmJoin(gameId: string): void {
     const current = this.current;
-    if (current?.retryAt !== undefined && "gameId" in current.action && current.action.gameId === gameId) {
-      current.retryAt = undefined;
-    }
+    if (current?.pending?.gameId === gameId) current.pending = undefined;
   }
 }

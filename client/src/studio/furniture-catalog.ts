@@ -1,7 +1,8 @@
 import { isCoveringKind } from "./floor-covering";
 import {
-  FURNITURE_KINDS, LAYOUT_LIMITS, TILE, type Department, type Furniture, type FurnitureKind,
+  FURNITURE_KINDS, LAYOUT_LIMITS, STARTER_TABLES, TILE, type Department, type Furniture, type FurnitureKind,
 } from "@pixeloffice/shared";
+import { GAME_NAMES } from "../station-actions";
 import { canPaintVariant, FURNITURE_SPECS, MAX_FRAME_SIDE } from "../game/furniture-art";
 
 export type LooseKind = Exclude<FurnitureKind, "elevator" | "desk" | `desk-${Lowercase<Department>}`>;
@@ -43,8 +44,7 @@ const CATALOG: Record<LooseKind, Entry> = {
     hint: "Place the top left in a team area to use that team’s board." },
   "pool-table": { name: "Pool table", group: "games", search: "billiards" },
   "ping-pong-table": { name: "Ping-pong table", group: "games", search: "table tennis" },
-  "chess-table": { name: "Board-game table", group: "games", search: "chess table tic tac toe noughts and crosses",
-    hint: "Tic-Tac-Toe at supported stations; furniture elsewhere." },
+  "chess-table": { name: "Board-game table", group: "games", search: "chess table tic tac toe noughts and crosses" },
   "arcade-cabinet": { name: "Arcade cabinet", group: "games", search: "connect four" },
   "window-weave-table": { name: "Window Weave", group: "games", search: "stained glass cooperative puzzle table",
     hint: "Two people rebuild a stained-glass window. Leave a clear approach on the floor." },
@@ -59,7 +59,9 @@ export const CATALOG_ITEMS = FURNITURE_KINDS.filter(isLooseKind).map(kind => {
   const { w, h } = FURNITURE_SPECS[kind];
   const entry = CATALOG[kind];
   const resizable = canPaintVariant(kind, w, h);
-  const hint = entry.hint ?? (entry.group === "games" ? "Adds the furniture. Game availability depends on the office." :
+  const game = STARTER_TABLES.find(table => table.kind === kind);
+  const hint = entry.hint ?? (game ?
+    GAME_NAMES[game.type] + " uses " + game.w + " × " + game.h + " tiles. Leave a clear approach. Other sizes are decorative." :
     entry.group === "seating" && entry.walkable ? "Loose seating does not create a workstation or meeting spot." :
     entry.group === "decor" && entry.walkable ? "Sits underneath furniture and walls." : "");
   return { ...entry, kind, w, h, hint, solid: !entry.walkable, resizable, turns: resizable && !!entry.turn };

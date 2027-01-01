@@ -39,7 +39,7 @@ export interface PoolGames {
 export class OfficePoolGames implements PoolGames {
   constructor(private readonly opponent: PoolOpponent) {}
 
-  // Keep the public alias until the published station index resolves joins.
+  // Only the original table uses this public alias.
   starter(id: string): PoolStation | undefined {
     return id === "lounge:pool" ? { id, type: "pool" } : undefined;
   }
