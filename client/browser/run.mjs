@@ -24,7 +24,7 @@ import { checkOfficeUpdates, checkPeerChat } from "./office-updates.mjs";
 import { checkMeetingRefresh } from "./meeting-refresh.mjs";
 import { checkJoinedEvents } from "./joined-events.mjs";
 import { checkArrangements, checkCatalogScroll, checkFurniture, checkFurnitureLayers, checkFurnitureReflow } from "./furniture.mjs";
-import { checkAdminFields, checkDirectory } from "./directory.mjs";
+import { checkAdminFields, checkAdminResize, checkDirectory } from "./directory.mjs";
 import { checkRoomSample } from "./room-sample.mjs";
 import {
   checkCallBounds, checkCallDock, checkCompactOffice, checkFloor, checkGameCalls, checkInvitationChange,
@@ -129,6 +129,7 @@ async function run(browser, viewport, check, action) {
       : check === checkRoomSample ? "picture"
       : check === checkPong ? "pong"
       : check === checkDirectory || check === checkAdminFields ? "directory"
+      : check === checkAdminResize ? "admin-resize"
       : check === checkPopups ? "popups"
       : check === checkJoinedEvents ? "joined-events"
       : [checkFurniture, checkFurnitureReflow, checkCatalogScroll].includes(check) ? "furniture"
@@ -182,6 +183,7 @@ try {
           [840, 540], [841, 540], [1280, 720], [1440, 900]]],
         [checkDirectory, "Directory Refresh", [[1280, 720], [390, 844]]],
         [checkAdminFields, "Admin form focus", [[320, 240], [360, 300], [740, 360]]],
+        [checkAdminResize, "Admin focus on resize", [[360, 300], [740, 360]]],
         [checkCallBounds, "Call bounds", [[520, 480]]],
         [checkTicTacToe, "Tic-Tac-Toe", [[560, 320], [740, 360]]],
         [checkPong, "Pong rotation", [[1280, 720]]],
