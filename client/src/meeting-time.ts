@@ -30,6 +30,15 @@ function utcOffset(date: Date): string {
   return `UTC${minutes < 0 ? "-" : "+"}${pad(Math.floor(n / 60))}:${pad(n % 60)}`;
 }
 
+function deviceZone(): string | undefined {
+  try {
+    return new Intl.DateTimeFormat().resolvedOptions().timeZone;
+  } catch {
+    // A browser without a readable zone can still schedule from local fields.
+    return undefined;
+  }
+}
+
 export function suggestMeetingStart(now: number): Suggestion {
   // Advance actual minutes so a clock change cannot shorten the lead time
   // or select the first occurrence of an already repeated wall time.
@@ -83,6 +92,7 @@ export class MeetingStartField {
   readonly suggested: Suggestion;
   private automatic = true;
   private displayed: Suggestion & { offset: string };
+  private checked?: Readonly<Suggestion & { offset: string; zone: string }>;
 
   constructor(now: number) {
     this.suggested = suggestMeetingStart(now);
@@ -103,6 +113,17 @@ export class MeetingStartField {
       changedZone = !edited && (previous.instant !== instant || previous.offset !== result.offset);
       this.displayed = { date, time, instant, offset: result.offset };
     }
+    const zone = result.ok && !changedZone ? deviceZone() : undefined;
+    this.checked = zone ? Object.freeze({ ...this.displayed, zone }) : undefined;
     return { date, time, result, changedZone };
+  }
+
+  /** Reading a comparison must preserve the original suggestion and any
+   * pending confirmation. Never parse the wall time a second time here. */
+  checkedInstant(date: string, time: string, now: number): number | undefined {
+    const checked = this.checked;
+    if (!checked || checked.date !== date || checked.time !== time || checked.instant <= now ||
+        checked.zone !== deviceZone() || checked.offset !== utcOffset(new Date(checked.instant))) return;
+    return checked.instant;
   }
 }

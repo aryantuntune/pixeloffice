@@ -8,6 +8,8 @@ const room = { roomName: "Nook", floorName: "Ground", roomFloorId: "ground", flo
 afterEach(() => {
   document.body.replaceChildren();
   vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
+  vi.restoreAllMocks();
 });
 
 function setup(manage = false) {
@@ -47,6 +49,113 @@ function setup(manage = false) {
   const failure = () => respond({}, 503);
   return { admin, dialog, button, send, pending, open, failure, respond };
 }
+
+function expandComparison(form: HTMLFormElement) {
+  const disclosure = form.querySelector<HTMLDetailsElement>(".admin-zone-comparison")!;
+  expect(disclosure.open).toBe(false);
+  disclosure.open = true;
+  disclosure.dispatchEvent(new Event("toggle"));
+  const search = disclosure.querySelector<HTMLInputElement>('input[type="search"]')!;
+  const zones = disclosure.querySelector("select")!;
+  const result = disclosure.querySelector<HTMLElement>(".admin-zone-value")!;
+  const filter = (value: string) => {
+    search.value = value;
+    search.dispatchEvent(new Event("input", { bubbles: true }));
+  };
+  const choose = (zone: string) => {
+    zones.value = zone;
+    zones.dispatchEvent(new Event("input", { bubbles: true }));
+    zones.dispatchEvent(new Event("change", { bubbles: true }));
+  };
+  return { disclosure, search, zones, result, filter, choose };
+}
+
+it.each([false, true])("compares a local start without clearing errors or submitting (manager %s)", async manage => {
+  vi.stubEnv("TZ", "UTC");
+  vi.spyOn(Date, "now").mockReturnValue(Date.parse("2027-12-31T20:03Z"));
+  const { open, admin, dialog, failure, send, button } = setup(manage);
+  const { form, title, rooms, submit } = open();
+  title.value = "Team planning";
+  const duration = form.querySelector<HTMLInputElement>('[type="number"]')!;
+  duration.value = "45";
+  await failure();
+  const retry = button("Retry rooms");
+  const roomError = form.querySelector("#meeting-room-feedback")!;
+  const original = roomError.textContent;
+  const outcome = form.querySelector("#admin-outcome")!;
+  outcome.textContent = "Check participants.";
+  const requests = send.mock.calls.length;
+  const { search, filter, zones, choose, result } = expandComparison(form);
+  expect(zones.value).toBe("");
+  expect(Array.from(zones.options, option => option.value)).toEqual(["", "UTC"]);
+  filter("America");
+  expect(zones.options).toHaveLength(9);
+  expect(zones.value).toBe("");
+  filter("Asia/Calcutta");
+  expect(zones.value).toBe("");
+  expect(result.textContent).toBe("");
+  choose("Asia/Calcutta");
+  expect(result.textContent).toMatch(/Saturday,? 1 January 2028/);
+  expect(result.textContent).toContain("01:40");
+  expect(result.textContent).toContain("UTC+05:30");
+  const enter = new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true });
+  expect(search.dispatchEvent(enter)).toBe(false);
+  expect(search.dispatchEvent(new KeyboardEvent("keydown", {
+    key: "Enter", bubbles: true, cancelable: true, isComposing: true,
+  }))).toBe(true);
+  expect(title.value).toBe("Team planning");
+  expect(duration.value).toBe("45");
+  expect(rooms.disabled && submit.disabled).toBe(true);
+  expect(roomError.textContent).toBe(original);
+  expect(outcome.textContent).toBe("Check participants.");
+  expect(retry.hidden).toBe(false);
+  expect(send).toHaveBeenCalledTimes(requests);
+  filter("unknown-place");
+  expect(zones.disabled).toBe(true);
+  expect(result.textContent).toBe("");
+  dialog.querySelector<HTMLButtonElement>(".admin-close")!.click();
+  expect(search.value).toBe("");
+  expect(zones.options).toHaveLength(0);
+  expect(open().form.querySelector("details")?.open).toBe(false);
+  admin.destroy();
+});
+
+it("preserves the second repeated-hour suggestion and invalidates stale comparison reads only", async () => {
+  vi.stubEnv("TZ", "America/New_York");
+  const clock = vi.spyOn(Date, "now").mockReturnValue(Date.parse("2026-11-01T05:57:01Z"));
+  const { open, admin, respond, send } = setup();
+  const { form } = open();
+  await respond({ rooms: [room] });
+  const requests = send.mock.calls.length;
+  const date = form.querySelector<HTMLInputElement>('[type="date"]')!;
+  const time = form.querySelector<HTMLInputElement>('[type="time"]')!;
+  const local = form.querySelector("#meeting-start-feedback")!;
+  const { choose, result, filter, zones } = expandComparison(form);
+  choose("UTC");
+  expect(time.value).toBe("01:05");
+  expect(local.textContent).toBe("Local time (UTC-05:00)");
+  expect(result.textContent).toContain("06:05");
+  clock.mockReturnValue(Date.parse("2026-11-01T06:05Z"));
+  zones.dispatchEvent(new Event("change", { bubbles: true }));
+  expect(result.textContent).toBe("Check local start again.");
+  expect(time.validity.valid).toBe(true);
+  expect(local.textContent).toBe("Local time (UTC-05:00)");
+  clock.mockReturnValue(Date.parse("2026-11-01T05:57:01Z"));
+  vi.stubEnv("TZ", "UTC");
+  filter("Toronto");
+  choose("America/Toronto");
+  expect(result.textContent).toBe("Check local start again.");
+  expect(date.value).toBe("2026-11-01");
+  expect(time.value).toBe("01:05");
+  expect(local.textContent).toBe("Local time (UTC-05:00)");
+  expect(send).toHaveBeenCalledTimes(requests);
+  form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+  expect(local.textContent).toContain("Your time zone changed");
+  expect(time.value).toBe("06:05");
+  expect(result.textContent).toBe("Check local start again.");
+  expect(send).toHaveBeenCalledTimes(requests);
+  admin.destroy();
+});
 
 // The first ResizeObserver delivery and a manual scroll are not resizes.
 async function retainedRetry() {

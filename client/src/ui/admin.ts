@@ -10,6 +10,7 @@ import { DEFAULT_EVENT_MINUTES, DEFAULT_MEETING_MINUTES } from "../scheduling-re
 import { meetingConfirmation } from "../meeting-audience";
 import { directoryRefresh } from "./directory-refresh";
 import { createMeetingPicker } from "./meeting-picker";
+import { createMeetingZoneComparison } from "./meeting-zone";
 import { focusedControl, measureControlReveal, revealFocusedControl } from "./control-visibility";
 import { EVENT_DISPLAY } from "./event-display";
 import type { Store } from "./state";
@@ -332,7 +333,8 @@ export function createAdmin(parent: HTMLElement, options: AdminOptions) {
     // focus rules. Only follow ordinary controls in this editable form.
     const controls = [
       'input[type="text"]', 'input[type="number"]', "select", "textarea",
-      ".admin-date-quick button", ".admin-participants .admin-refresh",
+      ".admin-date-quick button", ".admin-zone-comparison summary", ".admin-zone-comparison input",
+      ".admin-participants .admin-refresh",
       '.admin-participants-list .admin-check > input[type="checkbox"]', 'button.admin-submit[type="submit"]',
     ].join(", ");
     const viewport = window.visualViewport;
@@ -558,7 +560,10 @@ export function createAdmin(parent: HTMLElement, options: AdminOptions) {
     controls.append(dateInput, timeInput, quickWrap);
     const feedback = statusLine();
     feedback.id = "meeting-start-feedback";
-    dateTimeWrap.append(label, controls, feedback);
+    const comparison = createMeetingZoneComparison(scope, () =>
+      startField.checkedInstant(dateInput.value, timeInput.value, Date.now()));
+    dateTimeWrap.append(label, controls, feedback, comparison.root);
+    afterKeyboardFocus(scope, form, comparison.root, () => revealFocusedControl(modal, undefined, panel));
 
     function checkStart(edited = false): Date | null {
       const current = Date.now();
@@ -566,6 +571,7 @@ export function createAdmin(parent: HTMLElement, options: AdminOptions) {
       const { date, time, result, changedZone } = startField.check(dateInput.value, timeInput.value, current, edited);
       if (dateInput.value !== date) dateInput.value = date;
       if (timeInput.value !== time) timeInput.value = time;
+      comparison.refresh();
       dateInput.setCustomValidity("");
       timeInput.setCustomValidity("");
       dateInput.removeAttribute("aria-invalid");

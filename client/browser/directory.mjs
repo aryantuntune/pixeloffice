@@ -193,6 +193,7 @@ export async function checkAdminFields(page) {
   await page.evaluate(() => window.replyDirectory(200, "long"));
   const today = panel.getByRole("button", { name: "Today", exact: true });
   const tomorrow = panel.getByRole("button", { name: "Tomorrow", exact: true });
+  const compare = panel.locator("summary").filter({ hasText: "Compare another time zone" });
   const invite = panel.getByRole("combobox", { name: "Invite" });
   const refresh = panel.getByRole("button", { name: "Refresh", exact: true });
   const people = panel.getByRole("checkbox");
@@ -201,9 +202,11 @@ export async function checkAdminFields(page) {
   await expect(people.nth(5)).toHaveAccessibleName(/Alexandria Montgomery.*Area.*Workshop East/);
   await invite.focus();
   await focused(duration, "Shift+Tab");
+  await focused(compare, "Shift+Tab");
   await focused(tomorrow, "Shift+Tab");
   await focused(today, "Shift+Tab");
   await focused(tomorrow);
+  await focused(compare);
   await focused(duration);
   await focused(invite);
   await focused(refresh);

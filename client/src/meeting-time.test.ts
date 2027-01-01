@@ -85,6 +85,51 @@ describe("meeting form validation", () => {
 });
 
 describe("meeting form across machine timezone changes", () => {
+  it("reads only the accepted instant and leaves a repeated-hour suggestion intact", () => {
+    vi.stubEnv("TZ", "America/New_York");
+    const now = Date.parse("2026-11-01T05:57:01Z");
+    const field = new MeetingStartField(now);
+    const { date, time, instant } = field.suggested;
+    expect(field.checkedInstant(date, time, now)).toBeUndefined();
+    field.check(date, time, now);
+    expect(field.checkedInstant(date, time, now)).toBe(instant);
+    expect(field.checkedInstant(date, "01:10", now)).toBeUndefined();
+    expect(field.checkedInstant("2026-11-02", time, now)).toBeUndefined();
+    expect(field.checkedInstant(date, time, instant)).toBeUndefined();
+    expect(field.check(date, time, now).result).toMatchObject({ ok: true, start: new Date(instant) });
+    field.check(date, time, now, true);
+    expect(field.checkedInstant(date, time, now)).toBeUndefined();
+  });
+
+  it("invalidates comparison across a same-offset device zone change and an unconfirmed start", () => {
+    vi.stubEnv("TZ", "Europe/Paris");
+    const now = Date.parse("2027-01-01T03:00Z");
+    const field = new MeetingStartField(now);
+    const date = "2027-01-02", time = "09:30";
+    field.check(date, time, now, true);
+    expect(field.checkedInstant(date, time, now)).toBe(Date.parse("2027-01-02T08:30Z"));
+    vi.stubEnv("TZ", "Europe/Berlin");
+    expect(field.checkedInstant(date, time, now)).toBeUndefined();
+    vi.stubEnv("TZ", "UTC");
+    expect(field.checkedInstant(date, time, now)).toBeUndefined();
+    expect(field.check(date, time, now).changedZone).toBe(true);
+    expect(field.checkedInstant(date, time, now)).toBeUndefined();
+    expect(field.check(date, time, now).changedZone).toBe(false);
+    expect(field.checkedInstant(date, time, now)).toBe(Date.parse("2027-01-02T09:30Z"));
+  });
+
+  it("discards the last valid comparison on a spring gap", () => {
+    vi.stubEnv("TZ", "America/New_York");
+    const now = Date.parse("2026-03-08T05:00Z");
+    const field = new MeetingStartField(now);
+    const date = "2026-03-08";
+    field.check(date, "01:30", now, true);
+    expect(field.checkedInstant(date, "01:30", now)).toBeDefined();
+    field.check(date, "02:30", now, true);
+    expect(field.checkedInstant(date, "01:30", now)).toBeUndefined();
+    expect(field.checkedInstant(date, "02:30", now)).toBeUndefined();
+  });
+
   it("requires a second confirmation before sending a different instant for the same manual choice", () => {
     vi.stubEnv("TZ", "Asia/Kolkata");
     const now = Date.parse("2026-12-25T02:00:00Z");
