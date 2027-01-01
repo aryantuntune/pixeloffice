@@ -2,7 +2,7 @@ import type { Client } from "colyseus";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   deriveCollision, gameStation, parseBuilding, parseBuildingDraft, S2C, STARTER_TABLES, WINDOW_WEAVE_TABLE,
-  type ActiveGame, type JoinOptions, type PongState,
+  type ActiveGame, type JoinOptions, type PongState, type WindowWeaveState,
 } from "@pixeloffice/shared";
 import { container, initContainer } from "../container";
 import { OfficeRoom } from "./office.room";
@@ -180,7 +180,12 @@ describe("room delivery for two-player tables", () => {
     expect([...room["pools"].occupied()]).toEqual([]);
   });
 
-  it("admits only capable players at the exact authored approach and isolates two Window Weave pairs", async () => {
+  // The west station seeds its puzzle from the wall time. A first rotation
+  // can hand off to Columns or finish the whole window.
+  it.each([
+    { opening: "passes to Columns", wallMs: 1_740_000_000_000, status: "playing", turn: "columns" },
+    { opening: "solves the window", wallMs: 1_740_000_000_032, status: "gameover", turn: null },
+  ])("checks admission and isolates two Window Weave pairs when the first rotation $opening", async ({ wallMs, status, turn }) => {
     const source = container.layouts.active;
     const building = structuredClone(source.building);
     const floor = building.floors[2];
@@ -197,6 +202,7 @@ describe("room delivery for two-player tables", () => {
     const a = await person("a", weave), b = await person("b", weave);
     const c = await person("c", weave), d = await person("d", weave);
     const legacy = await person("legacy", { placedGames: true }), observer = await person("observer", weave);
+    vi.spyOn(Date, "now").mockReturnValue(wallMs);
     const activity = vi.spyOn(container.presence, "activity");
     const clock = vi.spyOn(room.clock, "setInterval");
     legacy.join(first.id);
@@ -233,8 +239,12 @@ describe("room delivery for two-player tables", () => {
     a.control(move, first.id, playing.turnId);
     a.control(move, first.id, playing.turnId);
     expect(activity.mock.calls.map(([id]) => id)).toEqual(["a"]);
-    expect(a.frames.at(-1)).toEqual(b.frames.at(-1));
-    expect(a.frames.at(-1)?.state).toMatchObject({ turn: "columns" });
+    const updated = a.frames.at(-1)!;
+    expect(updated).toEqual(b.frames.at(-1));
+    expect(updated.turnId).toBeGreaterThan(playing.turnId!);
+    const { target, panes: [left, middle, right, ...rest] } = playing.state as WindowWeaveState;
+    expect(updated).toMatchObject({ status, state: { turn, target, panes: [middle, right, left, ...rest] } });
+    if (turn === null) expect(updated.state).toMatchObject({ panes: target });
     expect(c.frames.at(-1)).toEqual(secondGame);
     expect(d.frames.at(-1)).toEqual(secondGame);
     expect(container.presence.getPresence("a")).toEqual({ state: "FOCUS", source: "MANUAL" });
