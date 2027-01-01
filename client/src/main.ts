@@ -350,6 +350,12 @@ async function boot(
   const preferences = settings ??= mountSettings(hudRoot, {
     onZoom: (zoom) => game?.setZoom(zoom),
     onReducedMotion: (on) => game?.setReducedMotion(on),
+    onOfficeShortcuts: enabled => {
+      game?.setOfficeShortcuts(enabled);
+      hud?.setOfficeShortcuts(enabled);
+      emoteBar?.setOfficeShortcuts(enabled);
+      onboarding?.fit();
+    },
     onWalkPad: visible => walkPad?.show(visible && gameRoot.style.visibility !== "hidden"),
     onHideNpcs: (hidden) => {
       game?.setNpcVisibility(!hidden);
@@ -395,6 +401,7 @@ async function boot(
     waitForFloor: !initial,
     placedGames: welcome.placedGames === true,
     initialReducedMotion: () => preferences.values().reducedMotion,
+    initialOfficeShortcuts: () => preferences.values().officeShortcuts,
     onLocalMove: (x, y, dir, moving) => {
       if (!ownsHud()) return;
       const step = localStep(localStore, { x, y, dir, moving });
@@ -671,7 +678,8 @@ async function boot(
   if (!localStore.get().floor) void view.show("welcome");
 
   if (!onboarding) {
-    onboarding = mountOnboarding(hudRoot, () => !!game && !!store?.get().floor);
+    onboarding = mountOnboarding(hudRoot, () => !!game && !!store?.get().floor,
+      () => preferences.values().officeShortcuts);
   }
   enableStudio(room =>
     createMapStudio(hudRoot, {

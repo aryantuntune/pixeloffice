@@ -35,7 +35,7 @@ function scene(options: CreateGameOptions) {
     walk: { press: vi.fn(), release: vi.fn(), cancel: vi.fn(), activate: vi.fn() },
     pathOccupied: options.onPathOccupied!,
     setNpcVisibility: vi.fn(), panToPlayer: vi.fn(), destroy: vi.fn(), addPlayer: vi.fn(),
-    setInputLocked: vi.fn(), setReducedMotion: vi.fn(), setZoom: vi.fn(),
+    setInputLocked: vi.fn(), setReducedMotion: vi.fn(), setOfficeShortcuts: vi.fn(), setZoom: vi.fn(),
     setLabelObstacles: vi.fn(), refreshViewport: vi.fn(), setFloorPending: vi.fn(),
   };
 }

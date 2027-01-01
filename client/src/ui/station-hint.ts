@@ -12,21 +12,15 @@ interface StationControl {
 // Call placement and the input lock independently own a reason to pause.
 const layoutPause = new WeakMap<HTMLElement, (blocked: boolean) => void>();
 
-function stationButton(control: StationControl, active: boolean, choice?: GameAction, shortcut = true) {
+function stationButton(control: StationControl, active: boolean, choice?: GameAction, primary = true) {
   const button = document.createElement(active ? "button" : "span");
   button.className = "station-action";
   const name = document.createElement("span");
   name.textContent = choice?.label ?? control.label;
   button.append(name);
-  if (shortcut) {
-    const key = document.createElement("kbd");
-    key.textContent = "E";
-    key.setAttribute("aria-hidden", "true");
-    button.append(key);
-  }
+  if (primary) button.dataset.stationPrimary = "";
   if (!(button instanceof HTMLButtonElement)) return button;
   button.type = "button";
-  if (shortcut) button.setAttribute("aria-keyshortcuts", "E");
   button.addEventListener("keydown", event => {
     if (event.repeat && (event.key === "Enter" || event.key === " ")) event.preventDefault();
   });
@@ -54,15 +48,35 @@ function stationControls(control: StationControl, active: boolean) {
 
 /** Keep the same footprint while paused. Retire the actual button so that
  * releasing a held pointer or Space after a pause cannot activate its successor. */
-export function createStationHint(text: string, control?: StationControl) {
+export function createStationHint(text: string, control?: StationControl, officeShortcuts = true) {
   const label = document.createElement("span");
   label.className = "station-hint";
+
+  function showShortcut(span: Element) {
+    if (!control) {
+      span.textContent = officeShortcuts ? text : text.replace(/^Press (?:\[E\]|E) to /, "");
+      return;
+    }
+    span.querySelectorAll("[data-station-primary]").forEach(action => {
+      if (!officeShortcuts) {
+        action.querySelector("kbd")?.remove();
+        action.removeAttribute("aria-keyshortcuts");
+        return;
+      }
+      const key = document.createElement("kbd");
+      key.textContent = "E";
+      key.setAttribute("aria-hidden", "true");
+      action.append(key);
+      if (action instanceof HTMLButtonElement) action.setAttribute("aria-keyshortcuts", "E");
+    });
+  }
+
   function instruction(active: boolean) {
     const span = document.createElement("span");
     span.className = "station-instruction";
     if (!active) span.setAttribute("aria-hidden", "true");
     if (control) span.append(stationControls(control, active));
-    else span.textContent = text;
+    showShortcut(span);
     return span;
   }
   const initial = instruction(true);
@@ -103,8 +117,8 @@ export function createStationHint(text: string, control?: StationControl) {
     } else label.replaceChildren(instruction(true));
   }
 
-  function shortcut() {
-    const buttons = Array.from(label.querySelectorAll<HTMLButtonElement>("button[aria-keyshortcuts]"));
+  function primaryButton() {
+    const buttons = Array.from(label.querySelectorAll<HTMLButtonElement>("button[data-station-primary]"));
     // Only one of the direct and compact buttons occupies space.
     if (buttons.length === 1) return buttons[0];
     return buttons.find(button => button.getClientRects().length > 0);
@@ -112,10 +126,18 @@ export function createStationHint(text: string, control?: StationControl) {
   return {
     label,
     get preferredChoice() {
-      return shortcut()?.closest(".station-direct") ? control?.choices?.[0] : undefined;
+      return primaryButton()?.closest(".station-direct") ? control?.choices?.[0] : undefined;
     },
     focus() {
-      shortcut()?.focus({ preventScroll: true });
+      primaryButton()?.focus({ preventScroll: true });
+    },
+    setOfficeShortcuts(enabled: boolean) {
+      if (enabled === officeShortcuts) return;
+      officeShortcuts = enabled;
+      const span = label.querySelector(".station-instruction")!;
+      showShortcut(span);
+      const box = label.parentElement;
+      if (box?.hasAttribute("data-station-reserve")) box.dataset.stationReserve = span.textContent ?? "";
     },
     get available() {
       return !!control && !paused && !noSpace && label.isConnected && !label.closest("[hidden], [inert]") &&
@@ -214,7 +236,8 @@ export function stationHintLayout(hud: HTMLElement) {
       .filter(el => el !== box && !el.closest("dialog")).map(renderedRect).filter((r): r is PlayRect => !!r);
     occupied.push(...panels);
     const css = getComputedStyle(box);
-    const next = JSON.stringify([view, original, occupied, css.fontFamily, css.fontSize, css.fontWeight,
+    const instruction = label.querySelector(".station-instruction")?.textContent;
+    const next = JSON.stringify([view, original, occupied, instruction, css.fontFamily, css.fontSize, css.fontWeight,
       css.lineHeight, css.letterSpacing, css.wordSpacing]);
     if (label === owner && signature === next) return;
     owner = label;

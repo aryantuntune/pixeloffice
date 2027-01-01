@@ -56,6 +56,7 @@ export interface OfficeGameHandle extends FloorRenderer {
   setNpcVisibility(visible: boolean): void;
   /** When on, skip decorative tweens (emote bounce, camera pan, dust, steam). */
   setReducedMotion(on: boolean): void;
+  setOfficeShortcuts(enabled: boolean): void;
   /** The floor id currently being rendered (for a minimap / floor readout). */
   currentFloorId(): string;
   /** Read a generated sprite for a local plan view. */
@@ -72,6 +73,7 @@ export interface CreateGameOptions {
   placedGames?: boolean;
   /** Read at scene start in case the preference changed while Phaser booted. */
   initialReducedMotion?(): boolean;
+  initialOfficeShortcuts?(): boolean;
   onLocalMove(x: number, y: number, dir: Direction, moving: boolean): void;
   /** Transient local feedback only. No occupant details or coordinates. */
   onPathOccupied?(active: boolean): void;
@@ -147,6 +149,7 @@ export function createOfficeGame(opts: CreateGameOptions): Promise<OfficeGameHan
         self: opts.self, cb: callbacks, floor: opts.floor, waitForFloor: opts.waitForFloor,
         placedGames: opts.placedGames,
         reducedMotion: opts.initialReducedMotion?.(),
+        officeShortcuts: opts.initialOfficeShortcuts?.(),
       });
     });
   });
@@ -212,6 +215,9 @@ function makeHandle(game: Phaser.Game, scene: OfficeScene): OfficeGameHandle {
     },
     setReducedMotion(on) {
       scene.apiSetReducedMotion(on);
+    },
+    setOfficeShortcuts(enabled) {
+      scene.apiSetOfficeShortcuts(enabled);
     },
     setFloorPending(pending) {
       scene.setFloorPending(pending);
