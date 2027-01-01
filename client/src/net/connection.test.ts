@@ -92,7 +92,7 @@ describe("connection recovery", () => {
     await expect(conn.connect(profile, "another")).rejects.toThrow("already used");
     await vi.advanceTimersByTimeAsync(120_000);
     expect(join).toHaveBeenCalledTimes(count);
-    expect(join).toHaveBeenLastCalledWith("office", { ...profile, token: "original" });
+    expect(join).toHaveBeenLastCalledWith("office", { ...profile, token: "original", windowWeave: true });
     expect(conn.authRejected || conn.sessionExpired).toBe(false);
     expect(conn.trySend("first", "chat", { text: "unsent" })).toBe(false);
     conn.send("action", {});
@@ -366,8 +366,8 @@ describe("connection recovery", () => {
     first.disconnect();
     await vi.advanceTimersByTimeAsync(50);
     expect(join.mock.calls).toEqual([
-      ["office", { ...profile, token: "signed" }],
-      ["office", { ...profile, name: "Changed", token: "signed" }],
+      ["office", { ...profile, token: "signed", windowWeave: true }],
+      ["office", { ...profile, name: "Changed", token: "signed", windowWeave: true }],
     ]);
     conn.close();
   });
@@ -387,7 +387,7 @@ describe("connection recovery", () => {
     expect(error).toHaveBeenCalledTimes(2);
     expect(conn.authRejected).toBe(false);
     expect(conn.connectionState).toBe("online");
-    expect(join).toHaveBeenLastCalledWith("office", { ...profile, name: "Changed", token: "original" });
+    expect(join).toHaveBeenLastCalledWith("office", { ...profile, name: "Changed", token: "original", windowWeave: true });
     conn.close();
     expect(second.leave).toHaveBeenCalledOnce();
   });

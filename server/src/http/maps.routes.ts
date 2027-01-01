@@ -6,6 +6,7 @@ import { createAdminGuard, requireAuth } from "../auth/middleware";
 import { LayoutCompatibilityError, LayoutConflict, LayoutRequestError } from "../maps/layout-repository";
 import { LayoutStorageError } from "../maps/layout-store";
 import type { LiveLayouts } from "../maps/live-layout.service";
+import { activeGeometry } from "../maps/layout-protocol";
 import { canPublish, publishFromStudio, type PublishingOffice } from "./publication";
 
 type DraftAccess = Pick<LiveLayouts, "active" | "drafts" | "draftStoreId">;
@@ -77,9 +78,9 @@ function routes(layouts: DraftAccess, auth: MapAuth, storeId: string, publisher?
 
   // One immutable read. A draft write can never change this response.
   if (auth.authRequired) router.get("/active", requireAuth(auth.jwt));
-  router.get("/active", (_req, res) => {
+  router.get("/active", (req, res) => {
     const { building, revision } = layouts.active;
-    res.json({ building, revision, ...(publisher && { storeId }) });
+    res.json({ building: activeGeometry(building, req.query.windowWeave === "1"), revision, ...(publisher && { storeId }) });
   });
 
   router.use(createAdminGuard(auth.jwt, auth.authRequired));

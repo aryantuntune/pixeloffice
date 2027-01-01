@@ -10,9 +10,36 @@ but want the table, try another side.
 
 The four starter games work at their original locations on the main
 office floor. Rename or reorder that floor freely while retaining its ID.
-A moved, resized, copied or deleted table no longer advertises a starter
-game. Custom placements are indexed but remain unavailable for play until
-the room can run independent matches at each table.
+A moved, resized, copied or deleted starter table no longer advertises a
+starter game. Other placements of those four kinds are indexed as furniture.
+
+**Window Weave** works wherever an office has a fixed 2 × 1 Window Weave
+table with a clear approach. Add it from Games in the furniture library.
+The default office has no Window Weave tables. Each placed table has its
+own two seats and puzzle. An older office client sees a plain solid table
+with the same footprint. Refresh the client to play.
+
+The first guest moves rows and the second moves columns. Slide one line
+one step in either direction. The end pane wraps around to the other side.
+Pass when you want to give your partner the next turn. The puzzle ends
+when all nine numbers match the target. Both guests choose **New puzzle**
+to start again. Leaving resets the puzzle and clears any restart vote.
+The remaining guest can wait for someone new or leave.
+
+### Server compatibility
+
+Window Weave adds the stored furniture kind `window-weave-table`. The
+plain table fallback applies to the office view on older clients. Studio
+reads the full layout. A server from before Window Weave cannot load an
+active layout that contains the new kind.
+
+Normal startup keeps Studio in draft mode. For a deployment with explicit
+publication, upgrade every server that reads the layout store before
+publishing a floor with this table. Keep a compatible layout export for
+rollback. Before returning to an older server, use the current release to
+publish a layout without Window Weave, then verify that the active revision
+loads on the intended version in an isolated office. Check saved drafts and
+history for the new kind before reopening them on the older release.
 
 The shared `STARTER_TABLES` list defines the four aliases used by older
 clients. Each requires the original floor ID, furniture kind, origin and

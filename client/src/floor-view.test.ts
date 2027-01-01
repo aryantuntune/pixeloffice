@@ -994,7 +994,7 @@ describe("active map request", () => {
     const result = await fetchBuilding("http://localhost:2567", "example", signal);
     expect(result.building.floors[0].name).toBe("Team");
     expect(result.revision).toBe(24);
-    expect(network).toHaveBeenCalledWith("http://localhost:2567/api/maps/active", {
+    expect(network).toHaveBeenCalledWith("http://localhost:2567/api/maps/active?windowWeave=1", {
       signal, cache: "no-store", headers: { Authorization: "Bearer example" },
     });
   });

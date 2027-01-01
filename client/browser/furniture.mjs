@@ -49,7 +49,7 @@ export async function checkFurniture(page) {
     }
     await shelf.evaluate(el => { el.scrollTop = 0; });
     const before = await page.evaluate(measure);
-    assert.equal(before.count, 23);
+    assert.equal(before.count, 24);
     assert.deepEqual(before.issues, []);
     assert.ok(before.widthFits && before.focusFits, JSON.stringify(before));
     await shelf.evaluate(el => { el.scrollTop = el.scrollHeight; });
@@ -59,7 +59,7 @@ export async function checkFurniture(page) {
   assert.equal(await shelf.locator("button").count(), 0);
   assert.match(await shelf.innerText(), /No matches/);
   assert.equal(await page.evaluate(() => window.result()), 0);
-  return "23 thumbnails, names, dimensions, focus and final card at both spacings";
+  return "24 thumbnails, names, dimensions, focus and final card at both spacings";
 }
 
 // The wide catalog shows both panes. A resize must retain the actual
@@ -124,7 +124,7 @@ export async function checkFurnitureReflow(page) {
 export async function checkCatalogScroll(page) {
   const dialog = page.locator(".ms-catalog");
   const shelf = dialog.locator(".ms-shelf");
-  const last = shelf.getByRole("button", { name: "Arcade cabinet", exact: true });
+  const last = shelf.getByRole("button", { name: "Window Weave", exact: true });
   const quantity = dialog.getByLabel("Quantity");
   const key = name => page.keyboard.press(name);
   const settle = () => page.evaluate(() => new Promise(done =>

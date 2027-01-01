@@ -1,6 +1,6 @@
 import type { Client } from "colyseus";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { S2C, type GameType, type JoinGamePayload, type SetStatusPayload } from "@pixeloffice/shared";
+import { S2C, type JoinGamePayload, type SetStatusPayload } from "@pixeloffice/shared";
 import { container, initContainer } from "../container";
 import { OfficeRoom } from "./office.room";
 
@@ -32,7 +32,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-async function person(sessionId: string, type: GameType) {
+async function person(sessionId: string, type: typeof games[number]) {
   const gameId = `lounge:${type}`;
   const send = vi.fn();
   const client = { sessionId, send } as unknown as Client;

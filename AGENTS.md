@@ -109,7 +109,7 @@ There is **no `@colyseus/schema` state sync** — everything is plain JSON messa
 | HR / attendance | `integrations/hr/{hr-adapter,mock-greythr.adapter,greythr-ess-attendance.adapter,attendance.service}.ts`, `integrations/greythr/greythr-ess.client.ts` | `HrAdapter` interface; framework-free explicit-action attendance state machine; greytHR ESS client (single egress). |
 | Location | `location/{floor-location.adapter,ssid-floor,floor-sync.service}.ts`, `http/location.routes.ts` | Opt-in classification, one-use tickets and an optional companion bound to one live consent. |
 | Maps | `maps/{open-layouts,layout-repository,live-layout.service}.ts` | `LayoutRepository` with revisioned drafts, published geometry and history. `LiveLayouts` owns the active snapshot. |
-| Games | `games/pool/*`, `games/paired-tables.ts`, `games/board-match.ts`, `games/pong/*` | Room-owned pool matches, physics, AI, deterministic PRNG, two-player seat lifecycle, board rules and independent ping-pong simulations. The room provides one clock while any court is playing. |
+| Games | `games/pool/*`, `games/paired-tables.ts`, `games/board-match.ts`, `games/window-weave.ts`, `games/pong/*` | Room-owned pool matches, physics, AI, deterministic PRNG, two-player seat lifecycle, board rules and independent ping-pong simulations. The room provides one clock while any court is playing. |
 | Persistence | `persistence/{database,redis,factories}.ts`, `auth/google-token.store.ts`, `repositories/{user.repository,postgres-user.repository}.ts`, `db/init.sql` | Postgres for identities and Redis for Calendar grants behind interfaces, in-memory defaults; factories select + fall back. |
 | HTTP | `http/{admin,auth,hr,maps}.routes.ts`, `http/{rate-limit,static-client}.ts` | Admin/auth/hr/maps REST; token-bucket rate limit; `SERVE_CLIENT` static + SPA fallback. |
 | Lifecycle | `lifecycle/shutdown.ts`, `logging/logger.ts` | Graceful SIGINT/SIGTERM drain; surveillance-free logger. |
@@ -196,6 +196,9 @@ Key flows:
 - **Games** → `JOIN_GAME` / `LEAVE_GAME` / `GAME_INPUT` drive server-authoritative game
   state sent as `GAME_UPDATE`. Echo the current `turnId` on controls. A ping-pong match shares one generation across its frames. Stations: `lounge:pool`, `lounge:ping-pong`,
   `lounge:tic-tac-toe`, `lounge:connect-four`.
+  Window Weave uses the authored station ID, the optional `windowWeave: true`
+  join capability and the current `turnId` for every rotation, pass or restart vote.
+  The two seats share a completed window and must both agree to a new puzzle.
 - **Floor sync** → `SET_LOCATION_SYNC { enabled, consentId? }` enables a single
   live session. Its private `FLOOR_SYNC_CODE` can carry a short-lived network
   ticket. Explicit `request: "pair"` creates a one-use code. Only changed, valid

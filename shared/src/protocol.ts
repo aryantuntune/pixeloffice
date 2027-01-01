@@ -90,6 +90,8 @@ export interface JoinOptions {
   avatarId: AvatarId;
   /** This client can apply private display updates without renewing an invitation. */
   meetingUpdates?: true;
+  /** Only a client that can render the cooperative puzzle may take a seat. */
+  windowWeave?: true;
 }
 
 /** Sent on every committed tile step (moving: true) and when the avatar

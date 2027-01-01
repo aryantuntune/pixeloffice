@@ -32,6 +32,7 @@ import { revealFocusedControl } from "./control-visibility";
 import { mountOfficeForeground } from "./game-foreground";
 import type { HudCallbacks } from "./hud";
 import { isBoardGame, mountBoardView, type BoardView } from "./board-games";
+import { mountWeaveView, type WeaveView } from "./window-weave";
 
 function pongBadge(side: "Left" | "Right") {
   const badge = document.createElement("div");
@@ -90,7 +91,7 @@ export function mountGameOverlay(
   let activeGameId: string | null = null;
   let poolView: PoolView | null = null;
   let pongView: PongView | null = null;
-  let boardView: BoardView | null = null;
+  let boardView: BoardView | WeaveView | null = null;
   const boardTurns = new Map<string, number>();
   function closeAndLeave() {
     if (destroyed || !activeGameId) return;
@@ -129,7 +130,7 @@ export function mountGameOverlay(
       // from an old table must not redirect Leave or replace the current rack.
       if (game.type === "pool" && poolView?.turnId !== undefined &&
           game.turnId !== undefined && game.turnId < poolView.turnId) return;
-      if (isBoardGame(game.type) && game.turnId !== undefined) {
+      if ((isBoardGame(game.type) || game.type === "window-weave") && game.turnId !== undefined) {
         const previous = boardTurns.get(game.id);
         if (previous !== undefined && (game.turnId < previous ||
             (activeGameId !== game.id && game.turnId === previous))) return;
@@ -166,14 +167,16 @@ export function mountGameOverlay(
       }
       disposePongView();
 
-      if (!isBoardGame(game.type)) return;
+      if (!isBoardGame(game.type) && game.type !== "window-weave") return;
       let view = boardView;
       if (!view || view.id !== game.id || view.type !== game.type) {
         const hadBoardFocus = document.hasFocus() && dialog.contains(document.activeElement);
         disposeBoardView();
         dialog.replaceChildren();
         if (destroyed || generation !== renderGeneration || activeGameId !== game.id) return;
-        view = boardView = mountBoardView(dialog, store, callbacks, game.id, game.type, closeAndLeave);
+        view = boardView = game.type === "window-weave"
+          ? mountWeaveView(dialog, store, callbacks, game.id, closeAndLeave)
+          : mountBoardView(dialog, store, callbacks, game.id, game.type, closeAndLeave);
         if (shown && hadBoardFocus)
           dialog.querySelector<HTMLButtonElement>(".game-leave-btn")?.focus({ preventScroll: true });
       }
