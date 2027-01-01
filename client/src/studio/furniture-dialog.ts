@@ -137,7 +137,7 @@ function catalog(initial: LooseKind, select: (choice: Choice, openOptions: boole
   };
   group.onchange = search.oninput = render;
   show(false);
-  return panel;
+  return { panel, shelf: grid };
 }
 
 export function openFurniture(
@@ -211,7 +211,7 @@ export function openFurniture(
     floor, origin, fields,
     catalog: source ? undefined : (choose, refresh) => ({
       browse,
-      panel: catalog(current.kind, (choice, openOptions) => {
+      ...catalog(current.kind, (choice, openOptions) => {
         decor = "pieces" in choice ? choice : undefined;
         if ("kind" in choice && choice.kind !== current.kind) {
           current = furnitureDefaults(choice.kind);

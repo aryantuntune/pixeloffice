@@ -44,23 +44,35 @@ export function watchControlVisibility(
   return stop;
 }
 
-/** Also used synchronously after inserting results above a visible action. */
-export function revealFocusedControl(
+/** Resolve the current control through the actual dialog and scrollport. */
+export function focusedControl(
   panel: HTMLElement, retained?: HTMLButtonElement, scrollport: HTMLElement = panel,
 ) {
   const target = panel.ownerDocument.activeElement;
-  if (!target?.matches("button, input, select, textarea, a[href], details > summary") ||
+  if (!target?.isConnected || !target.matches("button, input, select, textarea, a[href], details > summary") ||
       !panel.contains(scrollport) || !scrollport.contains(target) ||
       target.closest('dialog, [role="dialog"]') !== panel ||
       target.closest('[hidden], [inert], :disabled') ||
       (target === retained ? target.parentElement : target)?.closest('[aria-disabled="true"]')) return;
+  return target;
+}
+
+/** Also used synchronously after inserting results above a visible action. */
+export function revealFocusedControl(
+  panel: HTMLElement, retained?: HTMLButtonElement, scrollport: HTMLElement = panel,
+) {
+  const target = focusedControl(panel, retained, scrollport);
+  if (!target) return;
   const reveal = measureControlReveal(scrollport, target);
   if (reveal?.offset) scrollport.scrollTop += reveal.offset;
 }
 
 /** Measure vertical clipping including the focus ring. The caller owns
- * focus policy and decides whether this scrollport may move. */
-export function measureControlReveal(scrollport: HTMLElement, target: Element, minimumRing = 0) {
+ * focus policy and decides whether this scrollport may move. A nested port
+ * can be outside the viewport until its parent has scrolled. */
+export function measureControlReveal(
+  scrollport: HTMLElement, target: Element, minimumRing = 0, bounds: "viewport" | "scrollport" = "viewport",
+) {
   const view = scrollport.ownerDocument.defaultView;
   if (!view || target.checkVisibility?.({ checkOpacity: true, checkVisibilityCSS: true }) === false) return;
   const style = view.getComputedStyle(target);
@@ -71,8 +83,9 @@ export function measureControlReveal(scrollport: HTMLElement, target: Element, m
   const viewport = view.visualViewport;
   const start = viewport?.offsetTop ?? 0;
   const innerTop = scrollport.getBoundingClientRect().top + scrollport.clientTop;
-  const top = Math.max(innerTop, start);
-  const bottom = Math.min(innerTop + scrollport.clientHeight, start + (viewport?.height ?? view.innerHeight));
+  const innerBottom = innerTop + scrollport.clientHeight;
+  const top = bounds === "scrollport" ? innerTop : Math.max(innerTop, start);
+  const bottom = bounds === "scrollport" ? innerBottom : Math.min(innerBottom, start + (viewport?.height ?? view.innerHeight));
   if (bottom <= top) return;
 
   // A panel containing the focused button can report a 3px outline

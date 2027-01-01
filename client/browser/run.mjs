@@ -23,7 +23,7 @@ import { checkCompactWords } from "./compact-words.mjs";
 import { checkOfficeUpdates, checkPeerChat } from "./office-updates.mjs";
 import { checkMeetingRefresh } from "./meeting-refresh.mjs";
 import { checkJoinedEvents } from "./joined-events.mjs";
-import { checkArrangements, checkFurniture, checkFurnitureLayers, checkFurnitureReflow } from "./furniture.mjs";
+import { checkArrangements, checkCatalogScroll, checkFurniture, checkFurnitureLayers, checkFurnitureReflow } from "./furniture.mjs";
 import { checkAdminFields, checkDirectory } from "./directory.mjs";
 import { checkRoomSample } from "./room-sample.mjs";
 import {
@@ -131,7 +131,7 @@ async function run(browser, viewport, check, action) {
       : check === checkDirectory || check === checkAdminFields ? "directory"
       : check === checkPopups ? "popups"
       : check === checkJoinedEvents ? "joined-events"
-      : check === checkFurniture || check === checkFurnitureReflow ? "furniture"
+      : [checkFurniture, checkFurnitureReflow, checkCatalogScroll].includes(check) ? "furniture"
       : check === checkFurnitureLayers ? "furniture-layers"
       : check === checkArrangements ? "arrangements"
       : check === checkOfficeSymbols ? "compact"
@@ -175,6 +175,7 @@ try {
         [checkFloor, "New office", [[1440, 900], [390, 844]]],
         [checkRoomSample, "Add room sample", [[1440, 900], [390, 844], [740, 360]]],
         [checkFurnitureReflow, "Furniture focus on resize", [[1280, 720]]],
+        [checkCatalogScroll, "Furniture scroll on resize", [[1280, 720]]],
         [checkFurnitureLayers, "Furniture layers", [[1440, 900], [390, 844]]],
         [checkArrangements, "Decor arrangements", [[1440, 900], [1280, 720], [390, 844], [740, 360]]],
         [checkFurniture, "Furniture library", [[320, 640], [390, 844], [568, 320], [640, 360],
