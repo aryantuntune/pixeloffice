@@ -1,7 +1,8 @@
 import type { Client } from "colyseus";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import {
-  deriveCollision, gameStation, parseBuildingDraft, S2C, WINDOW_WEAVE_TABLE, type ActiveGame, type PongState,
+  deriveCollision, gameStation, parseBuilding, parseBuildingDraft, S2C, STARTER_TABLES, WINDOW_WEAVE_TABLE,
+  type ActiveGame, type JoinOptions, type PongState,
 } from "@pixeloffice/shared";
 import { container, initContainer } from "../container";
 import { OfficeRoom } from "./office.room";
@@ -24,7 +25,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-async function person(sessionId: string, supportsWeave = false) {
+async function person(sessionId: string, capabilities: Pick<JoinOptions, "windowWeave" | "placedGames"> = {}) {
   const frames: ActiveGame[] = [];
   const send = vi.fn((type: string, data: { game: ActiveGame }) => {
     if (type === S2C.GAME_UPDATE) frames.push(structuredClone(data.game));
@@ -32,7 +33,7 @@ async function person(sessionId: string, supportsWeave = false) {
   const client = { sessionId, send } as unknown as Client;
   room.clients.push(client);
   await room.onJoin(client, {
-    name: sessionId, avatarId: "ruby", department: "Design", ...(supportsWeave && { windowWeave: true }),
+    name: sessionId, avatarId: "ruby", department: "Design", ...capabilities,
   });
   room.clock.tick();
   expect(room["welcomed"].has(sessionId)).toBe(true);
@@ -51,6 +52,64 @@ async function person(sessionId: string, supportsWeave = false) {
 }
 
 describe("room delivery for two-player tables", () => {
+  it.each(STARTER_TABLES)("admits a placed $type only for the negotiated session and exact approach", async original => {
+    const source = container.layouts.active;
+    const building = structuredClone(source.building);
+    const floor = building.floors[0];
+    const copy = { ...building.floors[2].furniture.find(f => f.kind === original.kind)!, x: 40, y: 13 };
+    floor.furniture = floor.furniture.map(f => f.kind === "chess-table" ? copy : f);
+    floor.solid = deriveCollision(floor);
+    const station = gameStation(floor.id, copy)!;
+    const published = { ...source, building: parseBuilding(building) };
+    vi.spyOn(container.layouts, "active", "get").mockReturnValue(published);
+    room["stageLayout"](published).apply();
+    const old = await person("old", { windowWeave: true });
+    const guest = await person("guest", { placedGames: true });
+    expect(old.send).toHaveBeenCalledWith(S2C.WELCOME, expect.not.objectContaining({ placedGames: true }));
+    expect(guest.send).toHaveBeenCalledWith(S2C.WELCOME, expect.objectContaining({ placedGames: true }));
+    const activity = vi.spyOn(container.presence, "activity");
+    old.join(station.id);
+    Object.assign(guest.snap, { floorId: floor.id, x: 39, y: 13 });
+    room["handleJoinGame"](guest.client, { gameId: "lounge:" + original.type });
+    Object.assign(guest.snap, { floorId: building.floors[2].id });
+    room["handleJoinGame"](guest.client, { gameId: station.id });
+    expect(activity).not.toHaveBeenCalled();
+    expect(old.frames).toHaveLength(0);
+    expect(guest.frames).toHaveLength(0);
+    expect(room["layoutDependencies"]().games).toEqual([]);
+    guest.join(station.id);
+    expect(guest.frames).toHaveLength(1);
+    expect(guest.frames[0]).toMatchObject({
+      id: station.id, type: original.type, status: "waiting", player1: { sessionId: "guest" },
+    });
+    expect(activity).toHaveBeenCalledOnce();
+    expect(old.frames).toHaveLength(0);
+    guest.leave(station.id);
+    expect(room["layoutDependencies"]().games).toEqual([]);
+  });
+
+  it("keeps a decorative footprint unplayable and the lobby table distinct from its starter alias", async () => {
+    const source = container.layouts.active;
+    const building = structuredClone(source.building);
+    const floor = building.floors[0];
+    const rotated = { ...building.floors[2].furniture.find(f => f.kind === "pool-table")!, x: 40, y: 13, w: 2, h: 3 };
+    floor.furniture.push(rotated);
+    floor.solid = deriveCollision(floor);
+    const published = { ...source, building: parseBuilding(building) };
+    vi.spyOn(container.layouts, "active", "get").mockReturnValue(published);
+    room["stageLayout"](published).apply();
+    const guest = await person("guest", { placedGames: true });
+    const activity = vi.spyOn(container.presence, "activity");
+    guest.join(gameStation(floor.id, rotated)!.id);
+    expect(guest.frames).toHaveLength(0);
+    expect(activity).not.toHaveBeenCalled();
+    const lobby = gameStation(floor.id, floor.furniture.find(f => f.kind === "chess-table")!)!;
+    guest.join(lobby.id);
+    expect(guest.frames.at(-1)).toMatchObject({ id: lobby.id, type: "tic-tac-toe", status: "waiting" });
+    expect(activity).toHaveBeenCalledOnce();
+    expect(room["layoutDependencies"]().games).toEqual([lobby]);
+  });
+
   it("admits only capable players at the exact authored approach and isolates two Window Weave pairs", async () => {
     const source = container.layouts.active;
     const building = structuredClone(source.building);
@@ -64,9 +123,10 @@ describe("room delivery for two-player tables", () => {
     const published = { ...source, building: parseBuildingDraft(building) };
     vi.spyOn(container.layouts, "active", "get").mockReturnValue(published);
     room["stageLayout"](published).apply();
-    const a = await person("a", true), b = await person("b", true);
-    const c = await person("c", true), d = await person("d", true);
-    const legacy = await person("legacy"), observer = await person("observer", true);
+    const weave = { windowWeave: true } as const;
+    const a = await person("a", weave), b = await person("b", weave);
+    const c = await person("c", weave), d = await person("d", weave);
+    const legacy = await person("legacy", { placedGames: true }), observer = await person("observer", weave);
     const activity = vi.spyOn(container.presence, "activity");
     const clock = vi.spyOn(room.clock, "setInterval");
     legacy.join(first.id);
@@ -162,21 +222,18 @@ describe("room delivery for two-player tables", () => {
   });
 
   it("keeps one interval for two active courts and sends frames only to their players", async () => {
-    // A trusted test directory supplies another table, independently of the starter aliases.
     const source = container.layouts.active;
     const building = structuredClone(source.building);
     const ground = building.floors[0];
-    const copy = { ...building.floors[2].furniture.find(el => el.kind === "ping-pong-table")!, x: 38, y: 13 };
+    const copy = { ...building.floors[2].furniture.find(el => el.kind === "ping-pong-table")!, x: 40, y: 13 };
     ground.furniture = ground.furniture.map(el => el.kind === "chess-table" ? copy : el);
     ground.solid = deriveCollision(ground);
     const other = gameStation(ground.id, copy)!.id;
-    const published = { ...source, building: parseBuildingDraft(building) };
+    const published = { ...source, building: parseBuilding(building) };
     vi.spyOn(container.layouts, "active", "get").mockReturnValue(published);
     room["stageLayout"](published).apply();
-    const lookup = container.tableGames.starter.bind(container.tableGames);
-    vi.spyOn(container.tableGames, "starter").mockImplementation(id =>
-      id === other ? { id: other, type: "ping-pong" } : lookup(id));
-    const a = await person("a"), b = await person("b"), c = await person("c"), d = await person("d");
+    const a = await person("a"), b = await person("b");
+    const c = await person("c", { placedGames: true }), d = await person("d", { placedGames: true });
     const watcher = await person("observer");
     expect(watcher.frames).toEqual([]);
     const activity = vi.spyOn(container.presence, "activity");

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
-  FloorInteractions, STARTER_TABLES, WINDOW_WEAVE_TABLE, buildDefaultBuilding, deriveCollision, gameStation, sameStation,
+  FloorInteractions, STARTER_TABLES, WINDOW_WEAVE_TABLE, buildDefaultBuilding, deriveCollision, gameStation,
+  playableStation, sameStation,
   type Floor, type Furniture,
 } from "@pixeloffice/shared";
 import { interactionsFor } from "./floor-interactions";
@@ -33,10 +34,17 @@ describe("floor interactions", () => {
       const station = index.get(id)!;
       expect(station).toMatchObject({ ...original, id, starter: true, floorId: main.id });
       expect(index.accessible(station)).toBe(true);
+      expect(playableStation(station)).toBe(true);
       for (const change of [{ w: item.w + 1 }, { x: item.x + 1 }, { y: item.y - 1 }, { h: item.h + 1 }]) {
-        expect(gameStation(main.id, { ...item, ...change })?.id).toMatch(/^station:v1:/);
+        const copy = gameStation(main.id, { ...item, ...change })!;
+        expect(copy.id).toMatch(/^station:v1:/);
+        expect(playableStation(copy)).toBe(false);
+        expect(playableStation(copy, true)).toBe(!("w" in change || "h" in change));
       }
-      expect(gameStation("ground", item)?.starter).toBe(false);
+      const other = gameStation("ground", item)!;
+      expect(other.starter).toBe(false);
+      expect(playableStation(other, true)).toBe(true);
+      expect(gameStation("ground", { ...item, solid: false })).toBeUndefined();
     }
     const lobby = new FloorInteractions(b.floors[0]);
     const cue = lobby.at(38, 12);
@@ -55,6 +63,7 @@ describe("floor interactions", () => {
     const index = lookup(f);
     const station = gameStation(f.id, item)!;
     expect(station).toMatchObject({ type: "window-weave", starter: false });
+    expect(playableStation(station)).toBe(true);
     expect(index.gameAt(station.id, { x: 5, y: 5 })).toEqual(station);
     expect(index.gameAt(station.id, { x: 5, y: 4 })).toBeUndefined();
     expect(index.get("lounge:window-weave")).toBeUndefined();

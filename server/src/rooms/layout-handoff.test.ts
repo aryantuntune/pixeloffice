@@ -98,9 +98,9 @@ function socket(room: OfficeRoom, sessionId: string) {
   return { client, send };
 }
 
-async function join(room: OfficeRoom, id: string) {
+async function join(room: OfficeRoom, id: string, placedGames = false) {
   const { client, send } = socket(room, id);
-  await room.onJoin(client, profile);
+  await room.onJoin(client, { ...profile, ...(placedGames && { placedGames: true }) });
   room.clock.tick();
   const welcome = send.mock.calls.find(([type]) => type === S2C.WELCOME)![1];
   expect(welcome.building.revision).toBe(layouts.active.revision);
@@ -723,12 +723,8 @@ describe("publication with real office rooms", () => {
     ground.solid = deriveCollision(ground);
     await layouts.publish(await draft());
     const first = "lounge:pool", second = gameStation(ground.id, copy)!.id;
-    // Extend the test directory only. The real layout still has to admit
-    // each player from a valid approach on the right floor.
-    const lookup = container.poolGames.starter.bind(container.poolGames);
-    vi.spyOn(container.poolGames, "starter").mockImplementation(id =>
-      id === second ? { id, type: "pool" } : lookup(id));
-    const room = create(), a = await join(room, "a"), b = await join(room, "b"), c = await join(room, "c");
+    const room = create(), a = await join(room, "a");
+    const b = await join(room, "b", true), c = await join(room, "c", true);
     const watcher = await join(room, "d");
     Object.assign(a.snap, { x: 43, y: 20 });
     Object.assign(b.snap, { x: 40, y: 12, floorId: ground.id });

@@ -85,7 +85,7 @@ import {
   type WhiteboardClearC2S,
   type WhiteboardRejectedS2C,
   BOARD_LIMITS, boardId,
-  areaAt,
+  areaAt, playableStation,
   type SocialEvent,
   type ToastPayload,
   type WelcomePayload,
@@ -198,6 +198,7 @@ export class OfficeRoom extends Room {
     expiresAt?: number;
     meetingUpdates?: boolean;
     windowWeave?: boolean;
+    placedGames?: boolean;
   }>();
   private expiryTimer?: ReturnType<typeof setTimeout>;
   private sweepingExpiry = false;
@@ -671,6 +672,7 @@ export class OfficeRoom extends Room {
       expiresAt: identity.sessionExpiresAt,
       meetingUpdates: capabilities?.meetingUpdates === true,
       windowWeave: capabilities?.windowWeave === true,
+      placedGames: capabilities?.placedGames === true,
     });
     this.scheduleExpiry();
 
@@ -769,6 +771,7 @@ export class OfficeRoom extends Room {
       self: playerForWire(self),
       confirmsMeetingSeats: true,
       explicitCalls: true,
+      ...(this.sessionUser.get(id)?.placedGames && { placedGames: true }),
       integrations: container.integrationCapabilities,
       canManageOffice,
       ...(canManageOffice && !publicationStoreId && draftStoreId && { draftStoreId }),
@@ -1967,26 +1970,32 @@ export class OfficeRoom extends Room {
     if (typeof gameId !== "string" || !snap || !this.welcomed.has(client.sessionId) || this.tables.seat(client.sessionId)) return;
     const index = this.layout.interactions.get(snap.floorId ?? this.groundFloorId);
     const station = index?.gameAt(gameId, snap);
-    const pool = container.poolGames.starter(gameId);
-    if (station?.type === "window-weave" && !this.sessionUser.get(client.sessionId)?.windowWeave) {
+    const session = this.sessionUser.get(client.sessionId);
+    if (station?.type === "window-weave" && !session?.windowWeave) {
       return this.unavailable(client, "Refresh the office to play Window Weave.", "action-result");
     }
-    const paired = station?.type === "window-weave"
-      ? { id: station.id, type: station.type }
-      : container.tableGames.starter(gameId);
-    if (!station || station.type !== (pool?.type ?? paired?.type)) {
+    if (!station || !playableStation(station, session?.placedGames)) {
+      return this.unavailable(client, "Walk up to an available game table and try again.", "action-result");
+    }
+    // Only the current approach supplies a placed ID. Preserve the existing
+    // directory check for public starter aliases.
+    const table = station.starter
+      ? container.poolGames.starter(gameId) ?? container.tableGames.starter(gameId)
+      : station;
+    if (table?.type !== station.type) {
       return this.unavailable(client, "Walk up to an available game table and try again.", "action-result");
     }
     const player: GamePlayer = { sessionId: client.sessionId, name: snap.name, avatarId: snap.avatarId };
-    if (pool) {
-      const result = this.pools.join(pool, player, payload, Date.now());
+    const { id, type } = table;
+    if (type === "pool") {
+      const result = this.pools.join({ id, type }, player, payload, Date.now());
       if (result === "joined") this.gameActivity(client);
       if (result === "full") this.unavailable(client, "Both seats at this pool table are taken.", "action-result");
       return;
     }
-    if (!paired || this.pools.seat(client.sessionId) !== undefined || payload.turnId !== undefined ||
+    if (this.pools.seat(client.sessionId) !== undefined || payload.turnId !== undefined ||
         (payload.mode !== undefined && payload.mode !== "group")) return;
-    const change = this.tables.join(paired, player, { wallMs: Date.now(), elapsedMs: this.elapsedNow() });
+    const change = this.tables.join({ id, type }, player, { wallMs: Date.now(), elapsedMs: this.elapsedNow() });
     if (!change) return this.unavailable(client, "This table already has two players.", "action-result");
     this.gameActivity(client);
     this.applyTableChange(change);
