@@ -180,7 +180,7 @@ try {
         [checkFurniture, "Furniture library", [[320, 640], [390, 844], [568, 320], [640, 360],
           [840, 540], [841, 540], [1280, 720], [1440, 900]]],
         [checkDirectory, "Directory Refresh", [[1280, 720], [390, 844]]],
-        [checkAdminFields, "Admin form focus", [[360, 300], [740, 360]]],
+        [checkAdminFields, "Admin form focus", [[320, 240], [360, 300], [740, 360]]],
         [checkCallBounds, "Call bounds", [[520, 480]]],
         [checkTicTacToe, "Tic-Tac-Toe", [[560, 320], [740, 360]]],
         [checkPong, "Pong rotation", [[1280, 720]]],

@@ -123,10 +123,40 @@ export async function checkAdminFields(page) {
   await focused(title, "Shift+Tab");
 
   await tab("Broadcast");
-  await panel.getByRole("textbox").focus();
+  const message = panel.getByRole("textbox");
+  await message.focus();
   await focused(submit);
+  await focused(message, "Shift+Tab");
+  const draft = "One\nTwo\nThree\nFour\nFive\nSix";
+  await page.keyboard.insertText(draft);
+  await key("Control+End");
+  await focused(submit);
+  await focused(message, "Shift+Tab");
+  await expect(message).toHaveValue(draft);
+
+  // A pointer can focus a textarea with a visible ring. Clicking the
+  // portion left in view after a manual scroll must keep that position.
+  const offset = await panel.evaluate(port => {
+    port.scrollTop = port.scrollHeight;
+    return port.scrollTop;
+  });
+  await key("Tab");
+  await expect(submit).toBeFocused();
+  const point = await message.evaluate(el => {
+    const rect = el.getBoundingClientRect();
+    const top = el.closest(".admin-panel").getBoundingClientRect().top;
+    return { x: rect.left + 19, y: Math.max(rect.top, top) + 5 };
+  });
+  await page.mouse.click(point.x, point.y);
+  await expect(message).toBeFocused();
+  await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
+  assert.equal(await panel.evaluate(port => port.scrollTop), offset);
+  await expect(message).toHaveValue(draft);
+
   await tab("Events");
   await expect(title).toHaveValue("Team check-in");
+  await tab("Broadcast");
+  await expect(message).toHaveValue(draft);
   await tab("Meetings");
   await page.evaluate(() => window.replyDirectory(200));
   const today = panel.getByRole("button", { name: "Today", exact: true });
@@ -140,5 +170,5 @@ export async function checkAdminFields(page) {
   await close.click();
   await expect(trigger).toBeFocused();
   assert.deepEqual(await page.evaluate(() => window.result()), { pending: 0, completed: 1, unexpected: 0 });
-  return "Complete focus rings, retained event draft and one directory read without submitting";
+  return "Complete focus rings, retained event and multiline drafts, one directory read and no submissions";
 }

@@ -10,7 +10,7 @@ import { DEFAULT_EVENT_MINUTES, DEFAULT_MEETING_MINUTES } from "../scheduling-re
 import { meetingConfirmation } from "../meeting-audience";
 import { directoryRefresh } from "./directory-refresh";
 import { createMeetingPicker } from "./meeting-picker";
-import { revealFocusedControl } from "./control-visibility";
+import { measureControlReveal, revealFocusedControl } from "./control-visibility";
 import { EVENT_DISPLAY } from "./event-display";
 import type { Store } from "./state";
 import { hudRows } from "./hud-rows";
@@ -661,6 +661,34 @@ export function createAdmin(parent: HTMLElement, options: AdminOptions) {
     msgInput.value = announcement ?? "";
     announcement = undefined;
     keepDraft = () => { announcement = msgInput.value; };
+
+    // Native Tab can reveal the caret while clipping the opposite edge of
+    // a multiline field. Check once after native scrolling has settled.
+    let frame: number | undefined;
+    const cancel = () => {
+      if (frame !== undefined) cancelAnimationFrame(frame);
+      frame = undefined;
+    };
+    msgInput.addEventListener("focus", () => {
+      // A textarea also matches :focus-visible during a pointer press.
+      if (!msgInput.matches(":focus-visible") || modal.matches(":active")) return;
+      cancel();
+      const pending = requestAnimationFrame(() => {
+        if (frame !== pending) return;
+        frame = undefined;
+        if (!scope.writable || !modal.open || !form.isConnected || form.parentElement !== panel ||
+            msgInput.form !== form || document.activeElement !== msgInput ||
+            !msgInput.matches(":focus-visible")) return;
+        const fit = measureControlReveal(panel, msgInput);
+        if (fit?.offset && fit.rect.height + 2 * fit.ring <= fit.bottom - fit.top) {
+          revealFocusedControl(modal, undefined, panel);
+        }
+      });
+      frame = pending;
+    });
+    msgInput.addEventListener("pointerdown", cancel);
+    msgInput.addEventListener("blur", cancel);
+    scope.signal.addEventListener("abort", cancel, { once: true });
 
     const submit = document.createElement("button");
     submit.type = "submit";

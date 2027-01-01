@@ -51,6 +51,82 @@ function consoleView() {
   return { open, modal, tab, event, message, request, interrupted, submit, status, destroy: admin.destroy };
 }
 
+describe("Broadcast focus after native scrolling", () => {
+  function messageFrame(height = 118) {
+    const frames = new Map<number, FrameRequestCallback>();
+    let next = 0;
+    vi.stubGlobal("requestAnimationFrame", (fn: FrameRequestCallback) => {
+      frames.set(++next, fn);
+      return next;
+    });
+    vi.stubGlobal("cancelAnimationFrame", (id: number) => frames.delete(id));
+    const view = consoleView();
+    view.tab("Broadcast");
+    const message = view.message();
+    const panel = view.modal.querySelector<HTMLElement>(".admin-panel")!;
+    Object.defineProperties(panel, { clientHeight: { value: height }, clientWidth: { value: 288 } });
+    panel.getBoundingClientRect = () => new DOMRect(16, 109, 288, height);
+    message.getBoundingClientRect = () => new DOMRect(30, 143 - panel.scrollTop, 260, 68);
+    message.style.outlineStyle = "solid";
+    message.style.outlineWidth = "2px";
+    message.style.outlineOffset = "2px";
+    message.value = "One\nTwo\nThree\nFour\nFive\nSix";
+    message.focus();
+    message.setSelectionRange(8, 13);
+    // Simulate the native offset that arrives between focus and paint.
+    panel.scrollTop = 44;
+    expect(frames.size).toBe(1);
+    const callback = Array.from(frames.values())[0];
+    const flush = () => {
+      frames.clear();
+      callback(0);
+    };
+    return { ...view, frames, field: message, panel, flush };
+  }
+
+  it("fits the full ring once and leaves subsequent edits and deliberate scrolling alone", () => {
+    const { frames, field: message, panel, flush, request, destroy } = messageFrame();
+    flush();
+    expect(panel.scrollTop).toBe(30);
+    expect(document.activeElement).toBe(message);
+    expect([message.selectionStart, message.selectionEnd]).toEqual([8, 13]);
+    panel.scrollTop = 46;
+    message.dispatchEvent(new Event("input", { bubbles: true }));
+    panel.dispatchEvent(new Event("scroll"));
+    expect(frames.size).toBe(0);
+    expect(panel.scrollTop).toBe(46);
+    expect(request).not.toHaveBeenCalled();
+    destroy();
+  });
+
+  it.each([76, 75])("checks the 76px message and ring against a %i px panel", height => {
+    const { panel, flush, destroy } = messageFrame(height);
+    flush();
+    expect(panel.scrollTop).toBe(height === 76 ? 30 : 44);
+    destroy();
+  });
+
+  it.each(["pointer", "blur", "tab", "close", "destroy"])("cancels a queued frame on %s even if it arrives late", reason => {
+    const view = messageFrame();
+    if (reason === "pointer") view.field.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+    if (reason === "blur") view.field.blur();
+    if (reason === "tab") {
+      view.tab("Events");
+      view.tab("Broadcast");
+      expect(view.message().value).toBe(view.field.value);
+      expect(view.panel.scrollTop).toBe(0);
+    }
+    if (reason === "close") view.modal.querySelector<HTMLButtonElement>(".admin-close")!.click();
+    if (reason === "destroy") view.destroy();
+    expect(view.frames.size).toBe(0);
+    const scroll = view.panel.scrollTop;
+    view.flush();
+    expect(view.panel.scrollTop).toBe(scroll);
+    expect(view.request).not.toHaveBeenCalled();
+    view.destroy();
+  });
+});
+
 describe("unsent fields in one open console", () => {
   it.each([
     [400, { error: "Check the live layout for Coffee Area." }],
