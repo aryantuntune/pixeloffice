@@ -136,6 +136,7 @@ export function createMeetingPicker(scope: AdminPanel, store: Store, manage: boo
 
   return {
     root,
+    list,
     async recheck() {
       if (manage && choice.value === "people" && scope.current) await loadOnline();
     },

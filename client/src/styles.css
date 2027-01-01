@@ -2508,6 +2508,10 @@ body.office-route #game-root canvas {
 
 .admin-check.unavailable { color: #ffaf9e; }
 
+/* A short list viewport scrolls. It must never compress a wrapped name
+   or its disambiguating details into the neighboring rows. */
+.admin-participants-list .admin-check { flex-shrink: 0; }
+
 .admin-participants-list .admin-check > span {
   min-width: 0;
   overflow-wrap: anywhere;

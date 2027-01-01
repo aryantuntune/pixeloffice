@@ -106,9 +106,14 @@ export async function checkAdminFields(page) {
       let name = box;
       if (list) {
         ports.push(list);
+        const row = el.closest("label");
         const range = document.createRange();
-        range.selectNodeContents(el.closest("label").querySelector("span"));
+        range.selectNodeContents(row.querySelector("span"));
         name = range.getBoundingClientRect();
+        // A flex row can shrink until its text overlaps the next choice,
+        // even when the outline and the text both fit in the scrollports.
+        const bounds = row.getBoundingClientRect();
+        if (name.top < bounds.top - 0.25 || name.bottom > bounds.bottom + 0.25) return false;
       }
       const fits = ports.every(port => {
         const top = port.getBoundingClientRect().top + port.clientTop;
@@ -178,6 +183,8 @@ export async function checkAdminFields(page) {
   const refresh = panel.getByRole("button", { name: "Refresh", exact: true });
   const people = panel.getByRole("checkbox");
   await expect(people).toHaveCount(12);
+  await expect(people.nth(4)).toHaveAccessibleName(/Alexandria Montgomery.*Area.*Main Collaboration Zone/);
+  await expect(people.nth(5)).toHaveAccessibleName(/Alexandria Montgomery.*Area.*Workshop East/);
   await invite.focus();
   await focused(duration, "Shift+Tab");
   await focused(tomorrow, "Shift+Tab");

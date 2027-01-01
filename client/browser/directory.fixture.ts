@@ -32,11 +32,17 @@ export function directoryFixture() {
       completed++;
       const colleague = { userId: "peer", name: "Taylor", department: "Design", presence: "Available", area: "Studio" };
       if (roster === "long") {
-        const users = Array.from({ length: 12 }, (_, index) => ({
-          ...colleague, userId: "colleague-" + index,
-          name: index === 6 ? "Neelam Ghosh Fernández de la Cruz" : "Colleague " + (index + 1),
-          department: index === 6 ? "Customer Experience and Product Research" : "Design",
-        }));
+        const users = Array.from({ length: 12 }, (_, index) => {
+          const base = { ...colleague, userId: "colleague-" + index };
+          if (index === 4 || index === 5) return {
+            ...base, name: "Alexandria Montgomery", department: "Engineering",
+            area: index === 4 ? "International Customer Experience and Product Research Workshop, Sydney Partnership Office, Main Collaboration Zone" : "Workshop East",
+          };
+          if (index === 6) return {
+            ...base, name: "Neelam Ghosh Fernández de la Cruz", department: "Customer Experience and Product Research",
+          };
+          return { ...base, name: "Colleague " + (index + 1) };
+        });
         settle(Response.json({ users }, { status }));
         return;
       }
