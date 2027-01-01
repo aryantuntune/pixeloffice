@@ -1,12 +1,14 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import { PresenceState, type MeetingInfo, type MeetingUpdatedPayload } from "@pixeloffice/shared";
+import { buildDefaultBuilding, PresenceState, type MeetingInfo, type MeetingUpdatedPayload } from "@pixeloffice/shared";
 import { PresenceService, type PresenceChange } from "./presence.service";
 import type { CalendarAdapter } from "../integrations/calendar/calendar-adapter";
 import { CompositeCalendarAdapter } from "../integrations/calendar/composite-calendar.adapter";
+import { OfficeMeetingRooms } from "../maps/meeting-rooms";
 import type { EventService } from "../events/event.service";
 
 const NOW = 1_000_000;
 const AWAY = 90_000;
+const rooms = new OfficeMeetingRooms(buildDefaultBuilding);
 
 /** Controllable calendar stub keyed by USER id (the stable identity). */
 class FakeCalendar implements CalendarAdapter {
@@ -40,6 +42,16 @@ function meeting(id: string): MeetingInfo {
     participantIds: [],
     roomName: "Meeting Room C",
   };
+}
+
+function combined(personal: FakeCalendar, local: FakeCalendar) {
+  const calendar: CalendarAdapter = {
+    getCurrentMeeting: () => personal.current,
+    getUpcomingMeetings: () => [],
+    readCurrentMeeting: () => ({ meeting: personal.current, freshness: "fresh" }),
+  };
+  return new PresenceService(new CompositeCalendarAdapter(calendar, local, rooms),
+    new FakeEvents() as unknown as EventService, AWAY);
 }
 
 function setup() {
@@ -187,22 +199,21 @@ describe("PresenceService — current invitation", () => {
 
   it("isolates displays across overlapping sources, a returning occurrence and a replacement connection", () => {
     const primary = new FakeCalendar(), local = new FakeCalendar();
-    local.current = meeting("shared");
-    primary.current = { ...local.current };
-    const svc = new PresenceService(new CompositeCalendarAdapter(primary, local), new FakeEvents() as unknown as EventService);
+    primary.current = { ...meeting("shared"), participantIds: ["user"] };
+    const svc = combined(primary, local);
     const updates: MeetingUpdatedPayload[] = [];
     svc.on("meeting-updated", ({ display }) => updates.push(display));
     const current = () => svc.currentMeetingDisplay("s")!;
     svc.track("s", "user", NOW);
     svc.welcomeMeeting("s", NOW);
     const external = current();
-    primary.current = null;
+    local.current = meeting("shared");
     svc.tick(NOW);
     const office = current();
     expect(office.meetingId).not.toBe(external.meetingId);
     local.current.title = "Local edit";
     svc.tick(NOW);
-    primary.current = meeting("shared");
+    local.current = null;
     svc.tick(NOW);
     const returned = current();
     expect(returned.meetingId).toBe(external.meetingId);
@@ -222,14 +233,13 @@ describe("PresenceService — current invitation", () => {
   it("does not transfer a Join when overlapping sources use the same meeting ID and room", () => {
     const primary = new FakeCalendar(), local = new FakeCalendar();
     local.current = { ...meeting("same"), startTime: NOW - 1 };
-    primary.current = { ...local.current, title: "Other invitation" };
-    const svc = new PresenceService(new CompositeCalendarAdapter(primary, local),
-      new FakeEvents() as unknown as EventService, AWAY);
+    primary.current = { ...local.current, title: "Other invitation", participantIds: ["u1"] };
+    const svc = combined(primary, local);
     const started: MeetingInfo[] = [];
     svc.on("meeting-started", event => started.push(event.meeting));
     svc.track("s1", "u1", NOW);
     const first = svc.welcomeMeeting("s1", NOW)!;
-    expect(first).toEqual({ ...primary.current, id: expect.any(String) });
+    expect(first).toEqual({ ...local.current, roomFloorId: "floor-2", id: expect.any(String) });
     expect(first.id).not.toBe("same");
     // The same invitation must allocate seats together across members.
     svc.track("s2", "u2", NOW);
@@ -240,37 +250,57 @@ describe("PresenceService — current invitation", () => {
     svc.markMeetingJoined("s1", first.id);
     svc.tick(NOW);
     expect(svc.getPresence("s1")?.state).toBe(PresenceState.IN_MEETING);
-    primary.current = null;
+    local.current = null;
     svc.tick(NOW);
     svc.tick(NOW);
-    expect(started).toEqual([{ ...local.current, id: expect.any(String) }]);
+    expect(started).toEqual([{ ...primary.current, roomName: "", id: expect.any(String) }]);
     const second = started[0];
     expect(second.id).not.toBe(first.id);
     expect(second.id).not.toBe("same");
-    expect(local.current.id).toBe("same");
-    expect(svc.getPresence("s1")?.state).toBe(PresenceState.AVAILABLE);
+    expect(primary.current.id).toBe("same");
+    expect(svc.getPresence("s1")?.state).toBe(PresenceState.IN_MEETING);
     expect(svc.meetingForJoin("s1", request, NOW)).toBeNull();
     expect(svc.meetingForJoin("s1", { ...request, roomName: first.roomName }, NOW)).toBeNull();
-    expect(svc.meetingForJoin("s1", { meetingId: second.id, roomName: second.roomName }, NOW)).toEqual(second);
-    primary.current = { ...local.current, title: "Other invitation" };
+    expect(svc.meetingForJoin("s1", { meetingId: second.id, roomName: first.roomName }, NOW)).toBeNull();
+    local.current = { ...meeting("same"), startTime: NOW - 1 };
     svc.tick(NOW);
     expect(started[1]).toEqual(first);
     expect(svc.meetingForJoin("s1", request, NOW)).toBeNull(); // retired ID-only click
-    expect(svc.meetingForJoin("s1", { ...request, roomName: first.roomName }, NOW)).toEqual(first);
+    expect(svc.meetingForJoin("s1", { ...request, roomName: first.roomName, roomFloorId: first.roomFloorId }, NOW))
+      .toEqual(first);
+  });
+
+  it("keeps a newcomer's personal Busy independent of a running all-hands and its Join action", () => {
+    const primary = new FakeCalendar(), local = new FakeCalendar();
+    local.current = { ...meeting("everyone"), startTime: NOW - 1 };
+    primary.current = { ...meeting("private"), participantIds: ["late"] };
+    const svc = combined(primary, local);
+    svc.track("s", "late", NOW);
+    const offer = svc.welcomeMeeting("s", NOW)!;
+    expect(offer.title).toBe("everyone");
+    svc.tick(NOW);
+    expect(svc.getPresence("s")).toEqual({ state: PresenceState.IN_MEETING, source: "CALENDAR" });
+    primary.current = null;
+    svc.tick(NOW);
+    expect(svc.getPresence("s")?.state).toBe(PresenceState.AVAILABLE);
+    expect(svc.meetingForJoin("s", { meetingId: offer.id }, NOW)).toEqual(offer);
+    svc.markMeetingJoined("s", offer.id);
+    svc.tick(NOW);
+    expect(svc.getPresence("s")?.state).toBe(PresenceState.IN_MEETING);
   });
 
   it("keeps full provider IDs distinct and refuses stale ID-only clicks on a fresh connection", () => {
     const primary = new FakeCalendar(), local = new FakeCalendar();
     const raw = "x".repeat(1023) + "a";
-    primary.current = local.current = { ...meeting(raw), title: "Shared room" };
-    const svc = new PresenceService(new CompositeCalendarAdapter(primary, local),
-      new FakeEvents() as unknown as EventService, AWAY);
+    primary.current = { ...meeting(raw), title: "Shared room", participantIds: ["u"] };
+    const svc = combined(primary, local);
     svc.track("before", "u", NOW);
     const first = svc.welcomeMeeting("before", NOW)!;
-    svc.markMeetingJoined("before", first.id);
+    expect(svc.meetingForJoin("before", { meetingId: first.id }, NOW)).toBeNull();
     svc.untrack("before");
 
     primary.current = null;
+    local.current = { ...meeting(raw), title: "Shared room" };
     svc.track("after", "u", NOW);
     const join = (meetingId: string) => svc.meetingForJoin("after", { meetingId }, NOW);
     expect(join(first.id)).toBeNull();

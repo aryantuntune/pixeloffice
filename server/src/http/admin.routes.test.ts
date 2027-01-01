@@ -456,10 +456,16 @@ describe("admin/user meeting routes", () => {
     });
 
     expect(res.status).toBe(201);
-    expect(await res.json()).toEqual({
-      meeting: { ...created, participantIds: ["google:invitee"] },
+    const receipt = await res.json();
+    const local = createMeeting.mock.calls[0][0].officeMeeting!;
+    expect(receipt).toEqual({
+      meeting: { ...local, meetLink: created.meetLink },
       source: "google",
     });
+    expect(receipt.meeting.id).not.toBe(created.id);
+    expect(receipt.meeting.participantIds).toEqual(["google:invitee"]);
+    expect(receipt.meeting.roomFloorId).toBe("floor-2");
+    expect(receipt.meeting.endTime - receipt.meeting.startTime).toBe(30 * 60_000);
     expect(createMeeting).toHaveBeenCalledWith(
       expect.objectContaining({
         organizerUserId: "google:organizer",

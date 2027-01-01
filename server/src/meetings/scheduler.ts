@@ -15,10 +15,11 @@ export interface MeetingScheduler {
 
 interface OfficeCalendar {
   createMeeting(input: CreateMeetingInput, now: number): MeetingInfo;
+  expire(now: number): void;
 }
 
 interface ExternalCalendar {
-  createMeeting(input: GoogleCreateMeetingInput): Promise<MeetingInfo>;
+  createMeeting(input: GoogleCreateMeetingInput): Promise<Pick<MeetingInfo, "meetLink">>;
 }
 
 interface SchedulingServices {
@@ -26,6 +27,7 @@ interface SchedulingServices {
   users: Pick<UserRepository, "invitationAddresses">;
   online(): readonly Pick<PlayerSnapshot, "isNpc" | "userId">[] | null;
   office: OfficeCalendar;
+  now?: () => number;
   calendar(): ExternalCalendar | null;
   resourceEmails(): string | undefined;
   reportFallback(): void;
@@ -99,8 +101,11 @@ export class OfficeMeetingScheduler implements MeetingScheduler {
     const room = rooms.choose(body.roomName, body.roomFloorId, participantIds.length);
     if (!room) throw new MeetingRequestError("Select an available meeting room and floor.");
 
+    // Reserve the one office invitation before any external wait. A late
+    // reply can supply a link, never a new identity, audience or destination.
+    const local = office.createMeeting({ title, startTime, durationMinutes, participantIds, audience, ...room }, now);
     let result: MeetingScheduleResult["calendar"] = { status: "office-only" };
-    let external: MeetingInfo | undefined;
+    let external: Pick<MeetingInfo, "meetLink"> | undefined;
     const provider = this.services.calendar();
     if (organizer && provider) {
       // Only an explicitly chosen, uniquely named room may use a name-only resource mapping.
@@ -122,7 +127,7 @@ export class OfficeMeetingScheduler implements MeetingScheduler {
           const targets = [...new Set(people)].filter(id => id !== organizer.sub);
           let requestedAddresses = 0;
           external = await provider.createMeeting({
-            organizerUserId: organizer.sub, title, startTime, endTime, ...room, roomEmail,
+            organizerUserId: organizer.sub, title, startTime, endTime, ...room, roomEmail, officeMeeting: local,
             resolveAttendeeEmails: async () => {
               const addresses = await this.attendees(targets, organizer.sub, roomEmail);
               requestedAddresses = addresses.length;
@@ -137,14 +142,11 @@ export class OfficeMeetingScheduler implements MeetingScheduler {
           this.services.reportFallback();
         }
       }
+      office.expire(this.services.now?.() ?? now);
     }
 
-    // Everyone in the intended audience gets the in-office Join prompt even
-    // without calendar access. Moving to a room still takes an explicit click.
-    const local = office.createMeeting({ title, startTime, durationMinutes, participantIds, audience, ...room }, now);
-    if (external?.meetLink) local.meetLink = external.meetLink;
     return {
-      meeting: external ? { ...external, participantIds } : local,
+      meeting: external?.meetLink ? { ...local, meetLink: external.meetLink } : local,
       source: external ? "google" : "mock",
       ...(recipientMode && { calendar: result }),
     };

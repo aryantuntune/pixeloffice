@@ -29,8 +29,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { performance } from "node:perf_hooks";
 import type { MeetingInfo } from "@pixeloffice/shared";
-import type { CalendarAdapter, CalendarFreshness, CurrentCalendar, UpcomingCalendar } from "./calendar-adapter";
-import type { MeetingRooms } from "../../maps/meeting-rooms";
+import type { CalendarAdapter, CalendarFreshness, CurrentCalendar, LinkedOccurrence, UpcomingCalendar } from "./calendar-adapter";
 import type {
   GoogleTokenRecord,
   GoogleTokenStore,
@@ -63,7 +62,6 @@ const TOKEN_SKEW_MS = 60_000;
 export interface GoogleCalendarConfig {
   clientId: string;
   clientSecret: string;
-  meetingRooms?: Pick<MeetingRooms, "choose">;
   /** Override https://oauth2.googleapis.com (refresh-token mint). */
   tokenBase?: string;
   /** Override https://www.googleapis.com (events.list). */
@@ -183,8 +181,11 @@ interface GEventEntryPoint {
 }
 interface GEvent {
   location?: string;
-  extendedProperties?: { shared?: { pixelOfficeFloorId?: string } };
+  extendedProperties?: { shared?: { pixelOfficeFloorId?: string; pixelOfficeRef?: string } };
   id?: string;
+  iCalUID?: string;
+  recurringEventId?: string;
+  originalStartTime?: GEventDateTime;
   status?: string; // "cancelled" | "confirmed" | ...
   summary?: string;
   start?: GEventDateTime;
@@ -194,6 +195,33 @@ interface GEvent {
   hangoutLink?: string;
   conferenceData?: { entryPoints?: GEventEntryPoint[] };
 }
+
+interface Occurrence {
+  marker: string;
+  uid?: string;
+  location: string;
+  floorId?: string;
+}
+
+interface OfficeBinding {
+  organizer: string;
+  grant: string;
+  eventId: string;
+  occurrence: Occurrence;
+}
+
+/** The scheduler creates only a single timed occurrence. Recurring copies,
+ * even with an identical iCalUID, need independent personal presentation. */
+function occurrenceOf(event: GEvent): Occurrence | undefined {
+  const shared = event.extendedProperties?.shared;
+  const marker = shared?.pixelOfficeRef;
+  if (event.status !== "confirmed" || event.recurringEventId !== undefined || event.originalStartTime !== undefined ||
+      typeof marker !== "string" || !/^[a-f0-9-]{36}$/.test(marker) ||
+      typeof event.location !== "string" || !event.location.startsWith("PixelOffice") ||
+      (event.iCalUID !== undefined && (typeof event.iCalUID !== "string" || !event.iCalUID)) ||
+      (shared?.pixelOfficeFloorId !== undefined && typeof shared.pixelOfficeFloorId !== "string")) return;
+  return { marker, uid: event.iCalUID, location: event.location, floorId: shared?.pixelOfficeFloorId };
+}
 interface GEventsListResponse {
   kind?: unknown;
   items?: unknown;
@@ -202,6 +230,8 @@ interface GEventsListResponse {
 
 export interface GoogleCreateMeetingInput {
   organizerUserId: string;
+  /** Internal reference for the lifetime of this one local event. Never sent. */
+  officeMeeting?: MeetingInfo;
   title: string;
   startTime: number;
   endTime: number;
@@ -223,6 +253,10 @@ export class GoogleCalendarAdapter implements CalendarAdapter {
 
   /** Per-user mapped-meeting cache (what the UI shows — no raw event bodies). */
   private readonly cache = new Map<string, CompleteSnapshot>();
+  // These records expire with the original local event and the mapped
+  // snapshot. Neither can be recovered by matching a title or an address.
+  private readonly officeBindings = new WeakMap<MeetingInfo, OfficeBinding>();
+  private readonly occurrences = new WeakMap<MeetingInfo, Occurrence>();
   private readonly connected = new Map<string, string>();
   private readonly unknown = new Set<string>();
   private readonly sweeps = new Map<string, Sweep>();
@@ -232,6 +266,7 @@ export class GoogleCalendarAdapter implements CalendarAdapter {
   private censusUntilMono = 0;
   /** Per-user minted access tokens. */
   private readonly accessTokens = new Map<string, AccessToken>();
+  private readonly writes = new Map<string, Set<CalendarDeadline>>();
   private schedule: { generation: symbol; timer: ReturnType<typeof setInterval> } | null = null;
   private scheduledRound?: CalendarDeadline;
 
@@ -293,26 +328,79 @@ export class GoogleCalendarAdapter implements CalendarAdapter {
     return this.readUpcomingMeetings(userId, nowMs).meetings;
   }
 
+  linkedOccurrence(local: MeetingInfo, userId: string, nowMs: number): LinkedOccurrence | undefined {
+    const binding = this.officeBindings.get(local);
+    if (!binding || local.endTime <= nowMs || this.connected.get(binding.organizer) !== binding.grant ||
+        this.calendarFreshness(binding.organizer, nowMs) !== "fresh") return;
+    const personal = this.cache.get(binding.organizer)!.meetings.find(m => m.id === binding.eventId);
+    if (!personal || personal.startTime !== local.startTime || personal.endTime !== local.endTime ||
+        (this.includeTitles && personal.title !== local.title)) return;
+    const proof = this.occurrences.get(personal);
+    if (!proof || proof.marker !== binding.occurrence.marker || proof.uid !== binding.occurrence.uid ||
+        proof.location !== binding.occurrence.location || proof.floorId !== binding.occurrence.floorId) return;
+    // Only the organizer's own proven copy may be collapsed. Another
+    // calendar reader can still have an independent personal event.
+    return {
+      ...(personal.meetLink && { meetLink: personal.meetLink }),
+      ...(userId === binding.organizer && { personalId: personal.id }),
+    };
+  }
+
   async createMeeting(input: GoogleCreateMeetingInput): Promise<MeetingInfo> {
     if (!(input.endTime > input.startTime)) {
       throw new Error("endTime must be after startTime");
     }
-    const access = await this.accessTokenFor(input.organizerUserId);
+    const userId = input.organizerUserId;
+    const control = new CalendarDeadline(SWEEP_TIMEOUT_MS);
+    const writes = this.writes.get(userId) ?? new Set<CalendarDeadline>();
+    writes.add(control);
+    this.writes.set(userId, writes);
+    try {
+      return await this.insertMeeting(input, control);
+    } finally {
+      control.close();
+      writes.delete(control);
+      if (!writes.size && this.writes.get(userId) === writes) this.writes.delete(userId);
+    }
+  }
+
+  private async checkWriteGrant(userId: string, expected: string, control: CalendarDeadline) {
+    const latest = await this.readGrant(userId, control);
+    control.check();
+    if (!latest || grantIdentity(latest) !== expected || this.connected.get(userId) !== expected) {
+      if (this.connected.get(userId) === expected) {
+        if (latest) this.noteGrant(userId, latest);
+        else this.forget(userId);
+      }
+      throw new ChangedGrantError();
+    }
+  }
+
+  private async insertMeeting(input: GoogleCreateMeetingInput, control: CalendarDeadline): Promise<MeetingInfo> {
+    const { organizerUserId: userId, officeMeeting: local } = input;
+    const access = await this.accessTokenFor(userId, false, undefined, undefined, control);
     const params = new URLSearchParams({
       conferenceDataVersion: "1",
       sendUpdates: "all",
     });
     const roomEmail = input.roomEmail?.trim().toLowerCase();
-    // Dispatch decision point. No other I/O before handing the event to fetch.
-    // An address change after this snapshot cannot retract an external request.
-    const emails = await input.resolveAttendeeEmails();
+    // Resolve the address snapshot once. Recheck the actual grant after the
+    // lookup so a retired organizer cannot send using a cached bearer.
+    const emails = await control.wait(input.resolveAttendeeEmails);
     const addresses = new Set(emails.map((email) => email.trim().toLowerCase()));
     const attendees = [...addresses]
       .filter((email) => email && email !== roomEmail)
       .map<{ email: string; resource?: true }>((email) => ({ email }));
     if (roomEmail) attendees.push({ email: roomEmail, resource: true });
     const requestId = `pixeloffice-${randomUUID()}`;
-    const res = await this.timedFetch(
+    const marker = local ? randomUUID() : undefined;
+    const location = input.roomName ? `PixelOffice - ${input.roomName}` : "PixelOffice";
+    const shared = {
+      ...(input.roomFloorId && { pixelOfficeFloorId: input.roomFloorId }),
+      ...(marker && { pixelOfficeRef: marker }),
+    };
+    await this.checkWriteGrant(userId, access.grant, control);
+    const res = await this.requestJson(
       `${this.apiBase}/calendar/v3/calendars/primary/events?${params.toString()}`,
       {
         method: "POST",
@@ -322,10 +410,8 @@ export class GoogleCalendarAdapter implements CalendarAdapter {
         },
         body: JSON.stringify({
           summary: input.title,
-          location: input.roomName ? `PixelOffice - ${input.roomName}` : "PixelOffice",
-          ...(input.roomFloorId ? {
-            extendedProperties: { shared: { pixelOfficeFloorId: input.roomFloorId } },
-          } : {}),
+          location,
+          ...(Object.keys(shared).length && { extendedProperties: { shared } }),
           start: { dateTime: new Date(input.startTime).toISOString() },
           end: { dateTime: new Date(input.endTime).toISOString() },
           ...(attendees.length > 0 ? { attendees } : {}),
@@ -336,25 +422,44 @@ export class GoogleCalendarAdapter implements CalendarAdapter {
             },
           },
         }),
-      },
+      }, control,
     );
     if (!res.ok) {
       throw new Error(`events.insert failed (${res.status})`);
     }
-    const ev = (await res.json()) as GEvent;
-    const startTime = ev.start?.dateTime ? Date.parse(ev.start.dateTime) : input.startTime;
-    const endTime = ev.end?.dateTime ? Date.parse(ev.end.dateTime) : input.endTime;
+    // A request already in flight can have an uncertain outcome. Do not
+    // retry it or publish a receipt after the organizer's grant has changed.
+    await this.checkWriteGrant(userId, access.grant, control);
+    const ev = res.body as GEvent;
+    if (!ev || typeof ev.id !== "string" || ev.id.length > 1024 || !/^[!-~]+$/.test(ev.id) ||
+        ev.status === "cancelled" || ev.transparency === "transparent" ||
+        ev.attendees?.some(a => a.self && a.responseStatus === "declined")) {
+      throw new Error("Calendar creation was not confirmed");
+    }
+    // An omitted bound can describe the original request in a personal
+    // receipt. A malformed supplied bound cannot confirm that occurrence.
+    const startTime = ev.start?.dateTime === undefined ? input.startTime : Date.parse(ev.start.dateTime);
+    const endTime = ev.end?.dateTime === undefined ? input.endTime : Date.parse(ev.end.dateTime);
+    if (!Number.isFinite(startTime) || !Number.isFinite(endTime) || endTime <= startTime) {
+      throw new Error("Calendar creation returned invalid times");
+    }
     const meeting: MeetingInfo = {
-      id: ev.id ?? `gcal_created_${input.startTime}`,
+      id: ev.id,
       title: this.includeTitles ? (ev.summary ?? input.title) : "Busy",
-      startTime: Number.isFinite(startTime) ? startTime : input.startTime,
-      endTime: Number.isFinite(endTime) ? endTime : input.endTime,
+      startTime, endTime,
       participantIds: [input.organizerUserId],
       audience: { kind: "personal-calendar" },
-      roomName: input.roomName,
-      ...(input.roomFloorId ? { roomFloorId: input.roomFloorId } : {}),
+      roomName: "",
       ...(extractMeetLink(ev) ? { meetLink: extractMeetLink(ev)! } : {}),
     };
+    const occurrence = occurrenceOf(ev);
+    if (occurrence) this.occurrences.set(meeting, occurrence);
+    const confirmed = local && occurrence && occurrence.marker === marker && occurrence.location === location &&
+      occurrence.floorId === input.roomFloorId && ev.summary === local.title &&
+      ev.start?.dateTime && ev.end?.dateTime && startTime === local.startTime && endTime === local.endTime;
+    if (confirmed) {
+      this.officeBindings.set(local, { organizer: userId, grant: access.grant, eventId: meeting.id, occurrence });
+    }
     // A confirmed insert is not a complete calendar read. Update only an
     // existing fresh snapshot of the same observed grant; never certify an
     // otherwise unknown/partial calendar from this single event.
@@ -362,6 +467,12 @@ export class GoogleCalendarAdapter implements CalendarAdapter {
     if (cached && cached.grant === access.grant &&
         this.calendarFreshness(input.organizerUserId, this.now()) === "fresh") {
       cached.meetings = [...cached.meetings.filter(m => m.id !== meeting.id), meeting];
+    }
+    // The personal copy can keep its own link. Only an exact receipt may
+    // contribute an external link to the scheduler's local response.
+    if (local && !confirmed) {
+      const { meetLink: _personalLink, ...unlinked } = meeting;
+      return unlinked;
     }
     return meeting;
   }
@@ -394,6 +505,8 @@ export class GoogleCalendarAdapter implements CalendarAdapter {
     this.scheduledRound?.cancel();
     this.manualPoll?.control.cancel();
     this.manualPoll = undefined;
+    for (const writes of this.writes.values()) for (const write of writes) write.cancel();
+    this.writes.clear();
     for (const [userId, sweep] of this.sweeps) {
       sweep.control.cancel();
       this.unknown.add(userId);
@@ -424,11 +537,19 @@ export class GoogleCalendarAdapter implements CalendarAdapter {
     catch { /* ignore a failed diagnostic */ }
   }
 
+  /** The local connect/disconnect path calls this before replacing a grant. */
+  invalidateGrant(userId: string): void {
+    this.forget(userId, true);
+    this.unknown.add(userId);
+  }
+
   private forget(userId: string, cancelSweep = false): void {
     this.connected.delete(userId);
     this.unknown.delete(userId);
     this.cache.delete(userId);
     this.accessTokens.delete(userId);
+    this.writes.get(userId)?.forEach(write => write.cancel());
+    this.writes.delete(userId);
     if (cancelSweep) {
       this.sweeps.get(userId)?.control.cancel();
       this.sweeps.delete(userId);
@@ -646,9 +767,12 @@ export class GoogleCalendarAdapter implements CalendarAdapter {
   // --- Access-token minting, bound to the observed grant -------------------
 
   private async accessTokenFor(userId: string, force = false, sweep?: Sweep,
-    captured?: GoogleTokenRecord): Promise<AccessToken> {
-    const record = captured ?? await this.readGrant(userId, sweep?.control);
-    if (!record) throw new InvalidGrantError("no refresh token for user");
+    captured?: GoogleTokenRecord, control = sweep?.control): Promise<AccessToken> {
+    const record = captured ?? await this.readGrant(userId, control);
+    if (!record) {
+      this.forget(userId);
+      throw new InvalidGrantError("no refresh token for user");
+    }
     const grant = grantIdentity(record);
     if (sweep) {
       this.assertSweep(userId, sweep);
@@ -656,8 +780,8 @@ export class GoogleCalendarAdapter implements CalendarAdapter {
     } else this.noteGrant(userId, record);
     const cached = this.accessTokens.get(userId);
     if (!force && cached && cached.grant === grant && cached.expiresAtMs - TOKEN_SKEW_MS > this.now()) return cached;
-    const minted = await this.mintAccessToken(record, sweep?.control);
-    const latest = await this.readGrant(userId, sweep?.control);
+    const minted = await this.mintAccessToken(record, control);
+    const latest = await this.readGrant(userId, control);
     if (sweep) this.assertSweep(userId, sweep);
     if (!latest || grantIdentity(latest) !== grant) {
       if (latest) this.noteGrant(userId, latest);
@@ -717,25 +841,8 @@ export class GoogleCalendarAdapter implements CalendarAdapter {
 
   // --- Filtering + mapping (the API does NOT filter — we do, in code) -------
 
-  // Calendar metadata is editable by invitees. Only a destination that
-  // still exists in this office can turn into a Join action.
-  private destination(event: GEvent) {
-    const rooms = this.config.meetingRooms;
-    const prefix = "PixelOffice - ";
-    const calendarOnly = { roomName: "" };
-    if (!rooms || event.location === "PixelOffice") return calendarOnly;
-    const shared = event.extendedProperties?.shared;
-    const marked = shared != null && Object.hasOwn(shared, "pixelOfficeFloorId");
-    const floorId = shared?.pixelOfficeFloorId;
-    if (marked && (typeof floorId !== "string" || !floorId.trim())) return calendarOnly;
-    if (typeof event.location === "string" && event.location.startsWith(prefix)) {
-      const name = event.location.slice(prefix.length);
-      return (name && rooms.choose(name, floorId, 1)) || calendarOnly;
-    }
-    if (marked) return calendarOnly;
-    return rooms.choose(undefined, undefined, 1) ?? calendarOnly;
-  }
-
+  // Locations and shared properties are editable by invitees. Neither a
+  // matching room name nor a shared mailbox establishes an office invitation.
   private mapEvents(userId: string, events: GEvent[], windowStart: number, windowEnd: number): MeetingInfo[] {
     const out: MeetingInfo[] = [], seen = new Map<string, MeetingInfo | null>();
     for (const ev of events) {
@@ -753,16 +860,22 @@ export class GoogleCalendarAdapter implements CalendarAdapter {
           startTime, endTime,
           participantIds: [userId],
           audience: { kind: "personal-calendar" },
-          ...this.destination(ev),
+          roomName: "",
           ...(extractMeetLink(ev) ? { meetLink: extractMeetLink(ev)! } : {}),
         };
       }
       if (!id) continue; // known ignored rows need no actionable identity
+      const proof = meeting ? occurrenceOf(ev) : undefined;
+      if (meeting && proof) this.occurrences.set(meeting, proof);
       if (seen.has(id)) {
         // Repeated exact expanded event IDs are duplicates, not recurring
         // occurrences with other IDs. Conflicting duplicate state is not a
-        // coherent complete sweep and must not pick a stale Join destination.
-        if (JSON.stringify(seen.get(id)) !== JSON.stringify(meeting)) throw Error("Conflicting calendar event");
+        // coherent complete sweep and must not pick stale details.
+        const previous = seen.get(id);
+        if (JSON.stringify(previous) !== JSON.stringify(meeting) ||
+            JSON.stringify(previous && this.occurrences.get(previous)) !== JSON.stringify(meeting && proof)) {
+          throw Error("Conflicting calendar event");
+        }
         continue;
       }
       seen.set(id, meeting);
@@ -783,22 +896,6 @@ export class GoogleCalendarAdapter implements CalendarAdapter {
     return true;
   }
 
-  // --- Networking with an AbortController timeout --------------------------
-
-  private async timedFetch(
-    url: string,
-    init: { method?: string; headers?: Record<string, string>; body?: string },
-  ): Promise<{ ok: boolean; status: number; json(): Promise<unknown>; text(): Promise<string> }> {
-    const controller = new AbortController();
-    const t = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
-    try {
-      // The injected FetchLike (and global fetch) accepts a `signal`; it is not
-      // part of the narrow FetchLike type, so widen the init for this call.
-      return await this.fetchImpl(url, { ...init, signal: controller.signal } as never);
-    } finally {
-      clearTimeout(t);
-    }
-  }
 }
 
 /** Sentinel: the refresh token is permanently dead — disconnect the user. */
