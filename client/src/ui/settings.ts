@@ -12,7 +12,7 @@
 // through callbacks; no presence/meeting business logic lives here.
 // ---------------------------------------------------------------------------
 
-import { CAMERA_ZOOM, WALK_KEY_CODES, ZOOM_MAX as ZOOM_MAX_CONST, ZOOM_MIN as ZOOM_MIN_CONST } from "../game/constants";
+import { CAMERA_ZOOM, INTERACT_KEY_CODE, WALK_KEY_CODES, ZOOM_MAX as ZOOM_MAX_CONST, ZOOM_MIN as ZOOM_MIN_CONST } from "../game/constants";
 import type { FloorSyncView } from "../floor-sync";
 import { watchPopupChoice, type DesktopPopups } from "../desktop-popups";
 import { createDesktopPopupControls } from "./desktop-popups";
@@ -368,13 +368,15 @@ export function mountSettings(parent: HTMLElement, cb: SettingsCallbacks): Setti
   // buttons and sliders handle those keys while Settings has focus.
   wrap.addEventListener("keydown", event => {
     // Escape returns focus to the gear, and hiding the HUD can focus the eye.
-    // Let Phaser see a fresh direction there at any width. A repeat from
-    // before an input lock cleared must never start another walk.
+    // A fresh walk or station press can reach Phaser from either button.
+    // Shift remains available for walking, but E is a plain shortcut.
     const control = parent.ownerDocument.activeElement;
     const fromToolbar = control === toggleBtn || (control === trigger && !parent.classList.contains("hud-hidden"));
-    if (pop.hidden && fromToolbar && event.target === control && WALK_KEY_CODES.has(event.keyCode) &&
+    const station = event.keyCode === INTERACT_KEY_CODE && !event.shiftKey && !event.defaultPrevented;
+    if (pop.hidden && fromToolbar && event.target === control && (WALK_KEY_CODES.has(event.keyCode) || station) &&
         !event.repeat && !event.isComposing && !event.ctrlKey && !event.altKey && !event.metaKey &&
-        parent.contains(control) && !control.closest("[hidden], [inert]")) return;
+        parent.contains(control) && !control.closest('[hidden], [inert], :disabled, [aria-disabled="true"]') &&
+        control.checkVisibility?.({ checkOpacity: true, checkVisibilityCSS: true }) !== false) return;
     if (event.key !== "Escape") event.stopPropagation();
   });
   wrap.addEventListener("keyup", event => {
