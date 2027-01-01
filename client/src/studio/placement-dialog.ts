@@ -1,4 +1,5 @@
 import { closePanel, ownPanel } from "./panel-lifetime";
+import { watchCatalogReflow } from "./catalog-visibility";
 import { BuildingParseError, type BuildingJSON, type Floor, type TilePos } from "@pixeloffice/shared";
 import { dimension, field, row, selectField } from "./form";
 import { button, element } from "./inspector";
@@ -17,7 +18,7 @@ interface Configuration {
   origin: TilePos;
   fields: HTMLElement[];
   update(): void;
-  catalog?(choose: () => void, refresh: () => void): { panel: HTMLElement; browse: HTMLButtonElement };
+  catalog?(choose: () => void, refresh: () => void): { panel: HTMLElement; shelf: HTMLElement; browse: HTMLButtonElement };
   resize?(box: Box): void;
   place?(): Placement;
   edit?(): PlacementEdit;
@@ -90,7 +91,7 @@ export function openPlacementDialog(
   } else dialog.append(form);
 
   function focusCatalog() {
-    const active = catalog?.panel.querySelector<HTMLElement>("button[tabindex='0']");
+    const active = catalog?.shelf.querySelector<HTMLElement>("button[tabindex='0']");
     (active ?? catalog?.panel.querySelector("input"))?.focus({ preventScroll: true });
     active?.scrollIntoView({ block: "nearest" });
   }
@@ -146,7 +147,8 @@ export function openPlacementDialog(
   function show() {
     if (!dialog.isConnected) parent.append(dialog);
     dialog.showModal();
-    ownPanel(dialog);
+    if (catalog) ownPanel(dialog, watchCatalogReflow(parent, dialog, catalog.shelf, fields));
+    else ownPanel(dialog);
     if (dialog.dataset.step === "browse") focusCatalog();
     else focusOptions();
     fields.scrollTop = 0;
