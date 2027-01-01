@@ -33,6 +33,16 @@ describe("Studio furniture library", () => {
     expect(searchFurniture("work", "lamp")).toHaveLength(1);
   });
 
+  it("lists the authored cooperative table under Games with its fixed footprint", () => {
+    const [entry] = searchFurniture("games", "stained glass");
+    expect(entry).toMatchObject({
+      kind: "window-weave-table", name: "Window Weave", w: 2, h: 1, solid: true, resizable: false,
+    });
+    const edit = tool(blank(), entry.kind).place(origin);
+    expect(piece(edit.plan.floors[0]).label).toBe("Window Weave");
+    expect(() => tool(blank(), entry.kind, { w: 1 })).toThrow("fixed");
+  });
+
   it("finds one neutral board-game table under its public and legacy names", () => {
     for (const alias of ["Board-game table", " CHESS_table ", "Tic-Tac-Toe", "noughts AND crosses"]) {
       for (const group of ["", "games"]) {

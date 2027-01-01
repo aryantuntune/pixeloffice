@@ -2,9 +2,10 @@ import type { ActiveGame, ConnectFourState, TicTacToeState } from "@pixeloffice/
 
 export function startBoard(game: ActiveGame) {
   const turn = game.player1!.sessionId;
-  game.state = game.type === "tic-tac-toe" ?
-    { turn, board: Array<string>(9).fill("") } :
-    { turn, board: Array.from({ length: 6 }, () => Array<string>(7).fill("")) };
+  if (game.type === "tic-tac-toe") game.state = { turn, board: Array<string>(9).fill("") };
+  else if (game.type === "connect-four") {
+    game.state = { turn, board: Array.from({ length: 6 }, () => Array<string>(7).fill("")) };
+  }
 }
 
 function hasLine(grid: string[][], row: number, col: number, length: number) {
@@ -40,7 +41,7 @@ export function playBoard(game: ActiveGame, actor: string, input: Record<string,
     const grid = [board.slice(0, 3), board.slice(3, 6), board.slice(6)];
     won = hasLine(grid, Math.floor(index / 3), index % 3, 3);
     full = board.every(Boolean);
-  } else {
+  } else if (game.type === "connect-four") {
     const board = (state as ConnectFourState).board;
     const column = input.colIndex;
     if (typeof column !== "number" || !Number.isInteger(column) || column < 0 || column > 6) return false;
@@ -50,7 +51,7 @@ export function playBoard(game: ActiveGame, actor: string, input: Record<string,
     board[row][column] = first ? "R" : "Y";
     won = hasLine(board, row, column, 4);
     full = board[0].every(Boolean);
-  }
+  } else return false;
   if (won) {
     game.status = "gameover";
     game.winnerSessionId = actor;

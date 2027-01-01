@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  FloorInteractions, STARTER_TABLES, buildDefaultBuilding, deriveCollision, gameStation, sameStation,
+  FloorInteractions, STARTER_TABLES, WINDOW_WEAVE_TABLE, buildDefaultBuilding, deriveCollision, gameStation, sameStation,
   type Floor, type Furniture,
 } from "@pixeloffice/shared";
 import { interactionsFor } from "./floor-interactions";
@@ -42,6 +42,25 @@ describe("floor interactions", () => {
     const cue = lobby.at(38, 12);
     expect(cue).toMatchObject({ kind: "games", choices: [{ type: "tic-tac-toe", starter: false }] });
     expect(lobby.gameAt("lounge:tic-tac-toe", { x: 38, y: 12 })).toBeUndefined();
+  });
+
+  it("recognizes a solid authored Window Weave table without adding one to the starter office", () => {
+    const f = floor("studio");
+    const item = { ...WINDOW_WEAVE_TABLE, x: 4, y: 4 };
+    expect(buildDefaultBuilding().floors.flatMap(floor => floor.furniture).some(i => i.kind === item.kind)).toBe(false);
+    expect(gameStation(f.id, { ...item, solid: false })).toBeUndefined();
+    expect(gameStation(f.id, { ...item, w: 1 })).toBeUndefined();
+    expect(gameStation(f.id, { ...item, kind: "table" })).toBeUndefined();
+    f.furniture.push(item);
+    const index = lookup(f);
+    const station = gameStation(f.id, item)!;
+    expect(station).toMatchObject({ type: "window-weave", starter: false });
+    expect(index.gameAt(station.id, { x: 5, y: 5 })).toEqual(station);
+    expect(index.gameAt(station.id, { x: 5, y: 4 })).toBeUndefined();
+    expect(index.get("lounge:window-weave")).toBeUndefined();
+    expect(gameStation("another", item)?.id).not.toBe(station.id);
+    expect(gameStation(f.id, { ...item, y: 6 })?.id).not.toBe(station.id);
+    expect(index.accessible(station)).toBe(true);
   });
 
   it("indexes all four edges and all four corners of an authored footprint and no farther", () => {

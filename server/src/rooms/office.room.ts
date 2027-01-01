@@ -197,6 +197,7 @@ export class OfficeRoom extends Room {
     accountIdEligible?: boolean;
     expiresAt?: number;
     meetingUpdates?: boolean;
+    windowWeave?: boolean;
   }>();
   private expiryTimer?: ReturnType<typeof setTimeout>;
   private sweepingExpiry = false;
@@ -627,8 +628,7 @@ export class OfficeRoom extends Room {
       // the gap between the occupancy read and durable installation.
       this.checkAdmission(options);
       try {
-        const meetingUpdates = (options as Partial<JoinOptions> | null)?.meetingUpdates === true;
-        if (this.registerPlayer(client, identity, meetingUpdates)) return;
+        if (this.registerPlayer(client, identity, options as Partial<JoinOptions> | null)) return;
       } catch (error) {
         if (error instanceof ServerError && error.code === ErrorCode.AUTH_FAILED) throw error;
         throw this.unavailableJoin();
@@ -658,7 +658,7 @@ export class OfficeRoom extends Room {
     return new ServerError(ErrorCode.APPLICATION_ERROR, "Unable to join the office. Please try again.");
   }
 
-  private registerPlayer(client: Client, identity: AuthenticatedUser, meetingUpdates: boolean): boolean {
+  private registerPlayer(client: Client, identity: AuthenticatedUser, capabilities: Partial<JoinOptions> | null): boolean {
     // Resolve after the awaited adapters, against the currently active plan.
     const seat = container.arrivals.enter(this.building, identity.department, this.occupancy());
     if (!seat) return false;
@@ -669,7 +669,8 @@ export class OfficeRoom extends Room {
       canManageOffice: identity.canManageOffice === true,
       accountIdEligible: identity.accountIdEligible,
       expiresAt: identity.sessionExpiresAt,
-      meetingUpdates,
+      meetingUpdates: capabilities?.meetingUpdates === true,
+      windowWeave: capabilities?.windowWeave === true,
     });
     this.scheduleExpiry();
 
@@ -1967,7 +1968,12 @@ export class OfficeRoom extends Room {
     const index = this.layout.interactions.get(snap.floorId ?? this.groundFloorId);
     const station = index?.gameAt(gameId, snap);
     const pool = container.poolGames.starter(gameId);
-    const paired = container.tableGames.starter(gameId);
+    if (station?.type === "window-weave" && !this.sessionUser.get(client.sessionId)?.windowWeave) {
+      return this.unavailable(client, "Refresh the office to play Window Weave.", "action-result");
+    }
+    const paired = station?.type === "window-weave"
+      ? { id: station.id, type: station.type }
+      : container.tableGames.starter(gameId);
     if (!station || station.type !== (pool?.type ?? paired?.type)) {
       return this.unavailable(client, "Walk up to an available game table and try again.", "action-result");
     }

@@ -32,7 +32,7 @@ export const hits = (item: Item, p: TilePos) => contains(item, p) || !!(item.sea
 export const itemKey = (i: Pick<Item, "index" | "layer" | "room">) => JSON.stringify([i.layer, i.index, i.room]);
 
 export function furnitureName(kind: FurnitureKind): string {
-  if (kind === "chess-table") return entryFor(kind).name;
+  if (kind === "chess-table" || kind === "window-weave-table") return entryFor(kind).name;
   const name = kind.replaceAll("-", " ");
   return name[0].toUpperCase() + name.slice(1);
 }

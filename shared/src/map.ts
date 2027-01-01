@@ -63,6 +63,7 @@ export const FURNITURE_KINDS = [
   "desk-lamp",
   "chess-table",
   "arcade-cabinet",
+  "window-weave-table",
   "elevator",
 ] as const;
 export type FurnitureKind = (typeof FURNITURE_KINDS)[number];
@@ -75,6 +76,9 @@ export interface Furniture {
   h: number;
   solid: boolean;
 }
+
+/** An authored game has a footprint but no default placement or lounge alias. */
+export const WINDOW_WEAVE_TABLE = { kind: "window-weave-table", w: 2, h: 1, solid: true } as const;
 
 /** The original four wire aliases belong only to these exact placements
  * on the starter office floor. Custom stations use their own tuple key. */

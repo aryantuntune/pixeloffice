@@ -30,6 +30,7 @@ import { checkRoomSample } from "./room-sample.mjs";
 import {
   checkCallBounds, checkCallDock, checkCompactOffice, checkFloor, checkGameCalls, checkInvitationChange,
   checkMixedVideo, checkPausedChat, checkPong, checkPool, checkPopups, checkPreview, checkShortOffice, checkTicTacToe,
+  checkWindowWeave,
 } from "./controls.mjs";
 
 const engines = new Map([["chromium", chromium], ["webkit", webkit]]);
@@ -129,6 +130,7 @@ async function run(browser, viewport, check, action) {
       : check === checkProfileFocus ? "profile"
       : check === checkRoomSample ? "picture"
       : check === checkPong ? "pong"
+      : check === checkWindowWeave ? "window-weave"
       : check === checkDirectory || check === checkAdminFields ? "directory"
       : check === checkAdminResize ? "admin-resize"
       : check === checkPopups ? "popups"
@@ -189,6 +191,7 @@ try {
         [checkAdminResize, "Admin focus on resize", [[360, 300], [740, 360]]],
         [checkCallBounds, "Call bounds", [[520, 480]]],
         [checkTicTacToe, "Tic-Tac-Toe", [[560, 320], [740, 360]]],
+        [checkWindowWeave, "Window Weave", [[390, 844], [740, 360]]],
         [checkPong, "Pong rotation", [[1280, 720]]],
         [checkPopups, "Reaction popups", [[320, 360]]],
         [checkPreview, "Preview caption", [[304, 480], [390, 480]]],

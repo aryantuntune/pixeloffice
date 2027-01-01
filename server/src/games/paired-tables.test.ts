@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { PONG_COURT_H, PONG_COURT_W, PONG_WIN_SCORE, type ActiveGame, type GamePlayer, type PongState } from "@pixeloffice/shared";
+import {
+  PONG_COURT_H, PONG_COURT_W, PONG_WIN_SCORE, type ActiveGame, type GamePlayer, type PongState, type WindowWeaveState,
+} from "@pixeloffice/shared";
 import { OfficeTableGames, type PairedStation, type PairedTables } from "./paired-tables";
 
 const service = new OfficeTableGames();
@@ -8,6 +10,7 @@ const player = (sessionId: string): GamePlayer => ({ sessionId, name: sessionId,
 const pong: PairedStation = { id: "east", type: "ping-pong" };
 const tic: PairedStation = { id: "west", type: "tic-tac-toe" };
 const four: PairedStation = { id: "south", type: "connect-four" };
+const weave: PairedStation = { id: "window", type: "window-weave" };
 
 function start(tables: PairedTables, station: PairedStation, first = "a", second = "b", now = 1000) {
   tables.join(station, player(first), at(now));
@@ -41,7 +44,7 @@ describe("two-player table lifecycle", () => {
     expect([...t.occupied()]).toEqual([]);
   });
 
-  for (const station of [pong, tic, four]) {
+  for (const station of [pong, tic, four, weave]) {
     it.each(["a", "b"])("seats a replacement exactly once at " + station.type + " after %s leaves", leaving => {
       const t = service.create();
       const game = start(t, station);
@@ -91,6 +94,96 @@ describe("two-player table lifecycle", () => {
     t.clear();
     expect([...t.occupied()]).toEqual([]);
     expect(t.seat("c")).toBeUndefined();
+  });
+});
+
+describe("cooperative tables", () => {
+  function oneMoveLeft(tables: PairedTables) {
+    const game = start(tables, weave);
+    const state = game.state as WindowWeaveState;
+    // Exercise the terminal transition without depending on a particular seed.
+    state.panes = [3, 1, 2, 4, 5, 6, 7, 8, 9];
+    const move = { gameId: weave.id, turnId: game.turnId, input: { action: "rotate", line: 1, direction: "left" } };
+    expect(tables.input("a", move)?.update?.game).toBe(game);
+    expect(game.status).toBe("gameover");
+    expect(game.state).toEqual({ target: state.target, panes: state.target, turn: null });
+    expect(game.winnerSessionId).toBeNull();
+    expect([game.score1, game.score2]).toEqual([0, 0]);
+    expect(tables.input("a", move)).toBeNull();
+    return game;
+  }
+
+  it("never dispatches an unknown game to a classic board", () => {
+    const tables = service.create();
+    const unknown = { id: "unknown", type: "future-game" } as unknown as PairedStation;
+    expect(tables.join(unknown, player("a"), at(0))).toBeNull();
+    expect(tables.seat("a")).toBeUndefined();
+  });
+
+  it("requires an exact turn, isolates players and never schedules a puzzle clock", () => {
+    const tables = service.create();
+    const first = start(tables, weave);
+    const other = start(tables, { ...weave, id: "second" }, "c", "d");
+    const before = structuredClone(other);
+    const request = { gameId: first.id, turnId: first.turnId, input: { action: "pass" } };
+    expect(tables.input("a", { ...request, turnId: undefined })).toBeNull();
+    expect(tables.input("a", { ...request, turnId: first.turnId! + 1 })).toBeNull();
+    expect(tables.input("b", request)).toBeNull();
+    expect(tables.input("c", request)).toBeNull();
+    expect(tables.input("a", request, "release")).toBeNull();
+    expect(tables.input("a", { ...request, input: { cellIndex: 1, colIndex: 1 } })).toBeNull();
+    expect(tables.input("a", request)?.update?.game).toBe(first);
+    expect(first.state).toMatchObject({ turn: "columns" });
+    expect(first.turnId).toBeGreaterThan(request.turnId!);
+    expect(tables.input("a", request)).toBeNull();
+    // The new seat can pass now, but the previous generation must still fail.
+    expect(tables.input("b", request)).toBeNull();
+    expect(first.state).toMatchObject({ turn: "columns" });
+    expect(tables.input("b", { ...request, turnId: first.turnId, input: { action: "rotate", direction: "up", line: 2 } }))
+      .toMatchObject({ update: { game: { state: { turn: "rows" } } } });
+    expect(other).toEqual(before);
+    expect(tables.playingPong()).toBe(false);
+    expect(tables.tick(100000)).toEqual([]);
+    tables.clear();
+    expect(tables.input("a", request)).toBeNull();
+    expect([...tables.occupied()]).toEqual([]);
+  });
+
+  it.each(["a", "b"])("accepts one vote per current seat on the completed puzzle, %s first", voter => {
+    const tables = service.create();
+    const game = oneMoveLeft(tables);
+    const vote = { gameId: game.id, turnId: game.turnId, input: { action: "restart" } };
+    const partner = voter === "a" ? "b" : "a";
+    expect(tables.input(voter, { ...vote, turnId: undefined })).toBeNull();
+    expect(tables.input(voter, vote)?.update?.game).toBe(game);
+    expect(game.state).toMatchObject({ turn: null, restartVote: voter === "a" ? "rows" : "columns" });
+    expect(tables.input(voter, vote)).toBeNull();
+    expect(tables.input("c", vote)).toBeNull();
+    expect(tables.input(partner, { ...vote, input: { action: "pass" } })).toBeNull();
+    expect(tables.input(partner, vote)?.update?.game).toBe(game);
+    expect(game.status).toBe("playing");
+    expect(game.turnId).not.toBe(vote.turnId);
+    expect(game.state).toMatchObject({ turn: "rows" });
+    expect(game.state).not.toHaveProperty("restartVote");
+    expect((game.state as WindowWeaveState).panes).not.toEqual((game.state as WindowWeaveState).target);
+    expect(tables.input(voter, vote)).toBeNull();
+    expect(tables.input(partner, vote)).toBeNull();
+  });
+
+  it.each(["a", "b"])("discards the completed window and both seats' consent when %s leaves", leaving => {
+    const tables = service.create();
+    const game = oneMoveLeft(tables);
+    const vote = { gameId: game.id, turnId: game.turnId, input: { action: "restart" } };
+    const remaining = leaving === "a" ? "b" : "a";
+    tables.input(remaining, vote);
+    tables.leave(leaving, game.id);
+    expect(game).toMatchObject({ status: "waiting", state: null, player1: player(remaining), player2: null });
+    expect(tables.input(remaining, vote)).toBeNull();
+    tables.join(weave, player("c"), at(2000));
+    expect(game.state).toMatchObject({ turn: "rows" });
+    expect(game.state).not.toHaveProperty("restartVote");
+    expect(tables.input(remaining, vote)).toBeNull();
+    expect(tables.input(leaving, { ...vote, turnId: game.turnId, input: { action: "pass" } })).toBeNull();
   });
 });
 

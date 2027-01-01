@@ -18,7 +18,7 @@ export interface FloorRenderer {
 
 async function fetchActive(base: string, token: string | null, signal: AbortSignal):
   Promise<{ building: unknown; revision?: number; storeId?: string }> {
-  const response = await fetch(`${base}/api/maps/active`, {
+  const response = await fetch(`${base}/api/maps/active?windowWeave=1`, {
     signal,
     headers: token ? { Authorization: `Bearer ${token}` } : {},
     cache: "no-store",

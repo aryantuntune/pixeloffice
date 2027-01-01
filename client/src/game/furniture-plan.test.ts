@@ -58,7 +58,7 @@ describe("furniture projection", () => {
     });
     const { variants, pieces } = furniturePlan(inputs);
     expect(variants).toEqual([]);
-    expect(pieces.length).toBe(29);
+    expect(pieces.length).toBe(FURNITURE_KINDS.length);
     expect(pieces.filter(p => p.frame.alt)).toHaveLength(8);
   });
 

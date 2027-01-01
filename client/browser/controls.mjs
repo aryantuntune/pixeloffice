@@ -1175,6 +1175,41 @@ export async function checkGameCalls(page) {
   return "Board and pending leave with the same dock and reachable decisions, Pong stops at the call boundary";
 }
 
+export async function checkWindowWeave(page) {
+  const dialog = page.getByRole("dialog", { name: "Window Weave" });
+  const buttons = dialog.getByRole("button");
+  await waitForLayout(page);
+  assert.deepEqual(await dialog.locator("caption").allTextContents(), ["Target", "Our window"]);
+  assert.deepEqual(await dialog.locator("td[data-pane] b").allTextContents(), [..."123456789312456789"]);
+  assert.deepEqual(await buttons.allTextContents(), [
+    "Leave game", "Row 1 left", "Row 1 right", "Row 2 left", "Row 2 right", "Row 3 left", "Row 3 right", "Pass turn",
+  ]);
+  await buttons.first().focus();
+  for (let i = 1; i < 8; i++) {
+    await page.keyboard.press("Tab");
+    const visible = await buttons.nth(i).evaluate(el => {
+      const { left, top, width, height, bottom } = el.getBoundingClientRect();
+      const panel = el.closest(".game-dialog");
+      const port = panel.getBoundingClientRect();
+      const style = getComputedStyle(el);
+      const ring = parseFloat(style.outlineWidth) + parseFloat(style.outlineOffset);
+      if (document.activeElement !== el || !el.matches(":focus-visible") || style.outlineStyle === "none" ||
+          width < 44 || height < 44 || panel.scrollWidth > panel.clientWidth ||
+          top - ring < port.top || bottom + ring > port.bottom) return false;
+      return [0.15, 0.5, 0.85].every(x => [0.15, 0.5, 0.85].every(y =>
+        el.contains(document.elementFromPoint(left + width * x, top + height * y))));
+    });
+    assert(visible, "Clipped or obscured control " + i);
+  }
+  assert.deepEqual(await result(page), { commands: 0, unchanged: true });
+  await page.keyboard.press("Shift+Tab");
+  await page.keyboard.press("Enter");
+  assert.deepEqual(await result(page), { commands: 1, unchanged: true });
+  assert.equal(await dialog.getByRole("status").textContent(), "Waiting for the table…");
+  assert.equal(await dialog.getByRole("button", { name: "Pass turn" }).isEnabled(), false);
+  return "Both numbered windows, full keyboard targets and exactly one explicit action";
+}
+
 export async function checkTicTacToe(page) {
   const dialog = page.locator(".game-dialog[open]");
   await dialog.getByRole("button", { name: "Leave game" }).focus();
