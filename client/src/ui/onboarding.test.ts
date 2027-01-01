@@ -118,6 +118,33 @@ describe("office tour", () => {
     expect(localStorage.getItem(seen)).toBeNull();
   });
 
+  it("starts a replay at the top once the card is visible and preserves scrolling within that step", () => {
+    const overlay = find(".onboard-overlay");
+    const card = find(".onboard-callout");
+    // Browsers ignore a scroll write while the element has no layout box.
+    let position = 0;
+    Object.defineProperty(card, "scrollTop", {
+      get: () => position,
+      set: value => { if (!overlay.hidden) position = value; },
+    });
+    guide.start();
+    card.scrollTop = 54;
+    find(".onboard-skip").click();
+    guide.start(closedSettings());
+    expect(card.scrollTop).toBe(0);
+    expect(document.activeElement).toBe(card);
+    card.scrollTop = 40;
+    guide.fit();
+    expect(card.scrollTop).toBe(40);
+    find(".onboard-skip").click();
+    box(find(".toast-stack"), 30, 10, 390, 844);
+    guide.start(closedSettings());
+    expect(overlay.hidden).toBe(true);
+    box(find(".toast-stack"), 0, 0, 0, 0);
+    guide.fit();
+    expect(card.scrollTop).toBe(0);
+  });
+
   it("leaves ordinary focus alone on first join and a replay superseded by another control", () => {
     const team = find(".hud-sidebar-toggle");
     team.focus();

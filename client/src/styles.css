@@ -5154,6 +5154,7 @@ body.reduced-motion *::after {
 .onboard-callout {
   position: absolute;
   overflow-y: auto;
+  scroll-padding-block: 6px;
   overscroll-behavior: contain;
   color: var(--po-ink);
   background: var(--po-paper);

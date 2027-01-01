@@ -141,6 +141,7 @@ export function mountOnboarding(
   let destroyed = false;
   let pending: number | undefined;
   let stepIndex = 0;
+  let resetScroll = false;
   const doc = parent.ownerDocument;
   let handoff: { listeners: AbortController; target?: HTMLElement; fromSettings: boolean } | undefined;
 
@@ -248,6 +249,12 @@ export function mountOnboarding(
     const top = Math.max(safe.top + 4, Math.min(y, safe.bottom - height - 4));
     callout.style.left = (left - region.left) + "px";
     callout.style.top = (top - region.top) + "px";
+    // A hidden card has no scroll box. Reset once when the new step can
+    // actually be read, even if map readiness delayed its first display.
+    if (resetScroll) {
+      callout.scrollTop = 0;
+      resetScroll = false;
+    }
     handOffFocus(view);
 
     // The step can still fit while its footer has scrolled out of view.
@@ -266,7 +273,7 @@ export function mountOnboarding(
     titleEl.textContent = step.title;
     nextBtn.textContent = stepIndex === STEPS.length - 1 ? "Done" : "Next";
     stepDots.textContent = (stepIndex + 1) + " of " + STEPS.length;
-    callout.scrollTop = 0;
+    resetScroll = true;
     fit();
   }
 
