@@ -8,14 +8,16 @@ const names: Record<GameType, string> = {
   "window-weave": "Window Weave",
 };
 
-type Action = { gameId: string } | { department: Department };
-type Show = (text: string | null, gameId?: string) => void;
+/** The same object is the ticket for one arrival and the name of its action. */
+export type StationAction = Readonly<{ label: string } & ({ gameId: string } | { department: Department })>;
+type Show = (text: string | null, gameId?: string, action?: StationAction) => void;
+const JOIN_RETRY_MS = 4_000;
 
 /** A single action belongs to a particular tile on one accepted floor.
  * A portal label is informational and can never retain an earlier action. */
 export class InteractionPrompts {
   private readonly index: FloorInteractions;
-  private current?: TilePos & { action: Action };
+  private current?: TilePos & { action: StationAction; retryAt?: number };
 
   constructor(floor: DisplayFloor, private readonly show?: Show) {
     this.index = new FloorInteractions({
@@ -39,20 +41,39 @@ export class InteractionPrompts {
       return;
     }
     if (target?.kind === "board") {
-      this.current = { x, y, action: { department: target.department } };
-      this.show?.("Press [E] to open the " + target.department + " Whiteboard");
+      const board = target.department + " Whiteboard";
+      const action = { department: target.department, label: "Open " + board };
+      this.current = { x, y, action };
+      this.show?.("Press [E] to open the " + board, undefined, action);
       return;
     }
     const station = target?.choices.find(s => s.starter || s.type === "window-weave");
     if (station) {
-      this.current = { x, y, action: { gameId: station.id } };
-      this.show?.("Press [E] to play " + names[station.type], station.id);
+      const name = names[station.type];
+      const action = { gameId: station.id, label: "Play " + name };
+      this.current = { x, y, action };
+      this.show?.("Press [E] to play " + name, station.id, action);
       return;
     }
     this.show?.(null);
   }
 
-  actionAt({ x, y }: TilePos): Action | undefined {
+  actionAt({ x, y }: TilePos): StationAction | undefined {
     return this.current?.x === x && this.current.y === y ? this.current.action : undefined;
+  }
+
+  /** The room can decline or drop a request. Only a fresh press can retry. */
+  beginJoin(action: StationAction, now: number): boolean {
+    const current = this.current;
+    if (!current || current.action !== action || !("gameId" in action) || now < (current.retryAt ?? 0)) return false;
+    current.retryAt = now + JOIN_RETRY_MS;
+    return true;
+  }
+
+  confirmJoin(gameId: string): void {
+    const current = this.current;
+    if (current?.retryAt !== undefined && "gameId" in current.action && current.action.gameId === gameId) {
+      current.retryAt = undefined;
+    }
   }
 }

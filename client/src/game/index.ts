@@ -15,6 +15,7 @@ import type { WalkControls } from "./walk-input";
 import type { DisplayFloor } from "../floor-display";
 import type { FloorRenderer } from "../floor-view";
 import type { PlayRect } from "../office-viewport";
+import type { StationAction } from "../interactions";
 
 export interface OfficeGameHandle extends FloorRenderer {
   readonly walk: WalkControls;
@@ -31,6 +32,8 @@ export interface OfficeGameHandle extends FloorRenderer {
   showChatBubble(sessionId: string, text: string): void; // also accepts self sessionId
   /** Lock keyboard movement while the user is typing in the HUD (chat focus). */
   setInputLocked(locked: boolean): void;
+  queueStationAction(action: StationAction): void;
+  confirmStationJoin(gameId: string): void;
   /** Pop an emote bubble above an avatar's name tag (also accepts self sessionId). */
   showEmote(sessionId: string, emote: string): void;
   /** Smooth-pan the camera to an avatar, then resume following self. Never moves avatars. */
@@ -71,9 +74,10 @@ export interface CreateGameOptions {
   /** Transient local feedback only. No occupant details or coordinates. */
   onPathOccupied?(active: boolean): void;
   onAreaChange?(areaName: string): void; // local player entered a named area ("Hallway" when none)
-  onInteractPrompt?(prompt: string | null, gameId?: string): void;
+  onInteractPrompt?(prompt: string | null, gameId?: string, action?: StationAction): void;
+  canActivateStation?(action: StationAction): boolean;
   onGameInteract?(gameId: string): void;
-  /** Local player pressed [E] at a department's white table (open its board). */
+  /** Local player activated a department's white table. */
   onWhiteboardInteract?(department: string): void;
   /** The local user double-clicked their own avatar (open the profile modal). */
   onProfileOpen?(): void;
@@ -108,7 +112,8 @@ export function createOfficeGame(opts: CreateGameOptions): Promise<OfficeGameHan
       onPathOccupied: opts.onPathOccupied,
       onLocalMove: opts.onLocalMove,
       onAreaChange: (areaName: string) => opts.onAreaChange?.(areaName),
-      onInteractPrompt: (prompt: string | null, gameId?: string) => opts.onInteractPrompt?.(prompt, gameId),
+      onInteractPrompt: opts.onInteractPrompt,
+      canActivateStation: opts.canActivateStation,
       onProfileOpen: () => opts.onProfileOpen?.(),
       preparePeerProfile: opts.preparePeerProfile,
       onLocateEnd: () => opts.onLocateEnd?.(),
@@ -166,6 +171,12 @@ function makeHandle(game: Phaser.Game, scene: OfficeScene): OfficeGameHandle {
     },
     setInputLocked(locked) {
       scene.setInputLocked(locked);
+    },
+    queueStationAction(action) {
+      scene.queueInteraction(action);
+    },
+    confirmStationJoin(gameId) {
+      scene.confirmStationJoin(gameId);
     },
     showEmote(sessionId, emote) {
       scene.apiShowEmote(sessionId, emote);

@@ -23,6 +23,7 @@ import type {
   Floor,
 } from "@pixeloffice/shared";
 import { areaNameFor, legacyMap, type DisplayFloor } from "../floor-display";
+import type { StationAction } from "../interactions";
 
 export type EventCard = SocialEvent | (JoinedEvent & { leaveOnly: true });
 
@@ -44,6 +45,7 @@ export interface UiState {
   selfArea: string | null;
   interactPrompt: string | null;
   interactGameId: string | null;
+  stationAction?: StationAction;
   /**
    * The active building summary (floor list) from the WELCOME payload, or null
    * when the server is pre-multifloor. Display-only — the floor indicator reads
@@ -273,10 +275,12 @@ export class Store {
     return true;
   }
 
-  setInteractPrompt(prompt: string | null, gameId?: string): void {
-    if (!this.state.floor || (prompt === this.state.interactPrompt && (gameId ?? null) === this.state.interactGameId)) return;
+  setInteractPrompt(prompt: string | null, gameId?: string, action?: StationAction): void {
+    if (!this.state.floor || (prompt === this.state.interactPrompt && (gameId ?? null) === this.state.interactGameId &&
+        action === this.state.stationAction)) return;
     this.state.interactPrompt = prompt;
     this.state.interactGameId = gameId || null;
+    this.state.stationAction = prompt ? action : undefined;
     this.emit();
   }
 
@@ -344,6 +348,7 @@ export class Store {
     this.state.floor = null;
     this.state.interactPrompt = null;
     this.state.interactGameId = null;
+    this.state.stationAction = undefined;
   }
 
   invalidateFloor(building?: BuildingSummary): void {

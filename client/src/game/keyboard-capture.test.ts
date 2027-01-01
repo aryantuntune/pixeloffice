@@ -231,7 +231,10 @@ function atStation(target: { gameId: string } | { department: string } = { gameI
     sprite: { destroy() {} }, shadow: { destroy() {} }, nameTag: { destroy() {} } };
   const actionAt = vi.fn((): typeof target | undefined => target);
   const onLocalMove = vi.fn();
-  Object.assign(scene, { selfId: "self", prompts: { actionAt, clear() {} }, cb: { onLocalMove },
+  // These dummy destinations accept every request immediately. The real
+  // arrival and outstanding join are exercised in scene-movement.test.ts.
+  const prompts = { actionAt, clear() {}, beginJoin: () => true };
+  Object.assign(scene, { selfId: "self", prompts, cb: { onLocalMove },
     reportArea: vi.fn(), dustPuff: vi.fn(), placeInstant: vi.fn(), applyFacing: vi.fn() });
   scene["avatars"].set("self", self as never);
   scene.game.events.on("lounge-game-interact", (id: string) => sent("game", id));
