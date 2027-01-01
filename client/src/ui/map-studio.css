@@ -713,6 +713,27 @@
   .ms-library p span { display: none; }
 }
 .ms-shell .ms-library p { font-size: 12px; margin: 0; color: var(--secondary); }
+/* Use the existing count row for the explanation when a filter hides the
+   selection. On a short screen the shelf still needs room for a full card. */
+.ms-catalog-feedback { grid-row: 3; }
+.ms-library:has(.ms-retained-choice:not([hidden])) { grid-template-rows: auto auto minmax(0, 1fr); }
+.ms-catalog-feedback:has(.ms-retained-choice:not([hidden])) {
+  grid-row: 2;
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+}
+.ms-catalog-feedback:has(.ms-retained-choice:not([hidden])) [role="status"] { flex: none; }
+.ms-catalog-feedback:has(.ms-retained-choice:not([hidden])) [role="status"] span { display: none; }
+.ms-shell .ms-catalog .ms-retained-choice {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.4;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+.ms-shell .ms-catalog form .ms-retained-choice { flex: none; }
 .ms-shelf {
   display: grid;
   align-content: start;
@@ -768,6 +789,7 @@
   /* A wider layout must not hide the focused Change item control.
      Once focus leaves, it is no longer a redundant desktop tab stop. */
   .ms-shell .ms-catalog .ms-browse:not(:focus) { display: none; }
+  .ms-shell .ms-catalog form .ms-retained-choice { display: none; }
 }
 @media (max-width: 840px) {
   .ms-shell .ms-catalog { width: min(590px, calc(100vw - 24px)); }
@@ -792,6 +814,19 @@
   .ms-shell .ms-arrangements button span { padding: 4px 0; }
   .ms-shell .ms-arrangements canvas { height: 54px; }
   .ms-split { margin-top: 8px; }
+}
+@media (max-height: 420px) and (max-width: 840px) {
+  /* With larger text, let the dialog scroll before squeezing a single
+     matching card below its content or clipping its focus outline. */
+  .ms-catalog[data-step="browse"]:has(.ms-retained-choice:not([hidden])) { scroll-padding-block: 6px; }
+  .ms-catalog[data-step="browse"] .ms-split:has(.ms-retained-choice:not([hidden])) {
+    min-height: min-content;
+    grid-template-rows: minmax(min-content, 1fr);
+  }
+  .ms-shell .ms-library:has(.ms-retained-choice:not([hidden])) {
+    grid-template-rows: auto auto minmax(min-content, 1fr);
+  }
+  .ms-library:has(.ms-retained-choice:not([hidden])) .ms-shelf:has(> button:only-child) { min-height: min-content; }
 }
 @media (max-height: 300px) {
   .ms-split { min-height: 280px; }

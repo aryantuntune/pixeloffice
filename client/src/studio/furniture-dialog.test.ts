@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { computeAccessibleDescription } from "dom-accessibility-api";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { blankOffice } from "./floor-edits";
 import { openFurniture } from "./furniture-dialog";
@@ -36,6 +37,108 @@ function open() {
   const change = dialog.querySelector<HTMLButtonElement>(".ms-browse")!;
   return { dialog, parent, search, item, change, actions };
 }
+
+it("describes each catalog's own retained choice when two catalogs share a document", () => {
+  const first = open();
+  first.search.value = "lamp";
+  first.search.dispatchEvent(new Event("input", { bubbles: true }));
+  const second = open();
+  second.dialog.querySelector<HTMLButtonElement>('.ms-shelf button[aria-label="Pool table"]')!.click();
+  second.search.focus();
+  second.search.value = "ping";
+  second.search.dispatchEvent(new Event("input", { bubbles: true }));
+  const notes = Array.from(document.querySelectorAll<HTMLElement>(".ms-retained-choice"));
+  expect(new Set(notes.map(note => note.id)).size).toBe(4);
+  for (const [catalog, name] of [[first, "Chair"], [second, "Pool table"]] as const) {
+    const text = name + " is still selected. Choose a result to change it.";
+    expect(computeAccessibleDescription(catalog.search)).toBe(text);
+    expect(computeAccessibleDescription(catalog.dialog.querySelector(".ms-primary")!)).toBe(text);
+  }
+});
+
+it("explains the retained choice on both steps without choosing a filtered result", () => {
+  const { dialog, search, actions } = open();
+  const category = dialog.querySelector<HTMLSelectElement>(".ms-library select")!;
+  const submit = dialog.querySelector<HTMLButtonElement>(".ms-primary")!;
+  const notes = Array.from(dialog.querySelectorAll<HTMLElement>(".ms-retained-choice"));
+  const count = dialog.querySelector<HTMLElement>(".ms-library [role=status]")!;
+  const sample = dialog.querySelector(".ms-sample strong")!;
+  const filter = (value: string) => {
+    search.value = value;
+    search.dispatchEvent(new Event("input", { bubbles: true }));
+  };
+  function expectMessage(text: string) {
+    expect(notes).toHaveLength(2);
+    for (const note of notes) {
+      expect(note.textContent).toBe(text);
+      expect(note.hidden).toBe(!text);
+    }
+    for (const target of [category, search, submit]) expect(computeAccessibleDescription(target)).toBe(text);
+  }
+
+  expectMessage("");
+  category.value = "games";
+  category.dispatchEvent(new Event("change", { bubbles: true }));
+  expectMessage("Chair is still selected. Choose a result to change it.");
+  expect(dialog.querySelector('.ms-shelf button[aria-pressed="true"]')).toBeNull();
+  expect(sample.textContent).toBe("Chair");
+  dialog.querySelector<HTMLButtonElement>('.ms-shelf button[aria-label="Pool table"]')!.click();
+  expectMessage("");
+  search.focus();
+  filter("ping");
+  expectMessage("Pool table is still selected. Choose a result to change it.");
+  const originalCount = count.firstChild;
+  const originalNote = notes[0].firstChild;
+  filter("ping-pong");
+  expect(count.firstChild).toBe(originalCount);
+  expect(notes[0].firstChild).toBe(originalNote);
+  filter("unknown");
+  expectMessage("Pool table is still selected. Change your search or category to choose another item.");
+  expect(count.textContent).toBe("0 items");
+  expect(dialog.querySelector(".ms-shelf")?.textContent).toBe("No matches.");
+  expect(key(search, {})).toBe(true);
+  expect(dialog.dataset.step).toBe("browse");
+  expect(document.activeElement).toBe(search);
+  expect(sample.textContent).toBe("Pool table");
+  expect(submit.disabled).toBe(false);
+  filter("billiards");
+  expectMessage("");
+  expect(dialog.querySelector('.ms-shelf button[aria-pressed="true"]')?.getAttribute("aria-label")).toBe("Pool table");
+  expect(actions.aim).not.toHaveBeenCalled();
+  expect(actions.accept).not.toHaveBeenCalled();
+});
+
+it("preserves edited dimensions, quantity and gap while a filter hides the choice", () => {
+  const { dialog, search, actions } = open();
+  const field = (name: string) => Array.from(dialog.querySelectorAll("label"))
+    .find(label => label.textContent?.startsWith(name))!.querySelector<HTMLInputElement>("input")!;
+  const [items, decor] = Array.from(dialog.querySelectorAll<HTMLButtonElement>(".ms-collections button"));
+  const filtered = () => dialog.querySelector<HTMLElement>(".ms-retained-choice")!;
+  dialog.querySelector<HTMLButtonElement>('.ms-shelf button[aria-label="Rug"]')!.click();
+  for (const [name, value] of [["Width", "3"], ["Height", "2"], ["Quantity", "2"], ["Gap in tiles", "1"]]) {
+    const input = field(name);
+    input.value = value;
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  }
+  search.value = "table";
+  search.dispatchEvent(new Event("input", { bubbles: true }));
+  expect(filtered().textContent).toContain("Rug is still selected.");
+  expect(dialog.querySelector(".ms-sample")?.textContent).toContain("7 × 2");
+  decor.click();
+  expect(filtered().hidden).toBe(true);
+  items.click();
+  expect(filtered().hidden).toBe(false);
+  expect(field("Quantity").value).toBe("2");
+  expect(field("Gap in tiles").value).toBe("1");
+  expect(dialog.querySelector(".ms-sample")?.textContent).toContain("7 × 2");
+  expect(key(search, { repeat: true })).toBe(true);
+  expect(filtered().hidden).toBe(false);
+  expect(key(search, {})).toBe(true);
+  expect(filtered().hidden).toBe(true);
+  expect(dialog.querySelector(".ms-sample strong")?.textContent).toBe("Table");
+  expect(actions.aim).not.toHaveBeenCalled();
+  expect(actions.accept).not.toHaveBeenCalled();
+});
 
 it("shows one neutrally named card and explains where Tic-Tac-Toe is available without placing it", () => {
   const { search, dialog, actions } = open();
