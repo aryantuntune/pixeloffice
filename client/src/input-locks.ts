@@ -1,4 +1,4 @@
-type Reason = "studio" | "whiteboard" | "chat" | "game" | "puzzle" | "profile" | "profileCard" | "admin" | "attendance"
+type Reason = "studio" | "whiteboard" | "chat" | "game" | "tablePicker" | "puzzle" | "profile" | "profileCard" | "admin" | "attendance"
   | "compactHud" | "hudMenu" | "teamFind" | "peerNotice" | "settingsGuide" | "desk" | "places";
 interface GameInput { setInputLocked(locked: boolean): void }
 
