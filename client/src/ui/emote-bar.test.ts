@@ -77,6 +77,19 @@ describe("office reactions", () => {
     expect(send).not.toHaveBeenCalled();
   });
 
+  it("leaves digits with a focused HUD toolbar control until focus returns to the office", () => {
+    const toolbar = root.appendChild(document.createElement("div"));
+    toolbar.className = "hud-toolbar";
+    const status = toolbar.appendChild(document.createElement("button"));
+    status.focus();
+    for (const key of ["1", "2", "3", "4"]) keyboard(key, {}, status);
+    expect(send).not.toHaveBeenCalled();
+    status.blur();
+    keyboard("1");
+    expect(send).toHaveBeenCalledOnce();
+    expect(send).toHaveBeenCalledWith("WAVE");
+  });
+
   it("defers to input, selection and text editing including an editable ancestor", () => {
     root.insertAdjacentHTML("beforeend", '<input><textarea></textarea><select></select><div contenteditable="true"><span></span></div>');
     for (const el of Array.from(root.querySelectorAll<HTMLElement>("input, textarea, select, [contenteditable] span"))) {

@@ -110,6 +110,21 @@ describe("Settings keyboard reference", () => {
     expect(!!hud.querySelector(".settings-reactions kbd")).toBe(enabled);
   });
 
+  it("clears the unavailable notice when a write succeeds after a failed initial read", () => {
+    settings.destroy();
+    const read = vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => { throw Error("Unavailable"); });
+    settings = mountSettings(hud, actions);
+    const note = hud.querySelector("#office-shortcut-storage")!;
+    expect(note.textContent).toContain("This tab only");
+    shortcut().click();
+    expect(note.textContent).toBe("");
+    read.mockRestore();
+    expect(localStorage.getItem(preference)).toBe("0");
+    settings.destroy();
+    settings = mountSettings(hud, actions);
+    expect(shortcut().checked).toBe(false);
+  });
+
   it.each(["read", "write"])("preserves the tab choice when storage fails on %s", failure => {
     if (failure === "read") {
       settings.destroy();

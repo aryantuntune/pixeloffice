@@ -40,7 +40,14 @@ function scene(options: CreateGameOptions) {
   };
 }
 let game: ReturnType<typeof scene>;
-vi.mock("./game", () => ({ createOfficeGame: async (opts: CreateGameOptions) => (game = scene(opts)) }));
+const beforeReady = vi.fn<(initial: boolean | undefined) => void>();
+vi.mock("./game", () => ({
+  async createOfficeGame(opts: CreateGameOptions) {
+    game = scene(opts);
+    beforeReady(opts.initialOfficeShortcuts?.());
+    return game;
+  },
+}));
 
 const key = "pixeloffice.settings.hideNpcs";
 const player = (id: string, x: number): PlayerSnapshot => ({
@@ -101,7 +108,12 @@ it("keeps one live bot choice across the game, Team, map, profile, admin and rep
   await vi.dynamicImportSettled();
   expect(unavailable).not.toHaveBeenCalled();
   expect(current).toBeDefined();
+  // Exercise the boundary between Phaser reading the setting and the handle becoming available.
+  beforeReady.mockImplementationOnce(() => button(".settings-shortcuts input").click());
   await welcome("First", true);
+  expect(beforeReady).toHaveBeenCalledWith(true);
+  expect(game.setOfficeShortcuts).toHaveBeenLastCalledWith(false);
+  expect(button(".emote-btn").hasAttribute("aria-keyshortcuts")).toBe(false);
   const input = Array.from(document.querySelectorAll<HTMLInputElement>(".settings-toggle input"))
     .find(el => el.closest("label")!.textContent === "Hide office bots")!;
   async function check(hidden: boolean) {
@@ -179,6 +191,8 @@ it("keeps one live bot choice across the game, Team, map, profile, admin and rep
   current.state("reconnecting");
   expect(path.textContent).toBe("");
   await welcome("Rejoined", false);
+  expect(beforeReady).toHaveBeenLastCalledWith(false);
+  expect(game.setOfficeShortcuts).toHaveBeenLastCalledWith(false);
   await check(true);
   expect(firstPad.isConnected).toBe(false);
   expect(firstGame.walk.cancel).toHaveBeenCalled();

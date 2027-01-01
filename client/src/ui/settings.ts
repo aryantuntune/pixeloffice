@@ -286,8 +286,7 @@ export function mountSettings(parent: HTMLElement, cb: SettingsCallbacks): Setti
     if (destroyed || !parent.contains(shortcutInput)) return;
     state.officeShortcuts = shortcutInput.checked;
     const saved = write(SHORTCUTS_KEY, state.officeShortcuts ? "1" : "0");
-    shortcutNote.textContent = !saved ? "This tab only. Your shortcut preference could not be saved." :
-      savedShortcuts === undefined ? "This tab only. Saved shortcuts are unavailable." : "";
+    shortcutNote.textContent = saved ? "" : "This tab only. Your shortcut preference could not be saved.";
     setShortcuts(state.officeShortcuts);
     cb.onOfficeShortcuts?.(state.officeShortcuts);
   });

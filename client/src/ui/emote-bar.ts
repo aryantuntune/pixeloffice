@@ -20,9 +20,9 @@ export function preventHeldReaction(event: KeyboardEvent): void {
   if (event.repeat && (event.key === "Enter" || event.key === " ")) event.preventDefault();
 }
 
-function editing(target: EventTarget | null): boolean {
+function ownsDigit(target: EventTarget | null): boolean {
   return target instanceof HTMLElement && (target.isContentEditable ||
-    !!target.closest("input, textarea, select, [contenteditable]:not([contenteditable=false])"));
+    !!target.closest(".hud-toolbar, input, textarea, select, [contenteditable]:not([contenteditable=false])"));
 }
 
 export function mountEmoteBar(parent: HTMLElement, cb: EmoteBarCallbacks): EmoteBarHandle {
@@ -59,7 +59,7 @@ export function mountEmoteBar(parent: HTMLElement, cb: EmoteBarCallbacks): Emote
     if (!shortcuts || !/^[1-4]$/.test(event.key) || event.repeat || event.defaultPrevented ||
         event.altKey || event.ctrlKey || event.metaKey || event.shiftKey ||
         event.isComposing || event.keyCode === 229) return;
-    if (cb.keysBlocked() || editing(event.target) || editing(document.activeElement)) return;
+    if (cb.keysBlocked() || ownsDigit(event.target) || ownsDigit(document.activeElement)) return;
     if (document.querySelector(
       "dialog[open], .settings-pop:not([hidden]), .profile-card:not([hidden]), .onboard-overlay:not([hidden])",
     )) return;
