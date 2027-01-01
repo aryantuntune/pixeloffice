@@ -207,8 +207,10 @@ describe("Meeting audience focus in two scroll areas", () => {
 
   it("leaves an oversized row to native scrolling", async () => {
     const { list, panel, flush, destroy } = await choiceFrame(101);
+    list.scrollTop = 14;
+    panel.scrollTop = 12;
     flush();
-    expect([list.scrollTop, panel.scrollTop]).toEqual([0, 0]);
+    expect([list.scrollTop, panel.scrollTop]).toEqual([14, 12]);
     destroy();
   });
 
@@ -228,6 +230,23 @@ describe("Meeting audience focus in two scroll areas", () => {
         stale(0);
         expect(view.frames.size).toBe(0);
         expect([view.list.scrollTop, view.panel.scrollTop]).toEqual([0, 15]);
+        view.destroy();
+      });
+
+    it.each(["PageDown", "PageUp", "ArrowDown", "ArrowUp", "End", "Home"])(
+      `preserves the user's %s scroll during the ${stage} frame`, async key => {
+        const view = await choiceFrame();
+        if (stage === "measure") view.nextFrame()(0);
+        const stale = view.nextFrame();
+        const press = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true });
+        expect(view.input.dispatchEvent(press)).toBe(true);
+        view.list.scrollTop = 14;
+        view.panel.scrollTop = 12;
+        stale(0);
+        expect(view.frames.size).toBe(0);
+        expect([view.list.scrollTop, view.panel.scrollTop]).toEqual([14, 12]);
+        expect(document.activeElement).toBe(view.input);
+        expect(view.input.checked).toBe(false);
         view.destroy();
       });
 

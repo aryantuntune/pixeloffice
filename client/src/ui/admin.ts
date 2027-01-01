@@ -400,6 +400,12 @@ export function createAdmin(parent: HTMLElement, options: AdminOptions) {
       schedule(target.matches('input[type="checkbox"]'));
     }, input);
     region.addEventListener("blur", cancel, input);
+    region.addEventListener("keydown", event => {
+      // Scroll keys can keep the checkbox focused. Cancel before the browser
+      // applies the user's offset, without interfering with its default action.
+      if (event.target instanceof HTMLInputElement &&
+          ["PageDown", "PageUp", "ArrowDown", "ArrowUp", "End", "Home"].includes(event.key)) cancel();
+    }, input);
     panel.addEventListener("pointerdown", cancel, input);
     panel.addEventListener("wheel", cancel, input);
     panel.addEventListener("touchmove", cancel, input);
