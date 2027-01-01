@@ -12,10 +12,26 @@ but want the table, try another side.
 
 ## Which tables work today?
 
-The four starter games work at their original locations on the main
-office floor. Rename or reorder that floor freely while retaining its ID.
-A moved, resized, copied or deleted starter table no longer advertises a
-starter game. Other placements of those four kinds are indexed as furniture.
+Each table has its own seats and match. The four starter games keep their
+original shortcuts at their original locations on the main floor. Moving
+or copying a table gives the new placement its own identity. Renaming a
+floor or reordering furniture keeps the current table identity.
+
+| Furniture | Game | Playable size |
+| --- | --- | --- |
+| Pool table | Pool | 3 × 2 |
+| Ping-pong table | Table Tennis | 3 × 2 |
+| Arcade cabinet | Connect Four | 1 × 1 |
+| Board-game table | Tic-Tac-Toe | 1 × 1 |
+
+Use the listed solid footprint, in tiles, and leave a walkable approach.
+Different sizes, including rotated 2 × 3 tables, are decorative. The
+default lobby board-game table offers **Tic-Tac-Toe**.
+
+When a tile serves two tables, choose the button for the game you want.
+For copies of the same game the direction is relative to your position on
+the map. **E** activates the action marked with that key. When the prompt
+shows **Choose a table**, select a table in the list to join it.
 
 **Window Weave** works wherever an office has a fixed 2 × 1 Window Weave
 table with a clear approach. Add it from Games in the furniture library.
@@ -31,6 +47,11 @@ to start again. Leaving resets the puzzle and clears any restart vote.
 The remaining guest can wait for someone new or leave.
 
 ### Server compatibility
+
+Placed copies of the four original games require a current client and room.
+The client declares `placedGames` on join. The room confirms it in that
+session's welcome. Without both steps, the four original locations still
+work. Window Weave uses its own capability.
 
 Window Weave adds the stored furniture kind `window-weave-table`. The
 plain table fallback applies to the office view on older clients. Studio

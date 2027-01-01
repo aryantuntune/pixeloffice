@@ -92,6 +92,8 @@ export interface JoinOptions {
   meetingUpdates?: true;
   /** Only a client that can render the cooperative puzzle may take a seat. */
   windowWeave?: true;
+  /** Can address placed copies of the original four games by station ID. */
+  placedGames?: true;
 }
 
 /** Sent on every committed tile step (moving: true) and when the avatar
@@ -325,6 +327,8 @@ export interface OfficeIntegrationCapabilities {
 }
 
 export interface WelcomePayload {
+  /** This room accepts placed game IDs for this session. */
+  placedGames?: true;
   /** Server enforces explicit admission, including on the first page. */
   explicitCalls?: true;
   /** Sent only to this connection. Admin REST routes still authorize every request. */

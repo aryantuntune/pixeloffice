@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { buildDefaultBuilding, PresenceState, type Direction, type PlayerSnapshot } from "@pixeloffice/shared";
+import { buildDefaultBuilding, deriveCollision, PresenceState, type Direction, type PlayerSnapshot } from "@pixeloffice/shared";
 import type { DisplayFloor } from "../floor-display";
 import { TILE } from "./constants";
 import { SEATED_FRAME, animKey, frameIndex } from "./textures";
@@ -67,7 +67,7 @@ function avatar(player: PlayerSnapshot) {
     stepTween: undefined as Tween | undefined };
 }
 type Wire = [number, number, Direction, boolean];
-function fixture(start = snapshot, layout?: DisplayFloor) {
+function fixture(start = snapshot, layout?: DisplayFloor, placedGames = false) {
   const floor: DisplayFloor = layout ?? {
     id: "fixture", name: "Fixture", width: 8, height: 8, areas: [], desks: [], furniture: [],
     walls: [], solid: Array.from({ length: 8 }, () => Array<boolean>(8).fill(false)),
@@ -82,7 +82,7 @@ function fixture(start = snapshot, layout?: DisplayFloor) {
     onLocalMove: vi.fn((...args: Wire) => { moves.push(args); }),
     onAreaChange: vi.fn(), onInteractPrompt: vi.fn(), onPathOccupied: vi.fn(),
   };
-  scene.init({ self: start, floor, cb: callbacks });
+  scene.init({ self: start, floor, cb: callbacks, placedGames });
   const key = () => ({ isDown: false, repeats: 0, originalEvent: { target: null }, off: vi.fn() });
   const keys = () => ({ up: key(), down: key(), left: key(), right: key() });
   const cursors = keys(), wasd = keys(), keyE = key();
@@ -333,6 +333,37 @@ describe("OfficeScene stock client output and pose lifecycle", () => {
     f.scene.apiRemovePlayer("self");
     current.lateComplete();
     expect(f.moves).toEqual([[3, 2, "right", true], [4, 2, "right", true], [4, 2, "right", true]]);
+  });
+
+  it("lets E open a chooser without joining and dispatches only the selected current table", () => {
+    const floor = structuredClone(buildDefaultBuilding().floors[2]);
+    const cabinet = { ...floor.furniture.find(f => f.kind === "arcade-cabinet")!, x: 36, y: 21 };
+    floor.furniture.push(cabinet);
+    floor.solid = deriveCollision(floor);
+    const f = fixture({ ...snapshot, floorId: floor.id, x: 37, y: 21 }, floor, true);
+    const select = vi.fn();
+    f.scene["cb"].onTableChoices = select;
+    f.scene["cb"].stationShortcut = offer => offer;
+    f.scene.setFloorPending(false);
+    const offer = f.callbacks.onInteractPrompt.mock.lastCall![2];
+    f.tapE();
+    f.scene.update();
+    expect(select).toHaveBeenCalledWith(offer);
+    expect(f.events.emit).not.toHaveBeenCalled();
+    f.scene.queueInteraction({ ...offer.choices[1] });
+    f.scene.update();
+    expect(f.events.emit).not.toHaveBeenCalled();
+    f.scene.queueInteraction(offer.choices[1]);
+    f.scene.update();
+    expect(f.events.emit.mock.calls).toEqual([["lounge-game-interact", offer.choices[1].gameId]]);
+    f.scene.apiTeleportPlayer("self", 37, 21);
+    f.scene.queueInteraction(offer.choices[1]);
+    f.scene.update();
+    expect(f.events.emit).toHaveBeenCalledOnce();
+    f.scene["cb"].stationShortcut = current => current.choices[0];
+    f.tapE();
+    f.scene.update();
+    expect(f.events.emit).toHaveBeenLastCalledWith("lounge-game-interact", "lounge:ping-pong");
   });
 
   it("checks presentation availability both when E is pressed and when the queued action settles", () => {

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { WINDOW_WEAVE_TABLE, buildDefaultBuilding, buildOfficeMap, deriveCollision, gameStation } from "@pixeloffice/shared";
+import { WINDOW_WEAVE_TABLE, buildDefaultBuilding, buildOfficeMap, deriveCollision, gameStation, parseBuilding } from "@pixeloffice/shared";
 import { InteractionPrompts } from "./interactions";
 
 describe("office interaction prompts", () => {
@@ -42,7 +42,7 @@ describe("office interaction prompts", () => {
   });
 
   it("offers the authored game only at its current approach", () => {
-    const floor = buildDefaultBuilding().floors[0];
+    const floor = structuredClone(buildDefaultBuilding().floors[0]);
     const table = { ...WINDOW_WEAVE_TABLE, x: 38, y: 13 };
     floor.furniture = floor.furniture.map(f => f.kind === "chess-table" ? table : f);
     floor.solid = deriveCollision(floor);
@@ -76,5 +76,52 @@ describe("office interaction prompts", () => {
     const legacy = new InteractionPrompts(buildOfficeMap());
     legacy.arrive(point);
     expect(legacy.actionAt(point)).toEqual({ gameId: "lounge:pool", label: "Play Pool" });
+  });
+
+  it("requires room support for a moved table and retires its former alias and tile", () => {
+    const original = { x: 43, y: 20 };
+    const floor = structuredClone(main);
+    const pool = floor.furniture.find(f => f.kind === "pool-table")!;
+    pool.x = 42;
+    pool.y = 24;
+    floor.solid = deriveCollision(floor);
+    const at = { x: 42, y: 23 };
+    const oldRoom = new InteractionPrompts(floor);
+    oldRoom.arrive(at);
+    expect(oldRoom.actionAt(at)).toBeUndefined();
+    const current = new InteractionPrompts(floor, undefined, true);
+    current.arrive(original);
+    expect(current.actionAt(original)).toBeUndefined();
+    current.arrive(at);
+    expect(current.actionAt(at)).toEqual({ gameId: gameStation(floor.id, pool)!.id, label: "Play Pool" });
+    const lobby = new InteractionPrompts(buildDefaultBuilding().floors[0], undefined, true);
+    lobby.arrive({ x: 38, y: 12 });
+    expect(lobby.actionAt({ x: 38, y: 12 })).toMatchObject({ label: "Play Tic-Tac-Toe" });
+  });
+
+  it("accepts only the current arrival's choices, including the matching reply for a pending join", () => {
+    const building = structuredClone(buildDefaultBuilding());
+    const lobby = building.floors[0];
+    const first = lobby.furniture.find(f => f.kind === "chess-table")!;
+    lobby.furniture.push({ ...first, x: 40 });
+    lobby.solid = deriveCollision(lobby);
+    const show = vi.fn();
+    const prompts = new InteractionPrompts(parseBuilding(building).floors[0], show, true);
+    const at = { x: 39, y: 13 };
+    prompts.arrive(at);
+    const offer = prompts.actionAt(at);
+    if (!offer || !("choices" in offer)) throw Error("Expected a shared approach");
+    const [left, right] = offer.choices;
+    expect(show).toHaveBeenLastCalledWith("Choose a table (2)", undefined, offer);
+    expect(prompts.actionAt(at, { ...left })).toBeUndefined();
+    expect(prompts.actionAt({ x: 39, y: 12 }, left)).toBeUndefined();
+    expect(prompts.beginJoin(right, 1)).toBe(true);
+    prompts.confirmJoin(left.gameId);
+    expect(prompts.beginJoin(left, 2)).toBe(false);
+    prompts.confirmJoin(right.gameId);
+    expect(prompts.beginJoin(left, 2)).toBe(true);
+    prompts.arrive(at);
+    expect(prompts.actionAt(at, left)).toBeUndefined();
+    expect(prompts.beginJoin(right, 5000)).toBe(false);
   });
 });

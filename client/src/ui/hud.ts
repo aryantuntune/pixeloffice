@@ -10,6 +10,8 @@
 import { fitCompactMenu } from "./compact-viewport";
 import { createStationHint } from "./station-hint";
 import type { StationAction } from "../interactions";
+import type { TableChoices } from "../station-actions";
+import { openTablePicker } from "./table-picker";
 import { hudRows } from "./hud-rows";
 import { createHudMenus, bindTeamPanel } from "./hud-controls";
 import { createTeamFind } from "./team-find";
@@ -99,6 +101,7 @@ export interface HudCallbacks {
   onGameOpenChange?(open: boolean): void;
   onPuzzleOpenChange?(open: boolean): void;
   onStationAction?(action: StationAction): void;
+  onTablePickerOpenChange?(open: boolean): void;
   hasCallChoices?(): boolean;
   onMenuOpenChange?(open: boolean): void;
   onTeamFindFocus?(active: boolean): void;
@@ -135,6 +138,8 @@ export interface HudHandle {
   refreshRoomCall(): void;
   setStationPaused(paused: boolean): void;
   canActivateStation(action: StationAction): boolean;
+  stationShortcut(offer: TableChoices): StationAction | undefined;
+  openTablePicker(offer: TableChoices): void;
   /** Briefly flash a roster row (used by Locate so the user sees who they
    *  panned to). No-op if the row is not currently rendered. */
   flashRow(sessionId: string): void;
@@ -1302,6 +1307,21 @@ export function createHud(parent: HTMLElement, store: Store, cb: HudCallbacks): 
   let stationId: string | null = null;
   let stationFloor: UiState["floor"] = null;
   let stationAction: StationAction | undefined;
+  let retirePicker: (() => void) | undefined;
+
+  function closePicker() {
+    if (!retirePicker) return;
+    const retire = retirePicker;
+    retirePicker = undefined;
+    retire();
+    cb.onTablePickerOpenChange?.(false);
+  }
+
+  function canActivateStation(action: StationAction) {
+    if (!station?.available || !stationAction || stationAction !== store.get().stationAction) return false;
+    return action === stationAction || ("choices" in stationAction && stationAction.choices.some(c => c === action));
+  }
+
   function restorePromptFocus() {
     if (!promptEl.contains(document.activeElement) || parent.closest("[hidden], [inert]") ||
         parent.querySelector("dialog[open]")) return;
@@ -1327,6 +1347,7 @@ export function createHud(parent: HTMLElement, store: Store, cb: HudCallbacks): 
     if ((sameRoom || sameLink) && prompt === displayedPrompt && lounge === (book?.lounge ?? null) &&
         (!prompt || (stationId === state.interactGameId && stationFloor === state.floor && action === stationAction))) return;
     retirePuzzle();
+    closePicker();
     restorePromptFocus();
     promptEl.querySelector("a")?.removeAttribute("href");
     roomInvitation = room;
@@ -1338,10 +1359,11 @@ export function createHud(parent: HTMLElement, store: Store, cb: HudCallbacks): 
     delete promptEl.dataset.stationReserve;
     station = prompt ? createStationHint(prompt, action && {
       label: action.label,
+      choices: "choices" in action ? action.choices : undefined,
       retire: restorePromptFocus,
-      activate() {
+      activate(choice) {
         const current = store.get();
-        if (current.floor === stationFloor && current.stationAction === action) cb.onStationAction?.(action);
+        if (current.floor === stationFloor && current.stationAction === action) cb.onStationAction?.(choice ?? action);
       },
     }) : undefined;
     if (station) {
@@ -1380,8 +1402,23 @@ export function createHud(parent: HTMLElement, store: Store, cb: HudCallbacks): 
       stationPaused = paused;
       station?.setPaused(paused);
     },
-    canActivateStation(action) {
-      return stationAction === action && store.get().stationAction === action && !!station?.available;
+    canActivateStation,
+    stationShortcut(offer) {
+      if (canActivateStation(offer)) return station?.preferredChoice ?? offer;
+    },
+    openTablePicker(offer) {
+      if (retirePicker || stationAction !== offer || !canActivateStation(offer) || parent.querySelector("dialog[open]")) {
+        return;
+      }
+      retirePicker = openTablePicker(parent, offer, choice => {
+        if (!retirePicker) return;
+        retirePicker = undefined;
+        cb.onTablePickerOpenChange?.(false);
+        if (stationAction !== offer || !canActivateStation(offer) || parent.querySelector("dialog[open]")) return;
+        station?.focus();
+        if (choice) cb.onStationAction?.(choice);
+      });
+      cb.onTablePickerOpenChange?.(true);
     },
     refreshRoomCall() {
       renderRoomCall(store.get());
@@ -1400,6 +1437,7 @@ export function createHud(parent: HTMLElement, store: Store, cb: HudCallbacks): 
     fitMenus,
     destroy(): void {
       shownRoom = undefined;
+      closePicker();
       station = undefined;
       delete promptEl.dataset.stationReserve;
       promptEl.replaceChildren();

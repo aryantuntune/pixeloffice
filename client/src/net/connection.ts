@@ -251,7 +251,9 @@ export class Connection {
     // Only a fully compatible build may declare a layout version. Profile
     // edits and retained sign-in options must never supply that declaration.
     const { name, department, avatarId } = this.joinOptions!;
-    const options: JoinOptions & { token?: string } = { name, department, avatarId, windowWeave: true };
+    const options: JoinOptions & { token?: string } = {
+      name, department, avatarId, windowWeave: true, placedGames: true,
+    };
     if (this.authToken) options.token = this.authToken;
     return options;
   }

@@ -35,8 +35,8 @@ export interface TableGames {
   starter(id: string): PairedStation | undefined;
 }
 
-// Keep the current public entry points until a published station supplies
-// the exact identity and kind. Never create a table from client input alone.
+// These aliases belong only to the four original placements. Published
+// copies use the station found at the guest's current approach.
 const starters = new Map<string, PairedType>([
   ["lounge:ping-pong", "ping-pong"],
   ["lounge:tic-tac-toe", "tic-tac-toe"],

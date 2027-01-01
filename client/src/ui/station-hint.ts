@@ -1,35 +1,55 @@
 import { forEachOpenBand, intersectRect, rectHeight, rectWidth, type PlayRect } from "../office-viewport";
 import { renderedRect, stationObstacles, visualRect } from "./compact-viewport";
+import type { GameAction } from "../station-actions";
 
 interface StationControl {
   label: string;
-  activate(): void;
+  choices?: readonly GameAction[];
+  activate(choice?: GameAction): void;
   retire(): void;
 }
 
 // Call placement and the input lock independently own a reason to pause.
 const layoutPause = new WeakMap<HTMLElement, (blocked: boolean) => void>();
 
-function stationButton(control: StationControl) {
-  const button = document.createElement("button");
-  button.type = "button";
+function stationButton(control: StationControl, active: boolean, choice?: GameAction, shortcut = true) {
+  const button = document.createElement(active ? "button" : "span");
   button.className = "station-action";
-  button.setAttribute("aria-keyshortcuts", "E");
   const name = document.createElement("span");
-  name.textContent = control.label;
-  const key = document.createElement("kbd");
-  key.textContent = "E";
-  key.setAttribute("aria-hidden", "true");
-  button.append(name, key);
+  name.textContent = choice?.label ?? control.label;
+  button.append(name);
+  if (shortcut) {
+    const key = document.createElement("kbd");
+    key.textContent = "E";
+    key.setAttribute("aria-hidden", "true");
+    button.append(key);
+  }
+  if (!(button instanceof HTMLButtonElement)) return button;
+  button.type = "button";
+  if (shortcut) button.setAttribute("aria-keyshortcuts", "E");
   button.addEventListener("keydown", event => {
     if (event.repeat && (event.key === "Enter" || event.key === " ")) event.preventDefault();
   });
   button.addEventListener("click", () => {
     if (!button.isConnected || button.disabled || button.closest("[hidden], [inert]") ||
         button.checkVisibility?.({ checkVisibilityCSS: true }) === false) return;
-    control.activate();
+    control.activate(choice);
   });
   return button;
+}
+
+function stationControls(control: StationControl, active: boolean) {
+  const primary = stationButton(control, active);
+  if (control.choices?.length !== 2) return primary;
+  const pair = document.createElement("span");
+  pair.className = "station-pair";
+  const direct = document.createElement("span");
+  direct.className = "station-direct";
+  direct.append(stationButton(control, active, control.choices[0]),
+    stationButton(control, active, control.choices[1], false));
+  primary.classList.add("station-chooser");
+  pair.append(direct, primary);
+  return pair;
 }
 
 /** Keep the same footprint while paused. Retire the actual button so that
@@ -37,16 +57,22 @@ function stationButton(control: StationControl) {
 export function createStationHint(text: string, control?: StationControl) {
   const label = document.createElement("span");
   label.className = "station-hint";
-  const instruction = document.createElement("span");
-  instruction.className = "station-instruction";
+  function instruction(active: boolean) {
+    const span = document.createElement("span");
+    span.className = "station-instruction";
+    if (!active) span.setAttribute("aria-hidden", "true");
+    if (control) span.append(stationControls(control, active));
+    else span.textContent = text;
+    return span;
+  }
+  const initial = instruction(true);
+  label.append(initial);
   if (control) {
-    instruction.append(stationButton(control));
     layoutPause.set(label, blocked => {
       noSpace = blocked;
       update();
     });
-  } else instruction.textContent = text;
-  label.append(instruction);
+  }
   const message = document.createElement("span");
   message.className = "station-paused";
   if (control) message.setAttribute("role", "status");
@@ -59,25 +85,38 @@ export function createStationHint(text: string, control?: StationControl) {
       if (message.textContent !== text) message.textContent = text;
     }
     if (blocked === !!message.parentElement) return;
-    if (blocked) {
-      if (control) {
-        control.retire();
-        const reserve = document.createElement("span");
-        reserve.className = "station-action";
-        reserve.append(...Array.from(instruction.firstElementChild!.childNodes));
-        instruction.replaceChildren(reserve);
+    if (!control) {
+      if (blocked) {
+        initial.setAttribute("aria-hidden", "true");
+        label.append(message);
+      } else {
+        initial.removeAttribute("aria-hidden");
+        message.remove();
       }
-      instruction.setAttribute("aria-hidden", "true");
-      label.append(message);
-    } else {
-      if (control) instruction.replaceChildren(stationButton(control));
-      instruction.removeAttribute("aria-hidden");
-      message.remove();
+      return;
     }
+    // A new action must never inherit the reserve's hidden visibility.
+    // WebKit can otherwise leave it unfocusable for several frames.
+    if (blocked) {
+      control.retire();
+      label.replaceChildren(instruction(false), message);
+    } else label.replaceChildren(instruction(true));
   }
 
+  function shortcut() {
+    const buttons = Array.from(label.querySelectorAll<HTMLButtonElement>("button[aria-keyshortcuts]"));
+    // Only one of the direct and compact buttons occupies space.
+    if (buttons.length === 1) return buttons[0];
+    return buttons.find(button => button.getClientRects().length > 0);
+  }
   return {
     label,
+    get preferredChoice() {
+      return shortcut()?.closest(".station-direct") ? control?.choices?.[0] : undefined;
+    },
+    focus() {
+      shortcut()?.focus({ preventScroll: true });
+    },
     get available() {
       return !!control && !paused && !noSpace && label.isConnected && !label.closest("[hidden], [inert]") &&
         label.checkVisibility?.({ checkVisibilityCSS: true }) !== false;
@@ -113,7 +152,7 @@ function place(label: HTMLElement, box: HTMLElement, original: PlayRect, bands: 
   // the smaller status message fits in the clear space beside a call.
   const instruction = label.querySelector(".station-instruction");
   if (!instruction) return false;
-  const action = note ? null : instruction.querySelector<HTMLElement>(".station-action");
+  const actions = note ? [] : Array.from(instruction.querySelectorAll<HTMLElement>(".station-action"));
   range.selectNodeContents(note ?? instruction);
   box.dataset.stationReserve = instruction.textContent ?? "";
   const left = original.left + box.clientLeft, top = original.top + box.clientTop;
@@ -129,8 +168,8 @@ function place(label: HTMLElement, box: HTMLElement, original: PlayRect, bands: 
     heights.set(width, rect.height);
     if (!inside(band, rect) || label.scrollWidth > label.clientWidth ||
         label.scrollHeight > label.clientHeight) continue;
-    if (action && (!inside(rect, action.getBoundingClientRect()) ||
-        action.scrollWidth > action.clientWidth || action.scrollHeight > action.clientHeight)) continue;
+    if (actions.some(action => action.getClientRects().length && (!inside(rect, action.getBoundingClientRect()) ||
+        action.scrollWidth > action.clientWidth || action.scrollHeight > action.clientHeight))) continue;
     const lines = Array.from(range.getClientRects());
     if (lines.length && lines.every(line => inside(rect, line))) return true;
   }

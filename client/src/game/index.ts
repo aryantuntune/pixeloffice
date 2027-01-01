@@ -16,6 +16,7 @@ import type { DisplayFloor } from "../floor-display";
 import type { FloorRenderer } from "../floor-view";
 import type { PlayRect } from "../office-viewport";
 import type { StationAction } from "../interactions";
+import type { TableChoices } from "../station-actions";
 
 export interface OfficeGameHandle extends FloorRenderer {
   readonly walk: WalkControls;
@@ -68,6 +69,7 @@ export interface CreateGameOptions {
   /** Legacy geometry may arrive up front. Otherwise defer drawing until the first accepted frame. */
   floor?: DisplayFloor;
   waitForFloor?: boolean;
+  placedGames?: boolean;
   /** Read at scene start in case the preference changed while Phaser booted. */
   initialReducedMotion?(): boolean;
   onLocalMove(x: number, y: number, dir: Direction, moving: boolean): void;
@@ -76,6 +78,8 @@ export interface CreateGameOptions {
   onAreaChange?(areaName: string): void; // local player entered a named area ("Hallway" when none)
   onInteractPrompt?(prompt: string | null, gameId?: string, action?: StationAction): void;
   canActivateStation?(action: StationAction): boolean;
+  stationShortcut?(offer: TableChoices): StationAction | undefined;
+  onTableChoices?(offer: TableChoices): void;
   onGameInteract?(gameId: string): void;
   /** Local player activated a department's white table. */
   onWhiteboardInteract?(department: string): void;
@@ -114,6 +118,8 @@ export function createOfficeGame(opts: CreateGameOptions): Promise<OfficeGameHan
       onAreaChange: (areaName: string) => opts.onAreaChange?.(areaName),
       onInteractPrompt: opts.onInteractPrompt,
       canActivateStation: opts.canActivateStation,
+      stationShortcut: opts.stationShortcut,
+      onTableChoices: opts.onTableChoices,
       onProfileOpen: () => opts.onProfileOpen?.(),
       preparePeerProfile: opts.preparePeerProfile,
       onLocateEnd: () => opts.onLocateEnd?.(),
@@ -139,6 +145,7 @@ export function createOfficeGame(opts: CreateGameOptions): Promise<OfficeGameHan
       game.scene.add("office", scene, false);
       game.scene.start("office", {
         self: opts.self, cb: callbacks, floor: opts.floor, waitForFloor: opts.waitForFloor,
+        placedGames: opts.placedGames,
         reducedMotion: opts.initialReducedMotion?.(),
       });
     });

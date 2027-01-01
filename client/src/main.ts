@@ -393,6 +393,7 @@ async function boot(
     self: welcome.self,
     floor: initial ?? undefined,
     waitForFloor: !initial,
+    placedGames: welcome.placedGames === true,
     initialReducedMotion: () => preferences.values().reducedMotion,
     onLocalMove: (x, y, dir, moving) => {
       if (!ownsHud()) return;
@@ -415,6 +416,10 @@ async function boot(
       if (ownsHud()) localStore.setInteractPrompt(prompt, gameId, action);
     },
     canActivateStation: action => ownsHud() && hud?.canActivateStation(action) === true,
+    stationShortcut: offer => hud?.stationShortcut(offer),
+    onTableChoices: offer => {
+      if (ownsHud() && !inputLocks.locked) hud?.openTablePicker(offer);
+    },
     onGameInteract: (gameId) => {
       if (ownsHud() && !inputLocks.locked) conn.send(C2S.JOIN_GAME, { gameId });
     },
@@ -522,6 +527,7 @@ async function boot(
     onStationAction: action => {
       if (ownsHud() && game === localGame && !inputLocks.locked) localGame.queueStationAction(action);
     },
+    onTablePickerOpenChange: open => inputLocks.set("tablePicker", open),
     onGameOpenChange: open => {
       inputLocks.set("game", open);
       // A join acknowledgement can arrive while a profile is open. Retire
