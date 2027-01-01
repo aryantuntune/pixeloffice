@@ -1,8 +1,12 @@
 # Table location and access
 
 Walk to a free tile immediately outside a game table, including a corner.
-Wait for the step to finish, then press **E** when the prompt appears. A
-nearby elevator or staircase takes priority. Walk onto its tile to travel.
+Wait for the step to finish. Choose the **Play** or **Open** button, or
+press **E**. You can reach the button with **Tab** and use **Enter** or
+**Space**. Hiding the HUD leaves this prompt available. If a game request
+gets no reply, try again after four seconds.
+
+A nearby elevator or staircase takes priority. Walk onto its tile to travel.
 A department whiteboard takes priority over games. If you see its prompt
 but want the table, try another side.
 

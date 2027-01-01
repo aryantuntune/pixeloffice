@@ -22,7 +22,7 @@ import { wallFinish } from "./wall-faces";
 import { AvatarLabels, type AvatarTag } from "./avatar-labels";
 import type { Box } from "./label-layout";
 import type { BadgeSymbol } from "./office-symbols";
-import { InteractionPrompts } from "../interactions";
+import { InteractionPrompts, type StationAction } from "../interactions";
 import { onFloor, type DisplayFloor } from "../floor-display";
 import type { FloorFrame } from "../floor-view";
 import {
@@ -100,7 +100,8 @@ export interface SceneCallbacks {
   onLocalMove(x: number, y: number, dir: Direction, moving: boolean): void;
   onPathOccupied?(active: boolean): void;
   onAreaChange(areaName: string): void;
-  onInteractPrompt?(prompt: string | null, gameId?: string): void;
+  onInteractPrompt?(prompt: string | null, gameId?: string, action?: StationAction): void;
+  canActivateStation?(action: StationAction): boolean;
   /** Local user double-clicked their own avatar (open the profile modal). */
   onProfileOpen?(): void;
   preparePeerProfile?(peer: PlayerSnapshot): (() => void) | undefined;
@@ -164,7 +165,7 @@ export class OfficeScene extends Phaser.Scene {
   private readonly framing = new FloorFraming();
   private locating?: { x: number; y: number; sessionId?: string; resume: Phaser.Time.TimerEvent };
   private keyE!: Phaser.Input.Keyboard.Key;
-  private interaction?: { self: Avatar; action: ReturnType<InteractionPrompts["actionAt"]> };
+  private interaction?: { self: Avatar; action?: StationAction; revision: number };
   private inputRevision = 0;
   private readonly moveOutput = new LocalMoveOutput(active => this.cb.onPathOccupied?.(active));
   readonly walk = new WalkInput(
@@ -306,17 +307,18 @@ export class OfficeScene extends Phaser.Scene {
     this.moveOutput.observe(dir);
     if (!self || self.walking) return;
     if (press) {
-      if (press.self !== self) return;
-      const revision = this.inputRevision;
+      if (press.self !== self || press.revision !== this.inputRevision) return;
       this.moveOutput.clearCue();
       this.settleLocal(self);
       // Settling can synchronously reset input, even if the same tile is
       // immediately restored. Every arrival also owns a new action object.
       const action = press.action;
-      if (!action || revision !== this.inputRevision || this.avatars.get(this.selfId) !== self ||
-          this.prompts?.actionAt(self.snap) !== action) return;
+      if (!action || press.revision !== this.inputRevision || this.avatars.get(this.selfId) !== self ||
+          this.prompts?.actionAt(self.snap) !== action || this.cb.canActivateStation?.(action) === false) return;
       if ("department" in action) this.game.events.emit("whiteboard-interact", action.department);
-      else this.game.events.emit("lounge-game-interact", action.gameId);
+      else if (this.prompts.beginJoin(action, performance.now())) {
+        this.game.events.emit("lounge-game-interact", action.gameId);
+      }
       return;
     }
 
@@ -657,16 +659,28 @@ export class OfficeScene extends Phaser.Scene {
   // if down and up both arrive before update. An empty tile only settles
   // movement. It cannot acquire a new prompt while waiting for that frame.
   private pressInteraction(): void {
-    if (!this.keyE.isDown || this.keyE.repeats !== 1 || this.inputLocked || this.floorPending || this.interaction) return;
+    if (!this.keyE.isDown || this.keyE.repeats !== 1) return;
     // The native edit owns this key even when it has no office input lock.
     const event = this.keyE.originalEvent;
     const target = event.target as HTMLElement | null;
     if (event.isComposing || target?.isContentEditable || target?.tagName === "INPUT" || target?.tagName === "TEXTAREA") return;
+    this.queueInteraction();
+  }
+
+  /** A native control must still own the exact action at the current tile. */
+  queueInteraction(expected?: StationAction): void {
+    if (this.inputLocked || this.floorPending || this.interaction) return;
     const self = this.avatars.get(this.selfId);
-    if (self && !self.walking) {
-      this.walk.reset();
-      this.interaction = { self, action: this.prompts?.actionAt(self.snap) };
-    }
+    if (!self || self.walking) return;
+    const action = this.prompts?.actionAt(self.snap);
+    if (expected && expected !== action) return;
+    if (action && this.cb.canActivateStation?.(action) === false) return;
+    this.interaction = { self, action, revision: this.inputRevision };
+    this.walk.reset();
+  }
+
+  confirmStationJoin(gameId: string): void {
+    this.prompts?.confirmJoin(gameId);
   }
 
   private clearPendingInput(): void {
@@ -945,6 +959,7 @@ export class OfficeScene extends Phaser.Scene {
     if (sessionId === this.selfId) {
       this.moveOutput.reset();
       this.resetOfficeKeys();
+      this.prompts?.clear();
     }
     if (this.locating?.sessionId === sessionId) this.resumeFollowSelf();
     const a = this.avatars.get(sessionId);

@@ -411,14 +411,16 @@ async function boot(
     onPathOccupied: active => {
       if (ownsHud()) pathStatus.textContent = active ? "Path occupied." : "";
     },
-    onInteractPrompt: (prompt, gameId) => localStore.setInteractPrompt(prompt, gameId),
-    onGameInteract: (gameId) => {
-      conn.send(C2S.JOIN_GAME, { gameId });
+    onInteractPrompt: (prompt, gameId, action) => {
+      if (ownsHud()) localStore.setInteractPrompt(prompt, gameId, action);
     },
-    // Walking to a department's white table + [E] opens that team's Excalidraw
-    // board. The board overlay is created lazily by the whiteboard controller.
+    canActivateStation: action => ownsHud() && hud?.canActivateStation(action) === true,
+    onGameInteract: (gameId) => {
+      if (ownsHud() && !inputLocks.locked) conn.send(C2S.JOIN_GAME, { gameId });
+    },
+    // The whiteboard controller owns the overlay and its input lock.
     onWhiteboardInteract: (department) => {
-      if (store === localStore && activeConn === conn) whiteboard?.open(department as Department);
+      if (ownsHud() && !inputLocks.locked) whiteboard?.open(department as Department);
     },
     // Double-clicking the local avatar opens the profile modal. The same editor
     // is reachable from the HUD status menu's "Edit profile" item (wired below)
@@ -434,7 +436,12 @@ async function boot(
     return;
   }
   game = renderer = localGame;
-  inputLocks.attach(localGame);
+  inputLocks.attach({
+    setInputLocked(locked) {
+      localGame.setInputLocked(locked);
+      hud?.setStationPaused(locked);
+    },
+  });
   walkPad = mountWalkPad(hudRoot, localGame.walk);
 
   // Open the LOCAL user's profile editor. Shared by the scene's double-click
@@ -512,6 +519,9 @@ async function boot(
       if (!welcome.confirmsMeetingSeats) localStore.setMeetingSeat(meetingId, false);
     },
     gameForeground: calls.gameForeground,
+    onStationAction: action => {
+      if (ownsHud() && game === localGame && !inputLocks.locked) localGame.queueStationAction(action);
+    },
     onGameOpenChange: open => {
       inputLocks.set("game", open);
       // A join acknowledgement can arrive while a profile is open. Retire
@@ -545,6 +555,7 @@ async function boot(
   });
 
   const localHud = hud;
+  localHud.setStationPaused(inputLocks.locked);
   storeUnsubscribe = localStore.subscribe(() => {
     renderFollowChip();
     localHud.render();
@@ -602,8 +613,7 @@ async function boot(
     keysBlocked: () => inputLocks.locked,
   });
 
-  // Per-department Excalidraw whiteboard (per session). Opened by walking to a
-  // department's white table and pressing [E]; locks avatar movement while open.
+  // Per-department Excalidraw whiteboard (per session). Locks movement while open.
   const ownsBoard = () => store === localStore && conn === activeConn && conn.connectionState === "online"
     && conn.sessionId === welcome.self.sessionId;
   const sendBoard = (type: string, payload: unknown) => {
@@ -668,7 +678,6 @@ async function boot(
     mapReadiness: readiness.root,
     resizeGame: () => localGame.refreshViewport(),
     onInputLock: open => inputLocks.set("compactHud", open),
-    onTightChange: localHud.setStationPaused,
     onLabelObstacles: rects => localGame.setLabelObstacles(rects),
     onInvitationPriority: defer => minimap?.deferForInvitation(defer),
     onSettled: () => { localHud.fitMenus(); settings?.fitPopup(); onboarding?.fit(); calls.fit(); },
@@ -813,9 +822,12 @@ function registerBridge(conn: Connection, signedIn: boolean): void {
     if (ownsUpdates()) toasts.receive(payload);
   });
 
-  conn.on<GameUpdatePayload>(S2C.GAME_UPDATE, ({ game }) => {
-    if (!store) return;
-    store.setGame(game);
+  conn.on<GameUpdatePayload>(S2C.GAME_UPDATE, ({ game: update }) => {
+    if (!store || !ownsUpdates()) return;
+    if (update.player1?.sessionId === selfId || update.player2?.sessionId === selfId) {
+      game?.confirmStationJoin(update.id);
+    }
+    store.setGame(update);
   });
 
   // OPT-IN physical-location tag changed for a co-located player (floor-scoped).
