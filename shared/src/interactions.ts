@@ -22,8 +22,9 @@ export type FloorInteraction =
 
 export function gameStation(floorId: string, item: Furniture): GameStation | undefined {
   const { kind, x, y, w, h } = item;
+  if (!item.solid) return;
   const original = STARTER_TABLES.find(t => t.kind === kind);
-  const weave = kind === WINDOW_WEAVE_TABLE.kind && item.solid && w === WINDOW_WEAVE_TABLE.w && h === WINDOW_WEAVE_TABLE.h;
+  const weave = kind === WINDOW_WEAVE_TABLE.kind && w === WINDOW_WEAVE_TABLE.w && h === WINDOW_WEAVE_TABLE.h;
   if (!original && !weave) return;
   const type = original?.type ?? "window-weave";
   const starter = !!original && floorId === MAIN_OFFICE_FLOOR_ID && original.x === x && original.y === y
@@ -32,6 +33,14 @@ export function gameStation(floorId: string, item: Furniture): GameStation | und
   // parser or client-supplied coordinates are needed to authorize a request.
   const id = starter ? "lounge:" + type : "station:v1:" + JSON.stringify([floorId, kind, x, y]);
   return Object.freeze({ id, type, floorId, kind, x, y, w, h, starter });
+}
+
+/** A placed copy needs the original footprint and a room that supports
+ * placed games. Resized and rotated furniture keeps its layout identity. */
+export function playableStation(station: GameStation, placedGames = false): boolean {
+  if (station.starter || station.type === "window-weave") return true;
+  return placedGames && STARTER_TABLES.some(t => t.kind === station.kind && t.type === station.type &&
+    t.w === station.w && t.h === station.h);
 }
 
 export function sameStation(a: GameStation, b: GameStation): boolean {

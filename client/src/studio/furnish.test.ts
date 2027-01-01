@@ -49,7 +49,8 @@ describe("Studio furniture library", () => {
         const results = searchFurniture(group, alias);
         expect(results.map(item => item.kind)).toEqual(["chess-table"]);
         expect(results[0].name).toBe("Board-game table");
-        expect(results[0].hint).toMatch(/Tic-Tac-Toe at supported stations; furniture elsewhere/);
+        expect(results[0].hint).toContain("Tic-Tac-Toe uses 1 × 1 tiles.");
+        expect(results[0].hint).toContain("Other sizes are decorative.");
       }
       expect(searchFurniture("work", alias)).toEqual([]);
     }
