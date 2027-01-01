@@ -462,7 +462,7 @@ export class PlanSurface {
     if (!marker) {
       for (const p of floor.collisionOnly ?? []) badge(p, "#ff6868", .55);
       badge(floor.spawn, "#45ffb3", .52);
-      for (const p of floor.portals) badge(p, "#7edbff", .38);
+      for (const p of floor.portals) badge(p, "#7edbff", .38, "diamond");
     } else {
       for (const link of floor.portals) walkLink(c, link, t);
     }
