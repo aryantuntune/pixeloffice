@@ -2347,14 +2347,23 @@ body.office-route #game-root canvas {
 
 /* Native Tab can leave 10px of a field outside the panel. Reserve space
    for that edge and its 4px focus ring, tapering on very short panels.
-   Only Create event and Send broadcast directly follow a field. */
+   Apply the same allowance to the meeting audience and its Schedule button. */
 .admin-panel:has(> .admin-form :where(
   .admin-field > input[type="text"],
   .admin-field > input[type="number"],
   .admin-date-chip,
-  .admin-field + .admin-submit
+  .admin-field + .admin-submit,
+  .admin-participants .admin-users-bar > .admin-refresh,
+  .admin-participants-list .admin-check > input[type="checkbox"],
+  .admin-participants + .admin-submit
 ):focus-visible) {
   scroll-padding-block: clamp(0px, 100% - 32px, 16px);
+}
+
+/* Reserve space for the wrapped name inside the nested list. Padding
+   both scrollports can move the outer panel past the checkbox in WebKit. */
+.admin-form .admin-participants-list .admin-check > input[type="checkbox"]:focus-visible {
+  scroll-margin-block: 16px;
 }
 
 .admin-form,

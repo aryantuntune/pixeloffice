@@ -98,17 +98,28 @@ export async function checkAdminFields(page) {
     // WebKit can move the panel several frames after native Tab. Check
     // the entire focused control once its scroll has reached the target.
     const visible = () => target.evaluate(el => {
-      const port = el.closest(".admin-panel");
-      const top = port.getBoundingClientRect().top + port.clientTop;
       const box = el.getBoundingClientRect();
       const style = getComputedStyle(el);
       const ring = parseFloat(style.outlineWidth) + parseFloat(style.outlineOffset);
+      const ports = [el.closest(".admin-panel")];
+      const list = el.closest(".admin-participants-list");
+      let name = box;
+      if (list) {
+        ports.push(list);
+        const range = document.createRange();
+        range.selectNodeContents(el.closest("label").querySelector("span"));
+        name = range.getBoundingClientRect();
+      }
+      const fits = ports.every(port => {
+        const top = port.getBoundingClientRect().top + port.clientTop;
+        return Math.min(box.top - ring, name.top) >= top - 0.25 &&
+          Math.max(box.bottom + ring, name.bottom) <= top + port.clientHeight + 0.25;
+      });
       return document.activeElement === el && el.matches(":focus-visible") &&
-        style.outlineStyle !== "none" && ring > 0 && box.top - ring >= top - 0.25 &&
-        box.bottom + ring <= top + port.clientHeight + 0.25 &&
+        style.outlineStyle !== "none" && ring > 0 && fits &&
         el.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2));
     });
-    const name = await target.evaluate(el => el.placeholder || el.textContent || el.type);
+    const name = await target.evaluate(el => el.placeholder || el.textContent || el.closest(".admin-check")?.textContent || el.type);
     await expect.poll(visible, { message: direction + " clipped " + name, timeout: 2000 }).toBe(true);
   };
 
@@ -160,17 +171,33 @@ export async function checkAdminFields(page) {
   await tab("Broadcast");
   await expect(message).toHaveValue(draft);
   await tab("Meetings");
-  await page.evaluate(() => window.replyDirectory(200));
+  await page.evaluate(() => window.replyDirectory(200, "long"));
   const today = panel.getByRole("button", { name: "Today", exact: true });
   const tomorrow = panel.getByRole("button", { name: "Tomorrow", exact: true });
-  await panel.getByRole("combobox", { name: "Invite" }).focus();
+  const invite = panel.getByRole("combobox", { name: "Invite" });
+  const refresh = panel.getByRole("button", { name: "Refresh", exact: true });
+  const people = panel.getByRole("checkbox");
+  await expect(people).toHaveCount(12);
+  await invite.focus();
   await focused(duration, "Shift+Tab");
   await focused(tomorrow, "Shift+Tab");
   await focused(today, "Shift+Tab");
   await focused(tomorrow);
   await focused(duration);
+  await focused(invite);
+  await focused(refresh);
+  for (let index = 0; index < 12; index++) {
+    await focused(people.nth(index));
+    if (index === 6) await key("Space");
+  }
+  await focused(submit);
+  for (let index = 11; index >= 0; index--) await focused(people.nth(index), "Shift+Tab");
+  await focused(refresh, "Shift+Tab");
+  await expect(people.nth(6)).toBeChecked();
+  await expect(panel.locator("input:checked")).toHaveCount(1);
+  await expect(people.nth(6)).toHaveAccessibleName(/Neelam Ghosh/);
   await close.click();
   await expect(trigger).toBeFocused();
   assert.deepEqual(await page.evaluate(() => window.result()), { pending: 0, completed: 1, unexpected: 0 });
-  return "Complete focus rings, retained event and multiline drafts, one directory read and no submissions";
+  return "Complete focus rings, nested audience in both directions, retained drafts, one read and no submissions";
 }
