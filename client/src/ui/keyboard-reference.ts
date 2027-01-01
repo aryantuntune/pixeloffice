@@ -26,7 +26,7 @@ export function keyboardReference(enabled = true) {
     move.innerHTML = on ? "Arrow keys or <kbd>W</kbd> <kbd>A</kbd> <kbd>S</kbd> <kbd>D</kbd>" : "Arrow keys";
     station.innerHTML = on ? "Press <kbd>E</kbd> when the action is available at the prompt." :
       "Tab to the named station action, then press <kbd>Enter</kbd> or <kbd>Space</kbd>. You can also click or tap it.";
-    reactions.replaceChildren();
+    reactions.innerHTML = on ? "" : "<p>Use the reaction buttons.</p>";
     EMOTES.forEach((emote, index) => {
       const row = document.createElement("span");
       if (on) {

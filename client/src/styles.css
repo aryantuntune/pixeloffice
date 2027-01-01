@@ -5140,6 +5140,7 @@ body.reduced-motion *::after {
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 8.25em), 1fr));
   gap: 6px;
 }
+.settings-reactions p { grid-column: 1 / -1; margin: 0; }
 
 /* ----------------------------- Onboarding ------------------------------- */
 

@@ -76,6 +76,7 @@ describe("Settings keyboard reference", () => {
     expect(input.checked).toBe(true);
     expect(computeAccessibleName(input)).toBe("Office letter and number shortcuts");
     expect(computeAccessibleDescription(input)).toContain("Arrow keys and action buttons still work.");
+    expect(computeAccessibleDescription(input)).toContain("Games, whiteboards and Map Studio have their own controls.");
     expect(guide.previousElementSibling).toBe(input.closest(".settings-shortcuts"));
     input.focus();
     input.click();
@@ -85,6 +86,7 @@ describe("Settings keyboard reference", () => {
     expect(guide.querySelector(".settings-move")?.textContent).toBe("Arrow keys");
     expect(guide.querySelector(".settings-station")?.textContent).toContain("Enter or Space");
     expect(guide.querySelector(".settings-reactions kbd")).toBeNull();
+    expect(guide.querySelector(".settings-reactions p")?.textContent).toBe("Use the reaction buttons.");
     expect(Array.from(guide.querySelectorAll("kbd"), el => el.textContent)).toEqual(["Enter", "Space", "Enter", "Escape"]);
     expect(Array.from(guide.querySelectorAll(".settings-reactions span"), el => el.textContent))
       .toEqual(EMOTES.map(emote => EMOTE_TEXT[emote].label));
@@ -96,6 +98,7 @@ describe("Settings keyboard reference", () => {
     expect(actions.onOfficeShortcuts).toHaveBeenLastCalledWith(true);
     expect(localStorage.getItem(preference)).toBe("1");
     expect(guide.querySelector(".settings-station kbd")?.textContent).toBe("E");
+    expect(guide.querySelector(".settings-reactions p")).toBeNull();
   });
 
   it.each([["0", false], ["1", true], ["invalid", true]] as const)("loads a saved value of %s", (value, enabled) => {

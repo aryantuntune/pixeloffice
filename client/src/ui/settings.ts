@@ -275,7 +275,7 @@ export function mountSettings(parent: HTMLElement, cb: SettingsCallbacks): Setti
       <input type="checkbox" aria-describedby="office-shortcut-help office-shortcut-storage">
     </label>
     <p id="office-shortcut-help">When enabled, use W A S D, E and 1–4 in the office.
-      Arrow keys and action buttons still work. This setting does not affect games, whiteboards or Studio.</p>
+      Arrow keys and action buttons still work. Games, whiteboards and Map Studio have their own controls.</p>
     <p id="office-shortcut-storage" role="status"></p>
   `;
   const shortcutInput = shortcuts.querySelector("input")!;
