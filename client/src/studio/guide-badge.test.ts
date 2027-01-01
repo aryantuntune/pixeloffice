@@ -2,9 +2,9 @@
 import { computeAccessibleDescription, computeAccessibleName } from "dom-accessibility-api";
 import { describe, expect, it } from "vitest";
 import { shell } from "./chrome";
-import { paintGuideBadge } from "./guide-badge";
+import { paintGuideBadge, type GuideBadgeShape } from "./guide-badge";
 
-function draw(t: number, shape: "square" | "plus", scale: number, pigment: string) {
+function draw(t: number, shape: GuideBadgeShape, scale: number, pigment: string) {
   const rects: { x: number; y: number; w: number; h: number; color: string }[] = [];
   const vertices: [number, number][] = [];
   let c = { fillStyle: "", fillCount: 0, closed: false, paths: 0,
@@ -49,6 +49,20 @@ describe("passive guide badges", () => {
     expect(plus.c.closed).toBe(true);
     expect(plus.c.fillCount).toBe(1);
     expect(plus.c.fillStyle).toBe("#fceeff");
+  });
+
+  it.each([1, 4, 5, 6, 8, 16, 32, 37, 64, 112])("keeps the link diamond inside the original badge at tile size %s", t => {
+    const square = draw(t, "square", .38, "#7edbff");
+    const link = draw(t, "diamond", .38, "#7edbff");
+    expect(link.rects).toEqual([square.rects[0]]);
+    const { x, y, w: s } = square.rects[1];
+    expect(link.vertices).toEqual([
+      [x + s / 2, y], [x + s, y + s / 2], [x + s / 2, y + s], [x, y + s / 2],
+    ]);
+    expect(link.c.paths).toBe(1);
+    expect(link.c.closed).toBe(true);
+    expect(link.c.fillCount).toBe(1);
+    expect(link.c.fillStyle).toBe("#7edbff");
   });
 
   it("describes both symbols using text alongside the original View checkbox", () => {
