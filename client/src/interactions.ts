@@ -5,6 +5,7 @@ import type { DisplayFloor } from "./floor-display";
 
 const names: Record<GameType, string> = {
   pool: "Pool", "ping-pong": "Table Tennis", "tic-tac-toe": "Tic-Tac-Toe", "connect-four": "Connect Four",
+  "window-weave": "Window Weave",
 };
 
 type Action = { gameId: string } | { department: Department };
@@ -42,8 +43,7 @@ export class InteractionPrompts {
       this.show?.("Press [E] to open the " + target.department + " Whiteboard");
       return;
     }
-    // Only these four tables are playable on the original game protocol.
-    const station = target?.choices.find(s => s.starter);
+    const station = target?.choices.find(s => s.starter || s.type === "window-weave");
     if (station) {
       this.current = { x, y, action: { gameId: station.id } };
       this.show?.("Press [E] to play " + names[station.type], station.id);

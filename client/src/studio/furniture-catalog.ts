@@ -46,6 +46,8 @@ const CATALOG: Record<LooseKind, Entry> = {
   "chess-table": { name: "Board-game table", group: "games", search: "chess table tic tac toe noughts and crosses",
     hint: "Tic-Tac-Toe at supported stations; furniture elsewhere." },
   "arcade-cabinet": { name: "Arcade cabinet", group: "games", search: "connect four" },
+  "window-weave-table": { name: "Window Weave", group: "games", search: "stained glass cooperative puzzle table",
+    hint: "Two people rebuild a stained-glass window. Leave a clear approach on the floor." },
 };
 
 export function isLooseKind(kind: FurnitureKind): kind is LooseKind {

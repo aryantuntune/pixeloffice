@@ -1,4 +1,5 @@
-import { TILE, type FurnitureKind } from "@pixeloffice/shared";
+import { TILE, WINDOW_WEAVE_TABLE, type FurnitureKind } from "@pixeloffice/shared";
+import { WEAVE_PANES } from "../window-weave";
 import { px } from "./pixels";
 
 // The original art is authored for the native tile sizes below.
@@ -674,6 +675,33 @@ export const FURNITURE_SPECS: Record<FurnitureKind, FurnSpec> = {
 
       px(ctx, 10, H - 6, 4, 3, "#1a1c23");
       px(ctx, 18, H - 6, 4, 3, "#1a1c23");
+    },
+  },
+  "window-weave-table": {
+    w: WINDOW_WEAVE_TABLE.w,
+    h: WINDOW_WEAVE_TABLE.h,
+    draw(ctx, W, H) {
+      transparent(ctx, W, H);
+      // A low, two-sided workbench with a brass frame around nine panes.
+      for (const x of [6, W - 10]) {
+        outlineRect(ctx, x, 20, 4, H - 21, "#935636", "#352638");
+        px(ctx, x - 1, H - 4, 6, 2, "#483039");
+      }
+      outlineRect(ctx, 2, 4, W - 4, 22, "#a16639", "#352638");
+      px(ctx, 3, 5, W - 6, 2, "#e6ae60");
+      px(ctx, 3, 23, W - 6, 2, "#613535");
+      outlineRect(ctx, 17, 1, 30, 23, "#ecc576", "#302637");
+      px(ctx, 19, 2, 26, 21, "#423349");
+      WEAVE_PANES.forEach(({ color }, i) => {
+        const x = 20 + (i % 3) * 8, y = 3 + Math.floor(i / 3) * 7;
+        px(ctx, x, y, 7, 6, color);
+        px(ctx, x + 1, y + 1, 2, 1, "#fff8dd");
+        px(ctx, x + 4, y + 3, 2, 2, "#493b4b");
+      });
+      for (const x of [8, W - 13]) {
+        outlineRect(ctx, x, 10, 5, 8, "#efc472", "#513241");
+        px(ctx, x + 1, 12, 3, 1, "#fff8dd");
+      }
     },
   },
   "chess-table": {

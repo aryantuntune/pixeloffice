@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { LAYOUT_LIMITS, isLayoutStoreId, type BuildingJSON } from "@pixeloffice/shared";
+import { LAYOUT_LIMITS, WINDOW_WEAVE_TABLE, deriveCollision, isLayoutStoreId, parseBuilding, type BuildingJSON } from "@pixeloffice/shared";
 import { JwtService } from "../auth/jwt.service";
 import { CallService } from "../calls/call.service";
 import { EventService } from "../events/event.service";
@@ -67,6 +67,26 @@ describe("active geometry and draft administration", () => {
     expect((await request("/", token("superadmin"))).data.maps).toEqual([
       { id: active.id, name: active.name, draftRevision: 1, publishedRevision: 1, active: true },
     ]);
+  });
+
+  it("keeps the full authored table for current clients and a solid table for older office clients", async () => {
+    const { request, active, office } = await serve();
+    const building = structuredClone(active.building);
+    const floor = building.floors[2];
+    const table = { ...WINDOW_WEAVE_TABLE, x: 38, y: 21 };
+    floor.furniture = floor.furniture.map(item => item.kind === "ping-pong-table" ? table : item);
+    floor.solid = deriveCollision(floor);
+    vi.spyOn(office, "active", "get").mockReturnValue({ ...active, building: parseBuilding(building) });
+    expect((await request("/active?windowWeave=1", member)).data.building).toEqual(building);
+    for (const path of ["/active", "/active?windowWeave=0"]) {
+      const { data } = await request(path, member);
+      const legacy = parseBuilding(data.building).floors[2];
+      expect(legacy.furniture).toContainEqual({ ...table, kind: "table" });
+      expect(legacy.furniture).not.toContainEqual(table);
+      expect(legacy.solid).toEqual(floor.solid);
+    }
+    expect((await request("/studio/active", admin)).data.building).toEqual(building);
+    expect((await request("/active?windowWeave=1", "")).status).toBe(401);
   });
 
   it("guards every unpublished read and write before parsing request bodies", async () => {

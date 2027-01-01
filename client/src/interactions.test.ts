@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { buildDefaultBuilding, buildOfficeMap } from "@pixeloffice/shared";
+import { WINDOW_WEAVE_TABLE, buildDefaultBuilding, buildOfficeMap, deriveCollision, gameStation } from "@pixeloffice/shared";
 import { InteractionPrompts } from "./interactions";
 
 describe("office interaction prompts", () => {
@@ -35,6 +35,28 @@ describe("office interaction prompts", () => {
     expect(prompts.actionAt(portal)).toBeUndefined();
     prompts.clear();
     expect(show).toHaveBeenLastCalledWith(null);
+  });
+
+  it("offers the authored game only at its current approach", () => {
+    const floor = buildDefaultBuilding().floors[0];
+    const table = { ...WINDOW_WEAVE_TABLE, x: 38, y: 13 };
+    floor.furniture = floor.furniture.map(f => f.kind === "chess-table" ? table : f);
+    floor.solid = deriveCollision(floor);
+    const show = vi.fn();
+    const prompts = new InteractionPrompts(floor, show);
+    const at = { x: 37, y: 13 };
+    const station = gameStation(floor.id, table)!;
+    prompts.arrive(at);
+    expect(show).toHaveBeenLastCalledWith("Press [E] to play Window Weave", station.id);
+    expect(prompts.actionAt(at)).toEqual({ gameId: station.id });
+    prompts.arrive({ x: 1, y: 1 });
+    expect(prompts.actionAt(at)).toBeUndefined();
+    const moved = { ...table, x: 40 };
+    floor.furniture = floor.furniture.map(f => f === table ? moved : f);
+    floor.solid = deriveCollision(floor);
+    const next = new InteractionPrompts(floor);
+    next.arrive(at);
+    expect(next.actionAt(at)).toBeUndefined();
   });
 
   it("hides missing or unsupported tables instead of showing the old prompt", () => {

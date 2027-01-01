@@ -721,7 +721,8 @@ describe("persistent accessible multiplayer board overlay", () => {
 
     it("defers to the existing focus handoff when a rename also retires the control", () => {
       const f = focusedBoard();
-      f.overlay.render({ ...f.rename, turnId: 3, state: { ...game.state!, turn: "bob" } });
+      const state = game.state as TicTacToeState | ConnectFourState;
+      f.overlay.render({ ...f.rename, turnId: 3, state: { ...state, turn: "bob" } });
       expect(f.button.disabled).toBe(true);
       expect(document.activeElement).toBe(f.status());
       expect(f.dialog.scrollTop).toBe(10);

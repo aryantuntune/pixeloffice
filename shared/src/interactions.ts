@@ -1,6 +1,6 @@
 import { FloorNavigation } from "./floor-navigation";
 import { MAIN_OFFICE_FLOOR_ID, type Floor, type Portal } from "./layout-model";
-import { STARTER_TABLES, areaAt, type Furniture, type FurnitureKind, type TilePos } from "./map";
+import { STARTER_TABLES, WINDOW_WEAVE_TABLE, areaAt, type Furniture, type FurnitureKind, type TilePos } from "./map";
 import type { Department, GameType } from "./types";
 
 export type GameStation = Readonly<{
@@ -23,9 +23,10 @@ export type FloorInteraction =
 export function gameStation(floorId: string, item: Furniture): GameStation | undefined {
   const { kind, x, y, w, h } = item;
   const original = STARTER_TABLES.find(t => t.kind === kind);
-  if (!original) return;
-  const { type } = original;
-  const starter = floorId === MAIN_OFFICE_FLOOR_ID && original.x === x && original.y === y
+  const weave = kind === WINDOW_WEAVE_TABLE.kind && item.solid && w === WINDOW_WEAVE_TABLE.w && h === WINDOW_WEAVE_TABLE.h;
+  if (!original && !weave) return;
+  const type = original?.type ?? "window-weave";
+  const starter = !!original && floorId === MAIN_OFFICE_FLOOR_ID && original.x === x && original.y === y
     && original.w === w && original.h === h;
   // JSON preserves opaque floor IDs (including separators and Unicode). No
   // parser or client-supplied coordinates are needed to authorize a request.

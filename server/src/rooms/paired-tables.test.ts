@@ -1,6 +1,8 @@
 import type { Client } from "colyseus";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { deriveCollision, gameStation, parseBuildingDraft, S2C, type ActiveGame, type PongState } from "@pixeloffice/shared";
+import {
+  deriveCollision, gameStation, parseBuildingDraft, S2C, WINDOW_WEAVE_TABLE, type ActiveGame, type PongState,
+} from "@pixeloffice/shared";
 import { container, initContainer } from "../container";
 import { OfficeRoom } from "./office.room";
 
@@ -22,19 +24,21 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-async function person(sessionId: string) {
+async function person(sessionId: string, supportsWeave = false) {
   const frames: ActiveGame[] = [];
   const send = vi.fn((type: string, data: { game: ActiveGame }) => {
     if (type === S2C.GAME_UPDATE) frames.push(structuredClone(data.game));
   });
   const client = { sessionId, send } as unknown as Client;
   room.clients.push(client);
-  await room.onJoin(client, { name: sessionId, avatarId: "ruby", department: "Design" });
+  await room.onJoin(client, {
+    name: sessionId, avatarId: "ruby", department: "Design", ...(supportsWeave && { windowWeave: true }),
+  });
   room.clock.tick();
   expect(room["welcomed"].has(sessionId)).toBe(true);
   const snap = room["players"].get(sessionId)!;
   return {
-    client, frames, send,
+    client, frames, send, snap,
     join: (id = gameId) => {
       const table = room["layout"].findStation(id);
       if (table) Object.assign(snap, { floorId: table.floorId, x: table.x - 1, y: table.y });
@@ -47,6 +51,75 @@ async function person(sessionId: string) {
 }
 
 describe("room delivery for two-player tables", () => {
+  it("admits only capable players at the exact authored approach and isolates two Window Weave pairs", async () => {
+    const source = container.layouts.active;
+    const building = structuredClone(source.building);
+    const floor = building.floors[2];
+    const west = { ...WINDOW_WEAVE_TABLE, x: 38, y: 21 };
+    const east = { ...WINDOW_WEAVE_TABLE, x: 43, y: 21 };
+    floor.furniture = floor.furniture.filter(item => item.kind !== "pool-table" && item.kind !== "ping-pong-table");
+    floor.furniture.push(west, east);
+    floor.solid = deriveCollision(floor);
+    const first = gameStation(floor.id, west)!, second = gameStation(floor.id, east)!;
+    const published = { ...source, building: parseBuildingDraft(building) };
+    vi.spyOn(container.layouts, "active", "get").mockReturnValue(published);
+    room["stageLayout"](published).apply();
+    const a = await person("a", true), b = await person("b", true);
+    const c = await person("c", true), d = await person("d", true);
+    const legacy = await person("legacy"), observer = await person("observer", true);
+    const activity = vi.spyOn(container.presence, "activity");
+    const clock = vi.spyOn(room.clock, "setInterval");
+    legacy.join(first.id);
+    expect(legacy.send).toHaveBeenCalledWith(S2C.TOAST, expect.objectContaining({ message: expect.stringContaining("Refresh") }));
+    room["handleJoinGame"](observer.client, { gameId: first.id });
+    observer.join("lounge:window-weave");
+    expect(activity).not.toHaveBeenCalled();
+    expect([...room["tables"].occupied()]).toEqual([]);
+
+    room["handleSetStatus"](a.client, { state: "FOCUS" });
+    activity.mockClear();
+    a.join(first.id);
+    expect(a.frames.at(-1)).toMatchObject({ status: "waiting", type: "window-weave", state: null });
+    expect(room["layoutDependencies"]().games).toEqual([first]);
+    c.join(second.id);
+    b.join(first.id);
+    d.join(second.id);
+    observer.join(first.id);
+    expect(room["layoutDependencies"]().games).toEqual([first, second]);
+    expect(activity.mock.calls.map(([id]) => id)).toEqual(["a", "c", "b", "d"]);
+    expect(clock).not.toHaveBeenCalled();
+    const playing = a.frames.at(-1)!;
+    expect(playing).toEqual(b.frames.at(-1));
+    expect(playing.state).toMatchObject({ turn: "rows" });
+    expect(playing.state).not.toHaveProperty("rotations");
+    const seat = { ...a.snap };
+    const secondGame = c.frames.at(-1);
+    activity.mockClear();
+    const move = { action: "rotate", line: 1, direction: "left" };
+    a.control(move, first.id);
+    b.control(move, first.id, playing.turnId);
+    c.control(move, first.id, playing.turnId);
+    expect(activity).not.toHaveBeenCalled();
+    a.control(move, first.id, playing.turnId);
+    a.control(move, first.id, playing.turnId);
+    expect(activity.mock.calls.map(([id]) => id)).toEqual(["a"]);
+    expect(a.frames.at(-1)).toEqual(b.frames.at(-1));
+    expect(a.frames.at(-1)?.state).toMatchObject({ turn: "columns" });
+    expect(c.frames.at(-1)).toEqual(secondGame);
+    expect(d.frames.at(-1)).toEqual(secondGame);
+    expect(container.presence.getPresence("a")).toEqual({ state: "FOCUS", source: "MANUAL" });
+    expect(a.snap).toEqual(seat);
+    expect(observer.frames).toEqual([]);
+    expect(legacy.frames).toEqual([]);
+    room.onLeave(a.client);
+    expect(b.frames.at(-1)).toMatchObject({ status: "waiting", player1: { sessionId: "b" }, state: null });
+    b.leave(first.id);
+    expect(room["layoutDependencies"]().games).toEqual([second]);
+    d.leave(second.id);
+    c.leave(second.id);
+    expect(room["layoutDependencies"]().games).toEqual([]);
+  });
+
   it.each([-30_000, 30_000])("keeps the same trajectory after a %i ms wall adjustment", async shift => {
     const a = await person("a"), b = await person("b");
     const seed = 1_740_000_000_000;
