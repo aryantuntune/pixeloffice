@@ -1,8 +1,10 @@
+import { paintPoolBallNumber } from "./pool-ball-art";
 import type {
   ActiveGame,
   PongState,
   PoolState,
   PoolBall,
+  PoolShotInput,
   CueCenter,
 } from "@pixeloffice/shared";
 import {
@@ -24,18 +26,41 @@ import type { Store } from "./state";
 import { PongControls } from "../pong-controls";
 import { PongPaddles } from "../pong-paddles";
 import { PoolControls } from "../pool-controls";
+import { PoolReplay, samePoolSeats } from "../pool-replay";
+import { poolKeyboard } from "./pool-keyboard";
+import { revealFocusedControl } from "./control-visibility";
+import { mountOfficeForeground } from "./game-foreground";
 import type { HudCallbacks } from "./hud";
 import { isBoardGame, mountBoardView, type BoardView } from "./board-games";
 
-function renderScore(badge: HTMLElement, name: string, points: number, first: boolean): void {
-  const player = document.createElement("span");
-  player.className = "game-avatar-icon dept-chip";
-  player.dataset.dept = first ? "Engineering" : "Design";
-  player.textContent = name;
+function pongBadge(side: "Left" | "Right") {
+  const badge = document.createElement("div");
+  badge.className = "game-player-badge " + (side === "Left" ? "p1" : "p2");
+  const label = document.createElement("span");
+  label.className = "pong-side";
+  const name = document.createElement("bdi");
+  name.className = "pong-name";
   const score = document.createElement("span");
   score.className = "game-score";
-  score.textContent = String(points);
-  badge.replaceChildren(...(first ? [player, score] : [score, player]));
+  badge.append(label, name, score);
+
+  // The same names and scores can belong to a different pair next round.
+  // Only update changed text, never rebuild the row for a simulation frame.
+  let lastName: string | undefined, lastSelf: boolean | undefined, lastPoints: number | undefined;
+  function update(player: ActiveGame["player1"], selfId: string, points: number) {
+    const display = player?.name ?? "Waiting…";
+    const self = player?.sessionId === selfId;
+    if (lastSelf !== self) {
+      badge.classList.toggle("self", self);
+      label.textContent = self ? side + " · You" : side;
+      lastSelf = self;
+    }
+    if (lastName !== display) name.textContent = display;
+    if (lastPoints !== points) score.textContent = String(points);
+    lastName = display;
+    lastPoints = points;
+  }
+  return { badge, update };
 }
 
 export interface GameOverlayHandle {
@@ -48,41 +73,8 @@ export function mountGameOverlay(
   store: Store,
   callbacks: HudCallbacks
 ): GameOverlayHandle {
-  const origin = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-  const dialog = document.createElement("dialog");
-  dialog.className = "game-dialog";
-  dialog.setAttribute("closedby", "any");
-  dialog.setAttribute("aria-labelledby", "game-dialog-title");
-  parent.appendChild(dialog);
-
-  // Fallback for click-outside dismissal
-  if (!("closedBy" in HTMLDialogElement.prototype)) {
-    dialog.addEventListener("click", (e) => {
-      if (e.target !== dialog) return;
-      const rect = dialog.getBoundingClientRect();
-      const clickInside = (
-        rect.top <= e.clientY &&
-        e.clientY <= rect.top + rect.height &&
-        rect.left <= e.clientX &&
-        e.clientX <= rect.left + rect.width
-      );
-      if (!clickInside) {
-        closeAndLeave();
-      }
-    });
-  }
-
-  // A held Escape must not act as a new deliberate retry after the
-  // board's no-ack cooldown. Other games keep their existing behavior.
-  dialog.addEventListener("keydown", event => {
-    if (boardView && event.repeat && event.key === "Escape") event.preventDefault();
-  });
-
-  // Handle ESC key or cancel event
-  dialog.addEventListener("cancel", (e) => {
-    e.preventDefault();
-    closeAndLeave();
-  });
+  const foreground = mountOfficeForeground(parent, callbacks.gameForeground, closeAndLeave);
+  const dialog = foreground.panel;
 
   let shown = false;
   let destroyed = false;
@@ -90,7 +82,9 @@ export function mountGameOverlay(
   function show() {
     if (shown || destroyed || !dialog.isConnected) return;
     shown = true;
-    dialog.showModal();
+    foreground.show();
+    // The initial snapshot was applied while the dialog was still closed.
+    poolView?.requestPaint();
   }
 
   let activeGameId: string | null = null;
@@ -100,12 +94,12 @@ export function mountGameOverlay(
   const boardTurns = new Map<string, number>();
   function closeAndLeave() {
     if (destroyed || !activeGameId) return;
-    poolView?.cancelGesture();
-    const id = activeGameId, view = boardView;
+    const id = activeGameId, view = boardView, pool = poolView;
+    pool?.beginLeave();
     if (view && !view.beginLeave()) return;
     // A focus listener may have changed the active table while disabling its
     // controls. Leave only the table on which the action was invoked.
-    if (!destroyed && activeGameId === id && boardView === view) callbacks.onLeaveGame(id);
+    if (!destroyed && activeGameId === id && boardView === view && poolView === pool) callbacks.onLeaveGame(id);
   }
 
 
@@ -131,6 +125,10 @@ export function mountGameOverlay(
   return {
     render(game: ActiveGame) {
       if (destroyed) return;
+      // Pool tokens advance across stations within a room. A late update
+      // from an old table must not redirect Leave or replace the current rack.
+      if (game.type === "pool" && poolView?.turnId !== undefined &&
+          game.turnId !== undefined && game.turnId < poolView.turnId) return;
       if (isBoardGame(game.type) && game.turnId !== undefined) {
         const previous = boardTurns.get(game.id);
         if (previous !== undefined && (game.turnId < previous ||
@@ -140,9 +138,7 @@ export function mountGameOverlay(
       const generation = ++renderGeneration;
       activeGameId = game.id;
 
-      // --- POOL: a persistent, self-animating view ------------------------
-      // Pool owns its own DOM subtree + canvas + animation loop, so it must
-      // survive the per-frame updates, as do the keyed board controls.
+      // Keep the table, replay and pointer capture across renders.
       if (game.type === "pool") {
         disposePongView();
         disposeBoardView();
@@ -193,16 +189,10 @@ export function mountGameOverlay(
       if (destroyed) return;
       destroyed = true;
       renderGeneration++;
-      const restore = document.hasFocus() && dialog.contains(document.activeElement);
       disposeBoardView();
       disposePoolView();
       disposePongView();
-      if (shown) dialog.close();
-      dialog.remove();
-      if (restore && origin?.isConnected &&
-          (document.activeElement === document.body || document.activeElement === dialog)) {
-        origin.focus({ preventScroll: true });
-      }
+      foreground.destroy();
     },
   };
 }
@@ -219,46 +209,50 @@ interface PongView {
 }
 
 function mountPongView(
-  dialog: HTMLDialogElement,
+  dialog: HTMLElement,
   store: Store,
   callbacks: HudCallbacks,
   leave: () => void,
 ): PongView {
+  const modal = dialog.closest("dialog")!;
   const header = document.createElement("div");
   header.className = "game-header";
   const title = document.createElement("h2");
   title.id = "game-dialog-title";
   title.className = "game-title";
-  title.textContent = "Table Tennis (Pong)";
+  title.textContent = "Pong";
   const leaveBtn = document.createElement("button");
   leaveBtn.className = "game-leave-btn";
-  leaveBtn.textContent = "✕";
-  leaveBtn.title = "Leave Game";
+  leaveBtn.textContent = "Leave";
+  leaveBtn.setAttribute("aria-label", "Leave game");
   leaveBtn.addEventListener("click", leave);
   header.append(title, leaveBtn);
 
   const scoreboard = document.createElement("div");
   scoreboard.className = "game-scoreboard";
-  const p1Div = document.createElement("div");
-  p1Div.className = "game-player-badge p1";
+  const left = pongBadge("Left");
+  const right = pongBadge("Right");
   const vs = document.createElement("span");
   vs.className = "game-vs";
   vs.textContent = "VS";
-  const p2Div = document.createElement("div");
-  p2Div.className = "game-player-badge p2";
-  scoreboard.append(p1Div, vs, p2Div);
+  scoreboard.append(left.badge, vs, right.badge);
 
   const content = document.createElement("div");
   content.className = "game-content";
 
   const turnInfo = document.createElement("div");
   turnInfo.className = "game-turn-info";
-  turnInfo.textContent = "Use Arrow Keys or W/S to move paddle!";
+  turnInfo.textContent = "Move with ↑ ↓ or W/S";
 
   const canvas = document.createElement("canvas");
   canvas.width = PONG_COURT_W;
   canvas.height = PONG_COURT_H;
   canvas.className = "pong-canvas";
+
+  // Keep countdown text at a readable CSS size even on a very small court.
+  const serve = document.createElement("span");
+  serve.className = "pong-serve";
+  let lastSeconds = 0;
 
   const lobby = document.createElement("div");
   lobby.className = "game-lobby";
@@ -278,14 +272,13 @@ function mountPongView(
   const paddles = new PongPaddles();
   let rafId: number | null = null;
   let lastStatus: string | null = null;
-  let lastScoreStr = "";
 
   const keys = new PongControls((id, dir, turnId) => callbacks.onGameInput(id, { dir }, turnId));
   const interrupt = () => keys.interrupt();
   const typing = (target: EventTarget | null) => target instanceof HTMLElement &&
     (target.isContentEditable || !!target.closest("input, textarea, select, [role=textbox]"));
   const onKeyDown = (event: KeyboardEvent) => {
-    if (event.defaultPrevented || document.hidden || !document.hasFocus() || !dialog.open ||
+    if (event.defaultPrevented || document.hidden || !document.hasFocus() || !modal.open ||
         !dialog.contains(document.activeElement) || dialog.closest("[hidden], [inert], [aria-hidden=true]") ||
         dialog.checkVisibility?.({ checkOpacity: true, checkVisibilityCSS: true }) === false ||
         typing(event.target) || typing(document.activeElement)) return;
@@ -351,16 +344,6 @@ function mountPongView(
     ctx.arc(renderX, renderY, PONG_BALL_R, 0, Math.PI * 2);
     ctx.fill();
 
-    // Serve countdown
-    if (isServeFrozen && snap?.serveIn) {
-      const remainingSec = Math.ceil(snap.serveIn / 1000);
-      ctx.fillStyle = "rgba(230, 236, 242, 0.6)";
-      ctx.font = "bold 24px monospace";
-      ctx.textAlign = "center";
-      ctx.textBaseline = "middle";
-      ctx.fillText(`Serve in ${remainingSec}...`, PONG_COURT_W / 2, PONG_COURT_H / 2 - 30);
-    }
-
     if (live) rafId = requestAnimationFrame(draw);
   }
 
@@ -382,24 +365,23 @@ function mountPongView(
       const isPlayer1 = game.player1?.sessionId === selfId;
       const isPlayer2 = game.player2?.sessionId === selfId;
 
-      const scoreStr = `${game.player1?.name ?? ""}:${game.score1}-${game.score2}:${game.player2?.name ?? ""}`;
-      if (scoreStr !== lastScoreStr) {
-        lastScoreStr = scoreStr;
-        p1Div.className = `game-player-badge p1 ${isPlayer1 ? "self" : ""}`;
-        renderScore(p1Div, game.player1?.name ?? "Empty", game.score1, true);
-
-        p2Div.className = `game-player-badge p2 ${isPlayer2 ? "self" : ""}`;
-        renderScore(p2Div, game.player2?.name ?? "Waiting...", game.score2, false);
+      left.update(game.player1, selfId, game.score1);
+      right.update(game.player2, selfId, game.score2);
+      const seconds = game.status === "playing" ? Math.ceil((snap?.serveIn ?? 0) / 1000) : 0;
+      if (seconds !== lastSeconds) {
+        serve.textContent = seconds > 0 ? `Serve in ${seconds}…` : "";
+        lastSeconds = seconds;
       }
 
       if (game.status !== lastStatus) {
         lastStatus = game.status;
+        dialog.dataset.pong = game.status;
         content.innerHTML = "";
 
         if (game.status === "waiting") {
           content.appendChild(lobby);
         } else if (game.status === "playing") {
-          content.append(turnInfo, canvas);
+          content.append(turnInfo, canvas, serve);
         } else if (game.status === "gameover") {
           content.appendChild(canvas);
 
@@ -440,6 +422,7 @@ function mountPongView(
       dialog.removeEventListener("focusout", onFocusOut);
       document.removeEventListener("visibilitychange", onVisibility);
       window.removeEventListener("blur", interrupt);
+      delete dialog.dataset.pong;
       header.remove();
       scoreboard.remove();
       content.remove();
@@ -453,17 +436,17 @@ function mountPongView(
 // from PoolState, (b) replays the per-shot `trajectory` for smooth motion then
 // settles on the authoritative rest `balls`, (c) captures a click-drag aim +
 // power on the local player's turn and sends a PoolShotInput via onGameInput,
-// and (d) lets the player re-spot the cue when ballInHand. It owns a persistent
-// DOM subtree + a requestAnimationFrame loop, so the overlay keeps it alive
-// across re-renders instead of rebuilding it every frame (which would kill the
-// animation + drag).
+// and (d) lets the player re-spot the cue when ballInHand. Only an active
+// trajectory needs more than one paint per change.
 // ===========================================================================
 
 interface PoolView {
-  cancelGesture(): void;
+  readonly turnId: number | undefined;
+  beginLeave(): void;
+  requestPaint(): void;
   /** Apply a fresh ActiveGame snapshot (called on every render). */
   update(game: ActiveGame): void;
-  /** Tear down the loop + listeners + DOM. */
+  /** Retire pending work and listeners. */
   destroy(): void;
 }
 
@@ -498,6 +481,7 @@ function mountPoolView(
   callbacks: HudCallbacks,
   leave: () => void
 ): PoolView {
+  const modal = dialog.closest("dialog")!;
   // --- DOM shell ----------------------------------------------------------
   const header = document.createElement("div");
   header.className = "game-header";
@@ -520,6 +504,7 @@ function mountPoolView(
   turn.className = "pool-turn";
   const banner = document.createElement("div");
   banner.className = "game-turn-info pool-banner";
+  banner.id = "pool-turn-status";
   banner.setAttribute("role", "status");
   const reposition = document.createElement("button");
   reposition.className = "pool-reposition";
@@ -564,20 +549,32 @@ function mountPoolView(
   overBanner.className = "game-over-banner pool-over";
   overBanner.style.display = "none";
 
-  dialog.append(header, scoreboard, turn, chooser, playArea, tray, overBanner);
+  const keyboard = poolKeyboard(leaveBtn, {
+    current: () => canShoot() && Number.isSafeInteger(game?.turnId) ? controls : null,
+    cancelGesture,
+    changed: refreshControls,
+    shoot: () => {
+      if (game && controls && canShoot()) submitShot(game, controls.shoot());
+    },
+  });
+  dialog.append(header, scoreboard, turn, chooser, playArea, tray, keyboard.root, overBanner);
 
   const ctx = canvas.getContext("2d");
 
   // --- Mutable view state -------------------------------------------------
   let game: ActiveGame | null = null;
-  let rafId = 0;
-  // Animation: when a new trajectory arrives we replay it frame-by-frame.
-  let anim: { frames: PoolState["trajectory"]; idx: number; t: number } | null = null;
+  let pending: { id: number } | undefined;
+  let lastTs: number | undefined;
+  const replay = new PoolReplay();
+  const reducedMotion = () => document.body.classList.contains("reduced-motion");
   // The ball positions currently being PAINTED (interpolated during replay,
   // else the authoritative rest positions).
   let renderBalls: PoolBall[] = [];
 
   let controls: PoolControls | null = null;
+  let submitted: ReturnType<typeof setTimeout> | undefined;
+  let uncertain = false;
+  let leaving = false;
 
   function selfId(): string {
     return store.get().selfId;
@@ -597,7 +594,35 @@ function mountPoolView(
   }
   function canShoot(): boolean {
     const s = poolState();
-    return !!s && isMyTurn() && !s.animating && game?.status === "playing" && !anim;
+    return !!s && !!game?.player1 && !!game.player2 && isMyTurn() && !s.animating && game.status === "playing" && !replay.active &&
+      !document.hidden && !leaving && submitted === undefined;
+  }
+
+  function refreshControls() {
+    renderBanner();
+    syncPowerMeter();
+    requestPaint();
+  }
+
+  function clearSubmission() {
+    clearTimeout(submitted);
+    submitted = undefined;
+    uncertain = false;
+  }
+
+  // Only a new authoritative turn or an explicit retry can submit another
+  // shot. A lost response unlocks the controls without sending anything.
+  function submitShot(owner: ActiveGame, input: PoolShotInput | null) {
+    if (!input || game !== owner || !canShoot() || !modal.open || !canvas.isConnected) return;
+    uncertain = false;
+    submitted = setTimeout(() => {
+      if (game !== owner || leaving) return;
+      submitted = undefined;
+      uncertain = true;
+      refreshControls();
+    }, 4000);
+    refreshControls();
+    if (game === owner && !leaving) callbacks.onGameInput(owner.id, input, owner.turnId);
   }
 
   // --- Geometry helpers (tu <-> px) --------------------------------------
@@ -623,7 +648,7 @@ function mountPoolView(
     // Browsers can already have revoked capture on cancellation.
     try { canvas.releasePointerCapture(id); } catch { /* already released */ }
   }
-  function cancelGesture() {
+  function resetGesture() {
     const id = controls?.pointerId;
     dragRect = undefined;
     controls?.cancel();
@@ -631,23 +656,38 @@ function mountPoolView(
     renderBanner();
     syncPowerMeter();
   }
+  function cancelGesture() {
+    const changed = !!controls?.preview || !!controls?.candidate || controls?.pointerId !== undefined;
+    resetGesture();
+    if (changed) requestPaint();
+  }
   const onPointerDown = (e: PointerEvent) => {
     if (controls?.pointerId !== undefined) return cancelGesture();
     if (!canShoot() || e.button !== 0 || e.isPrimary === false) return;
+    if (keyboard.open) {
+      keyboard.reset();
+      controls?.cancel();
+    }
     const rect = canvas.getBoundingClientRect();
     if (!controls?.begin(e.pointerId, tablePoint(e, rect))) return;
     dragRect = rect;
     try { canvas.setPointerCapture(e.pointerId); } catch { return cancelGesture(); }
     renderBanner();
     syncPowerMeter();
+    requestPaint();
   };
   const onPointerMove = (e: PointerEvent) => {
-    if (!controls || !canShoot()) return;
+    if (!controls || !canShoot() || keyboard.open) return;
     const owner = controls.pointerId;
     if (owner === undefined ? e.buttons !== 0 : owner !== e.pointerId) return;
     const rect = canvas.getBoundingClientRect();
     if (owner !== undefined && !sameTable(rect)) return cancelGesture();
+    const { preview, candidate } = controls;
     controls.move(e.pointerId, tablePoint(e, rect));
+    if (preview?.angleRad !== controls.preview?.angleRad || preview?.power !== controls.preview?.power ||
+        candidate?.center.x !== controls.candidate?.center.x || candidate?.center.y !== controls.candidate?.center.y) {
+      requestPaint();
+    }
     if (controls.pointerId === e.pointerId) {
       renderBanner();
       syncPowerMeter();
@@ -665,7 +705,8 @@ function mountPoolView(
     release(e.pointerId);
     renderBanner();
     syncPowerMeter();
-    if (input && game === current && canShoot()) callbacks.onGameInput(current.id, input, current.turnId);
+    requestPaint();
+    submitShot(current, input);
   };
   const onPointerCancel = (e: PointerEvent) => {
     if (controls?.pointerId === e.pointerId) cancelGesture();
@@ -674,22 +715,49 @@ function mountPoolView(
     if (e.target !== canvas && controls?.pointerId !== undefined) cancelGesture();
   };
   const onPointerLeave = () => {
-    if (controls?.pointerId === undefined) controls?.cancel();
+    if (!keyboard.open && controls?.pointerId === undefined && controls?.preview) {
+      controls.cancel();
+      requestPaint();
+    }
   };
   const interruptDrag = () => {
     if (controls?.pointerId !== undefined) cancelGesture();
   };
+  const onBlur = () => {
+    if (keyboard.open) keyboard.reset();
+    cancelGesture();
+  };
   const onVisibilityChange = () => {
-    if (document.hidden) interruptDrag();
+    if (document.hidden) {
+      stopPaint();
+      onBlur();
+      finishReplay();
+    } else refreshControls();
+  };
+  // Settings owns the effective preference, including an explicit override of
+  // the system setting. Observe it only for the lifetime of the open table.
+  const motion = new MutationObserver(() => {
+    if (!reducedMotion() || !replay.active) return;
+    stopPaint();
+    finishReplay();
+    requestPaint();
+  });
+  motion.observe(document.body, { attributes: true, attributeFilter: ["class"] });
+  const onResize = () => {
+    interruptDrag();
+    requestPaint();
+    if (keyboard.open) revealFocusedControl(modal, undefined, dialog);
+  };
+  const onFocus = (event: FocusEvent) => {
+    if (event.target instanceof HTMLElement && event.target.matches(":focus-visible")) {
+      revealFocusedControl(modal, undefined, dialog);
+    }
   };
   const onReposition = () => {
     if (!canShoot() || !controls || controls.pointerId !== undefined) return;
     if (controls.canKeepPosition) controls.keepPosition();
     else controls.reposition();
-    renderBanner();
-  };
-  const onRepositionKey = (e: KeyboardEvent) => {
-    if (e.repeat && (e.key === "Enter" || e.key === " ")) e.preventDefault();
+    refreshControls();
   };
 
   canvas.addEventListener("pointerdown", onPointerDown);
@@ -698,64 +766,63 @@ function mountPoolView(
   canvas.addEventListener("pointerleave", onPointerLeave);
   canvas.addEventListener("pointercancel", onPointerCancel);
   canvas.addEventListener("lostpointercapture", onPointerCancel);
+  canvas.addEventListener("contextrestored", requestPaint);
   canvas.addEventListener("blur", interruptDrag);
   canvas.addEventListener("focusout", interruptDrag);
   reposition.addEventListener("click", onReposition);
-  reposition.addEventListener("keydown", onRepositionKey);
+  dialog.addEventListener("focusin", onFocus);
   document.addEventListener("visibilitychange", onVisibilityChange);
-  window.addEventListener("resize", interruptDrag);
+  window.addEventListener("resize", onResize);
   window.addEventListener("pointerdown", onOtherPointer, true);
-  window.addEventListener("blur", cancelGesture);
+  window.addEventListener("blur", onBlur);
 
-  // --- Per-frame paint ----------------------------------------------------
-  function step(dt: number) {
-    advanceAnimation(dt);
-    paint();
-    rafId = requestAnimationFrame(stepWrap);
+  // --- Paint ownership ----------------------------------------------------
+  function visible() {
+    return game?.status === "playing" && !document.hidden && modal.open && canvas.isConnected;
   }
-  let lastTs = 0;
-  function stepWrap(ts: number) {
-    const dt = lastTs ? (ts - lastTs) / 1000 : 0;
-    lastTs = ts;
-    step(Math.min(dt, 0.05));
+  function stopPaint() {
+    if (pending) cancelAnimationFrame(pending.id);
+    pending = undefined;
+    lastTs = undefined;
+  }
+  function requestPaint() {
+    if (pending || !visible()) return;
+    // A cancelled callback already dispatched by the browser cannot consume
+    // the next table's request, even if its numeric ID is reused.
+    const frame = pending = { id: 0 };
+    frame.id = requestAnimationFrame(ts => {
+      if (pending !== frame) return;
+      pending = undefined;
+      if (!visible()) {
+        lastTs = undefined;
+        return;
+      }
+      const owner = game;
+      const dt = lastTs === undefined ? 0 : Math.max(0, (ts - lastTs) / 1000);
+      advanceAnimation(dt);
+      if (game !== owner || !visible()) return;
+      lastTs = replay.active ? ts : undefined;
+      paint();
+      if (replay.active) requestPaint();
+    });
   }
 
   function advanceAnimation(dt: number) {
-    if (!anim || !anim.frames || anim.frames.length === 0) return;
-    // ~120 frames/sec of playback through the downsampled trajectory.
-    const FPS = 120;
-    anim.t += dt * FPS;
-    while (anim.t >= 1 && anim.idx < anim.frames.length - 1) {
-      anim.t -= 1;
-      anim.idx++;
+    const frame = replay.advance(dt);
+    if (!frame) return;
+    renderBalls = frame.balls;
+    if (frame.settled) {
+      renderTray(renderBalls);
+      if (!replay.active) renderBanner();
     }
-    const frames = anim.frames;
-    if (anim.idx >= frames.length - 1) {
-      // Done: settle on the authoritative rest positions.
-      const s = poolState();
-      if (s) renderBalls = s.balls.map((b) => ({ ...b }));
-      anim = null;
-      renderBanner();
-      return;
-    }
-    const a = frames[anim.idx];
-    const b = frames[anim.idx + 1];
-    const tt = Math.max(0, Math.min(1, anim.t));
-    // Interpolate by id (frames carry {id,x,y,pocketed}).
-    const byIdB = new Map(b.map((p) => [p.id, p]));
-    renderBalls = a.map((pa) => {
-      const pb = byIdB.get(pa.id) ?? pa;
-      const tpl = (poolState()?.balls.find((x) => x.id === pa.id));
-      return {
-        id: pa.id,
-        kind: tpl?.kind ?? (pa.id === 0 ? "cue" : pa.id === 8 ? "eight" : pa.id < 8 ? "solid" : "stripe"),
-        x: pa.x + (pb.x - pa.x) * tt,
-        y: pa.y + (pb.y - pa.y) * tt,
-        vx: 0,
-        vy: 0,
-        pocketed: pa.pocketed && pb.pocketed,
-      };
-    });
+  }
+
+  function finishReplay() {
+    if (!replay.active) return;
+    replay.clear();
+    renderBalls = poolState()?.balls.map(ball => ({ ...ball })) ?? [];
+    renderTray(renderBalls);
+    renderBanner();
   }
 
   function paint() {
@@ -801,7 +868,7 @@ function mountPoolView(
     }
     if (hand?.origin) {
       drawBall({ ...hand.origin, id: 0, kind: "cue" });
-    } else if (hand?.candidate) {
+    } else if (hand?.candidate && Number.isFinite(hand.candidate.center.x) && Number.isFinite(hand.candidate.center.y)) {
       const { center, issue } = hand.candidate;
       const { px, py } = tuToPx(center.x, center.y);
       const r = POOL_BALL_R * POOL_SCALE;
@@ -828,6 +895,9 @@ function mountPoolView(
     if (!ctx) return;
     const { px, py } = tuToPx(cue.x, cue.y);
     const len = (POOL_TABLE_W * POOL_SCALE) * (0.25 + 0.55 * power);
+    // A held pull may paint just once. Give its dashes the rounded ends
+    // previously inherited from the cue stick on the following frame.
+    if (power > 0) ctx.lineCap = "round";
     ctx.beginPath();
     ctx.setLineDash([6, 6]);
     ctx.strokeStyle = "rgba(255,255,255,0.85)";
@@ -842,7 +912,6 @@ function mountPoolView(
       ctx.beginPath();
       ctx.strokeStyle = "#d9b27a";
       ctx.lineWidth = 5;
-      ctx.lineCap = "round";
       ctx.moveTo(px - Math.cos(ang) * (POOL_BALL_R * POOL_SCALE + 4), py - Math.sin(ang) * (POOL_BALL_R * POOL_SCALE + 4));
       ctx.lineTo(px - Math.cos(ang) * back, py - Math.sin(ang) * back);
       ctx.stroke();
@@ -884,15 +953,7 @@ function mountPoolView(
 
     // Number circle for non-cue balls.
     if (b.kind !== "cue") {
-      ctx.beginPath();
-      ctx.fillStyle = "#f4f1e8";
-      ctx.arc(px, py, r * 0.5, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.fillStyle = "#15181d";
-      ctx.font = `bold ${Math.round(r * 0.62)}px var(--font, sans-serif)`;
-      ctx.textAlign = "center";
-      ctx.textBaseline = "middle";
-      ctx.fillText(String(b.id), px, py + 0.5);
+      paintPoolBallNumber(ctx, px, py, r, b.id);
     }
     // Highlight.
     ctx.beginPath();
@@ -943,6 +1004,7 @@ function mountPoolView(
 
   function renderBanner() {
     const s = poolState();
+    keyboard.sync();
     if (!game || game.status !== "playing" || !s) return;
     const ready = canShoot();
     const hand = ready && s.ballInHand ? controls : null;
@@ -958,7 +1020,13 @@ function mountPoolView(
       ? `You are ${grp === "solid" ? "Solids ●" : "Stripes ◍"}. ` : "Table is open. ";
 
     let message: string;
-    if (s.animating || anim) {
+    if (leaving) {
+      message = "Leaving the table…";
+    } else if (submitted !== undefined) {
+      message = "Shot sent. Waiting for the table…";
+    } else if (uncertain && !keyboard.open && !controls?.preview && !problem) {
+      message = "Shot unconfirmed. Aim again to retry.";
+    } else if (s.animating || replay.active) {
       message = "Balls rolling…";
     } else if (s.currentTurn === POOL_AI_SESSION_ID) {
       message = "🤖 Pool Bot is thinking…";
@@ -966,9 +1034,12 @@ function mountPoolView(
       if (problem === "ball") message = "Move clear of the other balls.";
       else if (problem === "pocket") message = "Move away from the pocket.";
       else if (problem === "rail") message = "Keep the cue inside the rails.";
+      else if (keyboard.open) message = hand.origin ? "Choose angle and power, then shoot." : "Choose a clear cue position.";
       else message = hand.origin
         ? "Ball in hand. Pull back to aim, release to shoot."
         : "Ball in hand. Drag to place the cue.";
+    } else if (keyboard.open) {
+      message = "Choose angle and power, then shoot.";
     } else if (isMyTurn()) {
       message = "Your shot — drag back from the cue ball to aim & set power, release to shoot.";
     } else {
@@ -979,11 +1050,9 @@ function mountPoolView(
     if (banner.textContent !== text) banner.textContent = text;
   }
 
-  function renderTray() {
-    const s = poolState();
+  function renderTray(balls: PoolBall[]) {
     tray.innerHTML = "";
-    if (!s) return;
-    const potted = s.balls.filter((b) => b.pocketed && b.id !== 0);
+    const potted = balls.filter((b) => b.pocketed && b.id !== 0);
     if (potted.length === 0) {
       tray.style.display = "none";
       return;
@@ -1103,7 +1172,7 @@ function mountPoolView(
 
   function syncPowerMeter() {
     const aimPower = controls?.preview?.power ?? 0;
-    const show = canShoot() && controls?.pointerId !== undefined && !!controls.preview;
+    const show = canShoot() && !!controls?.preview && (controls.pointerId !== undefined || controls.keyboardActive);
     powerWrap.style.visibility = show ? "visible" : "hidden";
     powerLabel.style.visibility = show ? "visible" : "hidden";
     const pct = Math.round(Math.max(0, Math.min(1, aimPower)) * 100);
@@ -1111,8 +1180,7 @@ function mountPoolView(
     powerLabel.textContent = `Power ${pct}%`;
   }
 
-  // The DOM (banner/chooser/tray) is re-derived each render; the canvas paints
-  // continuously via rAF. Keep the heavy DOM updates here, not in the paint loop.
+  // The banner, chooser and tray can change without changing table pixels.
   function syncDom() {
     if (!game) return;
     const playing = game.status === "playing";
@@ -1121,53 +1189,76 @@ function mountPoolView(
     renderScoreboard();
     renderBanner();
     renderChooser();
-    renderTray();
+    renderTray(renderBalls);
     renderOver();
     syncPowerMeter();
   }
 
   function update(next: ActiveGame) {
     if (next === game) return;
-    // Cancel a drag or replay that belonged to the previous seats or turn.
-    // A human can take over the bot's seat while the old balls are rolling.
-    cancelGesture();
+    if (game && samePoolSeats(game, next) && game.turnId === next.turnId && (leaving || submitted !== undefined)) return;
+    const wasPlaying = replay.active;
+    const result = replay.receive(game, next, !document.hidden && !reducedMotion());
+    if (result === "ignore") return;
+    clearSubmission();
+    leaving = false;
+    const replace = !game || !samePoolSeats(game, next) || game.turnId !== next.turnId || wasPlaying;
+    const previous = poolState();
+    const origin = controls?.origin;
+    const clearAim = !!controls?.preview || !!controls?.candidate;
+    // A queued shot must not reset the current frame or its clock.
+    if (replace && result !== "queue") stopPaint();
+    resetGesture();
     game = next;
-    anim = null;
     const s = poolState();
     controls = game.status === "playing" && s && isMyTurn() ? new PoolControls(s) : null;
-
-    if (game.status === "playing" && s?.trajectory && s.trajectory.length > 1) {
-      anim = { frames: s.trajectory, idx: 0, t: 0 };
-    } else {
-      renderBalls = s?.balls.map(b => ({ ...b })) ?? [];
-    }
+    const balls = s?.balls ?? [];
+    const moved = balls.length !== renderBalls.length || balls.some((b, i) => {
+      const old = renderBalls[i];
+      return old.id !== b.id || old.kind !== b.kind || old.x !== b.x || old.y !== b.y || old.pocketed !== b.pocketed;
+    });
+    if (!replay.active && moved) renderBalls = balls.map(b => ({ ...b }));
     syncDom();
+    const cueChanged = origin?.x !== controls?.origin?.x || origin?.y !== controls?.origin?.y ||
+      previous?.ballInHand !== s?.ballInHand || previous?.animating !== s?.animating;
+    if (replace || replay.active || moved || clearAim || cueChanged) requestPaint();
   }
-
-  rafId = requestAnimationFrame(stepWrap);
 
   return {
     update,
-    cancelGesture,
-    destroy() {
+    requestPaint,
+    get turnId() { return game?.turnId; },
+    beginLeave() {
+      leaving = true;
+      clearSubmission();
+      stopPaint();
+      finishReplay();
       cancelGesture();
+    },
+    destroy() {
+      clearSubmission();
+      leaving = true;
+      stopPaint();
+      resetGesture();
       controls = null;
       game = null;
-      cancelAnimationFrame(rafId);
+      replay.clear();
+      motion.disconnect();
       canvas.removeEventListener("pointerdown", onPointerDown);
       canvas.removeEventListener("pointermove", onPointerMove);
       canvas.removeEventListener("pointerup", onPointerUp);
       canvas.removeEventListener("pointerleave", onPointerLeave);
       canvas.removeEventListener("pointercancel", onPointerCancel);
       canvas.removeEventListener("lostpointercapture", onPointerCancel);
+      canvas.removeEventListener("contextrestored", requestPaint);
       canvas.removeEventListener("blur", interruptDrag);
       canvas.removeEventListener("focusout", interruptDrag);
       reposition.removeEventListener("click", onReposition);
-      reposition.removeEventListener("keydown", onRepositionKey);
+      dialog.removeEventListener("focusin", onFocus);
       document.removeEventListener("visibilitychange", onVisibilityChange);
-      window.removeEventListener("resize", interruptDrag);
+      window.removeEventListener("resize", onResize);
       window.removeEventListener("pointerdown", onOtherPointer, true);
-      window.removeEventListener("blur", cancelGesture);
+      window.removeEventListener("blur", onBlur);
     },
   };
 }

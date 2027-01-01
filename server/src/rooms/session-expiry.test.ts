@@ -93,8 +93,8 @@ describe("office session deadline", () => {
     let started!: () => void, release!: () => void;
     const entering = new Promise<void>(resolve => { started = resolve; });
     const gate = new Promise<void>(resolve => { release = resolve; });
-    const persist = container.users.save.bind(container.users);
-    vi.spyOn(container.users, "save").mockImplementationOnce(async profile => {
+    const persist = container.users.getOrInitialize.bind(container.users);
+    vi.spyOn(container.users, "getOrInitialize").mockImplementationOnce(async profile => {
       started(); await gate;
       return persist(profile);
     });
@@ -184,7 +184,7 @@ describe("office session deadline", () => {
       expect(await response.json()).toEqual({ ok: true, partial: false });
       expect(oldSend).not.toHaveBeenCalled();
       expect(guestSend.mock.calls.filter(([kind]) => kind === S2C.TOAST)).toEqual([
-        [S2C.TOAST, { message: "Fixture notice", kind: "broadcast" }],
+        [S2C.TOAST, { message: "Fixture notice", kind: "broadcast", purpose: "announcement" }],
       ]);
     } finally {
       await new Promise<void>(resolve => http.close(() => resolve()));

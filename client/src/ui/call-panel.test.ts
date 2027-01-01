@@ -1,9 +1,12 @@
 // @vitest-environment jsdom
+import { existsSync, readFileSync } from "node:fs";
 import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
 import type { CallRingS2C, CallStateS2C, PlayerSnapshot, RtcCallKind } from "@pixeloffice/shared";
-import { clearMedia, fakeMedia, FakePeerConnection, settle } from "../rtc/media.fixture";
+import { clearMedia, delayed, fakeMedia, FakePeerConnection, FakeTrack, settle } from "../rtc/media.fixture";
 import { startRingtone, stopRingtone } from "../rtc/call-audio";
 import { mountCallPanel, type CallPanelHandle } from "./call-panel";
+import { mountGameOverlay } from "./games";
+import type { HudCallbacks } from "./hud";
 import { mountProfileCard } from "./profile-card";
 import { Store } from "./state";
 import { Toasts } from "./toasts";
@@ -30,6 +33,7 @@ describe("explicit call controls", () => {
   let root: HTMLElement, panel: CallPanelHandle, toasts: Toasts;
   let media: ReturnType<typeof fakeMedia>;
   const sendInvite = vi.fn(), sendAnswer = vi.fn(), sendLeave = vi.fn(), sendSignal = vi.fn(), requestOffers = vi.fn();
+  const onChoicesChange = vi.fn();
   const notifications: Array<{ close: ReturnType<typeof vi.fn> }> = [];
   const by = (selector: string) => root.querySelector<HTMLButtonElement>(selector)!;
   const notices = () => Array.from(root.querySelectorAll(".toast-text"), n => n.textContent);
@@ -62,14 +66,188 @@ describe("explicit call controls", () => {
       getSelfId: () => "self", explicitCalls: true, sendInvite, sendAnswer, sendLeave, sendSignal,
       sendStart: vi.fn(), sendJoin: vi.fn(), requestOffers,
       toast: message => toasts.show(message), ringNotice: message => toasts.show(message),
-      fetchBase: "https://office.example.test",
+      fetchBase: "https://office.example.test", onChoicesChange,
     });
+  });
+
+  it("reports a pending choice even before the active call snapshot changes", () => {
+    panel.handleRing(ring(1));
+    expect(onChoicesChange).toHaveBeenLastCalledWith(true);
+    expect(panel.snapshot().current).toBeNull();
+    panel.handleEnded({ callId: "incoming", offerId: "first", reason: "cancelled", sequence: 2 });
+    expect(onChoicesChange).toHaveBeenLastCalledWith(false);
+    expect(sendAnswer).not.toHaveBeenCalled();
+    idle();
   });
 
   afterEach(() => {
     panel.destroy();
     root.remove();
     clearMedia();
+  });
+
+  it("keeps the primary ring and choices when an already allowed call popup fails", () => {
+    const attempted = vi.fn();
+    vi.stubGlobal("Notification", class {
+      static permission = "granted";
+      constructor() {
+        attempted(notices());
+        throw Error("Desktop popups unavailable");
+      }
+    });
+    panel.handleRing(ring(1));
+    expect(attempted).toHaveBeenCalledWith(["Morgan is video calling…"]);
+    expect(by(".call-btn-accept").textContent).toBe("Accept video");
+    expect(by(".call-btn-reject").textContent).toBe("Reject");
+    expect(startRingtone).toHaveBeenCalledOnce();
+    expect(sendAnswer).not.toHaveBeenCalled();
+    idle();
+  });
+
+  it("keeps distinct decorative drawings on the same named dock buttons through toggles and roster updates", async () => {
+    media.preferences.set("pixeloffice.camera.enabled", "false");
+    start("video");
+    await settle();
+    const self = by('[aria-label="Hide my video"]'), expand = by('[aria-label="Expand theater mode"]');
+    const preview = by(".call-tile-self");
+    const drawings = new Set<string>();
+    const check = (control: HTMLButtonElement, label: string) => {
+      expect(control.title).toBe(label);
+      expect(control.getAttribute("aria-label")).toBe(label);
+      expect(control.textContent).toBe("");
+      const svg = control.querySelector('svg[aria-hidden="true"][focusable="false"]')!;
+      expect(svg.getAttribute("stroke")).toBe("currentColor");
+      const path = svg.querySelector("path")!.getAttribute("d");
+      expect(path).toBeTruthy();
+      drawings.add(path!);
+      return svg;
+    };
+    const hide = check(self, "Hide my video");
+    const grow = check(expand, "Expand theater mode");
+    const buttons = () => Array.from(root.querySelectorAll(".call-controls button"), b => b.textContent);
+    expect(buttons()).toEqual(["Mute", "Camera on", "Leave"]);
+    const calls = [media.capture, media.request, sendInvite, sendAnswer, sendSignal, sendLeave];
+    const before = calls.map(fn => fn.mock.calls.length);
+    self.focus();
+    self.click();
+    expect(preview.hidden).toBe(true);
+    expect(check(self, "Show my video")).toBe(hide);
+    panel.handleState({ ...state(2, "active", 1, "video"), pending: [{ sessionId: "three", name: "李明" }] });
+    expect(document.activeElement).toBe(self);
+    expect(by(".call-pending").textContent).toContain("李明");
+    expand.focus();
+    expand.click();
+    expect(check(expand, "Restore compact dock")).toBe(grow);
+    expect(document.activeElement).toBe(expand);
+    expect(preview.hidden).toBe(true);
+    expect(drawings.size).toBe(4);
+    expand.click();
+    self.click();
+    expect(preview.hidden).toBe(false);
+    expect(check(expand, "Expand theater mode")).toBe(grow);
+    expect(check(self, "Hide my video")).toBe(hide);
+    expect(drawings.size).toBe(4);
+    expect(buttons()).toEqual(["Mute", "Camera on", "Leave"]);
+    expect(calls.map(fn => fn.mock.calls.length)).toEqual(before);
+  });
+
+  it("counts invitations separately from attendees and retains their complete names", () => {
+    start("video");
+    const names = [
+      { sessionId: "three", name: "Rae, Morgan" },
+      { sessionId: "four", name: "M".repeat(24) },
+    ];
+    const update = (sequence: number, count: number) =>
+      panel.handleState({ ...state(sequence, "active", 1, "video"), pending: names.slice(0, count) });
+    const expand = by('[aria-label="Expand theater mode"]');
+    expand.focus();
+    update(2, 1);
+    expect(by(".call-ringing-count").textContent).toBe("Ringing 1 person…");
+    expect(by(".call-ringing-count.is-short").textContent).toBe("1 ringing");
+    update(3, 2);
+    expect(by(".call-ringing-count").textContent).toBe("Ringing 2 people…");
+    expect(by(".call-ringing-count.is-short").textContent).toBe("2 ringing");
+    expect(by(".call-pending").textContent).toBe("Ringing Rae, Morgan, " + names[1].name + "…");
+    expect(by(".call-panel-title").textContent).toBe("Video call · 2 people");
+    update(4, 0);
+    expect(by(".call-pending").hidden).toBe(true);
+    expect(by(".call-ringing-count").textContent).toBe("");
+    expect(by(".call-ringing-count.is-short").textContent).toBe("");
+    expect(document.activeElement).toBe(expand);
+    expect(sendInvite).toHaveBeenCalledOnce();
+    expect(sendLeave).not.toHaveBeenCalled();
+    expect(sendAnswer).not.toHaveBeenCalled();
+  });
+
+  it("leaves a one-person outgoing call on its existing Calling and Cancel path", () => {
+    panel.invite("peer", "video", panel.snapshot());
+    const waiting = state(1, "active", 1, "video");
+    panel.handleState({ ...waiting, participants: waiting.participants.slice(0, 1),
+      pending: [{ sessionId: "peer", name: "Robin" }] });
+    expect(by(".call-panel-title").textContent).toBe("Calling Robin…");
+    expect(by(".call-ringing-count").textContent).toBe("");
+    expect(by(".call-ringing-count.is-short").textContent).toBe("");
+    expect(by(".call-btn-hangup").textContent).toBe("Cancel");
+  });
+
+  it("anchors a single remote caption to the dock grid and reserves only a visible preview", () => {
+    // jsdom verifies which tile owns positioning. Native checks cover the crop.
+    const style = root.appendChild(document.createElement("style"));
+    const layout = "src/ui/call-layout.css";
+    style.textContent = readFileSync(existsSync(layout) ? layout : `client/${layout}`, "utf8");
+    start("video");
+    const remote = by(".call-tile:not(.call-tile-self)");
+    const caption = by(".call-tile:not(.call-tile-self) .call-tile-name");
+    expect(caption.textContent).toBe("Robin");
+    expect(getComputedStyle(remote).position).toBe("static");
+    expect(getComputedStyle(by(".call-tile-self")).position).not.toBe("static");
+    expect(getComputedStyle(caption).maxWidth).toBe("calc(100% - 132px)");
+    by('[aria-label="Hide my video"]').click();
+    expect(getComputedStyle(caption).maxWidth).not.toBe("calc(100% - 132px)");
+    by('[aria-label="Expand theater mode"]').click();
+    expect(getComputedStyle(remote).position).not.toBe("static");
+    by('[aria-label="Restore compact dock"]').click();
+    expect(getComputedStyle(remote).position).toBe("static");
+    expect(by(".call-tile:not(.call-tile-self) .call-tile-name")).toBe(caption);
+    const call = state(2, "active", 1, "video");
+    panel.handleState({ ...call, participants: [...call.participants, { sessionId: "p3", membership: "m3", name: "Lee" }] });
+    expect(getComputedStyle(remote).position).not.toBe("static");
+  });
+
+  it("retries only local playback and retires it on a new membership in the same session", async () => {
+    start();
+    await settle();
+    const old = FakePeerConnection.instances[0];
+    const track = old.ontrack!;
+    const receive = () => track.call(old as unknown as RTCPeerConnection, { track: new FakeTrack() } as unknown as RTCTrackEvent);
+    const attempt = delayed<void>();
+    const play = vi.mocked(HTMLMediaElement.prototype.play);
+    play.mockRejectedValueOnce(new DOMException("Playback unavailable", "NotAllowedError"))
+      .mockReturnValueOnce(attempt.promise);
+    const calls = [media.capture, media.request, sendInvite, sendAnswer, sendSignal, sendLeave];
+    const counts = calls.map(fn => fn.mock.calls.length);
+    receive();
+    await settle();
+    const retry = by(".call-playback-retry");
+    expect(retry.getAttribute("aria-label")).toBe("Retry playback for Robin");
+    retry.focus();
+    retry.click();
+    receive(); // A track update on this exact stream is not another attempt.
+    expect(play).toHaveBeenCalledTimes(2);
+    expect(calls.map(fn => fn.mock.calls.length)).toEqual(counts);
+    const replacement = state(2, "active");
+    replacement.participants[1].membership = "replacement";
+    panel.handleState(replacement);
+    expect(retry.isConnected).toBe(false);
+    expect(document.activeElement).toBe(by(".call-root"));
+    expect(old.close).toHaveBeenCalledOnce();
+    attempt.reject(new Error("old peer"));
+    receive();
+    await settle();
+    expect(play).toHaveBeenCalledTimes(2);
+    expect(by(".call-playback-retry")).toBeNull();
+    expect(media.capture).toHaveBeenCalledOnce();
+    expect(sendLeave).not.toHaveBeenCalled();
   });
 
   it("keeps the exact Accept button and focus through unrelated additions, revisions and withdrawals", () => {
@@ -425,7 +603,7 @@ describe("explicit call controls", () => {
     await settle();
     expect(media.capture).toHaveBeenCalledTimes(2);
     expect(media.capture).toHaveBeenLastCalledWith(expect.objectContaining({ video: false }));
-    expect(by(".call-btn-mic").textContent).toContain("Unmute");
+    expect(by(".call-btn-mic").textContent).toBe("Unmute");
     expect(sendLeave).not.toHaveBeenCalled();
   });
 
@@ -592,6 +770,71 @@ describe("explicit call controls", () => {
     } finally { profile.destroy(); }
   });
 
+  it("keeps a live dock and invitation usable through a pending game leave and its acknowledgement", async () => {
+    start("video");
+    await settle();
+    const modal = panel.gameForeground;
+    // Only emulate the dialog API. Native tab order and hit testing run in the browser.
+    modal.showModal = () => {
+      modal.open = true;
+      by(".game-leave-btn").focus();
+    };
+    modal.close = () => { modal.open = false; };
+    const gameLeave = vi.fn(), input = vi.fn();
+    const overlay = mountGameOverlay(root, new Store("self"), {
+      gameForeground: modal, onLeaveGame: gameLeave, onGameInput: input,
+    } as unknown as HudCallbacks);
+    const mic = by(".call-btn-mic"), camera = by(".call-btn-cam"), leave = by(".call-btn-hangup");
+    const preview = root.querySelector(".call-tile-self video");
+    const capture = media.capture.mock.calls.length;
+    const cancel = () => modal.dispatchEvent(new Event("cancel", { cancelable: true }));
+    try {
+      const player1 = { sessionId: "self", name: "You", avatarId: "ruby" };
+      const player2 = { sessionId: "peer", name: "Robin", avatarId: "sapphire" };
+      const game = { id: "table", type: "tic-tac-toe", player1, player2,
+        score1: 0, score2: 0, winnerSessionId: null } as const;
+      overlay.render({ ...game, status: "waiting", player2: null, state: null, turnId: 1 });
+      expect(modal.open).toBe(true);
+      expect(modal.contains(mic)).toBe(true);
+      expect(modal.contains(preview)).toBe(true);
+      expect(media.capture).toHaveBeenCalledTimes(capture);
+      panel.handleRing(ring(2));
+      const stay = by(".call-btn-reject"), change = by(".call-btn-switch");
+      expect(modal.contains(change)).toBe(true);
+      expect(document.activeElement).toBe(by(".game-leave-btn"));
+      overlay.render({ ...game, status: "playing", turnId: 2, state: { board: Array(9).fill(""), turn: "self" } });
+      mic.focus();
+      expect(cancel()).toBe(false);
+      expect(gameLeave).not.toHaveBeenCalled();
+      mic.click();
+      expect(mic.textContent).toBe("Unmute");
+      by(".game-leave-btn").click();
+      expect(gameLeave.mock.calls).toEqual([["table"]]);
+      expect(by(".game-leave-btn").getAttribute("aria-disabled")).toBe("true");
+      expect(modal.open).toBe(true);
+      expect(document.activeElement).toBe(mic);
+      stay.focus();
+      stay.click();
+      expect(sendAnswer).toHaveBeenCalledOnce();
+      expect(sendAnswer).toHaveBeenCalledWith(expect.objectContaining({ answer: "reject", callId: "incoming" }));
+      expect(gameLeave).toHaveBeenCalledOnce();
+      expect(input).not.toHaveBeenCalled();
+      expect(sendLeave).not.toHaveBeenCalled();
+      expect(by(".call-btn-cam")).toBe(camera);
+      expect(by(".call-btn-hangup")).toBe(leave);
+      expect(root.querySelector(".call-tile-self video")).toBe(preview);
+      camera.focus();
+      overlay.destroy();
+      expect(modal.open).toBe(false);
+      expect(document.activeElement).toBe(camera);
+      expect(by(".call-btn-mic")).toBe(mic);
+      expect(modal.getAttribute("role")).toBe("none");
+      expect(panel.snapshot().current?.callId).toBe("live");
+    } finally {
+      overlay.destroy();
+    }
+  });
+
   it("retains the real controls and tiles across roster and media updates for one admitted seat", async () => {
     start("video");
     await settle();
@@ -611,7 +854,7 @@ describe("explicit call controls", () => {
     const attempts = media.capture.mock.calls.length;
     mic.click();
     expect(by(".call-btn-mic")).toBe(mic);
-    expect(mic.textContent).toContain("Unmute");
+    expect(mic.textContent).toBe("Unmute");
     panel.handleState(state(3, "active", 1, "video"));
     expect(media.capture).toHaveBeenCalledTimes(attempts);
     expect(root.querySelectorAll(".call-tile:not(.call-tile-self)")).toHaveLength(1);
@@ -619,6 +862,145 @@ describe("explicit call controls", () => {
     expect(sendLeave).toHaveBeenCalledWith({ callId: "live", membership: "active" });
     expect(sendLeave).toHaveBeenCalledOnce();
     expect(root.querySelectorAll(".call-tile")).toHaveLength(0);
+  });
+
+  it.each(["answer", "separate", "expire", "refresh"])("keeps a same-name group caller distinct in Profile on %s", decision => {
+    vi.stubGlobal("CSS", { escape: (id: string) => id });
+    vi.useFakeTimers();
+    const store = new Store("self");
+    for (const id of ["caller", "other"]) {
+      store.upsertPlayer({
+        sessionId: id, name: "Morgan", department: "Design", avatarId: "ruby", presence: "AVAILABLE", source: "SYSTEM",
+      } as PlayerSnapshot);
+    }
+    const profile = mountProfileCard(panel.surface, store, {
+      onWave: vi.fn(), isNpcHidden: () => false, callSnapshot: panel.snapshot, onCall: panel.invite,
+      watchIncoming: panel.watchIncoming,
+    });
+    const unsubscribe = panel.subscribe(() => profile.render());
+    try {
+      profile.open("other");
+      const unrelated = by(".profile-call-btn");
+      unrelated.focus();
+      panel.handleRing({ ...ring(1), remainingMs: 500, participants: [
+        { sessionId: "caller", name: "Morgan" }, { sessionId: "other", name: "Morgan" },
+      ] });
+      expect(document.activeElement).toBe(unrelated);
+      expect(by(".profile-incoming").hidden).toBe(true);
+      const accept = by(".call-btn-accept");
+      profile.open("caller");
+      const separate = by(".profile-call-btn");
+      expect(separate.textContent).toBe("Start separate voice call");
+      expect(by(".call-btn-accept")).toBe(accept);
+      expect(sendAnswer).not.toHaveBeenCalled();
+      expect(sendInvite).not.toHaveBeenCalled();
+      if (decision === "refresh") {
+        // A roster refresh changes the panel's specific offer but leaves
+        // the profile's sender, kind and separate-call intent unchanged.
+        separate.focus();
+        panel.handleRing({ ...ring(2), rosterRevision: 2 });
+        expect(by(".profile-call-btn")).toBe(separate);
+        expect(document.activeElement).toBe(separate);
+        for (const key of ["Enter", " "]) {
+          const repeat = new KeyboardEvent("keydown", { key, repeat: true, bubbles: true, cancelable: true });
+          separate.dispatchEvent(repeat);
+          expect(repeat.defaultPrevented).toBe(true);
+        }
+        panel.handleRing({ ...ring(3, "incoming", "second"), kind: "audio" });
+        expect(by(".profile-incoming").textContent).toContain("Incoming voice call");
+        expect(document.activeElement).toBe(by(".profile-incoming"));
+        separate.click();
+        expect(sendInvite).not.toHaveBeenCalled();
+        expect(sendAnswer).not.toHaveBeenCalled();
+      } else if (decision === "answer") {
+        accept.click();
+        expect(sendAnswer).toHaveBeenCalledOnce();
+        expect(sendAnswer).toHaveBeenCalledWith(expect.objectContaining({ callId: "incoming", offerId: "first", answer: "accept" }));
+        expect(sendInvite).not.toHaveBeenCalled();
+      } else if (decision === "separate") {
+        separate.click();
+        expect(sendInvite).toHaveBeenCalledOnce();
+        expect(sendInvite).toHaveBeenCalledWith(expect.objectContaining({ to: "caller", kind: "audio", intent: "start" }));
+        expect(sendAnswer).not.toHaveBeenCalled();
+      } else {
+        separate.focus();
+        vi.advanceTimersByTime(501);
+        expect(document.activeElement).toBe(by(".profile-name"));
+        expect(by(".profile-incoming").hidden).toBe(true);
+        expect(by(".profile-call-btn").textContent).toBe("Voice");
+        separate.click();
+        accept.click();
+        expect(sendInvite).not.toHaveBeenCalled();
+        expect(sendAnswer).not.toHaveBeenCalled();
+      }
+      expect(sendLeave).not.toHaveBeenCalled();
+      idle();
+    } finally {
+      unsubscribe();
+      profile.destroy();
+      vi.useRealTimers();
+    }
+  });
+
+  it("follows the mesh's exact stream and retires its video listeners when a seat is replaced", async () => {
+    media.preferences.set("pixeloffice.camera.enabled", "false");
+    start("video");
+    await settle();
+    const peer = () => by(".call-tile:not(.call-tile-self) .call-video-fallback");
+    const video = root.querySelector("video")!;
+    const old = FakePeerConnection.instances[0], track = old.ontrack!;
+    const receive = (item: FakeTrack) => track.call(old as unknown as RTCPeerConnection,
+      { track: item } as unknown as RTCTrackEvent);
+    const calls = [media.capture, media.request, sendInvite, sendAnswer, sendSignal, sendLeave];
+    const counts = calls.map(fn => fn.mock.calls.length);
+    receive(new FakeTrack());
+    expect(peer().textContent).toBe("No video");
+    const source = video.srcObject;
+    const incoming = new FakeTrack("video");
+    incoming.muted = true;
+    receive(incoming);
+    expect(peer().textContent).toBe("No video");
+    incoming.muted = false;
+    incoming.onunmute!();
+    expect(peer().textContent).toBe("Waiting for video");
+    expect(video.srcObject).toBe(source);
+    expect(HTMLMediaElement.prototype.play).toHaveBeenCalledTimes(2); // Preview and peer.
+    expect(calls.map(fn => fn.mock.calls.length)).toEqual(counts);
+    const next = state(2, "active", 1, "video");
+    next.participants[1].membership = "new-seat";
+    panel.handleState(next);
+    expect(old.close).toHaveBeenCalledOnce();
+    expect(video.srcObject).toBeNull();
+    expect(video.isConnected).toBe(false);
+    incoming.end();
+    receive(new FakeTrack());
+    expect(peer().textContent).toBe("Waiting for media");
+    expect(HTMLMediaElement.prototype.play).toHaveBeenCalledTimes(2);
+    expect(media.capture).toHaveBeenCalledOnce();
+    expect(sendLeave).not.toHaveBeenCalled();
+  });
+
+  it("keeps the preview truthful while the user cancels a delayed local camera", async () => {
+    media.preferences.set("pixeloffice.camera.enabled", "false");
+    start("video");
+    await settle();
+    const camera = by(".call-btn-cam"), label = by(".call-tile-self .call-video-fallback");
+    const gate = delayed<void>(), acquire = media.capture.getMockImplementation()!;
+    media.capture.mockImplementationOnce(async constraints => { await gate.promise; return acquire(constraints); });
+    expect(label.textContent).toBe("Camera off");
+    camera.focus();
+    camera.click();
+    expect(label.textContent).toBe("Starting camera");
+    expect(camera.textContent).toBe("Cancel video");
+    camera.click();
+    expect(label.textContent).toBe("Camera off");
+    gate.resolve();
+    await settle();
+    expect(document.activeElement).toBe(camera);
+    expect(label.textContent).toBe("Camera off");
+    expect(media.capture).toHaveBeenCalledTimes(2);
+    expect(HTMLMediaElement.prototype.play).toHaveBeenCalledOnce();
+    expect(sendLeave).not.toHaveBeenCalled();
   });
 
   it("invalidates profile actions on target changes and binds Add to the actual active kind", () => {

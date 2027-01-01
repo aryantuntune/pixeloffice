@@ -8,10 +8,13 @@
 import type {
   Direction,
   MeetingInfo,
+  MeetingUpdatedPayload,
   PlayerSnapshot,
   PresenceSource,
   PresenceState,
   SocialEvent,
+  JoinedEvent,
+  JoinedEventsPayload,
   ActiveGame,
   BuildingSummary,
   RoomCallS2C,
@@ -21,14 +24,18 @@ import type {
 } from "@pixeloffice/shared";
 import { areaNameFor, legacyMap, type DisplayFloor } from "../floor-display";
 
+export type EventCard = SocialEvent | (JoinedEvent & { leaveOnly: true });
+
 export interface UiState {
   selfId: string;
   /** Every player including self, keyed by sessionId. */
   players: Map<string, PlayerSnapshot>;
-  /** Active social events, keyed by event id. */
-  events: Map<string, SocialEvent>;
+  /** Floor offers and private Leave controls, one card per event. */
+  events: Map<string, EventCard>;
   /** The meeting the local user has been invited to (button shown), or null. */
   myMeeting: MeetingInfo | null;
+  /** Stable across display-only refreshes of the same invitation. */
+  meetingDisplayId?: string;
   /** A confirmed seat can outlive the calendar's current invitation. */
   joinedMeetingId: string | null;
   readonly joinedMeeting: boolean;
@@ -52,6 +59,23 @@ export interface UiState {
 type Listener = (state: UiState) => void;
 type GameListener = (game: ActiveGame | null) => void;
 
+/** Both links in the HUD open an external video page. An unusable replacement
+ * must also retire the old destination, including on older servers. */
+function displayMeeting(meeting: MeetingInfo | null): MeetingInfo | null {
+  if (!meeting || meeting.meetLink === undefined) return meeting;
+  const { meetLink, ...withoutLink } = meeting;
+  if (typeof meetLink !== "string") return withoutLink;
+  try {
+    const url = new URL(meetLink);
+    if (url.protocol === "https:" || url.protocol === "http:") return meeting;
+  } catch { /* Omit an invalid link. */ }
+  return withoutLink;
+}
+
+function validDate(value: number): boolean {
+  return typeof value === "number" && Number.isFinite(new Date(value).getTime());
+}
+
 export class Store {
   private state: UiState;
   private requiredRevision?: number;
@@ -71,6 +95,7 @@ export class Store {
   private readonly gameListeners = new Set<GameListener>();
   private game: ActiveGame | null = null;
   private roomSequence = 0;
+  private meetingRevision = 0;
 
   constructor(selfId: string) {
     this.state = {
@@ -172,15 +197,57 @@ export class Store {
   }
 
   removeEvent(eventId: string): void {
+    // EVENT_ENDED can also mean that this floor lost the offer. Only a
+    // private replacement or a fresh baseline can retire a leave-only card.
+    const card = this.state.events.get(eventId);
+    if (!card || "leaveOnly" in card) return;
     this.state.events.delete(eventId);
     this.emit();
   }
 
-  setMeeting(meeting: MeetingInfo | null): void {
+  private applyJoinedEvents(joined: readonly JoinedEvent[]) {
+    const { events } = this.state;
+    for (const [id, event] of events) if ("leaveOnly" in event) events.delete(id);
+    for (const { id, title } of joined) {
+      if (!events.has(id)) events.set(id, { id, title, leaveOnly: true });
+    }
+  }
+
+  setJoinedEvents({ sessionId, joinedEvents }: JoinedEventsPayload): void {
+    if (this.state.selfId !== sessionId || !this.self()) return;
+    this.applyJoinedEvents(joinedEvents);
+    this.emit();
+  }
+
+  private replaceInvitation(meeting: MeetingInfo | null, meetingDisplayId?: string): void {
+    this.state.myMeeting = displayMeeting(meeting);
+    this.state.meetingDisplayId = meeting ? meetingDisplayId : undefined;
+    this.meetingRevision = 0;
+  }
+
+  setMeeting(meeting: MeetingInfo | null, meetingDisplayId?: string): void {
     // Calendar edits for the same ID update the offer only. Leave still
     // refers to the seat the server previously confirmed.
     if (meeting?.id !== this.state.joinedMeetingId) this.state.joinedMeetingId = null;
-    this.state.myMeeting = meeting;
+    this.replaceInvitation(meeting, meetingDisplayId);
+    this.emit();
+  }
+
+  /** Apply only the visible fields of an existing offer. A recovered meeting
+   * with the same ID and room still has a different private display. */
+  refreshMeeting(update: MeetingUpdatedPayload): void {
+    const current = this.state.myMeeting;
+    if (!current || !update || !this.state.meetingDisplayId ||
+        current.id !== update.meetingId || this.state.meetingDisplayId !== update.meetingDisplayId ||
+        !Number.isSafeInteger(update.revision) || update.revision <= this.meetingRevision ||
+        typeof update.title !== "string" || !validDate(update.startTime) ||
+        !validDate(update.endTime) || update.endTime <= update.startTime) return;
+    this.meetingRevision = update.revision;
+    const { title, startTime, endTime, meetLink, audience } = update;
+    const { meetLink: oldLink, audience: oldAudience, ...meeting } = current;
+    this.state.myMeeting = displayMeeting({
+      ...meeting, title, startTime, endTime, ...(meetLink !== undefined && { meetLink }), ...(audience && { audience }),
+    });
     this.emit();
   }
 
@@ -200,7 +267,7 @@ export class Store {
   clearMeeting(meetingId: string, unconfirmed = false): boolean {
     if (this.state.myMeeting?.id !== meetingId &&
         (unconfirmed || this.state.joinedMeetingId !== meetingId)) return false;
-    this.state.myMeeting = null;
+    this.replaceInvitation(null);
     if (!unconfirmed) this.state.joinedMeetingId = null;
     this.emit();
     return true;
@@ -233,12 +300,15 @@ export class Store {
     for (const fn of this.gameListeners) fn(this.game);
   }
 
-  private replaceFloor(self: PlayerSnapshot, players: PlayerSnapshot[], events: SocialEvent[]): void {
+  private replaceFloor(
+    self: PlayerSnapshot, { players, events, joinedEvents = [] }: Pick<FloorChangedPayload, "players" | "events" | "joinedEvents">,
+  ): void {
     // Use fresh collections so readers cannot observe an old roster being emptied.
     const roster = new Map([[self.sessionId, { ...self }]]);
     for (const p of players) if (p.sessionId !== self.sessionId) roster.set(p.sessionId, { ...p });
     this.state.players = roster;
     this.state.events = new Map(events.map(e => [e.id, e]));
+    this.applyJoinedEvents(joinedEvents);
     this.clearGeometry();
   }
 
@@ -246,8 +316,8 @@ export class Store {
     this.requiredRevision = undefined;
     this.roomSequence = 0;
     this.state.roomCall = null;
-    this.replaceFloor(payload.self, payload.players, payload.events);
-    this.state.myMeeting = payload.meeting;
+    this.replaceFloor(payload.self, payload);
+    this.replaceInvitation(payload.meeting, payload.meetingDisplayId);
     this.state.joinedMeetingId = null;
     this.state.building = payload.building ?? null;
     this.state.floor = legacyMap(payload);
@@ -262,11 +332,11 @@ export class Store {
       this.requiredRevision = undefined;
       this.state.building = building;
     }
-    const { selfFloorId: floorId, x, y, dir, players, events } = payload;
+    const { selfFloorId: floorId, x, y, dir } = payload;
     // The server may refresh the destination room before FLOOR_CHANGED.
     // Keep only that invitation. The HUD waits for accepted geometry to show it.
     if (this.state.roomCall?.floorId !== floorId) this.state.roomCall = null;
-    this.replaceFloor({ ...self, floorId, x, y, dir }, players, events);
+    this.replaceFloor({ ...self, floorId, x, y, dir }, payload);
     this.emit();
   }
 

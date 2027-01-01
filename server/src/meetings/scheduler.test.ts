@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { MeetingInfo } from "@pixeloffice/shared";
+import { AdminPanel } from "../../../client/src/admin-session";
 import { MockCalendarAdapter } from "../integrations/calendar/mock-calendar.adapter";
 import type { GoogleCreateMeetingInput } from "../integrations/calendar/google-calendar.adapter";
 import { MeetingRequestError, OfficeMeetingScheduler, recipients } from "./scheduler";
@@ -8,8 +9,8 @@ const now = 1_000_000;
 const organizer = { sub: "me", email: "Me@example.invalid" };
 const selected = { title: "Sync", recipientMode: "selected", participantIds: ["person"] };
 
-function setup() {
-  const office = new MockCalendarAdapter();
+function setup(clock?: () => number) {
+  const office = new MockCalendarAdapter(clock);
   const create = vi.spyOn(office, "createMeeting");
   const google = vi.fn(async (input: Omit<GoogleCreateMeetingInput, "resolveAttendeeEmails"> & {
     attendeeEmails: readonly string[];
@@ -44,6 +45,67 @@ function setup() {
 }
 
 describe("meeting audience", () => {
+  it("describes only a validated office selection without changing delivery or looking up attendees", async () => {
+    const { scheduler, office, google, lookup, online } = setup();
+    const input = {
+      ...selected, participantIds: ["first", "first", "FIRST", "offline"], audience: { kind: "office-everyone" },
+    };
+    const chosen = await scheduler.schedule(input, null, now);
+    expect(chosen.meeting.participantIds).toEqual(["first", "FIRST", "offline"]);
+    expect(chosen.meeting.audience).toEqual({ kind: "office-selected", count: 3 });
+    expect(office.getCurrentMeeting("offline", now)).toBe(chosen.meeting);
+    expect(office.getCurrentMeeting("unknown", now)).toBeNull();
+    const only = await scheduler.schedule({ ...selected, participantIds: ["self", "self"] }, null, now);
+    expect(only.meeting.audience).toEqual({ kind: "office-selected", count: 1 });
+    const everyone = await scheduler.schedule({ title: "All", recipientMode: "everyone" }, null, now);
+    expect(everyone.meeting.audience).toEqual({ kind: "office-everyone" });
+    expect(office.getCurrentMeeting("later", now)).toBe(everyone.meeting);
+    for (const participantIds of [undefined, [], ["legacy"]]) {
+      const legacy = await scheduler.schedule({ title: "Legacy", participantIds }, null, now);
+      expect(legacy.meeting).not.toHaveProperty("audience");
+      expect(legacy.meeting.participantIds).toEqual(participantIds ?? []);
+    }
+    for (const effect of [google, lookup, online]) expect(effect).not.toHaveBeenCalled();
+  });
+
+  it("keeps the same active invitation and Meet link when the provider returns before the end", async () => {
+    let time = now;
+    const { scheduler, google, office } = setup(() => time);
+    google.mockImplementationOnce(async input => {
+      time = input.endTime - 1;
+      return { ...input, id: "external", participantIds: [], meetLink: "https://test.invalid/meeting" };
+    });
+    const result = await scheduler.schedule({ ...selected, durationMinutes: 1 }, organizer, now);
+    expect(result.meeting.id).toBe("external");
+    const local = office.getCurrentMeeting("person", time);
+    expect(local).toMatchObject({ startTime: now, endTime: time + 1, meetLink: result.meeting.meetLink });
+    expect(office.getCurrentMeeting("me", time)).toBe(local);
+    office.expire(time + 1);
+    expect(office.getCurrentMeeting("person", time)).toBeNull();
+  });
+
+  it.each(["created", "unconfirmed"] as const)(
+    "returns the original %s receipt without keeping an already-ended meeting after an external wait",
+    async status => {
+      let time = now;
+      const { scheduler, google, create, office } = setup(() => time);
+      google.mockImplementationOnce(async input => {
+        time = input.endTime;
+        if (status === "unconfirmed") throw new Error("lost response");
+        return { ...input, id: "external", participantIds: [], meetLink: "https://test.invalid/meeting" };
+      });
+      const result = await scheduler.schedule({ ...selected, durationMinutes: 1 }, organizer, now);
+      expect(google).toHaveBeenCalledOnce();
+      expect(create).toHaveBeenCalledOnce();
+      expect(result.calendar?.status).toBe(status);
+      expect(result.source).toBe(status === "created" ? "google" : "mock");
+      expect(result.meeting).toMatchObject({
+        title: "Sync", startTime: now, endTime: now + 60_000, participantIds: ["person", "me"],
+      });
+      expect(office.activeMeetings(now)).toEqual([]);
+    },
+  );
+
   it("preserves legacy semantics and exact opaque identity while deduplicating", () => {
     for (const ids of [undefined, []]) expect(recipients(ids, undefined, "me").participantIds).toEqual([]);
     const ids = ["SSO:A", "SSO:A", "sso:a", " sso:a ", "é", "__proto__"];
@@ -87,7 +149,9 @@ describe("meeting audience", () => {
     expect(result.calendar).toEqual({ status: "created", requestedAddresses: 1, omitted: 4 });
     expect(result.meeting.participantIds).toEqual(["person", "alias", "me", "unavailable", "missing", "room"]);
     for (const id of result.meeting.participantIds) {
-      expect(office.getCurrentMeeting(id, now)).toMatchObject({ title: "Sync", roomFloorId: "library" });
+      expect(office.getCurrentMeeting(id, now)).toMatchObject({
+        title: "Sync", roomFloorId: "library", audience: { kind: "office-selected", count: 6 },
+      });
     }
     expect(office.getCurrentMeeting("stranger", now)).toBeNull();
   });
@@ -98,6 +162,7 @@ describe("meeting audience", () => {
     expect(choose).toHaveBeenCalledWith(undefined, undefined, 0);
     expect(result.meeting.participantIds).toEqual([]);
     expect(office.getCurrentMeeting("arrives-later", now)?.title).toBe("Sync");
+    expect(office.getCurrentMeeting("arrives-later", now)?.audience).toEqual({ kind: "office-everyone" });
     expect(lookup.mock.calls).toEqual([[["me", "person", "unavailable"]]]);
     expect(google.mock.calls[0][0].attendeeEmails).toEqual(["person@example.invalid"]);
     expect(result.calendar).toEqual({ status: "created", requestedAddresses: 1, omitted: 1 });
@@ -151,6 +216,40 @@ describe("meeting audience", () => {
     expect(create).toHaveBeenCalledOnce();
     expect(office.getCurrentMeeting("me", now)).not.toBeNull();
     expect(office.getCurrentMeeting("somebody-else", now)).toBeNull();
+  });
+
+  it("does not replay a write after the panel times out and the provider and office commit later", async () => {
+    vi.useFakeTimers();
+    try {
+      const { scheduler, create, office, google } = setup();
+      const draft = { ...selected, participantIds: ["me", "person"] };
+      let release!: () => void;
+      google.mockImplementationOnce(input => new Promise(resolve => {
+        release = () => resolve({
+          id: "external", title: input.title, startTime: input.startTime, endTime: input.endTime,
+          roomName: input.roomName, roomFloorId: input.roomFloorId, participantIds: ["me"],
+        });
+      }));
+      const send = vi.fn<typeof fetch>(async (_url, options) => {
+        const result = await scheduler.schedule(JSON.parse(String(options?.body)), organizer, now);
+        return Response.json(result, { status: 201 });
+      });
+      const panel = new AdminPanel({ base: "", token: null, isCurrent: () => true }, send);
+      const request = panel.write("/api/meetings", draft);
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(await request).toMatchObject({ ok: false, uncertain: true });
+      expect(send.mock.calls[0][1]?.signal?.aborted).toBe(true);
+      expect(google).toHaveBeenCalledOnce();
+      expect(create).not.toHaveBeenCalled();
+      release();
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(create).toHaveBeenCalledOnce();
+      expect(office.getCurrentMeeting("person", now)?.title).toBe(draft.title);
+      expect(office.getCurrentMeeting("stranger", now)).toBeNull();
+      expect(await panel.write("/api/meetings", draft)).toBeUndefined();
+      expect(send).toHaveBeenCalledOnce();
+      expect(google).toHaveBeenCalledOnce();
+    } finally { vi.useRealTimers(); }
   });
 
   it("requires no provider for development and keeps named invitations narrow", async () => {

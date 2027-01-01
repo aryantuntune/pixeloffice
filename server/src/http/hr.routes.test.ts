@@ -6,12 +6,14 @@
 // zero-config dev path still resolves identity from a live sessionId.
 // ---------------------------------------------------------------------------
 
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import express from "express";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { createHrRouter, type SessionUser } from "./hr.routes";
 import { AttendanceService } from "../integrations/hr/attendance.service";
+import { GreytHrEssAttendanceAdapter } from "../integrations/hr/greythr-ess-attendance.adapter";
+import { InMemoryGreytHrSessionStore } from "../auth/greythr/greythr-session.store";
 import { MockGreytHrAdapter } from "../integrations/hr/mock-greythr.adapter";
 import type { AttendanceResult, HrAdapter } from "../integrations/hr/hr-adapter";
 import { JwtService } from "../auth/jwt.service";
@@ -323,6 +325,56 @@ describe("HR routes — greythrConnected signal", () => {
     }
     const body = await statusBody(new Live(true), greytHrUser);
     expect(body).toMatchObject({ statusConfirmed: true, status: "CHECKED_IN", lastCheckInMs: 123 });
+  });
+
+  it("publishes only the times in the current confirmed provider snapshot", async () => {
+    const { userId } = greytHrUser;
+    const hrOwner = { userId, loginId: "fixture", tenant: "example", expiresAt: Date.now() + 60_000 };
+    const sessions = new InMemoryGreytHrSessionStore();
+    expect(sessions.installLogin(hrOwner, sessions.reserveLogin()!, "fixture")).toBe(true);
+    const fetchFn = vi.fn<typeof fetch>();
+    const hr = new GreytHrEssAttendanceAdapter({ baseUrl: "https://hr.example", sessions, fetchFn });
+    const attendance = new AttendanceService(hr);
+    const onChange = vi.fn();
+    attendance.on("attendance", onChange);
+    const app = makeApp({ attendance, hr, resolveSession: () => ({ ...greytHrUser, hrOwner }) });
+    const running = await boot(app);
+    server = running.server;
+    async function read(data: unknown) {
+      fetchFn.mockResolvedValueOnce(Response.json({ success: true, data }));
+      const res = await fetch(`${running.base}/api/hr/status?sessionId=s`);
+      expect(res.status).toBe(200);
+      return res.json();
+    }
+
+    const confirmed = { userId, greythrConnected: true, statusConfirmed: true, lastActionAtMs: null };
+    const first = "2026-04-08T09:00:00Z", last = "2026-04-08T17:00:00Z";
+    const previous = { ...confirmed, status: "CHECKED_OUT", lastCheckInMs: Date.parse(first), lastCheckOutMs: Date.parse(last) };
+    expect(await read({ signedIn: false, firstInTime: first, lastOutTime: last })).toEqual(previous);
+    // An invalid status envelope is an unconfirmed fallback, not a new shift.
+    expect(await read({ signedIn: "no" })).toEqual({ ...previous, statusConfirmed: false });
+    expect(await read({ signedIn: false, firstInTime: null, lastOutTime: null }))
+      .toEqual({ ...confirmed, status: "NOT_CHECKED_IN" });
+    expect(attendance.getState(userId)).toMatchObject({ lastCheckInMs: null, lastCheckOutMs: null });
+
+    const start = "2026-04-09T22:00:00+05:30", end = "2026-04-10T06:00:00+05:30";
+    const shift = { signedIn: false, firstInTime: start, lastOutTime: end };
+    expect(await read(shift)).toEqual({
+      ...confirmed, status: "CHECKED_OUT", lastCheckInMs: Date.parse(start), lastCheckOutMs: Date.parse(end),
+    });
+    expect(await read({ ...shift, signedIn: true, lastOutTime: null }))
+      .toEqual({ ...confirmed, status: "CHECKED_IN", lastCheckInMs: Date.parse(start) });
+    expect(await read({ ...shift, firstInTime: null }))
+      .toEqual({ ...confirmed, status: "CHECKED_OUT", lastCheckOutMs: Date.parse(end) });
+    expect(await read(shift)).toMatchObject({ lastCheckInMs: Date.parse(start), lastCheckOutMs: Date.parse(end) });
+    expect(await read({ signedIn: false, firstInTime: "invalid", lastOutTime: "06:00" }))
+      .toEqual({ ...confirmed, status: "CHECKED_OUT" });
+    expect(fetchFn).toHaveBeenCalledTimes(8);
+    for (const [url, init] of fetchFn.mock.calls) {
+      expect(url).toBe("https://hr.example/api/attendance/status");
+      expect(init?.method).toBe("GET");
+    }
+    expect(onChange).not.toHaveBeenCalled();
   });
 
   it("reports greythrConnected:true for a connected greytHR user", async () => {

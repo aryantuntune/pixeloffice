@@ -1,7 +1,11 @@
 import { boundedCallRect, compactCallSpace, fitCallCard } from "../call-placement";
-import { intersectRect, rectHeight, rectWidth, type PlayRect } from "../office-viewport";
+import { intersectRect, rectHeight, rectWidth, safePlayRect, type PlayRect } from "../office-viewport";
 import { visualRect } from "./compact-viewport";
+import { fitSelfPreview } from "./call-preview";
+import { fitRinging } from "./call-ringing";
+import { stationHintLayout } from "./station-hint";
 import "./call-layout.css";
+import "./game-foreground.css";
 
 /** A session owns one placement surface. All children keep their media, focus
  * and event handlers when the usable viewport needs a stacked layout. */
@@ -12,12 +16,21 @@ export function mountCallLayout(hud: HTMLElement, dock: HTMLElement, inbox: HTML
   dock.setAttribute("aria-label", "Call controls");
   dock.tabIndex = -1;
   surface.append(dock, inbox);
-  hud.appendChild(surface);
+  // Mount the real call controls once. Opening the foreground must never
+  // detach a playing video, replace a button or move a pending invitation.
+  const foreground = document.createElement("dialog");
+  foreground.className = "game-foreground";
+  foreground.setAttribute("role", "none");
+  foreground.style.display = "contents";
+  foreground.append(surface);
+  hud.append(foreground);
+  const hint = stationHintLayout(hud);
   let profile: HTMLElement | null = null;
   let position: { left: number; top: number } | undefined;
   let gesture: { id: number; move(event: PointerEvent): void } | undefined;
   let frame = 0;
   let destroyed = false;
+  let measuredParts: Element[] = [];
 
   function place(el: HTMLElement, rect: PlayRect, bounds: PlayRect) {
     el.style.setProperty("--panel-x", rect.left - bounds.left + "px");
@@ -38,19 +51,35 @@ export function mountCallLayout(hud: HTMLElement, dock: HTMLElement, inbox: HTML
 
   function measure() {
     frame = 0;
-    // Measuring at natural size can temporarily remove both scroll ranges.
-    // Keep each reading position unless the final layout clips keyboard focus.
-    const cardTop = profile?.scrollTop, inboxTop = inbox.scrollTop;
-    arrange();
+    // The natural layout temporarily expands the retry strip and can clamp
+    // its scroll offset. Restore each pane before revealing keyboard focus.
+    const recovery = dock.querySelector<HTMLElement>(".call-playbacks");
+    const cardTop = profile?.scrollTop, inboxTop = inbox.scrollTop, recoveryTop = recovery?.scrollTop;
+    arrange(recovery);
     if (profile && cardTop) profile.scrollTop = cardTop;
     if (inboxTop) inbox.scrollTop = inboxTop;
+    fitRinging(dock);
+    if (recoveryTop && recovery && dock.contains(recovery)) recovery.scrollTop = recoveryTop;
     revealFocus();
+    fitSelfPreview(dock);
+    // Text and controls can resize without resizing the dock. Keep observing
+    // the same caption as it moves and the full names while tucked away.
+    const parts = Array.from(dock.querySelectorAll(
+      ".call-panel:has(.call-ringing-count:not(:empty)) " +
+      ":is(.call-panel-header-left, .call-panel-title, .call-pending, .call-ringing-count, .call-controls), " +
+      ".call-panel-title > span, .call-panel-header-actions, .call-panel-header > .call-tile-name, " +
+      ".call-tiles.is-1on1, .call-tile-self .call-tile-name",
+    ));
+    for (const el of measuredParts) if (!parts.includes(el)) observer?.unobserve(el);
+    for (const el of parts) if (!measuredParts.includes(el)) observer?.observe(el);
+    measuredParts = parts;
+    hint.fit(dock, inbox, surface.classList.contains("profile-open"));
   }
 
   function revealFocus() {
     const target = document.activeElement;
     if (!(target instanceof HTMLElement) || !hud.contains(target) || !target.matches(":focus-visible")) return;
-    const pane = surface.contains(target) ? target.closest<HTMLElement>(".profile-card, .call-invitations") :
+    const pane = surface.contains(target) ? target.closest<HTMLElement>(".profile-card, .call-invitations, .call-playbacks") :
       hud.style.getPropertyValue("--call-team-height") && target.closest<HTMLElement>(".hud-sidebar");
     if (!pane || target === pane) return;
     const view = pane.getBoundingClientRect(), item = target.getBoundingClientRect();
@@ -63,13 +92,33 @@ export function mountCallLayout(hud: HTMLElement, dock: HTMLElement, inbox: HTML
     else if (item.bottom > view.bottom - pad) pane.scrollTop += item.bottom - view.bottom + pad;
   }
 
-  function arrange() {
+  function arrange(recovery: HTMLElement | null) {
     const active = !!dock.firstElementChild;
     const incoming = !!inbox.querySelector(":scope > :not(.call-choice-status), .call-choice-status:focus-visible");
     const opened = surface.classList.contains("profile-open");
+    if (foreground.open) {
+      // The game owns the viewport. Its reserved rail replaces free dragging
+      // and HUD avoidance until the game retires, including during Leave.
+      limitTeam();
+      cancelGesture();
+      surface.classList.remove("with-team", "narrow-strip", "is-obscured", "split-choices");
+      surface.classList.add("is-stacked");
+      const view = visualRect();
+      foreground.style.setProperty("--game-x", view.left + "px");
+      foreground.style.setProperty("--game-y", view.top + "px");
+      foreground.style.setProperty("--game-width", rectWidth(view) + "px");
+      foreground.style.setProperty("--game-height", rectHeight(view) + "px");
+      const tight = rectWidth(view) < 1060 || rectHeight(view) < 560;
+      if (tight && dock.contains(document.activeElement) && document.activeElement?.closest(".call-panel-header")) {
+        dock.focus({ preventScroll: true });
+      }
+      surface.classList.toggle("controls-only", tight);
+      surface.classList.toggle("playback-strip", tight && !!recovery?.querySelector("button"));
+      return;
+    }
     if (!active && !incoming && !opened) {
       limitTeam();
-      surface.classList.remove("with-team", "controls-only", "narrow-strip", "is-stacked", "is-obscured", "split-choices");
+      surface.classList.remove("with-team", "controls-only", "narrow-strip", "is-stacked", "is-obscured", "split-choices", "playback-strip");
       return;
     }
     if (opened && !profile) {
@@ -85,20 +134,28 @@ export function mountCallLayout(hud: HTMLElement, dock: HTMLElement, inbox: HTML
     style.setProperty("--call-y", view.top + "px");
     style.setProperty("--call-width", rectWidth(view) + "px");
     style.setProperty("--call-height", rectHeight(view) + "px");
-    const compact = !opened && hud.classList.contains("compact-office") && !hud.classList.contains("hud-hidden");
+    const walk = opened ? undefined : visible(".walk-pad");
+    const hidden = hud.classList.contains("hud-hidden");
+    const compact = !opened && hud.classList.contains("compact-office") && (!hidden || !!walk);
     const drawer = compact ? visible(".hud-sidebar:not(.collapsed)") : undefined;
     surface.classList.toggle("with-team", !!drawer);
-    surface.classList.remove("is-stacked", "controls-only");
+    surface.classList.remove("is-stacked", "controls-only", "playback-strip");
     const bounds = surface.getBoundingClientRect();
     surface.classList.toggle("is-obscured", !bounds.width || !bounds.height);
     if (!bounds.width || !bounds.height) return limitTeam();
-    surface.classList.toggle("split-choices", opened && incoming && active && bounds.width >= 590);
+    // A caller's profile has an explanation and two separate-call actions.
+    // On short screens, keep those choices beside the original invitation.
+    surface.classList.toggle("split-choices", opened && incoming && bounds.width >= 590 &&
+      (active || !!profile?.querySelector(".profile-incoming:not([hidden])")));
 
     // Only the rendered limits change, never the user's saved drag or width.
     const room = compact ? compactCallSpace(bounds, {
-      toggle: visible(".hud-sidebar-toggle"), drawer, chat: visible(".hud-chat"),
-      map: visible(".minimap"), mapButton: visible(".minimap-toggle"), cards: visible("#hud-bl-stack"),
-    }, active, incoming) : { area: bounds, teamHeight: undefined, offerArea: undefined };
+      toggle: visible(hidden ? ".hud-toggle-btn" : ".hud-sidebar-toggle"), drawer, chat: visible(".hud-chat"),
+      map: visible(".minimap"), mapButton: visible(".minimap-toggle"), cards: visible("#hud-bl-stack"), walk,
+    }, active, incoming) : {
+      area: walk ? safePlayRect(bounds, [walk], { width: 320, height: 144 }) ?? bounds : bounds,
+      teamHeight: undefined, offerArea: undefined,
+    };
     limitTeam(room.teamHeight);
     const area = room.area;
     const offerArea = room.offerArea ?? area;
@@ -109,17 +166,28 @@ export function mountCallLayout(hud: HTMLElement, dock: HTMLElement, inbox: HTML
     inbox.style.setProperty("--offer-width", rectWidth(offerArea) + "px");
     dock.style.setProperty("--dock-height", limit + "px");
     inbox.style.setProperty("--inbox-height", Math.max(0, rectHeight(offerArea)) + "px");
+    const retries = recovery?.querySelectorAll("button").length ?? 0;
     if (compact && active) {
       // On short screens the same mic/camera/Leave controls can sit below
       // a separately scrollable inbox without hiding the Team button.
       const reserve = incoming ? inbox.getBoundingClientRect().height + 4 : 0;
-      if (drawer || narrow || limit < 136 || (reserve && dock.getBoundingClientRect().height + reserve > limit)) {
+      // A second rejection can arrive while the browser still measures
+      // the previous row. Reserve at least one complete 54px row, or the
+      // list's 120px scroll cap for multiple peers.
+      const height = retries > 1 ? 120 : retries ? Math.max(54, recovery!.offsetHeight) : 0;
+      const minimum = height ? 192 + height : 136;
+      if (drawer || narrow || limit < minimum || (reserve && dock.getBoundingClientRect().height + reserve > limit)) {
         // Focus the group before hiding a header tool. A held activation
         // must never land on the microphone, camera or Leave.
         if (dock.contains(document.activeElement) && document.activeElement?.closest(".call-panel-header")) {
           dock.focus({ preventScroll: true });
         }
         surface.classList.add("controls-only");
+        // Retain a complete incoming choice and the existing safety controls.
+        // The smallest docks have room for only one row of actions.
+        if (height && (narrow || limit < 56 + height + (incoming ? 52 : 0))) {
+          surface.classList.add("playback-strip");
+        }
         if (incoming && !room.offerArea) {
           inbox.style.setProperty("--inbox-height", Math.max(0, limit - dock.getBoundingClientRect().height - 4) + "px");
         }
@@ -128,6 +196,7 @@ export function mountCallLayout(hud: HTMLElement, dock: HTMLElement, inbox: HTML
     function stack() {
       const focused = document.activeElement;
       surface.classList.add("is-stacked");
+      if (opened && retries) surface.classList.add("playback-strip");
       // The compact strip hides the header tools. Leave keyboard focus on
       // the profile, never on an invisible toggle or a different action.
       if (opened && focused?.closest(".call-panel-header") && dock.contains(focused)) {
@@ -190,7 +259,7 @@ export function mountCallLayout(hud: HTMLElement, dock: HTMLElement, inbox: HTML
   surface.addEventListener("focusin", revealFocus, { signal });
   dock.addEventListener("pointerdown", event => {
     const target = event.target;
-    if (!(target instanceof Element) || target.closest("button") || gesture ||
+    if (!(target instanceof Element) || target.closest("button, .call-panel-header-left[tabindex]") || gesture ||
         surface.classList.contains("is-stacked") || event.button !== 0) return;
     const resize = target.closest(".call-resize-handle");
     if (!resize && !target.closest(".call-panel-header")) return;
@@ -225,12 +294,17 @@ export function mountCallLayout(hud: HTMLElement, dock: HTMLElement, inbox: HTML
   }, { signal });
   const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(schedule);
   for (const el of [surface, dock, inbox]) observer?.observe(el);
+  // Swapping a picture for its fallback can leave the dock exactly the
+  // same size. Refit its caption on visibility changes as well as resize.
+  const visibility = new MutationObserver(schedule);
+  visibility.observe(dock, { subtree: true, attributes: true, attributeFilter: ["hidden"] });
+  visibility.observe(foreground, { attributes: true, attributeFilter: ["open"] });
   const viewport = window.visualViewport;
   viewport?.addEventListener("resize", schedule, { signal });
   viewport?.addEventListener("scroll", schedule, { signal });
   window.addEventListener("resize", schedule, { signal });
   return {
-    surface, schedule, cancelGesture,
+    surface, foreground, schedule, cancelGesture,
     destroy() {
       if (destroyed) return;
       destroyed = true;
@@ -238,8 +312,10 @@ export function mountCallLayout(hud: HTMLElement, dock: HTMLElement, inbox: HTML
       cancelGesture();
       if (frame) window.cancelAnimationFrame(frame);
       observer?.disconnect();
+      visibility.disconnect();
+      hint.reset();
       limitTeam();
-      surface.remove();
+      foreground.remove();
     },
   };
 }

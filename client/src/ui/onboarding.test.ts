@@ -42,6 +42,104 @@ describe("office tour", () => {
     expect(localStorage.getItem(seen)).toBe("1");
   });
 
+  it("pauses the tour through map loading and recovery without taking the retry's focus", () => {
+    guide.destroy();
+    let ready = false;
+    guide = mountOnboarding(hud, () => ready);
+    const team = find(".hud-sidebar-toggle");
+    team.focus();
+    vi.advanceTimersByTime(900);
+    const overlay = find(".onboard-overlay");
+    expect(overlay.hidden).toBe(true);
+    expect(document.activeElement).toBe(team);
+    expect(localStorage.getItem(seen)).toBeNull();
+    ready = true;
+    guide.fit();
+    expect(overlay.hidden).toBe(false);
+    expect(overlay.dataset.step).toBe("walk");
+    guide.notifyMoved();
+    expect(overlay.dataset.step).toBe("status");
+    ready = false;
+    guide.fit();
+    expect(overlay.hidden).toBe(true);
+    const retry = document.createElement("button");
+    document.body.append(retry);
+    retry.focus();
+    ready = true;
+    guide.fit();
+    expect(overlay.hidden).toBe(false);
+    expect(overlay.dataset.step).toBe("status");
+    expect(document.activeElement).toBe(retry);
+    expect(localStorage.getItem(seen)).toBeNull();
+    retry.remove();
+  });
+
+  function closedSettings() {
+    const popup = hud.appendChild(document.createElement("div"));
+    const launch = popup.appendChild(document.createElement("button"));
+    launch.focus();
+    popup.hidden = true;
+    return launch;
+  }
+
+  it.each(["launcher", "body"])("moves only displaced %s focus to the neutral reading position", from => {
+    const launcher = closedSettings();
+    if (from === "body") launcher.blur();
+    guide.start(launcher);
+    const card = find(".onboard-callout");
+    expect(document.activeElement).toBe(card);
+    expect(card.getAttribute("aria-label")).toBe("Office tour");
+    expect(card.tabIndex).toBe(-1);
+    expect(card.scrollTop).toBe(0);
+    const held = new KeyboardEvent("keydown", { key: "Enter", repeat: true, bubbles: true, cancelable: true });
+    expect(card.dispatchEvent(held)).toBe(false);
+    vi.advanceTimersByTime(650);
+    expect(find(".onboard-overlay").dataset.step).toBe("walk");
+    expect(localStorage.getItem(seen)).toBeNull();
+  });
+
+  it("leaves ordinary focus alone on first join and a replay superseded by another control", () => {
+    const team = find(".hud-sidebar-toggle");
+    team.focus();
+    vi.advanceTimersByTime(600);
+    expect(document.activeElement).toBe(team);
+    const launcher = closedSettings();
+    team.focus();
+    guide.start(launcher);
+    expect(document.activeElement).toBe(team);
+    guide.fit();
+    expect(document.activeElement).toBe(team);
+  });
+
+  it.each(["Settings", "Show HUD"])("uses %s when a replay cannot fit and respects later focus", fallback => {
+    const gear = hud.appendChild(document.createElement("button"));
+    const eye = hud.appendChild(document.createElement("button"));
+    gear.className = "settings-trigger";
+    eye.className = "settings-trigger hud-toggle-btn";
+    box(gear, 100, 18, 44, 44);
+    box(eye, 50, 18, 44, 44);
+    gear.hidden = fallback === "Show HUD";
+    box(find(".toast-stack"), 30, 10, 390, 844);
+    guide.start(closedSettings());
+    expect(find(".onboard-overlay").hidden).toBe(true);
+    expect(document.activeElement).toBe(gear.hidden ? eye : gear);
+    const team = find(".hud-sidebar-toggle");
+    team.focus();
+    box(find(".toast-stack"), 0, 0, 0, 0);
+    guide.fit();
+    expect(find(".onboard-overlay").hidden).toBe(false);
+    expect(document.activeElement).toBe(team);
+    expect(localStorage.getItem(seen)).toBeNull();
+  });
+
+  it("does not transfer ownership from an old or detached launcher", () => {
+    const launcher = closedSettings();
+    launcher.remove();
+    guide.start(launcher);
+    expect(document.activeElement).toBe(document.body);
+    expect(find(".onboard-overlay").hidden).toBe(false);
+  });
+
   it("uses the available rectangle below changing notices, without clicks or opening Team", () => {
     const team = find(".hud-sidebar-toggle");
     const change = vi.fn();

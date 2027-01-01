@@ -4,15 +4,18 @@
 // look-up tables consumed by the texture generator and the scene.
 // ---------------------------------------------------------------------------
 
-import type { AvatarId, Department } from "@pixeloffice/shared";
+import type { Department } from "@pixeloffice/shared";
 import { TILE } from "@pixeloffice/shared";
 
 export { TILE };
 
 // Phaser indexes keyboard events by keyCode, independent of the active layout.
-// Its createCursorKeys() handles 37–40. Share the remaining bindings with the HUD.
+// Keep the scene and HUD on the same set of walking keys.
+export const ARROW_KEYS = { left: 37, up: 38, right: 39, down: 40 } as const;
 export const WALK_KEYS = { up: 87, left: 65, down: 83, right: 68 } as const; // W A S D
-export const WALK_KEY_CODES: ReadonlySet<number> = new Set([37, 38, 39, 40, ...Object.values(WALK_KEYS)]);
+export const WALK_KEY_CODES: ReadonlySet<number> = new Set([
+  ...Object.values(ARROW_KEYS), ...Object.values(WALK_KEYS),
+]);
 
 // --- Timing -----------------------------------------------------------------
 
@@ -54,133 +57,6 @@ export const DEPTH_OVERLAY = 100000;
 
 // Match the HUD parchment where a small floor or an edge pan ends.
 export const BG_COLOR_NUM = 0xf7f2e7;
-
-// --- Avatar palettes --------------------------------------------------------
-// GBA-style 4-tone-ish palette per avatar id. Drawing code is data-driven:
-// one routine reads this table, never six copies.
-
-/** Distinct hair silhouette per avatar so the cast reads apart at a glance. */
-export type HairStyle = "spiky" | "bob" | "curly" | "cap" | "long" | "buzz";
-
-export interface AvatarPalette {
-  /** Main shirt / hair accent colour. */
-  shirt: string;
-  /** Lighter shade of the shirt for top-lit highlight. */
-  shirtLight: string;
-  /** Darker shade of the shirt for shading. */
-  shirtDark: string;
-  /** Hair colour. */
-  hair: string;
-  /** Hair highlight (top sheen). */
-  hairLight: string;
-  /** Trousers colour. */
-  pants: string;
-  /** Darker trousers shade. */
-  pantsDark: string;
-  /** Shoe colour. */
-  shoes: string;
-  /** Skin tone. */
-  skin: string;
-  /** Darker skin tone for shading (nose/jaw). */
-  skinDark: string;
-  /** Outline colour (near-black). */
-  outline: string;
-  /** Hair silhouette shape for this avatar. */
-  hairStyle: HairStyle;
-}
-
-const SKIN = "#e8b58c";
-const SKIN_DARK = "#cf9468";
-const SKIN_ALT = "#d49a6a";
-const SKIN_ALT_DARK = "#b87c4f";
-const OUTLINE = "#1a1a22";
-
-export const AVATAR_PALETTES: Record<AvatarId, AvatarPalette> = {
-  ruby: {
-    shirt: "#d8324b",
-    shirtLight: "#ef5870",
-    shirtDark: "#9c1f33",
-    hair: "#3a2a26",
-    hairLight: "#523a32",
-    pants: "#36405a",
-    pantsDark: "#272f44",
-    shoes: "#22262e",
-    skin: SKIN,
-    skinDark: SKIN_DARK,
-    outline: OUTLINE,
-    hairStyle: "spiky",
-  },
-  sapphire: {
-    shirt: "#2f6fd0",
-    shirtLight: "#5b93ec",
-    shirtDark: "#1e4a93",
-    hair: "#231f2e",
-    hairLight: "#383145",
-    pants: "#2b3346",
-    pantsDark: "#1d2433",
-    shoes: "#22262e",
-    skin: SKIN,
-    skinDark: SKIN_DARK,
-    outline: OUTLINE,
-    hairStyle: "bob",
-  },
-  emerald: {
-    shirt: "#2faa5e",
-    shirtLight: "#52c97f",
-    shirtDark: "#1c7741",
-    hair: "#2c2420",
-    hairLight: "#443730",
-    pants: "#384055",
-    pantsDark: "#28303f",
-    shoes: "#22262e",
-    skin: SKIN_ALT,
-    skinDark: SKIN_ALT_DARK,
-    outline: OUTLINE,
-    hairStyle: "curly",
-  },
-  amber: {
-    shirt: "#e08a2a",
-    shirtLight: "#f5a948",
-    shirtDark: "#a85f17",
-    hair: "#4a3220",
-    hairLight: "#67492f",
-    pants: "#3a3548",
-    pantsDark: "#2a2636",
-    shoes: "#22262e",
-    skin: SKIN,
-    skinDark: SKIN_DARK,
-    outline: OUTLINE,
-    hairStyle: "cap",
-  },
-  violet: {
-    shirt: "#8a52d8",
-    shirtLight: "#a877ee",
-    shirtDark: "#5f339c",
-    hair: "#2a2230",
-    hairLight: "#403448",
-    pants: "#33304a",
-    pantsDark: "#242238",
-    shoes: "#22262e",
-    skin: SKIN_ALT,
-    skinDark: SKIN_ALT_DARK,
-    outline: OUTLINE,
-    hairStyle: "long",
-  },
-  slate: {
-    shirt: "#73808f",
-    shirtLight: "#94a1af",
-    shirtDark: "#4d5764",
-    hair: "#2a2e34",
-    hairLight: "#3f454d",
-    pants: "#363b44",
-    pantsDark: "#262a31",
-    shoes: "#22262e",
-    skin: SKIN,
-    skinDark: SKIN_DARK,
-    outline: OUTLINE,
-    hairStyle: "buzz",
-  },
-};
 
 // --- Floor / department palettes -------------------------------------------
 // Each area type maps to a base floor + a carpet tint per department.

@@ -4,11 +4,12 @@ import type { ProviderChoice, SignInMethods, SignInSource } from "./sign-in-sour
 import type { LoginReturn, TabSession } from "./tab-session";
 
 export type JoinSubmission = JoinOptions & { token?: string };
-export type ExitReason = "logout" | "rejected" | "expired" | "interrupted";
+export type ExitReason = "logout" | "rejected" | "expired" | "interrupted" | "incompatible";
 export type SignInScreen =
   | { kind: "checking" }
   | { kind: "joining" }
   | { kind: "company" }
+  | { kind: "incompatible" }
   | { kind: "methods"; methods: SignInMethods; note?: string }
   | { kind: "problem"; message: string; canSwitch: boolean };
 
@@ -143,6 +144,14 @@ export class SignIn {
     return false;
   }
 
+  /** Only the current refresh screen can reload this tab. */
+  canRefresh(view: SignInScreen): boolean {
+    if (view.kind !== "incompatible" || this.screen !== view) return false;
+    if (this.session.read() === this.expected) return true;
+    this.changed();
+    return false;
+  }
+
   retry(view: SignInScreen): void {
     if (view.kind !== "problem" || this.screen !== view) return;
     if (this.retryToken) this.verify(this.retryToken);
@@ -215,6 +224,7 @@ export class SignIn {
     const { expected, view } = this.paused;
     this.paused = undefined;
     if (expected !== this.session.read()) return this.changed();
+    if (view.kind === "incompatible") return this.recover("incompatible", expected ?? undefined);
     if (view.kind === "checking" && expected) return this.verify(expected);
     if (view.kind === "problem") return this.problem(view.message, expected ?? undefined);
     this.discover(view.kind === "methods" ? view.note : undefined);
@@ -232,6 +242,11 @@ export class SignIn {
 
   recover(reason: ExitReason, token?: string, linkedHr = false): void {
     this.hide();
+    if (reason === "incompatible") {
+      this.expected = token ?? null;
+      if (this.session.read() !== this.expected) return this.changed();
+      return this.render({ kind: "incompatible" });
+    }
     if (reason === "interrupted" && token) {
       if (this.session.read() !== token) return this.changed();
       return this.problem("We couldn’t connect to the office. Try again or use another account.", token);

@@ -17,18 +17,18 @@
 
 import { ClientState, Clock, ErrorCode, Room, ServerError, type Client, type Presence } from "colyseus";
 import type { Arrival, Occupancy } from "../maps/arrival.service";
+import { acceptsLayoutClient } from "../maps/layout-protocol";
 import { canCommitStep, matchesView, validStep } from "../maps/movement";
 import {
-  C2S, OFFICE_SESSION_EXPIRED_CLOSE_CODE,
+  C2S, OFFICE_SESSION_EXPIRED_CLOSE_CODE, OFFICE_UPDATE_REQUIRED_JOIN_CODE,
   EMOTES,
   S2C,
-  AVATAR_IDS,
   DEPARTMENTS,
   portalAt,
   PresenceState, changeForWire, playerForWire,
-  type AvatarId,
   type Department,
   type UpdateProfilePayload,
+  type ProfileSaveResultPayload,
   type PlayerUpdatedPayload,
   type ChatBroadcastPayload,
   type ChatPayload,
@@ -37,12 +37,15 @@ import {
   type EmoteBroadcastPayload,
   type EmotePayload,
   type JoinEventPayload,
+  type JoinedEventsPayload,
   type JoinGamePayload,
   type GameInputPayload,
   type JoinMeetingPayload,
+  type JoinOptions,
   type MeetingInfo,
   type MeetingEndedPayload,
   type MeetingSeatPayload,
+  type MeetingUpdatedPayload,
   type MovePayload,
   type Floor,
   type BuildingSummary,
@@ -93,6 +96,8 @@ import type { TableChange } from "../games/paired-tables";
 import type { CallEffect, CallSession } from "../calls/call.service";
 import type { PoolUpdate } from "../games/pool/pool-matches";
 import type { AuthenticatedUser } from "../auth/auth-provider";
+import { profileChanges } from "../profiles/profile.service";
+import type { DisplayProfile } from "../repositories/user.repository";
 import { diagnostic } from "../logging/logger";
 import { container } from "../container";
 import { TokenBucket } from "../http/rate-limit";
@@ -107,7 +112,6 @@ import type { FloorConsent } from "../location/floor-sync.service";
 
 const TICK_MS = 3000;
 const MAX_CHAT = 140;
-const MAX_NAME = 24;
 const VALID_STATUSES = new Set(["AVAILABLE", "FOCUS", "BREAK", "AWAY"]);
 
 // Per-session message rate limits (token buckets). The websocket message path
@@ -186,7 +190,14 @@ export class OfficeRoom extends Room {
   /** Current advertised human walking animation, not an activity record. */
   private readonly walking = new Set<string>();
   /** Server-only owner and authentication mode for each live socket. */
-  private readonly sessionUser = new Map<string, { userId: string; anonymousDev: boolean; canManageOffice?: boolean; accountIdEligible?: boolean; expiresAt?: number }>();
+  private readonly sessionUser = new Map<string, {
+    userId: string;
+    anonymousDev: boolean;
+    canManageOffice?: boolean;
+    accountIdEligible?: boolean;
+    expiresAt?: number;
+    meetingUpdates?: boolean;
+  }>();
   private expiryTimer?: ReturnType<typeof setTimeout>;
   private sweepingExpiry = false;
   // Covers pending joins too. A late completion for a previous socket with the
@@ -239,10 +250,11 @@ export class OfficeRoom extends Room {
   // room must not leave stale closures behind that cross-broadcast).
   private onPresenceChange?: (c: { sessionId: string; state: PresenceState; source: PresenceSource }) => void;
   private onMeetingStarted?: (e: { sessionId: string; meeting: MeetingInfo }) => void;
+  private onMeetingUpdated?: (e: { sessionId: string; display: Readonly<MeetingUpdatedPayload> }) => void;
   private onMeetingEnded?: (e: MeetingEndedPayload & { sessionId: string }) => void;
   private onEventCreated?: (event: SocialEvent) => void;
-  private onEventUpdated?: (event: SocialEvent) => void;
-  private onEventEnded?: (eventId: string) => void;
+  private onEventUpdated?: (event: SocialEvent, changedSessionId: string) => void;
+  private onEventEnded?: (eventId: string, formerMembers: readonly string[]) => void;
 
   onCreate(): void {
     if (!container.layouts.admitting || !container.admissionAllowed()) throw this.unavailableJoin();
@@ -270,6 +282,7 @@ export class OfficeRoom extends Room {
         const now = Date.now();
         this.expireSessions(now);
         this.applyCallEffect(this.calls.expire(now));
+        container.mockCalendar.expire(now);
         container.presence.tick(now);
         container.events.tick(now);
         // Sweep expired pairing codes (privacy: nothing stale lingers in memory).
@@ -347,6 +360,7 @@ export class OfficeRoom extends Room {
       const self = this.players.get(id);
       if (!client || !self) continue;
       try {
+        this.floorConsents.get(id)?.abandonLanding();
         const payload: BuildingUpdatedPayload = {
           activeBuildingId: building.id, building, floor: this.floorSnapshot(self, now),
         };
@@ -373,7 +387,7 @@ export class OfficeRoom extends Room {
     return {
       selfFloorId, x: self.x, y: self.y, dir: self.dir,
       players: this.othersOnFloor(self.sessionId, selfFloorId),
-      events: this.activeEventsOnFloor(selfFloorId, now),
+      ...this.eventSnapshot(self.sessionId, selfFloorId, now),
     };
   }
 
@@ -464,9 +478,16 @@ export class OfficeRoom extends Room {
       // A meeting already active at join time is delivered via WELCOME.meeting;
       // skip the redundant (and out-of-order) MEETING_STARTED before WELCOME.
       if (this.joining.has(sessionId)) return;
-      this.deliver(client, S2C.MEETING_STARTED, { meeting });
+      this.deliver(client, S2C.MEETING_STARTED, { meeting, ...this.meetingDisplayKey(sessionId) });
     };
     presence.on("meeting-started", this.onMeetingStarted);
+
+    this.onMeetingUpdated = ({ sessionId, display }) => {
+      if (!this.sessionUser.get(sessionId)?.meetingUpdates ||
+          presence.currentMeetingDisplay(sessionId) !== display) return;
+      this.deliver(this.welcomedHuman(sessionId), S2C.MEETING_UPDATED, display);
+    };
+    presence.on("meeting-updated", this.onMeetingUpdated);
 
     this.onMeetingEnded = ({ sessionId, meetingId, unconfirmed }) => {
       const client = this.clientFor(sessionId);
@@ -493,20 +514,22 @@ export class OfficeRoom extends Room {
     };
     events.on("created", this.onEventCreated);
 
-    this.onEventUpdated = (event: SocialEvent) => {
+    this.onEventUpdated = (event, changedSessionId) => {
       const floorId = this.floorForEvent(event);
-      if (!floorId) return;
-      this.broadcastToFloor(floorId, S2C.EVENT_UPDATED, { event });
+      if (floorId) this.broadcastToFloor(floorId, S2C.EVENT_UPDATED, { event });
+      this.refreshJoinedEvents(changedSessionId, Date.now(), floorId);
     };
     events.on("updated", this.onEventUpdated);
 
-    this.onEventEnded = (eventId: string) => {
+    this.onEventEnded = (eventId, formerMembers) => {
       const floorId = this.eventFloor.get(eventId);
       this.eventFloor.delete(eventId);
       if (floorId) this.broadcastToFloor(floorId, S2C.EVENT_ENDED, { eventId });
+      const now = Date.now();
+      for (const id of formerMembers) this.refreshJoinedEvents(id, now, floorId);
       // Presence recomputes on the next tick once participants are gone; force
       // an immediate resolve so leaving an event reflects instantly.
-      container.presence.tick(Date.now());
+      container.presence.tick(now);
     };
     events.on("ended", this.onEventEnded);
   }
@@ -579,8 +602,7 @@ export class OfficeRoom extends Room {
     if (this.disposed || this.sessionClients.has(id) || client.state === ClientState.LEAVING) {
       throw cancelled();
     }
-    if (!container.layouts.admitting || !container.admissionAllowed()) throw this.unavailableJoin();
-    if (container.layouts.paused) throw this.updatingOffice();
+    this.checkAdmission(options);
     this.sessionClients.set(id, client);
     try {
       // A socket can close during either await before the transport calls
@@ -593,14 +615,9 @@ export class OfficeRoom extends Room {
       }
       if (!this.owns(client)) throw cancelled();
       this.checkDeadline(identity);
-      if (!container.admissionAllowed()) throw this.unavailableJoin();
+      this.checkAdmission(options);
       try {
-        await container.users.save({
-          id: identity.userId,
-          name: identity.name,
-          department: identity.department,
-          avatarId: identity.avatarId,
-        });
+        identity = await container.profiles.enter(identity);
       } catch {
         throw this.unavailableJoin();
       }
@@ -608,10 +625,10 @@ export class OfficeRoom extends Room {
       this.checkDeadline(identity);
       // Recheck after the last await. A crossing or arrival must not enter
       // the gap between the occupancy read and durable installation.
-      if (!container.layouts.admitting || !container.admissionAllowed()) throw this.unavailableJoin();
-      if (container.layouts.paused) throw this.updatingOffice();
+      this.checkAdmission(options);
       try {
-        if (this.registerPlayer(client, identity)) return;
+        const meetingUpdates = (options as Partial<JoinOptions> | null)?.meetingUpdates === true;
+        if (this.registerPlayer(client, identity, meetingUpdates)) return;
       } catch (error) {
         if (error instanceof ServerError && error.code === ErrorCode.AUTH_FAILED) throw error;
         throw this.unavailableJoin();
@@ -623,6 +640,15 @@ export class OfficeRoom extends Room {
     }
   }
 
+  private checkAdmission(options: unknown): void {
+    const { layouts } = container;
+    if (!layouts.admitting || !container.admissionAllowed()) throw this.unavailableJoin();
+    if (!acceptsLayoutClient(layouts.publicationStoreId, options)) {
+      throw new ServerError(OFFICE_UPDATE_REQUIRED_JOIN_CODE, "Please refresh the office to continue.");
+    }
+    if (layouts.paused) throw this.updatingOffice();
+  }
+
   private updatingOffice(): ServerError {
     return new ServerError(ErrorCode.APPLICATION_ERROR, "The office layout is updating. Please try again.");
   }
@@ -632,7 +658,7 @@ export class OfficeRoom extends Room {
     return new ServerError(ErrorCode.APPLICATION_ERROR, "Unable to join the office. Please try again.");
   }
 
-  private registerPlayer(client: Client, identity: AuthenticatedUser): boolean {
+  private registerPlayer(client: Client, identity: AuthenticatedUser, meetingUpdates: boolean): boolean {
     // Resolve after the awaited adapters, against the currently active plan.
     const seat = container.arrivals.enter(this.building, identity.department, this.occupancy());
     if (!seat) return false;
@@ -643,6 +669,7 @@ export class OfficeRoom extends Room {
       canManageOffice: identity.canManageOffice === true,
       accountIdEligible: identity.accountIdEligible,
       expiresAt: identity.sessionExpiresAt,
+      meetingUpdates,
     });
     this.scheduleExpiry();
 
@@ -709,6 +736,12 @@ export class OfficeRoom extends Room {
     return true;
   }
 
+  private meetingDisplayKey(sessionId: string) {
+    if (!this.sessionUser.get(sessionId)?.meetingUpdates) return {};
+    const display = container.presence.currentMeetingDisplay(sessionId);
+    return display ? { meetingDisplayId: display.meetingDisplayId } : {};
+  }
+
   private sendWelcome(client: Client): void {
     const id = client.sessionId;
     if (this.clientFor(id) !== client || this.welcomed.has(id)) {
@@ -740,8 +773,9 @@ export class OfficeRoom extends Room {
       ...(canManageOffice && !publicationStoreId && draftStoreId && { draftStoreId }),
       accountIdEligible: this.sessionUser.get(id)?.accountIdEligible,
       players: this.othersOnFloor(id, floorId),
-      events: this.activeEventsOnFloor(floorId, at),
+      ...this.eventSnapshot(id, floorId, at),
       meeting: container.presence.welcomeMeeting(id, at),
+      ...this.meetingDisplayKey(id),
       building: this.buildingSummary(),
     };
     if (!this.deliver(client, S2C.WELCOME, welcome)) {
@@ -834,6 +868,7 @@ export class OfficeRoom extends Room {
     const { presence, events } = container;
     if (this.onPresenceChange) presence.off("change", this.onPresenceChange);
     if (this.onMeetingStarted) presence.off("meeting-started", this.onMeetingStarted);
+    if (this.onMeetingUpdated) presence.off("meeting-updated", this.onMeetingUpdated);
     if (this.onMeetingEnded) presence.off("meeting-ended", this.onMeetingEnded);
     if (this.onEventCreated) events.off("created", this.onEventCreated);
     if (this.onEventUpdated) events.off("updated", this.onEventUpdated);
@@ -878,7 +913,7 @@ export class OfficeRoom extends Room {
       this.handleLeaveMeeting(client, payload?.meetingId),
     );
     this.authorizedMessage(C2S.UPDATE_PROFILE, (client, payload: UpdateProfilePayload) =>
-      this.handleUpdateProfile(client, payload),
+      void this.handleUpdateProfile(client, payload),
     );
     this.authorizedMessage(C2S.SET_LOCATION_SYNC, (client, payload: SetLocationSyncPayload) =>
       this.handleSetLocationSync(client, payload),
@@ -988,7 +1023,7 @@ export class OfficeRoom extends Room {
       if (!land) {
         const correction: PlayerTeleportedPayload = { sessionId: client.sessionId, x: snap.x, y: snap.y };
         this.deliver(client, S2C.PLAYER_TELEPORTED, correction);
-        this.unavailable(client, "That landing is full or unavailable. Please try again.");
+        this.unavailable(client, "That landing is full or unavailable. Please try again.", "action-result");
         return;
       }
       const moved: PlayerMovedPayload = { sessionId: client.sessionId, x, y, dir, moving: false };
@@ -1002,15 +1037,15 @@ export class OfficeRoom extends Room {
     snap.x = x;
     snap.y = y;
     snap.dir = dir;
+    if (displaced) this.floorConsents.get(client.sessionId)?.abandonLanding();
     const moved: PlayerMovedPayload = { sessionId: client.sessionId, x, y, dir, moving };
     this.broadcastToFloorExcept(client, floorId, S2C.PLAYER_MOVED, moved);
     this.refreshRoom(client.sessionId);
   }
 
   /**
-   * Move a player from one floor to another after they stepped onto a portal.
-   * Human agency is preserved: this ONLY ever runs as the direct result of the
-   * player's own committed MOVE onto a portal tile — never automatically.
+   * Commit a validated crossing for a portal, explicit seating or opted-in
+   * floor sync. Any earlier pending landing is obsolete after the crossing.
    *
    * Sequencing:
    *   - PLAYER_LEFT to the OLD floor's other occupants (the avatar is gone).
@@ -1039,6 +1074,7 @@ export class OfficeRoom extends Room {
     snap.x = toX;
     snap.y = toY;
     snap.dir = dir;
+    this.floorConsents.get(client.sessionId)?.abandonLanding();
 
     // Tell the NEW floor this avatar arrived.
     const joined: PlayerJoinedPayload = { player: playerForWire(snap) };
@@ -1060,65 +1096,55 @@ export class OfficeRoom extends Room {
     container.presence.tick(Date.now());
   }
 
-  private async saveProfile(snap: PlayerSnapshot): Promise<void> {
+  private async handleUpdateProfile(client: Client, payload: UpdateProfilePayload): Promise<void> {
+    if (!this.allow(this.actionBuckets, client)) return;
+    const id = client.sessionId;
+    const snap = this.players.get(id);
+    const owner = this.sessionUser.get(id);
+    if (!snap || snap.isNpc || !owner || owner.userId !== snap.userId) return;
+
+    const requestId = payload?.requestId;
+    const reply = (status: ProfileSaveResultPayload["status"]) => {
+      if (requestId !== undefined && Number.isSafeInteger(requestId) && requestId > 0) {
+        if (this.welcomedHuman(id) === client && this.players.get(id) === snap) {
+          this.deliver(client, S2C.PROFILE_SAVE_RESULT, { requestId, status });
+        }
+      }
+    };
+    const changes = profileChanges(payload);
+    if (!Object.keys(changes).length) return reply("failed");
+    const current = { id: owner.userId, name: snap.name, department: snap.department, avatarId: snap.avatarId };
+    const saving = container.profiles.edit(current, changes);
+
+    // Dev identities are per connection. Their local preference stays usable
+    // even if the optional repository is unavailable.
+    if (owner.anonymousDev) {
+      this.applyProfile(snap, { ...current, ...changes });
+      reply("guest");
+      void saving.catch(() => diagnostic("profile.write_failed"));
+      return;
+    }
+
     try {
-      await container.users.save({
-        id: snap.userId,
-        name: snap.name,
-        department: snap.department,
-        avatarId: snap.avatarId,
-      });
+      const display = await saving;
+      if (this.welcomedHuman(id) !== client || this.players.get(id) !== snap) return;
+      this.applyProfile(snap, display);
+      reply(container.database ? "saved" : "memory");
     } catch {
       diagnostic("profile.write_failed");
+      reply("failed");
     }
   }
 
-  /**
-   * Apply a self-profile edit (name / department / avatar): update the snapshot,
-   * persist it, and broadcast PLAYER_UPDATED. Never moves the avatar.
-   */
-  private handleUpdateProfile(client: Client, payload: UpdateProfilePayload): void {
-    if (!this.allow(this.actionBuckets, client)) return;
-    const snap = this.players.get(client.sessionId);
-    if (!snap || snap.isNpc) return; // NPCs never edit profiles
-
-    let changed = false;
-    if (typeof payload?.name === "string") {
-      const name = payload.name.trim().slice(0, MAX_NAME);
-      if (name.length > 0 && name !== snap.name) {
-        snap.name = name;
-        changed = true;
-      }
-    }
-    if (
-      typeof payload?.department === "string" &&
-      (DEPARTMENTS as readonly string[]).includes(payload.department) &&
-      payload.department !== snap.department
-    ) {
-      snap.department = payload.department as Department;
-      changed = true;
-    }
-    if (
-      typeof payload?.avatarId === "string" &&
-      (AVATAR_IDS as readonly string[]).includes(payload.avatarId) &&
-      payload.avatarId !== snap.avatarId
-    ) {
-      snap.avatarId = payload.avatarId as AvatarId;
-      changed = true;
-    }
-    if (!changed) return;
-
-    // Persist to the user record (best-effort) so the edit survives sessions.
-    void this.saveProfile(snap);
-
-    const updated: PlayerUpdatedPayload = {
-      sessionId: client.sessionId,
-      name: snap.name,
-      department: snap.department,
-      avatarId: snap.avatarId,
-    };
-    // Floor-scoped: only co-located players render this avatar.
-    this.broadcastToFloor(snap.floorId ?? this.groundFloorId, S2C.PLAYER_UPDATED, updated);
+  private applyProfile(snap: PlayerSnapshot, display: DisplayProfile): void {
+    const { sessionId, floorId } = snap;
+    const { name, department, avatarId } = display;
+    if (snap.name === name && snap.department === department && snap.avatarId === avatarId) return;
+    const renamed = snap.name !== name;
+    Object.assign(snap, { name, department, avatarId });
+    const updated: PlayerUpdatedPayload = { sessionId, name, department, avatarId };
+    this.broadcastToFloor(floorId ?? this.groundFloorId, S2C.PLAYER_UPDATED, updated);
+    if (renamed && this.welcomedHuman(sessionId)) this.refreshRoomNames(sessionId);
   }
 
   // Only a live socket may grant or withdraw its own consent. The HTTP
@@ -1143,16 +1169,21 @@ export class OfficeRoom extends Room {
       return;
     }
 
-    const { request, consentId } = payload;
+    const { request, consentId, retryLanding } = payload;
     if (consentId !== undefined && (!Number.isSafeInteger(consentId) || consentId < 1)) return;
     if (request !== undefined && request !== "network" && request !== "pair") return;
+    if (retryLanding !== undefined && (request !== undefined || consentId === undefined ||
+        !Number.isSafeInteger(retryLanding) || retryLanding < 1)) return;
     const reject = (status: "denied" | "busy") => {
       const notice: FloorSyncCodePayload = { code: "", status, consentId };
+      if (status === "busy" && current?.pendingLanding !== undefined) notice.retryLanding = current.pendingLanding;
       this.deliver(client, S2C.FLOOR_SYNC_CODE, notice);
     };
     // A queued retry or refresh can never enable sync after withdrawal.
-    if ((request && !current) || (current && current.id !== consentId)) return reject("denied");
+    if (((request || retryLanding) && !current) || (current && current.id !== consentId)) return reject("denied");
+    if (retryLanding !== undefined && current?.pendingLanding !== retryLanding) return;
     if (!this.allow(this.actionBuckets, client)) return reject(current ? "busy" : "denied");
+    if (retryLanding !== undefined) return current?.retryLanding(retryLanding);
     container.presence.activity(id, Date.now());
     if (current) return current.request(request ?? "network");
 
@@ -1161,16 +1192,18 @@ export class OfficeRoom extends Room {
       live: () => this.floorConsents.get(id) === consent && this.players.get(id) === snap &&
         this.sessionUser.get(id) === owner && this.clientFor(id) === client,
       hasFloor: floor => this.floors.has(floor),
-      apply: reading => {
+      apply: (reading, retry) => {
         let blocked = false;
-        snap.place = reading.place;
+        if (!retry) snap.place = reading.place;
         if (reading.place === "OFFICE" && reading.floorId &&
             reading.floorId !== (snap.floorId ?? this.groundFloorId)) {
           const floor = this.floors.get(reading.floorId);
           if (floor) blocked = !this.landOnDetectedFloor(client, snap, floor);
         }
-        const location: LocationPayload = { sessionId: id, place: reading.place };
-        this.broadcastToFloor(snap.floorId ?? this.groundFloorId, S2C.LOCATION, location);
+        if (!retry) {
+          const location: LocationPayload = { sessionId: id, place: reading.place };
+          this.broadcastToFloor(snap.floorId ?? this.groundFloorId, S2C.LOCATION, location);
+        }
         if (blocked) return "blocked";
       },
       notify: payload => { this.deliver(client, S2C.FLOOR_SYNC_CODE, payload); },
@@ -1219,7 +1252,7 @@ export class OfficeRoom extends Room {
 
   private handleJoinEvent(client: Client, payload: JoinEventPayload): void {
     if (!this.allow(this.actionBuckets, client)) return;
-    if (this.layoutBusy(client)) return;
+    if (this.layoutBusy(client, "action-result")) return;
     const eventId = payload?.eventId;
     if (typeof eventId !== "string") return;
 
@@ -1236,7 +1269,7 @@ export class OfficeRoom extends Room {
       floor, plan.event.areaName, plan.anchorIndex, this.occupancy(client.sessionId),
     );
     if (!seat) {
-      this.unavailable(client, "This event has no free seats. Please try again.");
+      this.unavailable(client, "This event has no free seats. Please try again.", "action-result", plan.event.id);
       return;
     }
     if (!container.events.join(eventId, client.sessionId, now)) return;
@@ -1249,15 +1282,16 @@ export class OfficeRoom extends Room {
     const eventId = payload?.eventId;
     if (typeof eventId !== "string") return;
 
-    container.presence.activity(client.sessionId, Date.now());
-    container.events.leave(eventId, client.sessionId);
+    if (!container.events.leave(eventId, client.sessionId)) return;
+    const now = Date.now();
+    container.presence.activity(client.sessionId, now);
     // Recompute presence now that the player has left the event.
-    container.presence.tick(Date.now());
+    container.presence.tick(now);
   }
 
   private handleJoinMeeting(client: Client, payload: JoinMeetingPayload): void {
     if (!this.allow(this.actionBuckets, client)) return;
-    if (this.layoutBusy(client)) return;
+    if (this.layoutBusy(client, "action-result")) return;
     const meetingId = payload?.meetingId;
     if (typeof meetingId !== "string") return;
 
@@ -1268,7 +1302,7 @@ export class OfficeRoom extends Room {
     if (!snap || this.joining.has(client.sessionId) || this.meetingSlots.spaceFor(client.sessionId) === meetingId) return;
     const meeting = container.presence.meetingForJoin(client.sessionId, payload, now);
     if (!meeting) {
-      this.unavailable(client, "This invitation changed or ended. Check the meeting details before joining.");
+      this.unavailable(client, "This invitation changed or ended. Check the meeting details before joining.", "action-result");
       return;
     }
     const floor = container.arrivals.meetingFloor(this.building, meeting, snap.floorId ?? this.groundFloorId);
@@ -1278,7 +1312,7 @@ export class OfficeRoom extends Room {
     );
     if (!seat) {
       this.unavailable(client, floor ? "This meeting room is full. Please try again."
-        : "The meeting room is unavailable. Ask the organizer to check the room.");
+        : "The meeting room is unavailable. Ask the organizer to check the room.", "action-result");
       return;
     }
 
@@ -1294,7 +1328,7 @@ export class OfficeRoom extends Room {
 
   private handleLeaveMeeting(client: Client, requestedId?: string): void {
     if (!this.allow(this.actionBuckets, client)) return;
-    if (this.layoutBusy(client)) return;
+    if (this.layoutBusy(client, "action-result")) return;
     const snap = this.players.get(client.sessionId);
     const meetingId = this.meetingSlots.spaceFor(client.sessionId);
     if (!snap || !meetingId) return;
@@ -1310,7 +1344,7 @@ export class OfficeRoom extends Room {
     const home = this.homeSeat.get(client.sessionId);
     const seat = home && container.arrivals.returnHome(this.building, home, this.occupancy(client.sessionId));
     if (!seat) {
-      this.unavailable(client, "Your home floor is full or unavailable. You stayed where you were.");
+      this.unavailable(client, "Your home floor is full or unavailable. You stayed where you were.", "action-result");
       return;
     }
     this.moveTo(client, snap, seat);
@@ -1322,14 +1356,18 @@ export class OfficeRoom extends Room {
 
   /** Removing a dependency is safe during the commit. Acquiring a new one
    * or returning to a seat needs a fresh, explicit action after it ends. */
-  private layoutBusy(client: Client): boolean {
+  private layoutBusy(client: Client, purpose?: "action-result"): boolean {
     if (!container.layouts.paused) return false;
-    this.unavailable(client, "The office layout is updating. Please try again.");
+    this.unavailable(client, "The office layout is updating. Please try again.", purpose);
     return true;
   }
 
-  private unavailable(client: Client, message: string): void {
+  // Only explicitly marked feedback goes to the office status region.
+  // Passive floor detection, calls and boards have separate ownership.
+  private unavailable(client: Client, message: string, purpose?: "action-result", eventId?: string): void {
     const notice: ToastPayload = { kind: "info", message };
+    if (purpose) notice.purpose = purpose;
+    if (eventId) notice.eventId = eventId;
     this.deliver(client, S2C.TOAST, notice);
   }
 
@@ -1354,6 +1392,7 @@ export class OfficeRoom extends Room {
     this.walking.delete(client.sessionId);
     snap.x = seat.x;
     snap.y = seat.y;
+    this.floorConsents.get(client.sessionId)?.abandonLanding();
     this.refreshRoom(client.sessionId);
     const tp: PlayerTeleportedPayload = { sessionId: client.sessionId, x: seat.x, y: seat.y };
     this.broadcastToFloor(current, S2C.PLAYER_TELEPORTED, tp);
@@ -1375,25 +1414,43 @@ export class OfficeRoom extends Room {
     return out;
   }
 
-  /** Active social events scoped to a floor (admin events default to ground). */
+  private eventSnapshot(sessionId: string, floorId: string, now: number) {
+    return container.events.snapshotFor(sessionId, now, event => this.floorForEvent(event) === floorId);
+  }
+
+  /** A local update already carries the new membership. Only the affected
+   * member away from the offer needs a separate, private replacement. */
+  private refreshJoinedEvents(sessionId: string, now: number, offerFloor?: string): void {
+    const client = this.welcomedHuman(sessionId);
+    const floor = client && this.floorIdOfClient(client);
+    if (!floor || floor === offerFloor) return;
+    const { joinedEvents = [] } = this.eventSnapshot(sessionId, floor, now);
+    const payload: JoinedEventsPayload = { sessionId, joinedEvents };
+    this.deliver(client, S2C.JOINED_EVENTS, payload);
+  }
+
   /** Reconcile the invitations visible to connected clients as well as the
    * routing used by future joins. This never moves a player or adds a member. */
   private refreshEventFloors(now: number): void {
     const previous = new Map(this.eventFloor);
+    const affected = new Set<string>();
     this.eventFloor.clear();
     for (const event of container.events.activeEvents(now)) {
       const floorId = this.floorForEvent(event);
       const old = previous.get(event.id);
       if (old === floorId) {
         previous.delete(event.id);
-      } else if (floorId) {
-        this.broadcastToFloor(floorId, S2C.EVENT_CREATED, { event });
+      } else {
+        for (const id of event.participantIds) affected.add(id);
+        if (floorId) this.broadcastToFloor(floorId, S2C.EVENT_CREATED, { event });
       }
     }
     // Also retire invitations that expired before the normal sweep.
     for (const [eventId, old] of previous) {
       this.broadcastToFloor(old, S2C.EVENT_ENDED, { eventId });
     }
+    // Withdrawing a floor offer does not end a participant's membership.
+    for (const id of affected) this.refreshJoinedEvents(id, now);
   }
 
   private floorForEvent(event: SocialEvent): string | undefined {
@@ -1543,6 +1600,16 @@ export class OfficeRoom extends Room {
       if (roomKey === key && this.currentRoom(sessionId) === key) result.push(this.players.get(sessionId)!);
     }
     return result;
+  }
+
+  /** A participant can walk away while remaining in the call. Refresh both
+   * authorized room cards once each without replaying any call effects. */
+  private refreshRoomNames(sessionId: string): void {
+    const rooms = new Set([this.currentRoom(sessionId), this.calls.callOf(sessionId)?.roomKey]);
+    for (const key of rooms) {
+      if (!key) continue;
+      for (const occupant of this.roomOccupants(key)) this.sendRoomCall(occupant.sessionId);
+    }
   }
 
   private sendRoomCall(sessionId: string): void {
@@ -1893,7 +1960,7 @@ export class OfficeRoom extends Room {
   }
 
   private handleJoinGame(client: Client, payload: JoinGamePayload): void {
-    if (!this.allow(this.actionBuckets, client) || this.layoutBusy(client)) return;
+    if (!this.allow(this.actionBuckets, client) || this.layoutBusy(client, "action-result")) return;
     const gameId = payload?.gameId;
     const snap = this.players.get(client.sessionId);
     if (typeof gameId !== "string" || !snap || !this.welcomed.has(client.sessionId) || this.tables.seat(client.sessionId)) return;
@@ -1902,19 +1969,19 @@ export class OfficeRoom extends Room {
     const pool = container.poolGames.starter(gameId);
     const paired = container.tableGames.starter(gameId);
     if (!station || station.type !== (pool?.type ?? paired?.type)) {
-      return this.unavailable(client, "Walk up to an available game table and try again.");
+      return this.unavailable(client, "Walk up to an available game table and try again.", "action-result");
     }
     const player: GamePlayer = { sessionId: client.sessionId, name: snap.name, avatarId: snap.avatarId };
     if (pool) {
       const result = this.pools.join(pool, player, payload, Date.now());
       if (result === "joined") this.gameActivity(client);
-      if (result === "full") this.unavailable(client, "Both seats at this pool table are taken.");
+      if (result === "full") this.unavailable(client, "Both seats at this pool table are taken.", "action-result");
       return;
     }
     if (!paired || this.pools.seat(client.sessionId) !== undefined || payload.turnId !== undefined ||
         (payload.mode !== undefined && payload.mode !== "group")) return;
     const change = this.tables.join(paired, player, { wallMs: Date.now(), elapsedMs: this.elapsedNow() });
-    if (!change) return this.unavailable(client, "This table already has two players.");
+    if (!change) return this.unavailable(client, "This table already has two players.", "action-result");
     this.gameActivity(client);
     this.applyTableChange(change);
     this.syncCourtClock();
@@ -1987,7 +2054,7 @@ export class OfficeRoom extends Room {
     const result = this.pools.input(client.sessionId, payload, Date.now());
     if (result === "accepted") this.gameActivity(client);
     else if (result === "invalid-placement") {
-      this.unavailable(client, "Place the cue clear of the rails, pockets and other balls. Try your shot again.");
+      this.unavailable(client, "Place the cue clear of the rails, pockets and other balls. Try your shot again.", "action-result");
     }
   }
 }

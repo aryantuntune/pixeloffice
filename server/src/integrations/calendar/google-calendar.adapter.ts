@@ -350,6 +350,7 @@ export class GoogleCalendarAdapter implements CalendarAdapter {
       startTime: Number.isFinite(startTime) ? startTime : input.startTime,
       endTime: Number.isFinite(endTime) ? endTime : input.endTime,
       participantIds: [input.organizerUserId],
+      audience: { kind: "personal-calendar" },
       roomName: input.roomName,
       ...(input.roomFloorId ? { roomFloorId: input.roomFloorId } : {}),
       ...(extractMeetLink(ev) ? { meetLink: extractMeetLink(ev)! } : {}),
@@ -751,6 +752,7 @@ export class GoogleCalendarAdapter implements CalendarAdapter {
           title: this.includeTitles ? (typeof ev.summary === "string" ? ev.summary : "Meeting") : "Busy",
           startTime, endTime,
           participantIds: [userId],
+          audience: { kind: "personal-calendar" },
           ...this.destination(ev),
           ...(extractMeetLink(ev) ? { meetLink: extractMeetLink(ev)! } : {}),
         };

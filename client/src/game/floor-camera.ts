@@ -1,3 +1,4 @@
+import { TILE, type TilePos } from "@pixeloffice/shared";
 import type { Box } from "./label-layout";
 
 interface CameraView {
@@ -22,11 +23,9 @@ export function floorCameraBounds(width: number, height: number, visibleWidth: n
 interface Target { x: number; y: number }
 type Bounds = NonNullable<ReturnType<typeof floorCameraBounds>>;
 
-/** A pan normally stops at the edge of the floor. At that edge the resulting
- * avatar can land behind a fixed desktop panel. Add only the missing gutter
- * for this Locate, using Phaser's existing clamp, pan and return-to-follow.
- * Compact play has already reserved a clear rectangle. */
-function locateBounds(base: Bounds, camera: CameraView, target: Target, panels: readonly Box[]): Bounds {
+/** At the edge of a floor the camera can clamp its subject behind a panel.
+ * Add only the missing gutter and keep Phaser's normal follow and pan. */
+function subjectBounds(base: Bounds, camera: CameraView, target: Target, panels: readonly Box[]): Bounds {
   const { width, height, displayWidth: w, displayHeight: h } = camera;
   const zx = width / w, zy = height / h;
   const clamp = (n: number, min: number, max: number) => Math.min(max, Math.max(min, n));
@@ -69,7 +68,10 @@ function locateBounds(base: Bounds, camera: CameraView, target: Target, panels: 
 export class FloorFraming {
   private last?: {
     camera: CameraView;
-    target?: Target;
+    locate?: Target;
+    x?: number;
+    y?: number;
+    bounds: Bounds;
     obstacles?: readonly Box[];
     width: number; height: number;
     viewportWidth: number; viewportHeight: number;
@@ -84,13 +86,17 @@ export class FloorFraming {
   }
 
   /** True only on an actual viewport resize, once the new bounds are in place. */
-  update(camera: CameraView, width: number, height: number, locate?: Target, panels?: readonly Box[]): boolean {
+  update(
+    camera: CameraView, width: number, height: number, locate?: Target, panels?: readonly Box[], follow?: TilePos,
+  ): boolean {
     const { width: viewportWidth, height: viewportHeight, displayWidth: visibleWidth, displayHeight: visibleHeight } = camera;
     const last = this.last;
-    const obstacles = locate && panels?.length ? panels : undefined;
-    const target = obstacles ? locate : undefined;
+    const obstacles = panels?.length && (locate || follow) ? panels : undefined;
+    // Compare the committed tile, not its interpolating sprite. A snapshot
+    // is updated in place and an unchanged render must not recalculate bounds.
+    const subject = obstacles ? locate ?? follow : undefined;
     const unchanged = last?.camera === camera && last.width === width && last.height === height &&
-      last.target === target && last.obstacles === obstacles &&
+      last.locate === locate && last.x === subject?.x && last.y === subject?.y && last.obstacles === obstacles &&
       last.viewportWidth === viewportWidth && last.viewportHeight === viewportHeight &&
       last.visibleWidth === visibleWidth && last.visibleHeight === visibleHeight;
     const resized = last?.camera === camera &&
@@ -100,9 +106,15 @@ export class FloorFraming {
     } else {
       const base = floorCameraBounds(width, height, visibleWidth, visibleHeight);
       if (!base) return false;
-      const bounds = target && obstacles ? locateBounds(base, camera, target, obstacles) : base;
-      camera.setBounds(bounds.x, bounds.y, bounds.width, bounds.height, false);
-      this.last = { camera, width, height, viewportWidth, viewportHeight, visibleWidth, visibleHeight, target, obstacles };
+      const point = locate ?? (subject && { x: (subject.x + 0.5) * TILE, y: (subject.y + 0.5) * TILE });
+      const bounds = point && obstacles ? subjectBounds(base, camera, point, obstacles) : base;
+      const previous = last?.bounds;
+      if (resized || last?.camera !== camera || !previous || bounds.x !== previous.x || bounds.y !== previous.y ||
+          bounds.width !== previous.width || bounds.height !== previous.height) {
+        camera.setBounds(bounds.x, bounds.y, bounds.width, bounds.height, false);
+      }
+      this.last = { camera, width, height, viewportWidth, viewportHeight, visibleWidth, visibleHeight,
+        locate, x: subject?.x, y: subject?.y, bounds, obstacles };
     }
 
     // Phaser pans before zooming. Let an active pan finish unless a resize

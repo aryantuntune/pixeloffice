@@ -13,6 +13,31 @@ import { OfficeRoom } from "./office.room";
 
 beforeAll(() => initContainer({}));
 
+it("retires a local invitation on the existing room interval even with no sessions", () => {
+  const room = new OfficeRoom();
+  room.setPatchRate(null);
+  const intervals = vi.spyOn(room.clock, "setInterval");
+  try {
+    room.onCreate();
+    const now = Date.now();
+    const local = container.mockCalendar;
+    const invite = local.createMeeting({ title: "Idle", startsInMinutes: 0, durationMinutes: 1 }, now);
+    expect(intervals).toHaveBeenCalledOnce();
+    const tick = intervals.mock.calls[0][0];
+    const clock = vi.spyOn(Date, "now").mockReturnValue(invite.endTime - 1);
+    tick();
+    expect(local.activeMeetings(now)).toContain(invite);
+    clock.mockReturnValue(invite.endTime);
+    tick();
+    expect(local.activeMeetings(now)).not.toContain(invite);
+  } finally {
+    room.onDispose();
+    room.clock.clear();
+    room.clock.stop();
+    vi.restoreAllMocks();
+  }
+});
+
 const profile = { name: "Example", department: "Design", avatarId: "ruby" };
 const meeting = (roomName: string): MeetingInfo => ({
   id: "test-meeting", title: "Discussion", startTime: Date.now() - 30_000,
@@ -147,7 +172,9 @@ describe("office admission, crossings and explicit seating", () => {
     room["handleMove"](rider.client, { x: lift.x, y: lift.y, dir: "right", moving: true });
     expect(rider.snap).toEqual(before);
     expect(rider.send).toHaveBeenCalledWith(S2C.PLAYER_TELEPORTED, { sessionId: "player", ...start });
-    expect(rider.send).toHaveBeenCalledWith(S2C.TOAST, expect.anything());
+    expect(rider.send).toHaveBeenCalledWith(S2C.TOAST, {
+      kind: "info", purpose: "action-result", message: "That landing is full or unavailable. Please try again.",
+    });
     expect(rider.send).not.toHaveBeenCalledWith(S2C.FLOOR_CHANGED, expect.anything());
     expect(observer.send).not.toHaveBeenCalled();
     if (mode === "full") {
@@ -266,8 +293,11 @@ describe("office admission, crossings and explicit seating", () => {
         expect(container.presence.meetingForJoin(client.sessionId, request, invite.endTime - 1)).toEqual(welcome.meeting);
         expect(send).not.toHaveBeenCalledWith(S2C.MEETING_ENDED, expect.anything());
 
+        local.expire(invite.endTime);
         container.presence.tick(invite.endTime);
+        local.expire(invite.endTime + 1);
         container.presence.tick(invite.endTime + 1);
+        container.presence.tick(invite.endTime - 1);
         expect(send.mock.calls.filter(([kind]) => kind === S2C.MEETING_ENDED)).toEqual([
           [S2C.MEETING_ENDED, { meetingId: request.meetingId }],
         ]);
@@ -431,7 +461,7 @@ describe("office admission, crossings and explicit seating", () => {
     current = { ...current, roomFloorId: main.id };
     room["handleJoinMeeting"](client, before);
     expect(send).toHaveBeenCalledWith(S2C.MEETING_STARTED, { meeting: current });
-    expect(send).toHaveBeenCalledWith(S2C.TOAST, expect.anything());
+    expect(send).toHaveBeenCalledWith(S2C.TOAST, expect.objectContaining({ purpose: "action-result" }));
     container.presence.tick(Date.now());
     for (const stale of [before, { meetingId }, { meetingId, roomName }, { ...after, roomName: "Old" }]) {
       room["handleJoinMeeting"](client, stale);
@@ -583,16 +613,18 @@ describe("office admission, crossings and explicit seating", () => {
 
   it("does not join a full or off-floor event, then accepts the first newly vacant seat", async () => {
     const { client, snap, send } = await join();
+    const seats = main.anchors["Coffee Area"];
+    seats.forEach((p, i) => occupy(main, p, "chair" + i));
     const event = container.events.createEvent("COFFEE_BREAK", "Test", 1, Date.now());
     const payload = { eventId: event.id };
-    const seats = main.anchors[event.areaName];
-    seats.forEach((p, i) => occupy(main, p, "chair" + i));
     send.mockClear();
     const before = { ...snap };
     room["handleJoinEvent"](client, payload);
     expect(snap).toEqual(before);
     expect(event.participantIds).toEqual([]);
-    expect(send.mock.calls.map(([type]) => type)).toEqual([S2C.TOAST]);
+    expect(send.mock.calls).toEqual([[S2C.TOAST, {
+      kind: "info", purpose: "action-result", eventId: event.id, message: "This event has no free seats. Please try again.",
+    }]]);
     room["players"].delete("chair1");
     snap.floorId = middle.id;
     const otherFloor = { ...snap };
@@ -604,6 +636,85 @@ describe("office admission, crossings and explicit seating", () => {
     expect(event.participantIds).toEqual([client.sessionId]);
     expect(snap).toMatchObject(seats[1]);
     expect(snap.presence).toBe(PresenceState.BREAK);
+    expect(send.mock.calls.filter(([type]) => type === S2C.TOAST)).toHaveLength(1);
+  });
+
+  it.each(["ordinary", "focus", "calendar"])("leaves exactly once after a lift crossing with %s precedence", async mode => {
+    const home = await join("home");
+    const member = await join("member");
+    activate({ ...plan, entryFloorId: middle.id });
+    const away = await join("away");
+    const event = container.events.createEvent("COFFEE_BREAK", "Coffee", 1, Date.now());
+    const payload = { eventId: event.id };
+    room["handleJoinEvent"](member.client, payload);
+    expect(member.snap.source).toBe("EVENT");
+    if (mode === "focus") room["handleSetStatus"](member.client, { state: "FOCUS" });
+    if (mode === "calendar") {
+      vi.spyOn(container.calendar, "getCurrentMeeting").mockReturnValue({
+        ...meeting("Cabin NW"), participantIds: [member.snap.userId],
+      });
+      container.presence.tick(Date.now());
+    }
+    const lift = main.portals[0];
+    Object.assign(member.snap, { x: lift.x - 1, y: lift.y });
+    room["handleMove"](member.client, { x: lift.x, y: lift.y, dir: "right", moving: true });
+    const crossing = member.send.mock.calls.find(([type]) => type === S2C.FLOOR_CHANGED)![1];
+    expect(crossing).toMatchObject({ selfFloorId: middle.id, events: [] });
+    expect(crossing.joinedEvents).toEqual([{ id: event.id, title: event.title }]);
+    expect(event.participantIds).toEqual(["member"]);
+    const position = { floorId: member.snap.floorId, x: member.snap.x, y: member.snap.y };
+    const before = { ...member.snap };
+    home.send.mockClear();
+    member.send.mockClear();
+    const activity = vi.spyOn(container.presence, "activity");
+    room["handleLeaveEvent"](away.client, payload);
+    room["handleLeaveEvent"](member.client, payload);
+    room["handleLeaveEvent"](member.client, payload);
+    expect(activity).toHaveBeenCalledTimes(1);
+    expect(event.participantIds).toEqual([]);
+    expect(home.send.mock.calls).toEqual([[S2C.EVENT_UPDATED, { event }]]);
+    expect(member.send.mock.calls.filter(([type]) => type === S2C.JOINED_EVENTS))
+      .toEqual([[S2C.JOINED_EVENTS, { sessionId: "member", joinedEvents: [] }]]);
+    expect(away.send.mock.calls.some(([type]) => [S2C.EVENT_CREATED, S2C.EVENT_UPDATED, S2C.EVENT_ENDED,
+      S2C.JOINED_EVENTS, S2C.TOAST].includes(type))).toBe(false);
+    expect(member.snap).toMatchObject(position);
+    if (mode === "ordinary") {
+      expect(member.snap).toMatchObject({ presence: PresenceState.AVAILABLE, source: "SYSTEM" });
+      expect(member.send.mock.calls.filter(([type]) => type === S2C.PRESENCE)).toHaveLength(1);
+    } else {
+      expect(before.source).toBe(mode === "calendar" ? "CALENDAR" : "MANUAL");
+      expect(member.snap).toEqual(before);
+      expect(member.send).not.toHaveBeenCalledWith(S2C.PRESENCE, expect.anything());
+    }
+  });
+
+  it("keeps a private Leave through a routing withdrawal and clears it on real off-floor expiry", async () => {
+    const member = await join("member");
+    const peer = await join("peer");
+    const first = container.events.createEvent("TEAM_GATHERING", "First", 1, Date.now());
+    const second = container.events.createEvent("TEAM_GATHERING", "Second", 2, Date.now());
+    for (const e of [first, second]) room["handleJoinEvent"](member.client, { eventId: e.id });
+    const next = { ...main, anchors: { ...main.anchors } };
+    delete next.anchors.Lounge;
+    const position = { ...member.snap };
+    member.send.mockClear();
+    peer.send.mockClear();
+    activate({ ...plan, floors: [lobby, middle, next] });
+    const privateViews = () => member.send.mock.calls.filter(([type]) => type === S2C.JOINED_EVENTS)
+      .map(([, payload]) => payload.joinedEvents);
+    const cards = [first, second].map(({ id, title }) => ({ id, title }));
+    expect(privateViews()).toEqual([cards]);
+    expect(member.send.mock.calls.filter(([type]) => type === S2C.EVENT_ENDED)).toHaveLength(2);
+    expect(member.snap).toEqual(position);
+    expect(container.events.isInActiveEvent("member", Date.now())).toBe(true);
+    container.events.tick(first.endTime);
+    expect(privateViews()).toEqual([cards, [cards[1]]]);
+    expect(member.snap.source).toBe("EVENT");
+    container.events.tick(second.endTime);
+    expect(privateViews()).toEqual([cards, [cards[1]], []]);
+    expect(member.snap.source).toBe("SYSTEM");
+    expect(peer.send).not.toHaveBeenCalledWith(S2C.JOINED_EVENTS, expect.anything());
+    expect(member.send).not.toHaveBeenCalledWith(S2C.PLAYER_TELEPORTED, expect.anything());
   });
 
   it("refreshes active event routes when an area moves or its floor disappears", async () => {
@@ -666,6 +777,6 @@ describe("office admission, crossings and explicit seating", () => {
     const before = { ...snap };
     room["landOnDetectedFloor"](client, snap, middle);
     expect(snap).toEqual(before);
-    expect(send.mock.calls.map(([type]) => type)).toEqual([S2C.TOAST]);
+    expect(send.mock.calls).toEqual([[S2C.TOAST, { kind: "info", message: expect.stringContaining("detected floor") }]]);
   });
 });

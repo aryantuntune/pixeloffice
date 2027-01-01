@@ -7,7 +7,7 @@
 // try/catch so a failing calendar never breaks the office (plan Principle 4).
 // ---------------------------------------------------------------------------
 
-import type { MeetingInfo } from "@pixeloffice/shared";
+import type { MeetingInfo, OfficeMeetingAudience } from "@pixeloffice/shared";
 
 /** Unknown is not an assertion that a connected calendar is free. */
 export type CalendarFreshness = "unconnected" | "fresh" | "unknown";
@@ -81,4 +81,6 @@ export interface CreateMeetingInput {
    * in the office.
    */
   participantIds?: string[];
+  /** Constructed by the office scheduler from the validated selection. */
+  audience?: OfficeMeetingAudience;
 }

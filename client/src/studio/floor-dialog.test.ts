@@ -2,6 +2,7 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { StudioDocument, withCollision } from "./document";
 import { openFloors } from "./floor-dialog";
+import * as desks from "./desks";
 import { addFloor, blankOffice } from "./floor-edits";
 import { LAYOUT_LIMITS } from "@pixeloffice/shared";
 
@@ -62,6 +63,78 @@ function editor(overBudget = false) {
   return { doc, dialog, apply, status, alert, submit, width, height, change, directSubmit };
 }
 
+it("counts only on expansion of the working layout and leaves unapplied Office fields alone", () => {
+  const scan = vi.spyOn(desks, "deskPlan");
+  try {
+    const { dialog, doc, apply } = editor();
+    const before = doc.export();
+    const tab = (name: string) => Array.from(dialog.querySelectorAll(".ms-floor-nav button"))
+      .find(b => b.textContent === name) as HTMLButtonElement;
+    expect(dialog.querySelector("details")).toBeNull();
+    tab("Office").click();
+    const summary = dialog.querySelector("summary")!;
+    expect(summary.textContent).toContain("Planned usable desk seats");
+    const details = summary.parentElement as HTMLDetailsElement;
+    expect(details.closest("form")).toBeNull();
+    expect(details.open).toBe(false);
+    const form = dialog.querySelector("form")!;
+    const name = form.querySelector("input")!;
+    name.value = "Still editing";
+    name.dispatchEvent(new Event("input", { bubbles: true }));
+    expect(scan).not.toHaveBeenCalled();
+    const submit = vi.fn();
+    form.addEventListener("submit", submit);
+    const toggle = (open: boolean) => {
+      details.open = open;
+      details.dispatchEvent(new Event("toggle"));
+    };
+    summary.focus();
+    toggle(true);
+    expect(document.activeElement).toBe(summary);
+    expect(details.textContent).toContain("Working layout");
+    expect(details.textContent).toContain("0 seats");
+    expect(details.textContent).toContain("0 · Ground");
+    expect(details.querySelector("button, input, select, form")).toBeNull();
+    toggle(false);
+    toggle(true);
+    expect(scan).toHaveBeenCalledOnce();
+    expect(submit).not.toHaveBeenCalled();
+    expect(apply).not.toHaveBeenCalled();
+    expect(name.value).toBe("Still editing");
+    expect(doc.export()).toEqual(before);
+    expect(doc.canUndo).toBe(false);
+    const confirm = vi.fn(() => false);
+    vi.stubGlobal("confirm", confirm);
+    tab("Floors").click();
+    expect(confirm).toHaveBeenCalledOnce();
+    expect(name.isConnected).toBe(true);
+  } finally {
+    scan.mockRestore();
+  }
+});
+
+it("ignores a queued disclosure event from a retired Office page", () => {
+  const { dialog } = editor();
+  const scan = vi.spyOn(desks, "deskPlan");
+  try {
+    const tab = (name: string) => (Array.from(dialog.querySelectorAll("button"))
+      .find(b => b.textContent === name) as HTMLButtonElement).click();
+    tab("Office");
+    const old = dialog.querySelector("details")!;
+    tab("Floors");
+    tab("Office");
+    old.open = true;
+    old.dispatchEvent(new Event("toggle"));
+    const current = dialog.querySelector("details")!;
+    dialog.close();
+    current.open = true;
+    current.dispatchEvent(new Event("toggle"));
+    expect(scan).not.toHaveBeenCalled();
+  } finally {
+    scan.mockRestore();
+  }
+});
+
 it("explains the inaccessible department before Apply and rejects direct submission without changing the draft", () => {
   const { doc, dialog, apply, status, alert, submit, width, height, change, directSubmit } = editor();
   const before = doc.plan;
@@ -120,6 +193,83 @@ it("previews an aggregate tile budget conflict before Apply rather than allocati
   expect(apply).not.toHaveBeenCalled();
   expect(doc.plan).toBe(before);
   expect(doc.canUndo).toBe(false);
+});
+
+function enter(target: HTMLElement, options: KeyboardEventInit = {}) {
+  const event = new KeyboardEvent("keydown", {
+    key: "Enter", repeat: true, bubbles: true, cancelable: true, ...options,
+  });
+  target.dispatchEvent(event);
+  return event.defaultPrevented;
+}
+
+function action(dialog: HTMLDialogElement, name: string) {
+  return Array.from(dialog.querySelectorAll("button")).find(node => node.textContent === name)!;
+}
+
+it.each(["Add floor", "Duplicate floor", "New office"])("requires a fresh Enter for %s", label => {
+  const { doc, dialog, apply } = editor();
+  if (label === "New office") action(dialog, "Office").click();
+  const trigger = action(dialog, label);
+  trigger.focus();
+  expect(enter(trigger)).toBe(true);
+  expect(enter(trigger, { repeat: false })).toBe(false);
+  trigger.click();
+  const form = dialog.querySelector("form")!;
+  const name = form.querySelector("input")!;
+  expect(document.activeElement).toBe(name);
+  for (const control of Array.from(form.querySelectorAll<HTMLElement>("input, button[type=submit]"))) {
+    expect(enter(control)).toBe(true);
+    expect(enter(control, { repeat: false })).toBe(false);
+    expect(enter(control, { isComposing: true })).toBe(false);
+    expect(enter(control, { key: " " })).toBe(false);
+    expect(enter(control, { key: "ArrowUp" })).toBe(false);
+  }
+  expect(enter(trigger)).toBe(false); // Previous page has gone.
+  expect(dialog.open).toBe(true);
+  expect(apply).not.toHaveBeenCalled();
+  expect(doc.dirty || doc.canUndo).toBe(false);
+});
+
+it("does not reopen a declined settings prompt while Enter stays down", () => {
+  const { dialog, change } = editor();
+  const ask = vi.fn().mockReturnValueOnce(false).mockReturnValueOnce(true);
+  vi.stubGlobal("confirm", ask);
+  change("6");
+  const add = action(dialog, "Add floor");
+  const activate = (repeat: boolean) => { if (!enter(add, { repeat })) add.click(); };
+  activate(false);
+  activate(true);
+  expect(ask).toHaveBeenCalledOnce();
+  expect(dialog.querySelector("h2")!.textContent).toBe("Office layout");
+  activate(false);
+  expect(ask).toHaveBeenCalledTimes(2);
+  expect(dialog.querySelector("h2")!.textContent).toBe("Add floor");
+});
+
+it("leaves unrelated controls, nested modals and retired floor dialogs alone", () => {
+  const { dialog } = editor();
+  expect(enter(dialog.querySelector("select")!)).toBe(false);
+  expect(enter(action(dialog, "Cancel"))).toBe(false);
+  expect(enter(action(dialog, "Office"))).toBe(true);
+  action(dialog, "Office").click();
+  expect(enter(dialog.querySelector("input")!)).toBe(true);
+  expect(enter(action(dialog, "Make a copy"))).toBe(false);
+
+  const inner = document.createElement("dialog");
+  const nested = document.createElement("input");
+  inner.append(nested);
+  dialog.querySelector("form")!.append(inner);
+  inner.showModal();
+  expect(enter(nested)).toBe(false);
+  inner.remove();
+  const old = action(dialog, "New office");
+  dialog.close();
+  const next = editor();
+  expect(enter(old)).toBe(false);
+  expect(enter(action(next.dialog, "Add floor"))).toBe(true);
+  next.dialog.parentElement!.remove();
+  expect(enter(action(next.dialog, "Add floor"))).toBe(false);
 });
 
 function visibility() {

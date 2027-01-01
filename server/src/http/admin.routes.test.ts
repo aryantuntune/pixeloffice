@@ -2,7 +2,10 @@ import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import express, { type RequestHandler } from "express";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
-import { presenceFromWire, PresenceState, type MeetingInfo, type PlayerSnapshot } from "@pixeloffice/shared";
+import {
+  parseBuilding, presenceFromWire, PresenceState, validateLayout,
+  type AreaType, type MeetingInfo, type PlayerSnapshot,
+} from "@pixeloffice/shared";
 import type { GoogleCreateMeetingInput } from "../integrations/calendar/google-calendar.adapter";
 import { createAdminRouter } from "./admin.routes";
 import { createOfficeRateLimiter } from "./rate-limit";
@@ -75,7 +78,7 @@ describe("admin/user meeting routes", () => {
     expect((await post("x".repeat(501), sign("admin"))).status).toBe(400);
     expect(empty).not.toHaveBeenCalled();
     expect((await post(" Notice ", sign("admin"))).status).toBe(503);
-    expect(empty).toHaveBeenCalledWith({ kind: "broadcast", message: "Notice" });
+    expect(empty).toHaveBeenCalledWith({ kind: "broadcast", purpose: "announcement", message: "Notice" });
   });
 
   it("distinguishes full, partial, and zero enqueue acceptance without exposing audience data", async () => {
@@ -99,6 +102,7 @@ describe("admin/user meeting routes", () => {
     expect(partial.status).toBe(202);
     expect(await partial.json()).toEqual({ ok: true, partial: true });
     expect(good).toHaveBeenCalledOnce(); expect(broken).toHaveBeenCalledOnce();
+    expect(good).toHaveBeenCalledWith({ kind: "broadcast", purpose: "announcement", message: "Synthetic" });
     remove();
     const accepted = await post();
     expect(accepted.status).toBe(202);
@@ -232,6 +236,59 @@ describe("admin/user meeting routes", () => {
     expect(await recovered.json()).toEqual({ ready: true });
   });
 
+  it("checks each request against the current strict-valid plan and never guesses a venue", async () => {
+    const active = container.layouts.active;
+    const snapshot = vi.spyOn(container.layouts, "active", "get");
+    const coffee = "Coffee Area";
+    function usePlan(names: string[], kind: AreaType = "COFFEE") {
+      const building = parseBuilding({
+        schemaVersion: 1, id: "office", name: "Office", entryFloorId: "level-0",
+        floors: names.map((name, index) => ({
+          id: "level-" + index, index, name: "Level " + index,
+          width: 4, height: 4, spawn: { x: 0, y: 0 }, desks: [], furniture: [], walls: [],
+          solid: Array.from({ length: 4 }, () => Array(4).fill(false)),
+          portals: names.length === 1 ? [] : [{ x: 3, y: 3, toX: 0, toY: 1, kind: "stairs",
+            toFloorId: "level-" + ((index + 1) % names.length) }],
+          areas: name ? [{ name, type: kind, x: 1, y: 1, w: 2, h: 2 }] : [],
+          anchors: name ? { [name]: [{ x: 2, y: 2 }] } : {},
+        })),
+      }, { rejectUnknownFields: true });
+      expect(validateLayout(building)).toEqual([]);
+      snapshot.mockReturnValue({ ...active, building });
+    }
+    let base: string;
+    ({ server, base } = await boot());
+    const post = (type: string) => fetch(base + "/api/events", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ type, title: "Coffee", durationMinutes: 1 }),
+    });
+    const emitted = vi.fn();
+    container.events.on("created", emitted);
+    try {
+      for (const [names, kind] of [
+        [["Staff Café"], "COFFEE"], [[""], "COFFEE"], [[coffee], "MEETING_ROOM"],
+        [["", coffee, coffee], "COFFEE"],
+      ] as const) {
+        usePlan([...names], kind);
+        const res = await post("COFFEE_BREAK");
+        expect(res.status).toBe(400);
+        expect((await res.json()).error).toMatch(/live layout.*one reachable coffee area.*Coffee Area/);
+        expect(container.events.activeEvents(Date.now())).toEqual([]);
+        expect(emitted).not.toHaveBeenCalled();
+      }
+      for (const names of [[coffee, coffee], ["", coffee]]) {
+        usePlan(names);
+        const res = await post("TEA_BREAK");
+        expect(res.status).toBe(201);
+        expect((await res.json()).event).toMatchObject({ type: "TEA_BREAK", areaName: coffee, participantIds: [] });
+      }
+      expect(emitted).toHaveBeenCalledTimes(2);
+    } finally {
+      container.events.off("created", emitted);
+      container.events.tick(Date.now() + 120_000);
+    }
+  });
+
   it("returns retry guidance without creating events during a layout decision", async () => {
     container.authConfig.authRequired = false;
     let base: string;
@@ -244,9 +301,44 @@ describe("admin/user meeting routes", () => {
       });
       expect(res.status).toBe(503);
       expect(res.headers.get("Retry-After")).toBe("1");
-      expect((await res.json()).error).toMatch(/layout is changing/);
+      expect(await res.json()).toEqual({ code: "EVENT_CREATION_PAUSED", error: expect.stringMatching(/layout is changing/) });
       expect(container.events.activeEvents(Date.now())).toEqual([]);
     } finally { hold.release(); }
+  });
+
+  it("returns a correctable duration error before creation and accepts the next explicit submission", async () => {
+    container.authConfig.authRequired = false;
+    let base: string;
+    ({ server, base } = await boot());
+    const post = (durationMinutes?: number | string) => fetch(base + "/api/events", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ type: "COFFEE_BREAK", title: "Coffee", durationMinutes }),
+    });
+    const created = vi.fn();
+    container.events.on("created", created);
+    try {
+      for (const minutes of [0.000001, 200_000_000_000, 1e307]) {
+        const rejected = await post(minutes);
+        expect(rejected.status).toBe(400);
+        expect((await rejected.json()).error).toMatch(/duration/i);
+      }
+      expect(created).not.toHaveBeenCalled();
+      expect(container.events.activeEvents(Date.now())).toEqual([]);
+      for (const [minutes, expected] of [["17", 17], [undefined, 15], ["", 15], [0, 15], [0.5, 0.5]] as const) {
+        const accepted = await post(minutes);
+        expect(accepted.status).toBe(201);
+        const { event } = await accepted.json();
+        expect(event.endTime - event.startTime).toBe(expected * 60_000);
+        expect(created).toHaveBeenCalledTimes(1);
+        expect(created).toHaveBeenCalledWith(event);
+        created.mockClear();
+        container.events.tick(event.endTime);
+        expect(container.events.activeEvents(Date.now())).toEqual([]);
+      }
+    } finally {
+      container.events.off("created", created);
+      container.events.tick(Infinity);
+    }
   });
 
   it("protects the current floor-qualified room list with the same member guard as scheduling", async () => {
@@ -288,18 +380,21 @@ describe("admin/user meeting routes", () => {
     expect(choose).not.toHaveBeenCalled();
     const named = await send({
       title: "Design", recipientMode: "selected", participantIds: ["person", "person"], organizerUserId: "ignored",
+      audience: { kind: "office-everyone" },
     });
     expect(named.status).toBe(201);
     expect(named.headers.get("cache-control")).toContain("no-store");
     expect(await named.json()).toMatchObject({
-      meeting: { participantIds: ["person", "scheduler"] }, source: "mock", calendar: { status: "office-only" },
+      meeting: { participantIds: ["person", "scheduler"], audience: { kind: "office-selected", count: 2 } },
+      source: "mock", calendar: { status: "office-only" },
     });
     expect(choose).toHaveBeenCalledWith(undefined, undefined, 2);
     expect(schedule).toHaveBeenCalledOnce();
-    const legacy = await send({ title: "Legacy office meeting" });
+    const legacy = await send({ title: "Legacy office meeting", audience: { kind: "personal-calendar" } });
     expect(legacy.status).toBe(201);
     const reply = await legacy.json();
     expect(reply.meeting.participantIds).toEqual([]);
+    expect(reply.meeting).not.toHaveProperty("audience");
     expect(reply).not.toHaveProperty("calendar");
   });
 

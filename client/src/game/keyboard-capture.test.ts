@@ -1,7 +1,9 @@
 import { EventEmitter } from "node:events";
 import { createRequire } from "node:module";
 import { expect, it, vi } from "vitest";
+import { buildDefaultBuilding } from "@pixeloffice/shared";
 import { OfficeInputLocks } from "../input-locks";
+import { InteractionPrompts } from "../interactions";
 import { WALK_KEY_CODES } from "./constants";
 import { OfficeScene } from "./scene";
 
@@ -16,13 +18,14 @@ vi.mock("phaser", () => ({ default: {
   Core: { Events: { BLUR: "blur", HIDDEN: "hidden", VISIBLE: "visible" } },
   Scenes: { Events: { PRE_RENDER: "render", SHUTDOWN: "shutdown", DESTROY: "destroy" } },
   Cameras: { Scene2D: { Events: { PRE_RENDER: "camera" } } },
-  Input: { Keyboard: { KeyCodes: { SPACE: 32, E: 69 } } },
+  Input: { Keyboard: { KeyCodes: { E: 69 } } },
 } }));
 
-function setup() {
+function setup(priorCapture?: number) {
   const target = new EventTarget();
   const manager = new KeyboardManager({ events: new EventEmitter() });
   manager.target = target;
+  if (priorCapture !== undefined) manager.addCapture(priorCapture);
   const keyboard = new KeyboardPlugin({
     systems: { game: {} }, scene: { sys: {} }, manager: { keyboard: manager }, pluginEvents: new EventEmitter(),
   });
@@ -37,17 +40,27 @@ function setup() {
   return { scene, keyboard, manager, target };
 }
 
-it("leaves both Space edges to native controls while retaining walking and interaction captures", () => {
-  const { scene, manager, target } = setup();
+const officeKeys = [...WALK_KEY_CODES, 69];
+
+it("only registers the four arrows, WASD and E", () => {
+  const { keyboard } = setup();
+  expect(keyboard.keys.filter(Boolean).map((key: { keyCode: number }) => key.keyCode))
+    .toEqual([37, 38, 39, 40, 65, 68, 69, 83, 87]);
+});
+
+it("keeps native keydown and keyup defaults without clearing unrelated captures", () => {
+  const escape = 27;
+  const { scene, manager, target } = setup(escape);
   manager.startListeners();
   try {
-    for (const locked of [false, true]) {
+    scene.setFloorPending(false);
+    for (const locked of [false, true, false]) {
       scene.setInputLocked(locked);
       for (const type of ["keydown", "keyup"]) {
         const allowed = (keyCode: number) =>
           target.dispatchEvent(Object.assign(new Event(type, { cancelable: true }), { keyCode }));
-        expect(allowed(32)).toBe(true);
-        for (const code of [...WALK_KEY_CODES, 69]) expect(allowed(code)).toBe(false);
+        for (const code of [...officeKeys, 16, 32]) expect(allowed(code)).toBe(true);
+        expect(allowed(escape)).toBe(false);
       }
     }
   } finally {
@@ -55,7 +68,20 @@ it("leaves both Space edges to native controls while retaining walking and inter
   }
 });
 
-const officeKeys = [...WALK_KEY_CODES, 69];
+it.each([
+  [38, 87, "up"], [40, 83, "down"], [37, 65, "left"], [39, 68, "right"],
+] as const)("still reads the arrow %i and letter %i as %s", (arrow, letter, direction) => {
+  const { scene, keyboard } = setup();
+  scene.setFloorPending(false);
+  for (const code of [arrow, letter]) {
+    const key = keyboard.keys[code];
+    key.onDown({ repeat: false });
+    expect(scene["pollDirection"]()).toBe(direction);
+    key.onUp({});
+    expect(scene["pollDirection"]()).toBeNull();
+  }
+});
+
 it.each(officeKeys)("rejects a physical repeat across a floor change or stacked locks for key %i", code => {
   const { scene, keyboard } = setup();
   const key = keyboard.keys[code];
@@ -193,4 +219,196 @@ it.each(["shutdown", "destroy"])("releases holds on visibility change and detach
   expect(scene.game.events.listenerCount("hidden")).toBe(0);
   expect(scene.game.events.listenerCount("visible")).toBe(0);
   for (const code of officeKeys) expect(keyboard.keys[code].listenerCount("down")).toBe(0);
+});
+
+// Real Phaser Key events, dummy scene destinations. Input must not depend
+// on which side of an animation frame the release happened to land.
+function atStation(target: { gameId: string } | { department: string } = { gameId: "lounge:pool" }) {
+  const { scene, keyboard } = setup();
+  scene.setFloorPending(false);
+  const sent = vi.fn();
+  const self = { snap: { x: 3, y: 4, dir: "right" }, walking: false,
+    sprite: { destroy() {} }, shadow: { destroy() {} }, nameTag: { destroy() {} } };
+  const actionAt = vi.fn((): typeof target | undefined => target);
+  const onLocalMove = vi.fn();
+  Object.assign(scene, { selfId: "self", prompts: { actionAt, clear() {} }, cb: { onLocalMove },
+    reportArea: vi.fn(), dustPuff: vi.fn(), placeInstant: vi.fn(), applyFacing: vi.fn() });
+  scene["avatars"].set("self", self as never);
+  scene.game.events.on("lounge-game-interact", (id: string) => sent("game", id));
+  scene.game.events.on("whiteboard-interact", (id: string) => sent("board", id));
+  const key = keyboard.keys[69];
+  const down = (repeat = false, event = {}) => key.onDown({ ...event, repeat });
+  const up = () => key.onUp({});
+  const tap = () => { down(); up(); };
+  return { scene, sent, self, onLocalMove, actionAt, down, up, tap };
+}
+
+it("keeps a complete E tap until the next frame for either prompt", () => {
+  for (const destination of [{ gameId: "lounge:pool" }, { department: "Engineering" }]) {
+    const f = atStation(destination);
+    f.tap();
+    expect(f.sent).not.toHaveBeenCalled();
+    f.scene.update();
+    f.scene.update();
+    expect(f.sent.mock.calls).toEqual([destination.department ? ["board", "Engineering"] : ["game", "lounge:pool"]]);
+    expect(f.onLocalMove).not.toHaveBeenCalled();
+  }
+});
+
+it.each([{ x: 13, y: 12 }, { x: 43, y: 20 }])(
+  "requires a fresh tap on returning to the very same prompt at $x,$y", point => {
+    const f = atStation();
+    const prompts = new InteractionPrompts(buildDefaultBuilding().floors[2]);
+    Object.assign(f.self.snap, point);
+    f.scene["prompts"] = prompts;
+    prompts.arrive(point);
+    f.tap();
+    prompts.clear();
+    prompts.arrive(point);
+    f.scene.update();
+    expect(f.sent).not.toHaveBeenCalled();
+    f.tap();
+    f.scene.update();
+    f.scene.update();
+    expect(f.sent).toHaveBeenCalledTimes(1);
+  },
+);
+
+it("coalesces down/up edges per frame, ignores repeats and accepts another fresh tap", () => {
+  const f = atStation();
+  f.tap(); f.tap(); f.down();
+  f.scene.update();
+  for (let i = 0; i < 3; i++) {
+    f.down(true);
+    f.scene.update();
+  }
+  f.up();
+  f.scene.update();
+  expect(f.sent).toHaveBeenCalledTimes(1);
+  f.tap();
+  f.scene.update();
+  expect(f.sent).toHaveBeenCalledTimes(2);
+});
+
+it.each(["blur", "hidden", "visible", "lock", "pending", "correction", "replacement", "retarget"])(
+  "drops an E edge through %s even with the same coordinates on the next frame", change => {
+    const f = atStation(), s = f.scene;
+    f.tap();
+    if (change === "lock") {
+      s.setInputLocked(true);
+      f.tap();
+      s.setInputLocked(false);
+    } else if (change === "pending") {
+      s.setFloorPending(true);
+      f.tap();
+      s.setFloorPending(false);
+    } else if (change === "correction") s.apiTeleportPlayer("self", 3, 4);
+    else if (change === "replacement") {
+      s.apiRemovePlayer("self");
+      s["avatars"].set("self", { ...f.self } as never);
+    } else if (change === "retarget") f.actionAt.mockReturnValue({ gameId: "lounge:pool" });
+    else s.game.events.emit(change);
+    f.down(true);
+    s.update();
+    expect(f.sent).not.toHaveBeenCalled();
+    f.up(); f.tap(); s.update();
+    expect(f.sent).toHaveBeenCalledTimes(1);
+  },
+);
+
+it("does not transfer a walking or unprompted tap to the next station", () => {
+  const f = atStation();
+  f.self.walking = true;
+  f.tap();
+  f.self.walking = false;
+  f.scene.update();
+  f.actionAt.mockReturnValueOnce(undefined);
+  f.tap();
+  f.scene.update();
+  expect(f.sent).not.toHaveBeenCalled();
+  f.tap(); f.scene.update();
+  expect(f.sent).toHaveBeenCalledTimes(1);
+});
+
+it.each(["correction", "lock", "blur"])("cancels an interaction on synchronous %s while settling", change => {
+  const f = atStation(), s = f.scene;
+  s["moveOutput"].commitStep("right");
+  f.onLocalMove.mockImplementationOnce(() => {
+    if (change === "correction") s.apiTeleportPlayer("self", 3, 4);
+    else if (change === "lock") { s.setInputLocked(true); s.setInputLocked(false); }
+    else s.game.events.emit("blur");
+  });
+  f.down();
+  s.update();
+  f.up();
+  s.update();
+  expect(f.onLocalMove).toHaveBeenCalledTimes(1);
+  expect(f.sent).not.toHaveBeenCalled();
+  f.tap(); s.update();
+  expect(f.sent).toHaveBeenCalledTimes(1);
+});
+
+it.each(["destroy", "shutdown"])("retires the pending interaction and the listener on %s", end => {
+  const f = atStation();
+  f.tap();
+  f.scene.events.emit(end);
+  f.scene["avatars"].set("self", f.self as never);
+  f.tap();
+  f.scene.update();
+  expect(f.sent).not.toHaveBeenCalled();
+});
+
+it("ignores a changed self without consuming a peer correction as a reset", () => {
+  const f = atStation();
+  f.tap();
+  f.scene["avatars"].set("self", { ...f.self } as never);
+  f.scene.update();
+  expect(f.sent).not.toHaveBeenCalled();
+  f.scene["avatars"].set("peer", { ...f.self, snap: { ...f.self.snap } } as never);
+  f.tap();
+  f.scene.apiTeleportPlayer("peer", 7, 1);
+  f.scene.update();
+  expect(f.sent).toHaveBeenCalledTimes(1);
+});
+
+it("never repeats the interaction when the handler re-enters the scene", () => {
+  const f = atStation();
+  f.sent.mockImplementationOnce(() => f.scene.update());
+  f.tap();
+  f.scene.update();
+  expect(f.sent).toHaveBeenCalledTimes(1);
+});
+
+it.each([
+  ["an active composition", { isComposing: true }],
+  ["a text input", { target: { tagName: "INPUT" } }],
+  ["a text area", { target: { tagName: "TEXTAREA" } }],
+  ["editable content", { target: { isContentEditable: true } }],
+] as const)("keeps E in %s even without a modal input lock", (_, event) => {
+  const f = atStation();
+  f.down(false, event);
+  f.down(true);
+  f.up();
+  f.scene.update();
+  expect(f.sent).not.toHaveBeenCalled();
+  expect(f.onLocalMove).not.toHaveBeenCalled();
+  f.tap();
+  f.scene.update();
+  expect(f.sent).toHaveBeenCalledTimes(1);
+});
+
+it("requires a fresh E after typing through overlapping controls", () => {
+  const f = atStation(), locks = new OfficeInputLocks();
+  locks.attach(f.scene);
+  f.tap();
+  locks.set("teamFind", true);
+  locks.set("profile", true);
+  locks.set("teamFind", false);
+  f.down();
+  locks.set("profile", false);
+  f.down(true);
+  f.scene.update();
+  expect(f.sent).not.toHaveBeenCalled();
+  f.up(); f.tap(); f.scene.update();
+  expect(f.sent).toHaveBeenCalledTimes(1);
 });

@@ -6,11 +6,14 @@ import {
   type SocialEventType,
 } from "@pixeloffice/shared";
 import { AdminPanel, type AdminSession } from "../admin-session";
+import { DEFAULT_EVENT_MINUTES, DEFAULT_MEETING_MINUTES } from "../scheduling-receipt";
 import { meetingConfirmation } from "../meeting-audience";
+import { directoryRefresh } from "./directory-refresh";
 import { createMeetingPicker } from "./meeting-picker";
+import { revealFocusedControl } from "./control-visibility";
 import { EVENT_DISPLAY } from "./event-display";
 import type { Store } from "./state";
-import { readHideNpcs } from "./settings";
+import { hudRows } from "./hud-rows";
 import { localDate, MEETING_STEP_MINUTES, MeetingStartField } from "../meeting-time";
 
 type TabId = "events" | "meetings" | "broadcast" | "users";
@@ -28,6 +31,7 @@ interface UserRow {
 interface AdminOptions extends AdminSession {
   manage: boolean;
   store: Store;
+  isNpcHidden?(): boolean;
   onOpenChange(open: boolean): void;
   onInterrupted(): void;
 }
@@ -36,11 +40,18 @@ export function createAdmin(parent: HTMLElement, options: AdminOptions) {
   const { manage } = options;
   let destroyed = false;
   let active: AdminPanel | undefined;
+  let eventDraft: { type: string; title: string; duration: string } | undefined;
+  let announcement: string | undefined;
+  let keepDraft: (() => void) | undefined;
+  let showUsers: (() => void) | undefined;
+  // A lost receipt leaves an inert, read-only copy in this open console.
+  // Checking another tab must never turn those fields into a second POST.
+  const unconfirmed = new Map<TabId, { scope: AdminPanel; form: HTMLFormElement; status: HTMLElement }>();
 
   const trigger = document.createElement("button");
   trigger.type = "button";
   trigger.className = "admin-trigger";
-  trigger.textContent = manage ? "🛠 Admin" : "Meetings";
+  trigger.textContent = manage ? "Admin" : "Meetings";
   trigger.setAttribute("aria-haspopup", "dialog");
   const modal = document.createElement("dialog");
   modal.className = "admin-modal";
@@ -64,17 +75,23 @@ export function createAdmin(parent: HTMLElement, options: AdminOptions) {
   modal.append(header);
   if (manage) modal.append(tabBar);
   modal.append(panel);
-  parent.append(trigger, modal);
+  hudRows(parent).append(trigger);
+  parent.append(modal);
 
   function clearPanel() {
     if (active?.posting) options.onInterrupted();
     active?.dispose();
     active = undefined;
+    keepDraft = undefined;
+    showUsers = undefined;
     panel.replaceChildren();
   }
 
   function close() {
     if (!modal.open && !active) return;
+    eventDraft = undefined;
+    announcement = undefined;
+    unconfirmed.clear();
     clearPanel();
     modal.close();
     options.onOpenChange(false);
@@ -83,6 +100,7 @@ export function createAdmin(parent: HTMLElement, options: AdminOptions) {
 
   trigger.addEventListener("click", () => {
     if (destroyed || modal.open || !options.isCurrent()) return;
+    if (active) close(); // A native close event may still be queued.
     modal.showModal();
     options.onOpenChange(true);
     showTab(manage ? "events" : "meetings");
@@ -119,7 +137,19 @@ export function createAdmin(parent: HTMLElement, options: AdminOptions) {
       b.classList.toggle("active", tid === id);
       b.setAttribute("aria-pressed", String(tid === id));
     }
+    // A writable form can still be edited. Pending, confirmed and uncertain
+    // submissions must never become fresh drafts when the operator returns.
+    if (active?.writable) keepDraft?.();
     clearPanel();
+    const previous = unconfirmed.get(id);
+    if (previous) {
+      // Preserve the retired owner so a queued native close still clears
+      // this console. The owner cannot issue another request.
+      active = previous.scope;
+      panel.append(previous.form);
+      revealUnconfirmed(previous.status);
+      return;
+    }
     active = new AdminPanel(options);
     if (id === "events") panel.append(buildEventsTab(active));
     else if (id === "meetings") panel.append(buildMeetingsTab(active));
@@ -129,6 +159,9 @@ export function createAdmin(parent: HTMLElement, options: AdminOptions) {
   }
 
   return {
+    refreshUserVisibility() {
+      if (active?.current) showUsers?.();
+    },
     destroy() {
       destroyed = true;
       close();
@@ -156,6 +189,13 @@ export function createAdmin(parent: HTMLElement, options: AdminOptions) {
     return el;
   }
 
+  function revealUnconfirmed(status: HTMLElement) {
+    // Keep the duplicate warning and the fresh-form action together even
+    // when the disabled draft is taller than the landscape panel.
+    panel.scrollTop = panel.scrollHeight;
+    status.focus();
+  }
+
   function bindForm(
     scope: AdminPanel, form: HTMLFormElement, submit: HTMLButtonElement, status: HTMLElement,
     tab: Exclude<TabId, "users">, prepare: () => object | null | Promise<object | null>,
@@ -165,6 +205,7 @@ export function createAdmin(parent: HTMLElement, options: AdminOptions) {
     const fields = document.createElement("fieldset");
     fields.append(...Array.from(form.children));
     form.append(fields, status);
+    status.id = "admin-outcome";
     status.tabIndex = -1;
     form.addEventListener("input", () => {
       if (!fields.disabled && scope.writable) status.textContent = "";
@@ -185,7 +226,7 @@ export function createAdmin(parent: HTMLElement, options: AdminOptions) {
       }
       status.textContent = "Sending…";
       const result = await scope.write<Partial<MeetingScheduleResult> & { partial?: boolean }>(`/api/${tab}`, body);
-      if (!result) return;
+      if (!result || active !== scope || !scope.current || !modal.open) return;
       fields.disabled = !scope.writable;
       const partial = result.ok && tab === "broadcast" && result.data.partial === true;
       status.className = result.ok && !partial ? "admin-status ok" : "admin-status error";
@@ -194,18 +235,34 @@ export function createAdmin(parent: HTMLElement, options: AdminOptions) {
         tab === "events" ? "Event created." : partial
           ? "Broadcast partially accepted. Some recipients may not receive it. Delivery is unconfirmed."
           : "Broadcast request accepted. Delivery is unconfirmed.";
-      if (!scope.writable) scope.dispose();
-      if (result.ok) {
+      const uncertain = !result.ok && result.uncertain && tab !== "broadcast";
+      if (uncertain) {
+        submit.hidden = true;
+        unconfirmed.set(tab, { scope, form, status });
+      }
+      if (!scope.writable) {
+        keepDraft = undefined;
+        scope.dispose();
+      }
+      if (result.ok || uncertain) {
         const again = document.createElement("button");
         again.type = "button";
         again.className = "admin-refresh";
-        again.textContent = tab === "meetings" ? "Schedule another meeting" :
+        again.setAttribute("aria-describedby", status.id);
+        again.textContent = uncertain ? (tab === "meetings" ? "Start a new meeting" : "Start a new event") :
+          tab === "meetings" ? "Schedule another meeting" :
           tab === "events" ? "Create another event" : "Write another broadcast";
         again.addEventListener("click", () => {
-          if (active !== scope || !options.isCurrent()) return;
+          if (active !== scope || !modal.open || !options.isCurrent()) return;
+          unconfirmed.delete(tab);
           showTab(tab);
           panel.querySelector<HTMLElement>("input,select,textarea")?.focus();
         });
+        if (uncertain) {
+          form.append(again);
+          revealUnconfirmed(status);
+          return;
+        }
         form.replaceChildren(status, again);
       }
       status.focus();
@@ -234,7 +291,15 @@ export function createAdmin(parent: HTMLElement, options: AdminOptions) {
     const durationInput = document.createElement("input");
     durationInput.type = "number";
     durationInput.min = "1";
-    durationInput.value = "15";
+    durationInput.value = eventDraft?.duration ?? String(DEFAULT_EVENT_MINUTES);
+    if (eventDraft) {
+      typeSel.value = eventDraft.type;
+      titleInput.value = eventDraft.title;
+      eventDraft = undefined;
+    }
+    keepDraft = () => {
+      eventDraft = { type: typeSel.value, title: titleInput.value, duration: durationInput.value };
+    };
 
     const submit = document.createElement("button");
     submit.type = "submit";
@@ -260,6 +325,47 @@ export function createAdmin(parent: HTMLElement, options: AdminOptions) {
   }
 
   // --- Meetings tab ---
+
+  function watchRoomRetry(scope: AdminPanel, form: HTMLFormElement, retryRooms: HTMLButtonElement) {
+    // Only follow real resizes while this form's Retry still owns focus.
+    // An initial observer callback must not undo a deliberate scroll.
+    const viewport = window.visualViewport;
+    const size = () => [panel.clientWidth, panel.clientHeight, window.innerWidth, window.innerHeight,
+      viewport?.width, viewport?.height];
+    let previous: ReturnType<typeof size>;
+    let frame: number | undefined;
+    const ownsRetry = () => scope.current && modal.open && form.isConnected &&
+      !retryRooms.hidden && document.activeElement === retryRooms;
+    const changed = (current = size()) => current.some((value, i) => value !== previous[i]);
+    function onResize() {
+      if (frame !== undefined || !ownsRetry() || !changed()) return;
+      frame = requestAnimationFrame(() => {
+        frame = undefined;
+        if (!ownsRetry()) return;
+        const current = size();
+        if (!changed(current)) return;
+        previous = current;
+        revealFocusedControl(modal, retryRooms, panel);
+      });
+    }
+    const observer = window.ResizeObserver ? new ResizeObserver(onResize) : undefined;
+    function stopWatching() {
+      observer?.disconnect();
+      window.removeEventListener("resize", onResize);
+      viewport?.removeEventListener("resize", onResize);
+      if (frame !== undefined) cancelAnimationFrame(frame);
+      frame = undefined;
+    }
+    retryRooms.addEventListener("focus", () => {
+      if (!ownsRetry()) return;
+      previous = size();
+      observer?.observe(panel);
+      window.addEventListener("resize", onResize);
+      viewport?.addEventListener("resize", onResize);
+    });
+    retryRooms.addEventListener("blur", stopWatching);
+    scope.signal.addEventListener("abort", stopWatching, { once: true });
+  }
 
   function buildMeetingsTab(scope: AdminPanel): HTMLElement {
     const form = document.createElement("form");
@@ -333,7 +439,33 @@ export function createAdmin(parent: HTMLElement, options: AdminOptions) {
       checkStart(true);
     }
 
+    // Native Tab can move between segments inside one input without
+    // focusing its host again. Let the browser finish scrolling first.
+    const hasStartFocus = () => scope.current && modal.open && form.isConnected &&
+      (document.activeElement === dateInput || document.activeElement === timeInput);
+    let revealFrame: number | undefined;
+    function scheduleReveal() {
+      if (revealFrame !== undefined || !hasStartFocus()) return;
+      revealFrame = requestAnimationFrame(() => {
+        revealFrame = undefined;
+        if (hasStartFocus()) revealFocusedControl(modal, undefined, panel);
+      });
+    }
+    const viewport = window.visualViewport;
+    const resize = window.ResizeObserver ? new ResizeObserver(scheduleReveal) : undefined;
+    resize?.observe(panel);
+    viewport?.addEventListener("resize", scheduleReveal);
+    scope.signal.addEventListener("abort", () => {
+      resize?.disconnect();
+      viewport?.removeEventListener("resize", scheduleReveal);
+      if (revealFrame !== undefined) cancelAnimationFrame(revealFrame);
+    }, { once: true });
+
     for (const input of [dateInput, timeInput]) {
+      input.addEventListener("focus", scheduleReveal);
+      input.addEventListener("keydown", event => {
+        if (event.key === "Tab" && !event.defaultPrevented) scheduleReveal();
+      });
       input.required = true;
       input.setAttribute("aria-describedby", feedback.id);
       input.addEventListener("input", onEdit);
@@ -360,15 +492,36 @@ export function createAdmin(parent: HTMLElement, options: AdminOptions) {
     const durationInput = document.createElement("input");
     durationInput.type = "number";
     durationInput.min = "1";
-    durationInput.value = "30";
+    durationInput.value = String(DEFAULT_MEETING_MINUTES);
 
+    const roomControl = document.createElement("span");
+    roomControl.className = "admin-room-control";
     const roomSel = document.createElement("select");
+    roomControl.append(roomSel);
     let rooms: MeetingRoomOption[] = [];
     roomSel.disabled = true;
-    roomSel.add(new Option("Loading rooms…", ""));
 
-    const roomHint = document.createElement("span");
-    roomHint.className = "admin-status";
+    const roomFeedback = document.createElement("div");
+    roomFeedback.className = "admin-room-feedback";
+    const roomInfo = document.createElement("div");
+    // The native option already announces the full destination. Keep its
+    // wrapping copy outside the live hint and the implicit label.
+    const roomDetail = document.createElement("div");
+    roomDetail.className = "admin-room-selection";
+    roomDetail.setAttribute("aria-hidden", "true");
+    const roomHint = statusLine();
+    roomHint.id = "meeting-room-feedback";
+    roomHint.tabIndex = -1;
+    roomSel.setAttribute("aria-describedby", roomHint.id);
+    const retryRooms = document.createElement("button");
+    retryRooms.type = "button";
+    retryRooms.className = "admin-refresh";
+    retryRooms.textContent = "Retry rooms";
+    retryRooms.hidden = true;
+    retryRooms.setAttribute("aria-describedby", roomHint.id);
+    roomInfo.append(roomDetail, roomHint);
+    roomFeedback.append(roomInfo, retryRooms);
+    watchRoomRetry(scope, form, retryRooms);
     const audience = createMeetingPicker(scope, options.store, manage);
 
     const submit = document.createElement("button");
@@ -378,19 +531,52 @@ export function createAdmin(parent: HTMLElement, options: AdminOptions) {
     submit.disabled = true;
 
     const status = statusLine();
+    const sharedUse = "Rooms are shared and may be in use.";
+    const automatic = "Automatic selection uses seat count. " + sharedUse;
+    function clearRoomDetail() {
+      roomDetail.hidden = true;
+      roomDetail.textContent = "";
+    }
+    scope.signal.addEventListener("abort", () => {
+      if (!unconfirmed.has("meetings")) clearRoomDetail();
+    }, { once: true });
+    roomSel.addEventListener("change", () => {
+      if (!scope.current || !modal.open || roomSel.disabled) return;
+      const selected = roomSel.value !== "";
+      if (selected) {
+        roomDetail.textContent = roomSel.selectedOptions[0].textContent;
+        roomDetail.hidden = false;
+      } else clearRoomDetail();
+      const hint = selected ? sharedUse : automatic;
+      if (roomHint.textContent !== hint) roomHint.textContent = hint;
+    });
+
+    function unavailable(message: string) {
+      roomSel.replaceChildren(new Option("Rooms unavailable", ""));
+      roomHint.className = "admin-status error";
+      roomHint.textContent = message;
+      retryRooms.hidden = false;
+      retryRooms.removeAttribute("aria-disabled");
+    }
+
     async function loadRooms(): Promise<void> {
+      if (!scope.current || !modal.open || retryRooms.getAttribute("aria-disabled") === "true") return;
+      // Keep the same focusable Retry button during a read. Only a successful
+      // response can retire it and enable scheduling on this form.
+      retryRooms.setAttribute("aria-disabled", "true");
+      clearRoomDetail();
+      roomSel.replaceChildren(new Option("Loading rooms…", ""));
+      roomHint.className = "admin-status";
+      roomHint.textContent = "You can keep editing while rooms load.";
+      const failed = "Could not load the current rooms.";
       try {
         const result = await scope.read<{ rooms: MeetingRoomOption[] }>("/api/meetings/rooms");
-        if (!result) return;
-        if (!result.ok) {
-          roomSel.replaceChildren(new Option("Rooms unavailable", ""));
-          status.className = "admin-status error";
-          status.textContent = result.error + " Reopen Meetings to retry.";
-          return;
-        }
+        if (!result || !scope.current || !modal.open) return;
+        if (!result.ok) return unavailable(result.error || failed);
+        if (!Array.isArray(result.data.rooms)) return unavailable(failed);
         rooms = result.data.rooms;
         roomHint.textContent = rooms.length
-          ? "Automatic selection uses seat count. Rooms are shared and may be in use."
+          ? automatic
           : "No room is needed. Colleagues still see the meeting in the office.";
         roomSel.replaceChildren(new Option(rooms.length ? "Choose automatically" : "Calendar only · no office rooms", ""));
         rooms.forEach((room, index) => {
@@ -399,20 +585,25 @@ export function createAdmin(parent: HTMLElement, options: AdminOptions) {
         });
         roomSel.disabled = rooms.length === 0;
         submit.disabled = false;
+        const restoreFocus = document.activeElement === retryRooms;
+        retryRooms.hidden = true;
+        if (restoreFocus) (rooms.length ? roomSel : roomHint).focus();
       } catch {
-        roomSel.replaceChildren(new Option("Rooms unavailable", ""));
-        status.className = "admin-status error";
-        status.textContent = "Could not load the current rooms. Reopen Meetings to retry.";
+        if (scope.current && modal.open) unavailable(failed);
       }
     }
+    retryRooms.addEventListener("keydown", e => {
+      if (e.key === "Enter" && e.repeat && !e.isComposing) e.preventDefault();
+    });
+    retryRooms.addEventListener("click", () => { if (!retryRooms.hidden) void loadRooms(); });
     void loadRooms();
 
     form.append(
       field("Title", titleInput),
       dateTimeWrap,
       field("Duration (minutes)", durationInput),
-      field("Meeting room", roomSel),
-      roomHint,
+      field("Meeting room", roomControl),
+      roomFeedback,
       audience.root,
       submit,
     );
@@ -467,6 +658,9 @@ export function createAdmin(parent: HTMLElement, options: AdminOptions) {
     msgInput.placeholder = "Announcement to everyone in the office";
     msgInput.maxLength = 200;
     msgInput.rows = 3;
+    msgInput.value = announcement ?? "";
+    announcement = undefined;
+    keepDraft = () => { announcement = msgInput.value; };
 
     const submit = document.createElement("button");
     submit.type = "submit";
@@ -498,27 +692,24 @@ export function createAdmin(parent: HTMLElement, options: AdminOptions) {
 
     const bar = document.createElement("div");
     bar.className = "admin-users-bar";
-    const refresh = document.createElement("button");
-    refresh.type = "button";
-    refresh.className = "admin-refresh";
-    refresh.textContent = "Refresh";
-    bar.appendChild(refresh);
-
     const status = statusLine();
     const tableWrap = document.createElement("div");
     tableWrap.className = "admin-users-table";
+    const refresh = directoryRefresh(tableWrap, () => void load());
+    bar.appendChild(refresh.button);
 
     wrap.append(bar, status, tableWrap);
 
     async function load(): Promise<void> {
-      if (refresh.disabled || !scope.current) return;
+      if (!scope.current) return;
+      showUsers = undefined;
+      refresh.setPending(true);
       status.className = "admin-status";
       status.textContent = "Loading…";
       tableWrap.innerHTML = "";
-      refresh.disabled = true;
       const result = await scope.read<{ users: UserRow[] }>("/api/users");
-      if (!result) return;
-      refresh.disabled = false;
+      if (!result || !scope.current) return;
+      refresh.setPending(false);
       if (!result.ok || !Array.isArray(result.data?.users)) {
         status.className = "admin-status error";
         status.textContent = !result.ok ? result.error : "Could not load users.";
@@ -526,7 +717,9 @@ export function createAdmin(parent: HTMLElement, options: AdminOptions) {
       }
       status.textContent = "";
       const rows = result.data.users;
-      renderTable(readHideNpcs() ? rows.filter((r) => !r.isNpc) : rows);
+      // Refilter this open panel's result without another roster request.
+      showUsers = () => renderTable(options.isNpcHidden?.() ? rows.filter(r => !r.isNpc) : rows);
+      showUsers();
     }
 
     function renderTable(rows: UserRow[]): void {
@@ -566,7 +759,6 @@ export function createAdmin(parent: HTMLElement, options: AdminOptions) {
       tableWrap.appendChild(table);
     }
 
-    refresh.addEventListener("click", () => void load());
     void load();
     return wrap;
   }

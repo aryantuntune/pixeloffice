@@ -92,7 +92,7 @@ it("binds optional-auth JWT joins to the actual subject, ignoring a client-suppl
   expect(member.snap).toMatchObject({ place: "OFFICE", floorId: "ground" });
 });
 
-it("only retries a blocked landing on an explicit network check", async () => {
+it("supports an explicit network recheck and keeps a later elevator ride intact", async () => {
   const room = office();
   const person = await join(room, "retry");
   const land = vi.spyOn(container.arrivals, "land").mockReturnValueOnce(null);
@@ -100,6 +100,7 @@ it("only retries a blocked landing on an explicit network check", async () => {
     api.post("network", { ticket: person.enable(request).networkTicket });
   await check();
   expect(person.snap).toMatchObject({ place: "OFFICE", floorId: "floor-2" });
+  expect(person.notices().at(-1)).toMatchObject({ status: "detected", paired: false, retryLanding: expect.any(Number) });
   expect(person.send).toHaveBeenCalledWith(S2C.TOAST, expect.objectContaining({ message: expect.stringContaining("full") }));
   await check("network");
   expect(person.snap.floorId).toBe("ground");
@@ -113,17 +114,111 @@ it("only retries a blocked landing on an explicit network check", async () => {
   expect(land).toHaveBeenCalledTimes(3); // includes the elevator, no second sync
 });
 
-it("keeps identical helper polls passive even after a full landing becomes free", async () => {
-  const person = await join(office(), "poll");
+it("retries a full landing privately, using current occupancy and no new reading", async () => {
+  const room = office();
+  const person = await join(room, "poll");
+  const peer = await join(room, "peer");
+  const floor = structuredClone(room["floors"].get("ground")!);
+  floor.solid = floor.solid.map(row => row.map(() => true));
+  floor.solid[floor.spawn.y][floor.spawn.x] = false;
+  room["floors"].set(floor.id, floor);
+  const blocker = await join(room, "blocker");
+  Object.assign(blocker.snap, { floorId: floor.id, ...floor.spawn });
+  const land = vi.spyOn(container.arrivals, "land");
+  person.enable();
+  const token = await person.pair();
+  await report(token, 1, "studio");
+  const first = person.notices().at(-1)!;
+  expect(first).toMatchObject({ status: "detected", paired: true, retryLanding: expect.any(Number) });
+  expect(first).not.toHaveProperty("floorId");
+  expect(peer.notices()).toEqual([]);
+  expect(peer.send).toHaveBeenCalledWith(S2C.LOCATION, { sessionId: "poll", place: "OFFICE" });
+  const retry = (attempt: number) => person.toggle({ enabled: true, consentId: 1, retryLanding: attempt });
+  const activity = vi.spyOn(container.presence, "activity");
+  person.send.mockClear();
+  peer.send.mockClear();
+  retry(first.retryLanding!);
+  const next = person.notices().at(-1)!;
+  expect(next.retryLanding).not.toBe(first.retryLanding);
+  expect(person.snap.floorId).toBe("floor-2");
+  room.onLeave(blocker.client);
+  person.send.mockClear();
+  await report(token, 2, "studio");
+  retry(first.retryLanding!);
+  expect(land).toHaveBeenCalledTimes(2);
+  expect(person.snap.floorId).toBe("floor-2");
+  expect(person.send).not.toHaveBeenCalled();
+  retry(next.retryLanding!);
+  retry(next.retryLanding!);
+  expect(land).toHaveBeenCalledTimes(3);
+  expect(person.snap).toMatchObject({ place: "OFFICE", floorId: "ground", ...floor.spawn });
+  expect(person.send.mock.calls.filter(([type]) => type === S2C.FLOOR_CHANGED)).toHaveLength(1);
+  expect(person.notices()).toHaveLength(1);
+  expect(person.notices()[0]).not.toHaveProperty("retryLanding");
+  expect(peer.notices()).toEqual([]);
+  expect(peer.send).not.toHaveBeenCalledWith(S2C.LOCATION, expect.anything());
+  expect(person.send).not.toHaveBeenCalledWith(S2C.LOCATION, expect.anything());
+  expect(activity).not.toHaveBeenCalled();
+});
+
+it("accepts only a current consent and attempt, even if a caller supplies a destination", async () => {
+  const room = office();
+  const person = await join(room, "network");
+  const land = vi.spyOn(container.arrivals, "land").mockReturnValueOnce(null);
+  await api.post("network", { ticket: person.enable().networkTicket });
+  const retryLanding = person.notices().at(-1)!.retryLanding!;
+  const request = { enabled: true, consentId: 1, retryLanding };
+  person.toggle({ ...request, consentId: 2 });
+  person.toggle({ ...request, request: "network" });
+  person.toggle({ ...request, retryLanding: 0 });
+  person.toggle({ ...request, retryLanding: retryLanding + 1 });
+  expect(land).toHaveBeenCalledTimes(1);
+  const rate = vi.spyOn(room["actionBuckets"].get("network")!, "tryRemove").mockReturnValueOnce(false);
+  person.toggle(request);
+  expect(person.notices().at(-1)).toMatchObject({ status: "busy", retryLanding });
+  rate.mockRestore();
+  const extra = { ...request, floorId: "floor-1" };
+  person.toggle(extra);
+  expect(person.snap.floorId).toBe("ground");
+  expect(land).toHaveBeenCalledTimes(2);
+  expect(person.notices().at(-1)).not.toHaveProperty("networkTicket");
+  person.toggle({ enabled: false });
+  person.toggle(request);
+  expect(room["floorConsents"].has("network")).toBe(false);
+  expect(person.snap.place).toBeUndefined();
+});
+
+it.each(["step", "elevator", "event"] as const)("retires a blocked choice after successful %s navigation", async mode => {
+  const room = office();
+  const person = await join(room, "walker");
   const land = vi.spyOn(container.arrivals, "land").mockReturnValueOnce(null);
   person.enable();
   const token = await person.pair();
   await report(token, 1, "studio");
+  const retryLanding = person.notices().at(-1)!.retryLanding!;
+  const lift = room["floors"].get("floor-2")!.portals[0];
+  Object.assign(person.snap, { x: lift.x - 1, y: lift.y });
+  room["handleMove"](person.client, { x: person.snap.x, y: person.snap.y, dir: "right", moving: false });
+  expect(person.notices().at(-1)!.retryLanding).toBe(retryLanding);
+  if (mode === "event") {
+    const event = container.events.createEvent("COFFEE_BREAK", "Tea", 1, now);
+    room["handleJoinEvent"](person.client, { eventId: event.id });
+    expect(event.participantIds).toContain("walker");
+    container.events.tick(event.endTime);
+  } else {
+    const x = mode === "step" ? lift.x - 2 : lift.x;
+    room["handleMove"](person.client, { x, y: lift.y, dir: mode === "step" ? "left" : "right", moving: true });
+    expect(person.snap.floorId).toBe(mode === "step" ? "floor-2" : lift.toFloorId);
+    if (mode === "step") expect(person.snap.x).toBe(x);
+  }
+  expect(person.notices().at(-1)).not.toHaveProperty("retryLanding");
+  const after = { ...person.snap };
+  const calls = land.mock.calls.length;
+  person.toggle({ enabled: true, consentId: 1, retryLanding });
   await report(token, 2, "studio");
-  expect(land).toHaveBeenCalledTimes(1);
-  expect(person.snap.floorId).toBe("floor-2");
-  await report(token, 3, "annex");
-  expect(person.snap.floorId).toBe("floor-1");
+  expect(land).toHaveBeenCalledTimes(calls);
+  expect(person.snap).toEqual(after);
+  expect(person.notices().at(-1)).not.toHaveProperty("retryLanding");
 });
 
 it("targets only the issuing tab in its own room even with a shared address, other tabs and coworkers", async () => {

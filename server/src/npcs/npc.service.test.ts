@@ -7,7 +7,13 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import {
   PresenceState,
+  ambientRoute,
+  FloorNavigation,
+  LAYOUT_LIMITS,
   buildOfficeMap,
+  deriveCollision,
+  parseBuilding,
+  type Floor,
   isWalkable,
   type OfficeMap,
   type SocialEvent,
@@ -178,6 +184,7 @@ describe("NpcService — coffee trip state machine", () => {
     let sawBreak = false;
     let sawAvailableAfterBreak = false;
     const breakSeen = new Set<string>();
+    const home = new Map(svc.listSnapshots().map(({ sessionId, x, y }) => [sessionId, { x, y }]));
 
     let now = START;
     for (let i = 0; i < 1000; i++) {
@@ -186,6 +193,8 @@ describe("NpcService — coffee trip state machine", () => {
         if (e.kind === "presence" && e.state === PresenceState.BREAK) {
           sawBreak = true;
           breakSeen.add(e.sessionId);
+          const bot = svc.listSnapshots().find(s => s.sessionId === e.sessionId)!;
+          expect(map.anchors["Coffee Area"]).toContainEqual({ x: bot.x, y: bot.y });
         }
         if (
           e.kind === "presence" &&
@@ -193,6 +202,8 @@ describe("NpcService — coffee trip state machine", () => {
           breakSeen.has(e.sessionId)
         ) {
           sawAvailableAfterBreak = true;
+          expect(svc.listSnapshots().find(s => s.sessionId === e.sessionId)).toMatchObject(home.get(e.sessionId)!);
+          breakSeen.delete(e.sessionId);
         }
       }
     }
@@ -283,6 +294,259 @@ describe("NpcService — chat rarity", () => {
     for (let i = 1; i < chatTimes.length; i++) {
       expect(chatTimes[i] - chatTimes[i - 1]).toBeGreaterThanOrEqual(120_000);
     }
+  });
+});
+
+function partition(): Floor {
+  const desks = [8, 5, 2].map(y => ({
+    x: 1, y, seatX: 1, seatY: y + 1, department: "Engineering" as const,
+  }));
+  const floor: Floor = {
+    id: "office", name: "Office", index: 0, width: 12, height: 12,
+    spawn: { x: 0, y: 0 }, portals: [], solid: [], desks,
+    furniture: desks.map(({ x, y }) => ({ kind: "desk", x, y, w: 2, h: 1, solid: true })),
+    walls: Array.from({ length: 9 }, (_, y) => ({ x: 4, y })),
+    areas: [
+      { name: "Engineering", type: "DEPARTMENT", department: "Engineering", x: 0, y: 0, w: 4, h: 9 },
+      { name: "Coffee Area", type: "COFFEE", x: 6, y: 1, w: 5, h: 5 },
+    ],
+    anchors: { "Coffee Area": [{ x: 7, y: 3 }] },
+  };
+  floor.solid = deriveCollision(floor);
+  return parseBuilding({ id: "hq", name: "Office", floors: [floor] }, { rejectUnknownFields: true }).floors[0];
+}
+
+describe("ambient trips on a partitioned floor", () => {
+  const desk = { x: 1, y: 3 };
+  const coffee = { x: 7, y: 3 };
+
+  function start(floor: Floor, events: SocialEvent[] = []) {
+    // Pick the earliest decision, then always choose a trip and eligible chat.
+    const service = new NpcService(floor, () => 0, 1);
+    expect(service.spawnAll(START)[0]).toMatchObject(desk);
+    service.tick(START + 21_000, events);
+    return service;
+  }
+
+  it.each([42, 44, 47, 49])("reaches the coffee anchor before BREAK with seed %i", seed => {
+    const service = new NpcService(partition(), mulberry32(seed), 1);
+    service.spawnAll(START);
+    let breaks = 0;
+    for (let t = 3; t <= 1200; t += 3) {
+      for (const effect of service.tick(START + t * 1000)) {
+        if (effect.kind === "presence" && effect.state === PresenceState.BREAK) {
+          expect(service.listSnapshots()[0], `at ${t}s`).toMatchObject(coffee);
+          breaks++;
+        }
+      }
+    }
+    expect(breaks).toBeGreaterThan(0);
+  });
+
+  it("takes both detours, lingers 30s at coffee, and becomes available back at the desk", () => {
+    const floor = partition();
+    const service = start(floor);
+    const crossings: number[] = [];
+    let previous = desk;
+    for (let t = 24; t <= 105; t += 3) {
+      const effects = service.tick(START + t * 1000);
+      const moves = effects.filter(e => e.kind === "move");
+      expect(moves.length).toBeLessThanOrEqual(2);
+      for (const step of moves) {
+        expect(isWalkable(floor, step.x, step.y)).toBe(true);
+        expect(Math.abs(step.x - previous.x) + Math.abs(step.y - previous.y)).toBe(1);
+        if (step.x === 4) crossings.push(step.y);
+        previous = step;
+      }
+      const [bot] = service.listSnapshots();
+      if (t < 48) expect(bot.presence).toBe(PresenceState.AVAILABLE);
+      if (t >= 48 && t <= 78) expect(bot).toMatchObject({ ...coffee, presence: PresenceState.BREAK });
+      if (t === 48 || t === 105) expect(moves.at(-1)?.moving).toBe(false);
+      if (t === 105) expect(bot).toMatchObject({ ...desk, presence: PresenceState.AVAILABLE });
+    }
+    expect(crossings).toEqual([9, 9]);
+  });
+
+  it.each(["missing", "blocked", "disconnected"])("reserves no place for a %s venue", mode => {
+    const floor = partition();
+    if (mode === "missing") floor.areas.pop(); // stale named anchor alone is insufficient
+    if (mode === "blocked") for (let y = 1; y <= 5; y++) floor.solid[y].fill(true, 6, 11);
+    if (mode === "disconnected") for (const row of floor.solid) row[4] = true;
+    const event = activeEvent();
+    const service = start(floor, [event]);
+    expect(service.eventAttendeeCount()).toBe(0);
+    for (let t = 24; t < 120; t += 3) {
+      expect(service.tick(START + t * 1000, [event])).toEqual([]);
+    }
+    expect(service.listSnapshots()[0]).toMatchObject({ ...desk, presence: PresenceState.AVAILABLE });
+    // A skipped trip must leave the ordinary two-minute desk schedule alone.
+    expect(service.tick(START + 120_000, [event])).toEqual([
+      expect.objectContaining({ kind: "presence", state: PresenceState.FOCUS }),
+    ]);
+    expect(event.participantIds).toEqual([]);
+  });
+
+  it("recognizes an event already at a valid target without a move or repeated arrival", () => {
+    const floor = partition();
+    floor.anchors.Engineering = [desk];
+    const event = activeEvent("Engineering");
+    const service = start(floor, [event]);
+    expect(service.tick(START + 24_000, [event])).toEqual([
+      expect.objectContaining({ kind: "presence", state: PresenceState.BREAK }),
+    ]);
+    expect(service.tick(START + 27_000, [event])).toEqual([]);
+    expect(service.tick(START + 30_000)).toEqual([
+      expect.objectContaining({ kind: "presence", state: PresenceState.AVAILABLE }),
+    ]);
+    expect(service.eventAttendeeCount()).toBe(0);
+  });
+
+  it.each(["ended", "step blocked", "venue removed", "relocated"])("retires a trip in progress when %s", mode => {
+    const floor = partition();
+    const event = activeEvent();
+    const service = start(floor, [event]);
+    service.tick(START + 24_000, [event]);
+    expect(service.eventAttendeeCount()).toBe(1);
+    if (mode === "step blocked") floor.solid[4][3] = true;
+    if (mode === "venue removed") floor.areas.pop();
+    const events = mode === "ended" ? [] : [mode === "relocated" ? activeEvent("Engineering") : event];
+    const changed = service.tick(START + 27_000, events);
+    expect(service.eventAttendeeCount()).toBe(0);
+    expect(changed.some(e => e.kind !== "move")).toBe(false);
+    expect(changed.at(-1)).toMatchObject({ kind: "move", moving: false });
+    service.tick(START + 30_000, events);
+    expect(service.listSnapshots()[0]).toMatchObject({ ...desk, presence: PresenceState.AVAILABLE });
+    expect(event.participantIds).toEqual([]);
+  });
+
+  it("never chats or starts an event break merely for entering the right area", () => {
+    const floor = partition();
+    const event = activeEvent();
+    const service = start(floor, [event]);
+    for (let t = 24; t < 48; t += 3) {
+      expect(service.tick(START + t * 1000, [event]).every(e => e.kind === "move")).toBe(true);
+    }
+    const arrival = service.tick(START + 48_000, [event]);
+    expect(arrival.map(e => e.kind)).toEqual(["move", "move", "presence", "chat"]);
+    expect(service.listSnapshots()[0]).toMatchObject({ ...coffee, presence: PresenceState.BREAK });
+    expect(service.eventAttendeeCount()).toBe(1);
+    expect(event.participantIds).toEqual([]);
+    floor.areas.pop();
+    expect(service.tick(START + 51_000, [event]).every(e => e.kind === "move")).toBe(true);
+    expect(service.eventAttendeeCount()).toBe(0);
+  });
+
+  it("does not select an anchor outside the actual venue", () => {
+    const floor = partition();
+    floor.anchors["Coffee Area"] = [desk];
+    const service = start(floor);
+    for (let t = 24; t <= 54; t += 3) service.tick(START + t * 1000);
+    expect(service.listSnapshots()[0]).toMatchObject({ x: 6, y: 1, presence: PresenceState.BREAK });
+  });
+
+  it("does not search the floor every tick or claim a break if coffee becomes unavailable", () => {
+    const floor = partition();
+    const service = start(floor);
+    let rowReads = 0;
+    floor.solid = new Proxy(floor.solid, {
+      get(grid, key) {
+        if (typeof key === "string" && /^\d+$/.test(key)) rowReads++;
+        return Reflect.get(grid, key);
+      },
+    });
+    for (let t = 24; t <= 45; t += 3) {
+      rowReads = 0;
+      service.tick(START + t * 1000);
+      // Only the current destination and at most two steps need checking.
+      expect(rowReads).toBeLessThanOrEqual(4);
+    }
+    floor.solid[coffee.y][coffee.x] = true;
+    for (let t = 48; t <= 75; t += 3) {
+      const effects = service.tick(START + t * 1000);
+      expect(effects.every(e => e.kind === "move")).toBe(true);
+    }
+    expect(service.listSnapshots()[0]).toMatchObject({ ...desk, presence: PresenceState.AVAILABLE });
+  });
+
+  it("stops on an obstructed return, with no availability flip until actually home", () => {
+    const floor = partition();
+    const event = activeEvent();
+    const service = start(floor, [event]);
+    for (let t = 24; t <= 48; t += 3) service.tick(START + t * 1000, [event]);
+    service.tick(START + 51_000);
+    const [where] = service.listSnapshots();
+    floor.solid[desk.y][desk.x] = true;
+    expect(service.tick(START + 54_000)).toEqual([
+      expect.objectContaining({ kind: "move", x: where.x, y: where.y, moving: false }),
+    ]);
+    floor.solid[desk.y][desk.x] = false;
+    for (let t = 57; t <= 72; t += 3) expect(service.tick(START + t * 1000)).toEqual([]);
+    const effects = [];
+    for (let t = 75; t <= 99; t += 3) effects.push(...service.tick(START + t * 1000));
+    expect(effects.at(-1)).toMatchObject({ kind: "presence", state: PresenceState.AVAILABLE });
+    expect(service.listSnapshots()[0]).toMatchObject(desk);
+  });
+
+  it("waits quietly if the route home is cut, then retries after a cooldown", () => {
+    const floor = partition();
+    const event = activeEvent();
+    const service = start(floor, [event]);
+    for (let t = 24; t <= 48; t += 3) service.tick(START + t * 1000, [event]);
+    expect(service.listSnapshots()[0]).toMatchObject({ ...coffee, presence: PresenceState.BREAK });
+    for (const row of floor.solid) row[4] = true;
+    service.tick(START + 51_000);
+    expect(service.eventAttendeeCount()).toBe(0);
+    for (let t = 54; t <= 240; t += 3) {
+      expect(service.tick(START + t * 1000)).toEqual([]);
+      expect(service.listSnapshots()[0]).toMatchObject(coffee);
+    }
+    floor.solid[9][4] = false;
+    for (let t = 243; t <= 291; t += 3) service.tick(START + t * 1000);
+    expect(service.listSnapshots()[0]).toMatchObject({ ...desk, presence: PresenceState.AVAILABLE });
+  });
+});
+
+describe("same-floor ambient routes", () => {
+  it("distinguishes valid zero steps from blocked, invalid and disconnected targets", () => {
+    const floor = partition();
+    const start = { x: 1, y: 3 };
+    expect(ambientRoute(floor, start, start)).toEqual([]);
+    for (const invalid of [{ x: 4, y: 1 }, { x: -1, y: 1 }, { x: 2.5, y: 3 }]) {
+      expect(ambientRoute(floor, start, invalid)).toBeNull();
+      expect(ambientRoute(floor, invalid, invalid)).toBeNull();
+    }
+    for (const row of floor.solid) row[4] = true;
+    expect(ambientRoute(floor, start, { x: 7, y: 3 })).toBeNull();
+  });
+
+  it("uses a portal as an ordinary walkable tile only for ambience", () => {
+    const floor = partition();
+    floor.portals.push({ x: 4, y: 9, kind: "stairs", toFloorId: "up", toX: 1, toY: 1 });
+    floor.solid[10][4] = floor.solid[11][4] = true;
+    const coffee = { x: 7, y: 3 };
+    expect(ambientRoute(floor, floor.spawn, coffee)).toContainEqual({ x: 4, y: 9 });
+    expect(new FloorNavigation(floor).canStand(coffee.x, coffee.y)).toBe(false);
+  });
+
+  it("finds the same long detour at the supported floor limit without revisits", () => {
+    const side = LAYOUT_LIMITS.side;
+    const floor = partition();
+    floor.width = floor.height = side;
+    // Alternating gaps require walking the full width of every other row.
+    floor.solid = Array.from({ length: side }, (_, y) =>
+      Array.from({ length: side }, (_, x) => y % 2 === 1 && x !== (y % 4 === 1 ? side - 1 : 0)));
+    const target = { x: 0, y: side - 1 };
+    const path = ambientRoute(floor, floor.spawn, target)!;
+    expect(path).toHaveLength(side / 2 * (side + 1) - 1);
+    expect(path).toEqual(ambientRoute(floor, floor.spawn, target));
+    expect(new Set(path.map(({ x, y }) => y * side + x)).size).toBe(path.length);
+    let pos = floor.spawn;
+    for (const next of path.reverse()) {
+      if (!isWalkable(floor, next.x, next.y) || Math.abs(next.x - pos.x) + Math.abs(next.y - pos.y) !== 1)
+        throw new Error("Invalid detour step");
+      pos = next;
+    }
+    expect(pos).toEqual(target);
   });
 });
 

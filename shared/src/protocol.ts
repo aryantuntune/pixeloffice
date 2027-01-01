@@ -22,6 +22,11 @@ export const ROOM_NAME = "office";
 export const DEFAULT_SERVER_PORT = 2567;
 /** Realtime session reached its signed office deadline; reauthenticate, not reconnect. */
 export const OFFICE_SESSION_EXPIRED_CLOSE_CODE = 4401;
+/** A publishing office requires this exact protocol. This declaration is
+ * compatibility metadata only. It grants no access or publishing rights. */
+export const LIVE_LAYOUT_VERSION = 1;
+/** Colyseus join rejection, distinct from auth failure and socket close codes. */
+export const OFFICE_UPDATE_REQUIRED_JOIN_CODE = 4412;
 
 // ---------------------------- client -> server ----------------------------
 
@@ -43,7 +48,7 @@ export const C2S = {
    * OPT-IN physical-floor sync toggle. The user explicitly turns this ON in
    * Settings to let the server tag them OFFICE/REMOTE from their IP (and, when
    * OFFICE, move them to the detected floor). OFF by default. See
-   * SetLocationSyncPayload + S2C.LOCATION + docs/FLOOR-LOCATION-CONTRACT.md.
+   * SetLocationSyncPayload + S2C.LOCATION + docs/SSID-FLOOR-SYNC.md.
    */
   SET_LOCATION_SYNC: "set-location-sync",
   /** Ring a player anywhere in the office (or pull them into the call you are in). */
@@ -78,9 +83,13 @@ export const C2S = {
 
 /** Options sent when joining the room (dev auth profile). */
 export interface JoinOptions {
+  /** Absent in clients without the complete live layout protocol. */
+  liveLayoutVersion?: number;
   name: string;
   department: Department;
   avatarId: AvatarId;
+  /** This client can apply private display updates without renewing an invitation. */
+  meetingUpdates?: true;
 }
 
 /** Sent on every committed tile step (moving: true) and when the avatar
@@ -125,6 +134,13 @@ export interface UpdateProfilePayload {
   name?: string;
   department?: Department;
   avatarId?: AvatarId;
+  /** Optional, local to the editing tab. Only that socket receives its result. */
+  requestId?: number;
+}
+
+export interface ProfileSaveResultPayload {
+  requestId: number;
+  status: "saved" | "memory" | "guest" | "failed";
 }
 
 /** Explicit opt-in is scoped to one connection. A retry or pairing request
@@ -134,6 +150,8 @@ export interface SetLocationSyncPayload {
   request?: "network" | "pair";
   /** Browser-local counter to ignore late replies after toggling. */
   consentId?: number;
+  /** Echo the current private landing offer instead of requesting a new reading. */
+  retryLanding?: number;
 }
 
 // ---------------------------- server -> client ----------------------------
@@ -150,6 +168,8 @@ export const S2C = {
   EVENT_CREATED: "event-created",
   EVENT_UPDATED: "event-updated",
   EVENT_ENDED: "event-ended",
+  /** Private replacement of this session's off-floor leave controls. */
+  JOINED_EVENTS: "joined-events",
   /**
    * Sent ONLY to a player after THEIR OWN avatar stepped onto a portal tile and
    * the server moved them to another floor (human agency: never automatic). It
@@ -159,12 +179,14 @@ export const S2C = {
    */
   FLOOR_CHANGED: "floor-changed",
   MEETING_STARTED: "meeting-started",
+  MEETING_UPDATED: "meeting-updated",
   MEETING_ENDED: "meeting-ended",
   MEETING_SEAT: "meeting-seat",
   TOAST: "toast",
   GAME_UPDATE: "game-update",
   /** A player changed their name / department / avatar (profile edit). */
   PLAYER_UPDATED: "player-updated",
+  PROFILE_SAVE_RESULT: "profile-save-result",
   /**
    * A player's OPT-IN physical-location tag changed (they toggled floor sync).
    * Broadcast FLOOR-SCOPED like the other per-player updates. See LocationPayload
@@ -269,6 +291,8 @@ export interface FloorSyncCodePayload {
   paired?: boolean;
   canPair?: boolean;
   canCheck?: boolean;
+  /** One attempt for this consent. The destination stays on the server. */
+  retryLanding?: number;
 }
 
 /** A floor's identity as advertised to the client (no geometry — fetched via /api/maps). */
@@ -319,8 +343,12 @@ export interface WelcomePayload {
   players: PlayerSnapshot[];
   /** Currently active social events (scoped to the self player's floor). */
   events: SocialEvent[];
+  /** Only this session's memberships outside the visible offers. */
+  joinedEvents?: JoinedEvent[];
   /** The local user's current meeting, if one is already in progress. */
   meeting: MeetingInfo | null;
+  /** Identifies this session's current display only. Never sent with Join or Leave. */
+  meetingDisplayId?: string;
   /**
    * The active building summary (floor list). OPTIONAL/backward-compatible: a
    * pre-multifloor client ignores it; a multifloor client renders the floor
@@ -347,6 +375,15 @@ export interface FloorChangedPayload {
   players: PlayerSnapshot[];
   /** Active social events on the destination floor. */
   events: SocialEvent[];
+  joinedEvents?: JoinedEvent[];
+}
+
+/** A private Leave action. No participants, seat, floor or invitation. */
+export type JoinedEvent = Pick<SocialEvent, "id" | "title">;
+
+export interface JoinedEventsPayload {
+  sessionId: string;
+  joinedEvents: JoinedEvent[];
 }
 
 export interface PlayerJoinedPayload {
@@ -438,6 +475,15 @@ export interface EventEndedPayload {
 /** Sent only to participants. Client shows a "Join Meeting" button — NEVER auto-teleports. */
 export interface MeetingStartedPayload {
   meeting: MeetingInfo;
+  meetingDisplayId?: string;
+}
+
+/** Full display replacement for a current invitation. Omission retires the
+ * previous link or audience label. Routing, recipients and seats never change. */
+export interface MeetingUpdatedPayload extends Pick<MeetingInfo, "title" | "startTime" | "endTime" | "meetLink" | "audience"> {
+  meetingId: string;
+  meetingDisplayId: string;
+  revision: number;
 }
 
 /** Private confirmation of an explicit seating action, independent of calendar presence. */
@@ -456,6 +502,10 @@ export interface MeetingEndedPayload {
 export interface ToastPayload {
   message: string;
   kind: "info" | "event" | "meeting" | "broadcast";
+  /** Semantic source, independent of appearance. Older messages remain visual only. */
+  purpose?: "announcement" | "action-result";
+  /** A full event's already visible id, so joining it can retire its refusal. */
+  eventId?: string;
   /** Presentation hint for social starts. Older servers send only the message and kind. */
   eventType?: SocialEventType;
 }

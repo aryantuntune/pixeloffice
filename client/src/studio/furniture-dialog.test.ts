@@ -26,7 +26,7 @@ function open() {
   const parent = document.createElement("dialog");
   document.body.append(parent);
   parent.showModal();
-  const actions = { aim: vi.fn(), accept: vi.fn() };
+  const actions = { checkEdit: vi.fn(), aim: vi.fn(), accept: vi.fn() };
   const dialog = openFurniture(parent, plan, floor, origin, actions);
   const search = dialog.querySelector<HTMLInputElement>('input[type="search"]')!;
   const item = dialog.querySelector<HTMLButtonElement>('.ms-shelf button[tabindex="0"]')!;
@@ -34,12 +34,55 @@ function open() {
   return { dialog, parent, search, item, change, actions };
 }
 
+it("shows one neutrally named card and explains where Tic-Tac-Toe is available without placing it", () => {
+  const { search, dialog, actions } = open();
+  search.value = "noughts and crosses";
+  search.dispatchEvent(new Event("input", { bubbles: true }));
+  const choices = dialog.querySelectorAll<HTMLButtonElement>(".ms-shelf button");
+  expect(choices).toHaveLength(1);
+  expect(choices[0].getAttribute("aria-label")).toBe("Board-game table");
+  expect(choices[0].querySelector("strong")?.textContent).toBe("Board-game table");
+  choices[0].click();
+  expect(dialog.querySelector(".ms-sample strong")?.textContent).toBe("Board-game table");
+  expect(dialog.querySelector(".ms-placement-fields")?.textContent)
+    .toContain("Tic-Tac-Toe at supported stations; furniture elsewhere.");
+  expect(actions.aim).not.toHaveBeenCalled();
+  expect(actions.accept).not.toHaveBeenCalled();
+});
+
 function key(target: Element, init: KeyboardEventInit, prevented = false) {
   const event = new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true, ...init });
   if (prevented) event.preventDefault();
   target.dispatchEvent(event);
   return event.defaultPrevented;
 }
+
+it("switches between an arrangement and single pieces without leaking a quantity or size", () => {
+  const { dialog, actions } = open();
+  const quantity = dialog.querySelector<HTMLInputElement>("form input:enabled")!;
+  quantity.value = "3";
+  const [items, decor] = Array.from(dialog.querySelectorAll<HTMLButtonElement>(".ms-collections button"));
+  decor.click();
+  expect(dialog.querySelector(".ms-sample strong")?.textContent).toBe("Bookend display");
+  expect(dialog.dataset.step).toBe("browse");
+  const choices = dialog.querySelectorAll<HTMLButtonElement>(".ms-shelf button");
+  expect(choices).toHaveLength(2);
+  expect(choices[0].textContent).toContain("two bookshelves");
+  expect(choices[1].textContent).toContain("5 × 2");
+  choices[1].click();
+  expect(quantity.disabled).toBe(true);
+  expect(dialog.querySelector(".ms-sample strong")?.textContent).toBe("Soft-lit alcove");
+  expect(dialog.querySelector("canvas")?.width).toBeGreaterThan(0);
+  expect(dialog.querySelector("form input:enabled")).toBeNull();
+  expect(actions.accept).not.toHaveBeenCalled();
+  items.click();
+  expect(dialog.querySelector(".ms-sample strong")?.textContent).toBe("Chair");
+  dialog.querySelector<HTMLButtonElement>(".ms-shelf button")!.click();
+  expect(quantity.disabled).toBe(false);
+  expect(quantity.value).toBe("3");
+  expect(dialog.querySelector(".ms-sample strong")?.textContent).toBe("Chair");
+  expect(actions.aim).not.toHaveBeenCalled();
+});
 
 it("blocks the held Enter default at both catalog handoffs and accepts a fresh press without waiting", () => {
   const { item, change, dialog, actions } = open();

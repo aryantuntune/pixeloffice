@@ -1,33 +1,53 @@
 import "./styles.css";
 import "./atelier.css";
+import { loadEntry, prepareReload } from "./entry-load";
+import { currentEntryReturn } from "./auth/route-return";
 import { forgetLegacyHrLogin } from "./hr/credentials";
 import { appRedirectForPublicHash, routeForPath } from "./public-routes";
 
-forgetLegacyHrLogin();
-const redirect = appRedirectForPublicHash(location.pathname, location.hash);
-const route = routeForPath(location.pathname);
+async function dispatch() {
+  forgetLegacyHrLogin();
+  const redirect = appRedirectForPublicHash(location.pathname, location.hash);
+  if (redirect) return location.replace(redirect);
+  const route = routeForPath(location.pathname);
+  if (route === "app" || route === "studio") {
+    const entry = currentEntryReturn(route);
+    if (route === "app") {
+      const { bootSignIn } = await loadEntry(import("./office-entry"));
+      bootSignIn(entry, unavailable);
+    } else {
+      const { bootStudio } = await loadEntry(import("./studio/entry"));
+      bootStudio(entry);
+    }
+    return;
+  }
+  const { renderPublicPage } = await loadEntry(import("./public-pages"));
+  renderPublicPage(route, document.getElementById("public-root")!);
+}
+
 function unavailable() {
-  // A deploy during a lazy chunk load can leave its URL gone. Offer a fresh
-  // load without triggering sign-in, changing routes or exposing diagnostics.
+  // Refresh stale asset URLs only on request. Never render provider data,
+  // exception details or the failed URL.
+  document.title = "Page unavailable | Pixel Office";
   document.body.classList.remove("office-route", "studio-route");
   document.body.classList.add("public-route");
   const root = document.getElementById("public-root")!;
   root.hidden = false;
-  root.replaceChildren();
-  const panel = document.createElement("main");
-  panel.className = "login-card";
-  const message = document.createElement("p");
-  message.textContent = "Pixel Office could not load. Reload to try again.";
-  const retry = document.createElement("button");
-  retry.className = "login-submit";
-  retry.type = "button";
-  retry.textContent = "Reload";
-  retry.onclick = () => location.reload();
-  panel.append(message, retry);
-  root.append(panel);
+  root.classList.add("po-landing-root", "po-entry", "po-load-error");
+  root.innerHTML = `<main>
+    <span class="po-brand"><i class="po-mark" aria-hidden="true"></i>Pixel Office</span>
+    <h1 id="load-title">This page couldn’t load</h1>
+    <p id="load-help" role="alert">Check your connection, then reload.</p>
+    <button class="po-button" type="button" aria-describedby="load-title load-help">Reload</button>
+  </main>`;
+  const retry = root.querySelector("button")!;
+  retry.onclick = async () => {
+    retry.disabled = true;
+    retry.textContent = "Reloading…";
+    await prepareReload();
+    location.reload();
+  };
+  retry.focus();
 }
-if (redirect) location.replace(redirect);
-else if (route === "app") void import("./main").then(module => module.bootOffice()).catch(unavailable);
-else if (route === "studio") void import("./studio/entry").then(module => module.bootStudio()).catch(unavailable);
-else void import("./public-pages").then(module =>
-  module.renderPublicPage(route, document.getElementById("public-root")!)).catch(unavailable);
+
+void dispatch().catch(unavailable);

@@ -17,7 +17,22 @@ import type { CalendarAdapter, CreateMeetingInput } from "./calendar-adapter";
 let meetingSeq = 0;
 
 export class MockCalendarAdapter implements CalendarAdapter {
-  private readonly meetings: MeetingInfo[] = [];
+  private meetings: MeetingInfo[] = [];
+  private nextEnd = Infinity;
+
+  // Scheduling may await an external provider between validation and insertion.
+  constructor(private readonly writeClock?: () => number) {}
+
+  /** Only the room tick and local writes confirm expiry. A query may look ahead. */
+  expire(nowMs: number): void {
+    if (!Number.isFinite(nowMs) || nowMs < this.nextEnd) return;
+    this.nextEnd = Infinity;
+    this.meetings = this.meetings.filter(({ endTime }) => {
+      if (endTime <= nowMs) return false;
+      this.nextEnd = Math.min(this.nextEnd, endTime);
+      return true;
+    });
+  }
 
   /** Does this meeting apply to the given identity right now? Empty = everyone. */
   private appliesTo(meeting: MeetingInfo, id: string): boolean {
@@ -87,10 +102,17 @@ export class MockCalendarAdapter implements CalendarAdapter {
       startTime,
       endTime,
       participantIds,
+      ...(input.audience && { audience: { ...input.audience } }),
       roomName: input.roomName ?? "",
       ...(input.roomFloorId !== undefined ? { roomFloorId: input.roomFloorId } : {}),
     };
-    this.meetings.push(meeting);
+    // Keep the original receipt even if the meeting ended during the wait.
+    const writtenAt = this.writeClock?.() ?? nowMs;
+    this.expire(writtenAt);
+    if (endTime > writtenAt) {
+      this.meetings.push(meeting);
+      this.nextEnd = Math.min(this.nextEnd, endTime);
+    }
     return meeting;
   }
 }

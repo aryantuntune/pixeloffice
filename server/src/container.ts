@@ -24,6 +24,7 @@ import { OpenIdCompanyProvider } from "./auth/company/openid-provider";
 import { CompanySignIn } from "./auth/company/sign-in.service";
 import { buildAuthConfig, type AuthConfig } from "./auth/auth-config";
 import { JwtAuthProvider } from "./auth/jwt-auth.provider";
+import { Profiles } from "./profiles/profile.service";
 import {
   InMemoryUserRepository,
   type UserRepository,
@@ -59,6 +60,7 @@ import { DatabaseReadinessMonitor, type RuntimeDatabaseReadiness } from "./deplo
 import type { RedisStore } from "./persistence/redis";
 import { NpcService, mulberry32, npcConfigFromEnv } from "./npcs/npc.service";
 import { ReachableArrivals, type ArrivalService } from "./maps/arrival.service";
+import { officeFloorId } from "./maps/live-dependencies";
 import { diagnostic } from "./logging/logger";
 import { OfficeMeetingScheduler, type MeetingScheduler } from "./meetings/scheduler";
 import { OfficeMeetingRooms, type MeetingRooms } from "./maps/meeting-rooms";
@@ -81,7 +83,7 @@ import { LiveRoomDirectory } from "./rooms/live-room-directory";
 
 // --- Synchronous, framework-free services (shared by REST + room) ----------
 const meetingRooms: MeetingRooms = new OfficeMeetingRooms(() => layouts.active.building);
-const mockCalendar = new MockCalendarAdapter();
+const mockCalendar = new MockCalendarAdapter(() => Date.now());
 
 // --- Google Calendar: real adapter only when OAuth creds are present --------
 // Mirrors the GreytHR env-gate. When GOOGLE_CLIENT_ID + GOOGLE_CLIENT_SECRET are
@@ -123,7 +125,10 @@ const calendar: CalendarAdapter = googleCalendar
   ? new CompositeCalendarAdapter(googleCalendar, mockCalendar)
   : mockCalendar;
 const tableGames: TableGames = new OfficeTableGames();
-const events = new EventService();
+const events: EventService = new EventService((name, kind) => {
+  const building = container.layouts.active.building;
+  return arrivals.hasVenue(building, name, kind, officeFloorId(building));
+});
 const presence = new PresenceService(calendar, events);
 // Per-department collaborative whiteboards (in-memory; cleared on restart).
 const whiteboard = new WhiteboardService();
@@ -180,7 +185,8 @@ const usersProxy: UserRepository = {
   get supportsIndependentIdentities() { return container.users.supportsIndependentIdentities; },
   beginSignIn: () => container.users.beginSignIn(),
   saveIdentity: (u, address) => container.users.saveIdentity(u, address),
-  save: (u) => container.users.save(u),
+  getOrInitialize: defaults => container.users.getOrInitialize(defaults),
+  save: (u, changes) => container.users.save(u, changes),
   invitationAddresses: (ids) => container.users.invitationAddresses(ids),
   findById: (id) => container.users.findById(id),
   all: () => container.users.all(),
@@ -262,6 +268,7 @@ const scheduler: MeetingScheduler = new OfficeMeetingScheduler({
 });
 
 export const container = {
+  profiles: new Profiles(usersProxy),
   scheduler,
   meetingRooms,
   mockCalendar,
