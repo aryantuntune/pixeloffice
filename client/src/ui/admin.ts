@@ -383,15 +383,21 @@ export function createAdmin(parent: HTMLElement, options: AdminOptions) {
       // A textarea can also match :focus-visible during a pointer press.
       if (!(target instanceof HTMLElement) || !target.matches(":focus-visible") || modal.matches(":active")) return;
       cancel();
-      const pending = requestAnimationFrame(() => {
-        if (frame !== pending) return;
-        frame = undefined;
-        if (!scope.writable || !modal.open || form.parentElement !== panel ||
-            !region.contains(target) || target.closest("form") !== form ||
-            focusedControl(modal, undefined, panel) !== target || !target.matches(":focus-visible")) return;
-        reveal(target);
-      });
-      frame = pending;
+      const schedule = (waitForScroll: boolean) => {
+        const pending = requestAnimationFrame(() => {
+          if (frame !== pending) return;
+          frame = undefined;
+          if (!scope.writable || !modal.open || form.parentElement !== panel ||
+              !region.contains(target) || target.closest("form") !== form ||
+              focusedControl(modal, undefined, panel) !== target || !target.matches(":focus-visible")) return;
+          if (waitForScroll) schedule(false);
+          else reveal(target);
+        });
+        frame = pending;
+      };
+      // WebKit can finish scrolling the outer panel a frame after the
+      // nested list. Measure a participant row once, after both have moved.
+      schedule(target.matches('input[type="checkbox"]'));
     }, input);
     region.addEventListener("blur", cancel, input);
     panel.addEventListener("pointerdown", cancel, input);
