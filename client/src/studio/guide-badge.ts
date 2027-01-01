@@ -1,6 +1,6 @@
 import type { TilePos } from "@pixeloffice/shared";
 
-export type GuideBadgeShape = "square" | "plus";
+export type GuideBadgeShape = "square" | "plus" | "diamond";
 
 /** Passive map annotation only; preserve the existing tile-relative center and backing. */
 export function paintGuideBadge(
@@ -15,6 +15,16 @@ export function paintGuideBadge(
   c.fillStyle = color;
   if (shape === "square") {
     c.fillRect(left, top, s, s);
+    return;
+  }
+  if (shape === "diamond") {
+    c.beginPath();
+    c.moveTo(left + s / 2, top);
+    c.lineTo(left + s, top + s / 2);
+    c.lineTo(left + s / 2, top + s);
+    c.lineTo(left, top + s / 2);
+    c.closePath();
+    c.fill();
     return;
   }
   // Equal arms form a plus within the same silhouette extent at every scale.

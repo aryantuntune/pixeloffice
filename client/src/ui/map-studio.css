@@ -234,7 +234,26 @@
 .ms-shell .ms-legend { margin-top: 20px; padding-top: 16px; display: grid; gap: 8px; border-top: 1px solid var(--rule); }
 .ms-legend span { display: flex; align-items: center; gap: 9px; font-size: 13px; }
 .ms-legend span::before { content: ""; width: 9px; height: 9px; background: #45ffb3; border: 1.5px solid var(--ink); }
-.ms-legend span:last-child::before { background: #7edbff; }
+/* Center the link symbol on the same square backing as the arrival point. */
+.ms-legend span:last-child { display: grid; grid-template-columns: auto 1fr; }
+.ms-legend span:last-child::before { grid-area: 1 / 1; background: var(--ink); }
+.ms-legend span:last-child::after {
+  content: "";
+  grid-area: 1 / 1;
+  justify-self: center;
+  width: 9px;
+  height: 9px;
+  background: #7edbff;
+  clip-path: polygon(50% 0, 100% 50%, 50% 100%, 0 50%);
+}
+@media (forced-colors: active) {
+  .ms-legend span::before, .ms-legend span:last-child::after {
+    forced-color-adjust: none;
+    border-color: CanvasText;
+    background: Canvas;
+  }
+  .ms-legend span:last-child::before { background: CanvasText; }
+}
 .ms-shell p { margin-top: 10px; color: var(--secondary); font-size: 13px; line-height: 1.5; }
 .ms-selection { display: flex; gap: 12px; align-items: center; }
 .ms-selection canvas {

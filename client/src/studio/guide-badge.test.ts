@@ -2,21 +2,22 @@
 import { computeAccessibleDescription, computeAccessibleName } from "dom-accessibility-api";
 import { describe, expect, it } from "vitest";
 import { shell } from "./chrome";
-import { paintGuideBadge } from "./guide-badge";
+import { paintGuideBadge, type GuideBadgeShape } from "./guide-badge";
 
-function draw(t: number, shape: "square" | "plus", scale: number, pigment: string) {
+function draw(t: number, shape: GuideBadgeShape, scale: number, pigment: string) {
   const rects: { x: number; y: number; w: number; h: number; color: string }[] = [];
   const vertices: [number, number][] = [];
-  let c = { fillStyle: "", fillCount: 0, closed: false, paths: 0,
+  const fills: string[] = [];
+  const c = { fillStyle: "", closed: false, paths: 0,
     fillRect(x: number, y: number, w: number, h: number) { rects.push({ x, y, w, h, color: this.fillStyle }); },
     beginPath() { this.paths++; },
     moveTo(x: number, y: number) { vertices.push([x, y]); },
     lineTo(x: number, y: number) { vertices.push([x, y]); },
     closePath() { this.closed = true; },
-    fill() { this.fillCount++; },
+    fill() { fills.push(this.fillStyle); },
   };
   paintGuideBadge(c as unknown as CanvasRenderingContext2D, t, { x: 2, y: 3 }, pigment, scale, shape);
-  return { rects, vertices, c };
+  return { rects, vertices, fills, c };
 }
 
 describe("passive guide badges", () => {
@@ -30,7 +31,7 @@ describe("passive guide badges", () => {
         { x, y, w: s, h: s, color: pigment },
       ]);
       expect(d.vertices).toEqual([]);
-      expect(d.c.fillCount).toBe(0);
+      expect(d.fills).toEqual([]);
     }
   });
 
@@ -47,8 +48,20 @@ describe("passive guide badges", () => {
     expect(plus.vertices.some(([vx, vy]) => (vx === x || vx === x + s) && (vy === y || vy === y + s))).toBe(false);
     expect(plus.c.paths).toBe(1);
     expect(plus.c.closed).toBe(true);
-    expect(plus.c.fillCount).toBe(1);
-    expect(plus.c.fillStyle).toBe("#fceeff");
+    expect(plus.fills).toEqual(["#fceeff"]);
+  });
+
+  it.each([1, 4, 5, 6, 8, 16, 32, 37, 64, 112])("keeps the link diamond inside the original badge at tile size %s", t => {
+    const square = draw(t, "square", .38, "#7edbff");
+    const link = draw(t, "diamond", .38, "#7edbff");
+    expect(link.rects).toEqual([square.rects[0]]);
+    const { x, y, w: s } = square.rects[1];
+    expect(link.vertices).toEqual([
+      [x + s / 2, y], [x + s, y + s / 2], [x + s / 2, y + s], [x, y + s / 2],
+    ]);
+    expect(link.c.paths).toBe(1);
+    expect(link.c.closed).toBe(true);
+    expect(link.fills).toEqual(["#7edbff"]);
   });
 
   it("describes both symbols using text alongside the original View checkbox", () => {
