@@ -7,6 +7,7 @@ import { describe, expect, it, beforeEach, vi } from "vitest";
 import { buildDefaultBuilding } from "@pixeloffice/shared";
 import { InMemoryUserRepository } from "../../repositories/user.repository";
 import { OfficeMeetingScheduler } from "../../meetings/scheduler";
+import { CompositeCalendarAdapter } from "./composite-calendar.adapter";
 import { MockCalendarAdapter } from "./mock-calendar.adapter";
 import { EventService } from "../../events/event.service";
 import { PresenceService } from "../../presence/presence.service";
@@ -121,6 +122,20 @@ describe("GoogleCalendarAdapter — filtering", () => {
     expect(cur?.title).toBe("Standup");
     expect(cur?.participantIds).toEqual([USER]);
     expect(cur?.roomName).toBe(""); // No office was supplied to this adapter.
+  });
+
+  it("labels the personal calendar without collecting external attendees or reporting their number", async () => {
+    const attendees = Array.from({ length: 12 }, (_, i) => ({
+      self: i === 0, responseStatus: "accepted", email: "person" + i + "@example.invalid",
+    }));
+    const a = await refreshWith([{ ...live, attendees, audience: { kind: "office-everyone" } }]);
+    const meeting = a.getCurrentMeeting(USER, NOW);
+    expect(meeting).toEqual({
+      id: live.id, title: live.summary, startTime: NOW - 60_000, endTime: NOW + 60_000,
+      roomName: "", participantIds: [USER], audience: { kind: "personal-calendar" },
+    });
+    expect(a.getCurrentMeeting("someone-else", NOW)).toBeNull();
+    expect(JSON.stringify(meeting)).not.toContain("example.invalid");
   });
 
   it("honors a selected virtual floor after a poll and never substitutes another for a stale destination", async () => {
@@ -420,6 +435,46 @@ describe("GoogleCalendarAdapter — titles-off mode", () => {
 });
 
 describe("GoogleCalendarAdapter — create Google Meet-backed events", () => {
+  it("keeps organizer, refreshed and selected office views distinct for the same scheduled event", async () => {
+    const entry = {
+      id: "created", status: "confirmed", summary: "Planning", start: { dateTime: iso(NOW) },
+      end: { dateTime: iso(NOW + 30 * 60_000) },
+      attendees: [{ self: true }, { email: "guest@example.invalid" }, { email: "other@example.invalid" }],
+    };
+    let published = false;
+    const google = adapter(async (url, init) => {
+      if (url.includes("/token")) return resp({ ok: true, status: 200, body: { access_token: "AT", expires_in: 3600 } });
+      if (init?.method === "POST") {
+        published = true;
+        return resp({ ok: true, status: 200, body: entry });
+      }
+      return resp(eventsBody(published ? [entry] : []));
+    }, connectedStore());
+    const office = new MockCalendarAdapter();
+    const scheduler = new OfficeMeetingScheduler({
+      users: new InMemoryUserRepository(), office, online: () => [], calendar: () => google,
+      rooms: { choose: () => ({ roomName: "" }), list: () => [] },
+      resourceEmails: () => undefined, reportFallback: vi.fn(),
+    });
+    await google.refreshUser(USER);
+    const receipt = await scheduler.schedule({
+      title: entry.summary, recipientMode: "selected", participantIds: ["first", "first", "second"],
+    }, { sub: USER }, NOW);
+    expect(receipt.source).toBe("google");
+    expect(receipt.meeting.participantIds).toEqual(["first", "second", USER]);
+    expect(receipt.meeting.audience).toEqual({ kind: "personal-calendar" });
+    const personal = google.getCurrentMeeting(USER, NOW)!;
+    expect(personal.participantIds).toEqual([USER]);
+    expect(personal.audience).toEqual(receipt.meeting.audience);
+    await google.refreshUser(USER);
+    expect(google.getCurrentMeeting(USER, NOW)).toEqual(personal);
+    expect(JSON.stringify(personal)).not.toContain("example.invalid");
+    const calendars = new CompositeCalendarAdapter(google, office);
+    expect(calendars.getCurrentMeeting(USER, NOW)).toEqual(personal);
+    expect(calendars.getCurrentMeeting("second", NOW)?.audience).toEqual({ kind: "office-selected", count: 3 });
+    expect(calendars.getCurrentMeeting("unknown", NOW)).toBeNull();
+  });
+
   it.each(["retire attendee", "retire organizer", "replace organizer"])(
     "resolves the entire audience after a delayed token refresh (%s)", async change => {
       const users = new InMemoryUserRepository();
@@ -555,5 +610,487 @@ describe("GoogleCalendarAdapter — refreshAll prunes disconnected users", () =>
     await tokens.delete(USER);
     await a.refreshAll();
     expect(a.getCurrentMeeting(USER, NOW)).toBeNull();
+  });
+});
+
+describe("GoogleCalendarAdapter — complete bounded pagination", () => {
+  const live = { id: "active", summary: "Known", status: "confirmed",
+    start: { dateTime: iso(NOW - 60_000) }, end: { dateTime: iso(NOW + 600_000) } };
+  const upcoming = { ...live, id: "future", start: { dateTime: iso(NOW + 5000) },
+    end: { dateTime: iso(NOW + 50_000) } };
+  const page = (items: unknown[], nextPageToken?: unknown) => resp({
+    ok: true, status: 200, body: { items, ...(nextPageToken !== undefined && { nextPageToken }) },
+  });
+  const minted = (access_token = "AT") => resp({ ok: true, status: 200, body: { access_token, expires_in: 3600 } });
+
+  it.each([true, false])("refreshes a created occurrence only from a complete snapshot (titles %s)", async includeTitles => {
+    const rooms = new OfficeMeetingRooms(() => buildDefaultBuilding());
+    const destination = rooms.choose(undefined, undefined, 1)!;
+    const original = {
+      ...live, id: "series_1", location: "PixelOffice - " + destination.roomName,
+      extendedProperties: { shared: { pixelOfficeFloorId: destination.roomFloorId } },
+      hangoutLink: "https://meet.example.test/original",
+    };
+    let items: unknown[] = [];
+    let partial = false;
+    const calendar = adapter(async (url, init) => {
+      if (url.includes("/token")) return minted();
+      if (init?.method === "POST") return resp({ ok: true, status: 200, body: original });
+      if (url.includes("pageToken=")) return resp({ ok: false, status: 503, body: {} });
+      return page(items, partial ? "next" : undefined);
+    }, connectedStore(), { includeTitles, meetingRooms: rooms });
+    await calendar.refreshUser(USER);
+    const created = await calendar.createMeeting({
+      organizerUserId: USER, title: original.summary, ...destination, resolveAttendeeEmails: async () => [],
+      startTime: NOW - 60_000, endTime: NOW + 600_000,
+    });
+    const presence = new PresenceService(calendar, new EventService());
+    const changed = vi.fn(), started = vi.fn(), ended = vi.fn();
+    presence.on("meeting-updated", changed);
+    presence.on("meeting-started", started);
+    presence.on("meeting-ended", ended);
+    presence.track("session", USER, NOW);
+    expect(presence.welcomeMeeting("session", NOW)).toEqual(created);
+    const initial = presence.currentMeetingDisplay("session")!;
+    const refresh = async (...events: unknown[]) => {
+      items = events;
+      await calendar.refreshUser(USER);
+      presence.tick(NOW);
+      presence.tick(NOW);
+    };
+    await refresh(original);
+    expect(changed).not.toHaveBeenCalled();
+    const edited = { ...original, summary: "Retrospective", start: { dateTime: iso(NOW - 30_000) },
+      end: { dateTime: iso(NOW + 900_000) }, hangoutLink: "https://meet.example.test/revised" };
+    await refresh(edited);
+    await refresh(edited);
+    const display = { meetingId: original.id, meetingDisplayId: initial.meetingDisplayId,
+      audience: { kind: "personal-calendar" },
+      title: includeTitles ? edited.summary : "Busy", startTime: NOW - 30_000, endTime: NOW + 900_000 };
+    expect(changed.mock.calls).toEqual([[{ sessionId: "session",
+      display: { ...display, revision: 1, meetLink: edited.hangoutLink } }]]);
+    const removed = { ...edited, hangoutLink: undefined };
+    await refresh(removed);
+    expect(changed).toHaveBeenLastCalledWith({ sessionId: "session", display: { ...display, revision: 2 } });
+    expect(started).not.toHaveBeenCalled();
+    expect(ended).not.toHaveBeenCalled();
+    partial = true;
+    await refresh({ ...original, summary: "Incomplete" });
+    expect(presence.currentMeetingDisplay("session")).toBeUndefined();
+    expect(ended.mock.calls).toEqual([[{ sessionId: "session", meetingId: original.id, unconfirmed: true }]]);
+    partial = false;
+    await refresh(removed);
+    expect(presence.currentMeetingDisplay("session")?.meetingDisplayId).not.toBe(initial.meetingDisplayId);
+    await refresh({ ...removed, id: "series_2" });
+    expect(started.mock.calls.map(([{ meeting }]) => meeting.id)).toEqual(["series_1", "series_2"]);
+    await refresh({ ...removed, id: "series_2", status: "cancelled" });
+    expect(ended).toHaveBeenLastCalledWith({ sessionId: "session", meetingId: "series_2" });
+    expect(changed).toHaveBeenCalledTimes(2);
+  });
+
+  it("follows a filtered first page, freezes the window, deduplicates exact IDs and keeps time-coincident occurrences separate", async () => {
+    let wall = NOW;
+    const urls: URL[] = [], token = vi.fn();
+    const calendar = adapter(async url => {
+      if (url.includes("/token")) { token(); wall += 200; return minted(); }
+      urls.push(new URL(url));
+      wall += 500;
+      if (urls.length === 1) return page([{ ...live, id: "ignored", transparency: "transparent" }], "opaque+/=1");
+      if (urls.length === 2) return page([live, upcoming], "opaque+/=2");
+      return page([upcoming, { ...upcoming, id: "another-occurrence" }]);
+    }, connectedStore(), { now: () => wall });
+    await calendar.refreshUser(USER);
+    expect(urls).toHaveLength(3);
+    expect(token).toHaveBeenCalledOnce();
+    expect(urls.map(url => url.searchParams.get("timeMin"))).toEqual([iso(NOW), iso(NOW), iso(NOW)]);
+    expect(new Set(urls.map(url => url.searchParams.get("timeMax"))).size).toBe(1);
+    expect(urls.map(url => url.searchParams.get("pageToken"))).toEqual([null, "opaque+/=1", "opaque+/=2"]);
+    expect(calendar.readCurrentMeeting(USER, NOW)).toMatchObject({ freshness: "fresh", meeting: { id: live.id } });
+    expect(calendar.getUpcomingMeetings(USER, NOW).map(m => m.id)).toEqual(["future", "another-occurrence"]);
+  });
+
+  it("never commits a partial first page or treats a later failure as a complete empty calendar", async () => {
+    let calls = 0, release!: (value: ReturnType<typeof resp>) => void, entered!: () => void;
+    const waiting = new Promise<void>(resolve => { entered = resolve; });
+    const held = new Promise<ReturnType<typeof resp>>(resolve => { release = resolve; });
+    const calendar = adapter(async url => {
+      if (url.includes("/token")) return minted();
+      if (++calls === 1) return page([live], "p2");
+      entered(); return held;
+    }, connectedStore(), { meetingRooms: new OfficeMeetingRooms(() => buildDefaultBuilding()) });
+    const pending = calendar.refreshUser(USER);
+    await waiting;
+    expect(calendar.readCurrentMeeting(USER, NOW)).toEqual({ meeting: null, freshness: "unknown" });
+    release(resp({ ok: false, status: 503, body: {} }));
+    await pending;
+    expect(calendar.readCurrentMeeting(USER, NOW)).toEqual({ meeting: null, freshness: "unknown" });
+    expect(calendar.getUpcomingMeetings(USER, NOW)).toEqual([]);
+    expect(calendar.readUpcomingMeetings(USER, NOW)).toEqual({ meetings: [], freshness: "unknown" });
+  });
+
+  it("withdraws stale actionable Join and neutralizes false available until a complete empty sweep succeeds", async () => {
+    let calls = 0;
+    const calendar = adapter(async url => {
+      if (url.includes("/token")) return minted();
+      switch (++calls) {
+        case 1: return page([live]);
+        case 2: return page([{ ...upcoming, transparency: "transparent" }], "p2");
+        case 3: return resp({ ok: false, status: 503, body: {} });
+        default: return page([]);
+      }
+    }, connectedStore(), { meetingRooms: new OfficeMeetingRooms(() => buildDefaultBuilding()) });
+    const presence = new PresenceService(calendar, new EventService());
+    presence.track("s", USER, NOW);
+    await calendar.refreshUser(USER);
+    presence.tick(NOW);
+    expect(presence.getPresence("s")).toEqual({ state: "IN_MEETING", source: "CALENDAR" });
+    expect(presence.meetingForJoin("s", { meetingId: live.id }, NOW)?.id).toBe(live.id);
+    await calendar.refreshUser(USER);
+    expect(calendar.readCurrentMeeting(USER, NOW)).toEqual({ meeting: null, freshness: "unknown" });
+    expect(presence.meetingForJoin("s", { meetingId: live.id }, NOW)).toBeNull();
+    presence.tick(NOW);
+    expect(presence.getPresence("s")).toEqual({ state: "UNKNOWN", source: "SYSTEM" });
+    presence.setManual("s", "FOCUS");
+    presence.tick(NOW);
+    expect(presence.getPresence("s")).toEqual({ state: "FOCUS", source: "MANUAL" });
+    presence.setManual("s", "AVAILABLE");
+    await calendar.refreshUser(USER);
+    presence.tick(NOW);
+    expect(calendar.readCurrentMeeting(USER, NOW)).toEqual({ meeting: null, freshness: "fresh" });
+    expect(presence.getPresence("s")).toEqual({ state: "AVAILABLE", source: "SYSTEM" });
+  });
+
+  it("keeps a valid local invitation when external provider freshness is unknown", async () => {
+    const google = adapter(async url => url.includes("/token") ? minted() : resp({ ok: false, status: 503, body: {} }),
+      connectedStore());
+    await google.refreshUser(USER);
+    const local: import("./calendar-adapter").CalendarAdapter = {
+      getCurrentMeeting: () => ({ id: "local", title: "Office meeting", startTime: NOW - 1,
+        endTime: NOW + 1000, participantIds: [USER], roomName: "A" }),
+      getUpcomingMeetings: () => [{ id: "local-upcoming", title: "Office meeting", startTime: NOW + 1,
+        endTime: NOW + 1000, participantIds: [USER], roomName: "A" }],
+    };
+    const cal = new CompositeCalendarAdapter(google, local), presence = new PresenceService(cal, new EventService());
+    presence.track("s", USER, NOW);
+    presence.tick(NOW);
+    expect(cal.readCurrentMeeting(USER, NOW)).toMatchObject({ freshness: "unknown", meeting: { id: "local" } });
+    expect(cal.readUpcomingMeetings(USER, NOW)).toMatchObject({ freshness: "unknown", meetings: [{ id: "local-upcoming" }] });
+    expect(presence.getPresence("s")).toEqual({ state: "IN_MEETING", source: "CALENDAR" });
+    const offered = presence.welcomeMeeting("s", NOW)!;
+    expect(offered.id).not.toBe("local");
+    expect(presence.meetingForJoin("s", { meetingId: offered.id }, NOW)).toEqual(offered);
+  });
+
+  it.each([false, true])(
+    "only Google can confirm its own absence while the other calendar is unavailable (interrupted=%s)",
+    async interrupted => {
+      const end = NOW + 5000;
+      let failed = false, otherFailed = false;
+      const google = adapter(async url => {
+        if (url.includes("/token")) return minted();
+        return failed ? resp({ ok: false, status: 503, body: {} })
+          : page([{ ...live, end: { dateTime: iso(end) } }]);
+      }, connectedStore(), { meetingRooms: new OfficeMeetingRooms(() => buildDefaultBuilding()) });
+      const calendars = new CompositeCalendarAdapter(google, {
+        getCurrentMeeting: () => null,
+        getUpcomingMeetings: () => [],
+        readCurrentMeeting: () => ({ meeting: null, freshness: otherFailed ? "unknown" : "fresh" }),
+      });
+      const presence = new PresenceService(calendars, new EventService());
+      const ended = vi.fn();
+      presence.on("meeting-ended", ended);
+      presence.track("s", USER, NOW);
+      await google.refreshUser(USER);
+      presence.tick(NOW);
+      const { id: meetingId } = presence.welcomeMeeting("s", NOW)!;
+      expect(google.getCurrentMeeting(USER, NOW)?.id).toBe(live.id);
+      expect(meetingId).not.toBe(live.id);
+      const request = { meetingId }; // first uninterrupted ID-only click
+      expect(presence.meetingForJoin("s", request, NOW)?.id).toBe(meetingId);
+      presence.markMeetingJoined("s", meetingId);
+      const confirmed = { sessionId: "s", meetingId };
+      const withdrawal = { ...confirmed, unconfirmed: true };
+      if (interrupted) {
+        failed = true;
+        await google.refreshUser(USER);
+        presence.tick(end); // neither the cached end time nor the other source's empty read confirms it
+        expect(ended.mock.calls).toEqual([[withdrawal]]);
+        expect(presence.meetingForJoin("s", request, end)).toBeNull();
+        otherFailed = true;
+        presence.tick(end);
+        expect(ended.mock.calls).toEqual([[withdrawal]]);
+        failed = false;
+        await google.refreshUser(USER);
+      }
+      otherFailed = true;
+      presence.tick(end);
+      presence.tick(end + 1);
+      expect(ended.mock.calls).toEqual(interrupted ? [[withdrawal], [confirmed]] : [[confirmed]]);
+      expect(presence.getPresence("s")).toEqual({ state: "UNKNOWN", source: "SYSTEM" });
+    },
+  );
+
+  it.each([
+    { token: null }, { token: "" }, { token: "space token" }, { token: "a".repeat(2049) },
+    { token: 7 }, { token: {} },
+  ])("rejects malformed nextPageToken without publishing first-page meetings", async ({ token }) => {
+    let events = 0;
+    const calendar = adapter(async url => {
+      if (url.includes("/token")) return minted();
+      events++; return page([live], token);
+    }, connectedStore());
+    await calendar.refreshUser(USER);
+    expect(events).toBe(1);
+    expect(calendar.readCurrentMeeting(USER, NOW)).toEqual({ meeting: null, freshness: "unknown" });
+  });
+
+  it.each(["repeat", "cap"] as const)("bounds %s pagination and does not retain first-page readiness", async kind => {
+    let events = 0;
+    const calendar = adapter(async url => {
+      if (url.includes("/token")) return minted();
+      events++;
+      return page([live], kind === "repeat" ? "same" : "token" + events);
+    }, connectedStore());
+    await calendar.refreshUser(USER);
+    expect(events).toBe(kind === "repeat" ? 2 : 10);
+    expect(calendar.readCurrentMeeting(USER, NOW)).toEqual({ meeting: null, freshness: "unknown" });
+  });
+
+  it.each([
+    {}, { items: null }, { items: { length: 0 } }, { items: [null] },
+    { items: [{ ...live, id: undefined }] },
+    { items: Array.from({ length: 51 }, () => live) },
+  ])("rejects malformed/oversized events pages rather than certifying empty results", async body => {
+    const calendar = adapter(async url => url.includes("/token") ? minted() :
+      resp({ ok: true, status: 200, body }), connectedStore());
+    await calendar.refreshUser(USER);
+    expect(calendar.readCurrentMeeting(USER, NOW)).toEqual({ meeting: null, freshness: "unknown" });
+  });
+
+  it("rejects conflicting duplicate occurrence state instead of selecting a potentially stale destination", async () => {
+    let requests = 0;
+    const calendar = adapter(async url => url.includes("/token") ? minted() :
+      ++requests === 1 ? page([live], "second") : page([{ ...live, transparency: "transparent" }]), connectedStore());
+    await calendar.refreshUser(USER);
+    expect(calendar.readCurrentMeeting(USER, NOW)).toEqual({ meeting: null, freshness: "unknown" });
+  });
+
+  it("refreshes credentials once on a later 401 and retries only that exact page", async () => {
+    let tokens = 0;
+    const list: Array<{ token: string | null; auth: unknown }> = [];
+    const calendar = adapter(async (url, init) => {
+      if (url.includes("/token")) return minted("AT" + ++tokens);
+      const params = new URL(url).searchParams;
+      list.push({ token: params.get("pageToken"), auth: init?.headers?.Authorization });
+      if (list.length === 1) return page([], "p2");
+      if (list.length === 2) return resp({ ok: false, status: 401, body: {} });
+      return page([live]);
+    }, connectedStore());
+    await calendar.refreshUser(USER);
+    expect(tokens).toBe(2);
+    expect(list).toEqual([{ token: null, auth: "Bearer AT1" },
+      { token: "p2", auth: "Bearer AT1" }, { token: "p2", auth: "Bearer AT2" }]);
+    expect(calendar.readCurrentMeeting(USER, NOW)).toMatchObject({ freshness: "fresh", meeting: { id: "active" } });
+  });
+
+  it("does not refresh a second time or falsely certify partial results after repeated 401", async () => {
+    let tokens = 0, events = 0;
+    const calendar = adapter(async url => {
+      if (url.includes("/token")) return minted("AT" + ++tokens);
+      if (++events === 1) return page([live], "p2");
+      return resp({ ok: false, status: 401, body: {} });
+    }, connectedStore());
+    await calendar.refreshUser(USER);
+    expect({ tokens, events }).toEqual({ tokens: 2, events: 3 });
+    expect(calendar.readCurrentMeeting(USER, NOW)).toEqual({ meeting: null, freshness: "unknown" });
+  });
+
+  it("times out a hanging JSON body, aborts the request, and never commits its late result", async () => {
+    vi.useFakeTimers();
+    try {
+      let events = 0, signal: AbortSignal | undefined;
+      let entered!: () => void, release!: (value: unknown) => void;
+      const reading = new Promise<void>(resolve => { entered = resolve; });
+      const held = new Promise<unknown>(resolve => { release = resolve; });
+      const calendar = adapter(async (url, init) => {
+        if (url.includes("/token")) return minted();
+        if (++events === 1) return page([live], "p2");
+        signal = (init as { signal?: AbortSignal } | undefined)?.signal;
+        return { ...page([]), json: () => { entered(); return held; } };
+      }, connectedStore());
+      const pending = calendar.refreshUser(USER);
+      await reading;
+      await vi.advanceTimersByTimeAsync(5000);
+      await pending;
+      expect(signal?.aborted).toBe(true);
+      expect(calendar.readCurrentMeeting(USER, NOW)).toEqual({ meeting: null, freshness: "unknown" });
+      release({ items: [live] });
+      await Promise.resolve();
+      expect(calendar.readCurrentMeeting(USER, NOW)).toEqual({ meeting: null, freshness: "unknown" });
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("uses a total sweep deadline even if every individual network operation stays below its timeout", async () => {
+    vi.useFakeTimers();
+    try {
+      let events = 0;
+      const calendar = adapter(async url => {
+        if (url.includes("/token")) return minted();
+        const index = ++events;
+        return { ...page([live]), json: async () => {
+          await new Promise<void>(resolve => setTimeout(resolve, 4000));
+          return { items: [live], nextPageToken: "p" + index };
+        } };
+      }, connectedStore());
+      const pending = calendar.refreshUser(USER);
+      await vi.advanceTimersByTimeAsync(15_001);
+      await pending;
+      expect(events).toBe(4);
+      expect(calendar.readCurrentMeeting(USER, NOW)).toEqual({ meeting: null, freshness: "unknown" });
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("coalesces overlapping polls and cancels late body completion on stop without a stale commit", async () => {
+    let events = 0, entered!: () => void, release!: (value: unknown) => void;
+    const reading = new Promise<void>(resolve => { entered = resolve; });
+    const held = new Promise<unknown>(resolve => { release = resolve; });
+    const calendar = adapter(async url => {
+      if (url.includes("/token")) return minted();
+      if (++events === 1) return { ...page([live]), json: () => { entered(); return held; } };
+      return page([]);
+    }, connectedStore());
+    const first = calendar.refreshAll();
+    expect(calendar.refreshAll()).toBe(first);
+    await reading;
+    const user = calendar.refreshUser(USER);
+    expect(calendar.refreshUser(USER)).toBe(user);
+    calendar.stop();
+    await first;
+    await user;
+    expect(calendar.readCurrentMeeting(USER, NOW)).toEqual({ meeting: null, freshness: "unknown" });
+    await calendar.refreshUser(USER);
+    release({ items: [live] });
+    await Promise.resolve();
+    expect(calendar.readCurrentMeeting(USER, NOW)).toEqual({ meeting: null, freshness: "fresh" });
+    expect(events).toBe(2);
+  });
+
+  it("never fetches a later page with a visibly replaced grant and uses the new grant on the next sweep", async () => {
+    const store = connectedStore();
+    let events = 0;
+    const refreshTokens: string[] = [];
+    const calendar = adapter(async (url, init) => {
+      if (url.includes("/token")) {
+        refreshTokens.push(new URLSearchParams(init?.body).get("refresh_token")!);
+        return minted("AT" + refreshTokens.length);
+      }
+      if (++events === 1) {
+        await store.save(USER, { refreshToken: "RT-new", connectedAtMs: NOW + 1 });
+        return page([live], "p2");
+      }
+      return page([]);
+    }, store);
+    await calendar.refreshUser(USER);
+    expect(events).toBe(1);
+    expect(calendar.readCurrentMeeting(USER, NOW)).toEqual({ meeting: null, freshness: "unknown" });
+    await calendar.refreshUser(USER);
+    expect(refreshTokens).toEqual(["RT", "RT-new"]);
+    expect(calendar.readCurrentMeeting(USER, NOW)).toEqual({ meeting: null, freshness: "fresh" });
+  });
+
+  it("does not delete a replacement grant when the older credential reports invalid_grant", async () => {
+    const store = connectedStore();
+    const calendar = adapter(async () => {
+      await store.save(USER, { refreshToken: "RT-new", connectedAtMs: NOW + 1 });
+      return resp({ ok: false, status: 400, body: { error: "invalid_grant" } });
+    }, store);
+    await calendar.refreshUser(USER);
+    expect((await store.get(USER))?.refreshToken).toBe("RT-new");
+    expect(calendar.readCurrentMeeting(USER, NOW)).toEqual({ meeting: null, freshness: "unknown" });
+  });
+
+  it("does not invent availability before the initial grant census succeeds or after its failure", async () => {
+    const store = connectedStore();
+    const normal = store.connectedUserIds.bind(store);
+    let release!: (ids: string[]) => void;
+    const held = new Promise<string[]>(resolve => { release = resolve; });
+    store.connectedUserIds = () => held;
+    const calendar = adapter(async url => url.includes("/token") ? minted() : page([live]), store);
+    const presence = new PresenceService(calendar, new EventService());
+    presence.track("busy", USER, NOW);
+    presence.track("other", "unconnected", NOW);
+
+    vi.useFakeTimers();
+    try {
+      const first = calendar.refreshAll();
+      presence.tick(NOW);
+      expect(presence.getPresence("busy")).toEqual({ state: "UNKNOWN", source: "SYSTEM" });
+      expect(presence.getPresence("other")).toEqual({ state: "UNKNOWN", source: "SYSTEM" });
+      expect(calendar.readUpcomingMeetings(USER, NOW)).toEqual({ meetings: [], freshness: "unknown" });
+      presence.setManual("busy", "FOCUS");
+      presence.tick(NOW);
+      expect(presence.getPresence("busy")).toEqual({ state: "FOCUS", source: "MANUAL" });
+      presence.setManual("busy", "AVAILABLE");
+      await vi.advanceTimersByTimeAsync(5000);
+      await first;
+      release([USER]); // late completion of the abandoned census cannot certify absence
+      await Promise.resolve();
+      presence.tick(NOW);
+      expect(presence.getPresence("busy")).toEqual({ state: "UNKNOWN", source: "SYSTEM" });
+      expect(presence.getPresence("other")).toEqual({ state: "UNKNOWN", source: "SYSTEM" });
+
+      store.connectedUserIds = async () => { throw Error("store unavailable"); };
+      await calendar.refreshAll();
+      expect(calendar.readCurrentMeeting(USER, NOW)).toEqual({ meeting: null, freshness: "unknown" });
+      expect(calendar.readCurrentMeeting("unconnected", NOW)).toEqual({ meeting: null, freshness: "unknown" });
+
+      store.connectedUserIds = normal;
+      await calendar.refreshAll();
+      presence.tick(NOW);
+      expect(presence.getPresence("busy")).toEqual({ state: "IN_MEETING", source: "CALENDAR" });
+      expect(presence.getPresence("other")).toEqual({ state: "AVAILABLE", source: "SYSTEM" });
+      expect(calendar.readCurrentMeeting("unconnected", NOW)).toEqual({ meeting: null, freshness: "unconnected" });
+
+      store.connectedUserIds = async () => { throw Error("store unavailable"); };
+      await calendar.refreshAll();
+      presence.tick(NOW);
+      expect(presence.getPresence("busy")).toEqual({ state: "UNKNOWN", source: "SYSTEM" });
+      expect(presence.getPresence("other")).toEqual({ state: "UNKNOWN", source: "SYSTEM" });
+      await store.delete(USER);
+      store.connectedUserIds = normal;
+      await calendar.refreshAll();
+      presence.tick(NOW);
+      expect(presence.getPresence("busy")).toEqual({ state: "AVAILABLE", source: "SYSTEM" });
+      expect(calendar.readCurrentMeeting(USER, NOW)).toEqual({ meeting: null, freshness: "unconnected" });
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("expires absence evidence and invalidates it on stop, without relying on wall-clock progress", async () => {
+    let monotonic = 100;
+    const clock = vi.spyOn(performance, "now").mockImplementation(() => monotonic);
+    try {
+      const calendar = adapter(async url => url.includes("/token") ? minted() : page([]), connectedStore());
+      await calendar.refreshAll();
+      expect(calendar.calendarFreshness("unconnected", NOW)).toBe("unconnected");
+      monotonic += 90_000;
+      expect(calendar.calendarFreshness("unconnected", NOW)).toBe("unknown");
+      await calendar.refreshAll();
+      expect(calendar.calendarFreshness("unconnected", NOW)).toBe("unconnected");
+      calendar.stop();
+      expect(calendar.calendarFreshness("unconnected", NOW)).toBe("unknown");
+    } finally { clock.mockRestore(); }
+  });
+
+  it("expires a complete snapshot without mislabeling stale absence, and leaves census-confirmed unconnected users unchanged", async () => {
+    const calendar = adapter(async url => url.includes("/token") ? minted() : page([live]), connectedStore(),
+      { pollIntervalMs: 45_000 });
+    await calendar.refreshAll();
+    expect(calendar.readCurrentMeeting(USER, NOW).freshness).toBe("fresh");
+    expect(calendar.readCurrentMeeting(USER, NOW + 90_000)).toEqual({ meeting: null, freshness: "unknown" });
+    expect(calendar.readCurrentMeeting("unconnected", NOW)).toEqual({ meeting: null, freshness: "unconnected" });
+    const presence = new PresenceService(calendar, new EventService());
+    presence.track("other", "unconnected", NOW);
+    presence.tick(NOW);
+    expect(presence.getPresence("other")).toEqual({ state: "AVAILABLE", source: "SYSTEM" });
   });
 });

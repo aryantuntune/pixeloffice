@@ -78,6 +78,16 @@ The gate is rechecked during room joins, and also fails closed after restart
 when storage/admission readiness is lost. Existing connected clients are
 drained by the normal shutdown path.
 
+When an enterprise server has mounted the static client, a denied browser
+navigation to a known office document can receive a self-contained HTML
+maintenance page with an explicit **Try again** link. It still returns HTTP 503
+(`Retry-After: 5`, `no-store`) and waits for the visitor to retry manually.
+Only exact document GETs with explicit acceptable HTML are eligible. API-only
+servers, API requests, matchmaking, upgrades, other paths and non-document
+clients retain their original blocked responses. The page never opens the
+operator's marker or discloses deployment status details. Keep routing staff
+traffic based on readiness and the verified admission response.
+
 The preflight does not make provider/database calls. It checks enterprise
 admission configuration and the same strict PostgreSQL/TLS configuration
 used by the real client; actual storage readiness is evaluated after the

@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import type { CallService } from "../calls/call.service";
 import type { PublicationReceipt, PublishedLayout, PublishLayout } from "@pixeloffice/shared";
@@ -24,6 +25,9 @@ export interface LiveOffice {
 }
 
 export interface LiveLayouts {
+  /** Public correlation only. Never use the durable registration token here. */
+  readonly publicationStoreId?: string;
+  readonly draftStoreId?: string;
   readonly active: PublishedLayout;
   readonly drafts: Pick<LayoutRepository, "mode" | "plans" | "draft" | "save" | "history" | "restore">;
   readonly state: "ready" | "publishing" | "recovering";
@@ -74,6 +78,7 @@ function snapshot(layout: PublishedLayout): PublishedLayout {
  * deliberately different lifetimes. Waiting for SQL, validating a draft or
  * replaying a receipt must not stall the office. */
 export class LiveLayoutService implements LiveLayouts {
+  readonly draftStoreId = randomUUID();
   private readonly rooms = new Set<LiveOffice>();
   private writing?: Promise<PublishResult>;
   private draining = false;
@@ -89,6 +94,7 @@ export class LiveLayoutService implements LiveLayouts {
     private readonly holdEvents: () => EventDestinations,
     private readonly calls: Pick<CallService, "roomDestinations">,
     private readonly report: (category: "layout-notification" | "layout-recovery") => void | Promise<void>,
+    readonly publicationStoreId?: string,
   ) {
     this.current = snapshot(current);
   }

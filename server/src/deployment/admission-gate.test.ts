@@ -13,6 +13,7 @@ import { describe, expect, it } from "vitest";
 import { JwtService } from "../auth/jwt.service";
 import { createAdmissionGate, installAdmissionServerGate } from "./admission-gate";
 import { verifiedEnterpriseFixture } from "./enterprise-postgres.fixture";
+import { getBrowserEntry } from "./static-client.fixture";
 
 const entry=fileURLToPath(new URL("../index.ts",import.meta.url));
 const loader=createRequire(import.meta.url).resolve("tsx/cjs");
@@ -119,6 +120,10 @@ describe("standalone admission gate",()=>{
       const live=await office(root,marker);child=live.child;
       expect((await fetch(live.base+"/api/ready")).status).toBe(200);
       expect((await fetch(live.base+"/api/auth/config")).status).toBe(503);
+      // Even an explicit document navigation keeps its JSON denial on an API-only server.
+      const apiOnly=await getBrowserEntry(live.base);
+      expect(apiOnly.status).toBe(503);expect(apiOnly.type).toBe("application/json");
+      expect(JSON.parse(apiOnly.body)).toEqual({error:"Office temporarily unavailable.",code:"office_maintenance"});
       expect((await fetch(live.base+"/api/health?other=/matchmake/joinOrCreate/office")).status).toBe(503);
       const first=await fetch(live.base+"/matchmake/joinOrCreate/"+ROOM_NAME,{
         method:"POST",headers:{"Content-Type":"application/json"},body:"{}",

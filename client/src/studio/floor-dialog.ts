@@ -1,5 +1,6 @@
+import { closePanel, ownPanel } from "./panel-lifetime";
 import {
-  BuildingParseError, buildDefaultBuilding, LAYOUT_LIMITS, entryFloor, floorById, type BuildingJSON, type Floor,
+  BuildingParseError, buildDefaultBuilding, DEPARTMENTS, LAYOUT_LIMITS, entryFloor, floorById, type BuildingJSON, type Floor,
 } from "@pixeloffice/shared";
 import {
   addFloor, blankOffice, linksTo, officeSettings, orderedFloors, proposeFloorSize, removeFloor, updateFloor,
@@ -7,7 +8,9 @@ import {
 } from "./floor-edits";
 import type { LinkOptions } from "./floor-link";
 import { freshId } from "./document";
+import { deskPlan, type SeatSummary } from "./desks";
 import { button, element } from "./inspector";
+import { revealFocusedControl, watchControlVisibility } from "../ui/control-visibility";
 import { dimension, field, row } from "./form";
 
 interface Actions {
@@ -21,6 +24,25 @@ type Page = "floor" | "links" | "office" | "new" | "add" | "copy";
 
 function quantity(count: number, singular: string) {
   return count + " " + singular + (count === 1 ? "" : "s");
+}
+
+function seatRow(name: string, summary: SeatSummary, conflict: string) {
+  const section = element("section");
+  const title = element("h3", name + " ");
+  title.append(element("span", quantity(summary.total, "seat")));
+  section.append(title);
+  if (!summary.teams) {
+    section.append(element("p", conflict));
+  } else if (summary.total) {
+    const teams = element("dl");
+    for (const team of DEPARTMENTS) {
+      const pair = element("div");
+      pair.append(element("dt", team), element("dd", String(summary.teams[team])));
+      teams.append(pair);
+    }
+    section.append(teams);
+  }
+  return section;
 }
 
 function textField(value: string): HTMLInputElement {
@@ -58,7 +80,7 @@ export function openFloors(
   dialog.setAttribute("aria-labelledby", "ms-floors-title");
   const title = element("h2");
   title.id = "ms-floors-title";
-  const close = button("Cancel", () => dialog.close());
+  const close = button("Cancel", dismiss);
   const heading = row(title, close);
   const nav = element("div");
   nav.className = "ms-floor-nav";
@@ -68,6 +90,7 @@ export function openFloors(
   error.setAttribute("role", "alert");
   dialog.append(heading, nav, body, error);
   const floors = plan ? orderedFloors(plan) : [];
+  let seats: ReturnType<typeof deskPlan> | undefined;
   let floor = active;
   let page: Page = plan ? "floor" : "new";
   let changed = false;
@@ -84,7 +107,27 @@ export function openFloors(
 
   function apply(next: BuildingJSON, id: string, message: string) {
     actions.apply(next, id, message);
-    dialog.close();
+    dismiss();
+  }
+
+  // A held Enter can follow changePage's focus into an implicit submit,
+  // or reopen a discard prompt that the user just declined.
+  function pageButton(label: string, next: Page) {
+    const pick = button(label, () => { if (next !== page) changePage(next); });
+    pick.addEventListener("keydown", requireFreshEnter);
+    return pick;
+  }
+
+  function requireFreshEnter(event: KeyboardEvent) {
+    if (event.key !== "Enter" || !event.repeat || event.isComposing || event.defaultPrevented ||
+        !dialog.open || !parent.open || !dialog.isConnected || dialog.parentElement !== parent) return;
+    const target = event.target;
+    if (!(target instanceof HTMLElement) || target.closest('dialog, [role="dialog"]') !== dialog) return;
+    const pageChange = target === event.currentTarget && target instanceof HTMLButtonElement;
+    const submit = target instanceof HTMLButtonElement && target.type === "submit" && target.form === event.currentTarget;
+    const implicit = target instanceof HTMLInputElement && target.form === event.currentTarget &&
+      (target.type === "text" || target.type === "number");
+    if (pageChange || submit || implicit) event.preventDefault();
   }
 
   function changePage(next: Page, selected = floor) {
@@ -103,6 +146,7 @@ export function openFloors(
     const submit = element("button", label);
     submit.className = "ms-primary";
     submit.type = "submit";
+    form.addEventListener("keydown", requireFreshEnter);
     form.onsubmit = e => { e.preventDefault(); run(save); };
     form.oninput = () => { changed = true; error.textContent = ""; };
     body.append(form);
@@ -121,7 +165,7 @@ export function openFloors(
       return;
     }
     for (const [key, label] of [["floor", "Floors"], ["links", "Links"], ["office", "Office"]] as const) {
-      const pick = button(label, () => { if (key !== page) changePage(key); });
+      const pick = pageButton(label, key);
       pick.setAttribute("aria-pressed", String(key === page));
       nav.append(pick);
     }
@@ -132,7 +176,7 @@ export function openFloors(
     picker.onchange = () => {
       if (!changePage(page, floorById(plan, picker.value)!)) picker.value = floor!.id;
     };
-    body.append(row(picker, button("Add floor", () => changePage("add"))));
+    body.append(row(picker, pageButton("Add floor", "add")));
     if (page === "links") connections(plan, floor);
     else edit(plan, floor);
   }
@@ -146,7 +190,7 @@ export function openFloors(
     const { form: fields, submit } = form(mode === "new" ? "Create local office" : title.textContent!, () => {
       const details = { name: name.value, ...size.read() };
       if (mode === "new") {
-        if (actions.replace(blankOffice(freshId("office"), office.value, details))) dialog.close();
+        if (actions.replace(blankOffice(freshId("office"), office.value, details))) dismiss();
         return;
       }
       const id = freshId("floor");
@@ -162,7 +206,27 @@ export function openFloors(
   }
 
   function settings(plan: BuildingJSON, selected: Floor) {
+    const details = element("details");
+    details.className = "ms-desk-plan";
+    details.append(element("summary", "Planned usable desk seats"));
+    details.ontoggle = () => {
+      if (!details.open || !parent.open || !dialog.open || !details.isConnected || !body.contains(details)) return;
+      details.ontoggle = null;
+      // Every settings page in this dialog belongs to one captured working plan.
+      seats ??= deskPlan(floors);
+      details.append(seatRow("Working layout", seats, "Team totals unavailable. Check the floors marked below."));
+      for (const level of seats.floors) {
+        details.append(seatRow(level.index + " · " + level.name, level,
+          "Team counts unavailable. More than one record claims a desk or seat."));
+      }
+      details.append(element("p", "Teams come from desk settings. Each seat needs a path from its floor’s starting point. " +
+        "Use Layout checks for routes between floors. Occupancy and building capacity are outside this estimate."));
+    };
+    body.append(details);
+
     const office = textField(plan.name);
+    // After the report, WebKit can leave part of this field outside a short dialog.
+    office.addEventListener("focus", () => revealFocusedControl(dialog));
     const entry = chooseFloor(floors, entryFloor(plan) ?? undefined);
     if (!entryFloor(plan)) entry.selectedIndex = -1;
     entry.required = true;
@@ -184,17 +248,17 @@ export function openFloors(
       apply(proposal(), selected.id, "Office settings saved locally. Existing players stay in place."));
     const copy = button("Make a copy", () => run(() => {
       if (!fields.reportValidity()) return;
-      if (actions.replace({ ...proposal(), id: freshId("office") })) dialog.close();
+      if (actions.replace({ ...proposal(), id: freshId("office") })) dismiss();
     }));
     const sample = button("Open starter as a local copy", () => run(() => {
       if (changed && !confirm("Discard these unapplied office settings to preview the starter?")) return;
       const next = { ...structuredClone(buildDefaultBuilding()), id: freshId("office"), name: "Daylight Workshop" };
       // The established replace path guards unsaved edits, creates an unsaved
       // StudioDocument with no live/draft revision and does not call storage.
-      if (actions.replace(next)) dialog.close();
+      if (actions.replace(next)) dismiss();
     }));
     fields.append(field("Office name", office), field("Entrance floor", entry), field("Arrival policy", policy),
-      help, submit, row(copy, button("New office", () => changePage("new"))),
+      help, submit, row(copy, pageButton("New office", "new")),
       element("p", "Explore Daylight Workshop as a local copy, then choose Preview to walk through it. Your saved drafts and live office stay unchanged."),
       sample);
   }
@@ -253,7 +317,7 @@ export function openFloors(
     }));
     remove.className = "ms-remove";
     fields.append(field("Floor name", name), row(field("Stack position", order)), size.fields, note, submit,
-      row(button("Duplicate floor", () => changePage("copy")), remove));
+      row(pageButton("Duplicate floor", "copy"), remove));
   }
 
   function connections(plan: BuildingJSON, selected: Floor) {
@@ -271,7 +335,7 @@ export function openFloors(
       label.append(paired, "Include a return trip");
       const { form: fields, submit } = form("Place on plan", () => {
         const to = floorById(plan, target.value)!;
-        dialog.close();
+        dismiss();
         actions.connect({ from: selected, to, kind: type.value === "stairs" ? "stairs" : "elevator", paired: paired.checked });
       });
       fields.append(field("Destination floor", target), field("Link type", type), label, submit);
@@ -286,7 +350,7 @@ export function openFloors(
       const label = `${from.name} (${portal.x}, ${portal.y}) → ${to?.name ?? "Missing floor"} (${portal.toX}, ${portal.toY})`;
       const pick = button(label, () => {
         if (changed && !confirm("Discard this unfinished link?")) return;
-        dialog.close();
+        dismiss();
         actions.inspect(link);
       });
       list.append(pick);
@@ -300,7 +364,25 @@ export function openFloors(
   parent.append(dialog);
   dialog.onkeydown = e => e.stopPropagation();
   dialog.oncancel = e => e.stopPropagation();
-  dialog.onclose = () => dialog.remove();
   dialog.showModal();
+  const stopWatching = watchControlVisibility(dialog);
+
+  // Native close is asynchronous. Studio can also retire its shell without
+  // receiving a close event, so watch just these owners, not the whole page.
+  const lifetime = new MutationObserver(() => {
+    if (!dialog.open || !parent.open || !dialog.isConnected || dialog.parentNode !== parent) retire();
+  });
+  lifetime.observe(dialog, { attributes: true, attributeFilter: ["open"] });
+  lifetime.observe(parent, { childList: true, attributes: true, attributeFilter: ["open"] });
+  if (parent.parentNode) lifetime.observe(parent.parentNode, { childList: true });
+
+  function retire() {
+    lifetime.disconnect();
+    stopWatching();
+  }
+  function dismiss() {
+    closePanel(dialog);
+  }
+  ownPanel(dialog, retire);
   return dialog;
 }

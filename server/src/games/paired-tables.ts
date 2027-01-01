@@ -8,6 +8,9 @@ import { makePrng } from "./pool/prng";
 type PairedType = Exclude<GameType, "pool">;
 export interface PairedStation { id: string; type: PairedType }
 
+// The match seed uses the wall-clock start. Only elapsed time drives play.
+interface TableStart { wallMs: number; elapsedMs: number }
+
 export interface TableChange {
   game: ActiveGame;
   entered?: string;
@@ -18,10 +21,11 @@ export interface PairedTables {
   occupied(): IterableIterator<ActiveGame>;
   playingPong(): boolean;
   seat(sessionId: string): string | undefined;
-  join(station: PairedStation, player: GamePlayer, now: number): TableChange | null;
+  join(station: PairedStation, player: GamePlayer, start: TableStart): TableChange | null;
   leave(sessionId: string, id: string): TableChange | null;
+  /** Null means no action. A paddle change is accepted before its next frame. */
   input(sessionId: string, payload: GameInputPayload, budget?: "control" | "release"): { update?: TableChange } | null;
-  tick(now: number): TableChange[];
+  tick(elapsedMs: number): TableChange[];
   clear(): void;
 }
 
@@ -48,8 +52,8 @@ export class OfficeTableGames implements TableGames {
 
 // Seed each match from its own station and start time. Another court's
 // serves, score and number of frames cannot consume this stream.
-function courtRandom(id: string, now: number) {
-  let seed = now | 0;
+function courtRandom(id: string, wallMs: number) {
+  let seed = wallMs | 0;
   for (let i = 0; i < id.length; i++) seed = Math.imul(seed, 31) + id.charCodeAt(i);
   return makePrng(seed);
 }
@@ -64,7 +68,7 @@ class RoomTables implements PairedTables {
   playingPong() { return this.courts.size > 0; }
   seat(sessionId: string) { return this.seats.get(sessionId); }
 
-  join({ id, type }: PairedStation, player: GamePlayer, now: number): TableChange | null {
+  join({ id, type }: PairedStation, player: GamePlayer, start: TableStart): TableChange | null {
     const sid = player.sessionId;
     if (sid === POOL_AI_SESSION_ID || this.seats.has(sid)) return null;
     let game = this.games.get(id);
@@ -78,7 +82,7 @@ class RoomTables implements PairedTables {
       if (game.type !== type || game.status !== "waiting" || game.player2) return null;
       game.player2 = player;
       game.status = "playing";
-      if (type === "ping-pong") this.courts.set(id, new Court(game, now, courtRandom(id, now)));
+      if (type === "ping-pong") this.courts.set(id, new Court(game, start.elapsedMs, courtRandom(id, start.wallMs)));
       else startBoard(game);
     }
     this.seats.set(sid, id);
@@ -119,10 +123,10 @@ class RoomTables implements PairedTables {
     return { update: { game } };
   }
 
-  tick(now: number): TableChange[] {
+  tick(elapsedMs: number): TableChange[] {
     const updates: TableChange[] = [];
     for (const [id, court] of this.courts) {
-      if (!court.step(now)) continue;
+      if (!court.step(elapsedMs)) continue;
       const game = court.game;
       if (game.status === "gameover") {
         this.courts.delete(id);

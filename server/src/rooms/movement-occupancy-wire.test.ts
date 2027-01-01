@@ -40,8 +40,7 @@ it("reconciles competing explicit steps over actual room sockets, including late
   game.define(ROOM_NAME, OfficeRoom);
   const rooms = new Set<Room>();
   const wait = (check: () => void) => vi.waitFor(check, { timeout: 5_000, interval: 15 });
-  const position = (sessionId: string) => container.registry.room?.listPlayers()
-    .find(p => !p.isNpc && p.sessionId === sessionId);
+  const position = (sessionId: string) => container.registry.human(sessionId, layouts.active.revision);
 
   async function connect(name: string, peer?: Room) {
     const client = new Client("ws://127.0.0.1:" + (http.address() as AddressInfo).port);

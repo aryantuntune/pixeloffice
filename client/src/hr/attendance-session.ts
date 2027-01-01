@@ -1,6 +1,7 @@
 import { isAttendanceTime, type AttendanceSnapshot } from "@pixeloffice/shared";
 import { signInProblem } from "./credentials";
 import { HrRequest } from "./request";
+import { absentLegacyRoute } from "../integrations/office-integrations";
 
 export type Mark = "check-in" | "check-out";
 export interface AttendanceOptions {
@@ -9,6 +10,9 @@ export interface AttendanceOptions {
   sessionId: string;
   token?: string;
   isCurrent(): boolean;
+  /** Undefined only for a legacy/incomplete WELCOME. False forbids work. */
+  offered?: boolean;
+  hrSignInOffered?: boolean;
   /** Shared by successive room connections of this sign-in. No stored action. */
   review: { required: boolean };
   fetchFn?: typeof fetch;
@@ -37,6 +41,7 @@ export class AttendanceSession {
   private generation = 0;
   private pending?: "status" | "reconnect" | Mark;
   private stopped = false;
+  private absent = false;
   private state: "hidden" | "unknown" | "expired" | "ready" = "hidden";
   private snapshot?: AttendanceSnapshot;
 
@@ -44,7 +49,8 @@ export class AttendanceSession {
     this.owner = { ...options };
     this.base = options.fetchBase.replace(/\/+$/, "");
     this.http = new HrRequest(options.fetchFn);
-    if (options.review.required) this.state = "unknown";
+    this.absent = options.offered === false;
+    if (options.review.required && !this.absent) this.state = "unknown";
   }
 
   get status() { return this.state; }
@@ -52,8 +58,9 @@ export class AttendanceSession {
   get busy() { return this.pending !== undefined; }
   get reconnecting() { return this.pending === "reconnect"; }
   get needsReview() { return this.owner.review.required; }
+  get unavailableForSession() { return this.absent; }
 
-  private active() { return !this.stopped && this.owner.isCurrent(); }
+  private active() { return !this.stopped && !this.absent && this.owner.isCurrent(); }
   private owns(generation: number) { return generation === this.generation && this.active(); }
 
   private update(status: typeof this.state, snapshot?: AttendanceSnapshot) {
@@ -96,10 +103,15 @@ export class AttendanceSession {
     const reply = await this.http.send(this.base + "/api/hr/status?sessionId=" + encodeURIComponent(sessionId), token);
     if (!reply || !this.owns(generation)) return;
     const { status, body } = reply;
-    if (status !== 200 || !validStatus(body, userId)) {
-      // An absent optional route must not erase a previous uncertain write.
-      this.update(this.state === "hidden" ? "hidden" : "unknown");
-    } else if (body.greythrConnected === false && token) {
+    if (this.owner.offered === undefined && absentLegacyRoute(status, body)) {
+      // A definitive legacy absence is terminal only for this WELCOME. Never
+      // erase the shared uncertain-action review flag; a later session may
+      // enable attendance and require explicit reconciliation.
+      this.absent = true;
+      this.update("hidden");
+    } else if (status !== 200 || !validStatus(body, userId)) {
+      this.update("unknown");
+    } else if (body.greythrConnected === false && token && this.owner.hrSignInOffered !== false) {
       this.update("expired");
     } else if (body.greythrConnected === false || body.statusConfirmed === false ||
         (this.needsReview && body.statusConfirmed !== true)) {
@@ -148,7 +160,7 @@ export class AttendanceSession {
       void this.refresh();
       return "confirmed";
     }
-    if (token && data?.ok === false && typeof data.reason === "string" &&
+    if (token && this.owner.hrSignInOffered !== false && data?.ok === false && typeof data.reason === "string" &&
         /sign in with greythr|session expired|sign in again/i.test(data.reason)) {
       this.update("expired");
       return "expired";
@@ -158,7 +170,7 @@ export class AttendanceSession {
   }
 
   reconnect(password: string): Promise<string | undefined> {
-    if (!this.active() || !this.owner.token || this.state !== "expired" || this.pending || !password) {
+    if (!this.active() || this.owner.hrSignInOffered === false || !this.owner.token || this.state !== "expired" || this.pending || !password) {
       return Promise.resolve(undefined);
     }
     const generation = ++this.generation;

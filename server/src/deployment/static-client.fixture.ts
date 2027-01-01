@@ -3,6 +3,7 @@
 // change the repository's real build (or another concurrently running test).
 import { spawn } from "node:child_process";
 import { cpSync, mkdirSync, mkdtempSync, rmSync, symlinkSync } from "node:fs";
+import { get } from "node:http";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -10,6 +11,22 @@ import { fileURLToPath } from "node:url";
 
 const repo = fileURLToPath(new URL("../../../", import.meta.url));
 const loader = createRequire(import.meta.url).resolve("tsx/cjs");
+
+// Use the actual navigation headers. Node fetch supplies its own Fetch Mode.
+export function getBrowserEntry(base: string): Promise<{ status?: number; type?: string; body: string }> {
+  return new Promise((resolve, reject) => {
+    get(base + "/app", {
+      headers: { Accept: "text/html", "Sec-Fetch-Dest": "document", "Sec-Fetch-Mode": "navigate" },
+      signal: AbortSignal.timeout(3000),
+    }, response => {
+      let body = "";
+      response.setEncoding("utf8");
+      response.on("data", chunk => { body += chunk; });
+      response.on("error", reject);
+      response.once("end", () => resolve({ status: response.statusCode, type: response.headers["content-type"], body }));
+    }).on("error", reject);
+  });
+}
 
 export function relocatedStaticFixture() {
   const root = mkdtempSync(join(tmpdir(), "pixeloffice-static-client-"));

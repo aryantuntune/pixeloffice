@@ -70,14 +70,12 @@ export function stopRingtone(): void {
 }
 
 export function playJoinTone(): void {
-  stopRingtone();
   playTone(523.25, 0.12, 0, "sine", 0.1); // C5
   playTone(659.25, 0.12, 0.1, "sine", 0.12); // E5
   playTone(783.99, 0.22, 0.2, "sine", 0.15); // G5
 }
 
 export function playLeaveTone(): void {
-  stopRingtone();
   playTone(783.99, 0.12, 0, "sine", 0.1); // G5
   playTone(659.25, 0.12, 0.09, "sine", 0.1); // E5
   playTone(523.25, 0.2, 0.18, "sine", 0.08); // C5

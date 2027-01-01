@@ -1,3 +1,4 @@
+import { closePanel, ownPanel } from "./panel-lifetime";
 import type { BuildingJSON, Floor } from "@pixeloffice/shared";
 import type { DraftStore } from "./drafts";
 import { ComparisonRequest, type FieldChange, type FloorChange, type LayerChange, type PlanComparison } from "./comparison";
@@ -31,9 +32,14 @@ function picture(change: FloorChange, side: "live" | "draft", sprite: Sprite) {
   if (floor) {
     caption.append(element("span", floor.width + " × " + floor.height));
     const canvas = element("canvas");
-    canvas.setAttribute("aria-label", label.textContent + " floor plan for " + floor.name);
-    frame.append(canvas);
-    drawComparison(canvas, change, side, sprite);
+    if (drawComparison(canvas, change, side, sprite)) {
+      canvas.setAttribute("aria-label", label.textContent + " floor plan for " + floor.name);
+      frame.append(canvas);
+    } else {
+      canvas.width = 0;
+      frame.append(group("unavailable", element("b", "Floor picture unavailable"),
+        element("span", "Text changes are still available.")));
+    }
     card.append(element("span", floor.name + " · " + floor.desks.length + (floor.desks.length === 1 ? " desk" : " desks")));
   } else {
     frame.append(element("span", side === "live" ? "New floor" : "Floor removed"));
@@ -164,43 +170,62 @@ export function openComparison(parent: HTMLDialogElement, plan: BuildingJSON, fl
   dialog.setAttribute("aria-labelledby", "ms-review-title");
   const title = element("h2", "Compare with live");
   title.id = "ms-review-title";
-  const close = button("Close", () => dialog.close());
+  const close = button("Close", () => closePanel(dialog));
   const request = new ComparisonRequest(signal => options.storage.active(signal));
   const status = element("span");
   status.setAttribute("role", "status");
   const body = group("body");
-  const refresh = button("Refresh", () => void load());
+  const refresh = element("button", "Refresh");
+  refresh.type = "button";
+  let reading = false;
+  let busyPress = false;
+  const current = () => dialog.open && dialog.isConnected && parent.open;
+
+  // Space and pointer clicks can finish after a read settles. Check the
+  // press as well as the activation. Keyboard and AT clicks stand alone.
+  refresh.onkeydown = event => {
+    if ((reading || event.repeat) && (event.key === "Enter" || event.key === " ")) event.preventDefault();
+  };
+  refresh.addEventListener("pointerdown", event => {
+    busyPress = reading;
+    if (reading && document.activeElement === refresh) event.preventDefault();
+  });
+  refresh.onclick = event => {
+    if (!(event.detail > 0 && busyPress)) void load();
+  };
   dialog.append(group("header", title, close), group("status", status, refresh), body);
   parent.append(dialog);
   dialog.onkeydown = event => event.stopPropagation();
   dialog.oncancel = event => event.stopPropagation();
-  dialog.onclose = () => {
-    request.cancel();
-    removePictures(body);
-    dialog.remove();
-  };
+  ownPanel(dialog, () => request.cancel(), () => removePictures(body));
 
   async function load() {
+    if (reading || !current()) return;
+    reading = true;
+    refresh.setAttribute("aria-disabled", "true");
     const selected = body.querySelector("select")?.value ?? floorId;
     removePictures(body);
     dialog.scrollTop = 0;
     status.textContent = "Reading the live office…";
-    refresh.disabled = true;
     try {
       const result = await request.run(plan);
-      if (!result || !dialog.open) return;
+      if (!result || !current()) return;
       status.textContent = "Live revision " + result.revision + " → Your draft";
       renderComparison(body, result.changes, selected, options.texture, floor => {
-        dialog.close();
+        if (!current()) return;
+        closePanel(dialog);
         inspect(floor);
       });
     } catch {
-      if (!dialog.open) return;
+      if (!current()) return;
       removePictures(body);
       status.textContent = "Couldn’t compare with the live office.";
       body.append(element("p", "Your draft is unchanged. Check your connection and try again."));
     } finally {
-      refresh.disabled = false;
+      if (current()) {
+        reading = false;
+        refresh.removeAttribute("aria-disabled");
+      }
     }
   }
   dialog.showModal();

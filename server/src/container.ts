@@ -6,9 +6,8 @@
 // constructor-injected with their dependencies (interfaces, never concretes
 // from the room) — none of them import Colyseus.
 //
-// The `registry` holds a mutable reference to the live room so admin REST can
-// broadcast through it; the room sets it in onCreate. This is the single seam
-// where the otherwise framework-free services touch the room.
+// The live room directory registers small adapters for all room instances in
+// this process. Framework details stay inside OfficeRoom.
 //
 // Everything env-driven is OPT-IN. With NO env vars set the container resolves
 // to the exact zero-config MVP behavior: dev auth, in-memory user repo,
@@ -25,6 +24,7 @@ import { OpenIdCompanyProvider } from "./auth/company/openid-provider";
 import { CompanySignIn } from "./auth/company/sign-in.service";
 import { buildAuthConfig, type AuthConfig } from "./auth/auth-config";
 import { JwtAuthProvider } from "./auth/jwt-auth.provider";
+import { Profiles } from "./profiles/profile.service";
 import {
   InMemoryUserRepository,
   type UserRepository,
@@ -60,6 +60,7 @@ import { DatabaseReadinessMonitor, type RuntimeDatabaseReadiness } from "./deplo
 import type { RedisStore } from "./persistence/redis";
 import { NpcService, mulberry32, npcConfigFromEnv } from "./npcs/npc.service";
 import { ReachableArrivals, type ArrivalService } from "./maps/arrival.service";
+import { officeFloorId } from "./maps/live-dependencies";
 import { diagnostic } from "./logging/logger";
 import { OfficeMeetingScheduler, type MeetingScheduler } from "./meetings/scheduler";
 import { OfficeMeetingRooms, type MeetingRooms } from "./maps/meeting-rooms";
@@ -78,11 +79,11 @@ import { SessionFloorSync, type FloorSyncService } from "./location/floor-sync.s
 import { OfficePoolGames, type PoolGames } from "./games/pool/pool-matches";
 import { FairPoolOpponent, poolDifficulty } from "./games/pool/pool-opponent";
 import { OfficeTableGames, type TableGames } from "./games/paired-tables";
-import type { OfficeRoom } from "./rooms/office.room";
+import { LiveRoomDirectory } from "./rooms/live-room-directory";
 
 // --- Synchronous, framework-free services (shared by REST + room) ----------
 const meetingRooms: MeetingRooms = new OfficeMeetingRooms(() => layouts.active.building);
-const mockCalendar = new MockCalendarAdapter();
+const mockCalendar = new MockCalendarAdapter(() => Date.now());
 
 // --- Google Calendar: real adapter only when OAuth creds are present --------
 // Mirrors the GreytHR env-gate. When GOOGLE_CLIENT_ID + GOOGLE_CLIENT_SECRET are
@@ -124,7 +125,10 @@ const calendar: CalendarAdapter = googleCalendar
   ? new CompositeCalendarAdapter(googleCalendar, mockCalendar)
   : mockCalendar;
 const tableGames: TableGames = new OfficeTableGames();
-const events = new EventService();
+const events: EventService = new EventService((name, kind) => {
+  const building = container.layouts.active.building;
+  return arrivals.hasVenue(building, name, kind, officeFloorId(building));
+});
 const presence = new PresenceService(calendar, events);
 // Per-department collaborative whiteboards (in-memory; cleared on restart).
 const whiteboard = new WhiteboardService();
@@ -181,7 +185,8 @@ const usersProxy: UserRepository = {
   get supportsIndependentIdentities() { return container.users.supportsIndependentIdentities; },
   beginSignIn: () => container.users.beginSignIn(),
   saveIdentity: (u, address) => container.users.saveIdentity(u, address),
-  save: (u) => container.users.save(u),
+  getOrInitialize: defaults => container.users.getOrInitialize(defaults),
+  save: (u, changes) => container.users.save(u, changes),
   invitationAddresses: (ids) => container.users.invitationAddresses(ids),
   findById: (id) => container.users.findById(id),
   all: () => container.users.all(),
@@ -230,6 +235,15 @@ const attendance = new AttendanceService(hr);
 
 const hrConfigured = greytHrEssAttendanceConfigured;
 
+// The exact same immutable predicates drive route mounting and WELCOME.
+// A true value offers a route; it does not assert any member is authorized,
+// linked, connected to a provider or able to record attendance.
+const integrationCapabilities = Object.freeze({
+  hrSignIn: !!(greytHrAuthService && greytHrLoginConfig),
+  attendance: hrConfigured,
+  googleCalendar: googleCalConfigured,
+});
+
 // "Open greytHR" deep link in the attendance widget (user-clicked, not a server call).
 const hrPortalUrl: string | undefined = greytHrLoginConfig?.subdomain
   ? process.env.GREYTHR_PORTAL_URL || `https://${greytHrLoginConfig.subdomain}.greythr.com`
@@ -241,15 +255,12 @@ let database: Database | null = null;
 let databaseMonitor: RuntimeDatabaseReadiness | null = null;
 let redis: RedisStore | null = null;
 
-/** Live-room registry. Set by OfficeRoom.onCreate; read by admin routes. */
-export interface RoomRegistry {
-  room: OfficeRoom | null;
-}
-const registry: RoomRegistry = { room: null };
+/** One office in this process. No shadow player state or interprocess routing. */
+const registry = new LiveRoomDirectory();
 const scheduler: MeetingScheduler = new OfficeMeetingScheduler({
   rooms: meetingRooms,
   users: usersProxy,
-  online: () => registry.room?.listPlayers() ?? [],
+  online: () => registry.roster(layouts.active.revision)?.map(row => row.player) ?? null,
   office: mockCalendar,
   calendar: () => container.googleCalendar,
   resourceEmails: () => process.env.GOOGLE_MEETING_ROOM_EMAILS,
@@ -257,6 +268,7 @@ const scheduler: MeetingScheduler = new OfficeMeetingScheduler({
 });
 
 export const container = {
+  profiles: new Profiles(usersProxy),
   scheduler,
   meetingRooms,
   mockCalendar,
@@ -268,6 +280,7 @@ export const container = {
   googleCalendar,
   /** True when the real Google Calendar integration is active. */
   googleCalConfigured,
+  integrationCapabilities,
   events,
   tableGames,
   presence,

@@ -9,6 +9,8 @@ export enum PresenceState {
   BREAK = "BREAK",
   AWAY = "AWAY",
   OFFLINE = "OFFLINE",
+  /** No confirmed presence signal; does not disclose a private provider. */
+  UNKNOWN = "UNKNOWN",
 }
 
 /** Where a presence state came from. Used for transparency in the UI. */
@@ -34,6 +36,8 @@ export interface PlayerSnapshot {
   dir: Direction;
   presence: PresenceState;
   source: PresenceSource;
+  /** Optional wire correction for the legacy AWAY/SYSTEM display fallback. */
+  presenceUnavailable?: true;
   /**
    * The floor this player is currently on (Building.floors[].id, e.g. "ground").
    * The server ALWAYS sets this going forward; it is the migration field for
@@ -109,13 +113,21 @@ export interface MeetingRoomOption {
   seats: number;
 }
 
+/** The office selection at scheduling time. It makes no delivery or attendance claim. */
+export type OfficeMeetingAudience =
+  | { kind: "office-selected"; count: number }
+  | { kind: "office-everyone" };
+
 export interface MeetingInfo {
   id: string;
   title: string;
   startTime: number; // epoch ms
   endTime: number; // epoch ms
-  /** Stable user identities (identity.userId) invited. Empty array = everyone in the office. */
+  /** Stable identity.userId values for delivery and presence. An empty office
+   * list means everyone. A personal calendar can include just the viewer. */
   participantIds: string[];
+  /** Display only. Omit the audience row when the source gives no summary. */
+  audience?: OfficeMeetingAudience | { kind: "personal-calendar" };
   /** Empty for calendar-only meetings. No avatar seating is offered in that case. */
   roomName: string;
   /** Older meetings carry a name only. Never substitute a different floor when set. */
@@ -153,6 +165,7 @@ export const PRESENCE_META: Record<PresenceState, { label: string; color: string
   [PresenceState.BREAK]: { label: "Break", color: "#e8a13c", emoji: "☕" },
   [PresenceState.AWAY]: { label: "Away", color: "#9aa3ad", emoji: "💤" },
   [PresenceState.OFFLINE]: { label: "Offline", color: "#5b6470", emoji: "" },
+  [PresenceState.UNKNOWN]: { label: "Status unavailable", color: "#949ca8", emoji: "" },
 };
 
 // ---------------------------------------------------------------------------
@@ -269,7 +282,7 @@ export interface PoolState {
    * "AI"). Empty object => the table is still OPEN (first legal pot decides).
    */
   assignedGroups: Record<string, PoolGroup>;
-  /** True when the next shooter may place the cue ball anywhere (ball-in-hand after a foul). */
+  /** True when the next shooter may place the cue on any clear spot after a foul. */
   ballInHand: boolean;
   /** The result of the most recently resolved shot (null before the first shot). */
   lastEvent: PoolShotEvent | null;
@@ -291,8 +304,9 @@ export interface PoolShotInput {
   /** Cue strength, clamped to [0, 1]. */
   power: number;
   /**
-   * Ball-in-hand cue placement (table units). Honored ONLY when state.ballInHand
-   * is true; ignored otherwise. Lets the player re-spot the cue before aiming.
+   * Ball in hand only. Supply both coordinates at a legal center in table units.
+   * Omitting both keeps a legal live cue or uses a free spot near the head spot.
+   * Outside ball in hand these fields are ignored, even on older clients.
    */
   cueX?: number;
   cueY?: number;

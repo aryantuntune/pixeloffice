@@ -1,20 +1,24 @@
 import {
   FloorNavigation, TILE, type Floor, type Furniture, type Portal, type TilePos,
 } from "@pixeloffice/shared";
-import { floorKeys, floorTiles } from "../game/floor-tiles";
-import { wallFinish } from "../game/wall-faces";
+import { fitSign, signPlanner } from "../game/room-signs";
 import { TEX } from "../game/textures";
-import { canPaintVariant, paintFurniture } from "../game/furniture-art";
-import { availablePiece, furniturePlan, nativeFrame, type FurniturePiece } from "../game/furniture-plan";
+import { canPaintVariant } from "../game/furniture-art";
+import { nativeFrame } from "../game/furniture-plan";
 import { trappedTiles, type WallPreview } from "./walls";
-import { changedTiles, touchesTiles } from "./redraw";
+import { changedTiles } from "./redraw";
+import { makeArtwork, raster, renderFloor, type Sprite } from "./floor-raster";
 import type { Box, Item } from "./items";
 import type { PlacementPreview } from "./placement";
+import { paintGuideBadge, type GuideBadgeShape } from "./guide-badge";
+import { roomGuide, roomNameStroke } from "./room-guide";
 
-export type Sprite = (key: string) => HTMLCanvasElement | null;
+export { renderFloor, type Sprite };
+
 export type Guide = "grid" | "rooms" | "collision" | "seats" | "access" | "trapped";
 export interface Overlay {
   selected?: Item;
+  hovered?: Item;
   cursor?: TilePos;
   ghost?: Item;
   blocked?: boolean;
@@ -25,119 +29,45 @@ export interface Overlay {
   guides: Set<Guide>;
 }
 
-function makeArtwork({ kind, w, h }: Pick<Furniture, "kind" | "w" | "h">) {
-  const art = document.createElement("canvas");
-  art.width = w * TILE;
-  art.height = h * TILE;
-  const context = art.getContext("2d");
-  if (!context) throw new Error("No variant drawing context");
-  paintFurniture(context, kind, w, h);
-  return art;
-}
-
-/** One static bitmap, refreshed only for changed floor geometry. Cap at
- * 2048 per side so opening a large floor does not allocate a 4k canvas. */
-export function renderFloor(canvas: HTMLCanvasElement, floor: Floor, sprite: Sprite, maxSide = 2048) {
-  return raster(canvas, floor, sprite, maxSide);
-}
-
-function raster(
-  canvas: HTMLCanvasElement, floor: Floor, sprite: Sprite, maxSide: number, tiles?: ReadonlySet<number>,
-): boolean {
-  if (tiles?.size === 0) return true;
-  const { width, height } = floor;
-  const t = Math.min(TILE, Math.floor(maxSide / Math.max(width, height)));
-  if (!tiles) {
-    canvas.width = width * t;
-    canvas.height = height * t;
-  }
-  const ctx = canvas.getContext("2d");
-  if (!ctx) return false;
-  ctx.imageSmoothingEnabled = false;
-  if (!tiles) return paintBase(ctx, floor, sprite, t);
-
-  // Redraw the composite once within the union of old and new tile bounds.
-  // Clipping avoids blending a translucent neighbor twice outside the patch.
-  ctx.save();
-  try {
-    ctx.beginPath();
-    for (const cell of tiles) ctx.rect(cell % width * t, Math.floor(cell / width) * t, t, t);
-    ctx.clip();
-    ctx.clearRect(0, 0, canvas.width, canvas.height);
-    return paintBase(ctx, floor, sprite, t, tiles);
-  } finally {
-    ctx.restore();
+/** Use the editor's room treatment. On a static picture, reserve an open
+ * span clear of furniture and links and fit whole graphemes to the sign. */
+function roomNames(c: CanvasRenderingContext2D, floor: Floor, t: number, picture = false) {
+  const place = picture ? signPlanner(floor, floor.portals) : undefined;
+  c.textAlign = "center";
+  c.font = "600 " + Math.min(14, Math.max(10, t * .52)) + "px system-ui";
+  for (const area of floor.areas) {
+    let args: [text: string, x: number, y: number, maxWidth?: number];
+    if (place) {
+      const limit = area.w * t - 6;
+      if (limit < 35) continue;
+      let text = area.name;
+      const label = {
+        get text() { return text; },
+        get width() { return c.measureText(text).width; },
+        setText(value: string) { text = value; },
+      };
+      if (!fitSign(label, limit)) continue;
+      const point = place(area, (label.width + 6) * TILE / t);
+      if (!point) continue;
+      args = [text, point.x * t / TILE, point.y * t / TILE + 3, limit];
+    } else {
+      const guide = roomGuide(area, t, value => c.measureText(value));
+      if (!guide) continue;
+      args = [guide.text, area.x * t + guide.x, area.y * t + guide.y];
+    }
+    c.lineWidth = roomNameStroke;
+    c.lineJoin = "round";
+    c.strokeStyle = "#151a21ed";
+    c.fillStyle = "#fff9ee";
+    c.strokeText(...args);
+    c.fillText(...args);
   }
 }
 
-function paintBase(
-  ctx: CanvasRenderingContext2D, floor: Floor, sprite: Sprite, t: number, tiles?: ReadonlySet<number>,
-): boolean {
-  const { width } = floor;
-  let complete = true;
-  const images = new Map<string, HTMLCanvasElement>();
-  function draw(key: string, x: number, y: number, w = 1, h = 1) {
-    const image = images.get(key) ?? sprite(key);
-    if (!image || image.width === 0 || image.height === 0) { complete = false; return; }
-    images.set(key, image);
-    ctx.drawImage(image, x * t, y * t, w * t, h * t);
-  }
-  const ground = floorTiles(floor);
-  if (tiles) {
-    for (const cell of tiles) {
-      const x = cell % width, y = Math.floor(cell / width);
-      draw(floorKeys[ground[y][x]], x, y);
-    }
-  } else {
-    ground.forEach((row, y) => row.forEach((id, x) => draw(floorKeys[id], x, y)));
-  }
-  if (!images.size) return false;
-  const plan = furniturePlan(floor.furniture);
-  const pieces = tiles ? plan.pieces.filter(piece => touchesTiles(piece, tiles, width)) : plan.pieces;
-  const needed = tiles && new Set(pieces.map(piece => piece.frame.key));
-  const temporary: HTMLCanvasElement[] = [];
-  const unavailable = new Set<string>();
-  function place(piece: FurniturePiece) {
-    const { frame, footprint, image, backing } = availablePiece(piece, unavailable);
-    if (backing !== undefined) {
-      const { x, y, w, h } = footprint;
-      const k = t / TILE;
-      ctx.fillStyle = "#232632";
-      ctx.fillRect(x * k, y * k, w * k, h * k);
-      ctx.fillStyle = "#" + backing.toString(16).padStart(6, "0");
-      ctx.fillRect((x + 2) * k, (y + 2) * k, (w - 4) * k, (h - 4) * k);
-    }
-    draw(frame.key, image.x / TILE, image.y / TILE, image.w / TILE, image.h / TILE);
-  }
-  try {
-    // The active game already owns some of these. Produce missing draft-only
-    // sizes locally, with no GPU upload and no changes to the live scene.
-    for (const frame of plan.variants) {
-      if (needed && !needed.has(frame.key)) continue;
-      let art = sprite(frame.key);
-      if (!art) {
-        try {
-          art = makeArtwork(frame);
-          temporary.push(art);
-        } catch {
-          complete = false;
-          unavailable.add(frame.key);
-          continue;
-        }
-      }
-      images.set(frame.key, art);
-    }
-    for (const piece of pieces) if (piece.ground) place(piece);
-    const finish = wallFinish(floor);
-    for (const { x, y } of floor.walls) {
-      if (tiles && !tiles.has(y * width + x)) continue;
-      draw(finish(x, y), x, y);
-    }
-    for (const piece of pieces) if (!piece.ground) place(piece);
-    return complete;
-  } finally {
-    for (const art of temporary) art.width = 0;
-  }
+/** Clean plan marks only. Include walk links even without elevator art. */
+export function pictureMarks(c: CanvasRenderingContext2D, floor: Floor, tile: number) {
+  roomNames(c, floor, tile, true);
+  for (const link of floor.portals) walkLink(c, link, tile);
 }
 
 /** Preview also needs to depict links with no associated furniture. */
@@ -173,7 +103,31 @@ function walkLink(c: CanvasRenderingContext2D, link: Portal, tile: number) {
   }
 }
 
+/** Keep a desk and its recorded seat together in both the plan and its sample. */
+function footprint(item: Item): Box {
+  const x = Math.min(item.x, item.seat?.x ?? item.x);
+  const y = Math.min(item.y, item.seat?.y ?? item.y);
+  const w = Math.max(item.x + item.w, (item.seat?.x ?? item.x) + 1) - x;
+  const h = Math.max(item.y + item.h, (item.seat?.y ?? item.y) + 1) - y;
+  return { x, y, w, h };
+}
+
+/** A row may extend in either direction from the target, including seats. */
+function placementBounds(point: TilePos, boxes: Box[]): Box {
+  let { x, y } = point;
+  let right = x + 1, bottom = y + 1;
+  for (const box of boxes) {
+    x = Math.min(x, box.x);
+    y = Math.min(y, box.y);
+    right = Math.max(right, box.x + box.w);
+    bottom = Math.max(bottom, box.y + box.h);
+  }
+  return { x, y, w: right - x, h: bottom - y };
+}
+
 export class PlanSurface {
+  /** The active pointer binding can retire an edit before the next paint. */
+  onTransform?: () => void;
   private readonly base = document.createElement("canvas");
   private readonly observer: ResizeObserver;
   private floor?: Floor;
@@ -182,6 +136,7 @@ export class PlanSurface {
   private readonly onBaseLost = () => {
     this.baseLost = true;
     this.baseReady = false;
+    this.events.refreshSample?.();
   };
   private readonly onBaseRestored = () => {
     this.baseLost = false;
@@ -206,6 +161,7 @@ export class PlanSurface {
     readonly canvas: HTMLCanvasElement,
     private readonly texture: Sprite,
     private readonly reportScale: (label: string) => void,
+    private readonly events: { refreshSample?(): void; clearHover?(): void } = {},
   ) {
     this.base.addEventListener("contextlost", this.onBaseLost);
     this.base.addEventListener("contextrestored", this.onBaseRestored);
@@ -213,7 +169,10 @@ export class PlanSurface {
       if (!canvas.clientWidth || !canvas.clientHeight) return;
       this.followMarker = true;
       if (this.fitted) this.fit();
-      else this.pan(0, 0);
+      else {
+        this.pan(0, 0);
+        this.frameEdit();
+      }
     });
     this.observer.observe(canvas);
   }
@@ -264,6 +223,25 @@ export class PlanSurface {
     if (!this.floor) return;
     this.repaint(this.floor);
     this.refresh();
+    this.events.refreshSample?.();
+  }
+
+  /** Reuse the actual floor composite for the inspector. Include a desk's
+   * recorded seat, even if its position differs from a standard workstation. */
+  sample(target: HTMLCanvasElement, item: Item) {
+    target.hidden = true;
+    if (!this.baseReady || item.floor !== this.floor) return;
+    const c = target.getContext("2d");
+    if (!c) return;
+    const { x: left, y: top, w: width, h: height } = footprint(item);
+    const tile = this.base.width / this.floor.width;
+    const side = Math.max(width, height) + .5;
+    const x = (left + (width - side) / 2) * tile;
+    const y = (top + (height - side) / 2) * tile;
+    target.width = target.height = 120;
+    c.imageSmoothingEnabled = false;
+    c.drawImage(this.base, x, y, side * tile, side * tile, 0, 0, 120, 120);
+    target.hidden = false;
   }
 
   fit() {
@@ -287,7 +265,7 @@ export class PlanSurface {
     this.top = Math.round(Math.min(spare / 2, Math.max(2, spare - reserve)));
     this.fitted = true;
     this.followMarker = true;
-    this.refresh();
+    this.transformed();
   }
 
   zoom(inward: boolean, x = this.canvas.clientWidth / 2, y = this.canvas.clientHeight / 2) {
@@ -306,7 +284,34 @@ export class PlanSurface {
     this.left = limit(this.left + dx, this.floor.width * this.tile, this.canvas.clientWidth);
     this.top = limit(this.top + dy, this.floor.height * this.tile, this.canvas.clientHeight);
     this.fitted = false;
-    this.refresh();
+    this.transformed();
+  }
+
+  private transformed() {
+    // The pointer can still be stationary while a different item moves under it.
+    this.events.clearHover?.();
+    this.onTransform?.();
+    this.refresh({ ...this.overlay, hovered: undefined });
+  }
+
+  /** ResizeObserver sees the settled drawer bounds. Keep manual zoom and
+   * pan unless they would clip the current edit. Oversized rooms use the
+   * chosen tile, and an in-progress move takes priority over its origin. */
+  private frameEdit() {
+    const { marker, ghost, selected, cursor, placement } = this.overlay;
+    // A live placement takes priority. A rectangle being dragged has no
+    // keyboard cursor and should not pan away from the pointer.
+    const item = placement ? undefined : ghost ?? selected;
+    const point = placement ? cursor : ghost ?? cursor ?? selected;
+    if (marker || !point || (item && item.floor !== this.floor)) return;
+    const { clientWidth: w, clientHeight: h } = this.canvas;
+    const t = this.tile;
+    const box = placement ? placementBounds(point, placement.boxes) : item && footprint(item);
+    const target = box && box.w * t <= w && box.h * t <= h ? box : { ...point, w: 1, h: 1 };
+    const x = this.left + target.x * t, y = this.top + target.y * t;
+    if (x < 0 || y < 0 || x + target.w * t > w || y + target.h * t > h) {
+      this.pan((w - target.w * t) / 2 - x, (h - target.h * t) / 2 - y);
+    }
   }
 
   reveal(p: TilePos) {
@@ -315,6 +320,7 @@ export class PlanSurface {
       this.refresh();
       return;
     }
+    if (this.overlay.placement) return this.frameEdit();
     const x = this.left + (p.x + .5) * this.tile, y = this.top + (p.y + .5) * this.tile;
     const { clientWidth: w, clientHeight: h } = this.canvas;
     const edge = Math.min(50, this.tile);
@@ -344,11 +350,15 @@ export class PlanSurface {
     }
   }
 
-  tileAt(e: MouseEvent): TilePos {
+  mapping() {
     const rect = this.canvas.getBoundingClientRect();
+    return { left: rect.left + this.left, top: rect.top + this.top, tile: this.tile };
+  }
+
+  tileAt(e: MouseEvent, { left, top, tile } = this.mapping()): TilePos {
     return {
-      x: Math.floor((e.clientX - rect.left - this.left) / this.tile),
-      y: Math.floor((e.clientY - rect.top - this.top) / this.tile),
+      x: Math.floor((e.clientX - left) / tile),
+      y: Math.floor((e.clientY - top) / tile),
     };
   }
 
@@ -360,6 +370,7 @@ export class PlanSurface {
   }
 
   destroy() {
+    this.onTransform = undefined;
     this.base.removeEventListener("contextlost", this.onBaseLost);
     this.base.removeEventListener("contextrestored", this.onBaseRestored);
     this.observer.disconnect();
@@ -404,16 +415,11 @@ export class PlanSurface {
     c.translate(left, top);
     this.reportScale(Math.round(t * 100 / TILE) + "%");
     const pw = floor.width * t, ph = floor.height * t;
-    c.fillStyle = "#06090c";
+    c.fillStyle = "#33463d";
     c.fillRect(-2, -2, pw + 4, ph + 4);
     c.drawImage(this.base, 0, 0, pw, ph);
-    const badge = ({ x, y }: TilePos, color: string, size: number) => {
-      const s = Math.max(3, Math.min(t * size, 14));
-      c.fillStyle = "#15202a";
-      c.fillRect((x + .5) * t - s/2 - 1, (y + .5) * t - s/2 - 1, s + 2, s + 2);
-      c.fillStyle = color;
-      c.fillRect((x + .5) * t - s/2, (y + .5) * t - s/2, s, s);
-    };
+    const badge = (point: TilePos, color: string, size: number, shape: GuideBadgeShape = "square") =>
+      paintGuideBadge(c, t, point, color, size, shape);
     function outline(box: Box, color: string, fill = false) {
       c.strokeStyle = "#14151a";
       c.lineWidth = 4;
@@ -448,24 +454,10 @@ export class PlanSurface {
         c.fillRect(x * t, y * t, t, t);
       }));
     }
-    if (guides.has("rooms") && t >= 8) {
-      c.textAlign = "center";
-      c.font = "600 " + Math.min(14, Math.max(10, t * .52)) + "px system-ui";
-      for (const area of floor.areas) {
-        const x = (area.x + area.w / 2) * t, y = (area.y + .5) * t;
-        const limit = area.w * t - 6;
-        if (limit < 35) continue;
-        c.lineWidth = 4;
-        c.lineJoin = "round";
-        c.strokeStyle = "#151a21ed";
-        c.fillStyle = "#fff9ee";
-        c.strokeText(area.name, x, y + 3, limit);
-        c.fillText(area.name, x, y + 3, limit);
-      }
-    }
+    if (guides.has("rooms") && t >= 8) roomNames(c, floor, t);
     if (guides.has("seats")) {
       for (const desk of floor.desks) badge({ x: desk.seatX, y: desk.seatY }, "#ffe77d", .32);
-      for (const points of Object.values(floor.anchors)) for (const p of points) badge(p, "#fceeff", .23);
+      for (const points of Object.values(floor.anchors)) for (const p of points) badge(p, "#fceeff", .23, "plus");
     }
     if (!marker) {
       for (const p of floor.collisionOnly ?? []) badge(p, "#ff6868", .55);
@@ -475,9 +467,14 @@ export class PlanSurface {
       for (const link of floor.portals) walkLink(c, link, t);
     }
     for (const p of this.overlay.placed ?? []) badge(p, "#ffb552", .56);
+    const { hovered } = this.overlay;
+    if (hovered && hovered !== selected) {
+      outline(hovered, "#fffcf5");
+      if (hovered.seat) outline({ ...hovered.seat, w: 1, h: 1 }, "#fffcf5");
+    }
     if (selected) {
-      outline(selected, "#fff286");
-      if (selected.seat) outline({ ...selected.seat, w: 1, h: 1 }, "#fff286");
+      outline(selected, "#ffda75");
+      if (selected.seat) outline({ ...selected.seat, w: 1, h: 1 }, "#ffda75");
     }
     const placement = this.overlay.placement;
     if (placement) {

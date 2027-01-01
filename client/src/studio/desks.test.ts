@@ -4,7 +4,7 @@ import {
 } from "@pixeloffice/shared";
 import { StudioDocument, withCollision } from "./document";
 import { blankOffice } from "./floor-edits";
-import { adjustDesk, deskDefaults, deskFootprint, DeskRow, SEAT_POSITIONS, usableSeats, workstation } from "./desks";
+import { adjustDesk, deskPlan, deskDefaults, deskFootprint, DeskRow, SEAT_POSITIONS, usableSeats, workstation } from "./desks";
 import { editItem, itemKey, itemsFor } from "./items";
 
 const blank = (width = 24, height = 20) => blankOffice("id", "Office", { name: "Hall", width, height });
@@ -210,5 +210,97 @@ describe("desk rows", () => {
     const edit = new DeskRow(plan, f, options).place(origin);
     expect(usableSeats(edit.plan.floors[0])).toBe(4);
     expect(validateLayout(edit.plan).length).toBeGreaterThan(0);
+  });
+});
+
+describe("planned desk seats by team", () => {
+  const empty = { Engineering: 0, Product: 0, Design: 0, HR: 0 };
+  function office() {
+    const floor = blank(12, 9).floors[0];
+    const desk = workstation("Product", "right", 2, 2).desk;
+    const body = { kind: "desk", x: 2, y: 2, w: 2, h: 1, solid: true } as const;
+    floor.desks.push(desk);
+    floor.furniture.push(body);
+    return { floor, desk, body };
+  }
+
+  it("matches the starter inspector and keeps floor coordinates independent", () => {
+    const starter = buildDefaultBuilding();
+    const before = JSON.stringify(starter);
+    const summary = deskPlan(starter.floors);
+    expect(summary.floors.map(f => f.total)).toEqual([0, 8, 28]);
+    expect(summary.total).toBe(36);
+    expect(summary.teams).toEqual({ Engineering: 10, Product: 10, Design: 10, HR: 6 });
+    expect(summary.floors[0].teams).toEqual(empty);
+    expect(JSON.stringify(starter)).toBe(before);
+    const { floor } = office();
+    const first = withCollision(floor);
+    const second = { ...first, name: "Renamed", index: 3, id: "other" };
+    const sameSpot = deskPlan([second, first]);
+    expect(sameSpot.total).toBe(2);
+    expect(sameSpot.teams).toEqual({ ...empty, Product: 2 });
+    expect(sameSpot.floors.map(f => [f.index, f.name])).toEqual([[3, "Renamed"], [0, "Hall"]]);
+  });
+
+  it("uses authored departments and ignores unqualified bodies, wrong teams and unusable seats", () => {
+    const { floor, desk, body } = office();
+    floor.areas.push({ type: "DEPARTMENT", department: "HR", name: "HR", x: 0, y: 0, w: 6, h: 5 });
+    floor.furniture.push({ ...body, solid: false }, { ...body, w: 1 }, { ...body, kind: "plant" });
+    floor.desks.unshift({ ...desk, seatX: 9 });
+    const count = () => deskPlan([withCollision(floor)]);
+    expect(count().teams).toEqual({ ...empty, Product: 1 });
+    floor.furniture = [{ ...body, kind: "desk-product" }];
+    floor.desks.unshift({ ...desk, department: "HR" });
+    expect(count().teams).toEqual({ ...empty, Product: 1 });
+    floor.furniture = [{ ...body, kind: "desk-engineering" }];
+    expect(count().teams).toEqual(empty);
+    floor.furniture = [body];
+    floor.walls = Array.from({ length: floor.height }, (_, y) => ({ x: 5, y }));
+    expect(count().total).toBe(0);
+    expect(count().teams).toEqual(empty);
+  });
+
+  it.each(["same team", "two teams", "one body", "one seat", "physical bodies"])(
+    "keeps the unique total and withholds ambiguous attribution for %s", conflict => {
+      const { floor, desk, body } = office();
+      if (conflict === "same team") floor.desks.push({ ...desk });
+      if (conflict === "two teams") floor.desks.push({ ...desk, department: "HR" });
+      if (conflict === "one body") floor.desks.push({ ...desk, department: "HR", seatX: 2, seatY: 3 });
+      if (conflict === "one seat") {
+        floor.furniture.push({ ...body, x: 5 });
+        floor.desks.push({ ...desk, department: "HR", x: 5 });
+      }
+      if (conflict === "physical bodies") floor.furniture.push({ ...body });
+      const clean = withCollision(office().floor);
+      for (const desks of [floor.desks, [...floor.desks].reverse()]) {
+        const ambiguous = withCollision({ ...floor, id: "other", index: 1, desks });
+        const result = deskPlan([clean, ambiguous]);
+        expect(usableSeats(ambiguous)).toBe(1);
+        expect(result.floors[1].total).toBe(1);
+        expect(result.floors[1].teams).toBeNull();
+        expect(result.floors[0].teams).toEqual({ ...empty, Product: 1 });
+        expect(result.total).toBe(2);
+        expect(result.teams).toBeNull();
+      }
+    },
+  );
+
+  it("uses the last qualifying body and consumes each body on its first eligible record", () => {
+    const { floor, desk, body } = office();
+    floor.furniture.push({ ...body, kind: "desk-hr" });
+    expect(deskPlan([withCollision(floor)]).total).toBe(0);
+    floor.furniture.reverse();
+    expect(deskPlan([withCollision(floor)]).total).toBe(1);
+    floor.furniture = [body, { ...body, x: 5 }];
+    const otherBody = { ...desk, x: 5 };
+    const otherSeat = { ...desk, x: 5, seatX: 5, seatY: 3 };
+    // The shared seat consumes both bodies. The next claim cannot reuse the second.
+    for (const [order, total] of [
+      [[desk, otherBody, otherSeat], 1], [[desk, otherSeat, otherBody], 2],
+    ] as const) {
+      const row = withCollision({ ...floor, desks: [...order] });
+      expect(usableSeats(row)).toBe(total);
+      expect(deskPlan([row])).toMatchObject({ total, teams: null });
+    }
   });
 });

@@ -7,8 +7,7 @@
 
 import { Router, type NextFunction, type Request, type RequestHandler, type Response } from "express";
 import {
-  S2C,
-  areaAt,
+  areaAt, presenceForWire,
   floorById,
   type Floor,
   type SocialEventType,
@@ -16,7 +15,7 @@ import {
 } from "@pixeloffice/shared";
 import { container } from "../container";
 import { createDeploymentReadiness, type DeploymentReadiness } from "../deployment/readiness";
-import { EventCreationPaused, isSocialEventType } from "../events/event.service";
+import { EventCreationPaused, EventVenueUnavailable, InvalidEventDuration, isSocialEventType } from "../events/event.service";
 import { bearerToken, createAdminGuard, requireAuth, sessionOf } from "../auth/middleware";
 import { MeetingRequestError } from "../meetings/scheduler";
 
@@ -60,9 +59,11 @@ export function createAdminRouter(
 
   // GET /api/users — connected players with presence + current area --------
   router.get("/users", guard, (_req: Request, res: Response) => {
-    const room = container.registry.room;
-    if (!room) {
-      res.json({ users: [] });
+    res.set("Cache-Control", "private, no-store");
+    const active = container.layouts.active;
+    const rows = container.registry.roster(active.revision);
+    if (rows === null) {
+      res.status(503).json({ error: "Office roster unavailable" });
       return;
     }
     // Resolve each player's area against THEIR OWN floor map — not a single
@@ -70,7 +71,7 @@ export function createAdminRouter(
     // (24,19) on Floor 2 sit in different rooms; using one map for everyone
     // mislabels every off-floor player and all ground-floor NPCs. The active
     // building owns every floor's geometry (the room joined the same building).
-    const building = container.layouts.active.building;
+    const building = active.building;
     // The default floor id the room uses when a snapshot omits floorId.
     const defaultFloorId = (building.floors.find(f => f.index === 0) ?? building.floors[0]).id;
     const floorCache = new Map<string, Floor | null>();
@@ -82,20 +83,21 @@ export function createAdminRouter(
       return floor;
     };
 
-    const users = room.listPlayers().map((p) => {
+    const users = rows.map(({ roomKey, player: p }) => {
       const floorId = p.floorId ?? defaultFloorId;
       const floor = resolveFloor(floorId);
       const area = floor && areaAt(floor, p.x, p.y);
       return {
-        sessionId: p.sessionId,
+        // Room-local ambient IDs repeat. Disambiguate only NPC presentation;
+        // never feed this display identifier back into any identity resolver.
+        sessionId: p.isNpc ? `npc:${roomKey}:${p.sessionId}` : p.sessionId,
         userId: p.userId,
         name: p.name,
         department: p.department,
         avatarId: p.avatarId,
         x: p.x,
         y: p.y,
-        presence: p.presence,
-        source: p.source,
+        ...presenceForWire(p),
         area: area ? area.name : "Hallway",
         // Per-player floor so an admin can disambiguate same-coordinate players
         // on different floors. Additive fields (backward-compatible).
@@ -129,8 +131,11 @@ export function createAdminRouter(
       const event = container.events.createEvent(type, title, durationMinutes, Date.now());
       res.status(201).json({ event });
     } catch (error) {
-      if (!(error instanceof EventCreationPaused)) throw error;
-      res.set("Retry-After", "1").status(503).json({ error: error.message });
+      if (error instanceof EventVenueUnavailable || error instanceof InvalidEventDuration) {
+        res.status(400).json({ error: error.message });
+      } else if (error instanceof EventCreationPaused) {
+        res.set("Retry-After", "1").status(503).json({ code: "EVENT_CREATION_PAUSED", error: error.message });
+      } else throw error;
     }
   });
 
@@ -147,14 +152,14 @@ export function createAdminRouter(
       res.status(400).json({ error: "message too long" });
       return;
     }
-    const room = container.registry.room;
-    if (!room) {
-      res.status(503).json({ error: "No active room" });
+    const toast: ToastPayload = { message, kind: "broadcast", purpose: "announcement" };
+    const result = container.registry.enqueueToast(toast);
+    if (result.accepted === 0) {
+      res.status(503).json({ error: "No active recipient confirmed announcement acceptance" });
       return;
     }
-    const toast: ToastPayload = { message, kind: "broadcast" };
-    room.broadcastToLive(S2C.TOAST, toast);
-    res.status(202).json({ ok: true });
+    // No recipients, activities or message contents in acknowledgement.
+    res.status(202).json({ ok: true, partial: result.partial });
   });
 
   router.get("/meetings/rooms", memberGuard, (_req, res) => {

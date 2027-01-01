@@ -1,8 +1,10 @@
 import { createLogin, GREYTHR_STUDIO_GUIDANCE, type JoinSubmission } from "../ui/login";
 import { createMapStudio, type StudioLauncher } from "../ui/map-studio";
-import { tabSession } from "../auth/tab-session";
+import { currentEntryReturn } from "../auth/route-return";
 import { serverHttpBase } from "../net/http-base";
 import { ManagementAccess, verifyManagement, type AccessState } from "./access";
+import { exportFeedback } from "./map-download";
+import "../ui/map-studio-entry.css";
 
 const messages = {
   checking: "Checking management access…",
@@ -16,32 +18,41 @@ const messages = {
 
 /** This route intentionally has no game, roster, media, matchmaking or presence
  * controller. A manager uses the same protected editor as the live office. */
-export function bootStudio(): void {
+export function bootStudio(entry = currentEntryReturn("studio")): void {
   document.body.classList.add("studio-route");
   document.title = "Map Studio | Pixel Office";
   const parent = document.getElementById("public-root")!;
   const loginRoot = document.getElementById("login-root")!;
   const base = serverHttpBase();
-  const session = tabSession();
+  const session = entry.session;
   parent.hidden = true;
 
   const card = document.createElement("section");
   card.className = "login-card studio-entry-card";
+  const brand = document.createElement("div");
+  brand.className = "po-brand";
+  brand.innerHTML = '<span class="po-mark" aria-hidden="true"></span>Pixel Office';
   const title = document.createElement("h1");
   title.className = "login-title";
   title.textContent = "Map Studio";
   const status = document.createElement("p");
   status.className = "login-subtitle";
   status.setAttribute("role", "status");
+  status.tabIndex = -1;
   const actions = document.createElement("div");
   actions.className = "login-form";
-  card.append(title, status, actions);
+  const feedback = document.createElement("div");
+  feedback.className = "studio-copy-result";
+  feedback.setAttribute("role", "status");
+  card.append(brand, title, status, feedback, actions);
   parent.append(card);
 
   let editor: StudioLauncher | undefined;
   let gate: ManagementAccess | undefined;
   let token: string | null = null;
   let reopen = true;
+  let pendingFocus: string | undefined;
+  let copyAction: HTMLButtonElement | undefined;
 
   const button = (label: string, action: () => void, secondary = false) => {
     const el = document.createElement("button");
@@ -52,7 +63,32 @@ export function bootStudio(): void {
     return el;
   };
 
+  function retireCopy() {
+    copyAction = undefined;
+    feedback.textContent = "";
+    feedback.removeAttribute("data-problem");
+  }
+
+  function localCopy(owner: StudioLauncher) {
+    const control = button("Export local copy", () => {
+      if (copyAction !== control || control.parentElement !== actions ||
+          editor !== owner || !owner.dirty || !gate?.sameAccount()) return;
+      const result = owner.exportCopy();
+      if (copyAction !== control || editor !== owner || !owner.dirty) return;
+      feedback.toggleAttribute("data-problem", result !== "requested");
+      feedback.textContent = result === "preparation-failed"
+        ? "Couldn’t prepare a copy. Try Export local copy again."
+        : exportFeedback[result];
+    });
+    control.onkeydown = e => {
+      if (e.key === "Enter" && e.repeat && !e.isComposing) e.preventDefault();
+    };
+    return control;
+  }
+
   function clear() {
+    retireCopy();
+    pendingFocus = undefined;
     gate?.dispose();
     gate = undefined;
     editor?.destroy();
@@ -70,8 +106,29 @@ export function bootStudio(): void {
   }
 
   function show(state: AccessState) {
+    const active = document.activeElement;
+    const focused = active === status ? pendingFocus :
+      active?.parentElement === actions ? active.textContent : undefined;
+    pendingFocus = undefined;
+    render(state);
+    // Only follow a replaced action. Leave the editor or a new focus choice
+    // alone, including when a background check finishes.
+    if (!focused || (document.activeElement !== document.body && document.activeElement !== status)) return;
+    const same = Array.from(actions.querySelectorAll("button")).find(button => button.textContent === focused);
+    if (same) return same.focus();
+    // A repeated Enter must never activate a different action. Remember the
+    // original choice only while the current verification is in progress.
+    if (state.kind === "checking") pendingFocus = focused;
+    status.focus();
+  }
+
+  function render(state: AccessState) {
+    card.dataset.access = state.kind;
     status.textContent = messages[state.kind];
     actions.replaceChildren();
+    // A check temporarily removes the action, but the closed editor keeps
+    // the same local work. Returning to editing ends that recovery episode.
+    if (state.kind === "allowed" || state.kind === "changed" || !editor?.dirty) retireCopy();
     parent.hidden = false;
     if (state.kind === "allowed") {
       if (!editor) {
@@ -93,9 +150,10 @@ export function bootStudio(): void {
       return;
     } else if (state.kind !== "checking") {
       editor?.close();
-      if (editor?.dirty) actions.append(button("Export local copy", () => {
-        if (gate?.sameAccount()) editor?.exportCopy();
-      }));
+      if (editor?.dirty) {
+        copyAction ??= localCopy(editor);
+        actions.append(copyAction);
+      }
       if (state.kind === "unavailable") actions.append(button("Retry verification", () => {
         reopen = true;
         void gate?.refresh();
@@ -127,8 +185,9 @@ export function bootStudio(): void {
     void gate.refresh();
   }
 
-  const login = createLogin({ parent: loginRoot, destination: "studio", session, onSubmit: start });
+  const login = createLogin({ parent: loginRoot, destination: "studio", session, onSubmit: start }, entry.takeLogin());
   window.addEventListener("pagehide", () => {
+    retireCopy();
     if (editor?.isOpen) reopen = true;
     editor?.close();
     gate?.suspend();

@@ -1,6 +1,6 @@
 import {
   validParticipantId, type MeetingInfo, type MeetingRecipients, type MeetingScheduleResult,
-  type PlayerSnapshot,
+  type OfficeMeetingAudience, type PlayerSnapshot,
 } from "@pixeloffice/shared";
 import type { CreateMeetingInput } from "../integrations/calendar/calendar-adapter";
 import type { GoogleCreateMeetingInput } from "../integrations/calendar/google-calendar.adapter";
@@ -24,7 +24,7 @@ interface ExternalCalendar {
 interface SchedulingServices {
   rooms: MeetingRooms;
   users: Pick<UserRepository, "invitationAddresses">;
-  online(): readonly Pick<PlayerSnapshot, "isNpc" | "userId">[];
+  online(): readonly Pick<PlayerSnapshot, "isNpc" | "userId">[] | null;
   office: OfficeCalendar;
   calendar(): ExternalCalendar | null;
   resourceEmails(): string | undefined;
@@ -35,7 +35,9 @@ export class MeetingRequestError extends Error {}
 
 /** Never filter invalid input into an everyone invitation. Opaque identifiers
  * retain exact spelling. Keep legacy named meetings' organizer policy intact. */
-export function recipients(ids: unknown, mode: unknown, organizer?: string): MeetingRecipients {
+export function recipients(ids: unknown, mode: unknown, organizer?: string): MeetingRecipients & {
+  audience?: OfficeMeetingAudience;
+} {
   if (mode !== undefined && mode !== "selected" && mode !== "everyone") {
     throw new MeetingRequestError("Choose specific people or the whole office.");
   }
@@ -46,14 +48,18 @@ export function recipients(ids: unknown, mode: unknown, organizer?: string): Mee
     unique.add(id);
   }
   if (mode === "everyone" && unique.size) throw new MeetingRequestError("Check who should receive this meeting.");
+  let audience: OfficeMeetingAudience | undefined;
   if (mode === "selected") {
     if (!unique.size) throw new MeetingRequestError("Select at least one participant.");
     if (organizer !== undefined) {
       if (!validParticipantId(organizer)) throw new MeetingRequestError("Invalid organizer.");
       unique.add(organizer);
     }
+    audience = { kind: "office-selected", count: unique.size };
+  } else if (mode === "everyone") {
+    audience = { kind: "office-everyone" };
   }
-  return { participantIds: [...unique], recipientMode: mode };
+  return { participantIds: [...unique], recipientMode: mode, audience };
 }
 
 function meetingTime(body: Record<string, unknown>, now: number) {
@@ -87,7 +93,7 @@ export class OfficeMeetingScheduler implements MeetingScheduler {
   async schedule(body: Record<string, unknown>, organizer: Organizer | null, now: number): Promise<MeetingScheduleResult> {
     const title = typeof body.title === "string" ? body.title.trim() : "";
     if (!title) throw new MeetingRequestError("title is required");
-    const { participantIds, recipientMode } = recipients(body.participantIds, body.recipientMode, organizer?.sub);
+    const { participantIds, recipientMode, audience } = recipients(body.participantIds, body.recipientMode, organizer?.sub);
     const { startTime, endTime, durationMinutes } = meetingTime(body, now);
     const { rooms, office } = this.services;
     const room = rooms.choose(body.roomName, body.roomFloorId, participantIds.length);
@@ -100,33 +106,42 @@ export class OfficeMeetingScheduler implements MeetingScheduler {
       // Only an explicitly chosen, uniquely named room may use a name-only resource mapping.
       const roomEmail = body.roomName && rooms.choose(room.roomName, undefined, 0)
         ? resourceEmail(this.services.resourceEmails(), room.roomName) : undefined;
-      try {
-        // Freeze who was selected now. Resolve where to invite them only once
-        // the provider is ready to send, including for the everyone shortcut.
-        const people = participantIds.length ? participantIds :
-          this.services.online().filter(p => !p.isNpc).map(p => p.userId);
-        const targets = [...new Set(people)].filter(id => id !== organizer.sub);
-        let requestedAddresses = 0;
-        external = await provider.createMeeting({
-          organizerUserId: organizer.sub, title, startTime, endTime, ...room, roomEmail,
-          resolveAttendeeEmails: async () => {
-            const addresses = await this.attendees(targets, organizer.sub, roomEmail);
-            requestedAddresses = addresses.length;
-            return addresses;
-          },
-        });
-        result = { status: "created", requestedAddresses, omitted: targets.length - requestedAddresses };
-      } catch {
-        // A lost response does not tell us whether the provider created the event.
-        // Never retry the external write or claim an email invitation was sent.
-        result = { status: "unconfirmed" };
+      // Explicit selection (including an offline person) is independent of
+      // the directory. A whole-office invitation must not turn a failed
+      // snapshot into an incomplete external audience.
+      const people = participantIds.length ? participantIds :
+        this.services.online()?.filter(p => !p.isNpc).map(p => p.userId);
+      if (people === undefined) {
+        // No external write was attempted; the existing local event still
+        // uses the user's explicit audience.
         this.services.reportFallback();
+      } else {
+        try {
+          // Freeze who was selected now. Resolve where to invite them only once
+          // the provider is ready to send, including for the everyone shortcut.
+          const targets = [...new Set(people)].filter(id => id !== organizer.sub);
+          let requestedAddresses = 0;
+          external = await provider.createMeeting({
+            organizerUserId: organizer.sub, title, startTime, endTime, ...room, roomEmail,
+            resolveAttendeeEmails: async () => {
+              const addresses = await this.attendees(targets, organizer.sub, roomEmail);
+              requestedAddresses = addresses.length;
+              return addresses;
+            },
+          });
+          result = { status: "created", requestedAddresses, omitted: targets.length - requestedAddresses };
+        } catch {
+          // A lost response does not tell us whether the provider created the event.
+          // Never retry the external write or claim an email invitation was sent.
+          result = { status: "unconfirmed" };
+          this.services.reportFallback();
+        }
       }
     }
 
     // Everyone in the intended audience gets the in-office Join prompt even
     // without calendar access. Moving to a room still takes an explicit click.
-    const local = office.createMeeting({ title, startTime, durationMinutes, participantIds, ...room }, now);
+    const local = office.createMeeting({ title, startTime, durationMinutes, participantIds, audience, ...room }, now);
     if (external?.meetLink) local.meetLink = external.meetLink;
     return {
       meeting: external ? { ...external, participantIds } : local,

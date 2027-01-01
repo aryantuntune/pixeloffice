@@ -63,7 +63,7 @@ describe("office session deadline", () => {
       connected.delete(who);
       expect(container.presence.getPresence(who.sessionId)).toBeNull();
       await vi.waitFor(() => expect(departures).toContain(who.sessionId));
-      expect(container.registry.room?.listPlayers().some(p => p.sessionId === who.sessionId)).toBe(false);
+      expect(container.registry.roster(container.layouts.active.revision)?.some(row => row.player.sessionId === who.sessionId)).toBe(false);
       expect((await checkHttp()).status).toBe(401);
       await expect(client.joinById(guest.roomId, { ...options, token })).rejects.toMatchObject({ code: ErrorCode.AUTH_FAILED });
       const guestUpdated = vi.fn();
@@ -93,8 +93,8 @@ describe("office session deadline", () => {
     let started!: () => void, release!: () => void;
     const entering = new Promise<void>(resolve => { started = resolve; });
     const gate = new Promise<void>(resolve => { release = resolve; });
-    const persist = container.users.save.bind(container.users);
-    vi.spyOn(container.users, "save").mockImplementationOnce(async profile => {
+    const persist = container.users.getOrInitialize.bind(container.users);
+    vi.spyOn(container.users, "getOrInitialize").mockImplementationOnce(async profile => {
       started(); await gate;
       return persist(profile);
     });
@@ -159,11 +159,11 @@ describe("office session deadline", () => {
     room.autoDispose = false;
     room.setPatchRate(null);
     room["wireServiceListeners"]();
-    const prior = container.registry.room;
-    container.registry.room = room;
+    const remove = container.registry.register(room);
     const oldSend = vi.fn(), guestSend = vi.fn();
-    const expired = { sessionId: "signed", state: ClientState.JOINING, send: oldSend, leave: vi.fn() } as unknown as ServerClient;
-    const guest = { sessionId: "guest", state: ClientState.JOINING, send: guestSend, leave: vi.fn() } as unknown as ServerClient;
+    // Both transports are open. Only session expiry excludes the signed client.
+    const expired = { sessionId: "signed", state: ClientState.JOINING, readyState: 1, send: oldSend, leave: vi.fn() } as unknown as ServerClient;
+    const guest = { sessionId: "guest", state: ClientState.JOINING, readyState: 1, send: guestSend, leave: vi.fn() } as unknown as ServerClient;
     room.clients.push(expired, guest);
     const app = express();
     app.use(express.json());
@@ -181,14 +181,15 @@ describe("office session deadline", () => {
         method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ message: "Fixture notice" }),
       });
       expect(response.status).toBe(202);
+      expect(await response.json()).toEqual({ ok: true, partial: false });
       expect(oldSend).not.toHaveBeenCalled();
       expect(guestSend.mock.calls.filter(([kind]) => kind === S2C.TOAST)).toEqual([
-        [S2C.TOAST, { message: "Fixture notice", kind: "broadcast" }],
+        [S2C.TOAST, { message: "Fixture notice", kind: "broadcast", purpose: "announcement" }],
       ]);
     } finally {
       await new Promise<void>(resolve => http.close(() => resolve()));
       room.onDispose(); room.clock.clear(); room.clock.stop();
-      container.registry.room = prior;
+      remove();
     }
   });
 

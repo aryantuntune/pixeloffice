@@ -237,6 +237,33 @@ describe("attendance actions require an explicit decision", () => {
     active = false;
     for (const kind of ["check-in", "check-out"] as Mark[]) await session.mark(kind);
     await session.reconnect("fixture");
-    expect(fetchFn).toHaveBeenCalledTimes(2);
+    expect(fetchFn).toHaveBeenCalledOnce();
+    expect(session.unavailableForSession).toBe(true);
+  });
+
+  it("retries a mounted or legacy unknown-session status instead of retiring it", async () => {
+    const { fetchFn, opts } = fixture();
+    for (const offered of [true, undefined]) {
+      const session = new AttendanceSession({ ...opts, offered }, vi.fn());
+      fetchFn.mockResolvedValueOnce(Response.json({ error: "Unknown session" }, { status: 404 }))
+        .mockResolvedValueOnce(snapshot());
+      await session.refresh();
+      expect(session.status).toBe("unknown");
+      expect(session.unavailableForSession).toBe(false);
+      await session.refresh();
+      expect(session.status).toBe("ready");
+      session.dispose();
+    }
+    expect(fetchFn).toHaveBeenCalledTimes(4);
+  });
+
+  it("does not offer a provider reconnect when that independent capability is false", async () => {
+    const { fetchFn, opts } = fixture();
+    const session = new AttendanceSession({ ...opts, offered: true, hrSignInOffered: false }, vi.fn());
+    fetchFn.mockResolvedValueOnce(snapshot("NOT_CHECKED_IN", { greythrConnected: false }));
+    await session.refresh();
+    expect(session.status).toBe("unknown");
+    expect(await session.reconnect("synthetic")).toBeUndefined();
+    expect(fetchFn).toHaveBeenCalledOnce();
   });
 });

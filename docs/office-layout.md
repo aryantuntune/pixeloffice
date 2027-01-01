@@ -20,6 +20,33 @@ example is a complete playable floor without desks or integrations.
 }
 ```
 
+## A furnished example
+
+[Compact Office](examples/compact-office.json) is a fictional single-floor
+plan for a small team. Its **Workshop** floor is 32 × 22 tiles. The
+`reception-first` entrance puts the spawn at (14, 19), just above the mat.
+The two desk groups provide **eight planned usable desk seats**. This is a
+geometry count. Staffing, occupancy and concurrent capacity depend on how an
+office is run.
+
+Read the plan from the top left, using the same zero-based coordinates as in
+the JSON.
+
+| Area | Position | What to look for |
+| --- | --- | --- |
+| Glass meeting room | Upper left | Four chairs face the table. The gap at (5, 9) opens onto the main aisle. |
+| Engineering | Upper middle | Four dark desks with red chairs. |
+| Design | Upper right | Four light desks with tan chairs. |
+| Reading nook | Lower left | A sofa, rug and shelves beside the entrance. |
+| Reception | Lower middle | The mat and counter mark the arrival path. |
+| Coffee corner | Lower right | Two coffee machines share a counter. A table gives the group a place to meet. |
+
+The aisle at rows 10 and 11 connects the meeting room and both desk groups
+with the entrance. Each desk has a solid two-tile body and a walkable chair
+one row below it. The `desks` array pairs those coordinates. The meeting and
+coffee chairs serve the shared areas, so only the eight workstations appear
+in the desk count.
+
 ## Editing and runtime use
 
 1. Decode an import with `parseBuildingDraft(input)`. It copies the declared
@@ -89,7 +116,19 @@ are separate. An office can stay on version 1 while you work on draft 5.
   **Open draft** deliberately reloads the selected plan. An interrupted
   save may already have reached the server. Check before saving again.
   A server change also blocks replacing an earlier draft, even if its
-  revision number happens to match. Save a separate copy to keep both.
+  revision number happens to match.
+
+If the in-office editor reconnects to a different office instance with
+the same account and permissions, the header says **Previous office copy**
+or **Previous office · Unsaved**. You can keep editing locally. Open
+**Drafts** and choose **Export JSON** to keep the plan. Saving, restoring,
+comparing and publishing from that copy are unavailable.
+
+Choose **Open current office** to replace the copy with the live plan from
+the new connection. Studio asks before discarding unsaved edits or retiring
+an unconfirmed publication retry. Canceling or failing to load leaves the
+copy intact. Check any uncertain publication in its original office.
+After reopening, you can import your export as a separate plan.
 
 The dialog warns when the server uses temporary storage. Export a copy
 before restarting it. Temporary plans cannot migrate to a recovered
@@ -168,6 +207,12 @@ people a smaller space. Anyone in the office can walk in. A team area labels
 a department and leaves desk assignments alone. For events, keep the exact
 destination name **Coffee Area**, **Lounge** or **Reception** on the event floor.
 
+- **Canteen** adds a dining area. The furnished layout has two shared tables,
+  eight chairs and three standing spots at the coffee counter. Allow at least
+  9 × 7 tiles with **No walls** or 11 × 9 with a doorway. **Empty** starts
+  with one spot. Studio saves the name, furniture and spots as an ordinary
+  `COFFEE` area. Coffee and tea breaks still look for **Coffee Area** by
+  its exact name. Anyone can walk in. There are no orders or seat reservations.
 - **Furnished** places walls (if selected), furniture and spots together.
   **Empty** starts without furniture and picks one reachable spot where
   needed. **No walls** lets you mark out an area around existing objects.
@@ -280,12 +325,21 @@ applying the stroke. Undo reverses one entire stroke.
 
 - Select an object or choose it in the inspector. **Layers here** selects items
   sharing a tile. The inspector folds into the bottom of a narrow screen.
+  If pieces with the same name start at the same tile, both lists show
+  their size first. For example, `2×3 (1/2) · Rug · 2, 2` is the front
+  one of two matching rugs at X 2, Y 2. The number counts pieces with
+  the same name, starting coordinates and size, from front to back. It stays
+  the same on every tile that rug covers and can change if you reorder the
+  layers. Check **Layers here** for the full origin if a narrow selector
+  cuts off the end. In browsers that match the start
+  of an option as you type, type the width for these entries. Other
+  choices in **Find an object** still start with the name.
 - Drag an object, use **Move on map** then tap a tile, or enter exact zero-based
   coordinates and use **Apply**. The position refers to the top left. A desk
   moves with its recorded seat and matching chair. Moving a room boundary
   moves its named spots. Its walls and contents stay in place.
 - **View** shows blocked or reachable tiles, room labels, a grid and spots.
-  Yellow marks seats, white marks standing spots, blue marks floor links and
+  Yellow squares mark seats, white plus signs mark standing spots, blue marks floor links and
   green marks the arrival point. Explicit collision-only cells have a red marker.
 - Focus the canvas and use arrow keys to move the cursor. Enter selects,
   M begins a move, Enter places, and Escape cancels. Delete removes a selection.
@@ -302,6 +356,10 @@ applying the stroke. Undo reverses one entire stroke.
   unsaved changes. **Import JSON** accepts files up to 4 MiB and checks them
   before replacement. Unrecognized fields are reported so an import cannot
   silently remove them. Keep your source file until you have reviewed any edits.
+- **File → Download floor picture (PNG)** saves a picture of the current working
+  floor, including unsaved edits. It shows the entire floor at any zoom, with
+  the floor name, tile dimensions and room names where they fit. The picture
+  excludes people and editor controls. Use **Export JSON** for an editable copy.
 
 The editor keeps local changes in memory. Preview, import and export make
 no server writes. Save or export before leaving the tab or changing accounts.

@@ -58,8 +58,37 @@ function solo() {
 }
 
 describe("pool transitions in the room", () => {
+  it("keeps a scratched rack until the shooter retries a legal placement on that turn", () => {
+    start();
+    room["handleJoinGame"](b, { gameId });
+    room["handleGameInput"](a, { gameId, turnId: game.turnId, input: { angleRad: -3 * Math.PI / 4, power: 0.2 } });
+    const before = structuredClone(game);
+    expect(before.state).toMatchObject({ currentTurn: b.sessionId, ballInHand: true, lastEvent: { scratch: true } });
+    const { turnId } = before;
+    const first = vi.mocked(a.send).mockClear(), second = vi.mocked(b.send).mockClear();
+    const retry = { gameId, turnId, input: { ...shot, cueX: 53, cueY: 50 } };
+    room["handleGameInput"](b, { ...retry, input: { ...shot, cueX: 140, cueY: 50 } });
+    expect(game).toEqual(before);
+    expect(first).not.toHaveBeenCalled();
+    expect(second.mock.calls).toEqual([[S2C.TOAST, { kind: "info", purpose: "action-result", message: expect.stringMatching(/cue/i) }]]);
+    second.mockClear();
+    room["handleGameInput"](b, retry);
+    room["handleGameInput"](b, retry);
+    expect(game.turnId).not.toBe(turnId);
+    expect(game.state).not.toHaveProperty("trajectory");
+    expect(first.mock.calls).toEqual(second.mock.calls);
+    expect(first.mock.calls).toEqual([[S2C.GAME_UPDATE, {
+      game: { ...game, state: { ...game.state, trajectory: expect.any(Array) } },
+    }]]);
+    const replay = first.mock.calls[0][1] as { game: { state: PoolState } };
+    expect(replay.game.state.trajectory![0][0]).toMatchObject({ id: 0, x: 53, y: 50, pocketed: false });
+  });
+
   it("ignores unrelated Leave, rematch and invalid shot without interrupting an AI turn", () => {
+    const activity = vi.spyOn(container.presence, "activity");
     const { fire, clear } = solo();
+    expect(activity.mock.calls.map(([id]) => id)).toEqual([a.sessionId, a.sessionId]);
+    activity.mockClear();
     const turnId = game.turnId;
     const before = structuredClone(game);
     room["handleLeaveGame"](b, { gameId });
@@ -78,6 +107,7 @@ describe("pool transitions in the room", () => {
     fire();
     expect(io.flush()).toBe(0);
     expect(game.state).toBe(after);
+    expect(activity).not.toHaveBeenCalled();
   });
 
   it("keeps a solo replay with the seated human and cancels work after the delay fires", () => {
@@ -100,10 +130,11 @@ describe("pool transitions in the room", () => {
     expect(game.vsAi).toBe(false);
   });
 
-  it("accepts a single in-place switch without transient leave, re-lock or second seat", () => {
+  it("credits one in-place switch without a transient leave or second seat", () => {
     start();
     const turnId = game.turnId;
     const manual = vi.spyOn(container.presence, "setManual");
+    const activity = vi.spyOn(container.presence, "activity");
     const updates = vi.mocked(a.send);
     updates.mockClear();
     room["handleJoinGame"](a, { gameId, mode: "ai", turnId });
@@ -111,6 +142,7 @@ describe("pool transitions in the room", () => {
     expect(game).toMatchObject({ status: "playing", vsAi: true, player1: { sessionId: a.sessionId } });
     expect(game.turnId).not.toBe(turnId);
     expect(manual).not.toHaveBeenCalled();
+    expect(activity.mock.calls.map(([id]) => id)).toEqual([a.sessionId]);
     expect(updates).toHaveBeenCalledOnce();
     expect(updates).toHaveBeenCalledWith(S2C.GAME_UPDATE, { game });
     // This tile reaches the second table, so the existing seat is the only veto.
@@ -123,6 +155,7 @@ describe("pool transitions in the room", () => {
 
   it("honors a friend who joined first and drops delayed solo choices, shots and rematches", () => {
     start();
+    const activity = vi.spyOn(container.presence, "activity");
     const waiting = game.turnId;
     room["handleJoinGame"](b, { gameId });
     const first = game.turnId;
@@ -142,6 +175,41 @@ describe("pool transitions in the room", () => {
     room["handleLeaveGame"](b, { gameId });
     room["handleJoinGame"](a, { gameId, mode: "ai", turnId: waiting });
     expect(game.status).toBe("waiting");
+    expect(activity.mock.calls.map(([id]) => id)).toEqual([b.sessionId, a.sessionId, b.sessionId]);
+  });
+
+  it("credits only the accepted takeover or rematch sender across a publication pause", () => {
+    start();
+    let now = Date.now();
+    vi.spyOn(Date, "now").mockImplementation(() => now);
+    const activity = vi.spyOn(container.presence, "activity");
+    const paused = vi.spyOn(container.layouts, "paused", "get").mockReturnValue(true);
+    const mode = { gameId, mode: "ai" as const, turnId: game.turnId };
+    room["handleJoinGame"](a, mode);
+    expect(game.status).toBe("waiting");
+    paused.mockReturnValue(false);
+    room["handleJoinGame"](a, mode);
+    paused.mockReturnValue(true);
+    room["handleJoinGame"](b, { gameId });
+    expect(game.vsAi).toBe(true);
+    paused.mockReturnValue(false);
+    room["handleJoinGame"](b, { gameId });
+    expect(game.vsAi).toBe(false);
+    expect(activity.mock.calls).toEqual([[a.sessionId, now], [b.sessionId, now]]);
+    activity.mockClear();
+
+    game.status = "gameover";
+    const request = { gameId, turnId: game.turnId, input: { rematch: true } };
+    now += 89_990;
+    paused.mockReturnValue(true);
+    room["handleGameInput"](b, request);
+    room["handleGameInput"](a, request);
+    room["handleGameInput"](b, { ...request, turnId: game.turnId });
+    expect(game.status).toBe("playing");
+    expect(activity.mock.calls).toEqual([[b.sessionId, now]]);
+    container.presence.tick(now + 10);
+    expect(container.presence.getPresence(a.sessionId)).toEqual({ state: "AWAY", source: "AUTO" });
+    expect(container.presence.getPresence(b.sessionId)).toEqual({ state: "AVAILABLE", source: "SYSTEM" });
   });
 
   it("sends a full-table notice without exposing the game or disturbing a seated pair", async () => {
@@ -190,6 +258,18 @@ describe("pool transitions in the room", () => {
     });
     expect(first).not.toHaveBeenCalledWith(S2C.GAME_UPDATE, expect.anything());
     expect([...room["pools"].occupied()]).toEqual([]);
+  });
+
+  it("does not credit a retired session if delivery disconnects the sender", () => {
+    start();
+    room["handleJoinGame"](b, { gameId });
+    const activity = vi.spyOn(container.presence, "activity");
+    vi.mocked(a.send).mockImplementationOnce(() => room.onLeave(a));
+    room["handleGameInput"](a, { gameId, turnId: game.turnId, input: shot });
+    expect(room["pools"].seat(a.sessionId)).toBeUndefined();
+    expect(container.presence.getPresence(a.sessionId)).toBeNull();
+    expect(game.status).toBe("gameover");
+    expect(activity).not.toHaveBeenCalled();
   });
 
   it("cannot create a pool record from an unknown id or a player already playing another game", () => {

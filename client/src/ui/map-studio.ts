@@ -1,10 +1,13 @@
+import type { MapDownloadResult } from "../studio/map-download";
+import type { StudioRoom } from "../studio/session";
 import type { Sprite } from "../studio/surface";
 import type { DraftAccessGuard } from "../studio/draft-http";
+import { hudRows } from "./hud-rows";
 
 export interface MapStudioHandle {
   open(): void;
   close(): void;
-  exportCopy(): void;
+  exportCopy(): MapDownloadResult;
   refreshArtwork(): void;
   destroy(): void;
   readonly isOpen: boolean;
@@ -17,7 +20,7 @@ export interface StudioLauncher extends MapStudioHandle {
 
 export interface MapStudioOptions {
   mountTrigger?: boolean;
-  storage: { base: string; token: string | null; guard?: DraftAccessGuard };
+  storage: { base: string; token: string | null; guard?: DraftAccessGuard; room?: Readonly<StudioRoom> };
   /** In-office callers share their game's artwork. Standalone callers omit
    * this; Studio then owns a bounded Canvas2D source until teardown. */
   texture?: Sprite;
@@ -32,7 +35,7 @@ export function createMapStudio(parent: HTMLElement, options: MapStudioOptions):
   trigger.type = "button";
   trigger.textContent = "Map Studio";
   trigger.setAttribute("aria-haspopup", "dialog");
-  if (options.mountTrigger !== false) parent.appendChild(trigger);
+  if (options.mountTrigger !== false) hudRows(parent).append(trigger);
   let workspace: MapStudioHandle | undefined;
   let destroyed = false;
   let opening: object | undefined;
@@ -65,7 +68,7 @@ export function createMapStudio(parent: HTMLElement, options: MapStudioOptions):
         trigger.removeAttribute("aria-busy");
       });
     },
-    exportCopy() { workspace?.exportCopy(); },
+    exportCopy() { return workspace?.exportCopy() ?? "preparation-failed"; },
     refreshArtwork() { workspace?.refreshArtwork(); },
     close() {
       opening = undefined;
@@ -76,10 +79,13 @@ export function createMapStudio(parent: HTMLElement, options: MapStudioOptions):
       if (destroyed) return;
       destroyed = true;
       opening = undefined;
-      workspace?.destroy();
+      const retired = workspace;
       workspace = undefined;
       trigger.removeEventListener("click", handle.open);
       trigger.remove();
+      // Internal cleanup can throw or start another editor. This launcher
+      // must already be unreachable in either case.
+      retired?.destroy();
     },
   };
   trigger.addEventListener("click", handle.open);

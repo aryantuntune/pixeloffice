@@ -1,7 +1,7 @@
 import type { AvatarId, Department } from "@pixeloffice/shared";
 import type { QueryResultRow } from "pg";
 import {
-  invitationEmail, validateSignIn, type SignInAddress, type StoredUser, type UserProfile, type UserRepository,
+  invitationEmail, validateSignIn, type DisplayProfile, type SignInAddress, type StoredUser, type UserProfile, type UserRepository,
 } from "./user.repository";
 
 /** Both the production pool and a transaction-bound test client implement this. */
@@ -39,17 +39,34 @@ export class PostgresUserRepository implements UserRepository {
     return BigInt(rows[0].revision);
   }
 
-  async save(profile: UserProfile): Promise<StoredUser> {
+  async getOrInitialize(defaults: UserProfile): Promise<StoredUser> {
+    const { rows } = await this.db.query<UserRow>(
+      `INSERT INTO users (id, display_name, department, avatar_id)
+       VALUES ($1, $2, $3, $4)
+       ON CONFLICT (id) DO NOTHING
+       RETURNING ${this.columns}`,
+      [defaults.id, defaults.name, defaults.department, defaults.avatarId],
+    );
+    if (rows[0]) return rowToUser(rows[0]);
+    // A conflicting insert can commit after the INSERT's snapshot. A fresh
+    // statement sees that winner without touching its display fields or timestamp.
+    const existing = await this.findById(defaults.id);
+    if (!existing) throw new Error("Profile unavailable after initialization");
+    return existing;
+  }
+
+  async save(profile: UserProfile, changes: Partial<DisplayProfile> = profile): Promise<StoredUser> {
     const { rows } = await this.db.query<UserRow>(
       `INSERT INTO users (id, display_name, department, avatar_id)
        VALUES ($1, $2, $3, $4)
        ON CONFLICT (id) DO UPDATE SET
-         display_name = EXCLUDED.display_name,
-         department   = EXCLUDED.department,
-         avatar_id    = EXCLUDED.avatar_id,
+         display_name = COALESCE($5, users.display_name),
+         department   = COALESCE($6, users.department),
+         avatar_id    = COALESCE($7, users.avatar_id),
          updated_at   = now()
        RETURNING ${this.columns}`,
-      [profile.id, profile.name, profile.department, profile.avatarId],
+      [profile.id, profile.name, profile.department, profile.avatarId,
+        changes.name ?? null, changes.department ?? null, changes.avatarId ?? null],
     );
     return rowToUser(rows[0]);
   }
@@ -57,7 +74,7 @@ export class PostgresUserRepository implements UserRepository {
   async saveIdentity(profile: UserProfile, address: SignInAddress): Promise<StoredUser | null> {
     if (!this.supportsIndependentIdentities) {
       if (address.revision !== null) throw new Error("Identity storage changed");
-      return this.save(profile);
+      return this.getOrInitialize(profile);
     }
     validateSignIn(address);
     // The conflict branch keeps any simultaneous profile edit. A newer clear

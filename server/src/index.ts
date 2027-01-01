@@ -156,18 +156,18 @@ async function main(): Promise<void> {
       users: container.users,
       companySignIn: container.companySignIn,
       // greytHR login routes — present only when greytHR login is enabled.
-      ...(container.greytHrAuth && container.greytHrLoginConfig
+      ...(container.integrationCapabilities.hrSignIn
         ? {
             greytHrLogin: {
-              service: container.greytHrAuth,
-              subdomain: container.greytHrLoginConfig.subdomain,
+              service: container.greytHrAuth!,
+              subdomain: container.greytHrLoginConfig!.subdomain,
             },
           }
         : {}),
       // Google Calendar connect flow — present only when Google OAuth creds are
       // set (else the calendar routes 404). Endpoint bases are env-overridable
       // so a local stub can stand in for Google.
-      ...(container.googleCalConfigured
+      ...(container.integrationCapabilities.googleCalendar
         ? {
             googleCalendar: {
               clientId: process.env.GOOGLE_CLIENT_ID!.trim(),
@@ -177,11 +177,9 @@ async function main(): Promise<void> {
               tokenBase: process.env.GOOGLE_TOKEN_BASE ?? "https://oauth2.googleapis.com",
               tokens: container.googleTokenStore,
               resolveSessionUserId(sessionId: string): string | null {
-                const room = container.registry.room;
-                if (!room) return null;
-                const p = room.listPlayers().find((pl) => pl.sessionId === sessionId);
-                if (!p || p.isNpc) return null; // NPCs never connect a calendar
-                return p.userId;
+                // #120 must bind Calendar's acting account before this
+                // legacy session-ID path can be expanded across rooms.
+                return container.registry.legacyCalendarHuman(sessionId, container.layouts.active.revision)?.userId ?? null;
               },
             },
           }
@@ -191,12 +189,9 @@ async function main(): Promise<void> {
 
   // HR / GreytHR routes. Resolves a live sessionId -> the user behind it so the
   // client can never act for someone else. ONLY mounted when greytHR is actually
-  // configured (GREYTHR_LOGIN_ENABLED). In zero-config dev there is no HR backend
-  // (no mock adapter exists), so leaving /api/hr unmounted makes GET /api/hr/status
-  // fall through to the /api 404 catch-all — which is exactly the signal the client
-  // attendance widget self-hides on (404/!ok), instead of showing a check-in
-  // button that 502s on every press.
-  if (container.hrConfigured)
+  // configured with a valid tenant. WELCOME advertises this same predicate;
+  // older clients still receive the normal JSON not-found response.
+  if (container.integrationCapabilities.attendance)
     app.use(
     "/api/hr",
     createHrRouter({
@@ -214,13 +209,10 @@ async function main(): Promise<void> {
         required: container.authConfig.authRequired,
       },
       resolveSession(sessionId): SessionUser | null {
-        const room = container.registry.room;
-        if (!room) return null;
-        const p = room.listPlayers().find((pl) => pl.sessionId === sessionId);
+        // Incomplete/ambiguous membership, NPCs and expired clients fail closed.
+        // createHrRouter still verifies JWT identity in AUTH_REQUIRED mode.
+        const p = container.registry.human(sessionId, container.layouts.active.revision);
         if (!p) return null;
-        // Ambient NPCs are not real users and must never touch HR (plan rule):
-        // refuse to resolve an NPC sessionId to an attendance identity.
-        if (p.isNpc) return null;
         // No real OAuth email on the dev path -> derive one so the mock yields
         // hits. When OAuth provides a real email, surface it here instead.
         return { userId: p.userId, name: p.name, email: emailForName(p.name) };
@@ -266,7 +258,8 @@ async function main(): Promise<void> {
   });
 
   if (process.env.OFFICE_ADMISSION_GATE_FILE !== undefined) {
-    installAdmissionServerGate(httpServer, admission);
+    // A stray marker in demo or legacy mode must keep its existing JSON refusal.
+    installAdmissionServerGate(httpServer, admission, requiresStatic && staticMounted);
   }
   gameServer.define(ROOM_NAME, OfficeRoom);
 
@@ -291,7 +284,7 @@ async function main(): Promise<void> {
     },
     gameServer,
     httpServer,
-    getRoom: () => container.registry.room,
+    enqueueRestartToast: toast => container.registry.enqueueToast(toast),
     closables: container.shutdownResources,
   });
 

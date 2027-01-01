@@ -192,8 +192,14 @@ export class StudioDocument {
    * Validate changed floors using the same codec as import and server drafts. */
   apply(next: BuildingJSON): void {
     if (next === this.current) return;
+    this.record(next, this.checkEdit(next));
+  }
+
+  /** Preflight a candidate without changing the current plan or the undo stack.
+   * As on apply, the proposed snapshot becomes immutable. */
+  checkEdit(next: BuildingJSON): number {
     if (this.collision) throw new Error("Review the imported collision grid before editing.");
-    this.record(next);
+    return this.editCost(next);
   }
 
   private lastCheck?: { plan: BuildingJSON; review: CollisionReview | null };
@@ -206,10 +212,12 @@ export class StudioDocument {
 
   convertCollision(): void {
     const review = this.collision;
-    if (review) this.record(review.convert());
+    if (!review) return;
+    const next = review.convert();
+    this.record(next, this.editCost(next));
   }
 
-  private record(next: BuildingJSON): void {
+  private editCost(next: BuildingJSON): number {
     const prior = this.current;
     const changed = next.floors.filter(f => !prior.floors.includes(f));
     // Cheap aggregate checks keep a large plan off the hot path for small edits.
@@ -223,6 +231,11 @@ export class StudioDocument {
     checkSize(next);
     const cost = layoutWeight(next, prior) + layoutWeight(prior, next);
     if (cost > this.budget) throw new Error("This edit is too large to undo. Try smaller changes.");
+    return cost;
+  }
+
+  private record(next: BuildingJSON, cost: number): void {
+    const prior = this.current;
     for (const removed of this.changes.splice(this.cursor)) this.cost -= removed.cost;
     this.changes.push({ before: prior, after: next, cost });
     this.cost += cost;

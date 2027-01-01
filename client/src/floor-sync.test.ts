@@ -119,6 +119,55 @@ it("offers a retry on transport failure and on timeout, and reverts to off on de
   expect(send).toHaveBeenCalledTimes(2);
 });
 
+it.each([true, false])("sends one private landing action without a network check when paired is %s", paired => {
+  const { sync, send, check, view } = login();
+  sync.enable(true);
+  const result = { code: "", status: "detected", paired, consentId: 1 } as const;
+  sync.receive({ ...result, retryLanding: 4 });
+  sync.request("landing");
+  sync.request("landing");
+  expect(send.mock.calls.map(([payload]) => payload)).toEqual([
+    { enabled: true, consentId: 1 },
+    { enabled: true, consentId: 1, retryLanding: 4 },
+  ]);
+  expect(view().status).toBe("waiting");
+  sync.receive({ ...result, retryLanding: 5 });
+  expect(view().retryLanding).toBe(5);
+  sync.request("landing");
+  sync.receive(result);
+  sync.request("landing");
+  expect(view().retryLanding).toBeUndefined();
+  expect(send).toHaveBeenCalledTimes(3);
+  expect(check).not.toHaveBeenCalled();
+});
+
+it("drops the choice on timeout, lost detection, opt-out and a replacement session", () => {
+  const { sync, send, check, view } = login("owner");
+  const blocked = { code: "", consentId: 1, status: "detected", retryLanding: 1, paired: true } as const;
+  sync.enable(true);
+  sync.receive(blocked);
+  sync.request("landing");
+  vi.advanceTimersByTime(10000);
+  expect(view().retryLanding).toBeUndefined();
+  sync.receive(blocked);
+  sync.receive({ ...blocked, status: "unavailable" });
+  sync.request("landing");
+  expect(view().retryLanding).toBeUndefined();
+  sync.receive(blocked);
+  sync.enable(false);
+  sync.enable(true);
+  sync.receive(blocked);
+  expect(view().retryLanding).toBeUndefined();
+  sync.receive({ ...blocked, consentId: 2 });
+  sync.disconnected();
+  sync.connected("second", "owner", check);
+  sync.receive({ ...blocked, consentId: 2 });
+  sync.request("landing");
+  expect(view().retryLanding).toBeUndefined();
+  expect(send.mock.calls.filter(([payload]) => payload.retryLanding)).toHaveLength(1);
+  expect(check).not.toHaveBeenCalled();
+});
+
 it("submits only the ticket in the request body with the current login's credential and no redirects", async () => {
   const fetch = vi.fn().mockResolvedValue({ ok: true });
   vi.stubGlobal("fetch", fetch);

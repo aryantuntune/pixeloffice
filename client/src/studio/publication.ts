@@ -121,6 +121,7 @@ export class StudioPublisher {
   /** The list can prevent a stale write. It can never grant authority to
    * publish a document the editor hasn't explicitly saved or opened. */
   availability(list: StudioOverview) {
+    if (this.drafts.retained) return null;
     const source = this.drafts.source;
     if (list.publicationEnabled !== true || list.storageMode === "degraded") {
       return this.pending ? "Publishing is unavailable. Check the current office before continuing." : null;

@@ -1,6 +1,7 @@
 import { constants, closeSync, fstatSync, openSync, readSync } from "node:fs";
 import { isAbsolute } from "node:path";
 import type { Server } from "node:http";
+import { maintenanceDocument, maintenanceDocumentHeaders } from "./maintenance-document";
 
 /** The launcher maintains a read-only mounted marker. Read bounded bytes from
  * a regular file, refusing missing, malformed, inaccessible or symlink paths.
@@ -32,7 +33,7 @@ export function createAdmissionGate(env: NodeJS.ProcessEnv, ready: () => boolean
  * Colyseus handles its matchmaking request outside Express, so Express-only
  * middleware would leave a bypass. Refuse an unexpected listener topology
  * before binding instead of allowing a partially installed maintenance gate. */
-export function installAdmissionServerGate(server: Server, allowed: () => boolean): void {
+export function installAdmissionServerGate(server: Server, allowed: () => boolean, staticClientMounted = false): void {
   const requests = server.listeners("request");
   const upgrades = server.listeners("upgrade");
   if (requests.length !== 1 || upgrades.length !== 1) {
@@ -45,6 +46,14 @@ export function installAdmissionServerGate(server: Server, allowed: () => boolea
     // examines the raw URL; do not allow an arbitrary query to change handlers.
     const probe = req.method === "GET" && (req.url === "/api/health" || req.url === "/api/ready");
     if (probe || allowed()) return requests[0].call(server, req, res);
+    // Already denied. A mounted browser client may receive a static, local
+    // maintenance document, but no request is delegated on this branch.
+    const document = staticClientMounted ? maintenanceDocument(req) : undefined;
+    if (document !== undefined) {
+      res.writeHead(503, maintenanceDocumentHeaders);
+      res.end(document);
+      return;
+    }
     res.writeHead(503, {
       "Content-Type": "application/json", "Cache-Control": "no-store",
       "Retry-After": "5", Connection: "close",

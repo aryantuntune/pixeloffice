@@ -10,6 +10,8 @@ Members can fetch `GET /api/meetings/rooms` for the current office. Send a liste
 
 The server advertises a current invitation in `WELCOME` or `MEETING_STARTED`. Editing a room or floor under the same meeting ID refreshes the invitation without moving anyone. Join echoes the advertised `meetingId`, `roomName` and optional `roomFloorId`. The server rechecks them against the latest calendar result. A delayed click cannot redirect someone to a different destination. An older client that sends only an ID can join a first uninterrupted offer. After a destination change, calendar outage or overlapping invitation, a returning ID requires the destination. A bounded session-only set holds at most 32 retired IDs without old destinations or timestamps. If it fills up or an ID is too large to retain, further joins on that connection require an updated client. Disconnect clears the set. A confirmed seat keeps its Leave action even if the invitation becomes calendar-only.
 
+Leave echoes the accepted seat's `meetingId`. See [invitation identity](calendar-pagination-and-freshness.md#invitation-identity) for combined calendars and older clients that omit the ID.
+
 With Google Calendar enabled, the invitation location names the virtual room. Its [shared event properties](https://developers.google.com/workspace/calendar/api/guides/extended-properties) include the room’s virtual floor ID so polling invitees can resolve duplicate names. No physical location or attendee position is involved. If the shared floor marker is present, it must identify the exact room in the invitation location. Removing the location, replacing it with ordinary text or supplying an invalid floor leaves the meeting calendar-only. External events without an office marker or office location can still use an automatic room. A resource address in `GOOGLE_MEETING_ROOM_EMAILS` is used only for an explicit, unique room name.
 
 ## Draft API
@@ -30,7 +32,13 @@ All routes below start with `/api/maps`. Use JSON request bodies. Send exact, un
 
 Bind the editor to the store, plan ID and exact draft revision from the document it opened. A published version may be older than the latest draft. Never copy a newer counter from the list into an open editor. Check the store, ID, revision and returned plan on each save. Save and restore replies include the store ID.
 
-`storeId` is an opaque value for the lifetime of one draft router. It grants no permissions. The editor sends it with every write. A malformed value returns 400. A different instance returns 409 with `STORE_CHANGED` before reading or writing the repository. Even a PostgreSQL-backed process gets a fresh ID after a restart. Keep requests for an editing session on one server. If storage changes, export your work, explicitly reopen the saved plan or save a copy with a new plan ID and expected revision 0. Do not retry with a replacement store ID.
+`storeId` is an opaque value for the lifetime of one office instance. It grants no permissions. The editor sends it with every write. A malformed value returns 400. A different instance returns 409 with `STORE_CHANGED` before reading or writing the repository. Even a PostgreSQL-backed process gets a fresh ID after a restart. Keep requests for an editing session on one server. If storage changes, export your work, explicitly reopen the saved plan or save a copy with a new plan ID and expected revision 0. Do not retry with a replacement store ID.
+
+In-office Studio keeps the room and management requests on the same instance.
+
+- In a draft-only office a manager's `WELCOME.draftStoreId` identifies the draft store. It does not identify public floor geometry. A publishing office sends `WELCOME.building.storeId` even when publication is temporarily unavailable.
+- Studio includes `office=draft` or `office=publishing` and `storeId` on management requests. Preserve the query string and expose the `X-PixelOffice-Studio` response header through your proxy. The server checks the office type and store after checking access and before using the repository. The client checks the returned type and store again. A lost or mismatched write confirmation can mean the change already took effect.
+- Only an older draft-only admission without either ID can learn its binding from a successful typed overview or active-document read. A reconnect starts fresh. Standalone Studio uses its own management check. Neither ID nor the office type grants access.
 
 For draft saves and restores, older API clients may omit `storeId`. They still compare counters, which can repeat after a memory restart. Upgrade those clients before relying on restart protection.
 
@@ -104,9 +112,11 @@ Every live room joins the layout coordinator before admitting a session. An empt
 
 ### Browser handoff
 
-The client takes the confirmed tile, facing, local roster and events from the room together. The browser hides the previous geometry and pauses walking until the authenticated active read returns **the same plan ID and revision** as the room. A newer HTTP response must wait for its room update as well. Newer joins, departures, status changes and confirmed seat actions received while loading take effect in order. Duplicate and older room publications cannot rewind the live floor.
+The client takes the confirmed tile, facing, local roster and events from the room together. The browser hides the previous geometry and pauses walking until the authenticated active read returns **the same plan ID and revision** as the room. A publishing office must also return the same store ID. A newer HTTP response must wait for its room update as well. Newer joins, departures, status changes and confirmed seat actions received while loading take effect in order. Duplicate and older room publications cannot rewind the live floor.
 
 If the map is unavailable, select **Retry loading** to read the published plan again. Another valid publication also starts a new read. A new connection discards pending work and starts with its own welcome. Route the room connection and active reads to the same office. Identical plan IDs and counters in two independent installations do not establish that they share an office.
+
+**Map paused** means a room update came from a different store or a newer version lacks a consistent floor snapshot. The client cancels any pending floor change and stops walking. An HTTP read alone cannot establish the current occupants or the player's position. A complete newer update from the admitted office or a fresh welcome can restore the map. If the message persists, check routing and reconnect. An older or duplicate version from the same instance does not interrupt a working floor.
 
 New clients include the accepted `floorId` and `layoutRevision` on `MOVE`. The server rejects a delayed step after a crossing or publication even when those coordinates are walkable. A correction marked `supersededBy` cannot rewind steps taken after receiving that server baseline. A normal correction or explicit seat change still takes effect. Older clients omitting the new fields retain their original walkability and distance checks. Refresh those tabs to pick up the extra protection.
 

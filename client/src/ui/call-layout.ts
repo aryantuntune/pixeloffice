@@ -1,0 +1,321 @@
+import { boundedCallRect, compactCallSpace, fitCallCard } from "../call-placement";
+import { intersectRect, rectHeight, rectWidth, safePlayRect, type PlayRect } from "../office-viewport";
+import { visualRect } from "./compact-viewport";
+import { fitSelfPreview } from "./call-preview";
+import { fitRinging } from "./call-ringing";
+import { stationHintLayout } from "./station-hint";
+import "./call-layout.css";
+import "./game-foreground.css";
+
+/** A session owns one placement surface. All children keep their media, focus
+ * and event handlers when the usable viewport needs a stacked layout. */
+export function mountCallLayout(hud: HTMLElement, dock: HTMLElement, inbox: HTMLElement) {
+  const surface = document.createElement("div");
+  surface.className = "call-surfaces";
+  dock.setAttribute("role", "group");
+  dock.setAttribute("aria-label", "Call controls");
+  dock.tabIndex = -1;
+  surface.append(dock, inbox);
+  // Mount the real call controls once. Opening the foreground must never
+  // detach a playing video, replace a button or move a pending invitation.
+  const foreground = document.createElement("dialog");
+  foreground.className = "game-foreground";
+  foreground.setAttribute("role", "none");
+  foreground.style.display = "contents";
+  foreground.append(surface);
+  hud.append(foreground);
+  const hint = stationHintLayout(hud);
+  let profile: HTMLElement | null = null;
+  let position: { left: number; top: number } | undefined;
+  let gesture: { id: number; move(event: PointerEvent): void } | undefined;
+  let frame = 0;
+  let destroyed = false;
+  let measuredParts: Element[] = [];
+
+  function place(el: HTMLElement, rect: PlayRect, bounds: PlayRect) {
+    el.style.setProperty("--panel-x", rect.left - bounds.left + "px");
+    el.style.setProperty("--panel-y", rect.top - bounds.top + "px");
+  }
+
+  function visible(selector: string) {
+    const el = hud.querySelector<HTMLElement>(selector);
+    if (!el || el.hidden || el.closest("dialog") || getComputedStyle(el).visibility === "hidden") return;
+    const rect = el.getBoundingClientRect();
+    return rect.width && rect.height ? rect : undefined;
+  }
+
+  function limitTeam(height?: number) {
+    const value = height === undefined ? "" : height + "px";
+    if (hud.style.getPropertyValue("--call-team-height") !== value) hud.style.setProperty("--call-team-height", value);
+  }
+
+  function measure() {
+    frame = 0;
+    // The natural layout temporarily expands the retry strip and can clamp
+    // its scroll offset. Restore each pane before revealing keyboard focus.
+    const recovery = dock.querySelector<HTMLElement>(".call-playbacks");
+    const cardTop = profile?.scrollTop, inboxTop = inbox.scrollTop, recoveryTop = recovery?.scrollTop;
+    arrange(recovery);
+    if (profile && cardTop) profile.scrollTop = cardTop;
+    if (inboxTop) inbox.scrollTop = inboxTop;
+    fitRinging(dock);
+    if (recoveryTop && recovery && dock.contains(recovery)) recovery.scrollTop = recoveryTop;
+    revealFocus();
+    fitSelfPreview(dock);
+    // Text and controls can resize without resizing the dock. Keep observing
+    // the same caption as it moves and the full names while tucked away.
+    const parts = Array.from(dock.querySelectorAll(
+      ".call-panel:has(.call-ringing-count:not(:empty)) " +
+      ":is(.call-panel-header-left, .call-panel-title, .call-pending, .call-ringing-count, .call-controls), " +
+      ".call-panel-title > span, .call-panel-header-actions, .call-panel-header > .call-tile-name, " +
+      ".call-tiles.is-1on1, .call-tile-self .call-tile-name",
+    ));
+    for (const el of measuredParts) if (!parts.includes(el)) observer?.unobserve(el);
+    for (const el of parts) if (!measuredParts.includes(el)) observer?.observe(el);
+    measuredParts = parts;
+    hint.fit(dock, inbox, surface.classList.contains("profile-open"));
+  }
+
+  function revealFocus() {
+    const target = document.activeElement;
+    if (!(target instanceof HTMLElement) || !hud.contains(target) || !target.matches(":focus-visible")) return;
+    const pane = surface.contains(target) ? target.closest<HTMLElement>(".profile-card, .call-invitations, .call-playbacks") :
+      hud.style.getPropertyValue("--call-team-height") && target.closest<HTMLElement>(".hud-sidebar");
+    if (!pane || target === pane) return;
+    const view = pane.getBoundingClientRect(), item = target.getBoundingClientRect();
+    const header = pane.querySelector<HTMLElement>(".profile-head");
+    const top = header && !header.contains(target) && getComputedStyle(header).position === "sticky"
+      ? Math.max(view.top, header.getBoundingClientRect().bottom) : view.top;
+    // Only scroll the owning pane. Native focus may leave a sliver visible.
+    const pad = Math.min(4, (view.bottom - top - item.height) / 2);
+    if (pad < 0 || item.top < top + pad) pane.scrollTop += item.top - top - pad;
+    else if (item.bottom > view.bottom - pad) pane.scrollTop += item.bottom - view.bottom + pad;
+  }
+
+  function arrange(recovery: HTMLElement | null) {
+    const active = !!dock.firstElementChild;
+    const incoming = !!inbox.querySelector(":scope > :not(.call-choice-status), .call-choice-status:focus-visible");
+    const opened = surface.classList.contains("profile-open");
+    if (foreground.open) {
+      // The game owns the viewport. Its reserved rail replaces free dragging
+      // and HUD avoidance until the game retires, including during Leave.
+      limitTeam();
+      cancelGesture();
+      surface.classList.remove("with-team", "narrow-strip", "is-obscured", "split-choices");
+      surface.classList.add("is-stacked");
+      const view = visualRect();
+      foreground.style.setProperty("--game-x", view.left + "px");
+      foreground.style.setProperty("--game-y", view.top + "px");
+      foreground.style.setProperty("--game-width", rectWidth(view) + "px");
+      foreground.style.setProperty("--game-height", rectHeight(view) + "px");
+      const tight = rectWidth(view) < 1060 || rectHeight(view) < 560;
+      if (tight && dock.contains(document.activeElement) && document.activeElement?.closest(".call-panel-header")) {
+        dock.focus({ preventScroll: true });
+      }
+      surface.classList.toggle("controls-only", tight);
+      surface.classList.toggle("playback-strip", tight && !!recovery?.querySelector("button"));
+      return;
+    }
+    if (!active && !incoming && !opened) {
+      limitTeam();
+      surface.classList.remove("with-team", "controls-only", "narrow-strip", "is-stacked", "is-obscured", "split-choices", "playback-strip");
+      return;
+    }
+    if (opened && !profile) {
+      profile = surface.querySelector(".profile-card");
+      if (profile) observer?.observe(profile);
+    }
+
+    // The fixed surface uses CSS safe-area insets once. Child coordinates
+    // are local to it, while drag preferences use viewport coordinates.
+    const view = visualRect();
+    const style = surface.style;
+    style.setProperty("--call-x", view.left + "px");
+    style.setProperty("--call-y", view.top + "px");
+    style.setProperty("--call-width", rectWidth(view) + "px");
+    style.setProperty("--call-height", rectHeight(view) + "px");
+    const walk = opened ? undefined : visible(".walk-pad");
+    const hidden = hud.classList.contains("hud-hidden");
+    const compact = !opened && hud.classList.contains("compact-office") && (!hidden || !!walk);
+    const drawer = compact ? visible(".hud-sidebar:not(.collapsed)") : undefined;
+    surface.classList.toggle("with-team", !!drawer);
+    surface.classList.remove("is-stacked", "controls-only", "playback-strip");
+    const bounds = surface.getBoundingClientRect();
+    surface.classList.toggle("is-obscured", !bounds.width || !bounds.height);
+    if (!bounds.width || !bounds.height) return limitTeam();
+    // A caller's profile has an explanation and two separate-call actions.
+    // On short screens, keep those choices beside the original invitation.
+    surface.classList.toggle("split-choices", opened && incoming && bounds.width >= 590 &&
+      (active || !!profile?.querySelector(".profile-incoming:not([hidden])")));
+
+    // Only the rendered limits change, never the user's saved drag or width.
+    const room = compact ? compactCallSpace(bounds, {
+      toggle: visible(hidden ? ".hud-toggle-btn" : ".hud-sidebar-toggle"), drawer, chat: visible(".hud-chat"),
+      map: visible(".minimap"), mapButton: visible(".minimap-toggle"), cards: visible("#hud-bl-stack"), walk,
+    }, active, incoming) : {
+      area: walk ? safePlayRect(bounds, [walk], { width: 320, height: 144 }) ?? bounds : bounds,
+      teamHeight: undefined, offerArea: undefined,
+    };
+    limitTeam(room.teamHeight);
+    const area = room.area;
+    const offerArea = room.offerArea ?? area;
+    const limit = Math.max(0, rectHeight(area));
+    const narrow = compact && rectWidth(area) < 220;
+    surface.classList.toggle("narrow-strip", narrow);
+    style.setProperty("--call-room-width", rectWidth(area) + "px");
+    inbox.style.setProperty("--offer-width", rectWidth(offerArea) + "px");
+    dock.style.setProperty("--dock-height", limit + "px");
+    inbox.style.setProperty("--inbox-height", Math.max(0, rectHeight(offerArea)) + "px");
+    const retries = recovery?.querySelectorAll("button").length ?? 0;
+    if (compact && active) {
+      // On short screens the same mic/camera/Leave controls can sit below
+      // a separately scrollable inbox without hiding the Team button.
+      const reserve = incoming ? inbox.getBoundingClientRect().height + 4 : 0;
+      // A second rejection can arrive while the browser still measures
+      // the previous row. Reserve at least one complete 54px row, or the
+      // list's 120px scroll cap for multiple peers.
+      const height = retries > 1 ? 120 : retries ? Math.max(54, recovery!.offsetHeight) : 0;
+      const minimum = height ? 192 + height : 136;
+      if (drawer || narrow || limit < minimum || (reserve && dock.getBoundingClientRect().height + reserve > limit)) {
+        // Focus the group before hiding a header tool. A held activation
+        // must never land on the microphone, camera or Leave.
+        if (dock.contains(document.activeElement) && document.activeElement?.closest(".call-panel-header")) {
+          dock.focus({ preventScroll: true });
+        }
+        surface.classList.add("controls-only");
+        // Retain a complete incoming choice and the existing safety controls.
+        // The smallest docks have room for only one row of actions.
+        if (height && (narrow || limit < 56 + height + (incoming ? 52 : 0))) {
+          surface.classList.add("playback-strip");
+        }
+        if (incoming && !room.offerArea) {
+          inbox.style.setProperty("--inbox-height", Math.max(0, limit - dock.getBoundingClientRect().height - 4) + "px");
+        }
+      }
+    }
+    function stack() {
+      const focused = document.activeElement;
+      surface.classList.add("is-stacked");
+      if (opened && retries) surface.classList.add("playback-strip");
+      // The compact strip hides the header tools. Leave keyboard focus on
+      // the profile, never on an invisible toggle or a different action.
+      if (opened && focused?.closest(".call-panel-header") && dock.contains(focused)) {
+        profile?.querySelector<HTMLElement>(".profile-name")?.focus();
+      }
+    }
+    const occupied: PlayRect[] = [];
+    const css = getComputedStyle(surface);
+    const rtl = css.direction === "rtl";
+    const clearance = Math.max(84, (parseFloat(css.getPropertyValue("--office-chat-height")) || 0) + 24);
+    if (active) {
+      const size = dock.getBoundingClientRect();
+      const preferred = {
+        left: area.left + (rectWidth(area) - size.width) / 2,
+        top: view.bottom - size.height - clearance,
+      };
+      const target = boundedCallRect(area, size, position ?? preferred);
+      if (!target) return stack();
+      place(dock, target, bounds);
+      occupied.push(target);
+    }
+    if (incoming) {
+      const size = inbox.getBoundingClientRect();
+      const target = boundedCallRect(offerArea, size, {
+        left: offerArea.left + (rectWidth(offerArea) - size.width) / 2,
+        top: active ? view.top + 88 : view.bottom - size.height - clearance,
+      });
+      let fit = target && occupied.every(other => !intersectRect(other, target)) ? target :
+        fitCallCard(offerArea, size, occupied, rtl);
+      if (!fit && compact && target && occupied.length) {
+        const panel = occupied[0];
+        const bottom = boundedCallRect(area, dock.getBoundingClientRect(), { left: panel.left, top: area.bottom });
+        if (bottom && bottom.top >= area.top + size.height) {
+          place(dock, bottom, bounds);
+          fit = boundedCallRect(area, size, { left: target.left, top: area.top });
+        }
+      }
+      if (!fit) return stack();
+      place(inbox, fit, bounds);
+      occupied.push(fit);
+    }
+    if (opened && profile) {
+      const fit = fitCallCard(bounds, profile.getBoundingClientRect(), occupied, rtl);
+      if (!fit) return stack();
+      place(profile, fit, bounds);
+    }
+  }
+
+  function schedule() {
+    if (!destroyed && !frame) frame = window.requestAnimationFrame(measure);
+  }
+
+  function cancelGesture() {
+    const id = gesture?.id;
+    gesture = undefined;
+    if (id !== undefined && dock.hasPointerCapture?.(id)) dock.releasePointerCapture(id);
+  }
+  const listeners = new AbortController();
+  const { signal } = listeners;
+  surface.addEventListener("focusin", revealFocus, { signal });
+  dock.addEventListener("pointerdown", event => {
+    const target = event.target;
+    if (!(target instanceof Element) || target.closest("button, .call-panel-header-left[tabindex]") || gesture ||
+        surface.classList.contains("is-stacked") || event.button !== 0) return;
+    const resize = target.closest(".call-resize-handle");
+    if (!resize && !target.closest(".call-panel-header")) return;
+    event.preventDefault();
+    const start = dock.getBoundingClientRect();
+    dock.setPointerCapture(event.pointerId);
+    gesture = {
+      id: event.pointerId,
+      move(next) {
+        const dx = next.clientX - event.clientX;
+        if (resize) {
+          const width = Math.max(300, Math.min(920, start.width + dx));
+          dock.style.setProperty("--dock-width", width + "px");
+        } else {
+          position = { left: start.left + dx, top: start.top + next.clientY - event.clientY };
+        }
+        schedule();
+      },
+    };
+  }, { signal });
+  dock.addEventListener("pointermove", event => {
+    if (gesture?.id === event.pointerId) gesture.move(event);
+  }, { signal });
+  dock.addEventListener("lostpointercapture", event => {
+    if (gesture?.id === event.pointerId) cancelGesture();
+  }, { signal });
+
+  surface.addEventListener("keydown", event => {
+    if (event.repeat && event.target instanceof HTMLButtonElement && (event.key === " " || event.key === "Enter")) {
+      event.preventDefault();
+    }
+  }, { signal });
+  const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(schedule);
+  for (const el of [surface, dock, inbox]) observer?.observe(el);
+  // Swapping a picture for its fallback can leave the dock exactly the
+  // same size. Refit its caption on visibility changes as well as resize.
+  const visibility = new MutationObserver(schedule);
+  visibility.observe(dock, { subtree: true, attributes: true, attributeFilter: ["hidden"] });
+  visibility.observe(foreground, { attributes: true, attributeFilter: ["open"] });
+  const viewport = window.visualViewport;
+  viewport?.addEventListener("resize", schedule, { signal });
+  viewport?.addEventListener("scroll", schedule, { signal });
+  window.addEventListener("resize", schedule, { signal });
+  return {
+    surface, foreground, schedule, cancelGesture,
+    destroy() {
+      if (destroyed) return;
+      destroyed = true;
+      listeners.abort();
+      cancelGesture();
+      if (frame) window.cancelAnimationFrame(frame);
+      observer?.disconnect();
+      visibility.disconnect();
+      hint.reset();
+      limitTeam();
+      foreground.remove();
+    },
+  };
+}

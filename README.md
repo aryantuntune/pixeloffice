@@ -66,8 +66,13 @@ Everything below is **built and working today** in the zero-config dev experienc
 - **Elevators (human agency).** Walk your own avatar onto an elevator tile to ride
   between floors — nothing teleports you automatically. Each floor is floor-scoped:
   you only see and hear players on your current floor.
-- **Pokémon-style movement.** Arrow keys / WASD step one tile at a time; tap a
-  direction to turn in place. The top bar shows the current area on wider screens.
+- **Movement.** Use the arrow keys or WASD. On touch-first devices, tap an arrow
+  for one step or hold it to keep walking. **Settings → Walking buttons** controls
+  their visibility on any device. The top bar shows the current area on wider screens.
+- **Keyboard controls.** Open **Settings** and expand **Keyboard controls** for
+  movement, the current game or whiteboard prompt, chat and floor reactions.
+  Close Settings before using a shortcut. In a focused chat field, Enter sends
+  while connected and Escape leaves the field with the draft intact.
 - **Minimap and Team.** Select a dot or focus a teammate in **Team** and
   press Enter to pan the camera. The avatar stays in place. Select **Map** to
   collapse or expand it. While a floor loads, room labels and camera controls
@@ -85,16 +90,39 @@ Everything below is **built and working today** in the zero-config dev experienc
   meeting), `MANUAL` (you picked it), `EVENT` (you joined a coffee break), `AUTO`
   (idle timeout), or `SYSTEM` (default). Presence is resolved by a pure engine on the
   server and pushed to clients; the UI only displays it.
+- **Map symbols.** A calendar beside a name means In Meeting, headphones
+  mean Focus, a cup means Break and a crescent means Away. Team shows the
+  status in words. Badges and the four quick reactions use built-in pixel
+  art, so the map and buttons work without an emoji font.
 - **Status selector.** The top-bar pill opens a dropdown: Available / Focus / Break /
   Away. Picking **Available** clears any manual override and lets automatic rules take
   over again.
 - **Auto-away.** No activity for `AWAY_TIMEOUT_MS` (default 90s) flips you to `AWAY`
-  (source `AUTO`); any action brings you back.
+  (source `AUTO`). Walking or sending a message brings you back. At a game table,
+  an accepted action refreshes only your own timer. A rejected shot or another
+  player's turn leaves your timer alone. Your chosen status stays in effect.
 
 ### Social & communication
 
-- **Chat & emotes.** Send a short message that pops as a speech bubble over your
-  avatar; trigger quick **emotes** from the emote bar.
+- **Chat & reactions.** Send a short message that pops as a speech bubble over
+  your avatar. While exploring, use the buttons by Chat or press **1** for Wave,
+  **2** for Thumbs up, **3** for Coffee or **4** for Heart. Each press sends once
+  to your floor. **Wave to this floor** on a profile has the same audience.
+  Your bubble appears on confirmation. Colleagues also see a message in Office
+  updates.
+- **Desktop popups for greetings and reactions** are off by default. Turn them
+  on in Settings or allow just incoming calls. Browser permission is shared
+  with call alerts. Turning reactions off keeps the in-office feedback and
+  leaves call alerts alone. A saved Off applies across open tabs for this
+  site in the same browser profile. A saved On applies to new tabs and
+  reloads. In a tab that was already off, turn it on explicitly. If the
+  browser blocks saving, the choice lasts only in this tab until reload.
+- **My desk.** Open your status menu and choose **My desk** for a personal
+  illustration. **Arrange desk** lets you mix landscape and portrait monitors,
+  with up to three displays including one laptop. Change the lighting to keep
+  your setup or choose a preset to replace it. **Return to office** keeps your
+  choices and undo history until the office session ends. A fresh welcome starts
+  with Morning. This view works without an assigned desk and leaves the map alone.
 - **Profiles.** Choose ⓘ on a Team row for a live profile. It follows the person's
   current room and closes when they leave the visible roster. Double-click your own
   avatar or use the status menu to edit your display name, department and color
@@ -120,14 +148,30 @@ Everything below is **built and working today** in the zero-config dev experienc
   room. This is a view of connected people, not an organization directory.
 - **Meeting rooms.** Pick a room by floor or use approximate seat capacity to
   select one automatically. Rooms are shared. An office without meeting rooms
-  supports calendar-only meetings. At the scheduled time, invitees see a toast
-  and a **Join Meeting** button. Only clicking Join seats you. **Open Meet** opens
-  the video link when available.
+  supports calendar-only meetings. At the scheduled time, invitees see the
+  meeting card. **Join** seats you in the office room if one is available.
+  **Open Meet** opens the video link when available.
+  After dismissing the banner, open **Team → Meetings → Show invitation**
+  to bring the current actions back. You still choose whether to join or
+  open the link. A replacement invitation or room change shows a fresh banner.
+- **Meeting details.** An organizer's title, time or video-link edits appear
+  on the current card after a calendar refresh. Removing the link removes
+  both ways to open it. A display update keeps your seat and dismissal.
+  This requires a client and server that support live card updates.
+  **On your calendar** identifies a personal calendar event. An office
+  meeting can show **Everyone** or the number of distinct office accounts
+  selected, including the organizer when added. The row is omitted for an
+  unknown audience. No count indicates attendance or confirmed delivery.
 - **Delivery.** Office-wide meetings include people who join later. When Google
   Calendar is connected, external guest invitations for this choice use known
   addresses of online colleagues. The result reports the calendar outcome and
   any omitted guests. A created event does not confirm delivery. If a reply is
   lost, check the office and calendar before submitting again.
+- **Local meeting lifetime.** The server keeps its in-memory copy until the
+  first room tick or successful local scheduling write at or after the end time.
+  Rooms normally tick every three seconds, including when empty. With no running
+  room, cleanup waits for the next write or room tick. Calendar lookups never
+  delete meetings. Restarting clears local copies. External events are unaffected.
 - **Google Calendar integration.** Connect your calendar from the HUD; real meetings
   drive your status to `IN_MEETING` (source `CALENDAR`) and surface a Join link.
   Optional title-privacy mode shows "Busy" instead of event names.
@@ -137,10 +181,25 @@ Everything below is **built and working today** in the zero-config dev experienc
 - **8-Ball Pool**, **Ping-Pong**, **Tic-Tac-Toe**, **Connect Four** — walk up to a
   starter station in the Lounge and press **E** to play. Pool offers **vs AI**
   ("Pool Bot") or **group** (two people). Only players receive pool shots. A full
-  table shows a notice. Taking a seat sets
-  manual Focus. Games never move your avatar or check you in for attendance.
+  table shows a notice. Games keep the status you chose. An accepted join,
+  mode change, move, rematch or leave counts as activity for you alone.
+  Waiting, bot turns and other players' actions never reset your Away timer.
+  Games never move your avatar or check you in for attendance.
   See [table location and access rules](docs/office-interactions.md) before
   changing the layout.
+- **Ball in hand** — after a scratch, drag the white ball onto a clear spot.
+  If the ball is still on the table after a foul, keep its position or choose
+  **Reposition**. Choose **Keep position** to return to the last legal spot
+  before placing a new one. Pull back from the cue ball and release to shoot.
+  An invalid placement or interrupted drag leaves your turn open for another try.
+- **Pocket Puzzle Book** offers six untimed, solo picture puzzles. Step into
+  a Lounge away from a game prompt and choose **Puzzle book · Solo, local**.
+  The numbers give the lengths of filled runs in each row and column. Leave
+  at least one empty square between runs. Tap a square or use the arrow keys
+  and **Space** or **Enter**. Only the filled squares count toward a solution.
+  You can switch pages or close and reopen the book during the same visit.
+  Leaving the area or yielding to a station, meeting or call clears the pages.
+  Edits stay on this device and do not reset your Away timer.
 
 ### Identity, attendance & ops
 
@@ -153,19 +212,26 @@ Everything below is **built and working today** in the zero-config dev experienc
   the same `AuthProvider` interface; JWT sessions with RBAC.
 - **Opt-in office floor detection.** Settings → Sync my floor shares an Office or
   Remote badge for this login. A network check or an explicitly paired Wi-Fi
-  helper can move you to a detected floor. Repeat readings leave a voluntary
+  helper can move you to a detected floor. When that floor is full, Settings
+  offers **Retry moving to detected floor**. Repeat readings leave a voluntary
   elevator trip alone. Turning sync off clears the badge without moving you.
 - **In-browser Map Studio.** [Edit a local copy of the office](docs/office-layout.md#working-in-map-studio),
   start a blank building, arrange floors, choose an entrance and connect levels
   with stairs or elevators. Move desks and layered furniture, inspect blocked
-  tiles and walk the preview. **Drafts** lets office managers save and reopen a
-  plan, make a separate copy or restore a published version for editing.
+  tiles and walk the preview. In **Drafts**, choose **Inspect draft** to view
+  a saved plan floor by floor while keeping the current edits and undo history.
+  Managers can save and reopen a plan, make a separate copy or restore a
+  published version for editing.
   [Check the storage mode](docs/layout-storage.md) and export temporary work
   before a restart. Drafts and previews leave the live office unchanged.
 - **Admin console.** The **Admin** button opens a dialog for administrators and local development to create events,
   schedule meetings, send broadcasts, and view the live roster.
-- **Auto-reconnect.** If the server restarts, the client shows a "Reconnecting…"
-  banner and re-joins automatically with your identity — no refresh needed.
+- **Connection recovery.** After an unexpected drop the office tries to
+  reconnect with the same identity. If a join takes 20 seconds, you can keep
+  waiting for that attempt or choose **Reload page**. The office won't start a
+  second join while the first is pending. Copy any unsent chat and download
+  unsaved map edits before reloading. Waiting keeps local work in the tab.
+  After you reconnect, press Enter to send your draft.
 
 ---
 
@@ -182,7 +248,7 @@ office keeps working. Copy `.env.example` to `.env` and uncomment only what you 
 | Variable | Default | Purpose |
 |---|---|---|
 | `PORT` | `2567` | Server port (REST + Colyseus ws). |
-| `AWAY_TIMEOUT_MS` | `90000` | Idle ms before a session auto-flips to `AWAY`; any C2S message clears it. |
+| `AWAY_TIMEOUT_MS` | `90000` | Milliseconds of inactivity before automatic `AWAY`. Only actions credited to that session reset the timer. |
 | `LOG_LEVEL` | `info` | Log verbosity: `debug` / `info` / `warn` / `error` (operational events only). |
 | `NPC_COUNT` | `8` | Ambient NPC cap per floor (`0` to disable, max 16). The current roster has eight characters. Only spare desks are used, keeping the entrance and the first two seats per department free for people. |
 | `NPC_SEED` | `42` | PRNG seed for deterministic NPC behavior. |
@@ -228,8 +294,23 @@ the current sign-in options. A rejected session returns to sign-in. **Log out**
 closes the office connection immediately after any unsaved Studio edits are
 confirmed. A signed-in profile keeps only the avatar preference on this device.
 The browser cannot confirm that a remote greytHR session ended. Remote cleanup is
-best effort and the external session may still be valid. No attendance action is
-triggered by sign-in, retry or logout.
+best effort and the external session may still be valid. Only a linked HR
+identity in an office offering HR sign-in (or a legacy server with unknown
+capability) attempts that optional cleanup. No attendance action is triggered by
+sign-in, retry or logout.
+
+Each new office WELCOME reports independent **route availability** for
+greytHR sign-in, attendance, and Google Calendar. Disabled integrations do not
+mount controls, bind their events, issue startup requests, or schedule polling.
+Availability never proves a member is connected or authorized. Enabled services
+still perform live status checks using the exact current room session. An older
+server omitting a capability can receive one discovery request. Only its exact
+JSON route-not-found response retires that service for the session.
+Unknown-session, transport and rate-limit failures remain retryable. A new
+WELCOME reevaluates the flags and destroys old views and pending reads, so
+the previous account cannot update the replacement widgets. Disconnecting
+Calendar or recording attendance requires an explicit user action. The client
+never automatically repeats an uncertain write.
 
 ### Assign office administrators
 
@@ -252,8 +333,23 @@ Changing a grant affects the next sign-in. Existing signed roles remain valid un
 
 ### Voice and video calls
 
-Start a call from a colleague's profile. A ringing invitation waits for an
-explicit answer. You can leave while the browser is asking for permissions.
+Start a voice or video call from a colleague's profile. **Add to call** sends
+an invitation to your existing conversation, keeping the same media type.
+Each invitation shows the caller and current participants. If someone joins
+or leaves, check the updated audience before answering. Invitations last one
+minute and disappear when their sponsor leaves. Up to four can ring at once.
+
+While busy, **Stay in current call** declines just that invitation. **Switch
+to voice** or **Switch to video** leaves your current call and moves only you.
+A switch from voice keeps the camera off. Leave your current call before
+using a meeting room's Start or Join controls. Check **in call** before
+joining. People listed under **here** are standing in the room, while
+participants may have walked elsewhere. Group merging is unavailable.
+
+If the office cannot restore invitations when you return to a tab, choose
+**Check invitations**. This refreshes the list without answering a call.
+
+You can leave while the browser is asking for permissions.
 A late grant is released and does not reopen a closed call. If you start with
 the camera off, you can turn it on later. Mute and camera preferences stay
 in this browser. Hang up to release the devices. Browser capture requires
@@ -265,8 +361,10 @@ HTTPS or localhost and device permissions.
 | `LIVEKIT_URL`, `LIVEKIT_API_KEY` and `LIVEKIT_API_SECRET` set | The managed call path uses the configured service. Use a `wss://` URL without credentials, query or fragment. Plain WebSocket is for loopback development only. Keep both key and secret on the server. |
 | Partial configuration, invalid URL or unavailable service | Call setup fails visibly. Office access continues. No automatic switch to direct media. |
 
-Deploy the client and server together and drain old calls. New clients and
-servers identify each participant's particular admission, even on rejoining
+Drain old calls, retire incompatible servers, then deploy the client and
+server together. Older clients must reload to use the new call controls. A
+new client disables calls on an older server. New clients and servers
+identify each participant's particular admission, even on rejoining
 the same call. A legacy unlabeled signal can establish current co-membership
 only. It cannot establish which earlier visit produced the signal. The
 ephemeral labels are ordering checks, never media credentials.
@@ -491,14 +589,211 @@ match its own wire notification. Use the separate provider-stub Calendar smoke
 for the integration path; ordinary smoke never treats an external ID or a
 same-title notification as proof of local creation.
 
+### Optional browser checks
+
+After `npm ci`, run these from the repository root. The first command downloads
+the two Playwright engines. Install just Chromium for the default run.
+
+```bash
+npx playwright install --only-shell chromium webkit
+npm run test:browser                     # Chromium
+npm run test:browser -- webkit           # WebKit
+npm run test:browser -- chromium webkit  # both
+```
+
+On every push to `nabh/improvements`, **browser-checks** runs Chromium and
+WebKit on the resulting commit and tree. A push containing several commits
+tests its tip. Each push pays the queue, installation and execution cost of
+an additional Ubuntu job. The browser job has a 15-minute execution limit.
+Other branch pushes skip it.
+
+For pre-merge evidence include `<!-- pixeloffice-browser-checks -->` in the
+description of a same-repository PR into `nabh/improvements`. GitHub Actions
+matches the marker anywhere in the description and ignores letter case.
+Include it when opening the PR, or before a source update or reopening.
+Editing the description or attaching images alone does not start a run.
+
+Open the workflow run and check the **browser-checks** summary. Compare the
+tested commit and tree with the PR candidate or resulting push. The logs
+show install and execution times, engine versions and named viewport cases.
+Look for both `SUMMARY PASS chromium` and `SUMMARY PASS webkit`. A cancelled,
+skipped or incomplete job supplies no passing browser evidence. Keep screenshots
+and independent behavior review separate from this result.
+
+The runner builds a small in-memory Vite fixture and serves it on an ephemeral
+loopback port. It uses the compact office, Floor Manager, Tic-Tac-Toe, Pong
+and Pool controls with synthetic data.
+Hold Enter through Add floor and New office, then release and press again.
+Only the new press should propose a change. The fixture discards all proposals.
+The call layout check uses inert panels. It measures the invitation scrollport
+and dock in the same frame as each size or position change, with ordinary
+motion and both reduced-motion settings. It never places or answers a call.
+The furniture checks cover all 23 shelf cards at ordinary and increased
+text spacing. **Furniture layers** opens an isolated working plan on
+desktop and phone. It selects one of two identical rugs, checks a rejected
+overlap, then moves, undoes and deletes a rug. The picker and **Layers here**
+must agree after each edit. A local fixture supplies one synthetic plan.
+No draft is saved or published.
+The Tic-Tac-Toe check moves focus to the last square in short landscape and tests
+all nine squares, the focus ring, Leave, scores and turn together.
+The Pong check resizes one open game through nine viewports down to 320 × 240
+and back to desktop. It checks the full court, scores, keyboard focus and Leave
+with identical long names, and verifies resizing sends no game input.
+The Pool check tabs to Reposition and tests both it and Keep position at nine
+points, including the bottom edge, with long names and a full late-game tray.
+It sends no game input.
+
+**Floor picture** opens Map Studio with a synthetic working plan on desktop
+and phone. It downloads real PNG and JSON files into a temporary browser
+context, checks the image dimensions and verifies that taking a picture
+preserves the editable plan, selection and history. Undo and Redo while a
+PNG is encoding must discard the late result. Closing the context removes
+the test downloads. The fixture never saves or publishes a draft.
+
+The reaction popup check opens Settings in two tabs in the same disposable
+browser context. It checks saved Off, a deliberate On in an existing tab
+and clearing site storage. Each simulated wave still produces one bubble
+and one in-office message. A fake notification interface counts attempts.
+No browser permission or desktop notification is requested from the OS.
+The Office symbols check exercises the same four reaction buttons at
+1920×1080 and 390×844. It checks their names, keyboard and pointer
+activation, artwork and forced colors. The client type check also covers
+the TypeScript browser fixtures.
+
+The one-to-one video check uses synthetic tiles without media. It checks
+the **You** caption beside a long remote name through short picture strips,
+hover, fallback, hiding and restoring the preview. When a line cannot fit,
+the same caption can move beside the title. If the title also needs that
+space, the caption stays in the picture and may be clipped. Changing text
+spacing tests both transitions while the dock stays the same size.
+
+**Playback retry** checks two independent players, one hidden for voice
+and one visible for video. Chromium uses generated silence and a blank
+canvas. The check requires a native autoplay refusal followed by advancing
+playback after Enter or a double click. WebKit uses controlled play promises.
+Both check that focus returns to the dock or stays on Mute when moved there.
+The fixture never connects to a call or requests a microphone or camera.
+
+The call layout check uses inert buttons and the real positioning code. It checks
+the Leave outline, all three buttons and a separate drag on the resize
+handle. It does not create a call or request a device.
+The pending invitation check enlarges the type inside a fixed video dock.
+It checks the full list, the count, the shorter “2 ringing” label and the
+Names button when even one line would clip. It opens and scrolls the list,
+then verifies that more space restores the names and removes the scroll stop.
+
+The compact check dismisses the walking warning and holds a press on Chat
+while a long invitation arrives. It checks that Chat, Map, the eye and Settings
+stay in place as the invitation changes, then tabs both ways through 16
+controls with a short invitation open. It expands and collapses Map, checking
+the full picture for other controls, room for a complete Chat row, the focus
+gap beside the launchers and the unsent selection. It never joins a meeting
+or opens an external link.
+
+The paused chat check keeps the original field in the shared HUD row while
+the other controls disappear. It checks the ordinary and delayed notices,
+cancelled reload, a local copy request, explicit send after recovery and
+private drafts. These callbacks are inert. The check starts no network
+connection and writes no file.
+
+The status check resizes the toolbar across the word-wrap boundaries,
+including larger text and a change during a press. In a narrow toolbar
+the status can wrap between whole words. The network badge has its own
+space below the status. Team moves to another line when the controls
+no longer fit side by side. If that line leaves too little room for Map
+or the Chat field, scroll to the top of the actions to find Team. Floor,
+status, the eye and Settings stay fixed. Changing status never changes
+the floor.
+
+When the rows still cannot fit, scroll the invitation, Map, launchers and
+Chat together. The small chevron shows where to scroll. The eye and Settings
+stay at the top. Use the Map header to collapse the picture. The ordinary
+layout returns as soon as there is room. A window shorter than one control
+plus the top bar cannot show a complete target. Increase the window height
+or close the on-screen keyboard in that case.
+
+The short-window checks cover the two scroll endpoints, Tab in both
+directions, Settings and Tools, draft selection and a press on Chat during
+invitation arrival, replacement and expiry. They also verify that a passive
+refit keeps the scroll position and a taller viewport restores the ordinary
+layout. A separate phone check holds Join across an invitation change with
+inert callbacks, then rotates the same office to landscape and back. It
+checks the unsent draft, selection and focus, visits all 15 controls in
+both directions and opens and closes Map. No meeting or chat action should
+reach a callback. **Meeting refresh** also checks a private title and link
+edit while Join has focus, a press across link replacement, stale updates,
+link removal and dismissal on desktop and phone.
+
+In a tight office, the walking notice keeps its full explanation wherever
+it fits. A shorter line can use the gap between the invitation and Chat.
+The existing Chat and reactions panel can scroll to make room, provided a
+whole control still fits with its outline. On very short screens the centered
+warning can still cover controls. Use **Dismiss warning** to see them.
+Dismissing the warning leaves walking paused. The eye button hides the HUD.
+
+The compact check also covers the three warning presentations, the Chat
+scroll position and Tools after a resize. The Directory Refresh check uses the
+Admin Users table and the meeting recipient picker with local test data.
+It checks keyboard focus during a read, failure, retry and deliberate
+Tab navigation on a laptop and phone. It sends no invitation.
+
+Each result names the engine, viewport and control. A missing engine or resource,
+page error or failed check exits nonzero. The browser job runs on integration
+pushes and marked same-repository PRs as described above. A local install,
+`npm test` and the app build skip browser checks. The runner needs no office
+server or account and saves no screenshots. Use original captures for visual
+review. Browser viewport tests do not establish physical touch behavior.
+
+#### Reviewing an office screenshot on Windows
+
+The optional checks above do not render the full office map.
+In [one headless Chromium run](https://github.com/aryantuntune/pixeloffice/issues/403#issuecomment-8149785829),
+expanding **Pair a Wi-Fi helper** in Settings left transparent pixels in the PNG
+where the map should be opaque. The same view looked intact in another Chrome
+version and with Canvas 2D. The cause and the effect in an interactive browser
+remain unconfirmed.
+
+If a capture shows a blank patch, keep the original PNG. In a disposable local
+office with synthetic data, compare the same scene in a second browser or
+renderer. Include the closed and expanded disclosure, both ends of the settings
+list and the view after dismissing it. Stop before requesting a pairing code.
+Record the browser channel and version, renderer, viewport, device scale and
+the menu’s visible and scrollable heights.
+
+Check the patch in the original file. A transparent pixel can look black against
+a dark background. Report partial and zero alpha separately from opaque black,
+and say when the PNG has no alpha channel. Attach the failure alongside the
+matched control. Verify the live view independently before proposing a change
+to the renderer or layout.
+
 ### Optional PostgreSQL repository tests
 
-The normal test run uses an in-memory repository and a recording database
-boundary. It needs no database. The separate `postgres-contract` CI job
-provisions an isolated PostgreSQL service and least-privileged roles (including
-a CREATE-denied role), runs each real repository/maintenance/layout/authority
-suite, and fails if an expected live test was skipped. It uses no application
-credentials or existing database; the hosted runner disposes of its service. To exercise the real PostgreSQL repository,
+The default `npm test` still runs without any database. CI runs its type,
+server and client commands separately to keep Vitest's normal output and
+collect structured results. In **build-test-smoke** the job summary lists the
+expected server skips by file. Each must match a reviewed PostgreSQL test,
+including each separate suite name, the test title and the number of occurrences.
+Every client case must run. Unexpected skips, unfinished tests and invalid
+reports fail the job. Vitest counts files and nested suites. CI checks the
+reported totals and requires at least one suite per file. The JSON report
+does not expose the full suite tree to verify an exact upper bound.
+
+The separate **postgres-contract** job provisions a disposable PostgreSQL
+service and least-privileged roles, including a CREATE-denied role. It checks
+the corresponding live tests with zero skips, using no existing database.
+The user repository's single placeholder expands to the real contract in this
+job. Some suites also run the same memory tests in both jobs, so adding the two
+pass counts would double-count tests. Open the linked workflow to check each
+job's own result and revision.
+
+When adding a conditional database test, update `scripts/postgres-cases.mjs`
+with the ordered `ancestorTitles` and separate `title` from the JSON report.
+Keep repeated titles and retain the live checks in
+`scripts/verify-postgres-ci.mjs`. Include any new suite in the workflow.
+Run `node --test scripts/ci-coverage.test.mjs scripts/verify-postgres-ci.test.mjs`
+to exercise the coverage checks and event selection locally.
+
+To exercise the real PostgreSQL repository,
 create a disposable database with a dedicated test role allowed to connect and
 create schemas and temporary tables. Keep that role separate from the service
 account and deny it write access to unrelated data.
@@ -685,3 +980,30 @@ These rules are the product, not a setting — they always hold:
   an explicit click. Attendance check-in/out is always your action, never automatic.
 - **Integrations are optional.** The office keeps working if calendar, greytHR,
   Postgres, or Redis is down — every integration degrades gracefully.
+
+### Office roster and announcement scope
+
+One PixelOffice server process hosts a single office. Colyseus can create
+multiple live room instances when a room reaches its 120-connection limit;
+this is not a tenant directory or cross-process federation. The administrator's
+`GET /api/users` uses all currently welcomed sessions, counts multiple tabs
+as separate connections, and keeps simulated NPCs distinguishable. If any
+still-live room cannot supply a snapshot of the active layout revision, the
+endpoint returns 503 instead of presenting an incomplete office as complete.
+Online Google invitation candidates use the same complete snapshot and
+deduplicate human account IDs; explicitly selected participants remain explicit.
+An incomplete snapshot prevents an external whole-office invitation request;
+the in-office meeting can still be created. The private Calendar connection
+resolver retains its existing newest-room scope until its acting-account
+authorization is repaired separately (#120); authenticated HR keeps its JWT
+subject cross-check and resolves an unambiguous live human. Room/floor-local
+movements, chats, games, and meeting interactions remain scoped as before.
+
+An explicit `POST /api/broadcast` attempts one local announcement enqueue per
+welcomed human across those rooms. HTTP 202 with `{ "ok": true, "partial": true }`
+means at least one local send accepted, with known or uncertain failures among
+other recipients. A 202 without failures is still **not** a delivery
+acknowledgement; if none can be confirmed accepted, the API returns 503. Do
+not automatically resend after partial or ambiguous acceptance. The shutdown
+notice uses the same best-effort fan-out before draining the rooms. No player
+history or second mutable roster is stored in the directory.

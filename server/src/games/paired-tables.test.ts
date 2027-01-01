@@ -1,16 +1,17 @@
 import { describe, expect, it } from "vitest";
-import { PONG_WIN_SCORE, type ActiveGame, type GamePlayer, type PongState } from "@pixeloffice/shared";
+import { PONG_COURT_H, PONG_COURT_W, PONG_WIN_SCORE, type ActiveGame, type GamePlayer, type PongState } from "@pixeloffice/shared";
 import { OfficeTableGames, type PairedStation, type PairedTables } from "./paired-tables";
 
 const service = new OfficeTableGames();
+const at = (elapsedMs: number, wallMs = elapsedMs) => ({ elapsedMs, wallMs });
 const player = (sessionId: string): GamePlayer => ({ sessionId, name: sessionId, avatarId: "ruby" });
 const pong: PairedStation = { id: "east", type: "ping-pong" };
 const tic: PairedStation = { id: "west", type: "tic-tac-toe" };
 const four: PairedStation = { id: "south", type: "connect-four" };
 
 function start(tables: PairedTables, station: PairedStation, first = "a", second = "b", now = 1000) {
-  tables.join(station, player(first), now);
-  return tables.join(station, player(second), now)!.game;
+  tables.join(station, player(first), at(now));
+  return tables.join(station, player(second), at(now))!.game;
 }
 function play(tables: PairedTables, game: ActiveGame, moves: number[]) {
   for (const [i, cell] of moves.entries()) {
@@ -25,13 +26,13 @@ describe("two-player table lifecycle", () => {
     const t = service.create();
     expect(service.starter("__proto__")).toBeUndefined();
     expect(service.starter("lounge:ping-pong")).toEqual({ id: "lounge:ping-pong", type: "ping-pong" });
-    expect(t.join(pong, player("AI"), 0)).toBeNull();
+    expect(t.join(pong, player("AI"), at(0))).toBeNull();
     expect([...t.occupied()]).toEqual([]);
     expect(t.tick(500)).toEqual([]);
-    const waiting = t.join(pong, player("a"), 0)!;
-    expect(t.join(pong, player("a"), 0)).toBeNull();
-    expect(t.join(tic, player("a"), 0)).toBeNull();
-    expect(t.join({ ...tic, id: pong.id }, player("b"), 0)).toBeNull();
+    const waiting = t.join(pong, player("a"), at(0))!;
+    expect(t.join(pong, player("a"), at(0))).toBeNull();
+    expect(t.join(tic, player("a"), at(0))).toBeNull();
+    expect(t.join({ ...tic, id: pong.id }, player("b"), at(0))).toBeNull();
     expect(t.leave("a", tic.id)).toBeNull();
     expect(t.leave("b", pong.id)).toBeNull();
     expect(waiting.game.status).toBe("waiting");
@@ -46,7 +47,7 @@ describe("two-player table lifecycle", () => {
       const game = start(t, station);
       const turnId = game.turnId;
       const other = leaving === "a" ? "b" : "a";
-      expect(t.join(station, player("c"), 2000)).toBeNull();
+      expect(t.join(station, player("c"), at(2000))).toBeNull();
       game.score1 = 4;
       game.score2 = 3;
       const transition = t.leave(leaving, station.id)!;
@@ -56,11 +57,11 @@ describe("two-player table lifecycle", () => {
       expect(t.seat(leaving)).toBeUndefined();
       expect(t.playingPong()).toBe(false);
       expect(t.leave(leaving, station.id)).toBeNull();
-      const next = t.join(station, player("c"), 2200)!;
+      const next = t.join(station, player("c"), at(2200))!;
       expect(next.game).toMatchObject({ player1: player(other), player2: player("c"), status: "playing" });
       expect(next.game.turnId).not.toBe(turnId);
       expect(t.input(other, { gameId: station.id, input: { dir: "up", cellIndex: 1, colIndex: 1 }, turnId })).toBeNull();
-      expect(t.join(station, player("c"), 2210)).toBeNull();
+      expect(t.join(station, player("c"), at(2210))).toBeNull();
       t.leave("c", station.id);
       t.leave(other, station.id);
       expect([...t.occupied()]).toEqual([]);
@@ -140,6 +141,87 @@ describe("board outcomes", () => {
 });
 
 describe("court simulation", () => {
+  it("holds only the opening ball at center while both players can position their paddles", () => {
+    const t = service.create();
+    const game = start(t, pong);
+    const state = () => game.state as PongState;
+    const center = { ballX: PONG_COURT_W / 2, ballY: PONG_COURT_H / 2 };
+    expect(game).toMatchObject({ status: "playing", score1: 0, score2: 0, state: { ...center, serveIn: 1500 } });
+    const opening = state();
+    expect(opening.ballVelX).toBeGreaterThan(0);
+    const input = (who: string, dir: string) => t.input(who, { gameId: game.id, turnId: game.turnId, input: { dir } });
+    expect(input("a", "up")).toEqual({});
+    expect(input("b", "down")).toEqual({});
+
+    // Stop just before the boundary using ordinary 16 ms patches.
+    for (let ms = 16; ms <= 1488; ms += 16) {
+      if (!t.tick(1000 + ms).length) continue;
+      expect(state()).toMatchObject({ ...center, serveIn: 1500 - ms });
+      expect(game.score1 + game.score2).toBe(0);
+      if (ms === 32) {
+        expect(state().paddle1Y).toBeLessThan(opening.paddle1Y);
+        expect(state().paddle2Y).toBeGreaterThan(opening.paddle2Y);
+        expect(input("a", "stop")).toEqual({});
+        expect(input("b", "stop")).toEqual({});
+      }
+    }
+    t.tick(2504);
+    expect(state()).toMatchObject({ ...center, serveIn: 0 });
+    t.tick(2536);
+    expect(state().ballX).toBeGreaterThan(center.ballX);
+    expect(state().ballVelX).toBe(opening.ballVelX);
+    expect(state().ballVelY).toBe(opening.ballVelY);
+    for (let ms = 2552; ms < 30000 && !game.score1 && !game.score2; ms += 16) t.tick(ms);
+    expect(game.score1 + game.score2).toBe(1);
+    expect(state()).toMatchObject({ ...center, serveIn: 700 });
+    expect(Math.sign(state().ballVelX!)).toBe(game.score1 ? 1 : -1);
+  });
+
+  it("gives a replacement pair its own full opening without resetting a neighboring court", () => {
+    const t = service.create();
+    const first = start(t, pong);
+    const neighbor = start(t, { ...pong, id: "second" }, "c", "d");
+    const turnId = first.turnId;
+    expect(t.input("a", { gameId: pong.id, turnId, input: { dir: "down" } })).toEqual({});
+    for (let ms = 16; ms <= 960; ms += 16) t.tick(1000 + ms);
+    expect(first.state).toMatchObject({ serveIn: 540 });
+    t.leave("b", pong.id);
+    expect(first.state).toBeNull();
+    const next = t.join(pong, player("e"), at(1960))!.game;
+    expect(next.turnId).not.toBe(turnId);
+    expect(t.input("a", { gameId: pong.id, turnId, input: { dir: "up" } })).toBeNull();
+    expect(next.state).toMatchObject({ serveIn: 1500 });
+    const initial = next.state as PongState;
+    for (let ms = 16; ms <= 640; ms += 16) t.tick(1960 + ms);
+    expect(next.state).toEqual({ ...initial, serveIn: 860 });
+    expect(neighbor.state).toMatchObject({ serveIn: 0 });
+    expect((neighbor.state as PongState).ballX).toBeGreaterThan(PONG_COURT_W / 2);
+  });
+
+  it("seeds serves with wall time independently of elapsed origin, including replacement", () => {
+    const match = (origin: number, wallMs: number) => {
+      const t = service.create();
+      t.join(pong, player("a"), at(origin - 20, wallMs - 20));
+      const game = t.join(pong, player("b"), at(origin, wallMs))!.game;
+      const first = structuredClone(game.state);
+      t.input("a", { gameId: game.id, input: { dir: "up" } });
+      const states = [first];
+      for (let frame = 1; frame <= 200; frame++) {
+        if (t.tick(origin + 16 * frame).length) states.push(structuredClone(game.state));
+      }
+      t.leave("b", pong.id);
+      const next = t.join(pong, player("c"), at(origin + 5000, wallMs))!.game;
+      expect(next.state).toEqual(first);
+      expect(t.tick(origin + 5016)).toEqual([]);
+      expect(t.tick(origin + 5032)).toHaveLength(1);
+      expect((next.state as PongState).paddle1Y).toBe((first as PongState).paddle1Y);
+      return states;
+    };
+    const reference = match(0, 12345);
+    expect(match(91_001.5, 12345)).toEqual(reference);
+    expect(match(0, 54321)[0]).not.toEqual(reference[0]);
+  });
+
   it("bounds delays and gives each court independent inputs, frame cadence and serve stream", () => {
     const t = service.create();
     const solo = service.create();
@@ -167,7 +249,7 @@ describe("court simulation", () => {
     expect(a).toEqual(reference);
     t.leave("d", b.id);
     expect(t.playingPong()).toBe(true);
-    const game = t.join({ ...pong, id: b.id }, player("e"), 7800)!.game;
+    const game = t.join({ ...pong, id: b.id }, player("e"), at(7800))!.game;
     const initial = game.state as PongState;
     t.tick(7900);
     expect((game.state as PongState).paddle2Y).toBe(initial.paddle2Y);
@@ -215,7 +297,7 @@ describe("court simulation", () => {
     expect(t.seat("a")).toBe(game.id);
     expect(t.seat("b")).toBe(game.id);
     t.leave("a", game.id);
-    const next = t.join(pong, player("new"), 70000)!.game;
+    const next = t.join(pong, player("new"), at(70000))!.game;
     expect(next).toMatchObject({ status: "playing", score1: 0, score2: 0, winnerSessionId: null });
     expect(t.playingPong()).toBe(true);
   });

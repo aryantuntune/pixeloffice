@@ -36,6 +36,59 @@ function setup() {
 }
 
 describe("Studio draft sessions", () => {
+  it.each(["draft", "live"])("keeps a previous office %s local until a checked replacement", async kind => {
+    const { store } = setup();
+    let owner = storeId;
+    const session = new DraftSession({ ...store, owns: id => id === owner });
+    const active = { ...initial, ...publication, storageMode: "memory" as const };
+    if (kind === "live") session.live(active);
+    else await session.open(id, storeId);
+    const prior = session.source!;
+    expect(session.retained).toBe(false);
+    owner = otherStore;
+    expect(session.retained).toBe(true);
+    prior.doc.apply({ ...prior.doc.plan, name: "Keep my edits" });
+    const copy = prior.doc.export();
+    expect(() => session.save(storeId)).toThrow(/previous office/i);
+    expect(() => session.save(otherStore, { name: "Copy", id: "copy" })).toThrow(/previous office/i);
+    expect(() => session.restore(publication, storeId)).toThrow(/previous office/i);
+    expect(store.restore).not.toHaveBeenCalled();
+    expect(store.save).not.toHaveBeenCalled();
+
+    store.active.mockRejectedValueOnce(new Error("Unavailable")).mockResolvedValueOnce(active);
+    await expect(session.reopen()).rejects.toThrow("Unavailable");
+    await expect(session.reopen()).rejects.toThrow(/office/i);
+    expect(session.source).toBe(prior);
+    expect(session.source!.doc.export()).toEqual(copy);
+    expect(prior.doc.dirty).toBe(true);
+
+    const next = { ...active, storeId: otherStore };
+    const stale = pending<typeof next>();
+    store.active.mockReturnValueOnce(stale.promise);
+    const closed = session.reopen();
+    session.cancel();
+    stale.release(next);
+    expect(await closed).toBeNull();
+    expect(session.source).toBe(prior);
+
+    const inflight = pending<typeof next>();
+    store.active.mockReturnValueOnce(inflight.promise);
+    const loading = session.reopen();
+    prior.doc.apply({ ...prior.doc.plan, name: "Even newer" });
+    inflight.release(next);
+    await expect(loading).rejects.toThrow(/changed/i);
+    expect(session.source).toBe(prior);
+    expect(prior.doc.export()).toContain("Even newer");
+
+    store.active.mockResolvedValueOnce(next);
+    await expect(session.reopen()).resolves.toMatch(/opened/i);
+    expect(session.source).toMatchObject({ origin: "live", activeRevision: 7, base: { storeId: otherStore } });
+    expect(session.source!.doc.dirty).toBe(false);
+    expect(session.retained).toBe(false);
+    expect(store.save).not.toHaveBeenCalled();
+  });
+
+
   it("advances only the exact submitted snapshot and retains newer edits and undo", async () => {
     const { session, store } = setup();
     const response = pending<StudioDraft>();

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { computeAccessibleName } from "dom-accessibility-api";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { ActiveGame, ConnectFourState, TicTacToeState } from "@pixeloffice/shared";
+import type { ActiveGame, ConnectFourState, PoolState, TicTacToeState } from "@pixeloffice/shared";
 import { mountGameOverlay, type GameOverlayHandle } from "./games";
 import { BOARD_RETRY_MS } from "./board-games";
 import type { HudCallbacks } from "./hud";
@@ -62,7 +62,698 @@ function fixture(self = "alice") {
   return { origin, outside, input, leave, overlay, dialog, cells, status, header };
 }
 
+describe("Pong keyboard ownership", () => {
+  function court() {
+    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
+    vi.stubGlobal("requestAnimationFrame", vi.fn(() => 1));
+    vi.stubGlobal("cancelAnimationFrame", vi.fn());
+    const f = fixture();
+    const game: ActiveGame = { id: "pong", type: "ping-pong", player1: alice, player2: bob,
+      score1: 0, score2: 0, winnerSessionId: null, status: "playing", turnId: 2,
+      state: { ballX: 320, ballY: 200, paddle1Y: 160, paddle2Y: 160 } };
+    const render = (changes: Partial<ActiveGame> = {}) => f.overlay.render({ ...game, ...changes });
+    const key = (kind: string, key: string, extra: KeyboardEventInit = {}) =>
+      document.activeElement!.dispatchEvent(new KeyboardEvent(kind, { bubbles: true, cancelable: true, key, ...extra }));
+    return { ...f, render,
+      down: (k: string, extra?: KeyboardEventInit) => key("keydown", k, extra),
+      up: (k: string, extra?: KeyboardEventInit) => key("keyup", k, extra),
+      directions: () => f.input.mock.calls.map(([_, command]) => command.dir),
+    };
+  }
+
+  it("requires a new press across waiting, a new game, a new opponent or a seat swap", () => {
+    const f = court();
+    f.render({ turnId: 1, status: "waiting", player2: null, state: null });
+    f.down("ArrowUp");
+    f.render();
+    f.down("ArrowUp", { repeat: true });
+    f.up("ArrowUp");
+    expect(f.input).not.toHaveBeenCalled();
+    for (const state of [{}, { turnId: 3 }, { turnId: 3, id: "other" },
+      { turnId: 3, id: "other", player2: { ...bob, sessionId: "next" } },
+      { turnId: 3, id: "other", player1: bob, player2: alice }]) {
+      f.render(state);
+      const count = f.input.mock.calls.length;
+      f.down("w", { repeat: true });
+      f.up("w");
+      expect(f.input).toHaveBeenCalledTimes(count);
+      f.down("w");
+      expect(f.input).toHaveBeenCalledTimes(count + 1);
+      expect(f.input).toHaveBeenLastCalledWith(state.id ?? "pong", { dir: "up" }, state.turnId ?? 2);
+      f.render(state);
+      f.down("w", { repeat: true });
+      expect(f.input).toHaveBeenCalledTimes(count + 1);
+    }
+    expect(f.directions()).toEqual(Array(5).fill("up"));
+  });
+
+  it("keeps legacy turn-less pairs playable, with no stop leaking into a replacement pair", () => {
+    const f = court();
+    f.render({ turnId: undefined });
+    expect(f.down("ArrowUp")).toBe(false);
+    expect(f.input).toHaveBeenLastCalledWith("pong", { dir: "up" }, undefined);
+    f.render();
+    window.dispatchEvent(new Event("blur"));
+    f.up("ArrowUp");
+    f.render({ player1: bob, player2: null });
+    f.down("s");
+    f.render({ player2: null });
+    f.down("s");
+    f.render();
+    f.down("s", { repeat: true });
+    f.up("s");
+    expect(f.directions()).toEqual(["up"]);
+    f.down("s");
+    f.up("s");
+    expect(f.input).toHaveBeenLastCalledWith("pong", { dir: "stop" }, 2);
+  });
+
+  it("keeps input local to the focused court and ignores an interrupted key after returning", () => {
+    const f = court();
+    f.render();
+    const focus = vi.spyOn(document, "hasFocus").mockReturnValue(false);
+    f.down("s");
+    focus.mockReturnValue(true);
+    f.dialog.setAttribute("inert", "");
+    f.down("s");
+    f.dialog.removeAttribute("inert");
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "w" }));
+    expect(f.input).not.toHaveBeenCalled();
+    f.down("w", { code: "KeyW" });
+    const editor = document.createElement("textarea");
+    f.dialog.append(editor);
+    editor.focus();
+    f.down("w", { code: "KeyW" });
+    f.header().focus();
+    f.down("w", { code: "KeyW", repeat: true });
+    f.up("w", { code: "KeyW" });
+    expect(f.directions()).toEqual(["up", "stop"]);
+    f.down("s", { code: "KeyS" });
+    f.up("Process", { code: "KeyS", isComposing: true });
+    expect(f.directions()).toEqual(["up", "stop", "down", "stop"]);
+  });
+
+  it("keeps aliases independent and gives the newest held direction precedence", () => {
+    const f = court();
+    f.render();
+    f.down("ArrowDown");
+    f.down("s", { code: "KeyS" });
+    f.up("ArrowDown");
+    expect(f.directions()).toEqual(["down"]);
+    f.down("w", { code: "KeyW" });
+    f.down("s", { repeat: true, code: "KeyS" });
+    f.up("W", { code: "KeyW", shiftKey: true });
+    expect(f.directions()).toEqual(["down", "up", "down"]);
+    f.up("S", { code: "KeyS", ctrlKey: true });
+    f.up("s", { code: "KeyS" });
+    expect(f.directions()).toEqual(["down", "up", "down", "stop"]);
+  });
+
+  it("releases once on blur or hide without resuming a held key", () => {
+    const f = court();
+    f.render();
+    const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(false);
+    f.down("ArrowUp");
+    window.dispatchEvent(new Event("blur"));
+    hidden.mockReturnValue(true);
+    document.dispatchEvent(new Event("visibilitychange"));
+    f.down("s");
+    hidden.mockReturnValue(false);
+    document.dispatchEvent(new Event("visibilitychange"));
+    window.dispatchEvent(new Event("focus"));
+    f.down("ArrowUp", { repeat: true });
+    f.up("ArrowUp");
+    expect(f.directions()).toEqual(["up", "stop"]);
+    f.down("ArrowDown");
+    hidden.mockReturnValue(true);
+    document.dispatchEvent(new Event("visibilitychange"));
+    window.dispatchEvent(new Event("blur"));
+    expect(f.directions()).toEqual(["up", "stop", "down", "stop"]);
+    expect(f.input).toHaveBeenLastCalledWith("pong", { dir: "stop" }, 2);
+  });
+
+  it("leaves shortcuts and typing alone and releases when focus exits the game", () => {
+    const f = court();
+    f.render();
+    for (const opts of [{ isComposing: true }, { ctrlKey: true }, { shiftKey: true }, { metaKey: true }, { altKey: true }]) {
+      expect(f.down("w", opts)).toBe(true);
+    }
+    f.dialog.hidden = true;
+    f.down("s");
+    f.dialog.hidden = false;
+    const editor = document.createElement("input");
+    f.dialog.append(editor);
+    editor.focus();
+    f.down("w");
+    f.outside.focus();
+    f.down("ArrowUp");
+    expect(f.input).not.toHaveBeenCalled();
+    f.header().focus();
+    f.down("w");
+    f.outside.focus();
+    f.down("ArrowDown");
+    f.up("w");
+    f.header().focus();
+    f.down("w", { repeat: true });
+    expect(f.directions()).toEqual(["up", "stop"]);
+    expect(f.leave).not.toHaveBeenCalled();
+  });
+
+  it("never forwards a stop to a departed, completed or destroyed seat", () => {
+    const f = court();
+    f.render();
+    f.down("s");
+    f.render({ status: "gameover", winnerSessionId: "bob" });
+    f.up("s");
+    f.render({ turnId: 3 });
+    f.down("ArrowUp");
+    f.render({ turnId: 4, player1: bob, player2: null, status: "waiting", state: null });
+    window.dispatchEvent(new Event("blur"));
+    f.up("ArrowUp");
+    f.render({ turnId: 5 });
+    f.down("s");
+    f.overlay.destroy();
+    window.dispatchEvent(new Event("blur"));
+    f.up("s");
+    f.down("w");
+    expect(f.directions()).toEqual(["down", "up", "down"]);
+  });
+});
+
+describe("pool canvas gestures", () => {
+  function setup(pocketed = true, ballInHand = true, replay = false) {
+    vi.useFakeTimers();
+    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
+    vi.stubGlobal("matchMedia", () => ({ matches: true }));
+    let frame: FrameRequestCallback;
+    vi.stubGlobal("requestAnimationFrame", (run: FrameRequestCallback) => { frame = run; return 1; });
+    vi.stubGlobal("cancelAnimationFrame", vi.fn());
+    const f = fixture();
+    const state: PoolState = {
+      balls: [
+        { id: 0, kind: "cue", x: 50, y: 50, vx: 0, vy: 0, pocketed },
+        { id: 1, kind: "solid", x: 140, y: 50, vx: 0, vy: 0, pocketed: false },
+      ],
+      currentTurn: "alice", assignedGroups: {}, lastEvent: null, animating: false, ballInHand,
+    };
+    if (replay) state.trajectory = [[{ id: 0, x: 41, y: 32, pocketed: false }], state.balls];
+    const game: ActiveGame = { ...tic(11, "alice"), id: "pool", type: "pool", state };
+    f.overlay.render(game);
+    const canvas = f.dialog.querySelector("canvas")!;
+    // Half-size CSS canvas, offset from the viewport origin.
+    canvas.getBoundingClientRect = () => new DOMRect(30, 60, 322, 172);
+    function pointer(type: string, x: number, y: number, pointerId = 1) {
+      canvas.dispatchEvent(Object.assign(new MouseEvent(type, {
+        clientX: 30 + 11 + 1.5 * x, clientY: 60 + 11 + 1.5 * y, bubbles: true,
+      }), { pointerId }));
+    }
+    canvas.setPointerCapture = vi.fn();
+    canvas.releasePointerCapture = vi.fn(id => pointer("lostpointercapture", 0, 0, id));
+    function drag(x: number, y: number, endX: number, endY: number) {
+      pointer("pointerdown", x, y);
+      pointer("pointermove", endX, endY);
+      pointer("pointerup", endX, endY);
+    }
+    return { ...f, game, state, canvas, pointer, drag, tick: (t: number) => frame(t) };
+  }
+
+  it("waits for replay, describes an invalid spot, then aims from the chosen ghost after implicit capture loss", () => {
+    const f = setup(true, true, true);
+    f.drag(20, 20, 64, 60);
+    expect(f.canvas.setPointerCapture).not.toHaveBeenCalled();
+    f.tick(10);
+    f.tick(60);
+    f.drag(50, 50, 140, 50);
+    expect(f.status().textContent).toMatch(/other ball/i);
+    f.drag(50, 50, 100, 4);
+    expect(f.status().textContent).toMatch(/pocket/i);
+    f.drag(50, 50, 202, 40);
+    expect(f.status().textContent).toMatch(/rail/i);
+    f.drag(50, 50, 64, 60);
+    expect(f.input).not.toHaveBeenCalled();
+    f.drag(64, 60, 48, 72);
+    expect(f.input.mock.calls).toEqual([["pool", {
+      angleRad: Math.atan2(-12, 16), power: 0.2, cueX: 64, cueY: 60,
+    }, 11]]);
+  });
+
+  it("offers the live cue after a foul and moves it only on explicit Reposition", () => {
+    const f = setup(false);
+    const button = Array.from(f.dialog.querySelectorAll("button")).find(b => b.textContent === "Reposition")!;
+    expect(button.hidden).toBe(false);
+    button.click();
+    f.drag(50, 50, 80, 40);
+    expect(f.input).not.toHaveBeenCalled();
+    f.drag(80, 40, 52, 40);
+    expect(f.input.mock.calls).toEqual([["pool", { angleRad: 0, power: .28, cueX: 80, cueY: 40 }, 11]]);
+    expect(f.state.balls[0]).toMatchObject({ x: 50, y: 50 });
+  });
+
+  it.each(["pointercancel", "lostpointercapture", "blur", "second finger", "leave", "destroy"])(
+    "never completes a canceled shot after %s", reason => {
+      const f = setup(false, false);
+      f.pointer("pointerdown", 50, 50);
+      f.pointer("pointermove", 30, 50);
+      if (reason === "blur") window.dispatchEvent(new Event("blur"));
+      else if (reason === "leave") f.header().click();
+      else if (reason === "destroy") f.overlay.destroy();
+      else if (reason === "second finger") {
+        f.pointer("pointerdown", 90, 60, 2);
+        f.pointer("pointerup", 110, 60, 2);
+      } else f.pointer(reason, 30, 50);
+      f.pointer("pointerup", 30, 50);
+      expect(f.input).not.toHaveBeenCalled();
+      if (reason === "leave") expect(f.leave).toHaveBeenCalledWith("pool");
+    },
+  );
+
+  it.each([
+    ["position", 60, 60, 322, 172],
+    ["scroll", 30, 40, 322, 172],
+    ["scale", 30, 60, 644, 344],
+  ] as const)("rejects a stationary release after a change in canvas %s", (_, left, top, width, height) => {
+    const f = setup(false);
+    const rect = f.canvas.getBoundingClientRect;
+    f.pointer("pointerdown", 50, 50);
+    f.canvas.getBoundingClientRect = () => new DOMRect(left, top, width, height);
+    f.pointer("pointerup", 50, 50);
+    expect(f.input).not.toHaveBeenCalled();
+    expect(f.canvas.releasePointerCapture).toHaveBeenCalledWith(1);
+    f.canvas.getBoundingClientRect = rect;
+    f.drag(50, 50, 30, 50);
+    expect(f.input.mock.calls).toEqual([["pool", { angleRad: 0, power: .2, cueX: 50, cueY: 50 }, 11]]);
+  });
+
+  it("retires a drag on a changed move even when the original bounds return before release", () => {
+    const f = setup();
+    f.drag(50, 50, 60, 50);
+    const rect = f.canvas.getBoundingClientRect;
+    f.pointer("pointerdown", 60, 50);
+    f.canvas.getBoundingClientRect = () => new DOMRect(40, 60, 322, 172);
+    f.pointer("pointermove", 45, 50);
+    f.canvas.getBoundingClientRect = rect;
+    f.pointer("pointerup", 40, 50);
+    expect(f.input).not.toHaveBeenCalled();
+    f.drag(60, 50, 40, 50);
+    expect(f.input.mock.calls).toEqual([["pool", { angleRad: 0, power: .2, cueX: 60, cueY: 50 }, 11]]);
+  });
+
+  it.each(["blur", "focusout", "hidden", "resize"])("retires placement and aim on %s", reason => {
+    const f = setup();
+    const button = f.dialog.querySelector<HTMLButtonElement>(".pool-reposition")!;
+    const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(false);
+    const interrupted = () => {
+      f.canvas.focus();
+      f.pointer("pointerdown", 50, 50);
+      f.pointer("pointermove", 80, 50);
+      if (reason === "blur") f.header().focus();
+      if (reason === "focusout") f.canvas.dispatchEvent(new FocusEvent("focusout"));
+      if (reason === "hidden") {
+        hidden.mockReturnValue(true);
+        document.dispatchEvent(new Event("visibilitychange"));
+        hidden.mockReturnValue(false);
+        document.dispatchEvent(new Event("visibilitychange"));
+      }
+      if (reason === "resize") window.dispatchEvent(new Event("resize"));
+      f.pointer("pointerup", 80, 50);
+    };
+    interrupted();
+    expect(button.hidden).toBe(true);
+    f.drag(50, 50, 60, 50);
+    interrupted();
+    expect(f.input).not.toHaveBeenCalled();
+    expect(button.hidden).toBe(false);
+    f.drag(60, 50, 40, 50);
+    expect(f.input.mock.calls).toEqual([["pool", { angleRad: 0, power: .2, cueX: 60, cueY: 50 }, 11]]);
+  });
+
+  it("keeps a live position without a shot or forfeit and returns focus to Reposition", () => {
+    const f = setup(false);
+    const button = f.dialog.querySelector<HTMLButtonElement>(".pool-reposition")!;
+    button.focus();
+    button.click();
+    expect(computeAccessibleName(button)).toBe("Keep position");
+    expect(document.activeElement).toBe(button);
+    const held = new KeyboardEvent("keydown", { key: "Enter", repeat: true, cancelable: true });
+    expect(button.dispatchEvent(held)).toBe(false);
+    f.drag(50, 50, 140, 50);
+    expect(f.status().textContent).toMatch(/other balls/);
+    button.click();
+    expect(computeAccessibleName(button)).toBe("Reposition");
+    expect(document.activeElement).toBe(button);
+    expect(f.status().textContent).toMatch(/aim/);
+    expect(f.leave).not.toHaveBeenCalled();
+    expect(f.input).not.toHaveBeenCalled();
+    f.drag(50, 50, 30, 50);
+    expect(f.input.mock.calls).toEqual([["pool", { angleRad: 0, power: .2, cueX: 50, cueY: 50 }, 11]]);
+  });
+
+  it("lets CSS choose the power axis and ignores unrelated focus, visibility and pointer events", () => {
+    const f = setup(false);
+    const fill = f.dialog.querySelector<HTMLElement>(".pool-power i")!;
+    f.pointer("pointerdown", 50, 50);
+    f.pointer("pointermove", 30, 50);
+    expect(fill.style.getPropertyValue("--pool-power")).toBe("20%");
+    expect([fill.style.width, fill.style.height]).toEqual(["", ""]);
+    f.outside.dispatchEvent(new FocusEvent("blur"));
+    vi.spyOn(document, "hidden", "get").mockReturnValue(false);
+    document.dispatchEvent(new Event("visibilitychange"));
+    f.pointer("pointercancel", 40, 50, 2);
+    f.pointer("pointerup", 30, 50);
+    expect(f.input).toHaveBeenCalledOnce();
+    expect(fill.style.getPropertyValue("--pool-power")).toBe("0%");
+  });
+
+  it("retires both placement and aim across a takeover, a rematch and a different table", () => {
+    const f = setup();
+    f.pointer("pointerdown", 44, 24);
+    f.overlay.render({ ...f.game, player2: { ...bob, sessionId: "other" }, turnId: 12 });
+    f.pointer("pointerup", 30, 20);
+    f.drag(40, 40, 60, 70);
+    f.pointer("pointerdown", 60, 70);
+    f.pointer("pointermove", 40, 60);
+    f.overlay.render({ ...f.game, turnId: 13 });
+    f.pointer("pointerup", 40, 60);
+    f.drag(50, 50, 60, 50);
+    f.overlay.render({ ...f.game, id: "other-table", turnId: 14 });
+    f.drag(60, 50, 20, 50);
+    expect(f.input).not.toHaveBeenCalled();
+    f.drag(20, 50, 10, 50);
+    expect(f.input.mock.calls).toEqual([["other-table", { angleRad: 0, power: .1, cueX: 20, cueY: 50 }, 14]]);
+  });
+
+  it("ignores a tap away from the cue, keeping ordinary shots free of placement fields", () => {
+    const f = setup(false, false);
+    f.drag(8, 50, 8, 50);
+    f.drag(50, 50, 30, 50);
+    expect(f.input.mock.calls).toEqual([["pool", { angleRad: 0, power: .2 }, 11]]);
+  });
+
+  function keyboard(f: ReturnType<typeof setup>) {
+    const button = (name: string) => Array.from(f.dialog.querySelectorAll("button"))
+      .find(b => computeAccessibleName(b) === name)!;
+    const field = (name: string) => Array.from(f.dialog.querySelectorAll("input"))
+      .find(i => computeAccessibleName(i) === name)!;
+    const set = (name: string, value: string) => {
+      const input = field(name);
+      input.value = value;
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    };
+    const toggle = button("Keyboard controls");
+    const shoot = button("Shoot");
+    const open = () => {
+      toggle.focus();
+      toggle.click();
+      expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    };
+    return { button, field, set, toggle, shoot, open };
+  }
+
+  it("previews a precise shot, retains it on passive hover and submits once on explicit Shoot", () => {
+    const f = setup(false, false);
+    const k = keyboard(f);
+    k.open();
+    k.set("Angle", "90");
+    expect(k.shoot.disabled).toBe(true);
+    k.set("Power", "2");
+    expect(k.shoot.disabled).toBe(true);
+    k.set("Power", "35");
+    expect(k.field("Angle").getAttribute("aria-valuetext")).toBe("90 degrees");
+    expect(k.field("Power").getAttribute("aria-valuetext")).toBe("35%");
+    f.pointer("pointermove", 70, 40);
+    f.pointer("pointerleave", 70, 40);
+    expect(f.input).not.toHaveBeenCalled();
+    k.shoot.focus();
+    k.shoot.click();
+    k.shoot.click();
+    expect(f.input.mock.calls).toEqual([["pool", { angleRad: Math.PI / 2, power: .35 }, 11]]);
+    expect(f.status().textContent).toMatch(/shot sent/i);
+    expect(document.activeElement).toBe(f.header());
+    for (const key of ["Enter", " "]) {
+      const repeat = new KeyboardEvent("keydown", { key, repeat: true, cancelable: true, bubbles: true });
+      expect(f.header().dispatchEvent(repeat)).toBe(false);
+    }
+    f.overlay.render({ ...f.game });
+    f.drag(50, 50, 30, 50);
+    expect(f.input).toHaveBeenCalledOnce();
+    expect(f.leave).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(4000);
+    expect(f.status().textContent).toMatch(/unconfirmed/i);
+    expect(f.input).toHaveBeenCalledOnce();
+    k.open();
+    expect(k.shoot.disabled).toBe(true);
+    k.set("Power", "20");
+    k.shoot.click();
+    expect(f.input.mock.calls[1]).toEqual(["pool", { angleRad: 0, power: .2 }, 11]);
+  });
+
+  it("keeps invalid and legal placements local, restores the old center and clears stale power", () => {
+    const f = setup();
+    const k = keyboard(f);
+    k.open();
+    const place = k.button("Place cue");
+    for (const [x, y, issue] of [["140", "50", "balls"], ["100", "4", "pocket"], ["", "50", "rail"]]) {
+      k.set("Cue X", x);
+      k.set("Cue Y", y);
+      place.click();
+      expect(f.status().textContent).toContain(issue);
+      expect(k.field("Cue X").getAttribute("aria-invalid")).toBe("true");
+      expect(k.field("Angle").closest("[hidden]")).not.toBeNull();
+    }
+    k.set("Cue X", "62.5");
+    k.set("Cue Y", "36");
+    place.focus();
+    place.click();
+    expect(document.activeElement).toBe(k.field("Angle"));
+    k.set("Power", "70");
+    k.button("Reposition").click();
+    k.set("Cue X", "140");
+    k.set("Cue Y", "50");
+    k.button("Keep position").click();
+    expect(k.field("Power").value).toBe("0");
+    expect(k.shoot.disabled).toBe(true);
+    expect(f.input).not.toHaveBeenCalled();
+    k.set("Power", "30");
+    k.shoot.click();
+    expect(f.input.mock.calls).toEqual([["pool", { angleRad: 0, power: .3, cueX: 62.5, cueY: 36 }, 11]]);
+    expect(f.state.balls[0].pocketed).toBe(true);
+  });
+
+  it("switches input methods deliberately without releasing a canceled pull", () => {
+    const f = setup(false, false);
+    const k = keyboard(f);
+    f.pointer("pointerdown", 50, 50);
+    f.pointer("pointermove", 30, 50);
+    k.open();
+    expect(f.canvas.releasePointerCapture).toHaveBeenCalledWith(1);
+    f.pointer("pointerup", 30, 50);
+    k.set("Power", "50");
+    f.pointer("pointerdown", 50, 50);
+    expect(k.toggle.getAttribute("aria-expanded")).toBe("false");
+    k.shoot.click();
+    expect(f.input).not.toHaveBeenCalled();
+    f.pointer("pointerup", 20, 50);
+    expect(f.input.mock.calls).toEqual([["pool", { angleRad: 0, power: .3 }, 11]]);
+  });
+
+  it("offers no keyboard action until the exact local turn is visible and settled", () => {
+    const f = setup(false, false, true);
+    const k = keyboard(f);
+    const hidden = () => k.toggle.closest("[hidden]") !== null;
+    expect(hidden()).toBe(true);
+    f.tick(0);
+    f.tick(20);
+    expect(hidden()).toBe(false);
+    k.open();
+    k.set("Power", "55");
+    f.overlay.render({ ...f.game, turnId: 12, state: { ...f.state, currentTurn: "bob" } });
+    expect(hidden()).toBe(true);
+    k.shoot.click();
+    f.overlay.render({ ...f.game, turnId: 11 });
+    expect(hidden()).toBe(true);
+    f.overlay.render({ ...f.game, turnId: 15, state: { ...f.state, trajectory: undefined } });
+    expect(hidden()).toBe(false);
+    k.shoot.click();
+    expect(f.input).not.toHaveBeenCalled();
+    k.open();
+    k.set("Power", "70");
+    k.shoot.click();
+    expect(f.input.mock.calls).toEqual([["pool", { angleRad: 0, power: .7 }, 15]]);
+  });
+
+  it.each(["replacement", "leave", "destroy", "hidden", "blur"])("retires keyboard aim on %s", reason => {
+    const f = setup(false, false);
+    const k = keyboard(f);
+    k.open();
+    k.set("Power", "40");
+    k.shoot.focus();
+    if (reason === "replacement") f.overlay.render({ ...f.game, turnId: 12, player2: { ...bob, sessionId: "other" } });
+    if (reason === "leave") f.header().click();
+    if (reason === "destroy") f.overlay.destroy();
+    if (reason === "hidden") {
+      vi.spyOn(document, "hidden", "get").mockReturnValue(true);
+      document.dispatchEvent(new Event("visibilitychange"));
+    }
+    if (reason === "blur") window.dispatchEvent(new Event("blur"));
+    k.shoot.click();
+    expect(f.input).not.toHaveBeenCalled();
+    expect(k.toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(f.leave).toHaveBeenCalledTimes(reason === "leave" ? 1 : 0);
+  });
+
+  it("retires an unconfirmed shot and its timer when the room answers or the table closes", () => {
+    const f = setup(false, false);
+    const k = keyboard(f);
+    k.open();
+    k.set("Power", "40");
+    k.shoot.click();
+    f.overlay.render({ ...f.game, turnId: 20 });
+    vi.advanceTimersByTime(4000);
+    expect(f.status().textContent).toMatch(/your shot/i);
+    k.open();
+    k.set("Power", "50");
+    k.shoot.click();
+    f.overlay.destroy();
+    vi.advanceTimersByTime(4000);
+    expect(f.input).toHaveBeenCalledTimes(2);
+    expect(f.leave).not.toHaveBeenCalled();
+  });
+
+  it("ignores an old table before replacing the current shot or redirecting Leave", () => {
+    const f = setup(false, false);
+    const k = keyboard(f);
+    k.open();
+    k.set("Power", "40");
+    f.overlay.render({ ...f.game, id: "previous-table", turnId: 3 });
+    k.shoot.click();
+    expect(f.input.mock.calls).toEqual([["pool", { angleRad: 0, power: .4 }, 11]]);
+    f.header().click();
+    expect(f.leave.mock.calls).toEqual([["pool"]]);
+  });
+});
+
 describe("persistent accessible multiplayer board overlay", () => {
+  describe.each([
+    { game: tic(2, "alice"), first: "X", second: "O" },
+    { game: connect(2, "alice"), first: "Red", second: "Yellow" },
+  ])("$game.type scoreboard", ({ game, first, second }) => {
+    it.each(["alice", "bob", "spectator"])("labels only the viewer's seat for identical names (%s)", self => {
+      const f = fixture(self);
+      const same = { ...game, player1: { ...alice, name: "Alex" }, player2: { ...bob, name: "Alex" } };
+      f.overlay.render(same);
+      const labels = () => Array.from(f.dialog.querySelectorAll(".game-avatar-icon"));
+      const initial = labels();
+      expect(initial.map(el => el.textContent)).toEqual([
+        "Alex (" + first + ")" + (self === "alice" ? " ·\u00a0You" : ""),
+        "Alex (" + second + ")" + (self === "bob" ? " ·\u00a0You" : ""),
+      ]);
+      expect(f.dialog.querySelectorAll(".game-player-badge.self")).toHaveLength(self === "spectator" ? 0 : 1);
+      const focus = self === "alice" ? f.cells()[2] : f.header();
+      focus.focus();
+      const status = f.status().textContent;
+      f.overlay.render(same);
+      f.overlay.render({ ...same, player2: { ...bob, name: "Renamed" } });
+      expect(labels()[0]).toBe(initial[0]);
+      expect(labels()[1]).toBe(initial[1]);
+      expect(initial[1].textContent).toBe("Renamed (" + second + ")" + (self === "bob" ? " ·\u00a0You" : ""));
+      expect(f.status().textContent).toBe(status);
+      expect(document.activeElement).toBe(focus);
+      expect(f.dialog.querySelectorAll("[aria-live]")).toHaveLength(1);
+      expect(f.input).not.toHaveBeenCalled();
+      expect(f.leave).not.toHaveBeenCalled();
+    });
+
+    function focusedBoard() {
+      const f = fixture();
+      f.overlay.render(game);
+      const button = f.cells()[2];
+      button.focus();
+      button.style.outlineWidth = "2px";
+      button.style.outlineOffset = "2px";
+      const focus = vi.spyOn(button, "focus");
+      const port = f.dialog;
+      Object.defineProperties(port, { clientHeight: { value: 200 }, clientWidth: { value: 300 } });
+      port.scrollTop = 10;
+      vi.spyOn(port, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 300, 200));
+      const rect = vi.spyOn(button, "getBoundingClientRect").mockImplementation(() => {
+        const wrapped = port.querySelector(".board-scoreboard")!.textContent!.includes("Long");
+        return new DOMRect(90, (wrapped ? 170 : 164) - port.scrollTop, 36, 38);
+      });
+      const rename = { ...game, player2: { ...bob, name: "Long name" } };
+      return { ...f, button, focus, rect, rename };
+    }
+
+    it("keeps a newly clipped focus ring visible without refocusing or following duplicate updates", () => {
+      const f = focusedBoard();
+      f.overlay.render(game);
+      expect(f.rect).not.toHaveBeenCalled();
+      f.overlay.render(f.rename);
+      // The button still fits at 198px. Only two pixels of outline are missing.
+      expect(f.dialog.scrollTop).toBe(12);
+      expect(document.activeElement).toBe(f.button);
+      expect(f.focus).not.toHaveBeenCalled();
+      expect(f.input).not.toHaveBeenCalled();
+      expect(f.leave).not.toHaveBeenCalled();
+      f.rect.mockClear();
+      f.dialog.scrollTop = 0;
+      f.overlay.render(f.rename);
+      expect(f.rect).not.toHaveBeenCalled();
+      expect(f.dialog.scrollTop).toBe(0);
+    });
+
+    it("leaves an already clipped button and an intervening scroll alone", () => {
+      const f = focusedBoard();
+      f.dialog.scrollTop = 4;
+      f.overlay.render(f.rename);
+      expect(f.dialog.scrollTop).toBe(4);
+      f.overlay.render(game);
+      f.dialog.scrollTop = 10;
+      const name = f.dialog.querySelectorAll(".game-avatar-icon")[1];
+      const text = Object.getOwnPropertyDescriptor(Node.prototype, "textContent")!;
+      Object.defineProperty(name, "textContent", {
+        get: () => text.get!.call(name),
+        set(value) { text.set!.call(name, value); f.dialog.scrollTop = 7; },
+      });
+      f.overlay.render(f.rename);
+      expect(f.dialog.scrollTop).toBe(7);
+      expect(f.focus).not.toHaveBeenCalled();
+    });
+
+    it("defers to the existing focus handoff when a rename also retires the control", () => {
+      const f = focusedBoard();
+      f.overlay.render({ ...f.rename, turnId: 3, state: { ...game.state!, turn: "bob" } });
+      expect(f.button.disabled).toBe(true);
+      expect(document.activeElement).toBe(f.status());
+      expect(f.dialog.scrollTop).toBe(10);
+      expect(f.focus).not.toHaveBeenCalled();
+    });
+
+    it("tracks a seat change, the outcome and empty positions in the same view", () => {
+      const f = fixture("bob");
+      const names = () => Array.from(f.dialog.querySelectorAll(".game-avatar-icon"), el => el.textContent);
+      f.overlay.render(game);
+      f.overlay.render({ ...game, turnId: 3, status: "gameover", winnerSessionId: "bob", score2: 1 });
+      expect(names()).toEqual(["Alice (" + first + ")", "Bob (" + second + ") ·\u00a0You"]);
+      expect(f.dialog.querySelector(".p2 .game-score")?.textContent).toBe("1");
+      f.overlay.render({ ...game, turnId: 4, status: "waiting", player1: bob, player2: null, state: null });
+      expect(names()).toEqual(["Bob (" + first + ") ·\u00a0You", "Waiting... (" + second + ")"]);
+      f.overlay.render({ ...game, turnId: 5, player1: { ...bob, sessionId: "new" }, player2: alice });
+      expect(names()).toEqual(["Bob (" + first + ")", "Alice (" + second + ")"]);
+      expect(f.dialog.querySelector(".game-player-badge.self")).toBeNull();
+      f.overlay.render({ ...game, turnId: 6, status: "idle", player1: null, player2: null, state: null });
+      expect(names()).toEqual(["Empty (" + first + ")", "Waiting... (" + second + ")"]);
+      expect(f.input).not.toHaveBeenCalled();
+      expect(f.leave).not.toHaveBeenCalled();
+    });
+
+    it("does not label an empty session identifier as the viewer", () => {
+      const f = fixture("");
+      f.overlay.render({ ...game, player1: { ...alice, sessionId: "" } });
+      expect(f.dialog.querySelector(".game-player-badge.self")).toBeNull();
+      expect(f.dialog.querySelector(".board-scoreboard")?.textContent).not.toContain(" ·\u00a0You");
+    });
+  });
+
   it("gives all nine native cells distinct coordinate and readable state names; arrow keys navigate valid controls", () => {
     const f = fixture();
     f.overlay.render(tic(2, "alice", { 1: "O", 7: "X" }));
@@ -382,5 +1073,93 @@ describe("persistent accessible multiplayer board overlay", () => {
     f.overlay.render(tic(undefined, "alice", { 0: "X", 1: "O" }));
     f.cells()[2].click();
     expect(f.input).toHaveBeenLastCalledWith("ttt", { cellIndex: 2 }, undefined);
+  });
+});
+
+describe("Pong court presentation", () => {
+  function match() {
+    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
+    vi.stubGlobal("requestAnimationFrame", vi.fn(() => 1));
+    vi.stubGlobal("cancelAnimationFrame", vi.fn());
+    const f = fixture();
+    const name = "W".repeat(24);
+    const game: ActiveGame = { type: "ping-pong", id: "table", turnId: 4,
+      player1: { ...alice, name }, player2: { ...bob, name }, status: "playing",
+      state: { paddle1Y: 160, paddle2Y: 160, ballX: 300, ballY: 200 },
+      score1: 4, score2: 2, winnerSessionId: null };
+    f.overlay.render(game);
+    return { ...f, game, name };
+  }
+
+  it("shows full names, scores and exact paddle ownership without assigning departments", () => {
+    const { dialog, overlay, header, game, name, input, leave } = match();
+    const left = dialog.querySelector(".game-player-badge.p1")!;
+    const right = dialog.querySelector(".game-player-badge.p2")!;
+    const canvas = dialog.querySelector("canvas")!;
+    expect(dialog.dataset.pong).toBe("playing");
+    expect([canvas.width, canvas.height]).toEqual([600, 400]);
+    expect(dialog.querySelector("[data-dept]")).toBeNull();
+    expect(computeAccessibleName(header())).toBe("Leave game");
+    expect(left.textContent).toContain("Left · You");
+    expect(right.textContent).toContain("Right");
+    for (const badge of [left, right]) expect(badge.textContent).toContain(name);
+    expect(left.querySelector(".game-score")!.textContent).toBe("4");
+    expect(right.querySelector(".game-score")!.textContent).toBe("2");
+
+    // Identical display names and scores must not mask a change in seat.
+    overlay.render({ ...game, player1: game.player2, player2: game.player1, turnId: 5 });
+    expect(left.textContent).not.toContain("You");
+    expect(right.textContent).toContain("Right · You");
+    expect(dialog.querySelector(".self")).toBe(right);
+    expect(dialog.querySelector("canvas")).toBe(canvas);
+    expect(document.activeElement).toBe(header());
+    expect(input).not.toHaveBeenCalled();
+    expect(leave).not.toHaveBeenCalled();
+    header().click();
+    expect(leave).toHaveBeenCalledTimes(1);
+    expect(leave).toHaveBeenCalledWith("table");
+  });
+
+  it("keeps the serve label legible outside the scaled buffer and follows the current snapshot", () => {
+    const { dialog, overlay, game, input } = match();
+    const label = dialog.querySelector(".pong-serve")!;
+    const serve = (serveIn: number) => overlay.render({ ...game, state: {
+      paddle1Y: 160, paddle2Y: 160, ballX: 300, ballY: 200, serveIn,
+    } });
+    expect(label.textContent).toBe("");
+    serve(1500);
+    expect(label.textContent).toBe("Serve in 2…");
+    const text = label.firstChild;
+    serve(1100);
+    expect(label.firstChild).toBe(text);
+    serve(850);
+    expect(label.textContent).toBe("Serve in 1…");
+    serve(0);
+    expect(label.textContent).toBe("");
+    serve(700);
+    overlay.render({ ...game, status: "gameover" });
+    expect(dialog.querySelector(".pong-serve")).toBeNull();
+    overlay.render(game);
+    expect(dialog.querySelector(".pong-serve")!.textContent).toBe("");
+    expect(input).not.toHaveBeenCalled();
+  });
+
+  it("scopes compact play to its court and clears it on result, waiting, type change and disposal", () => {
+    const { dialog, overlay, game, input, leave } = match();
+    overlay.render({ ...game, status: "gameover", winnerSessionId: "bob" });
+    expect(dialog.dataset.pong).toBe("gameover");
+    expect(dialog.querySelector(".game-over-title")).toBeTruthy();
+    overlay.render({ ...game, status: "waiting", state: null, player2: null });
+    expect(dialog.dataset.pong).toBe("waiting");
+    expect(dialog.querySelector(".p2")!.textContent).not.toContain("You");
+    expect(dialog.querySelector(".pong-canvas")).toBeNull();
+    overlay.render(tic(10, "alice"));
+    expect(dialog.hasAttribute("data-pong")).toBe(false);
+    expect(dialog.querySelector(".board-scoreboard")).toBeTruthy();
+    overlay.render(game);
+    overlay.destroy();
+    expect(dialog.hasAttribute("data-pong")).toBe(false);
+    expect(input).not.toHaveBeenCalled();
+    expect(leave).not.toHaveBeenCalled();
   });
 });

@@ -1,10 +1,12 @@
-import { BuildingParseError, type Floor, type TilePos } from "@pixeloffice/shared";
+import { closePanel, ownPanel } from "./panel-lifetime";
+import { BuildingParseError, type BuildingJSON, type Floor, type TilePos } from "@pixeloffice/shared";
 import { dimension, field, row, selectField } from "./form";
 import { button, element } from "./inspector";
 import type { Box } from "./items";
 import type { Placement, PlacementEdit } from "./placement";
 
 export interface PlacementActions {
+  checkEdit(next: BuildingJSON): void;
   accept(edit: PlacementEdit): void;
   aim(placement: Placement, back: (at: TilePos, drawn?: Box) => void): void;
 }
@@ -15,7 +17,7 @@ interface Configuration {
   origin: TilePos;
   fields: HTMLElement[];
   update(): void;
-  catalog?(choose: () => void): { panel: HTMLElement; browse: HTMLButtonElement };
+  catalog?(choose: () => void, refresh: () => void): { panel: HTMLElement; browse: HTMLButtonElement };
   resize?(box: Box): void;
   place?(): Placement;
   edit?(): PlacementEdit;
@@ -31,7 +33,7 @@ export function openPlacementDialog(
   dialog.setAttribute("aria-label", config.title);
   const { floor, origin } = config;
   const form = element("form");
-  const cancel = button("Cancel", () => dialog.close());
+  const cancel = button("Cancel", () => closePanel(dialog));
   const status = element("p");
   status.className = "ms-alert";
   status.setAttribute("role", "alert");
@@ -53,10 +55,20 @@ export function openPlacementDialog(
     refresh();
     fields.scrollTop = 0;
     focusOptions();
-  });
+  }, refresh);
   if (catalog) {
     dialog.classList.add("ms-catalog");
     dialog.dataset.step = "browse";
+    // A held Enter follows focus into the next step. Stop its native click
+    // or implicit submit before the new target handles it, in either direction.
+    dialog.addEventListener("keydown", e => {
+      if (e.key !== "Enter" || !e.repeat || e.isComposing) return;
+      const target = e.target;
+      if (target === catalog.browse || target === submit || target instanceof HTMLInputElement ||
+          (target instanceof HTMLButtonElement && catalog.panel.contains(target))) {
+        e.preventDefault();
+      }
+    }, true);
     const split = element("div");
     split.className = "ms-split";
     split.append(catalog.panel, form);
@@ -99,7 +111,7 @@ export function openPlacementDialog(
         const placement = config.place!();
         if (method.value === "exact") actions.accept(placement.place({ x: x.valueAsNumber, y: y.valueAsNumber }));
         else {
-          dialog.close();
+          closePanel(dialog);
           actions.aim(placement, (at, drawn) => {
             if (drawn && config.resize) {
               config.resize(drawn);
@@ -113,7 +125,7 @@ export function openPlacementDialog(
           return;
         }
       }
-      dialog.close();
+      closePanel(dialog);
     } catch (error) {
       warn(error);
       status.scrollIntoView({ block: "nearest" });
@@ -121,10 +133,10 @@ export function openPlacementDialog(
   };
   dialog.onkeydown = e => e.stopPropagation();
   dialog.oncancel = e => e.stopPropagation();
-  dialog.onclose = () => { if (!dialog.open) dialog.remove(); };
   function show() {
     if (!dialog.isConnected) parent.append(dialog);
     dialog.showModal();
+    ownPanel(dialog);
     if (dialog.dataset.step === "browse") focusCatalog();
     else focusOptions();
     fields.scrollTop = 0;

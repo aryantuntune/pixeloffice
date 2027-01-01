@@ -10,6 +10,29 @@ const item = (kind: FurnitureKind, w: number, h: number, x = 0, y = 0): Furnitur
   ({ kind, x, y, w, h, solid: !(kind === "rug" || kind === "door-mat") });
 
 describe("furniture projection", () => {
+  it("keeps walkable chairs, beanbags and lift pads beneath the feet without moving solid surfaces", () => {
+    const floors = buildDefaultBuilding().floors;
+    const seen = new Set<string>();
+    for (const floor of floors) {
+      for (const f of floor.furniture) {
+        const { pieces: [p] } = furniturePlan([f]);
+        if (f.solid) {
+          expect(p.drawAt).toBe(p.foot);
+          continue;
+        }
+        if (!p.ground) {
+          seen.add(f.kind);
+          expect(p.drawAt).toBeLessThan(f.y * TILE + TILE / 2 - 1);
+          expect(p.foot).toBe((f.y + f.h) * TILE);
+        }
+      }
+    }
+    for (const k of ["chair", "chair-engineering", "beanbag", "elevator"]) expect(seen.has(k)).toBe(true);
+    const custom = { ...item("sofa", 2, 3, 11, 18), solid: false };
+    const [seat] = furniturePlan([custom]).pieces;
+    expect(availablePiece(seat, new Set([seat.frame.key])).drawAt).toBe(custom.y * TILE);
+  });
+
   it("covers all native drawings including the original glow keys", () => {
     expect(Object.keys(FURNITURE_SPECS).sort()).toEqual([...FURNITURE_KINDS].sort());
     const inputs = FURNITURE_KINDS.map(kind => {
@@ -145,6 +168,44 @@ function smallCanvas() {
     },
   } as unknown as CanvasRenderingContext2D;
 }
+
+describe("woven rug artwork", () => {
+  function draw(w: number, h: number) {
+    const ctx = smallCanvas();
+    const marks: [string, number, number, number, number][] = [];
+    const clear = vi.spyOn(ctx, "clearRect");
+    const save = vi.spyOn(ctx, "save"), restore = vi.spyOn(ctx, "restore");
+    ctx.fillRect = (x, y, width, height) => { marks.push([String(ctx.fillStyle), x, y, width, height]); };
+    paintFurniture(ctx, "rug", w, h);
+    expect(clear).toHaveBeenCalledWith(0, 0, w * TILE, h * TILE);
+    return { ctx, marks, save, restore };
+  }
+
+  it.each([[1, 2], [2, 3], [3, 5], [3, 6], [4, 6], [5, 8], [1, 16]])(
+    "turns the entire %i × %i runner including both fringed ends", (w, h) => {
+      const tall = draw(w, h), wide = draw(h, w);
+      expect(tall.ctx.rotate).not.toHaveBeenCalled();
+      expect(tall.marks).toContainEqual(["#ac7958", 5, 5, w * TILE - 10, h * TILE - 10]);
+      for (const end of [1, h * TILE - 3]) {
+        expect(tall.marks).toContainEqual(["#b9a88b", 6, end, 2, 2]);
+      }
+      expect(wide.save).toHaveBeenCalledOnce();
+      expect(wide.ctx.translate).toHaveBeenCalledWith(h * TILE, 0);
+      expect(wide.ctx.rotate).toHaveBeenCalledWith(Math.PI / 2);
+      expect(wide.marks).toEqual(tall.marks);
+      expect(wide.restore).toHaveBeenCalledOnce();
+    },
+  );
+
+  it.each([[4, 3], [3, 4], [7, 5], [5, 7], [1, 1], [6, 6]])(
+    "preserves the ordinary sage drawing at %i × %i", (w, h) => {
+      const { ctx, marks } = draw(w, h);
+      expect(ctx.rotate).not.toHaveBeenCalled();
+      expect(marks).toContainEqual(["#7c917b", 5, 5, w * TILE - 10, h * TILE - 10]);
+      expect(marks).toContainEqual(["#b9a88b", 6, h * TILE - 3, 2, 2]);
+    },
+  );
+});
 
 describe("fitted frame lifecycle", () => {
   afterEach(() => { vi.unstubAllGlobals(); });

@@ -173,24 +173,17 @@ body.studio-route #hud-root {
   z-index: 0;
 }
 
+/* Phaser measures the parent and reveals its canvas in the same handoff.
+   Even a reduced-motion transition can leave WebKit one frame behind. */
+body.office-route #game-root,
+body.office-route #game-root canvas {
+  transition-property: none;
+}
+
 #game-root canvas {
   display: block;
   image-rendering: pixelated;
-}
-
-.map-retry {
-  position: fixed;
-  top: 72px;
-  left: 50%;
-  transform: translateX(-50%);
-  z-index: 50;
-  max-width: calc(100vw - 24px);
-  padding: 10px 16px;
-  border: 1px solid #f6b95b;
-  color: #fff5dc;
-  background: #352711;
-  border-radius: 8px;
-  cursor: pointer;
+  touch-action: manipulation;
 }
 
 /* HUD overlay: transparent to clicks except for its interactive children. */
@@ -210,6 +203,7 @@ body.studio-route #hud-root {
 #hud-root textarea,
 #hud-root a,
 #hud-root .hud-panel,
+#hud-root .hud-status-menu,
 #hud-root .admin-modal,
 #hud-root .toast {
   pointer-events: auto;
@@ -224,535 +218,387 @@ body.studio-route #hud-root {
   inset: 0;
   pointer-events: none;
 }
+.hud-rows, .hud-toolbar, .hud-primary { display: contents; }
 
-/* Panel slide-in on boot. Each region eases in from its own edge. */
-.hud-layer .hud-topbar {
-  animation: slide-down 0.5s var(--ease) both;
+/* Share the entry palette without changing games or modal dialogs. */
+#hud-root {
+  --hud-shadow: 0 2px 0 rgb(39 46 34 / 14%), 0 4px 14px rgb(39 46 34 / 12%);
+  --hud-radius: 8px;
 }
-.hud-layer .hud-sidebar {
-  animation: slide-right 0.55s var(--ease) both;
-  animation-delay: 0.06s;
+:is(.hud-topbar, .hud-sidebar, .hud-chat, .settings-wrap, .minimap, .toast-stack,
+    .follow-chip, .path-feedback, .hud-interact-prompt, .admin-trigger, .ms-trigger, .compact-play-warning, .attendance-widget, .attendance-modal-overlay, .calendar-connect) {
+  --font: var(--po-font);
+  --text: var(--po-ink);
+  --muted: var(--po-secondary);
+  --accent: var(--po-evergreen);
+  --accent-2: var(--po-evergreen);
+  --panel: var(--po-paper);
+  --panel-2: var(--po-parchment);
+  --panel-3: var(--po-moss);
+  --border: var(--po-line);
+  --border-soft: #e1ddcf;
+  --focus-color: var(--po-evergreen);
+  --shadow: var(--hud-shadow);
+  font: 14px/1.4 var(--po-font);
+  color: var(--po-ink);
+  color-scheme: light;
 }
-#hud-root > .hud-chat {
-  animation: slide-up 0.55s var(--ease) both;
-  animation-delay: 0.1s;
+/* An author display:flex rule otherwise overrides the browser's hidden rule. */
+#hud-root :is(.hud-topbar, .hud-sidebar) [hidden],
+#hud-root .hud-sidebar[hidden] { display: none; }
+:is(.hud-topbar, .hud-sidebar, .settings-wrap, .hud-chat, .minimap, .hud-interact-prompt)
+  :is(button, a, input):focus-visible,
+:is(.admin-trigger, .ms-trigger):focus-visible {
+  outline: 2px solid var(--po-deep);
+  outline-offset: 1px;
+  box-shadow: 0 0 0 4px var(--po-paper);
 }
-
-@keyframes slide-down {
-  from { opacity: 0; transform: translateY(-14px); }
-  to   { opacity: 1; transform: translateY(0); }
-}
-@keyframes slide-up {
-  from { opacity: 0; transform: translateY(14px); }
-  to   { opacity: 1; transform: translateY(0); }
-}
-@keyframes slide-right {
-  from { opacity: 0; transform: translateX(18px); }
-  to   { opacity: 1; transform: translateX(0); }
-}
-
-/* ----------------------------- Top bar ---------------------------------- */
 
 .hud-topbar {
   position: absolute;
   top: 12px;
   left: 12px;
-  /* Reserve room on the right for the persistent Settings gear + HUD eye toggle (80px + gap + margin). */
-  right: 104px;
-  /* Sit ABOVE the sidebar so the status / floor dropdowns overlay the TEAM panel
-     instead of being trapped behind it. Both regions establish their own
-     stacking context (the boot slide-in animations leave a `transform`, which
-     creates one), and the sidebar is a later sibling — so without an explicit
-     order it paints on top and clips the dropdowns. The bar only occupies the
-     top strip, so raising it never blocks the sidebar's panels below it. */
+  right: 108px;
   z-index: 40;
   display: flex;
-  align-items: center;
-  gap: 12px;
-  /* Wrap rather than overflow when the bar is too narrow to fit logo + area +
-     floor widget + status + meeting buttons (e.g. <=768px). */
   flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
 }
-
-.hud-logo {
-  font-weight: 700;
-  font-size: 18px;
-  letter-spacing: 1.5px;
-  color: var(--accent);
-  text-shadow: 1px 1px 0 #0a0d12, 2px 2px 0 rgba(0, 0, 0, 0.5);
-  background: linear-gradient(180deg, rgba(24, 32, 44, 0.85), rgba(16, 21, 29, 0.88));
-  padding: 7px 14px;
-  border-radius: var(--radius-sm);
-  border: 1px solid rgba(255, 255, 255, 0.08);
-  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.08);
-  backdrop-filter: blur(14px) saturate(160%);
-  -webkit-backdrop-filter: blur(14px) saturate(160%);
-  transition: transform 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease;
+.hud-location, .hud-status-pill, .hud-sidebar-toggle, .hud-invitation,
+.hud-status-menu, .hud-floor-menu, .hud-sidebar, .settings-trigger, .minimap,
+.hud-chat-input, .emote-btn, .attendance-widget, .calendar-connect, .ms-trigger, .admin-trigger, .follow-chip,
+.path-feedback:not(:empty), .hud-interact-prompt, .toast {
+  border: 1px solid var(--po-line);
+  border-radius: var(--hud-radius);
+  background: var(--po-paper);
+  color: var(--po-ink);
+  box-shadow: var(--hud-shadow);
 }
-.hud-logo:hover {
-  border-color: var(--accent);
-  box-shadow: 0 0 16px rgba(62, 207, 110, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.12);
+.hud-location, .hud-logo, .hud-invitation, .hud-status-pill,
+.hud-floor-btn, .hud-status-item, .hud-floor-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
 }
-
+.hud-location { min-width: 0; min-height: 42px; max-width: 100%; gap: 0; }
+.hud-logo { flex: none; padding: 0 13px; font-size: 17px; font-weight: 720; letter-spacing: -.5px; }
+.hud-logo .po-mark { flex: none; transform: scale(.8); margin: 0 -2px; }
 .hud-area {
-  max-width: min(240px, 24vw);
+  border-left: 1px solid var(--po-line);
+  padding: 0 12px;
+  max-width: min(18vw, 208px);
+  font-weight: 600;
+}
+.hud-area, .hud-floor-label, .hud-meeting-btn, .follow-chip {
+  overflow: hidden;
   white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.hud-floor, .hud-status { position: relative; min-width: 0; }
+.hud-status { margin-left: auto; display: flex; align-items: center; gap: 8px; }
+.hud-self-place, .hud-self-place .place-pill { min-width: 0; max-width: 100%; }
+.hud-self-place .place-pill, .roster-sub .place-pill {
+  display: block;
   overflow: hidden;
   text-overflow: ellipsis;
-  background: rgba(16, 21, 29, 0.78);
-  border: 1px solid rgba(255, 255, 255, 0.08);
-  border-radius: var(--radius-sm);
-  padding: 7px 14px;
-  font-size: 13px;
-  font-weight: 500;
-  color: var(--text);
-  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.25), inset 0 1px 0 rgba(255, 255, 255, 0.06);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
 }
-
-.hud-status {
-  position: relative;
-  margin-left: auto;
-}
-
-/* Status pill: tinted toward the presence color (~14% alpha) with glassmorphism. */
-.hud-status-pill {
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  background: color-mix(in srgb, var(--pill-color, var(--accent-2)) 14%, rgba(18, 24, 33, 0.85));
-  border: 1px solid color-mix(in srgb, var(--pill-color, rgba(255, 255, 255, 0.14)) 40%, rgba(255, 255, 255, 0.08));
-  color: var(--text);
-  border-radius: 999px;
-  padding: 7px 15px;
-  font-family: var(--font);
-  font-size: 13px;
-  font-weight: 600;
+.roster-sub .place-pill { max-width: 100%; }
+.hud-topbar :is(button, a), .settings-trigger {
+  font: 600 13px/1.35 var(--po-font);
   cursor: pointer;
-  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.08);
-  backdrop-filter: blur(14px) saturate(160%);
-  -webkit-backdrop-filter: blur(14px) saturate(160%);
-  transition: transform 0.15s var(--ease), background 0.18s ease, border-color 0.18s ease, box-shadow 0.18s ease;
 }
-.hud-status-pill:hover {
-  background: color-mix(in srgb, var(--pill-color, var(--accent-2)) 24%, rgba(25, 33, 45, 0.9));
-  border-color: color-mix(in srgb, var(--pill-color, #fff) 50%, rgba(255, 255, 255, 0.2));
-  transform: translateY(-1px);
-  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.4), 0 0 14px color-mix(in srgb, var(--pill-color, var(--accent-2)) 28%, transparent);
-}
-.hud-status-pill:active {
-  transform: translateY(0) scale(0.98);
-}
-.hud-status-pill .hud-dot {
-  position: relative;
-  box-shadow: 0 0 8px currentColor;
-}
-
-.hud-caret {
-  color: var(--muted);
-  font-size: 10px;
-}
-
-.hud-status-menu {
-  position: absolute;
-  top: 112%;
-  right: 0;
-  min-width: 172px;
-  background: rgba(18, 24, 33, 0.92);
-  border: 1px solid rgba(255, 255, 255, 0.1);
-  border-radius: 12px;
-  padding: 6px;
-  box-shadow: 0 12px 36px -4px rgba(0, 0, 0, 0.65), inset 0 1px 0 rgba(255, 255, 255, 0.1);
-  backdrop-filter: blur(16px) saturate(160%);
-  -webkit-backdrop-filter: blur(16px) saturate(160%);
-  z-index: 30;
-  animation: menu-pop 0.14s var(--ease) both;
-}
-
-@keyframes menu-pop {
-  from { opacity: 0; transform: translateY(-6px) scale(0.97); }
-  to   { opacity: 1; transform: translateY(0) scale(1); }
-}
-
-.hud-status-item {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  width: 100%;
+.hud-status-pill, .hud-sidebar-toggle { min-height: 42px; padding: 0 12px; }
+.hud-floor-btn, .hud-status-item, .hud-floor-locate, .hud-meeting-dismiss-btn {
   background: transparent;
-  border: none;
-  color: var(--text);
-  padding: 8px 10px;
-  border-radius: 7px;
-  font-family: var(--font);
-  font-size: 13px;
-  cursor: pointer;
-  text-align: left;
-  transition: background 0.12s ease;
+  border: 0;
+  border-radius: var(--po-control-radius);
+  color: inherit;
 }
-
-.hud-status-item:hover {
-  background: var(--panel-2);
-}
-.hud-status-item:active {
-  background: var(--panel-3);
-}
-
-.hud-status-note {
-  border-top: 1px solid var(--border-soft);
-  margin-top: 4px;
-  padding: 8px 10px 7px;
-  font-size: 11px;
-  line-height: 1.35;
-  color: var(--muted);
-}
-
-.hud-status-note[hidden] {
-  display: none;
-}
-
-/* Separator + "Edit profile" entry appended below the status options. */
-.hud-status-divider {
-  height: 1px;
-  margin: 4px 6px;
-  background: var(--border-soft);
-}
-.hud-status-edit {
-  color: var(--muted);
-  font-weight: 600;
-}
-.hud-status-edit:hover {
-  color: var(--text);
-}
-
-.hud-meeting-btn {
-  background: linear-gradient(180deg, #ef6258, #e5544b);
-  color: #fff;
-  border: 1px solid #b53b34;
-  border-radius: 999px;
-  padding: 8px 16px;
-  font-family: var(--font);
-  font-size: 13px;
-  font-weight: 700;
-  letter-spacing: 0.3px;
-  cursor: pointer;
-  box-shadow: var(--shadow);
-  transition: transform 0.12s var(--ease), filter 0.15s ease;
-}
-.hud-meeting-btn:hover {
-  filter: brightness(1.08);
-  transform: translateY(-1px);
-}
-.hud-meeting-btn:active {
-  transform: translateY(0) scale(0.97);
-}
-
-.hud-meeting-btn.joined {
-  background: var(--panel-2);
-  color: var(--muted);
-  border-color: var(--border);
-  cursor: pointer;
-  box-shadow: none;
-}
-.hud-meeting-btn.joined:hover {
-  filter: none;
-  background: var(--panel-3);
-  color: var(--text);
-}
-
-.hud-meeting-btn.pulse {
-  animation: pulse 1.5s ease-in-out infinite;
-}
-
-@keyframes pulse {
-  0%,
-  100% {
-    box-shadow: 0 0 0 0 rgba(229, 84, 75, 0.55), var(--shadow);
-  }
-  50% {
-    box-shadow: 0 0 0 10px rgba(229, 84, 75, 0), var(--shadow);
-  }
-}
-.hud-meeting-dismiss-btn {
-  background: rgba(18, 24, 33, 0.85);
-  border: 1px solid rgba(255, 255, 255, 0.12);
-  color: var(--muted);
-  width: 28px;
-  height: 28px;
-  border-radius: var(--r-pill, 999px);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  font-size: 13px;
-  cursor: pointer;
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.25);
-  backdrop-filter: blur(8px);
-  transition: background 0.15s ease, color 0.15s ease, transform 0.15s ease, border-color 0.15s ease;
-}
-.hud-meeting-dismiss-btn:hover {
-  background: rgba(239, 98, 88, 0.25);
-  border-color: rgba(239, 98, 88, 0.6);
-  color: #ff6b6b;
-  transform: scale(1.1);
-}
-.hud-meeting-dismiss-btn:active {
-  transform: scale(0.95);
-}
-
-/* --------------------------- Floor indicator ---------------------------- */
-/* Display-only floor switcher (hud.ts renderFloorWidget). NOT a teleport — the
-   user changes floors by walking into an elevator (human-agency rule). The menu
-   reads like a small lift panel; the current floor is highlighted. */
-
-.hud-floor {
-  position: relative;
-}
-.hud-floor[hidden] {
-  display: none;
-}
-
-.hud-floor-btn {
-  max-width: min(244px, 68vw);
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  background: rgba(14, 17, 22, 0.7);
-  border: 1px solid var(--border);
-  color: var(--text);
-  border-radius: var(--radius-sm);
-  padding: 6px 11px;
-  font-family: var(--font);
-  font-size: 13px;
-  font-weight: 600;
-  cursor: pointer;
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04);
-  transition: transform 0.12s var(--ease), background 0.15s ease, border-color 0.15s ease;
-}
-.hud-floor-btn:hover {
-  background: var(--panel-2);
-  border-color: color-mix(in srgb, var(--accent-2) 45%, var(--border));
-  transform: translateY(-1px);
-}
-.hud-floor-btn:active {
-  transform: translateY(0) scale(0.98);
-}
-
-.hud-floor-icon {
-  font-size: 13px;
-  line-height: 1;
-  opacity: 0.9;
-}
-
-/* Square floor badge ("G" / "1" / "2") — reads like a lift button. */
+.hud-floor-btn { padding: 0 12px; max-width: 100%; min-height: 40px; gap: 6px; }
+.hud-floor-label { max-width: 128px; }
 .hud-floor-badge {
-  overflow: hidden;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 20px;
-  max-width: 56px;
-  padding-inline: 3px;
-  height: 20px;
-  flex: 0 0 auto;
-  border-radius: 6px;
-  font-size: 11px;
-  font-weight: 800;
-  letter-spacing: 0.3px;
-  color: #07200f;
-  background: linear-gradient(180deg, #4ad97d, var(--accent));
-  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.25);
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  background: var(--po-moss);
+  color: var(--po-deep);
+  min-width: 23px;
+  height: 23px;
+  padding-inline: 4px;
+  border-radius: 4px;
+  font: 700 12px var(--po-mono);
 }
-
-.hud-floor-label {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  font-size: 12px;
-  color: var(--muted);
-  white-space: nowrap;
+.hud-caret { color: var(--po-secondary); font-size: 12px; }
+.hud-topbar :is(button, a):hover, .hud-topbar [aria-expanded="true"],
+.settings-trigger:hover, .settings-trigger[aria-expanded="true"],
+.admin-trigger:hover, .ms-trigger:hover { background: var(--po-moss); color: var(--po-deep); }
+.hud-sidebar-toggle[aria-expanded="true"] { border-color: var(--po-evergreen); }
+.hud-invitation { padding: 3px; gap: 3px; min-width: 0; max-width: 100%; }
+.hud-invitation:not(:has(> :not([hidden]))) { display: none; }
+.hud-meeting-btn, .hud-meet-link, .hud-meeting-dismiss-btn {
+  min-height: 34px;
+  padding: 6px 10px;
+  border-radius: var(--po-control-radius);
 }
+.hud-meeting-btn, .hud-floor-locate { color: white; background: var(--po-evergreen); border: 0; }
+.hud-topbar .hud-meeting-btn:hover, .hud-topbar .hud-floor-locate:hover {
+  background: var(--po-deep); color: white;
+}
+.hud-meeting-btn { min-width: 0; max-width: min(27vw, 300px); }
+.hud-meeting-btn.joined { color: #84311f; background: #fbe6dc; }
+.hud-topbar .hud-meeting-btn.joined:hover { color: #71230e; background: #f6d6c6; }
+.hud-meet-link { text-decoration: none; color: var(--po-deep); white-space: nowrap; }
+.hud-meeting-dismiss-btn { flex: none; min-width: 34px; }
 
-.hud-floor-menu {
+.hud-status-menu, .hud-floor-menu {
   position: absolute;
-  width: min(304px, 100vw - 24px);
+  top: calc(100% + 7px);
+  z-index: 1;
+  padding: 5px;
   overflow-y: auto;
   overscroll-behavior: contain;
-  top: 118%;
-  left: 0;
-  min-width: 200px;
-  background: var(--panel);
-  border: 1px solid var(--border);
-  border-radius: 10px;
-  padding: 6px;
-  box-shadow: var(--shadow-lg);
-  z-index: 25;
-  animation: menu-pop 0.14s var(--ease) both;
-}
-.hud-floor-menu[hidden] {
-  display: none;
-}
-
-.hud-floor-item {
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  padding: 8px 9px;
-  border-radius: 7px;
-  font-size: 13px;
-  color: var(--text);
-}
-.hud-floor-item .hud-floor-badge {
-  color: var(--muted);
-  background: var(--panel-3);
-  box-shadow: inset 0 0 0 1px var(--border);
-}
-.hud-floor-item.current {
-  background: color-mix(in srgb, var(--accent) 12%, var(--panel-2));
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 40%, transparent);
-}
-.hud-floor-item.current .hud-floor-badge {
-  color: #07200f;
-  background: linear-gradient(180deg, #4ad97d, var(--accent));
-  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.25);
-}
-
-.hud-floor-item-name {
-  min-width: 0;
-  overflow-wrap: anywhere;
-  flex: 1 1 auto;
-  font-weight: 600;
-}
-
-.hud-floor-here {
-  font-size: 10px;
-  text-transform: uppercase;
-  letter-spacing: 0.6px;
-  color: var(--accent);
-  flex: 0 0 auto;
-}
-
-.hud-floor-note {
-  border-top: 1px solid var(--border-soft);
-  margin-top: 4px;
-  padding: 8px 9px 4px;
-  font-size: 11px;
-  line-height: 1.4;
-  color: var(--muted);
-}
-
-.hud-floor-locate {
-  width: 100%;
-  margin-top: 6px;
-  background: var(--panel-2);
-  border: 1px solid var(--border);
-  color: var(--text);
-  border-radius: 7px;
-  padding: 8px;
-  font-family: var(--font);
-  font-size: 12px;
-  font-weight: 600;
-  cursor: pointer;
-  transition: background 0.12s ease, transform 0.1s var(--ease), border-color 0.12s ease;
-}
-.hud-floor-locate:hover {
-  background: var(--panel-3);
-  border-color: color-mix(in srgb, var(--accent-2) 45%, var(--border));
-  transform: translateY(-1px);
-}
-.hud-floor-locate:active {
-  transform: translateY(0) scale(0.98);
-}
-
-/* Per-row floor tag in the roster sub-line (cross-floor entries only). */
-.roster-floor {
-  flex: 0 0 auto;
-  font-size: 10px;
-  font-weight: 700;
-  color: var(--accent-2);
-  white-space: nowrap;
-}
-
-/* Re-enable pointer events for the floor widget's interactive children
-   (the HUD root is click-transparent by default). */
-#hud-root .hud-floor-btn,
-#hud-root .hud-floor-menu,
-#hud-root .hud-floor-locate {
   pointer-events: auto;
+  max-height: min(420px, calc(100dvh - 72px));
 }
+.hud-status-menu { right: 0; width: 220px; }
+.hud-floor-menu { left: 0; width: 304px; }
+.hud-status-item, .hud-floor-item { padding: 8px 10px; width: 100%; min-height: 40px; }
+.hud-status-divider { margin: 5px; border-top: 1px solid var(--po-line); }
+.hud-status-note, .hud-floor-note { padding: 9px 10px; font-size: 13px; color: var(--po-secondary); }
+.hud-floor-item.current { background: var(--po-moss); border-radius: 5px; font-weight: 650; }
+.hud-floor-item.current .hud-floor-badge { color: white; background: var(--po-evergreen); }
+.hud-floor-item-name { min-width: 0; overflow-wrap: anywhere; }
+.hud-floor-here { margin-left: auto; flex: none; font-size: 12px; color: var(--po-deep); }
+.hud-floor-locate { width: 100%; min-height: 40px; }
 
-/* ----------------------------- Sidebar ---------------------------------- */
-
+/* One scrollable rail. Team uses the available height. When there is no
+   invitation/event, the summary costs just one line. */
 .hud-sidebar {
   position: absolute;
   top: var(--team-top, 64px);
   right: 12px;
   width: 264px;
-  /* Below the top bar (see .hud-topbar z-index) so top-bar dropdowns overlay it. */
   z-index: 30;
   display: flex;
   flex-direction: column;
-  gap: 12px;
   max-height: calc(100% - var(--team-top, 64px) - var(--team-bottom, 264px));
+  /* A reduced-motion transition can otherwise leave WebKit measuring
+     the previous height when Map reclaims space after a lift. */
+  transition-property: none;
   overflow-y: auto;
-  scrollbar-width: thin;
+  overscroll-behavior: contain;
+  pointer-events: auto;
+  --c-accent: var(--po-evergreen);
+  --c-text-muted: var(--po-secondary);
+  --c-text: var(--po-ink);
 }
-
-/* Narrow-viewport drawer toggle. Hidden on desktop; the @media block below
-   reveals it and turns the sidebar into an off-canvas drawer. */
-.hud-sidebar-toggle {
-  position: absolute;
-  top: 64px;
-  right: 12px;
-  width: 40px;
-  height: 40px;
-  display: none;
-  align-items: center;
-  justify-content: center;
-  font-size: 18px;
-  line-height: 1;
-  border-radius: 999px;
-  border: 1px solid var(--border);
-  background: linear-gradient(180deg, rgba(26, 33, 43, 0.96), rgba(20, 26, 34, 0.96));
-  color: var(--text);
-  box-shadow: var(--shadow);
-  backdrop-filter: blur(8px);
-  -webkit-backdrop-filter: blur(8px);
-  cursor: pointer;
-  z-index: 26;
-}
-.hud-sidebar-toggle:hover {
-  border-color: var(--accent-2);
-}
-
-/* One consistent panel recipe: radius / border / blur / soft top-light. */
-.hud-panel {
-  background: linear-gradient(180deg, rgba(24, 31, 41, 0.85), rgba(15, 20, 27, 0.88));
-  border: 1px solid rgba(255, 255, 255, 0.08);
-  border-radius: var(--radius);
-  box-shadow: 0 12px 36px -4px rgba(0, 0, 0, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.09);
+.hud-sidebar .hud-panel {
   display: flex;
   flex-direction: column;
-  min-height: 0;
-  backdrop-filter: blur(16px) saturate(160%);
-  -webkit-backdrop-filter: blur(16px) saturate(160%);
-  transition: border-color 0.2s ease, box-shadow 0.2s ease;
-}
-.hud-panel:hover {
-  border-color: rgba(255, 255, 255, 0.14);
-  box-shadow: 0 14px 40px -4px rgba(0, 0, 0, 0.65), inset 0 1px 0 rgba(255, 255, 255, 0.12);
-}
-
-.hud-roster {
-  min-height: 124px;
-  flex: 1 1 auto;
-}
-
-.hud-events {
-  min-height: 84px;
-}
-.hud-meetings {
   flex: 0 0 auto;
+  overflow-wrap: anywhere;
 }
+.hud-sidebar .hud-panel + .hud-panel { border-top: 1px solid var(--po-line); }
+.hud-sidebar:focus-visible {
+  outline: 2px solid var(--po-deep);
+  outline-offset: 2px;
+}
+.hud-sidebar .hud-panel-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin: 0;
+  padding: 10px 13px 4px;
+  font: 680 14px/1.35 var(--po-font);
+}
+.hud-roster .hud-panel-title { padding: 3px 13px 0 8px; flex-wrap: wrap; }
+.hud-roster .hud-panel-title:focus-visible,
+.hud-events .hud-panel-title:focus-visible {
+  outline: 2px solid var(--po-deep);
+  outline-offset: -4px;
+}
+.hud-roster-toggle {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  background: transparent;
+  border: 0;
+  border-radius: 4px;
+  color: var(--po-ink);
+  font: 550 21px/1.15 var(--po-display);
+  letter-spacing: -.5px;
+  padding: 5px;
+  min-height: 40px;
+  cursor: pointer;
+}
+.hud-roster-toggle:hover { background: var(--po-moss); }
+.team-find-toggle, .team-find-clear {
+  min-height: 34px;
+  border: 1px solid var(--po-line);
+  border-radius: 5px;
+  background: transparent;
+  color: var(--po-deep);
+  font: 620 13px var(--po-font);
+  cursor: pointer;
+}
+.team-find-toggle { min-width: 50px; padding: 4px 7px; }
+.team-find-toggle:hover, .team-find-clear:hover { background: var(--po-moss); }
+.team-find-toggle[aria-expanded=true] { border-color: var(--po-evergreen); }
+.team-find { display: flex; align-items: center; gap: 6px; padding: 3px 1px 8px; }
+.team-find input {
+  flex: 1;
+  min-width: 0;
+  min-height: 36px;
+  padding: 5px 8px;
+  font: 14px var(--po-font);
+  background: #fff;
+  color: var(--po-ink);
+  border: 1px solid var(--po-line);
+  border-radius: 5px;
+}
+.team-find input::placeholder { color: var(--po-secondary); }
+.team-find input::-webkit-search-cancel-button { display: none; }
+.team-find-clear { width: 34px; font: 20px/1 var(--po-font); }
+.team-find-count {
+  color: var(--po-secondary);
+  font: 600 12px var(--po-font);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+#hud-root.compact-office :is(.team-find-toggle, .team-find-clear, .team-find input) { min-height: 44px; }
+#hud-root.compact-office .team-find-clear { width: 44px; }
+#hud-root.compact-office .team-find input { font-size: 16px; }
+.hud-events-jump {
+  border: 0;
+  border-radius: 4px;
+  font: 620 13px var(--po-font);
+  color: var(--po-deep);
+  background: var(--po-moss);
+  min-height: 34px;
+  padding: 5px 9px;
+  cursor: pointer;
+}
+.hud-events-jump:hover { color: white; background: var(--po-evergreen); }
+#hud-root.compact-office .hud-events-jump { min-height: 42px; }
+.hud-roster-toggle span {
+  color: var(--po-secondary);
+  font: 620 13px var(--po-font);
+  letter-spacing: normal;
+}
+.hud-roster-toggle::after {
+  content: "";
+  height: 6px;
+  width: 6px;
+  border-right: 1.5px solid currentColor;
+  border-bottom: 1.5px solid currentColor;
+  transform: translateY(-2px) rotate(45deg);
+  margin: 0 4px;
+}
+.hud-roster-toggle[aria-expanded=false]::after { transform: rotate(-45deg); }
+.hud-panel-body { padding: 6px 8px 8px; }
+.hud-sidebar { scroll-padding-block: 6px; }
+.hud-roster .hud-panel-body { padding-top: 3px; }
+.hud-sidebar :focus-visible { scroll-margin-block: 5px; }
+.hud-sidebar .event-card:last-child { margin-bottom: 0; }
+.hud-team-paused { display: none; }
+.hud-sidebar :is(.hud-meetings, .hud-events):has(.hud-empty) {
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  padding: 11px 12px;
+}
+.hud-sidebar .hud-panel:has(.hud-empty):not(.hud-roster) :is(.hud-panel-title, .hud-panel-body) {
+  padding: 0; font-size: 13px;
+}
+.hud-empty { color: var(--po-secondary); font-size: 12px; }
+.hud-roster .hud-empty { padding: 8px; }
+.presence-dot {
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  flex: none;
+  box-shadow: inset 0 0 0 1px rgb(32 51 39 / 38%);
+}
+.roster-group-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  background: var(--po-parchment);
+  color: var(--po-secondary);
+  font: 650 12px/1.4 var(--po-font);
+  padding: 5px 7px;
+  border-radius: 4px;
+}
+.roster-group + .roster-group { margin-top: 6px; }
+.roster-row { display: flex; align-items: center; border-radius: 5px; }
+.roster-row:hover, .roster-row:focus-within { background: var(--po-moss); }
+.roster-row.locate-flash { box-shadow: inset 3px 0 var(--po-brass); background: #fbebc9; }
+.roster-locate {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1;
+  min-width: 0;
+  min-height: 46px;
+  font: inherit;
+  text-align: left;
+  color: inherit;
+  background: transparent;
+  border: 0;
+  border-radius: 4px;
+  padding: 4px 7px;
+  cursor: pointer;
+}
+.roster-locate:disabled { cursor: default; }
+.roster-name, .roster-info { display: block; min-width: 0; }
+.roster-info { flex: 1 1 auto; }
+.roster-name, .roster-area {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.roster-name { font-size: 13px; font-weight: 650; }
+.roster-sub {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  color: var(--po-secondary);
+}
+.roster-floor, .roster-sub .dept-chip { flex: none; }
+.roster-sub:has(.place-pill) { flex-wrap: wrap; row-gap: 2px; }
+.roster-sub:has(.place-pill) .roster-area:not([hidden]) {
+  order: 1;
+  flex-basis: 100%;
+}
+.roster-sub .dept-chip {
+  font: 600 11px/1.45 var(--po-font);
+  letter-spacing: normal;
+  padding: 1px 5px;
+  border-radius: 3px;
+  color: var(--po-ink);
+  background: color-mix(in srgb, var(--chip-color, var(--po-moss)) 32%, var(--po-paper));
+  box-shadow: none;
+}
+.roster-info-btn {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 36px;
+  color: var(--po-secondary);
+  background: transparent;
+  border: 0;
+  border-radius: 4px;
+  font-size: 17px;
+  cursor: pointer;
+}
+.roster-info-btn:hover { color: var(--po-deep); background: var(--po-paper); }
 
 .hud-games-launcher {
   flex: 0 0 auto;
@@ -793,117 +639,6 @@ body.studio-route #hud-root {
   line-height: 1;
 }
 
-.hud-panel-title {
-  margin: 0;
-  padding: 11px 14px;
-  font-size: 11px;
-  text-transform: uppercase;
-  letter-spacing: 1.4px;
-  color: var(--muted);
-  border-bottom: 1px solid var(--border-soft);
-}
-
-.hud-panel-body {
-  padding: 8px;
-  overflow-y: auto;
-}
-
-.presence-dot {
-  position: relative;
-  display: inline-block;
-  width: 9px;
-  height: 9px;
-  border-radius: 50%;
-  flex: 0 0 auto;
-  box-shadow: 0 0 0 2px rgba(0, 0, 0, 0.25), 0 0 6px 0 currentColor;
-}
-
-.roster-group {
-  margin-bottom: 8px;
-}
-
-.roster-group-head {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  font-size: 11px;
-  text-transform: uppercase;
-  letter-spacing: 0.6px;
-  color: var(--muted);
-  padding: 6px 6px 4px;
-}
-
-.roster-row {
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  padding: 7px 8px;
-  border-radius: var(--radius-sm);
-  transition: background 0.12s ease, transform 0.12s ease;
-}
-
-.roster-row:hover {
-  background: var(--panel-2);
-  transform: translateX(-2px);
-}
-
-/* Ambient office NPCs: slightly dimmed so real teammates read first. */
-.roster-row[data-npc="true"] {
-  opacity: 0.62;
-}
-.roster-row[data-npc="true"]:hover {
-  opacity: 0.85;
-}
-
-.roster-locate {
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  flex: 1;
-  min-width: 0;
-  font: inherit;
-  text-align: left;
-  color: inherit;
-  background: transparent;
-  border: 0;
-  padding: 0;
-  cursor: pointer;
-}
-.roster-locate:disabled, .roster-row:has(.roster-locate:disabled) { cursor: default; }
-.roster-locate:focus-visible, .minimap-toggle:focus-visible {
-  outline: 2px solid var(--accent-2);
-  outline-offset: -2px;
-}
-.roster-name, .roster-info { display: block; }
-.roster-info {
-  min-width: 0;
-  flex: 1 1 auto;
-}
-
-.roster-name {
-  font-size: 13px;
-  font-weight: 600;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.roster-sub {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 11px;
-  color: var(--muted);
-  margin-top: 2px;
-}
-
-.roster-area {
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-/* Department chip — colored to match the in-game carpet tint of that dept. */
 .dept-chip {
   flex: 0 0 auto;
   padding: 1px 7px;
@@ -920,14 +655,6 @@ body.studio-route #hud-root {
 .dept-chip[data-dept="Design"]      { --chip-color: var(--dept-design); }
 .dept-chip[data-dept="HR"]          { --chip-color: var(--dept-hr); }
 
-.hud-empty {
-  font-size: 12px;
-  color: var(--muted);
-  padding: 14px 10px;
-  text-align: center;
-  opacity: 0.85;
-}
-
 /* ----------------------------- Meetings --------------------------------- */
 
 .meeting-card {
@@ -935,6 +662,17 @@ body.studio-route #hud-root {
   border: 1px solid var(--border);
   border-radius: 9px;
   padding: 10px;
+}
+
+.hud-meeting-reopen {
+  margin: 0 8px 8px;
+  min-height: 44px;
+  color: var(--po-deep);
+  background: var(--po-moss);
+  border: 1px solid var(--po-line);
+  border-radius: 7px;
+  font: 620 13px var(--po-font);
+  cursor: pointer;
 }
 
 .meeting-title {
@@ -949,10 +687,11 @@ body.studio-route #hud-root {
 }
 
 .meeting-detail {
-  display: flex;
-  justify-content: space-between;
-  gap: 10px;
-  font-size: 11px;
+  display: grid;
+  grid-template-columns: minmax(4.5em, auto) minmax(0, 1fr);
+  align-items: baseline;
+  gap: 8px;
+  font-size: 12px;
   color: var(--muted);
 }
 
@@ -976,7 +715,6 @@ body.studio-route #hud-root {
   transition: transform 0.12s var(--ease), border-color 0.15s ease;
 }
 .event-card:hover {
-  transform: translateY(-1px);
   border-color: var(--border);
   border-left-color: var(--event-accent, var(--accent-2));
 }
@@ -995,8 +733,13 @@ body.studio-route #hud-root {
   font-weight: 700;
 }
 
+.event-title {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
 .event-meta {
-  font-size: 11px;
+  font-size: 12px;
   color: var(--muted);
   margin: 5px 0 9px;
 }
@@ -1038,8 +781,8 @@ body.studio-route #hud-root {
 }
 
 .event-btn.join {
-  background: linear-gradient(180deg, #4ad97d, #3ecf6e);
-  color: #08210f;
+  background: var(--po-evergreen);
+  color: white;
 }
 
 .event-btn.leave {
@@ -1053,98 +796,129 @@ body.studio-route #hud-root {
   background: var(--panel-3);
 }
 
-/* ------------------------------ Chat ------------------------------------ */
-
-.hud-chat {
-  position: absolute;
-  left: 12px;
-  bottom: 12px;
-  width: 340px;
-  max-width: 60vw;
-}
-
+.hud-chat { position: absolute; left: 12px; bottom: 12px; width: 340px; max-width: 60vw; }
 .hud-chat-input {
   width: 100%;
-  background: rgba(22, 28, 36, 0.94);
-  border: 1px solid var(--border);
-  border-radius: 999px;
-  padding: 11px 16px;
-  color: var(--text);
-  font-family: var(--font);
-  font-size: 13px;
-  outline: none;
-  backdrop-filter: blur(8px);
-  -webkit-backdrop-filter: blur(8px);
-  box-shadow: var(--shadow);
-  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+  height: 40px;
+  padding: 9px 13px;
+  font: 14px var(--po-font);
 }
+.hud-chat-input::placeholder { color: var(--po-secondary); opacity: 1; }
+.hud-chat-input:focus { border-color: var(--po-evergreen); }
 
-.hud-chat-input::placeholder {
-  color: var(--muted);
-}
-
-.hud-chat-input:focus {
-  border-color: var(--accent-2);
-  box-shadow: var(--shadow), 0 0 0 3px rgba(46, 111, 216, 0.2);
-}
-
-/* ----------------------------- Toasts ----------------------------------- */
-
+/* Notices and Locate share the free area, instead of floating over the
+   controls. Leave room for a persistent Locate label at the far edge. */
 .toast-stack {
   position: absolute;
-  top: 14px;
+  z-index: 29;
+  top: var(--team-top, 64px);
   left: 50%;
   transform: translateX(-50%);
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  z-index: 30;
+  width: min(400px, 100% - 580px);
+  max-height: min(36%, 300px);
+  gap: 6px;
   pointer-events: none;
 }
-
-.toast {
+.toast-stack:not(:empty) { pointer-events: auto; }
+#hud-root:not(.compact-office) > .toast-stack:is(.has-announcement, .has-peer) {
+  top: var(--notice-top, var(--team-top, 64px));
+  left: var(--notice-center, 50%);
+  max-width: var(--notice-width, 400px);
+  max-height: min(36%, 300px, var(--notice-height, 300px));
+}
+.toast-list {
   display: flex;
-  align-items: center;
-  gap: 12px;
-  min-width: 240px;
-  max-width: 400px;
-  background: linear-gradient(180deg, rgba(24, 32, 44, 0.9), rgba(16, 21, 29, 0.94));
-  border: 1px solid rgba(255, 255, 255, 0.09);
-  border-left: 4px solid var(--toast-accent, var(--accent-2));
-  border-radius: 12px;
-  padding: 12px 16px;
-  font-size: 13px;
-  font-weight: 500;
-  box-shadow: 0 12px 32px -4px rgba(0, 0, 0, 0.6), inset 0 1px 0 rgba(255, 255, 255, 0.08);
-  backdrop-filter: blur(16px) saturate(160%);
-  -webkit-backdrop-filter: blur(16px) saturate(160%);
-  opacity: 0;
-  transform: translateY(-12px) scale(0.96);
-  transition: opacity 0.25s cubic-bezier(0.16, 1, 0.3, 1), transform 0.25s cubic-bezier(0.16, 1, 0.3, 1);
+  flex-direction: column;
+  gap: 6px;
+  overflow-y: auto;
+  /* Toasts keeps the newest card in view until the reader scrolls back.
+     A restored browser anchor after resize can look like that first scroll. */
+  overflow-anchor: none;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
+.toast-list:focus-visible, .toast-latest:focus-visible {
+  outline: 2px solid var(--po-deep);
+  outline-offset: 1px;
+  box-shadow: 0 0 0 4px var(--po-paper);
+}
+.toast-latest, .office-tools-latest {
+  flex: none;
+  align-self: center;
+  padding: 6px 12px;
+  min-height: 34px;
+  border-radius: 6px;
+  border: 0;
+  font: 650 13px var(--po-font);
+  background: var(--po-evergreen);
+  color: white;
   cursor: pointer;
 }
-.toast:hover {
-  transform: translateY(-2px) scale(1.02);
-  box-shadow: 0 16px 36px -4px rgba(0, 0, 0, 0.7), inset 0 1px 0 rgba(255, 255, 255, 0.12);
-}
-
-.toast-in {
-  opacity: 1;
-  transform: translateY(0) scale(1);
-}
-
-.toast-out {
+.toast {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  border-left: 4px solid var(--toast-accent, var(--po-evergreen));
+  padding: 10px 12px;
+  font: 500 14px/1.45 var(--po-font);
+  cursor: pointer;
+  overflow-wrap: anywhere;
   opacity: 0;
-  transform: translateY(-12px) scale(0.96);
+  transform: translateY(-4px);
+  transition: transform .16s ease, opacity .15s ease;
 }
-
-.toast-icon {
-  flex: 0 0 auto;
-  filter: drop-shadow(0 0 6px var(--toast-accent, transparent));
+.toast-in { opacity: 1; transform: none; }
+.toast-out { opacity: 0; pointer-events: none; }
+.toast-icon { flex: none; }
+.toast-icon svg { display: block; }
+.toast-text { min-width: 0; }
+.toast-peer {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  row-gap: 8px;
+  align-items: start;
 }
-
-.toast-text {
-  min-width: 0;
+.toast-peer .toast-text { cursor: text; user-select: text; }
+.toast-peer-actions {
+  grid-column: 2;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+}
+.toast-copy {
+  padding: 6px 12px;
+  min-height: 42px;
+  border: 1px solid var(--po-line);
+  border-radius: 7px;
+  background: var(--po-moss);
+  color: var(--po-deep);
+  font: 650 13px/1.3 var(--po-font);
+  cursor: pointer;
+  scroll-margin-block: 5px;
+}
+.toast-copy[aria-disabled="true"] { cursor: progress; }
+.toast-copy:focus-visible {
+  outline: 2px solid var(--po-deep);
+  outline-offset: 2px;
+}
+.toast-copy-feedback { font-size: 13px; color: var(--po-secondary); }
+.follow-chip[hidden] { display: none; }
+.path-feedback:empty { position: absolute; pointer-events: none; }
+.follow-chip, .path-feedback:not(:empty) {
+  position: absolute;
+  left: 50%;
+  bottom: var(--office-follow-bottom, 110px);
+  transform: translateX(-50%);
+  max-width: min(360px, 100% - 580px);
+  padding: 7px 12px;
+  font-size: 13px;
+  font-weight: 600;
+  z-index: 26;
+  pointer-events: none;
 }
 
 /* ---------------------------- Public pages ------------------------------ */
@@ -2110,20 +1884,60 @@ body.studio-route #hud-root {
   to   { transform: translate(-50%, -50%) rotate(360deg); }
 }
 
-/* The account identifier appears only in the signed-in user's own editor. */
+/* The full-screen dialog owns the backdrop. Only its card scrolls. */
+.profile-overlay[open] {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  inset: 0;
+  margin: 0;
+  border: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  max-height: none;
+  color: inherit;
+  background: transparent;
+  pointer-events: auto;
+}
+.profile-overlay::backdrop { background: rgba(8,11,16,0.62); }
 .profile-overlay .login-card {
+  width: calc(100% - 32px);
+  max-width: 340px;
   max-height: calc(100vh - 24px);
   max-height: calc(100dvh - 24px);
   overflow-y: auto;
   overscroll-behavior: contain;
   scrollbar-width: thin;
+  scroll-padding-block: 6px;
+}
+
+/* WebKit paints the closed native select independently of its CSS background. */
+.profile-overlay .login-select {
+  color-scheme: dark;
+  scroll-margin-block: 6px;
+}
+
+.profile-overlay .login-select:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+@media (forced-colors: active) {
+  .profile-overlay .login-select {
+    color-scheme: light dark;
+    color: FieldText;
+    background-color: Field;
+  }
+  .profile-overlay .login-select:focus-visible { outline-color: Highlight; }
 }
 
 .profile-overlay .profile-cancel,
 .profile-overlay .profile-logout { color: #fff; box-shadow: none; }
 .profile-overlay .profile-cancel { background: #39424f; }
 .profile-overlay .profile-logout { background: #7a2f2f; }
-.profile-overlay .login-swatches { gap: 6px; }
+/* The account identifier appears only in the signed-in user's own editor. */
 .profile-account {
   font-size: 13px;
   color: var(--text);
@@ -2187,7 +2001,6 @@ body.studio-route #hud-root {
 #login-root .login-google { background: #e8eef5; color: #152030; }
 #login-root .login-microsoft { background: #293950; color: #fff; }
 #login-root :focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
-#login-root .login-swatches { gap: 6px; }
 @media (max-height: 600px), (max-width: 380px) {
   #login-root .login-card { padding: 20px 16px; }
   #login-root .login-form { gap: 10px; }
@@ -2195,8 +2008,7 @@ body.studio-route #hud-root {
   #login-root .login-subtitle { margin: 6px 0 14px; }
 }
 @media (prefers-reduced-motion: reduce) {
-  #login-root::before, #login-root::after, #login-root .login-card,
-  #login-root .login-swatch.selected { animation: none; }
+  #login-root::before, #login-root::after, #login-root .login-card { animation: none; }
 }
 
 @keyframes card-rise {
@@ -2268,42 +2080,76 @@ body.studio-route #hud-root {
   box-shadow: 0 0 0 3px rgba(46, 111, 216, 0.2);
 }
 
+/* Appearance cards: real sprite pixels, stable targets, independent focus/choice. */
 .login-swatches {
-  display: flex;
-  gap: 10px;
-  flex-wrap: wrap;
+  display: grid;
+  gap: 7px;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, max(4.75rem, calc((100% - 14px) / 3))), 1fr));
 }
-
 .login-swatch {
-  width: 36px;
-  height: 36px;
-  border-radius: 9px;
-  border: 2px solid transparent;
+  position: relative;
+  display: grid;
+  justify-items: center;
+  align-content: center;
+  gap: 2px;
+  min-inline-size: 0;
+  min-block-size: 44px;
+  padding: 3px 4px 5px;
+  color: var(--choice-ink, var(--text));
+  background: var(--choice-surface, var(--panel-2));
+  border: 2px solid var(--choice-line, var(--border));
+  border-radius: 6px;
   cursor: pointer;
-  padding: 0;
-  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.35), 0 2px 6px rgba(0, 0, 0, 0.3);
-  transition: transform 0.14s var(--ease), box-shadow 0.15s ease;
+  scroll-margin-block: 6px;
+  font: 600 12px/1.25 var(--po-font);
 }
-
-.login-swatch:hover {
-  transform: translateY(-2px) scale(1.06);
+.login-swatch:hover { border-color: var(--choice-accent, var(--accent)); }
+.login-swatch[aria-pressed="true"] {
+  border-color: var(--choice-accent, var(--accent));
+  background: var(--choice-selected, var(--panel-3));
 }
-.login-swatch:active {
-  transform: translateY(0) scale(0.96);
+.login-swatch:focus-visible, #login-root .login-swatch:focus-visible {
+  outline: 2px dashed currentColor;
+  outline-offset: 2px;
 }
-
-/* Selected swatch pops with a bounce + ring. */
-.login-swatch.selected {
-  border-color: #fff;
-  box-shadow: 0 0 0 2px var(--accent-2), 0 4px 12px rgba(46, 111, 216, 0.4);
-  animation: swatch-bounce 0.4s var(--ease);
+.avatar-choice-preview {
+  display: grid;
+  place-items: center;
+  width: 64px;
+  height: 64px;
 }
-
-@keyframes swatch-bounce {
-  0%   { transform: scale(1); }
-  40%  { transform: scale(1.22) translateY(-3px); }
-  70%  { transform: scale(0.94); }
-  100% { transform: scale(1); }
+.avatar-choice-preview canvas { width: 100%; height: 100%; image-rendering: pixelated; }
+/* Let dark shoes and hair read against the profile editor’s charcoal cards. */
+@media (forced-colors: none) {
+  .profile-overlay .avatar-choice-preview canvas { background: var(--po-line); border-radius: 3px; }
+}
+.avatar-choice-fallback {
+  width: 16px;
+  height: 16px;
+  border: 1px solid currentColor;
+  border-radius: 3px;
+}
+.avatar-choice-name { max-width: 100%; overflow-wrap: anywhere; }
+.avatar-choice-mark {
+  position: absolute;
+  inset-block-start: 3px;
+  inset-inline-end: 3px;
+  display: none;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  color: var(--choice-badge-ink, #14241b);
+  background: var(--choice-accent, var(--accent));
+  border-radius: 3px;
+  font: bold 12px/1 var(--po-font);
+}
+.login-swatch[aria-pressed="true"] .avatar-choice-mark { display: grid; }
+@media (max-height: 500px) {
+  .avatar-choice-preview { width: 32px; height: 32px; }
+}
+@media (forced-colors: active) {
+  .login-swatch[aria-pressed="true"] { border-color: ButtonText; }
+  .login-swatch .avatar-choice-mark { background: ButtonFace; color: ButtonText; border: 1px solid ButtonText; }
 }
 
 .login-error {
@@ -2375,48 +2221,17 @@ body.studio-route #hud-root {
 
 /* ------------------------------ Admin ----------------------------------- */
 
-.admin-trigger {
+.admin-trigger, .ms-trigger {
   position: absolute;
   right: 12px;
   bottom: 12px;
-  background: var(--panel);
-  border: 1px solid var(--border);
-  color: var(--text);
-  border-radius: 10px;
-  padding: 9px 14px;
-  font-family: var(--font);
-  font-size: 13px;
-  font-weight: 600;
-  cursor: pointer;
-  box-shadow: var(--shadow);
-  transition: transform 0.12s var(--ease), background 0.15s ease;
-}
-.admin-trigger:hover {
-  background: var(--panel-2);
-  transform: translateY(-1px);
-}
-.admin-trigger:active {
-  transform: translateY(0) scale(0.97);
-}
-
-/* Map Studio dev/admin trigger — docks bottom-right, stacked directly above the
-   "⚙ Admin" button (which is at bottom:12, ~38px tall). Both are admin chrome,
-   so they share the bottom-right corner; the minimap sits above the pair. */
-.ms-trigger {
-  cursor: pointer;
-  background: var(--panel-2);
-  color: var(--text);
-  box-shadow: var(--elev-1);
-  font: 600 13px var(--font);
-  border-radius: var(--r-sm);
-  border: 1px solid var(--border);
-  padding: 10px 14px;
-  position: fixed;
-  right: 12px;
-  bottom: 58px;
   z-index: 16;
+  min-height: 38px;
+  padding: 7px 12px;
+  font: 650 13px/1.35 var(--po-font);
+  cursor: pointer;
 }
-
+.ms-trigger { bottom: 58px; }
 .admin-modal::backdrop {
   background: rgba(5, 7, 10, 0.62);
   backdrop-filter: blur(3px);
@@ -2566,6 +2381,23 @@ body.studio-route #hud-root {
   transition: border-color 0.15s ease, box-shadow 0.15s ease;
 }
 
+/* Request a dark native face as well as light text on WebKit. */
+.admin-field select {
+  color-scheme: dark;
+  scroll-margin-block: 6px;
+}
+
+@media (forced-colors: active) {
+  .admin-field select {
+    color-scheme: light dark;
+    background: Field;
+    color: FieldText;
+  }
+  .admin-field select:disabled {
+    color: revert; /* Preserve the native disabled foreground and system palette. */
+  }
+}
+
 .admin-field input:focus,
 .admin-field select:focus,
 .admin-field textarea:focus {
@@ -2581,9 +2413,14 @@ body.studio-route #hud-root {
 }
 
 .admin-datetime-picker input {
+  scroll-margin-block: 6px;
   width: 100%;
   min-width: 0;
   color-scheme: dark;
+}
+
+@media (forced-colors: active) {
+  .admin-datetime-picker input { color-scheme: light dark; }
 }
 
 @media (max-width: 440px) {
@@ -2650,6 +2487,20 @@ body.studio-route #hud-root {
 
 .admin-check.unavailable { color: #ffaf9e; }
 
+.admin-participants-list .admin-check > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.admin-participants-list .admin-check small {
+  display: block;
+  margin-top: 2px;
+  font-size: 12px;
+  line-height: 1.35;
+}
+
+.admin-participants-list .admin-check:has(input:disabled) { cursor: default; }
+
 .admin-participants-list {
   display: flex;
   flex-direction: column;
@@ -2710,6 +2561,13 @@ body.studio-route #hud-root {
 .admin-refresh:active {
   transform: translateY(0) scale(0.98);
 }
+.admin-users-bar .admin-refresh[aria-disabled="true"] {
+  background: var(--panel-2);
+  border-style: dashed;
+  border-color: var(--muted);
+  cursor: progress;
+  transform: none;
+}
 
 .admin-status {
   font-size: 12px;
@@ -2724,6 +2582,44 @@ body.studio-route #hud-root {
 
 .admin-status.error {
   color: #ff8a80;
+}
+
+/* Keep WebKit's native option width out of the panel's scrollable area.
+   The wrapper keeps the flex label from turning this into a block. */
+.admin-room-control {
+  min-width: 0;
+}
+.admin-room-control select {
+  display: inline-block;
+  width: 100%;
+  vertical-align: top;
+  text-overflow: ellipsis;
+}
+.admin-room-selection {
+  color: var(--text);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+/* Keep Retry at the same edge as its feedback wraps between attempts. */
+.admin-room-feedback {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  overflow-wrap: anywhere;
+}
+
+.admin-room-feedback .admin-refresh {
+  flex: none;
+  scroll-margin-block: 6px;
+}
+
+.admin-room-feedback .admin-refresh[aria-disabled="true"] {
+  background: var(--panel-2);
+  color: var(--muted);
+  cursor: progress;
+  transform: none;
 }
 
 .admin-users-bar {
@@ -2800,7 +2696,7 @@ body.studio-route #hud-root {
 /* A disconnected office cannot show live presence. Keep the draft in its
    original input and expose only that control during the reconnect. */
 .hud-chat .conn-banner { display: none; }
-.chat-status:not(.chat-status--error) {
+.chat-status:not(.chat-status--error), .toast-status {
   position: absolute;
   width: 1px;
   height: 1px;
@@ -2829,8 +2725,11 @@ body.studio-route #hud-root {
   background-size: 20px 20px;
   font: 16px/1.5 var(--po-font);
 }
-#hud-root.chat-paused > :not(.chat-offline) { display: none; }
+#hud-root.chat-paused > :not(.hud-rows),
+#hud-root.chat-paused > .hud-rows > :not(.chat-offline) { display: none; }
 .chat-offline {
+  /* Keep the live field's ink while WebKit transitions the parent HUD. */
+  color: var(--po-ink);
   position: relative;
   width: min(100%, 456px);
   min-width: 0;
@@ -2865,6 +2764,20 @@ body.studio-route #hud-root {
 }
 .conn-banner button:hover { background: var(--po-deep); }
 .conn-banner button:focus-visible { outline: var(--po-focus); outline-offset: 3px; }
+.chat-recovery:not(:empty) {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-bottom: 16px;
+}
+.chat-recovery button:last-of-type:not([hidden]) {
+  color: var(--po-evergreen);
+  background: var(--po-paper);
+  border: 1px solid currentColor;
+}
+.chat-recovery button:last-of-type:hover { text-decoration: underline; }
+.chat-recovery span:empty { display: none; }
+.chat-recovery span { flex-basis: 100%; font-size: 14px; }
 .conn-banner label:not([hidden]) {
   display: block;
   margin-bottom: 7px;
@@ -2966,13 +2879,14 @@ body.studio-route #hud-root {
 }
 
 .attendance-header .hud-panel-title {
-  border-bottom: 0;
+  margin: 0;
+  padding: 10px 14px;
+  font-size: 14px;
   flex: 1 1 auto;
 }
 
 .attendance-widget .attendance-status,
 .attendance-widget .attendance-times,
-.attendance-widget .attendance-elapsed,
 .attendance-widget .attendance-actions,
 .attendance-widget .attendance-feedback {
   padding: 0 14px;
@@ -3040,7 +2954,7 @@ body.studio-route #hud-root {
 }
 
 .attendance-feedback[data-kind="error"] {
-  color: #e5544b;
+  color: #922e28;
 }
 
 .attendance-portal-link {
@@ -3057,37 +2971,54 @@ body.studio-route #hud-root {
   text-decoration: underline;
 }
 
-/* Check-in / check-out times: green for in, yellow for out (ui/attendance.ts). */
+/* A clock always has a written label, including in forced colors. */
 .attendance-times {
-  display: flex;
-  gap: 16px;
+  display: grid;
+  gap: 4px;
+  margin: 0;
   font-size: 13px;
   font-variant-numeric: tabular-nums;
 }
-.attendance-time {
+.attendance-times > div {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 2px 8px;
+}
+.attendance-times dd {
+  margin: 0;
   font-weight: 600;
 }
-.attendance-time-in {
-  color: #3ecf6e;
+.attendance-time dt {
+  color: var(--muted);
 }
-.attendance-time-out {
-  color: #e8a13c;
+.attendance-time-in dd {
+  color: var(--po-evergreen);
+}
+.attendance-time-out dd {
+  color: #81410e;
 }
 
 /* Work-location modal (opened on check-in). */
-.attendance-modal-overlay {
+.attendance-modal-overlay::backdrop {
+  background: rgb(19 34 29 / 45%);
+}
+.attendance-modal-overlay[open] {
   position: fixed;
-  inset: 0;
+  inset: var(--office-visible-top, 0px) auto auto var(--office-visible-left, 0px);
+  margin: 0;
+  border: none;
+  background: transparent;
+  width: var(--office-visible-width, 100vw);
+  height: var(--office-visible-height, 100dvh);
+  max-width: none;
+  max-height: none;
   z-index: 1000;
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 16px;
-  background: rgba(8, 12, 18, 0.62);
-  backdrop-filter: blur(3px);
-}
-.attendance-modal-overlay[hidden] {
-  display: none;
+  padding: 12px;
 }
 .attendance-modal {
   max-height: 100%;
@@ -3096,9 +3027,10 @@ body.studio-route #hud-root {
   overflow-wrap: anywhere;
   width: 100%;
   max-width: 340px;
-  padding: 20px;
-  background: var(--panel, #1a1f27);
-  border: 1px solid rgba(255, 255, 255, 0.12);
+  padding: 16px;
+  scroll-padding: 10px;
+  background: var(--po-paper);
+  border: 1px solid var(--po-line);
   border-radius: 14px;
   box-shadow: 0 18px 48px rgba(0, 0, 0, 0.5);
   animation: attendance-modal-in 140ms ease-out;
@@ -3117,8 +3049,9 @@ body.studio-route #hud-root {
   margin-bottom: 14px;
   font-size: 16px;
   font-weight: 700;
-  color: var(--text, #e8edf2);
+  color: var(--po-ink);
 }
+.attendance-modal :is(button, input) { min-height: 44px; }
 .attendance-modal-list {
   display: flex;
   flex-direction: column;
@@ -3126,6 +3059,7 @@ body.studio-route #hud-root {
 }
 .attendance-loc-option {
   display: flex;
+  overflow-wrap: anywhere;
   align-items: center;
   justify-content: space-between;
   padding: 12px 14px;
@@ -3133,34 +3067,35 @@ body.studio-route #hud-root {
   font-size: 14px;
   font-weight: 600;
   text-align: left;
-  color: var(--text, #e8edf2);
-  background: rgba(255, 255, 255, 0.05);
-  border: 1px solid rgba(255, 255, 255, 0.12);
+  color: var(--po-ink);
+  background: var(--po-parchment);
+  border: 1px solid var(--po-line);
   border-radius: 10px;
   cursor: pointer;
   transition: background 120ms ease, border-color 120ms ease, transform 80ms ease;
 }
 .attendance-loc-option:hover {
-  background: rgba(62, 207, 110, 0.14);
-  border-color: rgba(62, 207, 110, 0.55);
+  background: var(--po-moss);
+  border-color: var(--po-evergreen);
 }
 .attendance-loc-option:active {
   transform: scale(0.99);
 }
-.attendance-loc-option:focus-visible {
-  outline: 2px solid #3ecf6e;
+.attendance-modal :is(button, input):focus-visible {
+  outline: 2px solid var(--po-evergreen);
   outline-offset: 1px;
 }
 .attendance-loc-option.is-preferred {
-  border-color: rgba(62, 207, 110, 0.5);
+  border-color: var(--po-evergreen);
 }
-.attendance-loc-option.is-preferred::after {
-  content: "Current";
+.attendance-loc-current {
+  flex: none;
+  margin-left: 8px;
   font-size: 11px;
   font-weight: 700;
   text-transform: uppercase;
   letter-spacing: 0.04em;
-  color: #3ecf6e;
+  color: var(--po-evergreen);
 }
 .attendance-modal-cancel {
   width: 100%;
@@ -3169,22 +3104,22 @@ body.studio-route #hud-root {
   font: inherit;
   font-size: 13px;
   font-weight: 600;
-  color: var(--text-muted, #9aa3ad);
+  color: var(--po-secondary);
   background: transparent;
-  border: 1px solid rgba(255, 255, 255, 0.12);
+  border: 1px solid var(--po-line);
   border-radius: 10px;
   cursor: pointer;
 }
 .attendance-modal-cancel:hover {
-  color: var(--text, #e8edf2);
-  border-color: rgba(255, 255, 255, 0.28);
+  color: var(--po-ink);
+  border-color: var(--po-evergreen);
 }
 
 /* Check-out "armed" confirm state (misclick guard, ui/attendance.ts). */
 .attendance-btn.attendance-check-out.is-armed:not(:disabled) {
   background: rgba(232, 161, 60, 0.16);
   border-color: #e8a13c;
-  color: #e8a13c;
+  color: #763a09;
   animation: attendance-arm-pulse 1.1s ease-in-out infinite;
 }
 @keyframes attendance-arm-pulse {
@@ -3205,7 +3140,7 @@ body.studio-route #hud-root {
   gap: 8px;
   padding: 8px 10px;
   font-size: 12px;
-  color: #e8a13c;
+  color: #763a09;
   background: rgba(232, 161, 60, 0.12);
   border: 1px solid rgba(232, 161, 60, 0.4);
   border-radius: 8px;
@@ -3242,7 +3177,7 @@ body.studio-route #hud-root {
   margin-bottom: 14px;
   font-size: 13px;
   line-height: 1.45;
-  color: var(--text-muted, #9aa3ad);
+  color: var(--po-secondary);
 }
 .attendance-reconnect-form {
   display: flex;
@@ -3254,20 +3189,19 @@ body.studio-route #hud-root {
   padding: 10px 12px;
   font: inherit;
   font-size: 14px;
-  color: var(--text, #e8edf2);
-  background: rgba(255, 255, 255, 0.05);
-  border: 1px solid rgba(255, 255, 255, 0.14);
+  color: var(--po-ink);
+  background: var(--po-parchment);
+  border: 1px solid var(--po-line);
   border-radius: 10px;
   box-sizing: border-box;
 }
 .attendance-reconnect-input:focus {
-  outline: none;
-  border-color: var(--accent, #3ecf6e);
+  border-color: var(--po-evergreen);
 }
 .attendance-reconnect-error {
   min-height: 14px;
   font-size: 12px;
-  color: #e5544b;
+  color: #9f3028;
 }
 .attendance-reconnect-buttons {
   display: flex;
@@ -3276,6 +3210,12 @@ body.studio-route #hud-root {
 }
 .attendance-reconnect-submit {
   width: 100%;
+  flex: auto;
+  background: var(--po-deep);
+  color: var(--po-paper);
+}
+.attendance-reconnect-submit:hover:not(:disabled) {
+  background: var(--po-evergreen);
 }
 .attendance-reconnect-cancel {
   margin-top: 0;
@@ -3291,42 +3231,9 @@ body.studio-route #hud-root {
 }
 
 /* ---------------------------------------------------------------------------
-   "Open Meet" anchor — sits next to the Join Meeting button in the top bar. A
-   distinct external-call affordance (opens Meet in a new tab) themed to read as
-   secondary to the primary room-join button.
---------------------------------------------------------------------------- */
-.hud-meet-link {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 8px 14px;
-  border-radius: 999px;
-  border: 1px solid var(--border);
-  background: var(--panel-2);
-  color: var(--text);
-  font-family: var(--font);
-  font-size: 13px;
-  font-weight: 700;
-  letter-spacing: 0.3px;
-  text-decoration: none;
-  cursor: pointer;
-  box-shadow: var(--shadow);
-  transition: transform 0.12s var(--ease), filter 0.15s ease, background 0.12s ease;
-}
-.hud-meet-link:hover {
-  background: var(--panel-3);
-  filter: brightness(1.05);
-  transform: translateY(-1px);
-}
-.hud-meet-link:active {
-  transform: translateY(0) scale(0.97);
-}
-/* `.hud-meet-link`'s display:inline-flex would override the `hidden` attribute,
-   showing a dead "Open Meet" anchor (no href) when the meeting carries no Meet
-   link. Mirror the `.login-form[hidden]` rule so hidden wins. */
-.hud-meet-link[hidden] {
-  display: none;
-}
+   Invitation actions use flex alignment when present. Keep withdrawn
+   choices out of the layout and the keyboard order. */
+.hud-invitation > [hidden] { display: none; }
 
 /* ---------------------------------------------------------------------------
    "Connect Google Calendar" widget — a compact row pinned above the attendance
@@ -3338,33 +3245,36 @@ body.studio-route #hud-root {
      card. The stack owns anchoring/spacing — no self-positioning (the old fixed
      `bottom` offset overlapped the attendance card when both were shown). */
   width: 264px;
-  background: linear-gradient(180deg, rgba(26, 33, 43, 0.94), rgba(20, 26, 34, 0.94));
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  box-shadow: var(--shadow), inset 0 1px 0 rgba(255, 255, 255, 0.04);
-  backdrop-filter: blur(8px);
-  -webkit-backdrop-filter: blur(8px);
+  max-width: 100%;
   padding: 10px 12px;
 }
 
 .calendar-connect-row {
-  display: flex;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
   align-items: center;
   gap: 8px;
   font-size: 13px;
 }
 
-.calendar-connect-icon {
-  flex: 0 0 auto;
+.calendar-connect-actions {
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
 }
 
+.calendar-check-btn { grid-column: 2; }
+
 .calendar-connect-label {
-  flex: 1 1 auto;
   color: var(--muted);
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  /* The status itself explains why the available action is safe. Keep the
+     complete connected/unavailable text readable instead of hiding it behind
+     an ellipsis next to the action button. */
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 1.35;
 }
 .calendar-connect-label.is-connected {
   color: var(--accent);
@@ -3372,8 +3282,8 @@ body.studio-route #hud-root {
 
 .calendar-connect-btn,
 .calendar-disconnect-btn {
-  flex: 0 0 auto;
-  padding: 6px 10px;
+  min-height: 40px;
+  padding: 6px 8px;
   cursor: pointer;
   font: inherit;
   font-weight: 600;
@@ -3386,11 +3296,11 @@ body.studio-route #hud-root {
   background: color-mix(in srgb, var(--accent-2) 18%, var(--panel-2));
   color: var(--text);
 }
-.calendar-connect-btn:hover:not(:disabled) {
+.calendar-connect-btn:hover:not([aria-disabled="true"]) {
   background: color-mix(in srgb, var(--accent-2) 28%, var(--panel-2));
   transform: translateY(-1px);
 }
-.calendar-connect-btn:active:not(:disabled) {
+.calendar-connect-btn:active:not([aria-disabled="true"]) {
   transform: translateY(0) scale(0.97);
 }
 
@@ -3399,15 +3309,18 @@ body.studio-route #hud-root {
   background: transparent;
   color: var(--muted);
 }
-.calendar-disconnect-btn:hover:not(:disabled) {
+.calendar-disconnect-btn:hover:not([aria-disabled="true"]) {
   background: var(--panel-3);
   color: var(--text);
 }
 
-.calendar-connect-btn:disabled,
-.calendar-disconnect-btn:disabled {
-  opacity: 0.45;
+.calendar-connect-actions button[aria-disabled="true"] {
+  color: var(--muted);
   cursor: default;
+}
+.calendar-connect-actions button:focus-visible {
+  outline: 2px solid var(--po-deep);
+  outline-offset: 2px;
 }
 
 /* ---------------------------------------------------------------------------
@@ -3416,20 +3329,76 @@ body.studio-route #hud-root {
 
 .hud-interact-prompt {
   position: absolute;
-  bottom: 80px;
+  bottom: 22px;
   left: 50%;
   transform: translateX(-50%);
-  background: rgba(22, 28, 36, 0.95);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  padding: 10px 20px;
-  color: var(--accent);
-  font-family: var(--font);
+  max-width: calc(100% - 720px);
+  padding: 9px 12px;
+  color: var(--po-deep);
   font-size: 13px;
-  font-weight: 700;
-  box-shadow: 0 0 16px rgba(62, 207, 110, 0.25), var(--shadow);
-  animation: prompt-slide 0.3s var(--ease) both;
+  font-weight: 650;
+  overflow-wrap: anywhere;
   z-index: 20;
+}
+@media (max-width: 1060px) {
+  .hud-interact-prompt { left: calc(50% + 100px); max-width: calc(100% - 544px); }
+}
+/* Keep the in-room destination available when the HUD is hidden or the
+   invitation dismissed. A station prompt still takes precedence. */
+#hud-root:not(.hud-hidden):has(.hud-meet-link:not([hidden])) .hud-interact-prompt:has(.hud-room-meet-link) {
+  display: none !important;
+}
+.hud-interact-prompt:has(.puzzle-trigger),
+#hud-root.compact-office .hud-interact-prompt:has(.puzzle-trigger) { padding: 0; }
+.puzzle-trigger {
+  display: block;
+  width: 100%;
+  min-height: 44px;
+  padding: 6px 14px;
+  border: 0;
+  border-radius: inherit;
+  font: 600 14px/1.35 var(--po-font);
+  color: var(--po-deep);
+  background: var(--po-paper);
+  cursor: pointer;
+}
+.puzzle-trigger:hover { background: var(--po-moss); }
+.puzzle-trigger::before {
+  content: "";
+  display: inline-block;
+  vertical-align: -2px;
+  width: 12px;
+  height: 14px;
+  margin-right: 9px;
+  border-radius: 2px;
+  background: linear-gradient(90deg, var(--po-deep) 2px, var(--po-brass) 2px 4px, var(--po-evergreen) 4px);
+  box-shadow: 0 2px var(--po-line);
+}
+
+/* Share the folded Map column. A full-width prompt can leave less
+   than 128px to walk in, making this optional action pause movement. */
+#hud-root.compact-office .hud-interact-prompt:has(.puzzle-trigger) {
+  left: auto;
+  width: 114px;
+}
+#hud-root.compact-office .puzzle-trigger {
+  padding: 3px 6px;
+  font-size: 14px;
+  line-height: 1.25;
+}
+#hud-root.compact-office .puzzle-trigger::before,
+#hud-root.compact-office .puzzle-divider { display: none; }
+#hud-root.compact-office .puzzle-kind {
+  display: block;
+  color: var(--po-secondary);
+  font-size: 12px;
+  font-weight: 500;
+}
+#hud-root.compact-office .puzzle-trigger:focus-visible { outline-offset: -3px; }
+/* A retired call choice can leave a focused status above the Map until Tab. */
+#hud-root:has(.call-choice-status:focus-visible:only-child) .hud-interact-prompt:has(.puzzle-trigger),
+#hud-root.compact-office:has(.minimap:not(.collapsed)) .hud-interact-prompt:has(.puzzle-trigger) {
+  visibility: hidden;
 }
 
 .hud-room-meet-link {
@@ -3439,11 +3408,6 @@ body.studio-route #hud-root {
 
 .hud-room-meet-link:hover {
   color: var(--accent-2);
-}
-
-@keyframes prompt-slide {
-  from { opacity: 0; transform: translate(-50%, 10px); }
-  to   { opacity: 1; transform: translate(-50%, 0); }
 }
 
 .hud-game-overlay-container {
@@ -3603,12 +3567,216 @@ body.studio-route #hud-root {
   color: var(--muted);
 }
 
-.pong-canvas {
-  background: #0a0d12;
-  border: 2px solid var(--border);
-  border-radius: var(--radius-sm);
+/* Table tennis. The court is the flexible grid cell. Canvas dimensions
+   remain in game units and the intrinsic ratio supplies the other axis. */
+.game-dialog[data-pong] {
+  --pad: clamp(10px, 2.5vmin, 18px);
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  width: calc(602px + 2 * var(--pad));
+  max-width: calc(100vw - 20px);
+  max-height: calc(100vh - 20px);
+  max-height: calc(100dvh - 20px);
+  gap: 12px;
+  padding: var(--pad);
+  background: var(--po-paper);
+  color: var(--po-ink);
+  border-color: var(--po-line);
+  font: 14px/1.35 var(--po-font);
   box-shadow: var(--shadow-lg);
+}
+.game-dialog[data-pong] .game-header {
+  padding: 0;
+  border: 0;
+  gap: 6px;
+}
+.game-dialog[data-pong] .game-title {
+  font: 600 26px/1 var(--po-display);
+  color: var(--po-deep);
+  text-shadow: none;
+  letter-spacing: -.02em;
+}
+.game-dialog[data-pong] .game-leave-btn {
+  min-height: 44px;
+  padding: 0 14px;
+  color: var(--po-deep);
+  background: var(--po-paper);
+  border: 1px solid #9eaa9e;
+  border-radius: var(--po-control-radius);
+  font: 600 14px/1 var(--po-font);
+}
+.game-dialog[data-pong] .game-leave-btn:hover { background: var(--po-moss); }
+.game-dialog[data-pong] .game-leave-btn:focus-visible { outline: var(--po-focus); outline-offset: 2px; }
+.game-dialog[data-pong] .game-scoreboard {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  gap: 12px;
+  padding: 10px 0;
+  background: none;
+  border: 0;
+  border-top: 1px solid var(--po-line);
+  border-radius: 0;
+}
+.game-dialog[data-pong] .game-vs {
+  color: var(--po-secondary);
+  font: 650 12px/1 var(--po-mono);
+}
+.game-dialog[data-pong] .game-player-badge {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-areas: "side score" "name score";
+  gap: 2px 8px;
+  text-shadow: none;
+}
+.game-dialog[data-pong] .p2 {
+  grid-template-columns: auto minmax(0, 1fr);
+  grid-template-areas: "score side" "score name";
+  text-align: right;
+}
+.pong-side {
+  grid-area: side;
+  color: var(--po-secondary);
+  font: 550 12px/1.2 var(--po-font);
+}
+.self .pong-side { font-weight: 750; color: var(--po-deep); }
+.pong-side::before {
+  content: "";
+  display: inline-block;
+  width: 4px;
+  height: 12px;
+  margin-right: 6px;
+  vertical-align: -2px;
+  background: #ef6258;
+}
+.p2 .pong-side::before { background: #26964e; }
+.pong-name {
+  grid-area: name;
+  overflow-wrap: anywhere;
+  font: 600 15px/1.25 var(--po-font);
+}
+.game-dialog[data-pong] .game-score {
+  grid-area: score;
+  font: 700 30px/1 var(--po-font);
+  font-variant-numeric: tabular-nums;
+  color: var(--po-ink);
+  text-shadow: none;
+}
+.game-dialog[data-pong] .game-turn-info,
+.game-dialog[data-pong] .lobby-text {
+  color: var(--po-secondary);
+  background: none;
+  font: 500 13px/1.3 var(--po-font);
+  padding: 0;
+}
+.game-dialog[data-pong] .game-lobby { padding: 20px 0; }
+.game-dialog[data-pong] .game-over-banner {
+  background: var(--po-moss);
+  width: 100%;
+  padding: 12px;
+  gap: 4px;
+  overflow-wrap: anywhere;
+}
+.game-dialog[data-pong] .game-over-title {
+  font: 650 20px/1.2 var(--po-font);
+  color: var(--po-deep);
+  text-shadow: none;
+  letter-spacing: 0;
+}
+.game-dialog[data-pong] .game-over-subtitle { margin: 0; color: var(--po-secondary); }
+.pong-canvas {
+  background: #0e1116;
+  border-radius: 5px;
   max-width: 100%;
+  height: auto;
+}
+.game-dialog[data-pong="playing"] {
+  grid-template-areas: "title" "players" "field" "controls";
+  grid-template-rows: auto auto minmax(0, 1fr) auto;
+}
+[data-pong="playing"] .game-content { display: contents; }
+[data-pong="playing"] .game-header { grid-area: title; }
+[data-pong="playing"] .game-scoreboard { grid-area: players; }
+[data-pong="playing"] .game-turn-info { grid-area: controls; }
+.pong-serve {
+  grid-area: field;
+  place-self: center;
+  transform: translateY(-1.5em);
+  color: #e6ecf2;
+  background: #0e1116;
+  font: 600 clamp(13px, 3vmin, 20px)/1.2 var(--po-mono);
+  pointer-events: none;
+}
+[data-pong="playing"] .pong-canvas {
+  grid-area: field;
+  place-self: center;
+  min-width: 0;
+  min-height: 0;
+  max-height: 100%;
+  object-fit: contain;
+}
+
+@media (max-width: 480px), (max-height: 540px) {
+  .game-dialog[data-pong] { gap: 8px; }
+  .game-dialog[data-pong] .game-title { font-size: 22px; }
+  .game-dialog[data-pong] .game-leave-btn { padding-inline: 10px; }
+  .game-dialog[data-pong] .game-scoreboard { gap: 8px; padding-block: 6px; }
+  .game-dialog[data-pong] .game-vs { align-self: start; line-height: 22px; }
+  .game-dialog[data-pong] .game-player-badge {
+    align-self: start;
+    grid-template-areas: "side score" "name name";
+    gap: 2px 4px;
+  }
+  .game-dialog[data-pong] .p2 { grid-template-areas: "score side" "name name"; }
+  .game-dialog[data-pong] .game-score { font-size: 22px; }
+  .pong-name { font-size: 13px; }
+}
+
+/* Use the space beside the field on short landscape screens. */
+@media (min-width: 280px) and (min-aspect-ratio: 4/3) and (max-height: 540px),
+       (min-width: 280px) and (max-height: 300px) {
+  .game-dialog[data-pong="playing"] {
+    --rail: clamp(148px, 24vw, 196px);
+    width: min(840px, calc(150vh - 22px + var(--rail)));
+    width: min(840px, calc(150dvh - 22px + var(--rail)));
+    height: 428px;
+    grid-template-areas: "title field" "players field" "controls field";
+    grid-template-columns: var(--rail) minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr) auto;
+    column-gap: 14px;
+  }
+  .game-dialog[data-pong="playing"] .game-scoreboard {
+    grid-template-columns: minmax(0, 1fr);
+    border-block: 1px solid var(--po-line);
+  }
+  .game-dialog[data-pong="playing"] .game-vs { text-align: center; line-height: 1; }
+  .game-dialog[data-pong="playing"] .p2 {
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas: "side score" "name name";
+    text-align: left;
+  }
+}
+/* Narrow landscape keeps the field between the title and the key hint.
+   Names use all of the side column, including at 320 × 240. */
+@media (min-width: 280px) and (max-width: 479px) and (min-aspect-ratio: 4/3),
+       (min-width: 280px) and (max-height: 300px) {
+  .game-dialog[data-pong="playing"] {
+    --rail: clamp(112px, 37.5vw, 170px);
+    grid-template-areas: "players title" "players field" "players controls";
+    column-gap: 10px;
+  }
+}
+@media (max-height: 300px) {
+  .game-dialog[data-pong="playing"] {
+    --pad: 6px;
+    row-gap: 4px;
+    max-height: calc(100vh - 8px);
+    max-height: calc(100dvh - 8px);
+  }
+  .game-dialog[data-pong="playing"] .game-scoreboard { padding-block: 2px; gap: 6px; }
+}
+@media (max-height: 210px) {
+  .game-dialog[data-pong="playing"] .pong-name { font-size: 12px; line-height: 1.1; }
+  .game-dialog[data-pong="playing"] .game-scoreboard { gap: 4px; }
 }
 
 /* Both board games share the score bar. Keep the scores and VS separate,
@@ -3744,6 +3912,12 @@ body.studio-route #hud-root {
   box-shadow: inset 0 3px 6px rgba(0,0,0,0.8);
   transition: background 0.3s ease, box-shadow 0.3s ease;
 }
+/* Keep empty holes distinct without recoloring occupied discs or system colors. */
+@media (forced-colors: none) {
+  .c4-slot:not(.red):not(.yellow) {
+    border-color: #75859a;
+  }
+}
 .c4-slot.red {
   background: linear-gradient(135deg, #ff7e75, #ef6258);
   box-shadow: 0 0 10px rgba(239, 98, 88, 0.6), inset 0 1px 1px rgba(255, 255, 255, 0.25);
@@ -3787,6 +3961,85 @@ body.studio-route #hud-root {
     --c4-inset: 6px;
     --c4-gap: 4px;
     padding: 8px;
+  }
+}
+
+/* In short landscape keep the Tic-Tac-Toe board beside the match details.
+   The normal 498px play view fits at 538px with native dialog margins. */
+@media (orientation: landscape) and (max-height: 537px) {
+  .game-dialog:has(.ttt-grid:not([hidden])) {
+    scroll-padding-block: 6px;
+
+    @media (min-width: 560px) {
+      /* Leave 272px for the names, 12px between columns and 34px around
+         the dialog. The 182px minimum fits three 44px cells plus the frame. */
+      --ttt-size: clamp(182px, min(100% - 284px, 100dvh - 34px), 320px);
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) var(--ttt-size);
+      grid-template-rows: auto auto minmax(max-content, 1fr) auto auto;
+      gap: 5px 12px;
+      padding: 8px;
+      max-width: calc(100vw - 16px);
+      max-height: calc(100dvh - 16px);
+
+      .board-content { display: contents; }
+      .ttt-grid { grid-area: 1 / 2 / 6 / 3; }
+      .game-header { padding-bottom: 4px; }
+      .board-scoreboard {
+        grid-template-columns: minmax(0, 1fr);
+        padding: 6px 8px;
+        gap: 4px;
+        text-align: center;
+      }
+      .game-player-badge { justify-content: space-between; gap: 8px; }
+      .game-player-badge.p2 { flex-direction: row-reverse; }
+      .game-score { font-size: 22px; }
+      .game-over-banner { padding-block: 6px; }
+      .game-over-stats { text-wrap: balance; }
+    }
+  }
+}
+
+/* At short landscape heights keep all six rows and the column controls
+   together. The lobby and other games retain their normal flow. */
+@media (orientation: landscape) and (max-height: 540px) {
+  .game-dialog:has(.c4-container:not([hidden])) {
+    /* Even in the scrolling fallback leave room for the Leave button ring. */
+    scroll-padding-block: 6px;
+
+    @media (min-width: 560px) {
+      /* Reserve 34px for the dialog, 14px for the group edges, 42px for
+         controls and 2px for rounding. Keep buttons at least 32px wide
+         and leave 220px for names plus a 12px gutter. */
+      --board-width: min(100% - 232px, (100dvh - 92px) * 7 / 6 + 14px);
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) clamp(282px, var(--board-width), 418px);
+      grid-template-rows: auto auto minmax(max-content, 1fr) auto auto;
+      gap: 6px 12px;
+      padding: 8px;
+      width: 780px;
+      max-width: calc(100vw - 16px);
+      max-height: calc(100dvh - 16px);
+
+      .board-content { display: contents; }
+      .c4-container {
+        grid-area: 1 / 2 / 6 / 3;
+        --c4-inset: 5px;
+        --c4-gap: 5px;
+        padding: 6px;
+        gap: 6px;
+      }
+      .board-scoreboard {
+        grid-template-columns: minmax(0, 1fr);
+        padding: 8px;
+        gap: 4px;
+        text-align: center;
+      }
+      .game-player-badge { justify-content: space-between; gap: 8px; }
+      .game-player-badge.p2 { flex-direction: row-reverse; }
+      .game-score { font-size: 22px; }
+      .game-over-stats { text-wrap: balance; }
+    }
   }
 }
 
@@ -3873,6 +4126,9 @@ body.studio-route #hud-root {
 --------------------------------------------------------------------------- */
 .game-dialog:has(.pool-canvas) {
   width: 720px;
+  max-height: 90dvh;
+  overflow-y: auto;
+  scroll-padding-block: 12px;
 }
 
 .pool-scoreboard {
@@ -3902,8 +4158,121 @@ body.studio-route #hud-root {
   box-shadow: inset 0 0 0 1px rgba(31, 111, 216, 0.4);
 }
 
+.pool-turn {
+  max-width: 100%;
+}
+.pool-turn.in-hand:not([hidden]) {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  min-height: 44px;
+}
 .pool-banner {
   min-height: 18px;
+}
+.pool-turn.in-hand .pool-banner {
+  background: transparent;
+  box-shadow: none;
+  text-shadow: none;
+  padding: 0;
+  line-height: 1.4;
+  text-align: left;
+  flex: 1;
+}
+.pool-banner.invalid {
+  color: #ffcf81;
+}
+.pool-reposition, .pool-keyboard button {
+  padding: 8px 12px;
+  min-height: 44px;
+  /* Reserve the longer “Keep position” label while focus stays on this action. */
+  min-width: calc(13ch + 26px);
+  white-space: nowrap;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--panel-3);
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+}
+.pool-reposition:hover, .pool-reposition:focus-visible,
+.pool-keyboard button:not(:disabled):is(:hover, :focus-visible) {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.pool-keyboard {
+  width: 100%;
+  font-size: 13px;
+}
+.pool-keyboard :is(button, input):focus-visible, .pool-reposition:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
+.pool-keyboard-toggle {
+  width: 100%;
+}
+.pool-keyboard-toggle[aria-expanded="true"] {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+.pool-keyboard-panel {
+  padding: 12px;
+  margin-top: 8px;
+  border: 1px solid var(--border-soft);
+  background: var(--panel-2);
+  border-radius: var(--radius-sm);
+}
+.pool-keyboard-fields:not([hidden]) {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr)) auto;
+  align-items: end;
+  gap: 10px 16px;
+}
+.pool-keyboard-fields label {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 6px;
+  font-weight: 700;
+}
+.pool-keyboard-fields label span {
+  font-variant-numeric: tabular-nums;
+  color: var(--accent);
+}
+.pool-keyboard-fields input {
+  grid-column: 1 / -1;
+  width: 100%;
+  min-width: 0;
+  height: 44px;
+  margin: 0;
+  accent-color: var(--accent);
+}
+.pool-keyboard-fields input[type="number"] {
+  background: var(--panel-3);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  font: inherit;
+  font-size: 16px;
+  padding-inline: 10px;
+}
+.pool-keyboard-fields input[aria-invalid="true"] { border-color: #ffcf81; }
+.pool-keyboard button:disabled { cursor: default; color: var(--muted); }
+.pool-keyboard .pool-shoot:enabled {
+  background: var(--accent);
+  color: #101b25;
+}
+.pool-keyboard .pool-shoot:enabled:is(:hover, :focus-visible) {
+  color: #101b25;
+  filter: brightness(1.08);
+}
+.pool-directions {
+  grid-column: 1 / -1;
+  color: var(--muted);
+  line-height: 1.45;
 }
 
 .pool-play {
@@ -3944,7 +4313,7 @@ body.studio-route #hud-root {
 .pool-power > i {
   display: block;
   width: 100%;
-  height: 0%;
+  height: var(--pool-power, 0%);
   background: linear-gradient(180deg, #ef6258, #f2c200 55%, #3ecf6e);
   transition: height 0.05s linear;
 }
@@ -3960,6 +4329,7 @@ body.studio-route #hud-root {
   border-radius: 999px;
   pointer-events: none;
 }
+.game-dialog:has(.pool-keyboard-panel:not([hidden])) .pool-power-label { display: none; }
 
 .pool-tray {
   display: flex;
@@ -4068,82 +4438,10 @@ body.studio-route #hud-root {
   width: 100%;
 }
 
-/* Narrow viewports: condense the top bar so it fits without overflowing into
-   the sidebar. Drop the verbose area label, tighten gaps, and let the status /
-   meeting controls sit on their own wrapped row; push the sidebar top down so a
-   wrapped top bar never collides with the roster header. */
-@media (max-width: 820px) {
-  .hud-topbar {
-    gap: 8px;
-  }
-  .hud-area {
-    display: none;
-  }
-  .hud-sidebar {
-    top: var(--team-top, 108px);
-  }
-}
-
-/* Phone / narrow widths: the fixed 264px sidebar would cover the canvas, the
-   top-left controls and the bottom-left chat. Turn it into a right-docked
-   off-canvas drawer that slides fully off-screen when collapsed (the default,
-   set in hud.ts), revealing the toggle FAB so the play area + chat stay clear.
-   The sidebar caps its width so it never spans the whole viewport. */
-@media (max-width: 620px) {
-  .hud-sidebar-toggle {
-    display: flex;
-  }
-  .hud-sidebar {
-    width: min(280px, 86vw);
-    /* Sit above the toggle/canvas while open; the FAB lives just left of it. */
-    z-index: 25;
-    transition: transform 0.25s var(--ease), opacity 0.2s ease;
-    /* The boot slide-right animation uses fill-mode `both`, whose end frame
-       (transform:none; opacity:1) would otherwise win over the collapsed
-       transform below. Disable it here so the drawer state controls position. */
-    animation: none !important;
-  }
-  /* Collapsed: slide off the right edge and disable interaction so taps fall
-     through to the game/chat beneath. */
-  .hud-sidebar.collapsed {
-    visibility: hidden;
-    transform: translateX(calc(100% + 24px));
-    opacity: 0;
-    pointer-events: none;
-  }
-  /* When the drawer is open, nudge its FAB to the drawer's left edge so it
-     stays tappable as a close affordance instead of hiding behind the panel. */
-  .hud-sidebar:not(.collapsed) ~ .hud-sidebar-toggle {
-    right: calc(min(280px, 86vw) + 8px);
-  }
-
-  /* Compact the top bar so it doesn't wrap into a tall stack that eats the
-     canvas. The status pill's `margin-left:auto` (which pushes it to the far
-     right on wide screens) would otherwise force it onto its own lonely wrapped
-     row; reset it so controls pack left-to-right. Shrink the logo + button
-     padding and let the bar wrap to at most a compact two rows. */
-  .hud-topbar {
-    gap: 6px;
-    right: 52px;
-  }
-  .hud-status {
-    margin-left: 0;
-  }
-  .hud-logo {
-    font-size: 14px;
-    letter-spacing: 0.8px;
-    padding: 6px 10px;
-  }
-  .hud-meeting-btn,
-  .hud-meet-link,
-  .hud-status-pill,
-  .hud-floor-btn {
-    padding: 6px 11px;
-    font-size: 12px;
-  }
-}
-
 @media (max-width: 760px) {
+  .pool-turn.in-hand:not([hidden]) {
+    min-height: 58px;
+  }
   .pool-play {
     flex-direction: column;
   }
@@ -4154,9 +4452,100 @@ body.studio-route #hud-root {
     align-items: stretch;
   }
   .pool-power > i {
-    width: 0%;
+    width: var(--pool-power, 0%);
     height: 100%;
     transition: width 0.05s linear;
+  }
+}
+
+@media (max-width: 440px) {
+  .pool-reposition { min-width: calc(13ch + 18px); padding-inline: 8px; font-size: 12px; }
+  .pool-turn.in-hand .pool-banner { font-size: 12px; }
+  .pool-chooser { padding-inline: 0; }
+  .pool-chooser-row { width: 100%; gap: 8px; }
+  .pool-choose-btn { min-width: 0; flex: 1; padding-inline: 4px; }
+  .pool-over { padding: 16px 8px; }
+  .pool-keyboard-fields:not([hidden]) { gap: 10px; }
+  .pool-keyboard-fields button { grid-column: 1 / -1; }
+}
+
+/* Below 800px, the 90vw dialog can no longer fit its full 720px width. */
+@media (max-width: 799px), (orientation: landscape) and (max-height: 540px) {
+  /* Keep the power readout with the meter while the dialog scrolls. */
+  .pool-play { position: relative; padding-bottom: 22px; }
+  .pool-power-label { right: 0; bottom: 0; }
+  /* Wrap long names independently while keeping both group labels intact. */
+  .pool-scoreboard {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+    padding: 10px;
+    gap: 8px;
+    text-align: center;
+  }
+  .pool-scoreboard .game-player-badge { flex-direction: column; align-self: stretch; gap: 4px; }
+  .pool-pname { margin-block: auto; }
+  .pool-pname, .pool-banner { overflow-wrap: anywhere; }
+  .pool-group-chip { margin: 0; white-space: nowrap; }
+}
+
+/* Keep both rails and the meter reachable on short landscape screens.
+   Only an active rack needs the controls beside the playing surface. */
+@media (orientation: landscape) and (max-height: 540px) {
+  .game-dialog:has(.pool-canvas) {
+    max-width: calc(100vw - 24px);
+    max-height: calc(100dvh - 24px);
+    scroll-padding-block: 6px;
+    padding: 12px;
+    gap: 8px;
+  }
+  .game-dialog:has(.pool-canvas) .game-header { padding-bottom: 4px; }
+  .pool-chooser, .pool-over { gap: 8px; padding: 8px; }
+  .pool-choose-btn { padding-block: 8px; }
+}
+
+/* On narrower screens leave the dialog in source order. Let the dialog
+   scroll when there isn't enough height for the status and the controls. */
+@media (orientation: landscape) and (max-height: 540px) and (min-width: 560px) {
+  .game-dialog:has(.pool-turn:not([hidden])) {
+    display: grid;
+    grid-template-columns: clamp(200px, 30vw, 240px) minmax(0, 1fr);
+    grid-template-rows: auto auto minmax(max-content, 1fr) auto;
+    width: 860px;
+    height: calc(100dvh - 24px);
+  }
+  .pool-play { grid-area: 1 / 2 / 5 / 3; gap: 10px; }
+  .game-dialog:has(.pool-keyboard-panel:not([hidden])) {
+    grid-template-rows: auto auto auto auto 1fr;
+  }
+  .game-dialog:has(.pool-keyboard-panel:not([hidden])) .pool-play {
+    grid-row-end: 6;
+    align-self: start;
+    position: sticky;
+    top: 0;
+    padding-bottom: 0;
+  }
+  .pool-keyboard-panel { margin-top: 4px; padding: 8px; }
+  .pool-keyboard-fields:not([hidden]) { gap: 4px 8px; }
+  .pool-keyboard-fields label { gap: 2px; }
+  .pool-keyboard-fields input[type="range"] { height: 32px; }
+  .pool-directions { grid-row: 2; font-size: 12px; line-height: 1.25; }
+  .pool-keyboard-fields button { grid-column: 1 / -1; }
+  .pool-table-wrap {
+    min-width: 0;
+    max-width: min(100%, (100dvh - 100px) * 644 / 344);
+  }
+  .pool-power { flex-shrink: 0; }
+  .pool-scoreboard { gap: 6px; padding: 4px 6px; }
+  .pool-group-chip { padding-inline: 4px; }
+  .pool-turn:not([hidden]) ~ .pool-tray { padding: 4px 6px; gap: 4px; }
+  .pool-turn.in-hand:not([hidden]) { flex-direction: column; align-items: stretch; gap: 6px; }
+  .pool-turn.in-hand .pool-banner { min-height: 2lh; }
+  .pool-turn .pool-banner {
+    padding: 0;
+    line-height: 1.4;
+    text-align: left;
+    background: transparent;
+    box-shadow: none;
   }
 }
 
@@ -4165,9 +4554,11 @@ body.studio-route #hud-root {
    animation/transition while keeping the layout and final states intact.
 --------------------------------------------------------------------------- */
 @media (prefers-reduced-motion: reduce) {
-  *,
-  *::before,
-  *::after {
+  /* Only an explicit office choice can opt HUD effects back in. Public,
+     sign-in and Map Studio (including the in-office editor) keep OS rules. */
+  :where(:not(#hud-root.allow-office-motion *), .ms-trigger, .ms-shell, .ms-shell *),
+  :where(:not(#hud-root.allow-office-motion *), .ms-trigger, .ms-shell, .ms-shell *)::before,
+  :where(:not(#hud-root.allow-office-motion *), .ms-trigger, .ms-shell, .ms-shell *)::after {
     animation-duration: 0.001ms !important;
     animation-iteration-count: 1 !important;
     transition-duration: 0.001ms !important;
@@ -4224,20 +4615,15 @@ body.reduced-motion *::after {
   justify-content: center;
   font-size: 18px;
   line-height: 1;
-  background: rgba(22, 28, 36, 0.94);
-  border: 1px solid var(--border);
-  border-radius: 10px;
   cursor: pointer;
-  box-shadow: var(--shadow);
-  backdrop-filter: blur(8px);
-  -webkit-backdrop-filter: blur(8px);
-  transition: transform 0.12s var(--ease), background 0.15s ease, border-color 0.15s ease;
 }
-.emote-btn:hover {
-  background: var(--panel-2);
-  border-color: var(--accent-2);
-  transform: translateY(-2px);
+.office-icon { pointer-events: none; flex: none; }
+@media (forced-colors: active) {
+  .office-icon { forced-color-adjust: none; }
+  .office-icon path { fill: ButtonFace; }
+  .office-icon .ink { fill: ButtonText; }
 }
+.emote-btn:hover { background: var(--po-moss); border-color: var(--po-evergreen); }
 .emote-btn:active {
   transform: translateY(0) scale(0.94);
 }
@@ -4340,7 +4726,17 @@ body.reduced-motion *::after {
   color: var(--muted);
 }
 .profile-area-icon {
-  font-size: 12px;
+  width: 16px;
+  height: 16px;
+  flex: none;
+  pointer-events: none;
+}
+.profile-wave-btn:not(.profile-call-btn) {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  overflow-wrap: anywhere;
 }
 
 .profile-wave-btn {
@@ -4357,10 +4753,10 @@ body.reduced-motion *::after {
   cursor: pointer;
   transition: transform 0.1s var(--ease), filter 0.15s ease;
 }
-.profile-wave-btn:hover {
+.profile-wave-btn:enabled:hover {
   filter: brightness(1.08);
 }
-.profile-wave-btn:active {
+.profile-wave-btn:enabled:active {
   transform: scale(0.97);
 }
 
@@ -4374,71 +4770,35 @@ body.reduced-motion *::after {
   flex: 1;
   margin-top: 0;
 }
-
-/* --------------------------- Roster ⓘ button ---------------------------- */
-
-.roster-row {
-  cursor: pointer;
-}
-.roster-info-btn {
-  flex: 0 0 auto;
-  background: transparent;
-  border: none;
+.profile-call-btn:disabled {
+  background: var(--panel-2);
+  border-color: var(--border);
   color: var(--muted);
-  font-size: 13px;
-  cursor: pointer;
-  padding: 2px 4px;
-  border-radius: 6px;
-  opacity: 0;
-  transition: opacity 0.12s ease, color 0.12s ease, background 0.12s ease;
+  cursor: default;
+  filter: grayscale(1);
 }
-@media (hover: none) {
-  .roster-row .roster-info-btn { opacity: 1; }
-}
-.roster-row:focus-within .roster-info-btn,
-.roster-row:hover .roster-info-btn {
-  opacity: 1;
-}
-.roster-info-btn:hover {
-  color: var(--text);
-  background: var(--panel-3);
-}
-.roster-info-btn:focus-visible {
-  opacity: 1;
-}
-
-/* Locate flash: briefly highlight the row the camera panned to. */
-.roster-row.locate-flash {
-  animation: locate-flash 1.2s var(--ease);
-}
-@keyframes locate-flash {
-  0%   { background: rgba(46, 111, 216, 0.55); }
-  100% { background: transparent; }
-}
-
-/* ----------------------------- Follow chip ------------------------------ */
-
-.follow-chip[hidden] {
-  display: none;
-}
-.follow-chip {
-  position: absolute;
-  left: 50%;
-  bottom: 64px;
-  transform: translateX(-50%);
-  background: rgba(20, 26, 34, 0.94);
-  border: 1px solid var(--accent-2);
-  color: var(--text);
-  border-radius: 999px;
-  padding: 7px 14px;
+.profile-call-reason {
+  margin: 6px 0;
   font-size: 12px;
-  font-weight: 600;
-  box-shadow: var(--shadow);
-  backdrop-filter: blur(8px);
-  -webkit-backdrop-filter: blur(8px);
-  z-index: 30;
-  pointer-events: none;
-  animation: slide-up 0.3s var(--ease) both;
+  line-height: 1.5;
+  color: var(--text);
+  text-wrap: balance;
+  overflow-wrap: anywhere;
+}
+
+/* Keep the explanation and the next keyboard action visible together. */
+@media (max-height: 300px) {
+  .profile-card {
+    width: min(296px, 100vw - 24px);
+    padding: 8px 12px;
+  }
+  .profile-head, .profile-row {
+    margin-bottom: 4px;
+  }
+  .profile-call-reason {
+    margin: 3px 0 0;
+    line-height: 1.35;
+  }
 }
 
 /* ------------------------------- Minimap -------------------------------- */
@@ -4448,13 +4808,7 @@ body.reduced-motion *::after {
   right: 12px;
   bottom: 104px;
   z-index: 15;
-  background: linear-gradient(180deg, rgba(26, 33, 43, 0.96), rgba(20, 26, 34, 0.96));
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  box-shadow: var(--shadow), inset 0 1px 0 rgba(255, 255, 255, 0.04);
   overflow: hidden;
-  backdrop-filter: blur(8px);
-  -webkit-backdrop-filter: blur(8px);
 }
 .minimap.beside { right: 288px; }
 @media (max-width: 620px) {
@@ -4493,17 +4847,17 @@ body.reduced-motion *::after {
   color: var(--muted);
 }
 .minimap-toggle {
+  /* The inset focus ring must fit on the first frame. The global
+     reduced-motion duration can otherwise animate it from outside. */
+  transition-property: none;
   background: transparent;
-  border: none;
-  border-bottom: 1px solid var(--border-soft);
-  color: var(--muted);
-  font-size: 11px;
+  border: 0;
+  color: var(--po-deep);
+  font: 600 12px/1.2 var(--po-font);
   cursor: pointer;
-  line-height: 1;
 }
-.minimap-toggle:hover {
-  color: var(--text);
-}
+.minimap-toggle:hover { background: var(--po-moss); }
+.minimap .minimap-toggle:focus-visible { outline-offset: -3px; }
 .minimap-canvas {
   display: block;
   cursor: pointer;
@@ -4526,37 +4880,19 @@ body.reduced-motion *::after {
   z-index: 50;
 }
 .settings-trigger {
-  background: rgba(18, 24, 33, 0.82);
-  border: 1px solid rgba(255, 255, 255, 0.09);
-  color: var(--text);
-  border-radius: var(--radius-sm);
-  width: 36px;
-  height: 34px;
-  font-size: 15px;
-  cursor: pointer;
-  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.3), inset 0 1px 0 rgba(255, 255, 255, 0.06);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
-  transition: transform 0.15s var(--ease), background 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease;
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 42px;
 }
-.settings-trigger:hover {
-  background: rgba(28, 37, 50, 0.9);
-  border-color: rgba(255, 255, 255, 0.2);
-  transform: translateY(-1px);
-  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.4), inset 0 1px 0 rgba(255, 255, 255, 0.1);
-}
-.hud-toggle-btn {
-  font-size: 16px;
-}
-.hud-toggle-btn:hover {
-  border-color: var(--c-info);
-  box-shadow: 0 0 12px rgba(46, 111, 216, 0.3), inset 0 1px 0 rgba(255, 255, 255, 0.1);
-}
+.settings-trigger svg { width: 22px; height: 22px; pointer-events: none; }
+#hud-root:not(.hud-hidden) .hud-toggle-btn .eye-slash { display: none; }
 .settings-pop[hidden] {
   display: none;
 }
 .settings-pop {
-  --settings-link: color-mix(in srgb, var(--accent-2), white 50%);
+  --settings-link: var(--po-deep);
+  scroll-padding-block: 6px;
   position: absolute;
   top: 120%;
   right: calc(264px + 24px);
@@ -4569,9 +4905,9 @@ body.reduced-motion *::after {
   border: 1px solid var(--border);
   border-radius: 10px;
   padding: 12px;
-  box-shadow: var(--shadow-lg);
+  box-shadow: var(--hud-shadow);
   z-index: 55;
-  animation: menu-pop 0.14s var(--ease) both;
+  pointer-events: auto;
 }
 
 /* On narrow viewports there's no room left of the sidebar — fall back to
@@ -4603,6 +4939,13 @@ body.reduced-motion *::after {
   font-size: 12px;
   color: var(--text);
 }
+.settings-motion-source {
+  margin-left: auto;
+  margin-right: 6px;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--muted);
+}
 .settings-slider {
   width: 100%;
   accent-color: var(--accent-2);
@@ -4613,6 +4956,12 @@ body.reduced-motion *::after {
   height: 16px;
   accent-color: var(--accent-2);
   cursor: pointer;
+}
+.settings-bot-note:not(:empty) {
+  margin: -6px 0 12px;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--muted);
 }
 .settings-tour-link {
   background: transparent;
@@ -4628,90 +4977,115 @@ body.reduced-motion *::after {
   filter: brightness(1.15);
 }
 
+.settings-keyboard {
+  margin-bottom: 12px;
+  border-bottom: 1px solid var(--border);
+  color: var(--text);
+  font: 14px/1.45 var(--font);
+  overflow-wrap: anywhere;
+}
+.settings-keyboard summary {
+  min-height: 44px;
+  padding: 12px 4px;
+  cursor: pointer;
+  color: var(--settings-link);
+  font-weight: 650;
+}
+.settings-keyboard summary:hover {
+  background: var(--panel-2);
+}
+.settings-keyboard p {
+  margin: 2px 0 12px;
+  color: var(--muted);
+}
+.settings-keyboard dl { margin: 0; }
+.settings-keyboard dt { font-weight: 650; }
+.settings-keyboard dd { margin: 3px 0 12px; }
+.settings-keyboard kbd {
+  display: inline-block;
+  min-width: 1.6em;
+  padding: 1px 5px;
+  text-align: center;
+  font: 600 .92em/1.4 var(--po-mono);
+  color: var(--po-deep);
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+}
+.settings-reactions {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 8.25em), 1fr));
+  gap: 6px;
+}
+
 /* ----------------------------- Onboarding ------------------------------- */
 
-.onboard-overlay[hidden] {
-  display: none;
-}
+.onboard-overlay[hidden] { display: none; }
 .onboard-overlay {
-  position: fixed;
+  position: absolute;
   inset: 0;
   z-index: 65;
   pointer-events: none;
-  background: rgba(5, 7, 10, 0.35);
 }
 .onboard-callout {
   position: absolute;
-  width: 260px;
-  background: var(--panel);
-  border: 1px solid var(--accent-2);
-  border-radius: var(--radius);
-  box-shadow: var(--shadow-lg);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  color: var(--po-ink);
+  background: var(--po-paper);
+  border: 1px solid var(--po-evergreen);
+  border-radius: var(--po-control-radius);
+  box-shadow: var(--hud-shadow);
   padding: 14px;
+  font: 500 14px/1.4 var(--po-font);
   pointer-events: auto;
-  animation: card-rise 0.2s var(--ease) both;
 }
 .onboard-title {
-  font-size: 14px;
+  font-size: 16px;
   font-weight: 700;
-  margin-bottom: 6px;
-  color: var(--accent);
+  margin-bottom: 4px;
+  color: var(--po-deep);
 }
-.onboard-body {
-  font-size: 12px;
-  color: var(--text);
-  line-height: 1.5;
-  margin-bottom: 12px;
-}
-.onboard-footer {
+.onboard-footer, .onboard-btns {
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
 }
-.onboard-dots {
-  display: flex;
-  gap: 5px;
-}
-.onboard-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--border);
-}
-.onboard-dot.on {
-  background: var(--accent-2);
-}
-.onboard-btns {
-  display: flex;
-  gap: 8px;
-}
-.onboard-skip {
-  background: transparent;
-  border: none;
-  color: var(--muted);
-  font-family: var(--font);
-  font-size: 12px;
-  cursor: pointer;
-  padding: 6px 8px;
-  border-radius: 7px;
-}
-.onboard-skip:hover {
-  color: var(--text);
-  background: var(--panel-2);
-}
-.onboard-next {
-  background: linear-gradient(180deg, #3d84ee, var(--accent-2));
-  color: #fff;
-  border: 1px solid #2459b0;
-  border-radius: 7px;
-  padding: 6px 14px;
-  font-family: var(--font);
-  font-size: 12px;
-  font-weight: 700;
+.onboard-footer { justify-content: space-between; margin-top: 12px; }
+.onboard-dots { color: var(--po-secondary); font-size: 13px; }
+.onboard-btns button {
+  border: 1px solid transparent;
+  border-radius: var(--po-control-radius);
+  min-height: 44px;
+  padding: 4px 12px;
+  font: 650 14px/1.3 var(--po-font);
   cursor: pointer;
 }
-.onboard-next:hover {
-  filter: brightness(1.08);
+.onboard-skip { color: var(--po-deep); background: transparent; }
+.onboard-skip:hover { background: var(--po-moss); }
+.onboard-next { background: var(--po-evergreen); color: var(--po-paper); }
+.onboard-next:hover { background: var(--po-deep); }
+.onboard-callout:focus-visible {
+  outline: 2px solid var(--po-evergreen);
+  outline-offset: -5px;
+}
+.onboard-btns button:focus-visible,
+#hud-root:has(.onboard-overlay[data-step="status"]:not([hidden])) .hud-status-pill:not(:focus-visible),
+#hud-root:has(.onboard-overlay[data-spot="team"]:not([hidden])) .hud-sidebar-toggle:not(:focus-visible) {
+  outline: 2px solid var(--po-evergreen);
+  outline-offset: 2px;
+  box-shadow: 0 0 0 5px var(--po-paper);
+}
+
+#hud-root:has(.onboard-overlay[data-spot="events"]:not([hidden])) .hud-events > .hud-panel-title:not(:focus-visible) {
+  color: var(--po-deep);
+  background: var(--po-moss);
+  box-shadow: 0 0 0 3px var(--po-moss);
+}
+
+#hud-root:has(.onboard-overlay[data-spot="cards"]:not([hidden])) .hud-events > .hud-panel-body {
+  background: var(--po-moss);
 }
 
 /* ----------------- OPT-IN floor sync (Settings + badges) ---------------- */
@@ -4721,6 +5095,14 @@ body.reduced-motion *::after {
   padding: 12px 0;
   margin-bottom: 10px;
 }
+.settings-popups {
+  border-bottom: 1px solid var(--border);
+  padding-bottom: 10px;
+  margin-bottom: 8px;
+}
+.settings-popups .settings-toggle { margin-bottom: 6px; }
+.settings-popups input { flex: 0 0 auto; }
+.settings-popups input:disabled { cursor: default; }
 .settings-floor .settings-loc {
   align-items: flex-start;
   gap: 12px;
@@ -4731,7 +5113,7 @@ body.reduced-motion *::after {
   gap: 5px;
 }
 .settings-floor .settings-note,
-.settings-floor p {
+:is(.settings-floor, .settings-popups) p {
   margin: 0;
   font-size: 12px;
   line-height: 1.45;
@@ -4741,12 +5123,12 @@ body.reduced-motion *::after {
   flex: 0 0 auto;
   margin-top: 2px;
 }
-.settings-floor [hidden],
+:is(.settings-floor, .settings-popups) [hidden],
 .settings-floor p:empty { display: none; }
 .settings-floor p:not(:empty) { margin-top: 8px; }
 .settings-floor .settings-sync-state,
 .settings-floor .settings-copy-note { color: var(--text); }
-.settings-floor button,
+:is(.settings-floor, .settings-popups) button,
 .settings-floor summary {
   font: inherit;
   font-size: 12px;
@@ -4756,7 +5138,7 @@ body.reduced-motion *::after {
   cursor: pointer;
 }
 .settings-floor summary { line-height: 34px; }
-.settings-floor button {
+:is(.settings-floor, .settings-popups) button {
   display: block;
   border-radius: var(--radius-sm);
   border: 1px solid var(--border);
@@ -4764,8 +5146,8 @@ body.reduced-motion *::after {
   background: var(--panel-2);
   margin-top: 8px;
 }
-.settings-floor button:hover { border-color: var(--accent-2); }
-.settings-floor button[aria-disabled="true"] { opacity: .65; cursor: wait; }
+:is(.settings-floor, .settings-popups) button:hover { border-color: var(--accent-2); }
+:is(.settings-floor, .settings-popups) button[aria-disabled="true"] { opacity: .65; cursor: wait; }
 .settings-pop :focus-visible {
   outline: 2px solid var(--settings-link);
   outline-offset: 2px;
@@ -4789,7 +5171,7 @@ body.reduced-motion *::after {
   cursor: text;
 }
 @media (pointer: coarse) {
-  .settings-floor button, .settings-floor summary { min-height: 44px; }
+  :is(.settings-floor, .settings-popups) button, .settings-floor summary { min-height: 44px; }
   .settings-floor summary { line-height: 44px; }
 }
 
@@ -4801,9 +5183,9 @@ body.reduced-motion *::after {
   display: inline-flex;
   align-items: center;
   gap: 3px;
-  font-size: 10px;
-  font-weight: 700;
-  line-height: 1;
+  font-size: 11px;
+  font-weight: 650;
+  line-height: 1.25;
   padding: 2px 6px;
   border-radius: 999px;
   white-space: nowrap;
@@ -4819,7 +5201,7 @@ body.reduced-motion *::after {
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--muted) 30%, transparent);
 }
 
-/* Self location indicator in the top bar (docked beside the floor widget). */
+/* The network label sits beside status, separate from the virtual floor. */
 .hud-self-place[hidden] {
   display: none;
 }
@@ -4852,11 +5234,12 @@ body.reduced-motion *::after {
 
 .call-ring,
 .call-panel {
+  --call-pad-x: 16px;
   background: linear-gradient(180deg, rgba(24, 32, 44, 0.88), rgba(16, 21, 29, 0.92));
   border: 1px solid rgba(255, 255, 255, 0.1);
   border-radius: var(--r-md);
   box-shadow: 0 16px 40px -6px rgba(0, 0, 0, 0.65), 0 0 20px rgba(62, 207, 110, 0.1), inset 0 1px 0 rgba(255, 255, 255, 0.1);
-  padding: 14px 16px;
+  padding: 14px var(--call-pad-x);
   backdrop-filter: blur(16px) saturate(160%);
   -webkit-backdrop-filter: blur(16px) saturate(160%);
   animation: prox-rise var(--t-base) var(--ease-out);
@@ -4896,6 +5279,8 @@ body.reduced-motion *::after {
 }
 
 .call-panel {
+  --grip-size: 14px;
+  --grip-inset: 4px;
   position: relative;
   display: flex;
   flex-direction: column;
@@ -4933,6 +5318,9 @@ body.reduced-motion *::after {
   font-weight: 600;
   color: var(--c-text);
 }
+/* Let the observer measure the words even when a wider ringing line
+   stretches the title's column. The header keeps its existing width. */
+.call-panel-title > span { display: block; width: fit-content; }
 .call-pending {
   font-size: 12px;
   color: var(--c-text-muted);
@@ -5052,13 +5440,52 @@ body.reduced-motion *::after {
   border-color: rgba(62, 207, 110, 0.7);
 }
 
+/* A shallow 1:1 dock crops only the picture. Keep a full-width label
+   and let the existing video fill the available height. */
+.call-panel:not(.is-theater) .call-tiles.is-1on1:not(.is-audio),
+.call-tiles.is-1on1 .call-tile-self .call-tile-name {
+  /* A global reduced-motion duration can still interpolate the previous
+     inset or padding when WebKit reads the strip in the same frame. */
+  transition-property: none;
+}
+.call-tiles .call-tile.call-tile-self[data-preview-fit] {
+  /* Preserve the 12px gap until a line, its padding and the two
+     borders would no longer fit. The panel never gets taller. */
+  --preview-gap: clamp(0px, 100% - var(--preview-line) - 8px, 12px);
+  height: min(78px, 100% - var(--preview-gap));
+  bottom: var(--preview-gap);
+  aspect-ratio: auto;
+  transform: none;
+  transition-property: opacity;
+}
+.call-tile-self[data-preview-fit] .call-tile-name {
+  bottom: clamp(0px, 100% - 1lh - 4px, 6px);
+}
+.call-tiles .call-tile.call-tile-self[data-preview-fit="line"] {
+  border-block-width: 0;
+}
+.call-tile-self[data-preview-fit="line"] .call-tile-name {
+  bottom: 50%;
+  transform: translateY(50%);
+  padding-block: 0;
+}
+.call-panel-header:has(> .call-tile-name) {
+  position: relative;
+}
+.call-panel-header > .call-tile-name {
+  bottom: auto;
+  padding: 0 var(--caption-pad);
+  max-width: none;
+  transition-property: none;
+}
+
 /* Drag-to-resize handle in corner */
 .call-resize-handle {
   position: absolute;
-  right: 4px;
-  bottom: 4px;
-  width: 14px;
-  height: 14px;
+  right: var(--grip-inset);
+  bottom: var(--grip-inset);
+  width: var(--grip-size);
+  height: var(--grip-size);
   cursor: nwse-resize;
   opacity: 0.45;
   background: linear-gradient(135deg, transparent 50%, rgba(255, 255, 255, 0.4) 50%, rgba(255, 255, 255, 0.4) 60%, transparent 60%, transparent 75%, rgba(255, 255, 255, 0.4) 75%);
@@ -5136,6 +5563,7 @@ body.reduced-motion *::after {
 }
 .call-controls .call-btn-hangup {
   margin-left: auto;
+  color: #1c1305;
 }
 
 .call-btn {
@@ -5193,10 +5621,11 @@ body.reduced-motion *::after {
   filter: brightness(1.1);
   box-shadow: 0 0 18px rgba(62, 207, 110, 0.5);
 }
+/* Keep the destructive action red even when the generic button hover applies. */
+.call-btn-reject { color: #fff; }
 .call-btn-reject,
-.call-btn-hangup {
+.call-controls .call-btn-hangup {
   background: linear-gradient(135deg, #ef6258, #e5544b);
-  color: #fff;
   border-color: transparent;
   box-shadow: 0 0 12px rgba(229, 84, 75, 0.35);
 }
@@ -5212,49 +5641,61 @@ body.reduced-motion *::after {
   border-color: transparent;
 }
 
-/* Meeting room quick call panel in HUD sidebar */
-.hud-room-call[hidden] { display: none; }
-.hud-room-call {
-  flex: 0 0 auto;
-  display: flex;
-  flex-direction: column;
-  gap: var(--sp-2);
-}
+/* Room decisions belong to the light Team panel. Invitations use a separate dock. */
+.hud-room-call .hud-panel-body { padding: 0 12px 12px; }
+/* Team already preserves the focused action through a name reflow.
+   A second, browser-rounded anchor adjustment can clip its outline. */
+.hud-sidebar:has(.room-call-btn:focus) { overflow-anchor: none; }
+.room-call-people, .room-call-audience { overflow-wrap: anywhere; }
 .room-call-head {
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 600;
-  color: var(--c-accent);
+  color: var(--po-evergreen);
 }
-.room-call-people {
-  font-size: 12px;
-  color: var(--c-text-muted);
+.room-call-people, .room-call-status, .room-call-closed {
+  color: var(--po-secondary);
+  font: 400 13px/1.4 var(--po-font);
+}
+.room-call-closed { flex-basis: 100%; margin: 0 0 3px 5px; }
+.room-call-status { margin-top: 6px; }
+.room-call-audience {
+  display: grid;
+  gap: 3px;
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border-soft);
+  font-size: 13px;
   line-height: 1.4;
 }
-.room-call-btns {
-  display: flex;
-  flex-direction: column;
-  gap: var(--sp-1);
-  margin-top: var(--sp-1);
+.room-call-audience strong { color: var(--po-deep); }
+.room-call-audience [role="status"] {
+  margin-top: 3px;
+  padding: 6px 8px;
+  border-radius: 4px;
+  font-weight: 600;
+  color: #713d12;
+  background: #fbebc9;
 }
+.room-call-btns { display: grid; gap: 6px; margin-top: 8px; }
 .room-call-btn {
-  width: 100%;
-  justify-content: center;
-  font-size: 12px;
+  min-height: 36px;
   padding: 6px 10px;
+  font-size: 13px;
+  color: var(--po-deep);
+  background: var(--po-moss);
 }
-.room-call-btn-join {
-  background: var(--c-accent);
-  color: var(--c-accent-ink);
-}
-.room-call-status {
-  font-size: 12px;
-  font-style: italic;
-  color: var(--c-text-muted);
-  padding: 4px 0;
+.room-call-btn-join { color: #fff; background: var(--po-evergreen); }
+#hud-root.compact-office .room-call-btn { min-height: 44px; }
+/* Changing participants or withdrawing a choice returns focus to context. */
+.hud-room-call [tabindex="-1"]:focus-visible,
+.room-call-closed:focus-visible,
+.hud-room-call .room-call-btn:focus-visible {
+  outline: 2px solid var(--po-deep);
+  outline-offset: 2px;
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .call-ring, .call-panel { animation: none; }
+  :is(.call-ring, .call-panel):not(#hud-root.allow-office-motion *) { animation: none; }
 }
 /* The immersive whiteboard and its connection/unsaved-change notices. */
 .wb-overlay {
@@ -5281,7 +5722,18 @@ body.reduced-motion *::after {
   border-bottom: 1px solid var(--border);
   background: var(--panel);
 }
-#wb-title { flex: 1; }
+.wb-heading {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  column-gap: 12px;
+}
+.wb-layer-note { color: var(--text); font-size: 13px; }
+#wb-export-status { color: var(--muted); font-size: 13px; }
+#wb-scope { color: var(--muted); font-size: 13px; }
+#wb-scope.wb-warning { color: var(--c-warn); font-weight: 600; }
 .wb-tool {
   min-height: 40px;
   padding: 8px 12px;
@@ -5307,95 +5759,46 @@ body.reduced-motion *::after {
 }
 .wb-notice strong { display: block; font-size: 18px; }
 .wb-notice p { color: var(--muted); margin: 6px 0 14px; }
-.wb-notice button { margin: 4px; }
+.wb-notice button { margin: 4px; scroll-margin-block: 6px; }
 .wb-surface { position: relative; flex: 1; min-height: 0; }
 .wb-surface[inert] { position: absolute; inset: 0; visibility: hidden; pointer-events: none; }
 .wb-surface > div { width: 100%; height: 100%; }
+@media (max-width: 640px) {
+  .wb-header:has(.wb-export) {
+    display: grid;
+    grid-template-columns: 1.8fr 1fr 1fr;
+  }
+  .wb-header:has(.wb-export) .wb-heading { grid-column: 1 / -1; }
+  .wb-header:has(.wb-export) .wb-tool { min-height: 44px; padding: 5px; }
+}
+/* Only the SDK menu's unguarded Paste. On an empty canvas the first
+   separator belongs to that one command. Keep the selection menu intact. */
+.wb-surface .excalidraw .context-menu > li[data-testid="paste"],
+.wb-surface .excalidraw .context-menu > li[data-testid="paste"]:first-child + hr {
+  display: none;
+}
 @media (max-width: 460px) {
   .wb-header { flex-wrap: wrap; justify-content: space-between; }
-  #wb-title { flex-basis: 100%; }
+  .wb-heading { flex-basis: 100%; }
   .wb-tool { min-height: 44px; }
 }
 
-/* Full screen / HUD hide mode with smooth glide & fade */
-.hud-layer > .hud-topbar,
-.hud-layer > .hud-sidebar,
-.hud-layer > .hud-sidebar-toggle,
-#hud-root > .hud-chat,
-.emote-bar,
-#hud-bl-stack,
-.minimap,
-.admin-trigger,
-.ms-trigger,
-.settings-wrap > .settings-trigger {
-  transition: transform 0.35s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.25s ease, background 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease;
-}
-
-#hud-root.hud-hidden > .hud-layer > .hud-topbar,
-#hud-root.hud-hidden .hud-topbar {
-  animation: none !important;
-  transform: translateY(-40px) !important;
-  opacity: 0 !important;
-  pointer-events: none !important;
-}
-#hud-root.hud-hidden > .hud-layer > .hud-sidebar,
-#hud-root.hud-hidden > .hud-layer > .hud-sidebar-toggle,
-#hud-root.hud-hidden .hud-sidebar,
-#hud-root.hud-hidden .hud-sidebar-toggle {
+/* Hidden controls must also leave Tab order. The eye is the way back.
+   The call dock, dialogs and transient interaction prompt are independent. */
+#hud-root.hud-hidden :is(.hud-topbar, .hud-sidebar, .hud-chat, .emote-bar,
+    #hud-bl-stack, .minimap, .admin-trigger, .ms-trigger,
+    .settings-wrap > .settings-trigger:not(.hud-toggle-btn), .settings-pop) {
   visibility: hidden;
-  animation: none !important;
-  transform: translateX(360px) !important;
-  opacity: 0 !important;
-  pointer-events: none !important;
+  pointer-events: none;
+  /* Even the reduced-motion duration can leave visibility transitioning
+     through the current key event in WebKit. Retire the whole group now. */
+  &, & * { transition-property: none; }
 }
-#hud-root.hud-hidden .emote-bar,
-#hud-root.hud-hidden .hud-chat {
-  visibility: hidden;
-  animation: none !important;
-  transform: translateY(40px) !important;
-  opacity: 0 !important;
-  pointer-events: none !important;
-}
-#hud-root.hud-hidden > #hud-bl-stack,
-#hud-root.hud-hidden #hud-bl-stack {
-  transform: translateY(40px) !important;
-  opacity: 0 !important;
-  pointer-events: none !important;
-}
-#hud-root.hud-hidden > .minimap,
-#hud-root.hud-hidden .minimap {
-  visibility: hidden;
-  transform: scale(0.7) translateY(40px) !important;
-  opacity: 0 !important;
-  pointer-events: none !important;
-}
-#hud-root.hud-hidden > .admin-trigger,
-#hud-root.hud-hidden > .ms-trigger,
-#hud-root.hud-hidden .admin-trigger,
-#hud-root.hud-hidden .ms-trigger {
-  transform: translateY(40px) !important;
-  opacity: 0 !important;
-  pointer-events: none !important;
-}
-#hud-root.hud-hidden > .settings-wrap > .settings-trigger:not(.hud-toggle-btn),
-#hud-root.hud-hidden .settings-wrap > .settings-trigger:not(.hud-toggle-btn) {
-  transform: translateY(-40px) !important;
-  opacity: 0 !important;
-  pointer-events: none !important;
-}
-#hud-root.hud-hidden > .settings-wrap > .settings-pop,
-#hud-root.hud-hidden .settings-pop {
-  display: none !important;
-}
-#hud-root.hud-hidden > .settings-wrap > .hud-toggle-btn,
 #hud-root.hud-hidden .hud-toggle-btn {
-  background: rgba(18, 24, 33, 0.94);
-  border-color: #3d84ee;
-  color: #fff;
-  box-shadow: 0 0 16px rgba(61, 132, 238, 0.55), 0 4px 12px rgba(0, 0, 0, 0.4), inset 0 1px 0 rgba(255, 255, 255, 0.2);
-  transform: scale(1.05);
+  color: var(--po-paper);
+  background: var(--po-deep);
+  border-color: var(--po-paper);
 }
-
 
 .login-destination {
   display: block;
@@ -5418,7 +5821,7 @@ body.reduced-motion *::after {
 /* Compact walk viewport. Normal desktop keeps the original canvas and HUD.
    The session controller measures real occupied rectangles once per relevant
    resize/open change and gives the existing Phaser parent a clear rectangle. */
-#game-root.compact-play {
+#game-root.compact-play, .map-readiness.compact-play {
   inset: auto;
   left: var(--office-play-left);
   top: var(--office-play-top);
@@ -5426,7 +5829,7 @@ body.reduced-motion *::after {
   height: var(--office-play-height);
   overflow: hidden;
 }
-#hud-root.compact-office, #hud-root.chat-paused {
+#hud-root.compact-office, #hud-root.chat-paused, #hud-root:has(.walk-pad:not([hidden])) {
   inset: auto;
   left: calc(var(--office-visible-left, 0px) + env(safe-area-inset-left, 0px));
   top: calc(var(--office-visible-top, 0px) + env(safe-area-inset-top, 0px));
@@ -5436,53 +5839,177 @@ body.reduced-motion *::after {
 #hud-root.compact-office {
   --office-above-chat: max(94px, calc(var(--office-chat-height, 0px) + 14px));
 }
+body.office-route:has(#game-root.compact-play) {
+  background-color: var(--po-parchment);
+  background-image: radial-gradient(#d9d2c2 .8px, transparent 1px);
+  background-size: 16px 16px;
+}
 #hud-root.compact-office .hud-topbar {
-  animation: none;
   left: 8px;
   top: 8px;
-  right: 96px;
+  right: 108px;
   gap: 6px;
 }
 #hud-root.compact-office .hud-area { display: none; }
-#hud-root.compact-office .hud-status { margin-left: 0; }
-#hud-root.compact-office .hud-floor { max-width: 100%; min-width: 0; }
-#hud-root.compact-office .hud-floor-btn { max-width: 100%; }
-#hud-root.compact-office .settings-wrap { top: 8px; right: 8px; }
+.compact-office .hud-location { max-width: max(50px, calc(100% - 186px)); }
+/* Size the shared track to the longer label, including short statuses like
+   Away. The status button keeps the entire hit area. */
+#hud-root.compact-office .hud-status:has(.hud-self-place:not([hidden])) { display: grid; }
+#hud-root.compact-office .hud-self-place:not([hidden]) {
+  grid-area: 1 / 1;
+  place-self: end center;
+  margin: 0 4px 4px;
+  z-index: 1;
+  pointer-events: none;
+}
+#hud-root.compact-office .hud-self-place .place-pill { font-size: 10px; padding: 1px 5px; }
+#hud-root.compact-office .hud-self-place:not([hidden]) + .hud-status-pill {
+  grid-area: 1 / 1;
+  justify-content: center;
+  padding-bottom: 16px;
+}
+#hud-root.compact-office .hud-floor-btn { padding-inline: 7px; gap: 4px; }
+#hud-root.compact-office .settings-wrap { top: 8px; right: 8px; gap: 6px; }
+#hud-root.compact-office :is(.hud-status-pill, .hud-sidebar-toggle) { padding-inline: 9px; gap: 6px; }
+#hud-root.compact-office :is(.settings-trigger, .hud-status-pill, .hud-sidebar-toggle) { min-height: 44px; }
+#hud-root.compact-office .settings-trigger { width: 44px; }
+#hud-root.compact-office .hud-floor-btn { min-height: 42px; }
+#hud-root.compact-office :is(.hud-status-item, .hud-floor-locate) { min-height: 44px; }
+#hud-root.compact-office .hud-invitation {
+  padding-block: 0;
+  width: max-content;
+  max-width: calc(100% + 100px);
+  flex-shrink: 0;
+}
+#hud-root.compact-office .hud-meeting-btn {
+  --meeting-title-limit: min(60vw, 360px);
+  max-width: var(--meeting-title-limit);
+}
+#hud-root.compact-office :is(.hud-meeting-btn, .hud-meet-link, .hud-meeting-dismiss-btn, .hud-roster-toggle) {
+  min-height: 44px;
+}
+#hud-root.compact-office .hud-meeting-dismiss-btn { min-width: 44px; }
+.hud-meet-link:not([hidden]) { display: inline-flex; align-items: center; }
 #hud-root.compact-office .hud-sidebar {
   top: var(--compact-team-top, 64px);
   right: 8px;
-  width: min(280px, max(1px, calc(100% - 64px)));
+  width: min(310px, max(1px, 100% - 16px));
   max-height: max(0px, calc(100% - var(--compact-team-top, 64px) - 8px));
-  animation: none;
-  transition: none;
-  z-index: 25;
+  z-index: 32;
 }
-#hud-root.compact-office .hud-sidebar.collapsed {
+#hud-root.compact-office .hud-team-paused {
+  display: inline;
+  color: var(--po-secondary);
+  font: 550 12px/1.4 var(--po-font);
+  letter-spacing: normal;
+}
+#hud-root.compact-office .roster-info-btn { width: 44px; height: 44px; }
+#hud-root.compact-office .event-card {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  column-gap: 8px;
+  align-items: center;
+}
+#hud-root.compact-office .event-card .event-btn {
+  grid-area: 1 / 2 / 4 / 3;
+  min-width: 58px;
+  min-height: 44px;
+}
+#hud-root.compact-office .event-progress { margin-bottom: 0; }
+#hud-root.compact-office :is(.toast-stack, .follow-chip, .path-feedback) {
+  left: var(--notice-center, 50%);
+  max-width: min(400px, var(--notice-width, 100%) - 16px);
+}
+#hud-root.compact-office.map-over-invitation:has(.minimap:not(.collapsed)) .hud-invitation:not(:focus-within) {
   visibility: hidden;
-  transform: translateX(calc(100% + 24px));
-  opacity: 0;
-  pointer-events: none;
 }
-#hud-root.compact-office .hud-sidebar-toggle {
-  display: flex;
-  top: var(--compact-team-top, 64px);
-  right: 8px;
-  transition: none;
+#hud-root.compact-office .toast-stack {
+  top: var(--notice-top, var(--compact-team-top, 64px));
+  width: 100%;
+  max-height: max(0px, min(300px, var(--notice-height, 100%) - 12px));
 }
-#hud-root.compact-office .hud-sidebar:not(.collapsed) ~ .hud-sidebar-toggle {
-  right: calc(min(280px, max(1px, 100% - 64px)) + 12px);
+#hud-root.compact-office:has(.follow-chip:not([hidden]), .path-feedback:not(:empty)) > .toast-stack {
+  max-height: max(0px, min(300px, var(--notice-height, 100%) - 64px));
 }
+#hud-root.compact-office :is(.follow-chip, .path-feedback) { bottom: var(--notice-bottom, 132px); }
+#hud-root.compact-office .toast { font-size: 13px; }
+#hud-root.compact-office:has(.hud-sidebar:not(.collapsed), .minimap:not(.collapsed)) .follow-chip {
+  visibility: hidden;
+}
+#hud-root.compact-office .hud-topbar { container: hud-toolbar / inline-size; }
+@container hud-toolbar (max-width: 520px) {
+  .hud-logo .hud-brand-name { display: none; }
+  .hud-logo { padding-inline: 7px; }
+}
+@container hud-toolbar (max-width: 360px) {
+  .hud-location:has(.hud-floor:not([hidden])) .hud-logo { display: none; }
+  .hud-invitation { flex-basis: calc(100% + 100px); }
+  #hud-root.compact-office .hud-meeting-btn { flex: 1; max-width: none; }
+}
+/* Reserve space for Team and the longest status. Keep the full floor name
+   in the floor menu and accessible label even when only its badge fits. */
+@container hud-toolbar (max-width: 410px) {
+  .compact-office .hud-location { max-width: max(50px, calc(100% - 182px)); }
+}
+@container hud-toolbar (max-width: 290px) {
+  .compact-office .hud-location { max-width: max(50px, calc(100% - 168px)); }
+  .hud-status-pill .hud-caret { display: none; }
+}
+@container hud-toolbar (max-width: 268px) {
+  .hud-floor-label { display: none; }
+}
+@container hud-toolbar (max-width: 230px) {
+  #hud-root.compact-office :is(.hud-status-pill, .hud-sidebar-toggle) { padding-inline: 6px; gap: 4px; }
+  #hud-root.compact-office .hud-floor-btn { padding-inline: 5px; gap: 2px; }
+}
+@container hud-toolbar (max-width: 190px) {
+  .hud-status-pill { overflow-wrap: anywhere; max-width: 100%; }
+}
+
 #hud-root.compact-office .hud-interact-prompt {
   animation: none;
   top: var(--compact-team-top, 64px);
   bottom: auto;
   left: 8px;
-  right: 56px;
+  right: 8px;
+  max-width: none;
   transform: none;
   padding: 8px 10px;
   text-align: center;
   white-space: normal;
   overflow-wrap: anywhere;
+}
+/* Let the same words size both normal and repositioned hints. Only
+   the visible message changes when the measured play area is tight. */
+.station-instruction[aria-hidden="true"] { visibility: hidden; }
+.station-paused {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-content: center;
+  pointer-events: none;
+}
+/* Retain the exact normal-flow text metrics for the camera and warning.
+   Only the single visible, noninteractive label can leave this box. */
+#hud-root.compact-office .hud-interact-prompt[data-station-reserve] {
+  border-color: transparent;
+  background: none;
+  box-shadow: none;
+}
+#hud-root.compact-office .hud-interact-prompt[data-station-reserve]::before {
+  content: attr(data-station-reserve);
+  visibility: hidden;
+}
+#hud-root.compact-office .hud-interact-prompt[data-station-reserve] > .station-hint {
+  position: absolute;
+  box-sizing: border-box;
+  padding: inherit;
+  border: 1px solid var(--po-line);
+  border-radius: inherit;
+  background: var(--po-paper);
+  box-shadow: var(--hud-shadow);
+  transition: none !important;
+  pointer-events: none;
 }
 #hud-root.compact-office:has(.hud-sidebar:not(.collapsed)) .hud-interact-prompt {
   visibility: hidden;
@@ -5504,13 +6031,287 @@ body.reduced-motion *::after {
   font-size: 12px;
   max-width: 112px;
 }
-#hud-root.compact-office .admin-trigger { bottom: 8px; }
-#hud-root.compact-office .ms-trigger { bottom: 50px; }
+#hud-root.compact-office .admin-trigger { bottom: calc(8px - var(--compact-launcher-down, 0px)); }
+#hud-root.compact-office .ms-trigger { bottom: calc(50px - var(--compact-launcher-down, 0px)); }
 #hud-root.compact-office:not(.hud-hidden):not(:has(.hud-sidebar:not(.collapsed))) .minimap {
-  right: 8px;
-  top: auto;
+  right: calc(8px + var(--compact-map-left, 0px));
+  top: var(--folded-map-top, auto);
   bottom: var(--office-above-chat);
   visibility: visible;
+}
+/* These boxes take part in both measurement passes. Even the tiny
+   reduced-motion duration otherwise animates max-width and flex-grow,
+   scheduling a new fit on every transitionend. Measure the current HUD
+   width and the changed gaps beside Settings and in the scroll area
+   without transitioning through the previous layout. */
+#hud-root.compact-office,
+#hud-root.compact-office :is(.hud-rows, .settings-wrap, .hud-invitation, .hud-status, .hud-status-pill,
+  .hud-status-pill > *, .hud-floor-btn,
+  .hud-meeting-btn, .hud-meet-link, .hud-chat-input, .emote-bar, .hud-self-place, .hud-self-place .place-pill) {
+  transition-property: none !important;
+}
+/* Synchronous fit pass only. Give the existing row its full set of
+   controls without clearing hidden, painting a placeholder or changing
+   focus. The title is one ellipsized line. The external link may wrap. */
+#hud-root.compact-office[data-measure-invitation] .hud-invitation:not(:has(> :not([hidden]))),
+#hud-root.compact-office[data-measure-invitation] .hud-invitation > [hidden] {
+  display: flex;
+  visibility: hidden;
+  pointer-events: none;
+}
+#hud-root.compact-office[data-measure-invitation] .hud-meeting-btn { width: var(--meeting-title-limit); }
+#hud-root.compact-office[data-measure-invitation] .hud-meeting-btn:empty::before { content: "\00a0"; }
+/* Keep the ordinary rows and menu anchors wherever the largest invitation
+   fits. Otherwise reserve space for its arrival in the folded layout. */
+#hud-root.compact-office[data-tight-rows] .hud-topbar {
+  left: 4px;
+  right: 109px;
+  gap: 6px 4px;
+}
+@container hud-toolbar (max-width: 360px) {
+  /* Let the longest word set the minimum. Floor and Team can share the
+     row as long as all three still have room for their focus backing. */
+  #hud-root.compact-office[data-tight-rows] .hud-status {
+    flex: 1 1 44px;
+    min-width: min-content;
+    max-width: max-content;
+  }
+  #hud-root.compact-office[data-tight-rows] .hud-status-pill {
+    max-width: 100%;
+    overflow-wrap: normal;
+    line-height: 1.05;
+  }
+}
+@container hud-toolbar (max-width: 206px) {
+  #hud-root.compact-office[data-tight-rows] .hud-floor-btn { padding-inline: 3px; min-width: 42px; gap: 2px; }
+  #hud-root.compact-office[data-tight-rows] .hud-sidebar-toggle { padding-inline: 5px; min-width: 44px; }
+  #hud-root.compact-office[data-tight-rows] .hud-status-pill { display: block; padding-inline: 1px; }
+  #hud-root.compact-office[data-tight-rows] .hud-status-pill .presence-dot { margin-right: 2px; }
+  /* Keep the two actions distinguishable, including the ellipsis on Join room. */
+  #hud-root.compact-office[data-tight-rows] .hud-meeting-btn:not([hidden]) + .hud-meet-link,
+  #hud-root.compact-office[data-tight-rows][data-measure-invitation] .hud-meet-link {
+    flex: 0 0 44px;
+    padding-inline: 2px;
+    line-height: 1.05;
+    white-space: normal;
+    justify-content: center;
+    text-align: center;
+  }
+  #hud-root.compact-office[data-tight-rows] .hud-invitation:has(.hud-meet-link:not([hidden])) .hud-meeting-btn {
+    font-size: 12px;
+    padding-inline: 2px;
+  }
+}
+/* Leave the full network label and both status lines legible when the
+   settings and floor controls leave only a narrow middle column. */
+#hud-root.compact-office[data-tight-rows] .hud-self-place:not([hidden]) {
+  /* Flex centers this full-width label. A second half-width translation
+     can round past the status button at fractional text widths. */
+  left: 0;
+  transform: none;
+  bottom: 3px;
+  margin: 0 0 2px;
+  width: 100%;
+  justify-content: center;
+}
+#hud-root.compact-office[data-tight-rows]:not(:active) :is(.hud-self-place, .hud-self-place .place-pill) {
+  min-width: min-content;
+}
+#hud-root.compact-office[data-tight-rows] .hud-self-place .place-pill {
+  padding: 1px 0;
+  line-height: 1.1;
+  white-space: normal;
+  text-align: center;
+}
+#hud-root.compact-office[data-tight-rows] .hud-self-place:not([hidden]) + .hud-status-pill {
+  /* Larger glyphs can extend below the tight line box. */
+  padding-block: 3px calc(var(--compact-place-height, 13px) + max(6px, .45em));
+}
+/* Reclaim the spare gutter only if the toolbar wraps. Keep 4px between
+   targets, 4px at each edge and the same right edge for invitations. */
+#hud-root.compact-office[data-packed-toolbar] .settings-wrap { right: 4px; gap: 4px; }
+#hud-root.compact-office[data-packed-toolbar] .hud-topbar,
+#hud-root.compact-office[data-packed-toolbar][data-scroll-rows] :is(.hud-toolbar, .hud-primary) { right: 100px; }
+#hud-root.compact-office[data-packed-toolbar]:not([data-scroll-rows]) .hud-invitation {
+  max-width: calc(100% - 4px);
+}
+#hud-root.compact-office[data-tight-rows]:active .hud-status {
+  flex: none;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  min-width: 0;
+  max-width: none;
+  width: var(--held-status-width);
+  height: var(--held-status-height);
+}
+#hud-root.compact-office[data-tight-rows]:active .hud-status-pill {
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+}
+/* A push can replace the label between pointerdown and pointerup. */
+#hud-root.compact-office[data-tight-rows] .hud-status-pill > span { pointer-events: none; }
+/* The reservation to the right of the toolbar fits a 90px folded Map,
+   a 6px gap and the 8px edge inset. Studio occupies the same column. */
+#hud-root.compact-office[data-tight-rows] .hud-invitation { max-width: calc(100% + 5px); }
+#hud-root.compact-office[data-tight-rows] :is(.hud-meeting-btn, .hud-meet-link) { padding-inline: 3px; }
+#hud-root.compact-office[data-tight-rows] .minimap.collapsed { --office-above-chat: 94px; }
+#hud-root.compact-office[data-tight-rows="invitation"] .minimap.collapsed {
+  --folded-map-top: clamp(58px, 62px, calc(100% - 128px));
+  --office-above-chat: auto;
+  max-width: 90px;
+}
+/* In short windows the open Map is a deliberate overlay. Reserve the
+   recovery row and its gap above the smallest (54px) expanded panel. */
+#hud-root.compact-office .minimap:not(.collapsed) {
+  --office-above-chat: calc(min(max(94px, var(--office-chat-height, 0px) + 14px), 100% - 114px) - var(--compact-map-down, 0px));
+}
+/* Reserve two pixels outside the keyboard target. Inset the rest of
+   the contrast backing so adjacent groups keep a visible strip of map. */
+#hud-root.compact-office[data-tight-rows] :is(.hud-location, .hud-status-pill, .hud-sidebar-toggle, .hud-invitation,
+  .settings-trigger, .minimap.collapsed, .admin-trigger, .ms-trigger, .hud-chat-input, .emote-btn, .office-tools-trigger) {
+  box-shadow: inset 0 -2px rgb(39 46 34 / 12%);
+}
+#hud-root.compact-office[data-tight-rows] :is(.hud-floor-btn, .hud-status-pill, .hud-sidebar-toggle,
+  .hud-meeting-btn, .hud-meet-link, .hud-meeting-dismiss-btn, .settings-trigger, .minimap-toggle,
+  .admin-trigger, .ms-trigger, .hud-chat-input, .emote-btn, .office-tools-trigger):focus-visible {
+  outline-offset: -1px;
+  box-shadow: 0 0 0 2px var(--po-paper), inset 0 0 0 2px var(--po-paper);
+}
+#hud-root.compact-office[data-tight-rows] .minimap-toggle:focus-visible { outline-offset: -3px; }
+/* Tools fits beside the four emotes when the bottom row shares space
+   with the shorter Admin button. Keep the input clear of Map Studio.
+   If the rows still cannot fit (for example a wrapped chat error), only
+   this dock scrolls. The padding also protects the keyboard outline. */
+#hud-root.compact-office[data-tight-rows] .admin-trigger { padding-inline: 1px; min-width: 62px; }
+#hud-root.compact-office[data-tight-rows] .ms-trigger { padding-inline: 8px; }
+#hud-root.compact-office[data-tight-rows] .hud-chat {
+  left: 4px;
+  bottom: 4px;
+  padding: 4px;
+  width: 348px;
+  max-width: max(1px, calc(100% - 76px));
+  max-height: min(var(--compact-notice-cap, 100%), var(--compact-chat-limit, 100%), max(48px, 100% - var(--compact-dock-top, var(--compact-team-top)) - 2px));
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--po-evergreen) var(--po-paper);
+  scroll-padding: 4px;
+  overscroll-behavior: contain;
+}
+#hud-root.compact-office[data-tight-rows] .emote-bar { margin-top: 4px; }
+#hud-root.compact-office[data-tight-rows] .hud-chat > :is(.hud-chat-input, .chat-status--error) {
+  max-width: calc(100% - 26px);
+}
+/* Only the action rows scroll. A static scrollport leaves the toolbar's
+   containing block at the HUD, alongside the eye and Settings. The menus
+   still anchor to their controls outside the clipped area. */
+#hud-root[data-scroll-rows] .hud-rows {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-auto-rows: max-content;
+  align-content: start;
+  justify-items: center;
+  gap: 8px;
+  margin-top: var(--compact-scroll-top);
+  height: max(1px, 100% - var(--compact-scroll-top));
+  padding: 6px 24px 7px 16px;
+  scroll-padding: 5px;
+  overflow: hidden auto;
+  overflow-anchor: none;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: var(--po-evergreen) var(--po-paper);
+  pointer-events: auto;
+}
+#hud-root[data-scroll-rows] .hud-topbar { display: contents; }
+#hud-root[data-scroll-rows]:not([data-scroll-team]) .hud-toolbar,
+#hud-root[data-scroll-team] .hud-primary {
+  display: flex;
+  container: hud-toolbar / inline-size;
+  position: absolute;
+  inset: 8px 109px auto 4px;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+  z-index: 40;
+}
+/* If the fixed Team row would clip the actions below, only the menu
+   anchors stay pinned. Leave room to close Team beside the open panel. */
+#hud-root.compact-office[data-scroll-team] .hud-sidebar-toggle {
+  grid-column: 1 / -1;
+  justify-self: start;
+  margin-left: -12px;
+  padding-inline: 5px;
+  min-width: var(--compact-team-width);
+  pointer-events: auto;
+}
+#hud-root.compact-office[data-scroll-team] .hud-sidebar {
+  top: calc(var(--compact-scroll-top) + 3px);
+  width: calc(100% - var(--compact-team-width) - 20px);
+  max-height: calc(100% - var(--compact-scroll-top) - 9px);
+}
+#hud-root[data-scroll-team]:has(.hud-sidebar:not(.collapsed)) :is(.hud-invitation, .admin-trigger, .ms-trigger, .hud-chat) {
+  visibility: hidden;
+}
+#hud-root[data-scroll-rows] .hud-invitation {
+  grid-column: 1 / -1;
+  max-width: 100%;
+}
+#hud-root[data-scroll-rows]:active .hud-invitation {
+  display: var(--held-invitation-display, none);
+  height: var(--held-invitation-height);
+}
+#hud-root[data-scroll-rows]:active .hud-invitation:not(:has(> :not([hidden]))) {
+  visibility: hidden;
+}
+#hud-root[data-scroll-rows] .hud-meeting-btn { flex: 1; max-width: none; }
+#hud-root[data-scroll-rows] :is(.ms-trigger, .admin-trigger, .hud-chat, .minimap) {
+  position: static;
+  margin: 0;
+}
+#hud-root[data-scroll-rows] .minimap { grid-column: 1 / -1; order: 1; }
+#hud-root[data-scroll-rows] :is(.ms-trigger, .admin-trigger) { order: 2; }
+#hud-root[data-scroll-rows] .admin-trigger { justify-self: end; }
+#hud-root[data-scroll-rows] .ms-trigger { justify-self: start; }
+#hud-root[data-scroll-rows] .hud-rows[data-stack-launchers] :is(.ms-trigger, .admin-trigger) {
+  grid-column: 1 / -1;
+  justify-self: center;
+}
+#hud-root.compact-office[data-scroll-rows] .hud-chat {
+  order: 3;
+  grid-column: 1 / -1;
+  max-width: 100%;
+  max-height: none;
+  overflow: visible;
+}
+#hud-root.compact-office[data-scroll-rows] .hud-chat > :is(.hud-chat-input, .chat-status--error) {
+  max-width: 100%;
+}
+/* Keep a visible direction hint on devices with overlay scrollbars. */
+#hud-root[data-scroll-rows]::after {
+  content: "";
+  position: absolute;
+  bottom: 9px;
+  right: 7px;
+  width: 8px;
+  height: 8px;
+  border: solid var(--po-evergreen);
+  border-width: 0 2px 2px 0;
+  transform: rotate(45deg);
+  pointer-events: none;
+}
+#hud-root[data-scroll-rows="end"]::after {
+  top: calc(var(--compact-scroll-top) + 9px);
+  bottom: auto;
+  transform: rotate(225deg);
+}
+#hud-root[data-scroll-rows]:has(.hud-sidebar:not(.collapsed), .settings-pop:not([hidden]),
+  .hud-status-menu:not([hidden]), .hud-floor-menu:not([hidden]), dialog[open])::after {
+  display: none;
+}
+#hud-root[data-scroll-rows]:has(.hud-sidebar:not(.collapsed)) .hud-rows {
+  overflow: hidden;
+  pointer-events: none;
 }
 /* A folded map leaves room for the existing optional integration cards.
    An explicitly expanded map on compact is a deliberate, dismissible view;
@@ -5528,6 +6329,8 @@ body.reduced-motion *::after {
   pointer-events: auto;
 }
 #hud-root.compact-office #hud-bl-stack :is(.calendar-connect,.attendance-widget) {
+  flex: none;
+  max-height: none;
   width: 100%;
   max-width: 100%;
   overflow-wrap: anywhere;
@@ -5535,8 +6338,122 @@ body.reduced-motion *::after {
 #hud-root.compact-office.hud-hidden :is(.hud-topbar,.hud-chat,#hud-bl-stack,.admin-trigger,.ms-trigger) {
   visibility: hidden;
 }
+/* On a short screen, keep one scroll area and a visible exit. The existing
+   cards and transient notices move here only on an explicit open. */
+#hud-root.fold-office-cards > #hud-bl-stack:not(:has(.attendance-modal-overlay[open])),
+#hud-root.fold-office-notices > .toast-stack,
+#hud-root.compact-office.fold-office-notices > .follow-chip { display: none; }
+/* Keep the desktop label measurable while folded. Losing its box would
+   immediately free the same space and toggle Tools back off. */
+#hud-root:not(.compact-office).fold-office-notices > .follow-chip { visibility: hidden; }
+.office-tools-trigger {
+  position: relative;
+  width: 44px;
+  min-height: 34px;
+  color: var(--po-deep);
+  font: 650 12px/1.25 var(--po-font);
+  background: var(--po-paper);
+  border: 1px solid var(--po-line);
+  border-radius: var(--hud-radius);
+  box-shadow: var(--hud-shadow);
+  cursor: pointer;
+}
+.office-tools-trigger.has-updates {
+  background: var(--po-deep);
+  color: var(--po-paper);
+}
+.office-tools-trigger.has-updates::after {
+  content: "";
+  position: absolute;
+  right: 3px;
+  top: 3px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #ffcf82;
+}
+.office-tools {
+  position: fixed;
+  inset: var(--office-visible-top, 0px)
+    calc(100vw - var(--office-visible-left, 0px) - var(--office-visible-width, 100vw))
+    calc(100dvh - var(--office-visible-top, 0px) - var(--office-visible-height, 100dvh))
+    var(--office-visible-left, 0px);
+  width: min(360px, var(--office-visible-width, 100vw) - 16px);
+  max-height: calc(var(--office-visible-height, 100dvh) - 16px);
+  margin: auto;
+  border: 1px solid var(--po-line);
+  border-radius: 12px;
+  background: var(--po-parchment);
+  color: var(--po-ink);
+  font: 14px/1.4 var(--po-font);
+  padding: 0;
+  overflow: hidden;
+  pointer-events: auto;
+}
+.office-tools[open] { display: flex; flex-direction: column; }
+.office-tools::backdrop { background: rgb(19 34 29 / 45%); }
+.office-tools header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  background: var(--po-paper);
+  border-bottom: 1px solid var(--po-line);
+  padding: 4px 8px 4px 16px;
+}
+.office-tools h2 { font-size: 16px; margin: 0; }
+.office-tools-close {
+  min-height: 44px;
+  padding: 0 12px;
+  color: var(--po-deep);
+  background: var(--po-moss);
+  border: 0;
+  border-radius: 7px;
+  font-weight: 650;
+  cursor: pointer;
+}
+.office-tools :is(button,a,input):focus-visible {
+  outline: 2px solid var(--po-evergreen);
+  outline-offset: 2px;
+}
+.office-tools-body {
+  padding: 10px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scroll-padding: 10px;
+}
+.office-tools-body:focus-visible {
+  outline: 2px solid var(--po-evergreen);
+  outline-offset: -2px;
+}
+.office-tools .toast-list { overflow: visible; }
+.office-tools .toast-latest { display: none; }
+#hud-root .office-tools[open] :is(#hud-bl-stack,.toast-stack,.follow-chip) {
+  position: static;
+  transform: none;
+  width: 100%;
+  max-width: 100%;
+  max-height: none;
+  overflow: visible;
+  visibility: visible;
+}
+/* Tools borrows the compact Locate chip. Here the full name can use more rows. */
+#hud-root .office-tools[open] .follow-chip {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+#hud-root .office-tools[open] #hud-bl-stack :is(.calendar-connect,.attendance-widget) {
+  width: 100%;
+  max-width: 100%;
+  max-height: none;
+  overflow: visible;
+}
+#hud-root .office-tools[open] .attendance-btn { min-height: 44px; }
+.office-tools .follow-chip:not([hidden]), .office-tools .toast-stack:not(:empty) { margin-bottom: 8px; }
+
 #hud-root .compact-play-warning {
   box-sizing: border-box;
+  /* placeWarning measures the new geometry synchronously, even with reduced motion. */
+  transition-property: none;
   overflow-wrap: anywhere;
   position: absolute;
   /* A tiny viewport has no unoccupied warning-sized region. Paint the
@@ -5559,9 +6476,27 @@ body.reduced-motion *::after {
   /* Clicking this opaque status must not activate a control behind it. */
   pointer-events: auto;
 }
+#hud-root .compact-play-warning:not([data-brief]) > [aria-hidden] { display: none; }
+#hud-root .compact-play-warning[data-brief] {
+  width: max-content;
+  max-height: none;
+  white-space: nowrap;
+  padding: 2px 6px;
+  border-radius: 6px;
+}
+/* Keep the complete status in the accessibility tree in either layout. */
+#hud-root .compact-play-warning[data-brief] > :first-child {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
 #hud-root .compact-play-warning button {
   width: 100%;
   min-height: 44px;
+  /* Leave the Dismiss focus ring inside a short, scrollable warning. */
+  scroll-margin-block: 6px;
   margin-top: 6px;
   border-radius: 6px;
   border: 1px solid var(--border);

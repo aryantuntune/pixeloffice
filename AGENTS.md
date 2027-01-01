@@ -161,8 +161,8 @@ Declared once in `shared/src/protocol.ts` as `C2S` (client→server) and `S2C`
 
 **S2C:** `WELCOME`, `PLAYER_JOINED`, `PLAYER_LEFT`, `PLAYER_MOVED`,
 `PLAYER_TELEPORTED`, `PLAYER_UPDATED`, `PRESENCE`, `CHAT`, `EMOTE`, `EVENT_CREATED`,
-`EVENT_UPDATED`, `EVENT_ENDED`, `FLOOR_CHANGED`, `MEETING_STARTED`, `MEETING_ENDED`,
-`TOAST`, `GAME_UPDATE`, `LOCATION`, `FLOOR_SYNC_CODE`.
+`EVENT_UPDATED`, `EVENT_ENDED`, `FLOOR_CHANGED`, `MEETING_STARTED`, `MEETING_UPDATED`,
+`MEETING_ENDED`, `TOAST`, `GAME_UPDATE`, `LOCATION`, `FLOOR_SYNC_CODE`.
 
 Key flows:
 
@@ -181,11 +181,16 @@ Key flows:
   `PLAYER_LEFT`/`PLAYER_JOINED` to the two floors). No new C2S message — nothing
   auto-moves a player.
 - **Floor-scoping** → `PLAYER_*`, `PRESENCE`, `CHAT`, `EMOTE`, `EVENT_*`, `LOCATION`
-  go only to clients on the same floor as the subject. `MEETING_STARTED`/`ENDED` are
+  go only to clients on the same floor as the subject. Meeting messages are
   participant-targeted. All games deliver `GAME_UPDATE` to seated humans and a final
   update to the departing player. Shot trajectories are transient.
-- **Meetings** → admin REST seeds the calendar adapter; the tick detects the window and
+- **Meetings** → admin REST seeds the calendar adapter. The tick detects the window and
   sends `MEETING_STARTED` **to participants only**. Nothing moves until `JOIN_MEETING`.
+  A client advertising `meetingUpdates: true` may receive a private display ID in
+  `WELCOME` or `MEETING_STARTED`. `MEETING_UPDATED` replaces only the current display
+  fields for a matching ID and newer revision. It cannot invite, seat, move or
+  change recipients. A meeting's optional audience label comes from its source.
+  Never infer headcounts from the delivery list.
 - **Events** → `EVENT_CREATED` + toast; `JOIN_EVENT` teleports **the sender only** to an
   area anchor and sets `BREAK` via the `EVENT` source.
 - **Games** → `JOIN_GAME` / `LEAVE_GAME` / `GAME_INPUT` drive server-authoritative game
@@ -218,8 +223,11 @@ room is the only module that reads the clock and passes `now` down. Priority ord
 7. inactive ≥ `AWAY_TIMEOUT_MS` (default 90 s) → `AWAY` (AUTO)
 8. otherwise → `AVAILABLE` (SYSTEM)
 
-Manual Available clears the override; any C2S message counts as activity (clears
-auto-AWAY). Every state carries its **source** so the UI is transparent about *why*.
+Manual Available clears the override. The room credits session activity explicitly.
+For games, only an accepted action refreshes the sender's idle timer. Rejected
+placements, duplicate inputs, bot turns and passive updates never refresh it.
+Game participation leaves manual choices intact. Every state carries its
+**source** so the UI is transparent about *why*.
 Changes broadcast as `S2C.PRESENCE`. The engine has exhaustive transition tests.
 
 ---
@@ -271,6 +279,5 @@ worked examples and the planned roadmap. The full env matrix lives in
   protocol is the contract between both sides.
 - **No business logic in Phaser scenes or UI components**; keep integrations behind
   adapters; respect the human-agency and no-surveillance rules in every feature.
-- **Commit author must be `Aryan Tuntune <115869835+aryantuntune@users.noreply.github.com>`.**
   Never commit as `anil@kalvium.com`. The canonical repo is `aryantuntune/pixeloffice`.
 - **Don't add binary assets** — the client generates all textures at runtime on canvas.

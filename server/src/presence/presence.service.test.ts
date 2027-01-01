@@ -1,7 +1,8 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import { PresenceState, type MeetingInfo } from "@pixeloffice/shared";
+import { PresenceState, type MeetingInfo, type MeetingUpdatedPayload } from "@pixeloffice/shared";
 import { PresenceService, type PresenceChange } from "./presence.service";
 import type { CalendarAdapter } from "../integrations/calendar/calendar-adapter";
+import { CompositeCalendarAdapter } from "../integrations/calendar/composite-calendar.adapter";
 import type { EventService } from "../events/event.service";
 
 const NOW = 1_000_000;
@@ -102,6 +103,191 @@ describe("PresenceService — meeting start/end detection", () => {
 });
 
 describe("PresenceService — current invitation", () => {
+  it("copies visible fields separately and accepts a click across a display-only edit", () => {
+    const { cal, svc, started, ended, changes } = setup();
+    const updates: MeetingUpdatedPayload[] = [];
+    svc.on("meeting-updated", ({ display }) => updates.push(display));
+    svc.track("s", "user", NOW);
+    const current = cal.current = { ...meeting("occurrence"), participantIds: ["user"],
+      roomFloorId: "north", meetLink: "https://meet.example.test/one" };
+    svc.welcomeMeeting("s", NOW);
+    const first = svc.currentMeetingDisplay("s")!;
+    expect(Object.isFrozen(first)).toBe(true);
+    svc.tick(NOW);
+    current.participantIds.push("other");
+    svc.tick(NOW);
+    expect(updates).toEqual([]);
+
+    // The adapter may mutate its object while Join is in flight. This must
+    // neither replace the offer checked by meetingForJoin nor leak invitees.
+    current.title = "Planning";
+    const request = { meetingId: current.id, roomName: current.roomName, roomFloorId: current.roomFloorId };
+    expect(svc.meetingForJoin("s", request, NOW)).toBe(current);
+    expect(first.title).toBe("occurrence");
+    expect(updates).toEqual([{ ...first, title: "Planning", revision: 1 }]);
+    svc.markMeetingJoined("s", current.id);
+    current.startTime -= 60_000;
+    svc.tick(NOW);
+    current.endTime += 60_000;
+    svc.tick(NOW);
+    current.meetLink = "https://meet.example.test/two";
+    svc.tick(NOW);
+    const { meetLink, ...removed } = current;
+    cal.current = removed;
+    svc.tick(NOW);
+    svc.tick(NOW);
+    expect(updates.map(u => [u.revision, u.meetLink])).toEqual([
+      [1, first.meetLink], [2, first.meetLink], [3, first.meetLink], [4, meetLink], [5, undefined],
+    ]);
+    expect(updates.at(-1)).toEqual({
+      meetingId: current.id, meetingDisplayId: first.meetingDisplayId, revision: 5,
+      title: "Planning", startTime: NOW - 60_000, endTime: NOW + 120_000,
+    });
+    expect(updates.at(-1)).not.toHaveProperty("meetLink");
+    expect(svc.meetingForJoin("s", { meetingId: current.id }, NOW)).toBe(removed);
+    expect(changes).toHaveLength(1);
+    expect(started).toEqual([]);
+    expect(ended).toEqual([]);
+    cal.current = { ...removed, roomFloorId: "other" };
+    expect(svc.meetingForJoin("s", request, NOW)).toBeNull();
+    expect(started).toHaveLength(1);
+    expect(svc.currentMeetingDisplay("s")?.meetingDisplayId).not.toBe(first.meetingDisplayId);
+    expect(updates).toHaveLength(5);
+    svc.untrack("s");
+    expect(svc.currentMeetingDisplay("s")).toBeUndefined();
+  });
+
+  it("updates only the audience label without retaining or forwarding an adapter's extra fields", () => {
+    const { cal, svc, started, ended } = setup();
+    const updates: MeetingUpdatedPayload[] = [];
+    svc.on("meeting-updated", ({ display }) => updates.push(display));
+    svc.track("s", "user", NOW);
+    const audience = { kind: "office-selected" as const, count: 2, extra: ["private"] };
+    const current: MeetingInfo = { ...meeting("briefing"), participantIds: ["user"], audience };
+    cal.current = current;
+    svc.welcomeMeeting("s", NOW);
+    const first = svc.currentMeetingDisplay("s")!;
+    expect(first.audience).toEqual({ kind: "office-selected", count: 2 });
+    expect(Object.isFrozen(first.audience)).toBe(true);
+    audience.count = 3;
+    svc.tick(NOW);
+    current.audience = { kind: "office-selected", count: 3 };
+    svc.tick(NOW);
+    delete current.audience;
+    svc.tick(NOW);
+    expect(updates).toEqual([
+      { ...first, revision: 1, audience: { kind: "office-selected", count: 3 } },
+      { meetingId: current.id, meetingDisplayId: first.meetingDisplayId, revision: 2,
+        title: current.title, startTime: current.startTime, endTime: current.endTime },
+    ]);
+    expect(first.audience).toEqual({ kind: "office-selected", count: 2 });
+    expect(started).toEqual([]);
+    expect(ended).toEqual([]);
+  });
+
+  it("isolates displays across overlapping sources, a returning occurrence and a replacement connection", () => {
+    const primary = new FakeCalendar(), local = new FakeCalendar();
+    local.current = meeting("shared");
+    primary.current = { ...local.current };
+    const svc = new PresenceService(new CompositeCalendarAdapter(primary, local), new FakeEvents() as unknown as EventService);
+    const updates: MeetingUpdatedPayload[] = [];
+    svc.on("meeting-updated", ({ display }) => updates.push(display));
+    const current = () => svc.currentMeetingDisplay("s")!;
+    svc.track("s", "user", NOW);
+    svc.welcomeMeeting("s", NOW);
+    const external = current();
+    primary.current = null;
+    svc.tick(NOW);
+    const office = current();
+    expect(office.meetingId).not.toBe(external.meetingId);
+    local.current.title = "Local edit";
+    svc.tick(NOW);
+    primary.current = meeting("shared");
+    svc.tick(NOW);
+    const returned = current();
+    expect(returned.meetingId).toBe(external.meetingId);
+    primary.current.title = "External edit";
+    svc.tick(NOW);
+    expect(updates).toEqual([
+      { ...office, title: "Local edit", revision: 1 },
+      { ...returned, title: "External edit", revision: 1 },
+    ]);
+    svc.untrack("s");
+    svc.track("s", "user", NOW);
+    svc.welcomeMeeting("s", NOW);
+    expect(new Set([external, office, returned, current()].map(d => d.meetingDisplayId)).size).toBe(4);
+    expect(current().revision).toBe(0);
+  });
+
+  it("does not transfer a Join when overlapping sources use the same meeting ID and room", () => {
+    const primary = new FakeCalendar(), local = new FakeCalendar();
+    local.current = { ...meeting("same"), startTime: NOW - 1 };
+    primary.current = { ...local.current, title: "Other invitation" };
+    const svc = new PresenceService(new CompositeCalendarAdapter(primary, local),
+      new FakeEvents() as unknown as EventService, AWAY);
+    const started: MeetingInfo[] = [];
+    svc.on("meeting-started", event => started.push(event.meeting));
+    svc.track("s1", "u1", NOW);
+    const first = svc.welcomeMeeting("s1", NOW)!;
+    expect(first).toEqual({ ...primary.current, id: expect.any(String) });
+    expect(first.id).not.toBe("same");
+    // The same invitation must allocate seats together across members.
+    svc.track("s2", "u2", NOW);
+    expect(svc.welcomeMeeting("s2", NOW)).toEqual(first);
+    svc.untrack("s2");
+    const request = { meetingId: first.id };
+    expect(svc.meetingForJoin("s1", request, NOW)).toEqual(first);
+    svc.markMeetingJoined("s1", first.id);
+    svc.tick(NOW);
+    expect(svc.getPresence("s1")?.state).toBe(PresenceState.IN_MEETING);
+    primary.current = null;
+    svc.tick(NOW);
+    svc.tick(NOW);
+    expect(started).toEqual([{ ...local.current, id: expect.any(String) }]);
+    const second = started[0];
+    expect(second.id).not.toBe(first.id);
+    expect(second.id).not.toBe("same");
+    expect(local.current.id).toBe("same");
+    expect(svc.getPresence("s1")?.state).toBe(PresenceState.AVAILABLE);
+    expect(svc.meetingForJoin("s1", request, NOW)).toBeNull();
+    expect(svc.meetingForJoin("s1", { ...request, roomName: first.roomName }, NOW)).toBeNull();
+    expect(svc.meetingForJoin("s1", { meetingId: second.id, roomName: second.roomName }, NOW)).toEqual(second);
+    primary.current = { ...local.current, title: "Other invitation" };
+    svc.tick(NOW);
+    expect(started[1]).toEqual(first);
+    expect(svc.meetingForJoin("s1", request, NOW)).toBeNull(); // retired ID-only click
+    expect(svc.meetingForJoin("s1", { ...request, roomName: first.roomName }, NOW)).toEqual(first);
+  });
+
+  it("keeps full provider IDs distinct and refuses stale ID-only clicks on a fresh connection", () => {
+    const primary = new FakeCalendar(), local = new FakeCalendar();
+    const raw = "x".repeat(1023) + "a";
+    primary.current = local.current = { ...meeting(raw), title: "Shared room" };
+    const svc = new PresenceService(new CompositeCalendarAdapter(primary, local),
+      new FakeEvents() as unknown as EventService, AWAY);
+    svc.track("before", "u", NOW);
+    const first = svc.welcomeMeeting("before", NOW)!;
+    svc.markMeetingJoined("before", first.id);
+    svc.untrack("before");
+
+    primary.current = null;
+    svc.track("after", "u", NOW);
+    const join = (meetingId: string) => svc.meetingForJoin("after", { meetingId }, NOW);
+    expect(join(first.id)).toBeNull();
+    const second = svc.welcomeMeeting("after", NOW)!;
+    for (const id of [first.id, second.id]) expect(id).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    expect(svc.canLeaveWithoutId("after", first.id)).toBe(false);
+    expect(join(raw)).toBeNull();
+    expect(join(first.id)).toBeNull();
+    expect(join(second.id)).toEqual(second);
+
+    // Distinguish occurrences that differ only at the last allowed character.
+    local.current = { ...local.current, id: "x".repeat(1023) + "b" };
+    expect(join(second.id)).toBeNull();
+    svc.tick(NOW);
+    expect(join(second.id)).toBeNull();
+  });
+
   it("requires an advertised offer, refreshes edited rooms once and never joins calendar-only offers", () => {
     const { cal, svc, started, ended } = setup();
     svc.track("s1", "u1", NOW);

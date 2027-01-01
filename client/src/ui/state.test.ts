@@ -7,6 +7,47 @@ const self: PlayerSnapshot = {
   dir: "up", x: 3, y: 4, presence: PresenceState.AVAILABLE, source: "SYSTEM",
 };
 
+it("replaces private memberships atomically and ignores another session or a withdrawn offer", () => {
+  const store = new Store(self.sessionId);
+  const joined = { id: "tea", title: "Tea" };
+  const offer = { ...joined, type: "TEA_BREAK" as const, startTime: 1, endTime: 9, areaName: "Coffee Area",
+    participantIds: [self.sessionId, "other"] };
+  const welcome = { self, players: [], events: [], meeting: null };
+  const away = { ...self, selfFloorId: "away", players: [], events: [], joinedEvents: [joined] };
+  store.welcome({ ...welcome, joinedEvents: [joined] });
+  const privateCard = { ...joined, leaveOnly: true };
+  expect([...store.get().events.values()]).toEqual([privateCard]);
+  store.removeEvent(offer.id);
+  store.setJoinedEvents({ sessionId: "retired", joinedEvents: [] });
+  expect([...store.get().events.values()]).toEqual([privateCard]);
+  const counts: number[] = [];
+  store.subscribe(state => counts.push(state.events.size));
+  store.changeFloor({ ...away, selfFloorId: "home", events: [offer] });
+  expect([...store.get().events.values()]).toEqual([offer]);
+  store.changeFloor(away, { id: "office", name: "Office", floors: [] });
+  expect([...store.get().events.values()]).toEqual([privateCard]);
+  store.setJoinedEvents({ sessionId: self.sessionId, joinedEvents: [] });
+  expect(counts).toEqual([1, 1, 0]);
+  store.changeFloor(away);
+  store.welcome(welcome); // Legacy baseline cannot inherit a previous membership.
+  expect(store.get().events.size).toBe(0);
+});
+
+it("does not wake HUD subscribers for unchanged position/facing wire poses", () => {
+  const store = new Store(self.sessionId);
+  store.upsertPlayer(self);
+  const updates: string[] = [];
+  store.subscribe(() => updates.push(store.self()!.dir));
+  store.movePlayer(self.sessionId, self.x, self.y, "up", false);
+  store.movePlayer(self.sessionId, self.x, self.y, "up", true);
+  expect(updates).toEqual([]);
+  store.movePlayer(self.sessionId, self.x, self.y, "right", false);
+  expect(updates).toEqual(["right"]);
+  store.movePlayer(self.sessionId, self.x + 1, self.y, "right", true);
+  store.movePlayer(self.sessionId, self.x + 1, self.y, "right", false);
+  expect(updates).toEqual(["right", "right"]);
+});
+
 it("drops a vacated table and ignores game snapshots for unrelated seats", () => {
   const store = new Store(self.sessionId);
   const game = {
@@ -22,7 +63,89 @@ it("drops a vacated table and ignores game snapshots for unrelated seats", () =>
   expect(frames).toEqual([null, game, null]);
 });
 
+describe("private meeting display", () => {
+  const meeting = { id: "occurrence", title: "First", roomName: "A", roomFloorId: "north",
+    startTime: 1, endTime: 10, participantIds: [self.userId], meetLink: "http://localhost:8800/one" };
+  const update = { meetingId: meeting.id, meetingDisplayId: "view", revision: 3,
+    title: "Updated", startTime: 2, endTime: 20 };
+
+  it("applies only current display fields, drops stale edits and respects withdrawal and replacement", () => {
+    const store = new Store(self.sessionId);
+    store.welcome({ self, players: [], events: [], meeting, meetingDisplayId: "view" });
+    store.setMeetingSeat(meeting.id, true);
+    const emissions: string[] = [];
+    store.subscribe(state => emissions.push(state.myMeeting?.title ?? "none"));
+    for (const bad of [
+      { meetingDisplayId: "other" }, { meetingId: "different" }, { revision: 0 },
+      { startTime: 1e30 }, { endTime: NaN }, { endTime: 1 },
+    ]) store.refreshMeeting({ ...update, ...bad });
+    expect(store.get().myMeeting).toBe(meeting);
+    const extra = { ...update, id: "other", roomName: "Other", roomFloorId: "west", participantIds: [] };
+    store.refreshMeeting(extra);
+    store.refreshMeeting(update);
+    store.refreshMeeting({ ...update, revision: 2, title: "Stale", meetLink: meeting.meetLink });
+    expect(emissions).toEqual(["Updated"]);
+    expect(store.get().myMeeting).toEqual({ id: meeting.id, roomName: "A", roomFloorId: "north",
+      title: "Updated", startTime: 2, endTime: 20, participantIds: meeting.participantIds });
+    expect(store.get().myMeeting).not.toHaveProperty("meetLink");
+    expect(store.get().joinedMeetingId).toBe(meeting.id);
+    store.clearMeeting(meeting.id, true);
+    store.refreshMeeting({ ...update, revision: 4 });
+    expect(store.get().myMeeting).toBeNull();
+    expect(store.get().joinedMeetingId).toBe(meeting.id);
+    store.setMeeting(meeting, "recovered");
+    store.refreshMeeting({ ...update, revision: 5 });
+    expect(store.get().myMeeting).toBe(meeting);
+    store.refreshMeeting({ ...update, meetingDisplayId: "recovered", revision: 1 });
+    expect(store.get().myMeeting?.title).toBe("Updated");
+    store.welcome({ self, players: [], events: [], meeting }); // old server
+    store.refreshMeeting(update);
+    expect(store.get().myMeeting).toBe(meeting);
+    expect(store.get().joinedMeeting).toBe(false);
+  });
+
+  it.each(["", "invalid", "tel:123"])("retires a link when the new destination isn't a web page (%s)", meetLink => {
+    const store = new Store(self.sessionId);
+    store.setMeeting({ ...meeting, meetLink });
+    expect(store.get().myMeeting).not.toHaveProperty("meetLink");
+    store.setMeeting(meeting, "view");
+    expect(store.get().myMeeting?.meetLink).toBe(meeting.meetLink);
+    store.refreshMeeting({ ...update, meetLink });
+    expect(store.get().myMeeting).not.toHaveProperty("meetLink");
+  });
+});
+
 describe("meeting seat confirmation", () => {
+  it("reconciles a withdrawn offer with the held seat, a confirmed end or a replacement", () => {
+    const store = new Store(self.sessionId);
+    const meeting = { id: "a", title: "Sync", roomName: "Atlas", startTime: 1, endTime: 2, participantIds: [] };
+    store.setMeeting(meeting);
+    store.clearMeeting("a", true);
+    store.setMeetingSeat("a", true); // late reply cannot revive a withdrawn invitation
+    expect(store.get().joinedMeeting).toBe(false);
+    store.setMeeting(meeting);
+    store.setMeetingSeat("a", true);
+    store.clearMeeting("a", true);
+    store.clearMeeting("other");
+    store.setMeetingSeat("other", false);
+    expect(store.get().joinedMeeting).toBe(true);
+    expect(store.get().myMeeting).toBeNull();
+    store.setMeeting({ ...meeting, roomName: "New room" });
+    expect(store.get().joinedMeeting).toBe(true);
+    store.clearMeeting("a", true);
+    store.clearMeeting("a");
+    expect(store.get().joinedMeeting).toBe(false);
+    store.setMeeting(meeting);
+    store.setMeetingSeat("a", true);
+    store.clearMeeting("a", true);
+    store.setMeeting({ ...meeting, id: "b" });
+    expect(store.get().joinedMeeting).toBe(false);
+    store.setMeetingSeat("b", true);
+    store.clearMeeting("b", true);
+    store.welcome({ self, players: [], events: [], meeting });
+    expect(store.get().joinedMeeting).toBe(false);
+  });
+
   it("preserves a confirmed seat through same-ID edits, including conversion to calendar only", () => {
     const store = new Store(self.sessionId);
     const meeting = {

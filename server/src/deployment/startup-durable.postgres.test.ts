@@ -18,7 +18,7 @@ import { VersionedLayouts } from "../maps/layout-repository";
 import { verifiedEnterpriseFixture } from "./enterprise-postgres.fixture";
 import { runWithoutRedis } from "./disabled-calendar-redis.fixture";
 import { ENTERPRISE_STATIC_CLIENT_ERROR } from "../http/static-client";
-import { relocatedStaticFixture, type RelocatedStaticChild } from "./static-client.fixture";
+import { getBrowserEntry, relocatedStaticFixture, type RelocatedStaticChild } from "./static-client.fixture";
 
 const url = process.env.TEST_ENTERPRISE_STARTUP_DATABASE_URL;
 const loader = createRequire(import.meta.url).resolve("tsx/cjs");
@@ -443,6 +443,21 @@ describe.skipIf(!url)("actual durable enterprise requested static entry", () => 
           await new Promise(resolve => setTimeout(resolve, 50));
         }
         expect(await registrations()).toBe(1);
+        // Exercise the actual server wiring with the operator permit closed.
+        // Only the mounted, readable enterprise client can render the document.
+        rmSync(marker);
+        const denied = await getBrowserEntry(base);
+        expect(denied.status).toBe(503);
+        if (serve === "true") {
+          expect(denied.type).toBe("text/html; charset=utf-8");
+          expect(denied.body).toContain('<a href="/app">Try again</a>');
+        } else {
+          expect(denied.type).toBe("application/json");
+          expect(JSON.parse(denied.body).code).toBe("office_maintenance");
+        }
+        expect((await fetch(base + "/api/ready")).status).toBe(200);
+        expect((await fetch(base + "/api/auth/config")).status).toBe(503);
+        writeFileSync(marker, "open\n");
         expect((await fetch(base + "/api/auth/config")).status).toBe(200);
         const api = await fetch(base + "/api/no-such-route");
         expect(api.status).toBe(404);
