@@ -464,6 +464,16 @@ function pong(): ActiveGame {
   };
 }
 
+function windowWeave(): ActiveGame {
+  return {
+    id: "workshop:window-weave", type: "window-weave", status: "playing", turnId: 1,
+    player1: { sessionId: "p1", avatarId: "ruby", name: "Sam" },
+    player2: { sessionId: "p2", avatarId: "sapphire", name: "Alex" },
+    score1: 0, score2: 0, winnerSessionId: null,
+    state: { target: [1, 2, 3, 4, 5, 6, 7, 8, 9], panes: [3, 1, 2, 4, 5, 6, 7, 8, 9], turn: "rows" },
+  };
+}
+
 function ticTacToe(): ActiveGame {
   return {
     id: "lounge:tic-tac-toe", type: "tic-tac-toe", status: "playing", turnId: 5,
@@ -734,6 +744,7 @@ const result = location.hash === "#pool" ? showGame(pool())
   : ["#picture", "#inspect"].includes(location.hash) ? floorPicture()
   : location.hash === "#ringing" ? callDock(true)
   : location.hash === "#pong" ? showGame(pong())
+  : location.hash === "#window-weave" ? showGame(windowWeave())
   : location.hash === "#popups" ? popups()
   : location.hash === "#tic-tac-toe" ? showGame(ticTacToe()) : floors();
 Object.assign(window, { result });
