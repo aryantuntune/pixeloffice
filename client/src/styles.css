@@ -5175,12 +5175,17 @@ body.reduced-motion *::after {
   outline: 2px solid var(--po-evergreen);
   outline-offset: -5px;
 }
-.onboard-btns button:focus-visible,
-#hud-root:has(.onboard-overlay[data-step="status"]:not([hidden])) .hud-status-pill:not(:focus-visible),
-#hud-root:has(.onboard-overlay[data-spot="team"]:not([hidden])) .hud-sidebar-toggle:not(:focus-visible) {
+.onboard-btns button:focus-visible {
   outline: 2px solid var(--po-evergreen);
   outline-offset: 2px;
   box-shadow: 0 0 0 5px var(--po-paper);
+}
+/* The tour points to a control while keyboard focus can stay on the card. */
+#hud-root:has(.onboard-overlay[data-step="status"]:not([hidden])) .hud-status-pill:not(:focus-visible),
+#hud-root:has(.onboard-overlay[data-spot="team"]:not([hidden])) .hud-sidebar-toggle:not(:focus-visible) {
+  outline: 2px dashed var(--po-evergreen);
+  outline-offset: 2px;
+  box-shadow: 0 0 0 4px var(--po-paper);
 }
 
 #hud-root:has(.onboard-overlay[data-spot="events"]:not([hidden])) .hud-events > .hud-panel-title:not(:focus-visible) {
