@@ -26,11 +26,26 @@ export function directoryFixture() {
     throw Error("Expected a read-only directory fixture");
   };
   Object.assign(window, {
-    replyDirectory(status: number, roster: "ordinary" | "distinct" | "tied" = "ordinary") {
+    replyDirectory(status: number, roster: "ordinary" | "distinct" | "tied" | "long" = "ordinary") {
       const settle = reads.shift();
       if (!settle) throw Error("No pending directory read");
       completed++;
       const colleague = { userId: "peer", name: "Taylor", department: "Design", presence: "Available", area: "Studio" };
+      if (roster === "long") {
+        const users = Array.from({ length: 12 }, (_, index) => {
+          const base = { ...colleague, userId: "colleague-" + index };
+          if (index === 4 || index === 5) return {
+            ...base, name: "Alexandria Montgomery", department: "Engineering",
+            area: index === 4 ? "International Customer Experience and Product Research Workshop, Sydney Partnership Office, Main Collaboration Zone" : "Workshop East",
+          };
+          if (index === 6) return {
+            ...base, name: "Neelam Ghosh Fernández de la Cruz", department: "Customer Experience and Product Research",
+          };
+          return { ...base, name: "Colleague " + (index + 1) };
+        });
+        settle(Response.json({ users }, { status }));
+        return;
+      }
       const alex = { ...colleague, name: "Alex Chen", department: "Engineering", userId: "private-a" };
       const users = roster === "ordinary" ? [colleague] : [
         alex, { ...alex }, { ...alex, userId: "private-b", area: roster === "tied" ? "Studio" : "Library" },

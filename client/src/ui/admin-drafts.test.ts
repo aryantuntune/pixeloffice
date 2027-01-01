@@ -51,15 +51,20 @@ function consoleView() {
   return { open, modal, tab, event, message, request, interrupted, submit, status, destroy: admin.destroy };
 }
 
+function captureFrames() {
+  const frames = new Map<number, FrameRequestCallback>();
+  let next = 0;
+  vi.stubGlobal("requestAnimationFrame", (fn: FrameRequestCallback) => {
+    frames.set(++next, fn);
+    return next;
+  });
+  vi.stubGlobal("cancelAnimationFrame", (id: number) => frames.delete(id));
+  return frames;
+}
+
 describe("Broadcast focus after native scrolling", () => {
   function messageFrame(height = 118) {
-    const frames = new Map<number, FrameRequestCallback>();
-    let next = 0;
-    vi.stubGlobal("requestAnimationFrame", (fn: FrameRequestCallback) => {
-      frames.set(++next, fn);
-      return next;
-    });
-    vi.stubGlobal("cancelAnimationFrame", (id: number) => frames.delete(id));
+    const frames = captureFrames();
     const view = consoleView();
     view.tab("Broadcast");
     const message = view.message();
@@ -139,6 +144,78 @@ describe("Broadcast focus after native scrolling", () => {
     expect(view.request).not.toHaveBeenCalled();
     view.destroy();
   });
+});
+
+describe("Meeting audience focus in two scroll areas", () => {
+  async function choiceFrame(height = 88) {
+    const frames = captureFrames();
+    const view = consoleView();
+    view.tab("Meetings");
+    const panel = view.modal.querySelector<HTMLElement>(".admin-panel")!;
+    const list = panel.querySelector<HTMLElement>(".admin-participants-list")!;
+    await vi.waitFor(() => expect(list.querySelector("input")).not.toBeNull());
+    const input = list.querySelector("input")!;
+    const row = input.closest("label")!;
+    Object.defineProperties(panel, { clientHeight: { value: 120 }, clientWidth: { value: 288 } });
+    Object.defineProperties(list, { clientHeight: { value: 100 }, clientWidth: { value: 256 } });
+    panel.getBoundingClientRect = () => new DOMRect(16, 100, 288, 120);
+    list.getBoundingClientRect = () => new DOMRect(30, 150 - panel.scrollTop, 256, 100);
+    row.getBoundingClientRect = () => new DOMRect(30, list.getBoundingClientRect().top + 65 - list.scrollTop, 256, height);
+    input.focus();
+    expect(frames.size).toBe(1);
+    const callback = Array.from(frames.values())[0];
+    const flush = () => {
+      frames.clear();
+      callback(0);
+    };
+    return { ...view, frames, input, panel, list, row, flush };
+  }
+
+  it("fits the row in the list before measuring the outer panel, once per focus", async () => {
+    const { input, list, panel, row, flush, frames, request, destroy } = await choiceFrame();
+    flush();
+    expect([list.scrollTop, panel.scrollTop]).toEqual([53, 30]);
+    expect(row.getBoundingClientRect().bottom).toBe(220);
+    expect(document.activeElement).toBe(input);
+    expect(input.checked).toBe(false);
+    list.scrollTop = 20;
+    list.dispatchEvent(new Event("scroll"));
+    expect(frames.size).toBe(0);
+    expect(list.scrollTop).toBe(20);
+    expect(request).toHaveBeenCalledTimes(2);
+    destroy();
+  });
+
+  it("keeps the browser's offset for a fitting row already in view", async () => {
+    const { list, panel, flush, destroy } = await choiceFrame();
+    list.scrollTop = 62;
+    panel.scrollTop = 49;
+    flush();
+    expect([list.scrollTop, panel.scrollTop]).toEqual([62, 49]);
+    destroy();
+  });
+
+  it("leaves an oversized row to native scrolling", async () => {
+    const { list, panel, flush, destroy } = await choiceFrame(101);
+    flush();
+    expect([list.scrollTop, panel.scrollTop]).toEqual([0, 0]);
+    destroy();
+  });
+
+  it.each(["wheel", "pointerdown", "touchmove", "blur", "disabled", "hidden", "tab", "close"])(
+    "ignores a stale correction after %s", async reason => {
+      const view = await choiceFrame();
+      if (reason === "blur") view.input.blur();
+      else if (reason === "disabled") view.input.disabled = true;
+      else if (reason === "hidden") view.list.hidden = true;
+      else if (reason === "tab") view.tab("Users");
+      else if (reason === "close") view.modal.querySelector<HTMLButtonElement>(".admin-close")!.click();
+      else view.list.dispatchEvent(new Event(reason, { bubbles: true }));
+      view.panel.scrollTop = 15;
+      view.flush();
+      expect([view.list.scrollTop, view.panel.scrollTop]).toEqual([0, 15]);
+      view.destroy();
+    });
 });
 
 describe("unsent fields in one open console", () => {
