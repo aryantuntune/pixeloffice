@@ -746,7 +746,9 @@
   background: var(--surface);
 }
 @media (min-width: 841px) {
-  .ms-shell .ms-catalog .ms-browse { display: none; }
+  /* A wider layout must not hide the focused Change item control.
+     Once focus leaves, it is no longer a redundant desktop tab stop. */
+  .ms-shell .ms-catalog .ms-browse:not(:focus) { display: none; }
 }
 @media (max-width: 840px) {
   .ms-shell .ms-catalog { width: min(590px, calc(100vw - 24px)); }
