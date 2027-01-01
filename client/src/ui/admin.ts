@@ -564,6 +564,11 @@ export function createAdmin(parent: HTMLElement, options: AdminOptions) {
       startField.checkedInstant(dateInput.value, timeInput.value, Date.now()));
     dateTimeWrap.append(label, controls, feedback, comparison.root);
     afterKeyboardFocus(scope, form, comparison.root, () => revealFocusedControl(modal, undefined, panel));
+    // Date and time edits already refresh in checkStart. Other edits can
+    // reveal an expired start or a changed device zone without rechecking it.
+    form.addEventListener("input", event => {
+      if (event.target !== dateInput && event.target !== timeInput) comparison.refresh();
+    }, { signal: scope.signal });
 
     function checkStart(edited = false): Date | null {
       const current = Date.now();

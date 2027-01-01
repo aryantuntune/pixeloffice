@@ -19,10 +19,10 @@ describe("comparison zones", () => {
 
   it("accepts an explicit alias and an exact ID when enumeration is unavailable", () => {
     const names = ["Asia/Kolkata", "America/Toronto"];
-    expect(zoneMatches("Asia/Calcutta", names).choices).toEqual(["Asia/Calcutta"]);
+    expect(zoneMatches("Asia/Calcutta", names)).toEqual({ choices: ["Asia/Calcutta"], total: 1 });
     vi.spyOn(Intl, "supportedValuesOf").mockImplementation(() => { throw new RangeError("Unavailable"); });
     expect(supportedZones()).toEqual([]);
-    expect(zoneMatches("America/Toronto", supportedZones()).choices).toEqual(["America/Toronto"]);
+    expect(zoneMatches("America/Toronto", supportedZones())).toEqual({ choices: ["America/Toronto"], total: 1 });
     expect(zoneMatches("Asia/Kolkata", []).choices).toEqual(["Asia/Kolkata"]);
     expect(zoneMatches("Toronto", []).choices).toEqual([]);
     expect(zoneMatches("", []).choices).toEqual(["UTC"]);

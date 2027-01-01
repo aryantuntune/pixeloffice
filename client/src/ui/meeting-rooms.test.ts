@@ -93,6 +93,8 @@ it.each([false, true])("compares a local start without clearing errors or submit
   expect(zones.value).toBe("");
   filter("Asia/Calcutta");
   expect(zones.value).toBe("");
+  expect(zones.disabled).toBe(false);
+  expect(search.nextElementSibling?.textContent).toBe("1 match");
   expect(result.textContent).toBe("");
   choose("Asia/Calcutta");
   expect(result.textContent).toMatch(/Saturday,? 1 January 2028/);
@@ -119,6 +121,44 @@ it.each([false, true])("compares a local start without clearing errors or submit
   expect(open().form.querySelector("details")?.open).toBe(false);
   admin.destroy();
 });
+
+it.each(["title", "duration", "room", "audience"] as const)(
+  "checks comparison freshness on %s edits without revalidating the proposed time", async field => {
+    vi.stubEnv("TZ", "UTC");
+    const now = Date.parse("2027-12-31T20:03Z");
+    const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+    const { open, admin, respond, send } = setup(true);
+    const { form, title, rooms } = open();
+    await respond({ rooms: [room] });
+    const controls = {
+      title, room: rooms,
+      duration: form.querySelector<HTMLInputElement>('[type="number"]')!,
+      audience: form.querySelector<HTMLInputElement>('[type="checkbox"]')!,
+    };
+    const time = form.querySelector<HTMLInputElement>('[type="time"]')!;
+    const local = form.querySelector("#meeting-start-feedback")!;
+    const requests = send.mock.calls.length;
+    const { choose, result } = expandComparison(form);
+    choose("UTC");
+    const edit = () => controls[field].dispatchEvent(new Event("input", { bubbles: true }));
+    edit();
+    expect(result.textContent).toContain("20:10");
+    clock.mockReturnValue(Date.parse("2027-12-31T20:10Z"));
+    edit();
+    expect(result.textContent).toBe("Check local start again.");
+    clock.mockReturnValue(now);
+    choose("UTC");
+    expect(result.textContent).toContain("20:10");
+    vi.stubEnv("TZ", "Asia/Kolkata");
+    edit();
+    expect(result.textContent).toBe("Check local start again.");
+    expect(time.value).toBe("20:10");
+    expect(time.validationMessage).toBe("");
+    expect(local.textContent).toBe("Local time (UTC+00:00)");
+    expect(send).toHaveBeenCalledTimes(requests);
+    admin.destroy();
+  },
+);
 
 it("preserves the second repeated-hour suggestion and invalidates stale comparison reads only", async () => {
   vi.stubEnv("TZ", "America/New_York");
