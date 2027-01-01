@@ -62,6 +62,64 @@ export async function checkFurniture(page) {
   return "23 thumbnails, names, dimensions, focus and final card at both spacings";
 }
 
+// The wide catalog shows both panes. A resize must retain the actual
+// keyboard target, even when the last click chose a different pane.
+export async function checkFurnitureReflow(page) {
+  const dialog = page.locator(".ms-catalog");
+  const button = name => dialog.getByRole("button", { name, exact: true });
+  const quantity = dialog.getByLabel("Quantity");
+  const search = dialog.getByRole("searchbox", { name: "Search furniture" });
+  const change = button("Change item");
+  const key = name => page.keyboard.press(name);
+  const focused = async target => assert.ok(await target.evaluate(el => el === document.activeElement));
+  async function retain(target, step, views) {
+    await focused(target);
+    const owner = await target.elementHandle();
+    for (const [width, height] of views) {
+      await page.setViewportSize({ width, height });
+      await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
+      assert.ok(await owner.evaluate(el => el === document.activeElement &&
+        el.matches(":focus-visible") && el.getClientRects().length > 0), step + " at " + width);
+      assert.equal(await dialog.getAttribute("data-step"), step);
+      assert.equal(await page.evaluate(() => window.result()), 0);
+    }
+    await owner.dispose();
+  }
+
+  await focused(button("Chair"));
+  await key("Tab");
+  await key("ArrowUp");
+  await retain(quantity, "options", [[840, 720], [841, 720], [390, 844], [740, 360], [1280, 720]]);
+  assert.equal(await quantity.inputValue(), "2");
+  await key("Shift+Tab");
+  await key("Enter");
+  await focused(quantity);
+  for (let i = 0; i < 3; i++) await key("Shift+Tab");
+  await focused(search);
+  await page.keyboard.type("desk");
+  await retain(search, "browse", [[390, 844], [841, 720], [740, 360], [1280, 720]]);
+  assert.equal(await search.inputValue(), "desk");
+  assert.deepEqual(await dialog.locator(".ms-shelf strong").allTextContents(), ["Reception desk", "Desk lamp"]);
+  assert.equal(await dialog.locator(".ms-sample strong").textContent(), "Chair");
+  assert.equal(await quantity.inputValue(), "2");
+
+  await page.keyboard.type(" lamp");
+  await page.setViewportSize({ width: 390, height: 844 });
+  await key("Enter");
+  await retain(change, "options", [[841, 720], [1280, 720]]);
+  await key("Tab");
+  await focused(quantity);
+  assert.ok(!await change.isVisible());
+  await page.setViewportSize({ width: 390, height: 844 });
+  await key("Shift+Tab");
+  await retain(change, "options", [[1280, 720]]);
+  await key("Shift+Tab");
+  await focused(button("Desk lamp"));
+  assert.ok(!await change.isVisible());
+  assert.equal(await page.evaluate(() => window.result()), 0);
+  return "Same Quantity, search and Change item controls through reflow; native Tab both ways, no placement";
+}
+
 export async function checkFurnitureLayers(page) {
   const select = page.getByRole("combobox", { name: "Find an object" });
   const layer = page.locator(".ms-layers button");
