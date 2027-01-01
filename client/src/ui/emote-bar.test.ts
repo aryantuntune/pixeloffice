@@ -41,6 +41,31 @@ describe("office reactions", () => {
     });
   });
 
+  it("retires only the digit shortcuts and restores their metadata on the same buttons", () => {
+    const original = buttons();
+    original[0].focus();
+    handle.setOfficeShortcuts(false);
+    expect(document.activeElement).toBe(original[0]);
+    buttons().forEach((button, i) => {
+      expect(button).toBe(original[i]);
+      expect(button.hasAttribute("aria-keyshortcuts")).toBe(false);
+      expect(button.title).not.toContain("press");
+      keyboard(String(i + 1));
+    });
+    expect(send).not.toHaveBeenCalled();
+    original[0].click();
+    expect(send).toHaveBeenCalledWith("WAVE");
+    handle.setOfficeShortcuts(true);
+    keyboard("1", { repeat: true });
+    expect(send).toHaveBeenCalledOnce();
+    buttons().forEach((button, i) => {
+      expect(button.getAttribute("aria-keyshortcuts")).toBe(String(i + 1));
+      expect(button.title).toContain("press " + (i + 1));
+    });
+    keyboard("4");
+    expect(send).toHaveBeenLastCalledWith("HEART");
+  });
+
   it("ignores modifiers, composition, unrelated strings and keys claimed by another control", () => {
     for (const options of [{ altKey: true }, { shiftKey: true }, { ctrlKey: true }, { metaKey: true },
       { isComposing: true }, { keyCode: 229 }, { repeat: true }]) keyboard("2", options);

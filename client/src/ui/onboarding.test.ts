@@ -28,6 +28,26 @@ describe("office tour", () => {
     vi.useRealTimers();
   });
 
+  it("keeps the walk step aligned with the shortcut choice and the walking pad", () => {
+    guide.destroy();
+    let shortcuts = false;
+    guide = mountOnboarding(hud, () => true, () => shortcuts);
+    guide.start();
+    const step = find(".onboard-body");
+    expect(step.textContent).toContain("Use the arrow keys");
+    expect(step.textContent).not.toContain("WASD");
+    shortcuts = true;
+    guide.fit();
+    expect(step.textContent).toContain("WASD");
+    const pad = document.createElement("div");
+    pad.className = "walk-pad";
+    hud.append(pad);
+    shortcuts = false;
+    guide.fit();
+    expect(step.textContent).toContain("Tap an arrow");
+    expect(find(".onboard-overlay").dataset.step).toBe("walk");
+  });
+
   it("keeps one tour when manually started before the first-join delay", () => {
     guide.start();
     guide.notifyMoved();

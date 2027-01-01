@@ -16,7 +16,7 @@ function measureSetting(menu: HTMLElement) {
   const popups = target.closest(".settings-popups");
   const status = target.matches(".settings-retry")
     ? target.closest(".settings-floor")?.querySelector("#floor-sync-status")
-    : popups?.querySelector("#popup-status");
+    : popups?.querySelector("#popup-status") ?? target.closest(".settings-shortcuts");
   const label = target.closest("label") ?? (target === status ? popups?.querySelector("label") : null);
   let first = rect.top - ring, last = rect.bottom + ring;
   for (const part of [label, status]) {

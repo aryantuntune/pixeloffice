@@ -5065,6 +5065,24 @@ body.reduced-motion *::after {
   filter: brightness(1.15);
 }
 
+.settings-shortcuts {
+  border-bottom: 1px solid var(--border);
+  padding-bottom: 12px;
+  overflow-wrap: anywhere;
+}
+.settings-shortcuts .settings-toggle {
+  min-height: 44px;
+  margin: 0;
+  cursor: pointer;
+}
+.settings-shortcuts .settings-label { font-size: 14px; font-weight: 650; }
+.settings-shortcuts input { flex: none; }
+.settings-shortcuts p {
+  margin: 0;
+  color: var(--muted);
+  font: 14px/1.45 var(--font);
+}
+.settings-shortcuts p:not(:empty) + p:not(:empty) { margin-top: 8px; color: var(--text); }
 .settings-keyboard {
   margin-bottom: 12px;
   border-bottom: 1px solid var(--border);

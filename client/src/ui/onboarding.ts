@@ -101,7 +101,9 @@ export interface OnboardingHandle {
   destroy(): void;
 }
 
-export function mountOnboarding(parent: HTMLElement, mapReady: () => boolean = () => true): OnboardingHandle {
+export function mountOnboarding(
+  parent: HTMLElement, mapReady: () => boolean = () => true, officeShortcuts: () => boolean = () => true,
+): OnboardingHandle {
   const overlay = document.createElement("div");
   overlay.className = "onboard-overlay";
   overlay.hidden = true;
@@ -224,11 +226,15 @@ export function mountOnboarding(parent: HTMLElement, mapReady: () => boolean = (
       return;
     }
     if (overlay.hidden) overlay.hidden = false;
+    let instruction = step.body;
+    if (step.name === "walk") {
+      if (parent.querySelector(".walk-pad:not([hidden])")) instruction = "Tap an arrow for one step. Hold it to keep walking.";
+      else if (!officeShortcuts()) instruction = "Use the arrow keys. For touch, turn on Walking buttons in Settings.";
+    }
     const { box: button, spot, body } = step.name === "team" ? teamStep(parent, view, step) : {
       box: step.anchor === "canvas" ? undefined : visibleAnchor(parent.querySelector<HTMLElement>(step.anchor), view),
       spot: step.name,
-      body: step.name === "walk" && parent.querySelector(".walk-pad:not([hidden])")
-        ? "Tap an arrow for one step. Hold it to keep walking." : step.body,
+      body: instruction,
     };
     if (overlay.dataset.spot !== spot) overlay.dataset.spot = spot;
     if (bodyEl.textContent !== body) bodyEl.textContent = body;

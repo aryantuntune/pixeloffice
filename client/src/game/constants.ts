@@ -13,8 +13,9 @@ export { TILE };
 // Keep the scene and HUD on the same set of walking keys.
 export const ARROW_KEYS = { left: 37, up: 38, right: 39, down: 40 } as const;
 export const WALK_KEYS = { up: 87, left: 65, down: 83, right: 68 } as const; // W A S D
+export const ARROW_KEY_CODES: ReadonlySet<number> = new Set(Object.values(ARROW_KEYS));
 export const WALK_KEY_CODES: ReadonlySet<number> = new Set([
-  ...Object.values(ARROW_KEYS), ...Object.values(WALK_KEYS),
+  ...ARROW_KEY_CODES, ...Object.values(WALK_KEYS),
 ]);
 export const INTERACT_KEY_CODE = 69; // E
 
