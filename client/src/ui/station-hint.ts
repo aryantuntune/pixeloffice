@@ -49,6 +49,7 @@ export function createStationHint(text: string, control?: StationControl) {
   label.append(instruction);
   const message = document.createElement("span");
   message.className = "station-paused";
+  if (control) message.setAttribute("role", "status");
   let paused = false, noSpace = false;
 
   function update() {
@@ -92,12 +93,12 @@ const clearance = 4; // Include the existing focus rings.
 const inside = (outer: PlayRect, inner: PlayRect) => inner.left >= outer.left && inner.right <= outer.right &&
   inner.top >= outer.top && inner.bottom <= outer.bottom;
 
-function slots(view: PlayRect, occupied: PlayRect[], original: PlayRect) {
+function slots(view: PlayRect, occupied: PlayRect[], original: PlayRect, minimum = rectHeight(original)) {
   const room = { left: Math.ceil(view.left + clearance), right: Math.floor(view.right - clearance),
     top: Math.ceil(view.top + clearance), bottom: Math.floor(view.bottom - clearance) };
   const bands: PlayRect[] = [];
   forEachOpenBand(room, occupied, clearance, (left, right, top, bottom) => {
-    if (bottom - top >= rectHeight(original)) bands.push({ left, right, top, bottom });
+    if (bottom - top >= minimum) bands.push({ left, right, top, bottom });
   });
   // Try the original row first, then nearby bands. At the same distance,
   // prefer more room for words rather than squeezing them into a sliver.
@@ -105,14 +106,15 @@ function slots(view: PlayRect, occupied: PlayRect[], original: PlayRect) {
     rectWidth(b) - rectWidth(a) || rectHeight(b) - rectHeight(a));
 }
 
-function place(label: HTMLElement, box: HTMLElement, original: PlayRect, bands: PlayRect[]) {
+function place(label: HTMLElement, box: HTMLElement, original: PlayRect, bands: PlayRect[], note?: Element) {
   if (!bands.length) return false;
   const range = document.createRange();
-  // The pause message never participates in the fit or the camera reserve.
+  // The original instruction always owns the camera reserve, even when only
+  // the smaller status message fits in the clear space beside a call.
   const instruction = label.querySelector(".station-instruction");
   if (!instruction) return false;
-  const action = instruction.querySelector<HTMLElement>(".station-action");
-  range.selectNodeContents(instruction);
+  const action = note ? null : instruction.querySelector<HTMLElement>(".station-action");
+  range.selectNodeContents(note ?? instruction);
   box.dataset.stationReserve = instruction.textContent ?? "";
   const left = original.left + box.clientLeft, top = original.top + box.clientTop;
   // A measured height rules out every shorter gap of the same width.
@@ -141,6 +143,7 @@ export function stationHintLayout(hud: HTMLElement) {
   let owner: HTMLElement | null = null;
   let signature = "";
   function clear() {
+    owner?.classList.remove("station-space-note");
     if (owner?.parentElement?.hasAttribute("data-station-reserve")) {
       delete owner.parentElement.dataset.stationReserve;
       owner.removeAttribute("style");
@@ -177,9 +180,19 @@ export function stationHintLayout(hud: HTMLElement) {
     if (label === owner && signature === next) return;
     owner = label;
     signature = next;
+    label.classList.remove("station-space-note");
     const fits = place(label, box, original, slots(view, occupied, original));
-    if (!fits) clear();
-    layoutPause.get(label)?.(!fits);
+    const pause = layoutPause.get(label);
+    pause?.(!fits);
+    if (fits) return;
+    // A short strip can fit the explanation even when a complete button
+    // cannot fit. Never put a clickable remnant over the call controls.
+    const note = pause && label.querySelector(".station-paused");
+    if (note) {
+      label.classList.add("station-space-note");
+      if (place(label, box, original, slots(view, occupied, original, 0), note)) return;
+    }
+    clear();
   }
   return { fit, reset };
 }

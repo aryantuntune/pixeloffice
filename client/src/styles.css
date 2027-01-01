@@ -6077,6 +6077,12 @@ body.office-route:has(#game-root.compact-play) {
   place-content: center;
   pointer-events: none;
 }
+.station-space-note > .station-instruction { display: none; }
+.station-space-note > .station-paused {
+  position: static;
+  display: block;
+  padding: 3px 8px;
+}
 /* Retain the normal-flow metrics for the camera and warning. */
 #hud-root.compact-office .hud-interact-prompt[data-station-reserve] {
   border-color: transparent;

@@ -84,10 +84,29 @@ describe("call surface lifecycle", () => {
     expect(prompt.querySelector("button")).toBeNull();
     expect(prompt.querySelector(".station-paused")?.textContent).toContain("More space needed");
     expect(hint.available).toBe(false);
+    expect(prompt.dataset.stationReserve).toBeUndefined();
+    const label = hint.label;
+    vi.spyOn(label, "getBoundingClientRect").mockImplementation(() =>
+      new DOMRect(8 + parseFloat(label.style.left), 60 + parseFloat(label.style.top),
+        parseFloat(label.style.width), label.classList.contains("station-space-note") ? 26 : 46));
+    const range = vi.spyOn(document, "createRange").mockReturnValue({
+      selectNodeContents: vi.fn(), getClientRects: () => [label.getBoundingClientRect()],
+    } as unknown as Range);
+    pane.mockReturnValue(new DOMRect(0, 0, 740, 318));
+    layout.schedule();
+    tick();
+    expect(label.classList.contains("station-space-note")).toBe(true);
+    expect(label.getBoundingClientRect().top).toBeGreaterThanOrEqual(322);
+    expect(label.getBoundingClientRect().bottom).toBeLessThanOrEqual(356);
+    expect(prompt.dataset.stationReserve).toBe("Play PoolE");
+    expect(hint.available).toBe(false);
+    range.mockRestore();
     hint.setPaused(true);
     pane.mockReturnValue(new DOMRect(0, 130, 740, 180));
     layout.schedule();
     tick();
+    expect(label.classList.contains("station-space-note")).toBe(false);
+    expect(prompt.dataset.stationReserve).toBeUndefined();
     expect(prompt.querySelector("button")).toBeNull();
     expect(prompt.querySelector(".station-paused")?.textContent).toBe("Interaction paused");
     hint.setPaused(false);
