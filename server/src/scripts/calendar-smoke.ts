@@ -198,7 +198,10 @@ async function main(): Promise<void> {
         }),
       MEETING_WAIT_MS,
     );
-    void m;
+    if (m.meeting.roomName !== "" || m.meeting.roomFloorId !== undefined || m.meeting.audience?.kind !== "personal-calendar") {
+      throw new Error("Expected a personal calendar event without a virtual room");
+    }
+    pass("Personal calendar event stayed calendar-only");
     pass(`MEETING_STARTED carried title "${EXPECTED_TITLE}" and meetLink "${EXPECTED_MEET}"`);
   } catch (e) {
     // Distinguish "no meeting at all" from "meeting but missing meetLink" for

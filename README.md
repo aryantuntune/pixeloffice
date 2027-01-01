@@ -154,9 +154,10 @@ Everything below is **built and working today** in the zero-config dev experienc
   After dismissing the banner, open **Team → Meetings → Show invitation**
   to bring the current actions back. You still choose whether to join or
   open the link. A replacement invitation or room change shows a fresh banner.
-- **Meeting details.** An organizer's title, time or video-link edits appear
-  on the current card after a calendar refresh. Removing the link removes
-  both ways to open it. A display update keeps your seat and dismissal.
+- **Meeting details.** A personal calendar card follows the event's title,
+  time and video link. An office invitation keeps the title, time and room
+  chosen in PixelOffice. A confirmed video link can arrive later or disappear
+  after a calendar refresh. Display updates keep your seat and dismissal.
   This requires a client and server that support live card updates.
   **On your calendar** identifies a personal calendar event. An office
   meeting can show **Everyone** or the number of distinct office accounts
@@ -172,9 +173,13 @@ Everything below is **built and working today** in the zero-config dev experienc
   Rooms normally tick every three seconds, including when empty. With no running
   room, cleanup waits for the next write or room tick. Calendar lookups never
   delete meetings. Restarting clears local copies. External events are unaffected.
-- **Google Calendar integration.** Connect your calendar from the HUD; real meetings
-  drive your status to `IN_MEETING` (source `CALENDAR`) and surface a Join link.
-  Optional title-privacy mode shows "Busy" instead of event names.
+- **Google Calendar integration.** Connect your calendar from the HUD. Personal
+  events can set `IN_MEETING` and show **Open Meet**. To offer **Join** in the
+  office, schedule in PixelOffice and choose the people and room there. A
+  calendar location or shared mailbox cannot invite another office account.
+  The office invitation takes priority during an overlap. The personal event
+  can still set Busy, including for someone arriving during an all-hands.
+  Optional title privacy shows "Busy" for imported events.
 
 ### Lounge mini-games
 

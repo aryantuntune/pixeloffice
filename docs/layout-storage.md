@@ -12,7 +12,7 @@ The server advertises a current invitation in `WELCOME` or `MEETING_STARTED`. Ed
 
 Leave echoes the accepted seat's `meetingId`. See [invitation identity](calendar-pagination-and-freshness.md#invitation-identity) for combined calendars and older clients that omit the ID.
 
-With Google Calendar enabled, the invitation location names the virtual room. Its [shared event properties](https://developers.google.com/workspace/calendar/api/guides/extended-properties) include the room’s virtual floor ID so polling invitees can resolve duplicate names. No physical location or attendee position is involved. If the shared floor marker is present, it must identify the exact room in the invitation location. Removing the location, replacing it with ordinary text or supplying an invalid floor leaves the meeting calendar-only. External events without an office marker or office location can still use an automatic room. A resource address in `GOOGLE_MEETING_ROOM_EMAILS` is used only for an explicit, unique room name.
+With Google Calendar enabled, PixelOffice can include a virtual room name and floor ID in the outgoing event. Only the local invitation supplies a Join destination. Imported events remain calendar-only even when their location and floor match a real office room. To offer a room, schedule in PixelOffice and select a room or use automatic selection there. The server checks the current audience and live room again at Join. A resource address in `GOOGLE_MEETING_ROOM_EMAILS` is used only for an explicit, unique room name.
 
 ## Draft API
 

@@ -97,9 +97,15 @@ const googleCalConfigured =
 
 let activeGoogleTokenStore: GoogleTokenStore = new InMemoryGoogleTokenStore();
 const googleTokenStore: GoogleTokenStore = {
-  save: (userId, record) => activeGoogleTokenStore.save(userId, record),
+  save: (userId, record) => {
+    googleCalendar?.invalidateGrant(userId);
+    return activeGoogleTokenStore.save(userId, record);
+  },
   get: (userId) => activeGoogleTokenStore.get(userId),
-  delete: (userId) => activeGoogleTokenStore.delete(userId),
+  delete: (userId) => {
+    googleCalendar?.invalidateGrant(userId);
+    return activeGoogleTokenStore.delete(userId);
+  },
   connectedUserIds: () => activeGoogleTokenStore.connectedUserIds(),
 };
 

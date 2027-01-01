@@ -506,6 +506,158 @@ describe("GoogleCalendarAdapter — create Google Meet-backed events", () => {
     expect(calendars.getCurrentMeeting("unknown", NOW)).toBeNull();
   });
 
+  it.each([true, false])("links only a confirmed occurrence, with calendar titles enabled=%s", async includeTitles => {
+    const tokens = connectedStore();
+    const rooms = new OfficeMeetingRooms(buildDefaultBuilding);
+    const office = new MockCalendarAdapter();
+    const startTime = NOW + 10_000;
+    const link = "https://meet.example.invalid/initial";
+    const issued = {
+      id: "provider-event", iCalUID: "uid@example.invalid", status: "confirmed", summary: "Planning",
+      start: { dateTime: iso(startTime) }, end: { dateTime: iso(startTime + 30 * 60_000) },
+      location: "PixelOffice - Cabin NW", extendedProperties: { shared: { pixelOfficeFloorId: "floor-1", pixelOfficeRef: "" } },
+      hangoutLink: link,
+    };
+    let events: unknown[] = [];
+    const google = adapter(async (url, init) => {
+      if (url.includes("/token")) return resp({ ok: true, status: 200, body: { access_token: "AT", expires_in: 3600 } });
+      if (init?.method !== "POST") return resp(eventsBody(events));
+      const body = JSON.parse(init.body!);
+      issued.extendedProperties = body.extendedProperties;
+      expect(body.extendedProperties.shared.pixelOfficeRef).toMatch(/^[a-f0-9-]{36}$/);
+      expect(JSON.stringify(body)).not.toContain("selected-id");
+      expect(JSON.stringify(body)).not.toContain("meeting_");
+      expect(body).not.toHaveProperty("officeMeeting");
+      return resp({ ok: true, status: 200, body: issued });
+    }, tokens, { includeTitles });
+    await google.refreshUser(USER);
+    const scheduler = new OfficeMeetingScheduler({
+      users: new InMemoryUserRepository(), office, rooms, online: () => [], calendar: () => google,
+      resourceEmails: () => undefined, reportFallback: vi.fn(),
+    });
+    const result = await scheduler.schedule({
+      title: "Planning", startTime, roomName: "Cabin NW", roomFloorId: "floor-1",
+      recipientMode: "selected", participantIds: ["selected-id"],
+    }, { sub: USER }, NOW);
+    const local = office.getCurrentMeeting(USER, startTime)!;
+    const combined = new CompositeCalendarAdapter(google, office, rooms);
+    expect(result.meeting).toEqual({ ...local, meetLink: link });
+    expect(result.meeting.id).not.toBe(issued.id);
+    expect(JSON.stringify(result.meeting)).not.toContain(issued.extendedProperties.shared.pixelOfficeRef);
+    expect(google.getUpcomingMeetings(USER, NOW)).toMatchObject([{ id: issued.id, roomName: "" }]);
+    expect(combined.getUpcomingMeetings(USER, NOW)).toEqual([{ ...local, participantIds: [USER], meetLink: link }]);
+    expect(combined.getUpcomingMeetings("selected-id", NOW)).toEqual([{ ...local, participantIds: ["selected-id"], meetLink: link }]);
+    expect(combined.getUpcomingMeetings("uninvited", NOW)).toEqual([]);
+    const freshOffice = new CompositeCalendarAdapter(google, new MockCalendarAdapter(), rooms);
+    expect(freshOffice.getUpcomingMeetings(USER, NOW)).toMatchObject([{ id: issued.id, roomName: "" }]);
+    const presence = new PresenceService(combined, new EventService());
+    const updated = vi.fn();
+    presence.on("meeting-updated", updated);
+    presence.track("seat", "selected-id", NOW);
+    const first = presence.welcomeMeeting("seat", startTime)!;
+    const display = presence.currentMeetingDisplay("seat")!;
+    const join = { meetingId: first.id, roomName: first.roomName, roomFloorId: first.roomFloorId };
+    expect(first.meetLink).toBe(link);
+    const revised = "https://meet.example.invalid/revised";
+    events = [{ ...issued, hangoutLink: revised }];
+    await google.refreshUser(USER);
+    expect(presence.meetingForJoin("seat", join, startTime)?.meetLink).toBe(revised);
+    expect(updated).toHaveBeenCalledWith({ sessionId: "seat", display: { ...display, revision: 1, meetLink: revised } });
+    events = [{ ...issued, status: "cancelled" }];
+    await google.refreshUser(USER);
+    presence.tick(startTime);
+    const after = presence.currentMeetingDisplay("seat")!;
+    expect(after).toMatchObject({ meetingDisplayId: display.meetingDisplayId, revision: 2 });
+    expect(after).not.toHaveProperty("meetLink");
+    expect(presence.meetingForJoin("seat", join, startTime)?.id).toBe(first.id);
+
+    // Edited, copied, declined or recurring events remain independent.
+    for (const changes of [
+      { id: "copied" }, { iCalUID: "different" }, { iCalUID: undefined },
+      { originalStartTime: { dateTime: iso(startTime - 86_400_000) } }, { recurringEventId: "series" },
+      { extendedProperties: undefined }, { extendedProperties: { shared: { pixelOfficeRef: "unconfirmed" } } },
+      { location: "Home" }, { start: { dateTime: iso(startTime + 1000) } },
+      { end: { dateTime: iso(startTime + 60_000) } },
+      { attendees: [{ self: true, responseStatus: "declined" }] },
+    ]) {
+      events = [{ ...issued, ...changes }];
+      await google.refreshUser(USER);
+      expect(combined.getCurrentMeeting("selected-id", startTime)).toEqual({ ...local, participantIds: ["selected-id"] });
+      const items = combined.getUpcomingMeetings(USER, NOW);
+      expect(items).toHaveLength("attendees" in changes ? 1 : 2);
+      expect(items.find(item => item.id === local.id)).not.toHaveProperty("meetLink");
+    }
+    events = [issued];
+    await google.refreshUser(USER);
+    google.invalidateGrant(USER);
+    expect(combined.getCurrentMeeting("selected-id", startTime)).not.toHaveProperty("meetLink");
+    expect(combined.getCurrentMeeting("selected-id", startTime)?.roomName).toBe("Cabin NW");
+    expect(google.getCurrentMeeting(USER, startTime)).toBeNull();
+  });
+
+  it.each(["lookup", "mint", "insert", "response"])("fences a retired organizer grant during %s without replaying the write", async step => {
+    const tokens = new InMemoryGoogleTokenStore();
+    tokens.save(USER, { refreshToken: "old", connectedAtMs: NOW });
+    const dispatched = vi.fn();
+    let release!: () => void, reached!: () => void;
+    const hold = new Promise<void>(resolve => { release = resolve; });
+    const sent = new Promise<void>(resolve => { reached = resolve; });
+    const pause = async (at: string) => {
+      if (step === at) { reached(); await hold; }
+    };
+    const google = adapter(async (url, init) => {
+      if (url.includes("/token")) {
+        await pause("mint");
+        return resp({ ok: true, status: 200, body: { access_token: "AT", expires_in: 3600 } });
+      }
+      if (init?.method !== "POST") return resp(eventsBody([]));
+      dispatched();
+      await pause("insert");
+      const body = { ...JSON.parse(init.body!), id: "delivered", status: "confirmed", hangoutLink: "https://meet.example.invalid/stale" };
+      return { ...resp({ ok: true, status: 200, body }), json: async () => { await pause("response"); return body; } };
+    }, tokens);
+    if (step !== "mint") await google.refreshUser(USER);
+    const office = new MockCalendarAdapter();
+    const scheduler = new OfficeMeetingScheduler({
+      users: { invitationAddresses: async () => { await pause("lookup"); return new Map(); } },
+      office, rooms: new OfficeMeetingRooms(buildDefaultBuilding), online: () => [], calendar: () => google,
+      resourceEmails: () => undefined, reportFallback: vi.fn(),
+    });
+    const pending = scheduler.schedule({ title: "Local", recipientMode: "selected", participantIds: ["selected"] },
+      { sub: USER }, NOW);
+    await sent;
+    const local = office.getCurrentMeeting("selected", NOW)!;
+    if (step === "lookup" || step === "insert") tokens.delete(USER);
+    else tokens.save(USER, { refreshToken: "replacement", connectedAtMs: NOW + 1 });
+    release();
+    const result = await pending;
+    expect(dispatched).toHaveBeenCalledTimes(step === "insert" || step === "response" ? 1 : 0);
+    expect(result).toEqual({ meeting: local, source: "mock", calendar: { status: "unconfirmed" } });
+    expect(office.activeMeetings(NOW)).toEqual([local]);
+    expect(google.getCurrentMeeting(USER, NOW)).toBeNull();
+    expect(tokens.get(USER)?.refreshToken).toBe(step === "lookup" || step === "insert" ? undefined : "replacement");
+  });
+
+  it("does not synthesize a provider ID or attach a link to an unconfirmed response", async () => {
+    const calls = vi.fn();
+    const google = adapter(async (url, init) => {
+      if (url.includes("/token")) return resp({ ok: true, status: 200, body: { access_token: "AT", expires_in: 3600 } });
+      calls();
+      return resp({ ok: true, status: 200, body: { ...JSON.parse(init!.body!), hangoutLink: "https://meet.example.invalid/unknown" } });
+    }, connectedStore());
+    const office = new MockCalendarAdapter();
+    const scheduler = new OfficeMeetingScheduler({
+      users: new InMemoryUserRepository(), office, rooms: new OfficeMeetingRooms(buildDefaultBuilding),
+      online: () => [], calendar: () => google, resourceEmails: () => undefined, reportFallback: vi.fn(),
+    });
+    const result = await scheduler.schedule({ title: "Review", recipientMode: "selected", participantIds: ["selected"] },
+      { sub: USER }, NOW);
+    expect(calls).toHaveBeenCalledOnce();
+    expect(result.calendar).toEqual({ status: "unconfirmed" });
+    expect(result.meeting).toEqual(office.getCurrentMeeting("selected", NOW));
+    expect(result.meeting).not.toHaveProperty("meetLink");
+  });
+
   it.each(["retire attendee", "retire organizer", "replace organizer"])(
     "resolves the entire audience after a delayed token refresh (%s)", async change => {
       const users = new InMemoryUserRepository();

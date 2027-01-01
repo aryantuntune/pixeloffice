@@ -38,6 +38,10 @@ export class CompositeCalendarAdapter implements CalendarAdapter {
       imported: personal.freshness === "fresh" ? personal.meeting : null,
     });
     if (selected) {
+      if (selected.source === "local" && office.meeting) {
+        const linked = this.personal?.linkedOccurrence?.(office.meeting, userId, nowMs);
+        if (linked?.meetLink) selected.meeting.meetLink = linked.meetLink;
+      }
       const origin = selected.source === "local" ? office.origin ?? this.officeOrigin
         : personal.origin ?? this.personalOrigin;
       return {
@@ -63,15 +67,22 @@ export class CompositeCalendarAdapter implements CalendarAdapter {
       ? readUpcomingCalendar(this.personal, userId, nowMs)
       : { meetings: [], freshness: "unconnected" };
     const meetings: MeetingInfo[] = [];
-    const append = (local: MeetingInfo | null, imported: MeetingInfo | null) => {
-      const start = (local ?? imported)!.startTime;
-      if (start <= nowMs) return;
-      const selected = selectInvitation({ rooms: this.rooms, userId, nowMs: start, local, imported });
-      if (selected) meetings.push(selected.meeting);
-    };
-    for (const local of office.meetings) append(local, null);
+    const linkedIds = new Set<string>();
+    for (const local of office.meetings) {
+      if (local.startTime <= nowMs) continue;
+      const selected = selectInvitation({ rooms: this.rooms, userId, nowMs: local.startTime, local, imported: null });
+      if (!selected) continue;
+      const linked = this.personal?.linkedOccurrence?.(local, userId, nowMs);
+      if (linked?.meetLink) selected.meeting.meetLink = linked.meetLink;
+      if (linked?.personalId) linkedIds.add(linked.personalId);
+      meetings.push(selected.meeting);
+    }
     if (personal.freshness === "fresh") {
-      for (const imported of personal.meetings) append(null, imported);
+      for (const imported of personal.meetings) {
+        if (imported.startTime <= nowMs || linkedIds.has(imported.id)) continue;
+        const selected = selectInvitation({ rooms: this.rooms, userId, nowMs: imported.startTime, local: null, imported });
+        if (selected) meetings.push(selected.meeting);
+      }
     }
     return { meetings: meetings.sort((a, b) => a.startTime - b.startTime),
       freshness: availability(office.freshness, personal.freshness) };
