@@ -139,6 +139,26 @@ describe("Studio object picker", () => {
     expect(inventory.get(children[2].value)?.layer).toBe("furniture");
   });
 
+  it("compares collapsed ASCII whitespace without removing non-breaking spaces", () => {
+    const { inventory, children } = picker();
+    const entrance = itemsFor(buildDefaultBuilding().floors[0]).find(item => item.layer === "spawn")!;
+    const area = { ...entrance, layer: "area" as const, room: "Arrival point" };
+    // Exercise the picker directly. The decoder rejects control characters
+    // in imported area names, independently of how the browser renders them.
+    for (const space of [" ", "\t", "\n", "\r", "\f"]) {
+      const named = { ...area, label: "Arrival" + space + "point" };
+      inventory.bind([entrance, named]);
+      expect(children[1].text).toContain("Floor entrance · ");
+      expect(children[2].text).toContain("Area · " + named.label);
+      expect(inventory.layers([entrance, named]).map(c => c.label)).toEqual([
+        "Floor entrance · Arrival point", "Area · " + named.label,
+      ]);
+    }
+    const named = { ...area, label: "Arrival point\u00a0" };
+    inventory.bind([entrance, named]);
+    expect(inventory.layers([entrance, named]).map(c => c.label)).toEqual([entrance.label, named.label]);
+  });
+
   it("distinguishes valid same-origin rugs by footprint and equal layers by local paint order", () => {
     const { inventory, children, select } = picker();
     const list = rugs([2, 2, 1, 1], [2, 2, 2, 3], [2, 2, 2, 3], [1, 2, 3, 2]);

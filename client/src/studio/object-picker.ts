@@ -23,7 +23,7 @@ const categories: Record<Layer, string> = {
 // layer buttons collapse spaces. Keep the original text and reserve even
 // unique labels so an authored name cannot collide with a new qualifier.
 function distinguish(items: readonly Item[], labels: string[]) {
-  const rendered = labels.map(label => label.replace(/ +/g, " ").trim());
+  const rendered = labels.map(label => label.replace(/[ \t\n\f\r]+/g, " ").replace(/^ | $/g, ""));
   const reserved = new Set<string>();
   const repeated = new Set<string>();
   for (const name of rendered) {
