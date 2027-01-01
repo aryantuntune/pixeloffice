@@ -632,6 +632,145 @@ describe("pool canvas gestures", () => {
   });
 });
 
+describe("Window Weave overlay", () => {
+  const target = [1, 2, 3, 4, 5, 6, 7, 8, 9];
+  function weave(turnId: number, turn: "rows" | "columns" | null): ActiveGame {
+    return {
+      id: "window", type: "window-weave", turnId, player1: alice, player2: bob, score1: 0, score2: 0,
+      winnerSessionId: null, status: turn === null ? "gameover" : "playing",
+      state: { target, panes: turn === null ? target : [3, 1, 2, 4, 5, 6, 7, 8, 9], turn },
+    };
+  }
+  function button(dialog: HTMLElement, text: string) {
+    return Array.from(dialog.querySelectorAll("button")).find(item => item.textContent === text)!;
+  }
+
+  it("shows the seat and the two distinct readouts, then sends only one explicit move per turn", () => {
+    const f = fixture();
+    const active = weave(5, "rows");
+    f.overlay.render(active);
+    expect(f.dialog.querySelector(".weave-seats .self")?.textContent).toBe("Rows · Alice · You");
+    const tables = Array.from(f.dialog.querySelectorAll("table"));
+    expect(tables.map(t => t.caption?.textContent)).toEqual(["Target", "Our window"]);
+    expect(tables.map(t => Array.from(t.querySelectorAll("td[data-pane] b"), b => b.textContent).join("")))
+      .toEqual(["123456789", "312456789"]);
+    expect(computeAccessibleName(tables[1].querySelector("td[data-pane]")!)).toBe("3 triangle");
+    const rotate = button(f.dialog, "Row 1 left");
+    const pass = button(f.dialog, "Pass turn");
+    rotate.focus();
+    rotate.click();
+    pass.click();
+    expect(f.input.mock.calls).toEqual([["window", { action: "rotate", line: 1, direction: "left" }, 5]]);
+    expect(f.status().textContent).toContain("Waiting for the table");
+    expect(document.activeElement).toBe(f.status());
+    f.overlay.render(weave(5, "rows"));
+    expect(rotate.disabled).toBe(true);
+    f.overlay.render(weave(6, "columns"));
+    expect(pass.disabled).toBe(true);
+    expect(f.status().textContent).toContain("Your colleague’s turn");
+    f.overlay.render(weave(7, "rows"));
+    expect(button(f.dialog, "Row 1 left")).toBe(rotate);
+    pass.click();
+    expect(f.input.mock.calls.at(-1)).toEqual(["window", { action: "pass" }, 7]);
+    expect(f.leave).not.toHaveBeenCalled();
+  });
+
+  it("keeps a shared finish and one vote per seat, even when a prior snapshot arrives late", () => {
+    const f = fixture("bob");
+    f.overlay.render(weave(8, "columns"));
+    expect(f.dialog.querySelector(".weave-seats .self")?.textContent).toBe("Columns · Bob · You");
+    button(f.dialog, "Column 2 down").click();
+    expect(f.input.mock.calls).toEqual([["window", { action: "rotate", line: 2, direction: "down" }, 8]]);
+    const complete = weave(9, null);
+    f.overlay.render(complete);
+    expect(f.status().textContent).toBe("Window complete");
+    expect(f.dialog.textContent).not.toMatch(/draw|victory|lost|winner/i);
+    const restart = button(f.dialog, "New puzzle");
+    restart.click();
+    restart.click();
+    expect(f.input.mock.calls.at(-1)).toEqual(["window", { action: "restart" }, 9]);
+    const vote = { ...complete, state: { target, panes: target, turn: null, restartVote: "columns" as const } };
+    f.overlay.render(vote);
+    f.overlay.render(complete);
+    expect(restart.disabled).toBe(true);
+    expect(f.status().textContent).toContain("Waiting for your colleague");
+    f.overlay.render(weave(10, "rows"));
+    f.overlay.render(vote);
+    expect(f.status().textContent).toContain("Your colleague’s turn");
+    expect(restart.hidden).toBe(true);
+    expect(f.input).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps only a received result through departure and replaces the former seat's controls", () => {
+    const f = fixture("bob");
+    f.overlay.render(weave(2, "columns"));
+    const stale = button(f.dialog, "Column 1 up");
+    f.overlay.render(weave(3, null));
+    const waiting: ActiveGame = { ...weave(4, "rows"), state: null, status: "waiting", player1: bob, player2: null };
+    f.overlay.render(waiting);
+    expect(f.status().textContent).toContain("Waiting for a colleague");
+    expect(f.dialog.querySelector(".weave-previous")?.hasAttribute("hidden")).toBe(false);
+    expect(f.dialog.querySelector(".weave-windows")?.hasAttribute("hidden")).toBe(true);
+    f.overlay.render({ ...weave(5, "rows"), player1: bob, player2: alice });
+    expect(f.dialog.querySelector(".weave-previous")?.hasAttribute("hidden")).toBe(true);
+    stale.click();
+    expect(f.input).not.toHaveBeenCalled();
+    const current = button(f.dialog, "Row 1 left");
+    f.overlay.destroy();
+    current.click();
+    expect(f.input).not.toHaveBeenCalled();
+    expect(f.leave).not.toHaveBeenCalled();
+  });
+
+  it("shows honest unavailability and no actions for incomplete or malformed snapshots", () => {
+    for (const game of [
+      { ...weave(1, "rows"), turnId: undefined },
+      { ...weave(2, "rows"), state: { target, panes: target, turn: "rows" as const } },
+      { ...weave(3, null), state: { target, panes: [1, 1, 2, 3, 4, 5, 6, 7, 8], turn: null } },
+    ]) {
+      const f = fixture();
+      f.overlay.render(game);
+      expect(f.status().textContent).toContain("Puzzle unavailable");
+      expect(f.dialog.querySelector(".weave-controls")?.hasAttribute("hidden")).toBe(true);
+      button(f.dialog, "Pass turn").click();
+      button(f.dialog, "New puzzle").click();
+      expect(f.input).not.toHaveBeenCalled();
+      f.header().click();
+      expect(f.leave.mock.calls).toEqual([["window"]]);
+      f.overlay.destroy();
+    }
+  });
+
+  it("allows explicit retry after lost replies and clears callbacks on replacement", () => {
+    vi.useFakeTimers();
+    const schedule = vi.spyOn(window, "setTimeout");
+    const cancel = vi.spyOn(window, "clearTimeout");
+    const f = fixture();
+    f.overlay.render(weave(8, "rows"));
+    const pass = button(f.dialog, "Pass turn");
+    pass.click();
+    vi.advanceTimersByTime(BOARD_RETRY_MS);
+    expect(f.input).toHaveBeenCalledOnce();
+    expect(pass.disabled).toBe(false);
+    pass.click();
+    f.header().click();
+    f.header().click();
+    expect(f.leave).toHaveBeenCalledOnce();
+    vi.advanceTimersByTime(BOARD_RETRY_MS);
+    expect(f.leave).toHaveBeenCalledOnce();
+    f.header().click();
+    expect(f.leave).toHaveBeenCalledTimes(2);
+    const pending = schedule.mock.results.at(-1)!.value;
+    f.overlay.render(tic(10, "alice"));
+    expect(f.dialog.hasAttribute("data-weave")).toBe(false);
+    expect(cancel).toHaveBeenCalledWith(pending);
+    vi.advanceTimersByTime(BOARD_RETRY_MS);
+    expect(f.dialog.textContent).not.toContain("Leave not confirmed");
+    pass.click();
+    expect(f.input).toHaveBeenCalledTimes(2);
+  });
+});
+
 describe("persistent accessible multiplayer board overlay", () => {
   describe.each([
     { game: tic(2, "alice"), first: "X", second: "O" },
