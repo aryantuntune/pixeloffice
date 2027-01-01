@@ -200,6 +200,8 @@ interface GEventsListResponse {
 
 export interface GoogleCreateMeetingInput {
   organizerUserId: string;
+  /** Internal reference for the lifetime of this one local event. Never sent. */
+  officeMeeting?: MeetingInfo;
   title: string;
   startTime: number;
   endTime: number;

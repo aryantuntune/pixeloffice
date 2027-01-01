@@ -259,6 +259,7 @@ const scheduler: MeetingScheduler = new OfficeMeetingScheduler({
   users: usersProxy,
   online: () => registry.roster(layouts.active.revision)?.map(row => row.player) ?? null,
   office: mockCalendar,
+  now: Date.now,
   calendar: () => container.googleCalendar,
   resourceEmails: () => process.env.GOOGLE_MEETING_ROOM_EMAILS,
   reportFallback: () => diagnostic("calendar.create_fallback"),
