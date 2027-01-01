@@ -1,5 +1,5 @@
 import {
-  buildDefaultBuilding, parseBuildingDraft, PRESENCE_META, PresenceState, serializeBuilding, type ActiveGame, type BuildingJSON, type JoinedEvent, type PoolBall,
+  buildDefaultBuilding, parseBuilding, parseBuildingDraft, PRESENCE_META, PresenceState, serializeBuilding, type ActiveGame, type BuildingJSON, type JoinedEvent, type PoolBall,
 } from "@pixeloffice/shared";
 import "../src/styles.css";
 import "../src/atelier.css";
@@ -104,6 +104,22 @@ function furnitureLayers() {
   const rug = (x: number) => ({ kind: "rug" as const, x, y: 2, w: 1, h: 1, solid: false });
   plan.floors[0].furniture.push(rug(2), rug(2), rug(7));
   return studioFixture(plan);
+}
+
+function objectLabels() {
+  const plan = blankOffice("layers", "Workshop", { name: "Ground", width: 24, height: 12 });
+  const floor = plan.floors[0];
+  floor.spawn = { x: 2, y: 2 };
+  const area = (name: string, x: number, y = 2) => ({
+    name, x, y, w: 3, h: 3, type: "DEPARTMENT" as const, department: "Design" as const,
+  });
+  floor.areas = [
+    area("Arrival point", 2), area("Rug", 7), area("Rug · 13, 2", 14),
+    area("Design consultation and open discussion", 2, 7), area("North room", 9, 7),
+  ];
+  const rug = (x: number, w: number) => ({ kind: "rug" as const, x, y: 2, w, h: 1, solid: false });
+  floor.furniture.push(rug(7, 1), rug(13, 2), rug(14, 1));
+  return studioFixture(serializeBuilding(parseBuilding(plan)));
 }
 
 function arrangements() {
@@ -732,6 +748,7 @@ const result = location.hash === "#pool" ? showGame(pool())
   : location.hash === "#map-readiness" ? compactOfficeFixture("map-readiness")
   : location.hash === "#furniture" ? furniture()
   : location.hash === "#furniture-layers" ? furnitureLayers()
+  : location.hash === "#object-labels" ? objectLabels()
   : location.hash === "#arrangements" ? arrangements()
   : location.hash === "#call-dock" ? callDock()
   : location.hash === "#game-calls" ? gameCalls()
