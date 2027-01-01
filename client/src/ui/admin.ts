@@ -686,7 +686,12 @@ export function createAdmin(parent: HTMLElement, options: AdminOptions) {
       });
       frame = pending;
     });
-    msgInput.addEventListener("pointerdown", cancel);
+    // Native keyboard focus can itself scroll the panel before this frame.
+    // Cancel on the user's input, including a press outside the textarea.
+    const input = { capture: true, passive: true, signal: scope.signal };
+    panel.addEventListener("pointerdown", cancel, input);
+    panel.addEventListener("wheel", cancel, input);
+    panel.addEventListener("touchmove", cancel, input);
     msgInput.addEventListener("blur", cancel);
     scope.signal.addEventListener("abort", cancel, { once: true });
 

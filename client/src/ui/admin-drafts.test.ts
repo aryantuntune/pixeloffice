@@ -75,6 +75,7 @@ describe("Broadcast focus after native scrolling", () => {
     message.setSelectionRange(8, 13);
     // Simulate the native offset that arrives between focus and paint.
     panel.scrollTop = 44;
+    panel.dispatchEvent(new Event("scroll"));
     expect(frames.size).toBe(1);
     const callback = Array.from(frames.values())[0];
     const flush = () => {
@@ -103,6 +104,19 @@ describe("Broadcast focus after native scrolling", () => {
     const { panel, flush, destroy } = messageFrame(height);
     flush();
     expect(panel.scrollTop).toBe(height === 76 ? 30 : 44);
+    destroy();
+  });
+
+  it.each(["pointerdown", "wheel", "touchmove"])("respects %s on the panel before paint", type => {
+    const { field, frames, flush, panel, destroy } = messageFrame();
+    panel.dispatchEvent(new Event(type));
+    panel.scrollTop = 70;
+    panel.dispatchEvent(new Event("scroll"));
+    expect(frames.size).toBe(0);
+    flush();
+    expect(panel.scrollTop).toBe(70);
+    expect(document.activeElement).toBe(field);
+    expect([field.selectionStart, field.selectionEnd]).toEqual([8, 13]);
     destroy();
   });
 
