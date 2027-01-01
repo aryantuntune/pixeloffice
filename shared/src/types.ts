@@ -189,7 +189,7 @@ export interface WhiteboardElement {
   [key: string]: unknown;
 }
 
-export type GameType = "ping-pong" | "tic-tac-toe" | "connect-four" | "pool";
+export type GameType = "ping-pong" | "tic-tac-toe" | "connect-four" | "pool" | "window-weave";
 
 export interface GamePlayer {
   sessionId: string;
@@ -347,6 +347,22 @@ export interface ConnectFourState {
   turn: string; // sessionId
 }
 
+export type WeaveRole = "rows" | "columns";
+
+/** Nine numbered panes in reading order. A null turn is shared completion.
+ * A first restart vote belongs only to the current pair and completed puzzle. */
+export interface WindowWeaveState {
+  target: number[];
+  panes: number[];
+  turn: WeaveRole | null;
+  restartVote?: WeaveRole;
+}
+
+export type WindowWeaveInput =
+  | { action: "rotate"; line: number; direction: "left" | "right" | "up" | "down" }
+  | { action: "pass" }
+  | { action: "restart" };
+
 export interface ActiveGame {
   id: string;
   type: GameType;
@@ -355,7 +371,7 @@ export interface ActiveGame {
   score1: number;
   score2: number;
   winnerSessionId: string | null;
-  state: PongState | TicTacToeState | ConnectFourState | PoolState | null;
+  state: PongState | TicTacToeState | ConnectFourState | PoolState | WindowWeaveState | null;
   status: "idle" | "waiting" | "playing" | "gameover";
   /**
    * Pool only: true when the second seat is the server AI (solo-vs-AI mode). For

@@ -1,9 +1,10 @@
 import {
-  POOL_AI_SESSION_ID, type ActiveGame, type GameInputPayload, type GamePlayer, type GameType,
+  POOL_AI_SESSION_ID, type ActiveGame, type GameInputPayload, type GamePlayer, type GameType, type WindowWeaveState,
 } from "@pixeloffice/shared";
 import { playBoard, startBoard } from "./board-match";
 import { Court } from "./pong/court";
-import { makePrng } from "./pool/prng";
+import { makePrng, type Prng } from "./pool/prng";
+import { makeWindowPuzzle, playWindowWeave } from "./window-weave";
 
 type PairedType = Exclude<GameType, "pool">;
 export interface PairedStation { id: string; type: PairedType }
@@ -50,9 +51,9 @@ export class OfficeTableGames implements TableGames {
   }
 }
 
-// Seed each match from its own station and start time. Another court's
-// serves, score and number of frames cannot consume this stream.
-function courtRandom(id: string, wallMs: number) {
+// Each station has its own stream. Another table's turns and frames cannot
+// consume this match's serves or puzzles.
+function stationRandom(id: string, wallMs: number) {
   let seed = wallMs | 0;
   for (let i = 0; i < id.length; i++) seed = Math.imul(seed, 31) + id.charCodeAt(i);
   return makePrng(seed);
@@ -62,6 +63,7 @@ class RoomTables implements PairedTables {
   private readonly games = new Map<string, ActiveGame>();
   private readonly seats = new Map<string, string>();
   private readonly courts = new Map<string, Court>();
+  private readonly puzzles = new Map<string, Prng>();
   private generation = 0;
 
   occupied() { return this.games.values(); }
@@ -71,6 +73,7 @@ class RoomTables implements PairedTables {
   join({ id, type }: PairedStation, player: GamePlayer, start: TableStart): TableChange | null {
     const sid = player.sessionId;
     if (sid === POOL_AI_SESSION_ID || this.seats.has(sid)) return null;
+    if (type !== "ping-pong" && type !== "tic-tac-toe" && type !== "connect-four" && type !== "window-weave") return null;
     let game = this.games.get(id);
     if (!game) {
       game = {
@@ -82,8 +85,13 @@ class RoomTables implements PairedTables {
       if (game.type !== type || game.status !== "waiting" || game.player2) return null;
       game.player2 = player;
       game.status = "playing";
-      if (type === "ping-pong") this.courts.set(id, new Court(game, start.elapsedMs, courtRandom(id, start.wallMs)));
-      else startBoard(game);
+      if (type === "ping-pong") {
+        this.courts.set(id, new Court(game, start.elapsedMs, stationRandom(id, start.wallMs)));
+      } else if (type === "window-weave") {
+        const random = stationRandom(id, start.wallMs);
+        this.puzzles.set(id, random);
+        game.state = makeWindowPuzzle(random).state;
+      } else startBoard(game);
     }
     this.seats.set(sid, id);
     game.turnId = ++this.generation;
@@ -95,6 +103,7 @@ class RoomTables implements PairedTables {
     const game = this.games.get(id)!;
     this.seats.delete(sessionId);
     this.courts.delete(id);
+    this.puzzles.delete(id);
     if (game.player1?.sessionId === sessionId) game.player1 = game.player2;
     game.player2 = null;
     game.state = null;
@@ -110,10 +119,24 @@ class RoomTables implements PairedTables {
     if (typeof gameId !== "string" || this.seats.get(sessionId) !== gameId) return null;
     if (!input || typeof input !== "object" || Array.isArray(input)) return null;
     const game = this.games.get(gameId)!;
-    if (game.status !== "playing" || (turnId !== undefined && turnId !== game.turnId)) return null;
+    if (turnId !== undefined && turnId !== game.turnId) return null;
     // A paid direction authorizes at most one stop, even if the last token
     // went to the key-down. Repeated stops are inert. Never admit a board move.
     if (budget === "release" && (game.type !== "ping-pong" || input.dir !== "stop")) return null;
+    if (game.type === "window-weave") {
+      const random = this.puzzles.get(gameId);
+      if (!random || !game.state || turnId === undefined) return null;
+      const role = game.player1?.sessionId === sessionId ? "rows" : "columns";
+      const state = playWindowWeave(game.state as WindowWeaveState, role, input, random);
+      if (!state) return null;
+      game.state = state;
+      game.status = state.turn === null ? "gameover" : "playing";
+      // Both seats may vote on the same completed puzzle concurrently.
+      // The first vote is idempotent for that seat. The restart retires it.
+      if (!state.restartVote) game.turnId = ++this.generation;
+      return { update: { game } };
+    }
+    if (game.status !== "playing") return null;
     if (game.type === "ping-pong") {
       const moved = this.courts.get(gameId)!.move(game.player1!.sessionId === sessionId ? 1 : 2, input.dir);
       return moved ? {} : null; // the room clock coalesces paddle updates
@@ -141,5 +164,6 @@ class RoomTables implements PairedTables {
     this.seats.clear();
     this.games.clear();
     this.courts.clear();
+    this.puzzles.clear();
   }
 }
