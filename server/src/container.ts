@@ -96,16 +96,10 @@ const googleCalConfigured =
   Boolean(process.env.GOOGLE_CLIENT_SECRET?.trim());
 
 let activeGoogleTokenStore: GoogleTokenStore = new InMemoryGoogleTokenStore();
-const googleTokenStore: GoogleTokenStore = {
-  save: (userId, record) => {
-    googleCalendar?.invalidateGrant(userId);
-    return activeGoogleTokenStore.save(userId, record);
-  },
+const calendarGrants: GoogleTokenStore = {
+  save: (userId, record) => activeGoogleTokenStore.save(userId, record),
   get: (userId) => activeGoogleTokenStore.get(userId),
-  delete: (userId) => {
-    googleCalendar?.invalidateGrant(userId);
-    return activeGoogleTokenStore.delete(userId);
-  },
+  delete: (userId) => activeGoogleTokenStore.delete(userId),
   connectedUserIds: () => activeGoogleTokenStore.connectedUserIds(),
 };
 
@@ -120,9 +114,23 @@ const googleCalendar: GoogleCalendarAdapter | null = googleCalConfigured
         // GOOGLE_CAL_TITLES=false => read busy/free only, display "Busy".
         includeTitles: process.env.GOOGLE_CAL_TITLES !== "false",
       },
-      googleTokenStore,
+      calendarGrants,
     )
   : null;
+
+// Invalidate in-flight work on a user-initiated connection change. The
+// adapter handles its own invalid_grant cleanup within the active sweep.
+const googleTokenStore: GoogleTokenStore = {
+  ...calendarGrants,
+  save: (userId, record) => {
+    googleCalendar?.invalidateGrant(userId);
+    return calendarGrants.save(userId, record);
+  },
+  delete: (userId) => {
+    googleCalendar?.invalidateGrant(userId);
+    return calendarGrants.delete(userId);
+  },
+};
 
 const calendar: CalendarAdapter = googleCalendar
   ? new CompositeCalendarAdapter(googleCalendar, mockCalendar, meetingRooms)
