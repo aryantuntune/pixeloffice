@@ -86,6 +86,40 @@ export async function checkDirectory(page) {
 }
 
 // A center hit alone misses the bottom or top of a clipped focus ring.
+function completeFocus(el) {
+  const box = el.getBoundingClientRect();
+  const style = getComputedStyle(el);
+  const ring = parseFloat(style.outlineWidth) + parseFloat(style.outlineOffset);
+  const ports = [el.closest(".admin-panel")];
+  const list = el.closest(".admin-participants-list");
+  let name = box;
+  if (list) {
+    ports.push(list);
+    const row = el.closest("label");
+    const range = document.createRange();
+    range.selectNodeContents(row.querySelector("span"));
+    name = range.getBoundingClientRect();
+    // A flex row can shrink until its text overlaps the next choice,
+    // even when the outline and the text both fit in the scrollports.
+    const bounds = row.getBoundingClientRect();
+    if (name.top < bounds.top - 0.25 || name.bottom > bounds.bottom + 0.25) return false;
+    if (row.nextElementSibling && bounds.bottom > row.nextElementSibling.getBoundingClientRect().top + 0.25) return false;
+    for (const x of [0.2, 0.5, 0.8]) {
+      for (const y of [0.2, 0.5, 0.8]) {
+        if (!el.contains(document.elementFromPoint(box.x + x * box.width, box.y + y * box.height))) return false;
+      }
+    }
+  }
+  const fits = ports.every(port => {
+    const top = port.getBoundingClientRect().top + port.clientTop;
+    return Math.min(box.top - ring, name.top) >= top - 0.25 &&
+      Math.max(box.bottom + ring, name.bottom) <= top + port.clientHeight + 0.25;
+  });
+  return document.activeElement === el && el.matches(":focus-visible") &&
+    style.outlineStyle !== "none" && ring > 0 && fits &&
+    el.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2));
+}
+
 export async function checkAdminFields(page) {
   const panel = page.locator(".admin-panel");
   const close = page.locator(".admin-close");
@@ -103,39 +137,7 @@ export async function checkAdminFields(page) {
         await new Promise(resolve => requestAnimationFrame(resolve));
       }
     });
-    const visible = () => target.evaluate(el => {
-      const box = el.getBoundingClientRect();
-      const style = getComputedStyle(el);
-      const ring = parseFloat(style.outlineWidth) + parseFloat(style.outlineOffset);
-      const ports = [el.closest(".admin-panel")];
-      const list = el.closest(".admin-participants-list");
-      let name = box;
-      if (list) {
-        ports.push(list);
-        const row = el.closest("label");
-        const range = document.createRange();
-        range.selectNodeContents(row.querySelector("span"));
-        name = range.getBoundingClientRect();
-        // A flex row can shrink until its text overlaps the next choice,
-        // even when the outline and the text both fit in the scrollports.
-        const bounds = row.getBoundingClientRect();
-        if (name.top < bounds.top - 0.25 || name.bottom > bounds.bottom + 0.25) return false;
-        if (row.nextElementSibling && bounds.bottom > row.nextElementSibling.getBoundingClientRect().top + 0.25) return false;
-        for (const x of [0.2, 0.5, 0.8]) {
-          for (const y of [0.2, 0.5, 0.8]) {
-            if (!el.contains(document.elementFromPoint(box.x + x * box.width, box.y + y * box.height))) return false;
-          }
-        }
-      }
-      const fits = ports.every(port => {
-        const top = port.getBoundingClientRect().top + port.clientTop;
-        return Math.min(box.top - ring, name.top) >= top - 0.25 &&
-          Math.max(box.bottom + ring, name.bottom) <= top + port.clientHeight + 0.25;
-      });
-      return document.activeElement === el && el.matches(":focus-visible") &&
-        style.outlineStyle !== "none" && ring > 0 && fits &&
-        el.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2));
-    });
+    const visible = () => target.evaluate(completeFocus);
     const name = await target.evaluate(el => el.placeholder || el.textContent || el.closest(".admin-check")?.textContent || el.type);
     await expect.poll(visible, { message: direction + " clipped " + name, timeout: 2000 }).toBe(true);
   };
@@ -219,4 +221,68 @@ export async function checkAdminFields(page) {
   await expect(trigger).toBeFocused();
   assert.deepEqual(await page.evaluate(() => window.result()), { pending: 0, completed: 1, unexpected: 0 });
   return "Complete focus rings, nested audience in both directions, retained drafts, one read and no submissions";
+}
+
+export async function checkAdminResize(page) {
+  const compact = page.viewportSize();
+  const wide = { width: 1440, height: 900 };
+  const panel = page.locator(".admin-panel");
+  const button = name => page.getByRole("button", { name, exact: true });
+  const shrink = async (target, direction = "Tab") => {
+    await page.keyboard.press(direction);
+    await expect(target).toBeFocused();
+    const original = await target.elementHandle();
+    for (const size of [compact, wide]) {
+      await page.setViewportSize(size);
+      await expect.poll(() => original.evaluate(completeFocus), { timeout: 2000 }).toBe(true);
+      // WebKit can update the visible viewport before the dialog reflows.
+      await page.evaluate(async () => {
+        for (let i = 0; i < 6; i++) await new Promise(resolve => requestAnimationFrame(resolve));
+      });
+      assert(await original.evaluate(completeFocus), "Focus clipped after layout at " + size.width);
+      assert.equal(await page.evaluate(() => document.scrollingElement.scrollTop), 0);
+    }
+    await original.dispose();
+  };
+  await page.setViewportSize(wide);
+  await page.locator(".admin-trigger").click();
+  const submit = panel.locator(".admin-submit");
+  const duration = panel.getByRole("spinbutton");
+  await panel.getByPlaceholder("Event title").fill("Team coffee");
+  await duration.focus();
+  await shrink(submit);
+  await shrink(duration, "Shift+Tab");
+  await button("Broadcast").click();
+  const message = panel.getByRole("textbox");
+  await message.fill("One\nTwo\nThree\nFour");
+  await shrink(submit);
+  await shrink(message, "Shift+Tab");
+  await expect(message).toHaveValue("One\nTwo\nThree\nFour");
+  await button("Meetings").click();
+  await page.evaluate(() => window.replyDirectory(200, "long"));
+  const room = panel.locator(".admin-room-control select");
+  await expect(room).toBeEnabled();
+  await room.selectOption("1");
+  await duration.focus();
+  await shrink(room);
+  await shrink(panel.getByRole("combobox", { name: "Invite" }));
+  await shrink(button("Refresh"));
+  const people = panel.getByRole("checkbox");
+  await expect(people).toHaveCount(12);
+  await shrink(people.first());
+  await people.nth(3).focus();
+  await shrink(people.nth(4));
+  await page.keyboard.press("Space");
+  await people.nth(10).focus();
+  await shrink(people.last());
+  await shrink(submit);
+  await shrink(people.last(), "Shift+Tab");
+  await expect(people.nth(4)).toBeChecked();
+  await expect(panel.locator("input:checked")).toHaveCount(1);
+  await expect(room).toHaveValue("1");
+  await button("Events").click();
+  await expect(panel.getByPlaceholder("Event title")).toHaveValue("Team coffee");
+  await button("Close").click();
+  assert.deepEqual(await page.evaluate(() => window.result()), { pending: 0, completed: 1, unexpected: 0 });
+  return "Same focus through shrink and restore, selected room and audience, retained drafts, no submission";
 }

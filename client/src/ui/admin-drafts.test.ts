@@ -265,6 +265,203 @@ describe("Meeting audience focus in two scroll areas", () => {
   }
 });
 
+describe("Resizing a focused form", () => {
+  function resizeForm() {
+    const frames = captureFrames();
+    const viewport = Object.assign(new EventTarget(), { width: 1200, height: 900, offsetTop: 0 });
+    vi.stubGlobal("visualViewport", viewport);
+    vi.stubGlobal("innerWidth", 1200);
+    vi.stubGlobal("innerHeight", 900);
+    const observers: Array<() => void> = [];
+    const disconnect = vi.fn();
+    vi.stubGlobal("ResizeObserver", class {
+      constructor(callback: () => void) { observers.push(callback); }
+      observe() {}
+      disconnect = disconnect;
+    });
+    const view = consoleView();
+    const panel = view.modal.querySelector<HTMLElement>(".admin-panel")!;
+    let height = 380;
+    Object.defineProperties(panel, { clientHeight: { get: () => height }, clientWidth: { value: 288 } });
+    panel.getBoundingClientRect = () => new DOMRect(16, 90, 288, height);
+    function focus(target: HTMLElement) {
+      target.getBoundingClientRect = () => new DOMRect(30, 305 - panel.scrollTop, 200, 34);
+      target.style.outlineStyle = "solid";
+      target.style.outlineWidth = "2px";
+      target.style.outlineOffset = "2px";
+      target.focus();
+    }
+    function resize(windowHeight: number, panelHeight: number) {
+      vi.stubGlobal("innerHeight", windowHeight);
+      viewport.height = windowHeight;
+      height = panelHeight;
+      window.dispatchEvent(new Event("resize"));
+      viewport.dispatchEvent(new Event("resize"));
+    }
+    function frame() {
+      expect(frames.size).toBe(1);
+      const callback = Array.from(frames.values())[0];
+      frames.clear();
+      return callback;
+    }
+    return { ...view, panel, viewport, frames, observers, disconnect, focus, resize, frame };
+  }
+
+  it("coalesces window and visual viewport changes and moves by the remaining distance", () => {
+    const view = resizeForm();
+    const field = view.event().duration;
+    view.focus(field);
+    view.resize(360, 200);
+    view.resize(310, 160);
+    view.frame()(0);
+    expect(view.panel.scrollTop).toBe(93);
+    expect(document.activeElement).toBe(field);
+    expect(view.request).not.toHaveBeenCalled();
+    view.panel.scrollTop = 105;
+    view.resize(310, 158);
+    expect(view.frames.size).toBe(0);
+    view.resize(360, 190);
+    view.frame()(0);
+    expect(view.panel.scrollTop).toBe(105);
+    view.destroy();
+  });
+
+  it.each([380, 260])("waits when the old %i px panel still extends below the new window", height => {
+    const view = resizeForm();
+    view.focus(view.event().type);
+    view.resize(300, height);
+    const [layout] = view.observers;
+    layout();
+    expect(view.frames.size).toBe(0);
+    expect(view.panel.scrollTop).toBe(0);
+    view.resize(300, 160);
+    layout();
+    view.frame()(0);
+    expect(view.panel.scrollTop).toBe(93);
+    expect(view.disconnect).toHaveBeenCalledOnce();
+    view.panel.scrollTop = 15;
+    layout();
+    expect(view.frames.size).toBe(0);
+    expect(view.panel.scrollTop).toBe(15);
+    view.destroy();
+  });
+
+  it("uses the visual viewport for a shorter message area and keeps the draft and selection", () => {
+    const view = resizeForm();
+    view.tab("Broadcast");
+    const message = view.message();
+    message.value = "One\nTwo\nThree";
+    view.focus(message);
+    message.setSelectionRange(4, 7);
+    view.frame()(0);
+    view.viewport.height = 230;
+    view.viewport.dispatchEvent(new Event("resize"));
+    view.frame()(0);
+    expect(view.panel.scrollTop).toBe(113);
+    expect(message.value).toBe("One\nTwo\nThree");
+    expect([message.selectionStart, message.selectionEnd]).toEqual([4, 7]);
+    expect(view.request).not.toHaveBeenCalled();
+    view.destroy();
+  });
+
+  it("does not follow content changes or a resize that is reversed before paint", () => {
+    const view = resizeForm();
+    view.focus(view.event().title);
+    view.panel.scrollTop = 10;
+    view.resize(900, 160);
+    expect(view.frames.size).toBe(0);
+    view.resize(310, 160);
+    view.resize(900, 380);
+    view.frame()(0);
+    expect(view.panel.scrollTop).toBe(10);
+    view.destroy();
+  });
+
+  it("keeps a manual scroll through delayed room and directory responses", async () => {
+    const view = resizeForm();
+    const reads = new Map<string, (response: Response) => void>();
+    view.request.mockImplementation(path => new Promise<Response>(resolve => {
+      reads.set(new URL(String(path)).pathname, resolve);
+    }));
+    view.tab("Meetings");
+    const title = view.panel.querySelector<HTMLInputElement>('input[type="text"]')!;
+    title.value = "Planning";
+    view.focus(title);
+    await vi.waitFor(() => expect(reads.size).toBe(2));
+    view.panel.scrollTop = 19;
+    reads.get("/api/meetings/rooms")!(Response.json({
+      rooms: [{ roomName: "Library", roomFloorId: "one", floorName: "First", floorIndex: 1, seats: 3 }],
+    }));
+    reads.get("/api/users")!(Response.json({ users: [{ userId: "guest", name: "Ada" }] }));
+    await vi.waitFor(() => {
+      expect(view.panel.querySelector<HTMLSelectElement>(".admin-room-control select")!.disabled).toBe(false);
+      expect(view.panel.querySelector('.admin-participants-list input')).not.toBeNull();
+    });
+    view.resize(900, 190);
+    expect(view.frames.size).toBe(0);
+    expect(view.panel.scrollTop).toBe(19);
+    expect(document.activeElement).toBe(title);
+    expect(title.value).toBe("Planning");
+    expect(view.request).toHaveBeenCalledTimes(2);
+    view.destroy();
+  });
+
+  it("leaves a control taller than its viewport at a stable edge", () => {
+    const view = resizeForm();
+    const field = view.event().title;
+    view.focus(field);
+    field.getBoundingClientRect = () => new DOMRect(30, 305 - view.panel.scrollTop, 200, 180);
+    view.resize(310, 160);
+    view.frame()(0);
+    expect(view.panel.scrollTop).toBe(211);
+    view.resize(300, 145);
+    view.frame()(0);
+    expect(view.panel.scrollTop).toBe(211);
+    view.destroy();
+  });
+
+  it.each(["blur", "wheel", "pointerdown", "touchmove", "PageDown", "disabled", "hidden", "tab", "close", "destroy"])(
+    "retires the queued resize after %s", reason => {
+      const view = resizeForm();
+      const field = view.event().title;
+      view.focus(field);
+      view.resize(310, 160);
+      const stale = view.frame();
+      if (reason === "blur") field.blur();
+      else if (reason === "disabled") field.disabled = true;
+      else if (reason === "hidden") field.hidden = true;
+      else if (reason === "tab") view.tab("Users");
+      else if (reason === "close") {
+        view.modal.querySelector<HTMLButtonElement>(".admin-close")!.click();
+        view.open();
+      } else if (reason === "destroy") view.destroy();
+      else if (reason === "PageDown") field.dispatchEvent(new KeyboardEvent("keydown", { key: reason, bubbles: true }));
+      else view.panel.dispatchEvent(new Event(reason, { bubbles: true }));
+      view.panel.scrollTop = 19;
+      stale(0);
+      expect(view.panel.scrollTop).toBe(19);
+      expect(view.frames.size).toBe(0);
+      if (reason !== "destroy") view.destroy();
+    },
+  );
+
+  it("drops the delayed layout when focus changes, even if the original control regains focus", () => {
+    const view = resizeForm();
+    const field = view.event().title;
+    view.focus(field);
+    view.resize(300, 380);
+    const [stale] = view.observers;
+    view.event().type.focus();
+    field.focus();
+    view.resize(300, 160);
+    stale();
+    expect(view.frames.size).toBe(0);
+    expect(view.panel.scrollTop).toBe(0);
+    expect(view.disconnect).toHaveBeenCalledOnce();
+    view.destroy();
+  });
+});
+
 describe("unsent fields in one open console", () => {
   it.each([
     [400, { error: "Check the live layout for Coffee Area." }],

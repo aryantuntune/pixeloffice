@@ -205,6 +205,7 @@ export function createAdmin(parent: HTMLElement, options: AdminOptions) {
     const fields = document.createElement("fieldset");
     fields.append(...Array.from(form.children));
     form.append(fields, status);
+    watchFormResize(scope, form);
     status.id = "admin-outcome";
     status.tabIndex = -1;
     form.addEventListener("input", () => {
@@ -326,6 +327,92 @@ export function createAdmin(parent: HTMLElement, options: AdminOptions) {
 
   // --- Meetings tab ---
 
+  function watchFormResize(scope: AdminPanel, form: HTMLFormElement) {
+    // Native date/time segments and the retained Retry button have their own
+    // focus rules. Only follow ordinary controls in this editable form.
+    const controls = [
+      'input[type="text"]', 'input[type="number"]', "select", "textarea",
+      ".admin-date-quick button", ".admin-participants .admin-refresh",
+      '.admin-participants-list .admin-check > input[type="checkbox"]', 'button.admin-submit[type="submit"]',
+    ].join(", ");
+    const viewport = window.visualViewport;
+    // A directory read or a wrapping hint can change the panel height. Only
+    // a change in the window or visual viewport starts a resize correction.
+    const size = () => [window.innerWidth, window.innerHeight, viewport?.width, viewport?.height];
+    let previous = size();
+    let owner: HTMLElement | undefined;
+    let frame: number | undefined;
+    let layout: ResizeObserver | undefined;
+    const changed = (current = size()) => current.some((value, i) => value !== previous[i]);
+    // A newly opened dialog can take focus while its entrance animation
+    // is still at zero opacity. Check the control's visibility here and
+    // let the measurement check the painted geometry after layout.
+    const owns = (target: HTMLElement) => scope.writable && active === scope && modal.open &&
+      form.parentElement === panel && target.closest("form") === form &&
+      focusedControl(modal, undefined, panel) === target && target.matches(controls) &&
+      target.checkVisibility?.({ checkVisibilityCSS: true }) !== false;
+    function cancel() {
+      if (frame !== undefined) cancelAnimationFrame(frame);
+      frame = undefined;
+      layout?.disconnect();
+      layout = undefined;
+    }
+    function stop() {
+      cancel();
+      owner = undefined;
+    }
+    function onResize() {
+      const target = owner;
+      if (!target || frame !== undefined) return;
+      if (!owns(target) || !changed()) return cancel();
+      // WebKit can report a smaller window before applying the new dialog
+      // size. Even a short panel can still sit at its old desktop position.
+      // Only the layout viewport is relevant here. The visual viewport can
+      // legitimately be smaller when the on-screen keyboard is open.
+      const rect = panel.getBoundingClientRect();
+      if (window.ResizeObserver && (rect.top < 0 || rect.left < 0 ||
+          rect.right > window.innerWidth || rect.bottom > window.innerHeight)) {
+        if (!layout) {
+          const pending = new ResizeObserver(() => { if (layout === pending) onResize(); });
+          layout = pending;
+          layout.observe(panel);
+        }
+        return;
+      }
+      layout?.disconnect();
+      layout = undefined;
+      const pending = requestAnimationFrame(() => {
+        if (frame !== pending) return;
+        frame = undefined;
+        if (owner !== target || !owns(target)) return;
+        const current = size();
+        if (!changed(current)) return;
+        previous = current;
+        const list = target.closest<HTMLElement>(".admin-participants-list");
+        if (list) revealParticipant(list, target, true);
+        else revealFocusedControl(modal, undefined, panel);
+      });
+      frame = pending;
+    }
+    const input = { capture: true, passive: true, signal: scope.signal };
+    form.addEventListener("focus", event => {
+      stop();
+      if (!(event.target instanceof HTMLElement) || !owns(event.target)) return;
+      owner = event.target;
+      previous = size();
+    }, input);
+    form.addEventListener("blur", stop, input);
+    window.addEventListener("resize", onResize, input);
+    viewport?.addEventListener("resize", onResize, input);
+    panel.addEventListener("pointerdown", cancel, input);
+    panel.addEventListener("wheel", cancel, input);
+    panel.addEventListener("touchmove", cancel, input);
+    form.addEventListener("keydown", event => {
+      if (["PageDown", "PageUp", "ArrowDown", "ArrowUp", "End", "Home"].includes(event.key)) cancel();
+    }, input);
+    scope.signal.addEventListener("abort", stop, { once: true });
+  }
+
   function watchRoomRetry(scope: AdminPanel, form: HTMLFormElement, retryRooms: HTMLButtonElement) {
     // Only follow real resizes while this form's Retry still owns focus.
     // An initial observer callback must not undo a deliberate scroll.
@@ -410,6 +497,28 @@ export function createAdmin(parent: HTMLElement, options: AdminOptions) {
     panel.addEventListener("wheel", cancel, input);
     panel.addEventListener("touchmove", cancel, input);
     scope.signal.addEventListener("abort", cancel, { once: true });
+  }
+
+  function revealParticipant(list: HTMLElement, target: HTMLElement, resizing = false) {
+    // A checkbox can be visible while the name or its area wraps past
+    // the edge. The row contains the focus ring as well as both labels.
+    const row = target.parentElement;
+    if (!target.matches('input[type="checkbox"]') || !row?.matches(".admin-check") || row.parentElement !== list) return;
+    let inside = measureControlReveal(list, row, 0, "scrollport");
+    let outside = measureControlReveal(panel, row);
+    if (!inside || !outside) return;
+    let item: HTMLElement = row;
+    if (inside.rect.height > Math.min(inside.bottom - inside.top, outside.bottom - outside.top)) {
+      if (!resizing) return;
+      // A shorter viewport can fit only the checkbox. Use its stable edge.
+      item = target;
+      inside = measureControlReveal(list, item, 0, "scrollport");
+      outside = measureControlReveal(panel, item);
+      if (!inside || !outside) return;
+    }
+    if (inside.offset) list.scrollTop += inside.offset;
+    const remaining = inside.offset ? measureControlReveal(panel, item) : outside;
+    if (remaining?.offset) panel.scrollTop += remaining.offset;
   }
 
   function buildMeetingsTab(scope: AdminPanel): HTMLElement {
@@ -568,19 +677,7 @@ export function createAdmin(parent: HTMLElement, options: AdminOptions) {
     roomFeedback.append(roomInfo, retryRooms);
     watchRoomRetry(scope, form, retryRooms);
     const audience = createMeetingPicker(scope, options.store, manage);
-    afterKeyboardFocus(scope, form, audience.list, target => {
-      // A checkbox can be visible while the name or its area wraps past
-      // the edge. The row contains the focus ring as well as both labels.
-      const row = target.parentElement;
-      if (!target.matches('input[type="checkbox"]') || !row?.matches(".admin-check") ||
-          row.parentElement !== audience.list) return;
-      const inside = measureControlReveal(audience.list, row, 0, "scrollport");
-      const outside = measureControlReveal(panel, row);
-      if (!inside || !outside || inside.rect.height > Math.min(inside.bottom - inside.top, outside.bottom - outside.top)) return;
-      if (inside.offset) audience.list.scrollTop += inside.offset;
-      const remaining = inside.offset ? measureControlReveal(panel, row) : outside;
-      if (remaining?.offset) panel.scrollTop += remaining.offset;
-    });
+    afterKeyboardFocus(scope, form, audience.list, target => revealParticipant(audience.list, target));
 
     const submit = document.createElement("button");
     submit.type = "submit";
