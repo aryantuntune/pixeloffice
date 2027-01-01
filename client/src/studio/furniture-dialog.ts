@@ -50,16 +50,41 @@ function catalog(initial: LooseKind, select: (choice: Choice, openOptions: boole
   const summary = element("p");
   summary.setAttribute("role", "status");
   const filters = row(search, group);
+  const filterNote = element("p");
+  filterNote.id = "ms-furniture-filter-note";
+  const actionNote = element("p");
+  actionNote.id = "ms-furniture-action-note";
+  for (const note of [filterNote, actionNote]) {
+    note.className = "ms-retained-choice";
+    note.hidden = true;
+  }
+  search.setAttribute("aria-describedby", filterNote.id);
+  group.setAttribute("aria-describedby", filterNote.id);
   const items = button("Individual items", () => show(false));
   const arrangements = button("Decor arrangements", () => show(true));
   const sections = row(items, arrangements);
   sections.classList.add("ms-collections");
   const header = element("div");
   header.append(sections, filters);
-  panel.append(header, grid, summary);
+  const feedback = element("div");
+  feedback.className = "ms-catalog-feedback";
+  feedback.append(filterNote, summary);
+  panel.append(header, feedback, grid);
 
   let item = entryFor(initial), arrangement = DECOR_ARRANGEMENTS[0];
   let choices: HTMLButtonElement[] = [];
+  // The compact catalog shows the filters and the placement action on separate
+  // steps. Both descriptions follow the same choice, even while one is hidden.
+  function describeChoice(filteredOut: boolean) {
+    const text = !filteredOut ? "" : item.name + " is still selected. " +
+      (choices.length ? "Choose a result to change it." : "Change your search or category to choose another item.");
+    if (text === filterNote.textContent) return;
+    for (const note of [filterNote, actionNote]) {
+      note.textContent = text;
+      note.hidden = !text;
+    }
+  }
+
   function show(decor: boolean) {
     const changed = filters.hidden !== decor;
     filters.hidden = decor;
@@ -83,6 +108,7 @@ function catalog(initial: LooseKind, select: (choice: Choice, openOptions: boole
       const card = button("", () => {
         if ("pieces" in entry) arrangement = entry;
         else item = entry;
+        describeChoice(false);
         for (const option of choices) option.setAttribute("aria-pressed", String(option === card));
         focus(choices.indexOf(card));
         select(entry, true);
@@ -107,10 +133,16 @@ function catalog(initial: LooseKind, select: (choice: Choice, openOptions: boole
     const index = results.indexOf(active);
     focus(Math.max(index, 0));
     grid.scrollTop = 0;
-    if (!choices.length) grid.append(element("p", "No matches. Try a different category or a shorter name."));
+    describeChoice(!filters.hidden && index < 0);
+    if (!choices.length) grid.append(element("p", "No matches."));
     const count = filters.hidden ? choices.length + " arrangements" :
       choices.length + (choices.length === 1 ? " item" : " items");
-    summary.replaceChildren(count, element("span", " · Use arrows to browse."));
+    // Only announce a changed result count. The current choice is described
+    // by the search, category and action instead of a second live region.
+    if (summary.firstChild?.textContent !== count) {
+      summary.replaceChildren(count);
+      if (choices.length) summary.append(element("span", " · Use arrows to browse."));
+    }
   }
   grid.onkeydown = e => {
     const i = choices.indexOf(e.target as HTMLButtonElement);
@@ -137,7 +169,7 @@ function catalog(initial: LooseKind, select: (choice: Choice, openOptions: boole
   };
   group.onchange = search.oninput = render;
   show(false);
-  return { panel, shelf: grid };
+  return { panel, shelf: grid, actionNote };
 }
 
 export function openFurniture(
