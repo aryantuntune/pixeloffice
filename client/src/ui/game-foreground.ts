@@ -113,7 +113,7 @@ export function mountOfficeForeground(
  * Only wrap at the two ends of the combined interaction. */
 function wrapTab(modal: HTMLDialogElement, event: KeyboardEvent) {
   const controls = Array.from(modal.querySelectorAll<HTMLElement>(
-    "button:enabled, input:enabled, select:enabled, a[href], [tabindex='0']",
+    "button:enabled, input:enabled, textarea:enabled, select:enabled, a[href], [tabindex='0']",
   ))
     .filter(el => el.tabIndex >= 0 && !el.closest("[hidden], [inert]") && el.getClientRects().length &&
       getComputedStyle(el).visibility === "visible");

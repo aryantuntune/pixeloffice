@@ -30,6 +30,7 @@ import { PoolReplay, samePoolSeats } from "../pool-replay";
 import { poolKeyboard } from "./pool-keyboard";
 import { revealFocusedControl } from "./control-visibility";
 import { mountOfficeForeground } from "./game-foreground";
+import { mountGameInvitation } from "./game-invitation";
 import type { HudCallbacks } from "./hud";
 import { isBoardGame, mountBoardView, type BoardView } from "./board-games";
 import { mountWeaveView, type WeaveView } from "./window-weave";
@@ -76,6 +77,7 @@ export function mountGameOverlay(
 ): GameOverlayHandle {
   const foreground = mountOfficeForeground(parent, callbacks.gameForeground, closeAndLeave);
   const dialog = foreground.panel;
+  const invitation = mountGameInvitation(dialog, store, callbacks.placedGames === true);
 
   let shown = false;
   let destroyed = false;
@@ -84,6 +86,7 @@ export function mountGameOverlay(
     if (shown || destroyed || !dialog.isConnected) return;
     shown = true;
     foreground.show();
+    invitation.fit();
     // The initial snapshot was applied while the dialog was still closed.
     poolView?.requestPaint();
   }
@@ -93,9 +96,17 @@ export function mountGameOverlay(
   let pongView: PongView | null = null;
   let boardView: BoardView | WeaveView | null = null;
   const boardTurns = new Map<string, number>();
+  function present(game: ActiveGame, generation: number, accepted: boolean) {
+    if (destroyed || generation !== renderGeneration) return;
+    if (accepted) invitation.update(game);
+    if (generation === renderGeneration) show();
+  }
+
   function closeAndLeave() {
     if (destroyed || !activeGameId) return;
     const id = activeGameId, view = boardView, pool = poolView;
+    invitation.suspend();
+    if (destroyed || activeGameId !== id || boardView !== view || poolView !== pool) return;
     pool?.beginLeave();
     if (view && !view.beginLeave()) return;
     // A focus listener may have changed the active table while disabling its
@@ -145,10 +156,9 @@ export function mountGameOverlay(
         disposeBoardView();
         if (!poolView) {
           dialog.innerHTML = "";
-          poolView = mountPoolView(dialog, store, callbacks, () => closeAndLeave());
+          poolView = mountPoolView(dialog, store, callbacks, closeAndLeave, invitation.suspend);
         }
-        poolView.update(game);
-        if (generation === renderGeneration) show();
+        present(game, generation, poolView.update(game));
         return;
       }
       disposePoolView();
@@ -161,8 +171,7 @@ export function mountGameOverlay(
           dialog.innerHTML = "";
           pongView = mountPongView(dialog, store, callbacks, () => closeAndLeave());
         }
-        pongView.update(game);
-        if (generation === renderGeneration) show();
+        present(game, generation, pongView.update(game));
         return;
       }
       disposePongView();
@@ -175,8 +184,8 @@ export function mountGameOverlay(
         dialog.replaceChildren();
         if (destroyed || generation !== renderGeneration || activeGameId !== game.id) return;
         view = boardView = game.type === "window-weave"
-          ? mountWeaveView(dialog, store, callbacks, game.id, closeAndLeave)
-          : mountBoardView(dialog, store, callbacks, game.id, game.type, closeAndLeave);
+          ? mountWeaveView(dialog, store, callbacks, game.id, closeAndLeave, invitation.resume)
+          : mountBoardView(dialog, store, callbacks, game.id, game.type, closeAndLeave, invitation.resume);
         if (shown && hadBoardFocus)
           dialog.querySelector<HTMLButtonElement>(".game-leave-btn")?.focus({ preventScroll: true });
       }
@@ -185,13 +194,13 @@ export function mountGameOverlay(
       const owned = () => !destroyed && generation === renderGeneration &&
         boardView === view && activeGameId === game.id;
       if (!owned()) return;
-      view.update(game);
-      if (owned()) show();
+      present(game, generation, view.update(game));
     },
     destroy() {
       if (destroyed) return;
       destroyed = true;
       renderGeneration++;
+      invitation.destroy();
       disposeBoardView();
       disposePoolView();
       disposePongView();
@@ -206,7 +215,7 @@ export function mountGameOverlay(
 
 interface PongView {
   /** Apply a fresh ActiveGame snapshot (called on every render). */
-  update(game: ActiveGame): void;
+  update(game: ActiveGame): boolean;
   /** Tear down the loop + listeners + DOM. */
   destroy(): void;
 }
@@ -352,6 +361,8 @@ function mountPongView(
 
   return {
     update(game: ActiveGame) {
+      if (currentGame?.id === game.id && currentGame.turnId !== undefined && game.turnId !== undefined &&
+          game.turnId < currentGame.turnId) return false;
       keys.update(game, store.get().selfId);
       currentGame = game;
       snapAt = performance.now();
@@ -413,6 +424,7 @@ function mountPongView(
           content.appendChild(banner);
         }
       }
+      return true;
     },
     destroy() {
       if (rafId !== null) {
@@ -448,7 +460,7 @@ interface PoolView {
   beginLeave(): void;
   requestPaint(): void;
   /** Apply a fresh ActiveGame snapshot (called on every render). */
-  update(game: ActiveGame): void;
+  update(game: ActiveGame): boolean;
   /** Retire pending work and listeners. */
   destroy(): void;
 }
@@ -482,7 +494,8 @@ function mountPoolView(
   dialog: HTMLElement,
   store: Store,
   callbacks: HudCallbacks,
-  leave: () => void
+  leave: () => void,
+  beforeSolo: () => void,
 ): PoolView {
   const modal = dialog.closest("dialog")!;
   // --- DOM shell ----------------------------------------------------------
@@ -985,7 +998,7 @@ function mountPoolView(
       div.className = `game-player-badge ${isSelf ? "self" : ""}`;
       const name = document.createElement("span");
       name.className = "pool-pname";
-      name.textContent = p ? (p.sessionId === POOL_AI_SESSION_ID ? "🤖 " + p.name : p.name) : "Waiting…";
+      name.textContent = p?.name ?? "Waiting…";
       div.appendChild(name);
       if (grp) {
         const chip = document.createElement("span");
@@ -1032,7 +1045,7 @@ function mountPoolView(
     } else if (s.animating || replay.active) {
       message = "Balls rolling…";
     } else if (s.currentTurn === POOL_AI_SESSION_ID) {
-      message = "🤖 Pool Bot is thinking…";
+      message = "Pool Bot is thinking…";
     } else if (hand) {
       if (problem === "ball") message = "Move clear of the other balls.";
       else if (problem === "pocket") message = "Move away from the pocket.";
@@ -1099,13 +1112,19 @@ function mountPoolView(
 
     const aiBtn = document.createElement("button");
     aiBtn.className = "pool-choose-btn primary";
-    aiBtn.innerHTML = "🤖<span>Play vs Bot</span>";
+    aiBtn.innerHTML = "<span>Play vs Bot</span>";
     const { id, turnId } = game;
-    aiBtn.addEventListener("click", () => callbacks.onJoinGame?.(id, "ai", turnId));
+    aiBtn.addEventListener("click", () => {
+      if (!aiBtn.isConnected || leaving || game?.id !== id || game.turnId !== turnId ||
+          game.status !== "waiting" || !callbacks.onJoinGame) return;
+      beforeSolo();
+      if (aiBtn.isConnected && !leaving && game?.id === id && game.turnId === turnId)
+        callbacks.onJoinGame(id, "ai", turnId);
+    });
 
     const friendBtn = document.createElement("button");
     friendBtn.className = "pool-choose-btn";
-    friendBtn.innerHTML = "👥<span>Play with a friend</span>";
+    friendBtn.innerHTML = "<span>Play with a friend</span>";
     friendBtn.title = "Wait for a second player to walk up and join";
     friendBtn.disabled = true; // already in this (default) mode; just keep waiting
 
@@ -1198,11 +1217,11 @@ function mountPoolView(
   }
 
   function update(next: ActiveGame) {
-    if (next === game) return;
-    if (game && samePoolSeats(game, next) && game.turnId === next.turnId && (leaving || submitted !== undefined)) return;
+    if (next === game) return false;
+    if (game && samePoolSeats(game, next) && game.turnId === next.turnId && (leaving || submitted !== undefined)) return false;
     const wasPlaying = replay.active;
     const result = replay.receive(game, next, !document.hidden && !reducedMotion());
-    if (result === "ignore") return;
+    if (result === "ignore") return false;
     clearSubmission();
     leaving = false;
     const replace = !game || !samePoolSeats(game, next) || game.turnId !== next.turnId || wasPlaying;
@@ -1225,6 +1244,7 @@ function mountPoolView(
     const cueChanged = origin?.x !== controls?.origin?.x || origin?.y !== controls?.origin?.y ||
       previous?.ballInHand !== s?.ballInHand || previous?.animating !== s?.animating;
     if (replace || replay.active || moved || clearAim || cueChanged) requestPaint();
+    return true;
   }
 
   return {

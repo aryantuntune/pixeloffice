@@ -524,6 +524,7 @@ async function boot(
       if (!welcome.confirmsMeetingSeats) localStore.setMeetingSeat(meetingId, false);
     },
     gameForeground: calls.gameForeground,
+    placedGames: welcome.placedGames === true,
     onStationAction: action => {
       if (ownsHud() && game === localGame && !inputLocks.locked) localGame.queueStationAction(action);
     },

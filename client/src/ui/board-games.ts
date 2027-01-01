@@ -9,7 +9,7 @@ type Picture = { cells: string[]; turn: string };
 export interface BoardView {
   id: string;
   type: BoardType;
-  update(game: ActiveGame): void;
+  update(game: ActiveGame): boolean;
   beginLeave(): boolean;
   destroy(): void;
 }
@@ -38,6 +38,7 @@ function readable(mark: string): string {
  * handlers read the last accepted server snapshot, not their creation turn. */
 export function mountBoardView(
   dialog: HTMLElement, store: Store, callbacks: HudCallbacks, id: string, type: BoardType, leave: () => void,
+  onLeaveRetry: () => void,
 ): BoardView {
   const modal = dialog.closest("dialog")!;
   const ttt = type === "tic-tac-toe";
@@ -375,13 +376,13 @@ export function mountBoardView(
   return {
     id, type,
     update(next) {
-      if (destroyed || next.id !== id || next.type !== type) return;
-      if (game?.turnId !== undefined && (next.turnId === undefined || next.turnId < game.turnId)) return;
+      if (destroyed || next.id !== id || next.type !== type) return false;
+      if (game?.turnId !== undefined && (next.turnId === undefined || next.turnId < game.turnId)) return false;
       const data = picture(next, type);
       const snapshot = JSON.stringify([next.status, next.player1?.sessionId, next.player2?.sessionId,
         next.winnerSessionId, next.score1, next.score2, data]);
       // The same opaque server token cannot express two different boards.
-      if (game?.turnId !== undefined && next.turnId === game.turnId && snapshot !== snapshotKey) return;
+      if (game?.turnId !== undefined && next.turnId === game.turnId && snapshot !== snapshotKey) return false;
       // Legacy servers may omit a token; the actual board/turn/seat snapshot
       // then serves as a local double-submit fence.
       const key = next.turnId === undefined ? snapshot : String(next.turnId);
@@ -392,6 +393,7 @@ export function mountBoardView(
       game = { ...next, player1: next.player1 && { ...next.player1 }, player2: next.player2 && { ...next.player2 } };
       current = data;
       refresh();
+      return leaving !== "pending";
     },
     beginLeave() {
       if (destroyed || leaving === "pending") return false;
@@ -404,6 +406,7 @@ export function mountBoardView(
         // Explicit retry only. The server still checks current table ownership.
         leaving = "retry";
         refresh();
+        if (!destroyed) onLeaveRetry();
       }, BOARD_RETRY_MS);
       return true;
     },
