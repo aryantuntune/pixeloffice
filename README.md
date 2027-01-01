@@ -11,16 +11,36 @@ break. The true product is **presence + meetings + social interaction + team
 awareness** — the map is just the visualization layer. There is no keystroke logging,
 mouse tracking, screenshot capture, or productivity scoring, ever.
 
-![The office](docs/screenshots/office.png)
+## Design snapshots
+
+Each link shows a separately reviewed change. The dates and revisions identify
+the merge into `nabh/improvements` for that part of the office.
+
+- 29 Dec 2026 · [Homepage sample of the starter office, #426 (`7ff6740c`)](https://github.com/aryantuntune/pixeloffice/pull/426)
+- 31 Dec 2026 · [Compact office plan for eight desks, #511 (`8a8083bb`)](https://github.com/aryantuntune/pixeloffice/pull/511)
+- 31 Dec 2026 · [My desk and its display controls, #510 (`33a4418d`)](https://github.com/aryantuntune/pixeloffice/pull/510)
+- 1 Jan 2027 · [Window Weave for two players, #528 (`8c304b8f`)](https://github.com/aryantuntune/pixeloffice/pull/528)
+- 1 Jan 2027 · [Map Studio floor links and arrival points, #534 (`59f83411`)](https://github.com/aryantuntune/pixeloffice/pull/534)
+- 1 Jan 2027 · [Map Studio furniture selection during a search, #535 (`411a555c`)](https://github.com/aryantuntune/pixeloffice/pull/535)
+
+<details>
+<summary>Historical screenshots of the June 2026 prototype</summary>
+
+These four images show the early office at the
+[6 June 2026 revision `fb5c6b4` (UTC)](https://github.com/aryantuntune/pixeloffice/commit/fb5c6b4c12727556808037420c68b9b40e80f6c0).
+
+![Prototype office with teammates at their desks](docs/screenshots/office.png)
 
 <p align="center">
-  <img src="docs/screenshots/coffee-break.png" width="49%" alt="A coffee break in the Coffee Area" />
-  <img src="docs/screenshots/meeting.png" width="49%" alt="A meeting starting — pulsing Join button, never auto-teleport" />
+  <img src="docs/screenshots/coffee-break.png" width="49%" alt="Prototype coffee break in the Coffee Area" />
+  <img src="docs/screenshots/meeting.png" width="49%" alt="Prototype meeting invitation with a pulsing Join button" />
 </p>
 
 <p align="center">
-  <img src="docs/screenshots/login.png" width="60%" alt="Login screen" />
+  <img src="docs/screenshots/login.png" width="60%" alt="Prototype login screen" />
 </p>
+
+</details>
 
 > **Building on PixelOffice?** Engineers and AI agents should start with
 > [AGENTS.md](AGENTS.md) — the constitution, architecture, module map, wire protocol,
