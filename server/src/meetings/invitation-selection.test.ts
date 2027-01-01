@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { buildDefaultBuilding, type MeetingInfo } from "@pixeloffice/shared";
 import { EventService } from "../events/event.service";
+import { CompositeCalendarAdapter } from "../integrations/calendar/composite-calendar.adapter";
 import { MockCalendarAdapter } from "../integrations/calendar/mock-calendar.adapter";
 import { OfficeMeetingRooms } from "../maps/meeting-rooms";
 import { PresenceService } from "../presence/presence.service";
@@ -26,6 +27,39 @@ function copy(userId: string): MeetingInfo {
 }
 
 describe("office invitation selection", () => {
+  it("accepts positive legacy calendar reads while keeping them personal and independent", () => {
+    const personal = copy("A");
+    const office = new MockCalendarAdapter();
+    const calendar = new CompositeCalendarAdapter({
+      getCurrentMeeting: () => personal, getUpcomingMeetings: () => [personal],
+    }, office, rooms);
+    const view = { ...personal, roomName: "" };
+    delete view.roomFloorId;
+    expect(calendar.readCurrentMeeting("A", now)).toMatchObject({ meeting: view, personalBusy: true });
+    expect(calendar.getUpcomingMeetings("A", now - 1)).toEqual([view]);
+    const invite = office.createMeeting({
+      ...room, title: "Local", startTime: now, durationMinutes: 1, participantIds: ["A", "organizer"],
+    }, now);
+    expect(calendar.readCurrentMeeting("A", now)).toMatchObject({
+      meeting: { ...invite, participantIds: ["A"] }, personalBusy: true,
+    });
+    expect(calendar.getCurrentMeeting("A", now)?.meetLink).toBeUndefined();
+    expect(calendar.getCurrentMeeting("B", now)).toBeNull();
+  });
+
+  it("keeps a failed or disconnected snapshot out of both views even with cached details", () => {
+    for (const freshness of ["unconnected", "unknown"] as const) {
+      const personal = copy("A");
+      const calendar = new CompositeCalendarAdapter({
+        getCurrentMeeting: () => personal, getUpcomingMeetings: () => [personal],
+        readCurrentMeeting: () => ({ freshness, meeting: personal }),
+        readUpcomingMeetings: () => ({ freshness, meetings: [personal] }),
+      }, new MockCalendarAdapter(), rooms);
+      expect(calendar.getCurrentMeeting("A", now)).toBeNull();
+      expect(calendar.getUpcomingMeetings("A", now - 1)).toEqual([]);
+    }
+  });
+
   it.each([
     ["selected", ["A"], ["A", "organizer"]],
     ["selected", ["a"], ["a", "organizer"]],

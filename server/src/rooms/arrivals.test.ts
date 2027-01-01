@@ -264,6 +264,39 @@ describe("office admission, crossings and explicit seating", () => {
     },
   );
 
+  it("projects only the invited reader and rechecks the room even without a connected calendar", async () => {
+    activate(plan);
+    const userId = "selected";
+    vi.spyOn(container.auth, "authenticate").mockResolvedValueOnce({
+      userId, name: "Selected", department: "Design", avatarId: "ruby",
+    });
+    const now = Date.now();
+    const destination = { roomName: "Cabin NW", roomFloorId: middle.id };
+    const invite = container.mockCalendar.createMeeting({
+      ...destination, title: "Local planning", startTime: now, durationMinutes: 1,
+      participantIds: [userId, "organizer"], audience: { kind: "office-selected", count: 2 },
+    }, now);
+    try {
+      const { client, welcome, send, snap } = await join();
+      const view = { ...invite, participantIds: [userId] };
+      expect(welcome.meeting).toEqual(view);
+      expect(container.calendar.getUpcomingMeetings(userId, now - 1)).toContainEqual(view);
+      expect(container.mockCalendar.getCurrentMeeting(userId, now)?.participantIds).toEqual([userId, "organizer"]);
+      const initial = { ...snap };
+      const changed = structuredClone(plan);
+      changed.floors[1].anchors[destination.roomName] = [];
+      activate(changed);
+      room["handleJoinMeeting"](client, { ...destination, meetingId: invite.id });
+      expect(snap).toEqual(initial);
+      expect(send).not.toHaveBeenCalledWith(S2C.MEETING_SEAT, expect.anything());
+      expect(send).toHaveBeenCalledWith(S2C.MEETING_STARTED, {
+        meeting: { ...view, roomName: "", roomFloorId: undefined },
+      });
+    } finally {
+      container.mockCalendar.expire(invite.endTime);
+    }
+  });
+
   it("seats only the selected identity when a personal invitation is visible to both", async () => {
     activate(plan);
     const local = new MockCalendarAdapter();
@@ -485,7 +518,7 @@ describe("office admission, crossings and explicit seating", () => {
   it("keeps the original home floor, rechecks a claimed seat and ignores a stale Leave", async () => {
     activate(plan);
     const current = meeting("Cabin NW");
-    vi.spyOn(container.calendar, "getCurrentMeeting").mockReturnValue(current);
+    vi.spyOn(container.mockCalendar, "getCurrentMeeting").mockReturnValue(current);
     const { client, snap, send } = await join();
     const original = { x: snap.x, y: snap.y };
     room["handleJoinMeeting"](client, { meetingId: current.id });
@@ -512,7 +545,7 @@ describe("office admission, crossings and explicit seating", () => {
     }
     activate(plan);
     let current: MeetingInfo = { ...meeting(roomName), roomFloorId: middle.id };
-    vi.spyOn(container.calendar, "getCurrentMeeting").mockImplementation(() => current);
+    vi.spyOn(container.mockCalendar, "getCurrentMeeting").mockImplementation(() => current);
     const { client, snap, send } = await join();
     const original = { ...snap };
     const meetingId = current.id;
@@ -564,7 +597,7 @@ describe("office admission, crossings and explicit seating", () => {
     const first = { ...meeting("Cabin NW"), roomFloorId: middle.id };
     const later = { ...first, roomName: "Meeting Room A", roomFloorId: main.id };
     let current: MeetingInfo | null = first;
-    vi.spyOn(container.calendar, "getCurrentMeeting").mockImplementation(() => current);
+    vi.spyOn(container.mockCalendar, "getCurrentMeeting").mockImplementation(() => current);
     const { client, snap, send } = await join();
     const initial = { ...snap };
     const legacy = { meetingId: first.id };
@@ -592,8 +625,8 @@ describe("office admission, crossings and explicit seating", () => {
 
   it("retires A on a direct A to B calendar transition and ignores delayed Leave(A)", async () => {
     const a = meeting("Cabin NW");
-    const b = { ...meeting("Meeting Room A"), id: "next", startTime: a.endTime, endTime: a.endTime + 60_000 };
-    vi.spyOn(container.calendar, "getCurrentMeeting").mockImplementation((_user, now) =>
+    const b = { ...meeting("Meeting Room A"), roomFloorId: main.id, id: "next", startTime: a.endTime, endTime: a.endTime + 60_000 };
+    vi.spyOn(container.mockCalendar, "getCurrentMeeting").mockImplementation((_user, now) =>
       now < b.startTime ? a : b,
     );
     const { client, snap, send } = await join();
@@ -614,7 +647,7 @@ describe("office admission, crossings and explicit seating", () => {
 
   it("releases a meeting seat even if the former home floor has gone", async () => {
     const current = meeting("Cabin NW");
-    vi.spyOn(container.calendar, "getCurrentMeeting").mockReturnValue(current);
+    vi.spyOn(container.mockCalendar, "getCurrentMeeting").mockReturnValue(current);
     const { client, snap, send } = await join();
     room["handleJoinMeeting"](client, { meetingId: current.id });
     activate({ ...plan, floors: [lobby, middle], entryFloorId: lobby.id });
@@ -631,7 +664,7 @@ describe("office admission, crossings and explicit seating", () => {
     ["Cabin NW", "floor-2"], ["Cabin NW", "removed"], ["Coffee Area", "floor-2"],
   ])("never seats an invitation for %s on the wrong floor or in another kind of area (%s)", async (name, roomFloorId) => {
     const current = { ...meeting(name), roomFloorId };
-    vi.spyOn(container.calendar, "getCurrentMeeting").mockReturnValue(current);
+    vi.spyOn(container.mockCalendar, "getCurrentMeeting").mockReturnValue(current);
     const { client, snap, send } = await join();
     const before = { ...snap };
     room["handleJoinMeeting"](client, { meetingId: current.id });
@@ -642,7 +675,7 @@ describe("office admission, crossings and explicit seating", () => {
 
   it.each(["Meeting Room A", "removed room"])("does not join an unavailable meeting in %s", async name => {
     const current = meeting(name);
-    vi.spyOn(container.calendar, "getCurrentMeeting").mockReturnValue(current);
+    vi.spyOn(container.mockCalendar, "getCurrentMeeting").mockReturnValue(current);
     const { client, snap, send } = await join();
     const mark = vi.spyOn(container.presence, "markMeetingJoined");
     main.anchors["Meeting Room A"].forEach((p, i) => occupy(main, p, "chair" + i));
@@ -714,7 +747,7 @@ describe("office admission, crossings and explicit seating", () => {
     expect(member.snap.source).toBe("EVENT");
     if (mode === "focus") room["handleSetStatus"](member.client, { state: "FOCUS" });
     if (mode === "calendar") {
-      vi.spyOn(container.calendar, "getCurrentMeeting").mockReturnValue({
+      vi.spyOn(container.mockCalendar, "getCurrentMeeting").mockReturnValue({
         ...meeting("Cabin NW"), participantIds: [member.snap.userId],
       });
       container.presence.tick(Date.now());

@@ -638,6 +638,38 @@ describe("GoogleCalendarAdapter — create Google Meet-backed events", () => {
     expect(tokens.get(USER)?.refreshToken).toBe(step === "lookup" || step === "insert" ? undefined : "replacement");
   });
 
+  it.each(["start", "end"])("does not bind a confirmed insert with an invalid %s to the local occurrence", async field => {
+    const insert = vi.fn();
+    const google = adapter(async (url, init) => {
+      if (url.includes("/token")) return resp({ ok: true, status: 200, body: { access_token: "AT", expires_in: 3600 } });
+      if (init?.method !== "POST") return resp(eventsBody([]));
+      insert();
+      return resp({ ok: true, status: 200, body: {
+        ...JSON.parse(init.body!), id: "event", status: "confirmed", [field]: { dateTime: "invalid" },
+        hangoutLink: "https://meet.example.invalid/incorrect",
+      } });
+    }, connectedStore());
+    await google.refreshUser(USER);
+    const office = new MockCalendarAdapter();
+    const rooms = new OfficeMeetingRooms(buildDefaultBuilding);
+    const scheduler = new OfficeMeetingScheduler({
+      users: new InMemoryUserRepository(), office, rooms, online: () => [], calendar: () => google,
+      resourceEmails: () => undefined, reportFallback: vi.fn(),
+    });
+    const receipt = await scheduler.schedule({
+      title: "Review", roomName: "Cabin NW", roomFloorId: "floor-1",
+      recipientMode: "selected", participantIds: ["selected"],
+    }, { sub: USER }, NOW);
+    const local = office.getCurrentMeeting("selected", NOW)!;
+    expect(insert).toHaveBeenCalledOnce();
+    expect(receipt).toEqual({ meeting: local, source: "mock", calendar: { status: "unconfirmed" } });
+    expect(office.activeMeetings(NOW)).toEqual([local]);
+    expect(google.getCurrentMeeting(USER, NOW)).toBeNull();
+    expect(google.linkedOccurrence(local, USER, NOW)).toBeUndefined();
+    expect(new CompositeCalendarAdapter(google, office, rooms).getCurrentMeeting("selected", NOW)?.meetLink)
+      .toBeUndefined();
+  });
+
   it("does not synthesize a provider ID or attach a link to an unconfirmed response", async () => {
     const calls = vi.fn();
     const google = adapter(async (url, init) => {

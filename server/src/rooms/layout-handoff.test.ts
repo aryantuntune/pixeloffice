@@ -440,7 +440,7 @@ describe("publication with real office rooms", () => {
     const other = await join(second, "other");
     const event = container.events.createEvent("COFFEE_BREAK", "Test", 1, Date.now());
     const invited = meeting();
-    vi.spyOn(container.calendar, "getCurrentMeeting").mockReturnValue(invited);
+    vi.spyOn(container.mockCalendar, "getCurrentMeeting").mockReturnValue(invited);
     const pending = socket(room, "in-flight");
     const entered = signal(), done = signal();
     vi.spyOn(container.users, "save").mockImplementationOnce(async user => {
@@ -557,7 +557,7 @@ describe("publication with real office rooms", () => {
   it("keeps the actual reserved cabin after a walk and a same-ID calendar edit", async () => {
     const room = create();
     const current = meeting();
-    const schedule = vi.spyOn(container.calendar, "getCurrentMeeting").mockReturnValue(current);
+    const schedule = vi.spyOn(container.mockCalendar, "getCurrentMeeting").mockReturnValue(current);
     const { client, snap, send } = await join(room, "traveler");
     const home = { floorId: snap.floorId, x: snap.x, y: snap.y };
     room["handleJoinMeeting"](client, { meetingId: current.id });

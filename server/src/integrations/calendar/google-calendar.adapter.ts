@@ -436,13 +436,17 @@ export class GoogleCalendarAdapter implements CalendarAdapter {
         ev.attendees?.some(a => a.self && a.responseStatus === "declined")) {
       throw new Error("Calendar creation was not confirmed");
     }
-    const startTime = ev.start?.dateTime ? Date.parse(ev.start.dateTime) : input.startTime;
-    const endTime = ev.end?.dateTime ? Date.parse(ev.end.dateTime) : input.endTime;
+    // An omitted bound can describe the original request in a personal
+    // receipt. A malformed supplied bound cannot confirm that occurrence.
+    const startTime = ev.start?.dateTime === undefined ? input.startTime : Date.parse(ev.start.dateTime);
+    const endTime = ev.end?.dateTime === undefined ? input.endTime : Date.parse(ev.end.dateTime);
+    if (!Number.isFinite(startTime) || !Number.isFinite(endTime) || endTime <= startTime) {
+      throw new Error("Calendar creation returned invalid times");
+    }
     const meeting: MeetingInfo = {
       id: ev.id,
       title: this.includeTitles ? (ev.summary ?? input.title) : "Busy",
-      startTime: Number.isFinite(startTime) ? startTime : input.startTime,
-      endTime: Number.isFinite(endTime) ? endTime : input.endTime,
+      startTime, endTime,
       participantIds: [input.organizerUserId],
       audience: { kind: "personal-calendar" },
       roomName: "",

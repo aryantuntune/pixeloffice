@@ -33,9 +33,12 @@ export class CompositeCalendarAdapter implements CalendarAdapter {
       ? readCurrentCalendar(this.personal, userId, nowMs)
       : { meeting: null, freshness: "unconnected" };
     const freshness = availability(office.freshness, personal.freshness);
+    // Legacy adapters can supply a positive result without a complete-snapshot
+    // status. Only providers exposing that status require a fresh snapshot.
+    const usable = !this.personal?.readCurrentMeeting || personal.freshness === "fresh";
     const selected = selectInvitation({
       rooms: this.rooms, userId, nowMs, local: office.meeting,
-      imported: personal.freshness === "fresh" ? personal.meeting : null,
+      imported: usable ? personal.meeting : null,
     });
     if (selected) {
       if (selected.source === "local" && office.meeting) {
@@ -77,7 +80,7 @@ export class CompositeCalendarAdapter implements CalendarAdapter {
       if (linked?.personalId) linkedIds.add(linked.personalId);
       meetings.push(selected.meeting);
     }
-    if (personal.freshness === "fresh") {
+    if (!this.personal?.readUpcomingMeetings || personal.freshness === "fresh") {
       for (const imported of personal.meetings) {
         if (imported.startTime <= nowMs || linkedIds.has(imported.id)) continue;
         const selected = selectInvitation({ rooms: this.rooms, userId, nowMs: imported.startTime, local: null, imported });

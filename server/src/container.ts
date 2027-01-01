@@ -132,9 +132,7 @@ const googleTokenStore: GoogleTokenStore = {
   },
 };
 
-const calendar: CalendarAdapter = googleCalendar
-  ? new CompositeCalendarAdapter(googleCalendar, mockCalendar, meetingRooms)
-  : mockCalendar;
+const calendar: CalendarAdapter = new CompositeCalendarAdapter(googleCalendar, mockCalendar, meetingRooms);
 const tableGames: TableGames = new OfficeTableGames();
 const events: EventService = new EventService((name, kind) => {
   const building = container.layouts.active.building;
