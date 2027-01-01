@@ -120,6 +120,56 @@ export async function checkFurnitureReflow(page) {
   return "Same Quantity, search and Change item controls through reflow; native Tab both ways, no placement";
 }
 
+// The last tile can stay focused a full screen away after a grid reflow.
+export async function checkCatalogScroll(page) {
+  const dialog = page.locator(".ms-catalog");
+  const shelf = dialog.locator(".ms-shelf");
+  const last = shelf.getByRole("button", { name: "Arcade cabinet", exact: true });
+  const quantity = dialog.getByLabel("Quantity");
+  const key = name => page.keyboard.press(name);
+  const settle = () => page.evaluate(() => new Promise(done =>
+    requestAnimationFrame(() => requestAnimationFrame(() => done()))));
+  async function resize(target, width, height) {
+    await page.setViewportSize({ width, height });
+    await settle();
+    const visible = await target.evaluate(el => {
+      const rect = el.getBoundingClientRect();
+      const style = getComputedStyle(el);
+      const ring = parseFloat(style.outlineWidth) + parseFloat(style.outlineOffset);
+      const fits = port => {
+        const top = port.getBoundingClientRect().top + port.clientTop;
+        return rect.top - ring >= top - 0.5 && rect.bottom + ring <= top + port.clientHeight + 0.5;
+      };
+      const inner = el.closest(".ms-shelf, .ms-placement-fields");
+      return document.activeElement === el && el.matches(":focus-visible") &&
+        style.outlineStyle !== "none" && ring > 0 && fits(el.closest("dialog")) &&
+        (!inner || getComputedStyle(inner).overflowY === "visible" || fits(inner)) &&
+        el.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2)) &&
+        document.scrollingElement.scrollTop === 0;
+    });
+    assert.ok(visible, "Clipped catalog control at " + width + " × " + height);
+  }
+
+  await key("End");
+  await resize(last, 390, 844);
+  await shelf.evaluate(el => { el.scrollTop = 0; });
+  await page.evaluate(() => window.dispatchEvent(new Event("resize")));
+  await settle();
+  assert.equal(await shelf.evaluate(el => el.scrollTop), 0);
+  await resize(last, 740, 360);
+  await resize(last, 1280, 720);
+  await key("Home");
+  await key("Tab");
+  await key("ArrowUp");
+  await resize(quantity, 740, 360);
+  await resize(quantity, 320, 240);
+  await resize(quantity, 1280, 720);
+  assert.equal(await quantity.inputValue(), "2");
+  assert.equal(await dialog.locator(".ms-sample strong").textContent(), "Chair");
+  assert.equal(await page.evaluate(() => window.result()), 0);
+  return "End and Quantity retain their full rings, manual scrolling stays put and no placement runs";
+}
+
 export async function checkFurnitureLayers(page) {
   const select = page.getByRole("combobox", { name: "Find an object" });
   const layer = page.locator(".ms-layers button");
