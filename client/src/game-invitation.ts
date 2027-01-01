@@ -1,30 +1,10 @@
 import {
-  gameStation, playableStation, POOL_AI_SESSION_ID, type ActiveGame, type Area, type GameStation, type GameType,
+  gameStation, playableStation, type Area, type GameStation,
 } from "@pixeloffice/shared";
+import type { WaitingSeat } from "./game-seats";
 import { floorInteractions } from "./interactions";
 import { MapPlaces, type PlaceView } from "./map-places";
 import { GAME_NAMES } from "./station-actions";
-
-export interface WaitingSeat {
-  readonly id: string;
-  readonly type: GameType;
-  readonly turnId: number;
-  readonly selfId: string;
-  readonly seat: "player1" | "player2";
-}
-
-/** Only a current, confirmed lone human seat can offer a partner invitation. */
-export function waitingSeat(game: ActiveGame, selfId: string): WaitingSeat | undefined {
-  const { id, type, turnId, player1, player2 } = game;
-  if (game.status !== "waiting" || game.vsAi || !selfId || selfId === POOL_AI_SESSION_ID ||
-      typeof turnId !== "number" || !Number.isSafeInteger(turnId) || turnId < 1) return;
-  if (player1?.sessionId === selfId && player2 === null) return { id, type, turnId, selfId, seat: "player1" };
-  if (player2?.sessionId === selfId && player1 === null) return { id, type, turnId, selfId, seat: "player2" };
-}
-
-export function sameWait(a: WaitingSeat, b: WaitingSeat): boolean {
-  return a.id === b.id && a.type === b.type && a.turnId === b.turnId && a.selfId === b.selfId && a.seat === b.seat;
-}
 
 function overlaps(area: Area, table: GameStation) {
   return table.x < area.x + area.w && table.x + table.w > area.x &&

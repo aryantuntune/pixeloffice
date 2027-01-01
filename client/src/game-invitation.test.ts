@@ -2,7 +2,8 @@ import { describe, expect, it } from "vitest";
 import {
   buildDefaultBuilding, deriveCollision, gameStation, WINDOW_WEAVE_TABLE, type ActiveGame, type GameType,
 } from "@pixeloffice/shared";
-import { invitationText, sameWait, waitingSeat } from "./game-invitation";
+import { invitationText } from "./game-invitation";
+import { sameWait, waitingSeat } from "./game-seats";
 
 const self = { sessionId: "me", name: "Sam", avatarId: "ruby" };
 const peer = { sessionId: "peer", name: "Lee", avatarId: "ruby" };

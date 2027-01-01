@@ -9,6 +9,7 @@ type Picture = { cells: string[]; turn: string };
 export interface BoardView {
   id: string;
   type: BoardType;
+  readonly leavePending: boolean;
   update(game: ActiveGame): boolean;
   beginLeave(): boolean;
   destroy(): void;
@@ -393,8 +394,9 @@ export function mountBoardView(
       game = { ...next, player1: next.player1 && { ...next.player1 }, player2: next.player2 && { ...next.player2 } };
       current = data;
       refresh();
-      return leaving !== "pending";
+      return true;
     },
+    get leavePending() { return leaving === "pending"; },
     beginLeave() {
       if (destroyed || leaving === "pending") return false;
       cancelMove();

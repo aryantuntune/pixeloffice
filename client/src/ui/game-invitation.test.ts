@@ -248,7 +248,91 @@ describe("Copy invitation in the game foreground", () => {
     expect(f.button()).toBeNull();
   });
 
-  it.each(["tic-tac-toe", "window-weave"] as const)("blocks %s during Leave until retry is available", type => {
+  it("ignores a delayed Pong invitation from a different court and keeps Leave on the current court", () => {
+    const f = start("ping-pong");
+    f.render({ id: "west", turnId: 5 });
+    const button = f.button();
+    f.render();
+    expect(f.button()).toBe(button);
+    f.close().click();
+    expect(f.leave).toHaveBeenCalledWith("west");
+  });
+
+  it("rejects a conflicting waiting frame while allowing live Pong frames with the same token", () => {
+    const f = start("ping-pong");
+    const playing = { status: "playing", player2: other, turnId: 3 } as const;
+    f.render(playing);
+    f.render({ ...playing, score2: 1 });
+    f.render({ turnId: 3 });
+    expect(f.button()).toBeNull();
+    expect(f.dialog.querySelector(".p2 .game-score")?.textContent).toBe("1");
+    f.render({ turnId: 4 });
+    expect(f.button()).not.toBeNull();
+  });
+
+  it.each(["tic-tac-toe", "connect-four", "window-weave"] as const)(
+    "does not restore a stale %s wait if a partner joined during Leave", type => {
+      vi.useFakeTimers();
+      const f = start(type);
+      f.close().click();
+      const state: ActiveGame["state"] = type === "window-weave"
+        ? { target: [1, 2, 3, 4, 5, 6, 7, 8, 9], panes: [3, 1, 2, 4, 5, 6, 7, 8, 9], turn: "rows" }
+        : {
+            board: type === "tic-tac-toe" ? Array(9).fill("") : Array.from({ length: 6 }, () => Array(7).fill("")),
+            turn: self.sessionId,
+          };
+      f.render({ status: "playing", player2: other, state, turnId: 3 });
+      expect(f.button()).toBeNull();
+      vi.advanceTimersByTime(BOARD_RETRY_MS);
+      expect(f.button()).toBeNull();
+      expect(f.leave).toHaveBeenCalledOnce();
+      f.render({ turnId: 4 });
+      expect(f.button()).not.toBeNull();
+    },
+  );
+
+  it.each(["tic-tac-toe", "window-weave"] as const)("keeps a renewed %s wait hidden during Leave", type => {
+    vi.useFakeTimers();
+    const f = start(type);
+    f.close().click();
+    f.render({ turnId: 3 });
+    expect(f.button()).toBeNull();
+    vi.advanceTimersByTime(BOARD_RETRY_MS);
+    expect(f.button()?.textContent).toBe("Copy invitation");
+    expect(f.leave).toHaveBeenCalledOnce();
+  });
+
+  it.each(["pool", "ping-pong"] as const)("never revives a departed %s seat on a retry timeout", type => {
+    vi.useFakeTimers();
+    const f = start(type);
+    f.close().click();
+    f.render({ status: "playing", player2: other, turnId: 3 });
+    vi.advanceTimersByTime(BOARD_RETRY_MS);
+    expect(f.button()).toBeNull();
+    f.render({ turnId: 4 });
+    f.close().click();
+    f.view.destroy();
+    vi.advanceTimersByTime(BOARD_RETRY_MS);
+    expect(f.button()).toBeNull();
+    expect(f.leave).toHaveBeenCalledTimes(2);
+  });
+
+  it("reopens Pool's solo choice only after the unconfirmed leave can be retried", () => {
+    vi.useFakeTimers();
+    const f = start();
+    const solo = () => f.dialog.querySelector<HTMLButtonElement>(".pool-choose-btn.primary")!;
+    f.close().click();
+    solo().click();
+    expect(f.join).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(BOARD_RETRY_MS);
+    expect(f.leave).toHaveBeenCalledOnce();
+    expect(f.join).not.toHaveBeenCalled();
+    solo().click();
+    expect(f.join).toHaveBeenCalledWith(f.waiting.id, "ai", f.waiting.turnId);
+    expect(f.button()).toBeNull();
+  });
+
+  it.each(["pool", "ping-pong", "tic-tac-toe", "window-weave"] as const)("blocks %s during Leave until retry is available", type => {
     vi.useFakeTimers();
     const f = start(type);
     f.leave.mockImplementation(() => expect(f.button()).toBeNull());
@@ -256,7 +340,9 @@ describe("Copy invitation in the game foreground", () => {
     expect(f.leave).toHaveBeenCalledOnce();
     f.render();
     expect(f.button()).toBeNull();
-    vi.advanceTimersByTime(BOARD_RETRY_MS);
+    vi.advanceTimersByTime(BOARD_RETRY_MS - 1);
+    expect(f.button()).toBeNull();
+    vi.advanceTimersByTime(1);
     expect(f.button()?.textContent).toBe("Copy invitation");
     expect(f.leave).toHaveBeenCalledOnce();
   });

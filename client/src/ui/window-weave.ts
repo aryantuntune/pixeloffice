@@ -9,6 +9,7 @@ import "./window-weave.css";
 export interface WeaveView {
   id: string;
   type: "window-weave";
+  readonly leavePending: boolean;
   update(game: ActiveGame): boolean;
   beginLeave(): boolean;
   destroy(): void;
@@ -201,8 +202,9 @@ export function mountWeaveView(
         current.paint(next.picture.panes);
       }
       refresh();
-      return !!next && pending !== "leave";
+      return !!next;
     },
+    get leavePending() { return pending === "leave"; },
     beginLeave() {
       return !destroyed && pending !== "leave" && begin("leave");
     },

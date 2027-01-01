@@ -1,6 +1,8 @@
 import type { ActiveGame } from "@pixeloffice/shared";
 import { ClipboardCopy } from "../clipboard-copy";
-import { invitationText, sameWait, waitingSeat, type WaitingSeat } from "../game-invitation";
+import { invitationText } from "../game-invitation";
+import { sameWait, waitingSeat, type WaitingSeat } from "../game-seats";
+import { BOARD_RETRY_MS } from "./board-games";
 import { revealFocusedControl } from "./control-visibility";
 import { showManualCopy } from "./manual-copy";
 import type { Store, UiState } from "./state";
@@ -12,6 +14,7 @@ export function mountGameInvitation(panel: HTMLElement, store: Store, placedGame
   const modal = panel.closest("dialog")!;
   let wait: WaitingSeat | undefined;
   let suspended = false;
+  let retry: number | undefined;
   let destroyed = false;
   let current: ReturnType<typeof createRow> | undefined;
 
@@ -123,28 +126,45 @@ export function mountGameInvitation(panel: HTMLElement, store: Store, placedGame
     current.fit();
   }
   const unsubscribe = store.subscribe(refresh);
+  function cancelRetry() {
+    if (retry !== undefined) window.clearTimeout(retry);
+    retry = undefined;
+  }
+
+  function resume() {
+    if (!suspended || destroyed) return;
+    suspended = false;
+    refresh();
+  }
+
   return {
-    update(game: ActiveGame) {
+    update(game: ActiveGame, leavePending = false) {
       const next = waitingSeat(game, store.get().selfId);
       if (!wait && !next) return;
       if (wait && next && sameWait(wait, next)) return;
+      cancelRetry();
       wait = next;
-      suspended = false;
+      suspended = leavePending;
       refresh();
     },
-    suspend() {
+    suspend(onRetry?: () => void) {
       if (!wait) return;
       suspended = true;
+      cancelRetry();
+      // Pool and Pong have no board leave timer. Restore only the still
+      // confirmed wait after a lost reply, without resending the request.
+      if (onRetry) retry = window.setTimeout(() => {
+        retry = undefined;
+        onRetry();
+        resume();
+      }, BOARD_RETRY_MS);
       retire();
     },
-    resume() {
-      if (!suspended) return;
-      suspended = false;
-      refresh();
-    },
+    resume,
     fit() { current?.fit(); },
     destroy() {
       destroyed = true;
+      cancelRetry();
       unsubscribe();
       retire();
     },

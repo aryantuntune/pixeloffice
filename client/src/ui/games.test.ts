@@ -1289,7 +1289,8 @@ describe("Pong court presentation", () => {
     overlay.render({ ...game, status: "gameover", winnerSessionId: "bob" });
     expect(dialog.dataset.pong).toBe("gameover");
     expect(dialog.querySelector(".game-over-title")).toBeTruthy();
-    overlay.render({ ...game, status: "waiting", state: null, player2: null });
+    // A partner leaving starts a new waiting generation even after a result.
+    overlay.render({ ...game, status: "waiting", state: null, player2: null, turnId: 5 });
     expect(dialog.dataset.pong).toBe("waiting");
     expect(dialog.querySelector(".p2")!.textContent).not.toContain("You");
     expect(dialog.querySelector(".pong-canvas")).toBeNull();

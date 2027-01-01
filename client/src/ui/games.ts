@@ -23,6 +23,7 @@ import {
   PONG_PADDLE_2_FACE,
 } from "@pixeloffice/shared";
 import type { Store } from "./state";
+import { GameSeatOrder } from "../game-seats";
 import { PongControls } from "../pong-controls";
 import { PongPaddles } from "../pong-paddles";
 import { PoolControls } from "../pool-controls";
@@ -95,17 +96,17 @@ export function mountGameOverlay(
   let poolView: PoolView | null = null;
   let pongView: PongView | null = null;
   let boardView: BoardView | WeaveView | null = null;
-  const boardTurns = new Map<string, number>();
+  const order = new GameSeatOrder();
   function present(game: ActiveGame, generation: number, accepted: boolean) {
     if (destroyed || generation !== renderGeneration) return;
-    if (accepted) invitation.update(game);
+    if (accepted) invitation.update(game, boardView?.leavePending);
     if (generation === renderGeneration) show();
   }
 
   function closeAndLeave() {
     if (destroyed || !activeGameId) return;
     const id = activeGameId, view = boardView, pool = poolView;
-    invitation.suspend();
+    invitation.suspend(view ? undefined : () => pool?.retryLeave());
     if (destroyed || activeGameId !== id || boardView !== view || poolView !== pool) return;
     pool?.beginLeave();
     if (view && !view.beginLeave()) return;
@@ -136,17 +137,7 @@ export function mountGameOverlay(
 
   return {
     render(game: ActiveGame) {
-      if (destroyed) return;
-      // Pool tokens advance across stations within a room. A late update
-      // from an old table must not redirect Leave or replace the current rack.
-      if (game.type === "pool" && poolView?.turnId !== undefined &&
-          game.turnId !== undefined && game.turnId < poolView.turnId) return;
-      if ((isBoardGame(game.type) || game.type === "window-weave") && game.turnId !== undefined) {
-        const previous = boardTurns.get(game.id);
-        if (previous !== undefined && (game.turnId < previous ||
-            (activeGameId !== game.id && game.turnId === previous))) return;
-        boardTurns.set(game.id, game.turnId);
-      }
+      if (destroyed || !order.accept(game, store.get().selfId)) return;
       const generation = ++renderGeneration;
       activeGameId = game.id;
 
@@ -361,8 +352,6 @@ function mountPongView(
 
   return {
     update(game: ActiveGame) {
-      if (currentGame?.id === game.id && currentGame.turnId !== undefined && game.turnId !== undefined &&
-          game.turnId < currentGame.turnId) return false;
       keys.update(game, store.get().selfId);
       currentGame = game;
       snapAt = performance.now();
@@ -456,8 +445,8 @@ function mountPongView(
 // ===========================================================================
 
 interface PoolView {
-  readonly turnId: number | undefined;
   beginLeave(): void;
+  retryLeave(): void;
   requestPaint(): void;
   /** Apply a fresh ActiveGame snapshot (called on every render). */
   update(game: ActiveGame): boolean;
@@ -1250,7 +1239,7 @@ function mountPoolView(
   return {
     update,
     requestPaint,
-    get turnId() { return game?.turnId; },
+    retryLeave() { leaving = false; },
     beginLeave() {
       leaving = true;
       clearSubmission();
