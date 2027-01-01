@@ -187,6 +187,12 @@ Everything below is **built and working today** in the zero-config dev experienc
   Games never move your avatar or check you in for attendance.
   See [table location and access rules](docs/office-interactions.md) before
   changing the layout.
+- **Window Weave** is an untimed puzzle for two people. Place a 2 × 1 table
+  from **Games** in the furniture library and leave a clear approach. Once
+  it is part of the active office, each player can press **E** nearby to
+  take a seat. Take turns sliding rows and columns or passing. Match all
+  nine numbered panes to finish together. Both players choose **New puzzle**
+  for another round. The starter layout stays as it is.
 - **Ball in hand** — after a scratch, drag the white ball onto a clear spot.
   If the ball is still on the table after a foul, keep its position or choose
   **Reposition**. Choose **Keep position** to return to the last legal spot
@@ -628,7 +634,7 @@ Only the new press should propose a change. The fixture discards all proposals.
 The call layout check uses inert panels. It measures the invitation scrollport
 and dock in the same frame as each size or position change, with ordinary
 motion and both reduced-motion settings. It never places or answers a call.
-The furniture checks cover all 23 shelf cards at ordinary and increased
+The furniture checks cover all 24 shelf cards at ordinary and increased
 text spacing. **Furniture layers** opens an isolated working plan on
 desktop and phone. It selects one of two identical rugs, checks a rejected
 overlap, then moves, undoes and deletes a rug. The picker and **Layers here**
@@ -636,6 +642,9 @@ must agree after each edit. A local fixture supplies one synthetic plan.
 No draft is saved or published.
 The Tic-Tac-Toe check moves focus to the last square in short landscape and tests
 all nine squares, the focus ring, Leave, scores and turn together.
+The Window Weave check reads both boards and tabs through the seven move
+and pass controls on a phone and in short landscape. It verifies nine hit
+points per control and exactly one action after Enter.
 The Pong check resizes one open game through nine viewports down to 320 × 240
 and back to desktop. It checks the full court, scores, keyboard focus and Leave
 with identical long names, and verifies resizing sends no game input.
