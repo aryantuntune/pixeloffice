@@ -264,6 +264,64 @@ describe("office admission, crossings and explicit seating", () => {
     },
   );
 
+  it("seats only the selected identity when a personal invitation is visible to both", async () => {
+    activate(plan);
+    const local = new MockCalendarAdapter();
+    const destination = { roomName: "Cabin NW", roomFloorId: middle.id };
+    const invite = local.createMeeting({
+      ...destination, title: "Office planning", startsInMinutes: 0, durationMinutes: 1,
+      participantIds: ["A", "organizer"],
+      audience: { kind: "office-selected", count: 2 },
+    }, Date.now());
+    const personal = (userId: string): MeetingInfo => ({
+      ...meeting(destination.roomName), ...destination, title: "Personal event",
+      participantIds: [userId], audience: { kind: "personal-calendar" },
+      meetLink: "https://example.invalid/meet",
+    });
+    const combined = new CompositeCalendarAdapter({
+      getCurrentMeeting: personal,
+      getUpcomingMeetings: () => [],
+      readCurrentMeeting: id => ({ meeting: personal(id), freshness: "fresh" }),
+    }, local, container.meetingRooms);
+    const prior = container.calendar.readCurrentMeeting;
+    container.calendar.readCurrentMeeting = combined.readCurrentMeeting.bind(combined);
+    const auth = vi.spyOn(container.auth, "authenticate");
+    const connect = (userId: string) => {
+      auth.mockResolvedValueOnce({ userId, name: userId, department: "Design", avatarId: "ruby" });
+      return join("session-" + userId);
+    };
+    try {
+      const a = await connect("A");
+      const b = await connect("B");
+      const selected = a.welcome.meeting!;
+      const imported = b.welcome.meeting!;
+      expect(selected).toEqual({ ...invite, id: expect.any(String), participantIds: ["A"] });
+      expect(imported).toMatchObject({ participantIds: ["B"], roomName: "", title: "Personal event" });
+      expect(imported).not.toHaveProperty("roomFloorId");
+      expect(imported.id).not.toBe(selected.id);
+      const home = { floorId: b.snap.floorId, x: b.snap.x, y: b.snap.y };
+      container.presence.tick(Date.now());
+      for (const { client, send } of [a, b]) {
+        expect(container.presence.getPresence(client.sessionId)?.state).toBe(PresenceState.IN_MEETING);
+        expect(send).not.toHaveBeenCalledWith(S2C.MEETING_SEAT, expect.anything());
+        expect(send).not.toHaveBeenCalledWith(S2C.FLOOR_CHANGED, expect.anything());
+      }
+
+      const click = { ...destination, meetingId: selected.id };
+      room["handleJoinMeeting"](b.client, click);
+      room["handleJoinMeeting"](b.client, { ...click, meetingId: imported.id });
+      expect(b.snap).toMatchObject(home);
+      expect(b.send).not.toHaveBeenCalledWith(S2C.MEETING_SEAT, expect.anything());
+      room["handleJoinMeeting"](a.client, click);
+      expect(a.snap.floorId).toBe(middle.id);
+      expect(a.send).toHaveBeenCalledWith(S2C.MEETING_SEAT, { meetingId: selected.id, joined: true });
+      expect(room["meetingSlots"].spaceFor(b.client.sessionId)).toBeUndefined();
+    } finally {
+      if (prior) container.calendar.readCurrentMeeting = prior;
+      else delete container.calendar.readCurrentMeeting;
+    }
+  });
+
   it.each([true, false])(
     "confirms a local meeting end during a Google outage without moving the player (joined=%s)",
     async joined => {
