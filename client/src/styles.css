@@ -2352,6 +2352,7 @@ body.office-route #game-root canvas {
   .admin-field > input[type="text"],
   .admin-field > input[type="number"],
   .admin-date-chip,
+  .admin-zone-comparison :is(summary, input, select),
   .admin-field + .admin-submit,
   .admin-participants .admin-users-bar > .admin-refresh,
   .admin-participants-list .admin-check > input[type="checkbox"],
@@ -2476,6 +2477,32 @@ body.office-route #game-root canvas {
 .admin-date-chip:hover {
   border-color: var(--accent-2);
 }
+
+.admin-zone-comparison {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.admin-zone-comparison summary {
+  padding-block: 7px;
+  color: var(--text);
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 600;
+}
+.admin-zone-comparison .admin-field {
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  gap: 8px;
+}
+.admin-zone-comparison :is(input, select) { width: 100%; }
+.admin-zone-comparison select { text-overflow: ellipsis; }
+.admin-zone-value {
+  color: var(--text);
+  font-size: 13px;
+  line-height: 1.5;
+}
+.admin-zone-value:empty { display: none; }
 
 .admin-check {
   min-height: 36px;
