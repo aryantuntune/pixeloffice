@@ -84,3 +84,61 @@ export async function checkDirectory(page) {
   assert.deepEqual(await page.evaluate(() => window.result()), { pending: 0, completed, unexpected: 0 });
   return "Users and Meetings retain focus on retry and honor Tab. Changed recipients block scheduling before any write.";
 }
+
+// A center hit alone misses the bottom or top of a clipped focus ring.
+export async function checkAdminFields(page) {
+  const panel = page.locator(".admin-panel");
+  const close = page.locator(".admin-close");
+  const trigger = page.locator(".admin-trigger");
+  const tab = name => page.getByRole("button", { name, exact: true }).click();
+  const key = value => page.keyboard.press(value);
+  const focused = async (target, direction = "Tab") => {
+    await key(direction);
+    await expect(target).toBeFocused();
+    const visible = await target.evaluate(async el => {
+      await new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)));
+      const port = el.closest(".admin-panel");
+      const top = port.getBoundingClientRect().top + port.clientTop;
+      const box = el.getBoundingClientRect();
+      const style = getComputedStyle(el);
+      const ring = parseFloat(style.outlineWidth) + parseFloat(style.outlineOffset);
+      return document.activeElement === el && el.matches(":focus-visible") &&
+        style.outlineStyle !== "none" && ring > 0 && box.top - ring >= top - 0.25 &&
+        box.bottom + ring <= top + port.clientHeight + 0.25 &&
+        el.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2));
+    });
+    assert.ok(visible, direction + " clipped " + await target.evaluate(el => el.placeholder || el.textContent || el.type));
+  };
+
+  await trigger.click();
+  const title = panel.getByPlaceholder("Event title");
+  const duration = panel.getByRole("spinbutton");
+  const submit = panel.locator(".admin-submit");
+  await panel.getByRole("combobox").focus();
+  await focused(title);
+  await page.keyboard.type("Team check-in");
+  await focused(duration);
+  await focused(submit);
+  await focused(duration, "Shift+Tab");
+  await focused(title, "Shift+Tab");
+
+  await tab("Broadcast");
+  await panel.getByRole("textbox").focus();
+  await focused(submit);
+  await tab("Events");
+  await expect(title).toHaveValue("Team check-in");
+  await tab("Meetings");
+  await page.evaluate(() => window.replyDirectory(200));
+  const today = panel.getByRole("button", { name: "Today", exact: true });
+  const tomorrow = panel.getByRole("button", { name: "Tomorrow", exact: true });
+  await panel.getByRole("combobox", { name: "Invite" }).focus();
+  await focused(duration, "Shift+Tab");
+  await focused(tomorrow, "Shift+Tab");
+  await focused(today, "Shift+Tab");
+  await focused(tomorrow);
+  await focused(duration);
+  await close.click();
+  await expect(trigger).toBeFocused();
+  assert.deepEqual(await page.evaluate(() => window.result()), { pending: 0, completed: 1, unexpected: 0 });
+  return "Complete focus rings, retained event draft and one directory read without submitting";
+}
