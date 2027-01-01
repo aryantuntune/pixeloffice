@@ -37,7 +37,7 @@ function setup(clock?: () => number) {
     ({ roomName: "A", roomFloorId: "library" }));
   const report = vi.fn();
   const services = {
-    rooms: { choose, list: () => [] }, users: { invitationAddresses: lookup }, office, online,
+    rooms: { choose, list: () => [] }, users: { invitationAddresses: lookup }, office, online, now: clock,
     resourceEmails: () => "A=Room@example.invalid", reportFallback: report,
     calendar: vi.fn((): typeof provider | null => provider),
   };
@@ -76,12 +76,37 @@ describe("meeting audience", () => {
       return { ...input, id: "external", participantIds: [], meetLink: "https://test.invalid/meeting" };
     });
     const result = await scheduler.schedule({ ...selected, durationMinutes: 1 }, organizer, now);
-    expect(result.meeting.id).toBe("external");
+    expect(result.meeting.id).not.toBe("external");
     const local = office.getCurrentMeeting("person", time);
-    expect(local).toMatchObject({ startTime: now, endTime: time + 1, meetLink: result.meeting.meetLink });
+    expect(local).toMatchObject({ id: result.meeting.id, startTime: now, endTime: time + 1 });
+    expect(result.meeting.meetLink).toBe("https://test.invalid/meeting");
     expect(office.getCurrentMeeting("me", time)).toBe(local);
     office.expire(time + 1);
     expect(office.getCurrentMeeting("person", time)).toBeNull();
+  });
+
+  it.each(["created", "unconfirmed"])("allocates one local invitation before the provider returns (%s)", async status => {
+    const { scheduler, google, office, create } = setup();
+    let finish!: () => void;
+    const wait = new Promise<void>(resolve => { finish = resolve; });
+    google.mockImplementationOnce(async input => {
+      await wait;
+      if (status === "unconfirmed") throw Error("unknown outcome");
+      return { ...input, id: "provider-id", title: "Changed", startTime: now + 1, endTime: now + 2,
+        roomName: "Other", participantIds: ["stranger"], meetLink: "https://test.invalid/meeting" };
+    });
+    const pending = scheduler.schedule(selected, organizer, now);
+    const first = office.getCurrentMeeting("person", now)!;
+    expect(first).toMatchObject({ title: selected.title, roomName: "A", roomFloorId: "library" });
+    expect(office.getCurrentMeeting("stranger", now)).toBeNull();
+    finish();
+    const result = await pending;
+    expect(result.calendar?.status).toBe(status);
+    expect(result.meeting).toEqual(status === "created" ? { ...first, meetLink: "https://test.invalid/meeting" } : first);
+    expect(result.meeting.id).not.toBe("provider-id");
+    expect(create).toHaveBeenCalledOnce();
+    expect(google).toHaveBeenCalledOnce();
+    expect(office.getCurrentMeeting("person", now)).toBe(first);
   });
 
   it.each(["created", "unconfirmed"] as const)(
@@ -218,7 +243,7 @@ describe("meeting audience", () => {
     expect(office.getCurrentMeeting("somebody-else", now)).toBeNull();
   });
 
-  it("does not replay a write after the panel times out and the provider and office commit later", async () => {
+  it("keeps the single office invitation when the panel times out before the provider returns", async () => {
     vi.useFakeTimers();
     try {
       const { scheduler, create, office, google } = setup();
@@ -240,11 +265,13 @@ describe("meeting audience", () => {
       expect(await request).toMatchObject({ ok: false, uncertain: true });
       expect(send.mock.calls[0][1]?.signal?.aborted).toBe(true);
       expect(google).toHaveBeenCalledOnce();
-      expect(create).not.toHaveBeenCalled();
+      expect(create).toHaveBeenCalledOnce();
+      const local = office.getCurrentMeeting("person", now)!;
+      expect(local.title).toBe(draft.title);
       release();
       await vi.advanceTimersByTimeAsync(20_000);
       expect(create).toHaveBeenCalledOnce();
-      expect(office.getCurrentMeeting("person", now)?.title).toBe(draft.title);
+      expect(office.getCurrentMeeting("person", now)).toBe(local);
       expect(office.getCurrentMeeting("stranger", now)).toBeNull();
       expect(await panel.write("/api/meetings", draft)).toBeUndefined();
       expect(send).toHaveBeenCalledOnce();

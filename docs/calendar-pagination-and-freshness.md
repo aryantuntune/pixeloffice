@@ -14,7 +14,7 @@ remain distinct even when their times coincide.
 
 Connected calendars expose explicit fresh/unknown results for current and
 upcoming meetings. A failed sweep or expired freshness window keeps the
-previous complete snapshot internally but never offers its stale Join or
+previous complete snapshot internally but never offers its stale details or
 upcoming data as current. Local/mock invitations remain usable. A connected
 user with no confirmed calendar, manual status, social event or away signal
 is shown to peers as the neutral "Status unavailable" (SYSTEM source), never
@@ -63,8 +63,24 @@ is running. Even if two sources use the same event ID, room and floor, a
 delayed action for one cannot join or release the other. A confirmed local
 end releases its seat in place even if another calendar remains unavailable.
 
-The original event IDs in provider records and scheduling receipts stay
-unchanged. The office-only path keeps its existing meeting IDs. Older clients
+The scheduler creates one local meeting before attempting delivery. Its
+receipt always carries the local ID, audience, title, time and destination.
+Only a locally selected account can join this room. The provider's event ID
+remains inside the calendar adapter. A personal event, even on a shared
+mailbox, can still supply Busy and its own Meet link. The office invitation
+wins the display during an overlap. An independently applicable personal event
+can still set Busy for someone arriving during an all-hands.
+
+The adapter can associate a single confirmed event with that local meeting
+for the life of the in-memory record. It checks the organizer's observed
+grant, event ID, opaque reference, occurrence, exact times, location, floor
+and any returned calendar UID. A complete matching snapshot can supply the
+video link. An edited or missing copy, a changed grant or an incomplete read
+withdraws that link while preserving the local invitation. The organizer's
+own matching copy can be combined in the upcoming list. Other calendars
+retain their independent events. Restarting clears the association.
+
+The office-only path keeps its existing meeting IDs. Older clients
 can echo the advertised ID without knowing its format. An ID-less Leave is
 accepted only when the session has joined one distinct meeting. After
 joining a different meeting, clients must identify the seat they want to leave.
@@ -86,6 +102,10 @@ the original request deadline before a possible single 401 retry.
 The adapter coalesces overlapping sweeps, cancels them on stop, binds cached
 access tokens and complete snapshots to its observed refresh grant identity,
 and rechecks that observed identity between pages and before committing.
+Scheduling checks the grant again after address lookup and after the
+provider response. A local reconnect or disconnect cancels work for the
+superseded grant. An uncertain delivery leaves the local meeting in place
+and never triggers a second external write.
 A visibly replaced account cannot intentionally publish the earlier account's
 meetings. The existing token-store interface does not expose an atomic revision
 or compare-and-delete, so this is not a proof against store-level ABA,

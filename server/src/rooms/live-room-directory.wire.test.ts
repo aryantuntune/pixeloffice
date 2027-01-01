@@ -98,7 +98,7 @@ it("updates only the matching live display, keeping older clients and an explici
     sub, email: "fixture@example.invalid", name: "Calendar", department: "Engineering", role: "member",
   });
   let current: MeetingInfo | null = null;
-  vi.spyOn(container.calendar, "getCurrentMeeting").mockImplementation(id => id === sub ? current : null);
+  vi.spyOn(container.mockCalendar, "getCurrentMeeting").mockImplementation(id => id === sub ? current : null);
   const messages = (peer: Peer, type: string) => peer.messages.filter(m => m.kind === type).map(m => m.payload);
   const tick = () => container.presence.tick(Date.now());
   try {
@@ -107,7 +107,7 @@ it("updates only the matching live display, keeping older clients and an explici
     const legacy = await office.connect(owner.room.roomId, token);
     const other = await office.connect(owner.room.roomId, undefined, true);
     const initial: MeetingInfo = {
-      id: "occurrence", title: "Planning", roomName: "Meeting Room A", participantIds: [sub],
+      id: "occurrence", title: "Planning", roomName: "Meeting Room A", roomFloorId: "floor-2", participantIds: [sub],
       startTime: Date.now() - 1000, endTime: Date.now() + 60_000, meetLink: "https://meet.example.test/one",
     };
     current = initial;
@@ -117,7 +117,7 @@ it("updates only the matching live display, keeping older clients and an explici
       expect(messages(legacy, S2C.MEETING_STARTED)).toEqual([{ meeting: initial }]);
     });
     const { meetingDisplayId } = messages(owner, S2C.MEETING_STARTED)[0];
-    owner.room.send(C2S.JOIN_MEETING, { meetingId: initial.id, roomName: initial.roomName });
+    owner.room.send(C2S.JOIN_MEETING, { meetingId: initial.id, roomName: initial.roomName, roomFloorId: initial.roomFloorId });
     await vi.waitFor(() => expect(messages(owner, S2C.MEETING_SEAT)).toEqual([{ meetingId: initial.id, joined: true }]));
     const seat = { ...room["players"].get(owner.room.sessionId)! };
     const release = vi.spyOn(room["meetingSlots"], "releaseEverywhere");

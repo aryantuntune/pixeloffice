@@ -14,6 +14,9 @@ export type CalendarFreshness = "unconnected" | "fresh" | "unknown";
 export interface CurrentCalendar {
   readonly meeting: MeetingInfo | null;
   readonly freshness: CalendarFreshness;
+  /** A separate, fresh personal event can drive Busy while a local
+   * all-hands invitation is waiting for a newcomer to join it. */
+  readonly personalBusy?: boolean;
   /** Server-only composite evidence. An invitation belongs to one source.
    * An empty read can clear that invitation only if its own source answered. */
   readonly origin?: symbol;
@@ -24,7 +27,15 @@ export interface UpcomingCalendar {
   readonly freshness: CalendarFreshness;
 }
 
+/** Private confirmation for an already authorized local event. A copy ID
+ * belongs only to the queried calendar and is never a room credential. */
+export interface LinkedOccurrence {
+  readonly meetLink?: string;
+  readonly personalId?: string;
+}
+
 export interface CalendarAdapter {
+  linkedOccurrence?(local: MeetingInfo, userId: string, nowMs: number): LinkedOccurrence | undefined;
   /** Optional complete-snapshot status for providers that poll asynchronously.
    * Legacy/local adapters remain authoritative for their own known meetings. */
   readCurrentMeeting?(userId: string, nowMs: number): CurrentCalendar;

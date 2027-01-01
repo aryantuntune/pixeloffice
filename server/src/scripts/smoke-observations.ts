@@ -42,6 +42,29 @@ function resourceId(payload: unknown, resource: Creation): string | undefined {
   return typeof id === "string" && id.trim().length > 0 ? id : undefined;
 }
 
+/** A joined socket can precede the live roster entry used by Calendar.
+ * Use the first welcome from this room before sending the one connect. */
+export async function connectCalendarAfterWelcome(
+  sessionId: string,
+  welcomes: readonly unknown[],
+  connect: () => Promise<void>,
+  status: () => Promise<Pick<Response, "ok" | "json">>,
+): Promise<void> {
+  if (!sessionId) throw new Error("Missing room session");
+  const welcome = await waitFor("Calendar WELCOME", () => welcomes[0]);
+  if (field(field(welcome, "self"), "sessionId") !== sessionId) {
+    throw new Error("WELCOME does not match the joined session");
+  }
+  if (field(field(welcome, "integrations"), "googleCalendar") !== true) {
+    throw new Error("WELCOME does not advertise Google Calendar");
+  }
+  await connect();
+  const response = await status().catch(() => null);
+  if (!response?.ok || field(await response.json().catch(() => null), "connected") !== true) {
+    throw new Error("Calendar status did not confirm connection");
+  }
+}
+
 /** Ordinary protocol smoke runs only against a disposable office-only server.
  * A mounted Calendar status route rejects a missing session (not this exact
  * absent-route reply), without looking up grants or calling a provider. */

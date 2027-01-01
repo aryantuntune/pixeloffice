@@ -39,6 +39,23 @@ afterEach(() => {
 });
 
 describe("container grant selection and live-only presence", () => {
+  it("lets a rejected grant finish its own disconnect during a calendar sweep", async () => {
+    vi.resetModules();
+    vi.stubEnv("GOOGLE_CLIENT_ID", "test-id");
+    vi.stubEnv("GOOGLE_CLIENT_SECRET", "test-secret");
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue({
+      ok: false, status: 400, json: async () => ({ error: "invalid_grant" }),
+    }));
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const { container } = await import("../container");
+    const calendar = container.googleCalendar!;
+    await container.googleTokenStore.save("fixture", { refreshToken: "rejected" });
+    await calendar.refreshAll();
+    expect(await container.googleTokenStore.get("fixture")).toBeNull();
+    expect(calendar.calendarFreshness("fixture", Date.now())).toBe("unconnected");
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining("invalid_grant, connection removed"));
+  });
+
   it.each(["healthy", "absent", "unreachable", "throws"] as const)(
     "selects grants before the first poll and cleans up with Redis %s", async mode => {
       vi.resetModules();

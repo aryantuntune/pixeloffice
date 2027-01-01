@@ -38,12 +38,13 @@ Every nontrivial claim is sourced inline like `[1]`; see Sources at the bottom.
    **separate offline grant**; do not reuse the sign-in token.
 4. **Presence** — `GoogleCalendarAdapter.getCurrentMeeting(userId, nowMs)` returns the active
    meeting; the presence engine already maps a live meeting → `IN_MEETING` (highest live priority,
-   `server/src/presence/presence-engine.ts:51-52`). No engine change needed — the adapter just
-   stops being the mock.
+   `server/src/presence/presence-engine.ts`). The composite combines the personal calendar
+   with the local scheduler. Only the scheduler can offer an office seat. See
+   [calendar freshness and invitation identity](calendar-pagination-and-freshness.md#invitation-identity).
 5. **Join Meet** — `getCurrentMeeting`/`getUpcomingMeetings` surface a new `meetLink` on
-   `MeetingInfo` (`shared/src/types.ts:74`). The meeting-room **Join** UI renders an anchor to
+   `MeetingInfo` (`shared/src/types.ts`). The **Open Meet** action renders an anchor to
    `meetLink` with `target=_blank rel=noopener`. This satisfies the constitution's "user must click
-   Join" rule (a click = explicit human action); avatars are never teleported.
+   Join" rule (a click = explicit human action). The separate **Join** action seats an avatar.
 
 ## OAuth scopes (minimal set)
 
@@ -150,14 +151,13 @@ must degrade gracefully (integrations optional). **Never iframe Meet** (X-Frame-
    (`include_granted_scopes`, `access_type=offline`, `prompt=consent`) + a per-`userId` refresh-token
    store + token-refresh (`POST https://oauth2.googleapis.com/token`, `grant_type=refresh_token`)
    with reactive refresh on 401 `[9]`.
-4. **[S]** Env-gate the swap in `server/src/container.ts:48-49`
-   (`const calendar = googleCalConfigured ? new GoogleCalendarAdapter(...) : mockCalendar`),
-   mirroring `greytHrConfigured`.
+4. **[S]** In `server/src/container.ts`, combine Google Calendar with the office scheduler when
+   configured. The zero-config path uses the office scheduler alone.
 5. **[M]** `syncToken` incremental polling loop (per connected user) with 410→full-resync and
    429/5xx backoff.
 6. **[S]** Client "Connect Google Calendar" HUD action + connected/disconnected state
    (`client/src/ui/hud.ts`, `client/src/ui/state.ts`).
-7. **[S]** Meeting-room **Join** anchor → `meetLink` `target=_blank rel=noopener`; hide when absent.
+7. **[S]** Show **Open Meet** when `meetLink` is available. Reserve **Join** for a local room invitation.
 8. **[S]** Error UX for `admin_policy_enforced` and `invalid_grant` → "ask your admin to allowlist"
    / "reconnect Google"; office keeps working if calendar fails (Principle 4).
 9. **[S]** Optional title-privacy toggle (titles off → busy-only display).

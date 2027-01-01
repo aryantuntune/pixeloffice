@@ -191,7 +191,7 @@ export class PresenceService extends EventEmitter {
       if (!meeting || !origin) return result;
       // Two sources can reuse an ID and destination. Give each source's
       // occurrence a stable opaque ID for Join, seat allocation and Leave.
-      // Keep provider IDs intact in the calendar and scheduling receipts.
+      // Keep raw source identifiers inside the adapter.
       let key = this.originKeys.get(origin);
       if (!key) {
         key = randomBytes(32);
@@ -300,7 +300,7 @@ export class PresenceService extends EventEmitter {
       const result = resolvePresence({
         connected: true,
         manualStatus: rec.manualStatus,
-        inMeeting: applies,
+        inMeeting: applies || calendar.personalBusy === true,
         calendarUnknown: freshness === "unknown",
         inBreakEvent,
         lastActivityAt: rec.lastActivityAt,
