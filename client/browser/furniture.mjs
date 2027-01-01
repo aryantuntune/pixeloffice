@@ -130,9 +130,16 @@ export async function checkCatalogScroll(page) {
   const settle = () => page.evaluate(() => new Promise(done =>
     requestAnimationFrame(() => requestAnimationFrame(() => done()))));
   async function resize(target, width, height) {
+    const previousHeight = await dialog.evaluate(el => el.clientHeight);
     await page.setViewportSize({ width, height });
+    // WebKit can report the new viewport while the dialog still has its
+    // old height. Start the frame check after layout, independent of focus.
+    await page.waitForFunction(({ width, height, previousHeight }) =>
+      innerWidth === width && innerHeight === height &&
+      document.querySelector(".ms-catalog").clientHeight !== previousHeight,
+      { width, height, previousHeight });
     await settle();
-    const visible = await target.evaluate(el => {
+    const checks = await target.evaluate(el => {
       const rect = el.getBoundingClientRect();
       const style = getComputedStyle(el);
       const ring = parseFloat(style.outlineWidth) + parseFloat(style.outlineOffset);
@@ -141,13 +148,17 @@ export async function checkCatalogScroll(page) {
         return rect.top - ring >= top - 0.5 && rect.bottom + ring <= top + port.clientHeight + 0.5;
       };
       const inner = el.closest(".ms-shelf, .ms-placement-fields");
-      return document.activeElement === el && el.matches(":focus-visible") &&
-        style.outlineStyle !== "none" && ring > 0 && fits(el.closest("dialog")) &&
-        (!inner || getComputedStyle(inner).overflowY === "visible" || fits(inner)) &&
-        el.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2)) &&
-        document.scrollingElement.scrollTop === 0;
+      return {
+        focused: document.activeElement === el && el.matches(":focus-visible"),
+        outline: style.outlineStyle !== "none" && ring > 0,
+        dialog: fits(el.closest("dialog")),
+        pane: !inner || getComputedStyle(inner).overflowY === "visible" || fits(inner),
+        hit: el.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2)),
+        pageStill: document.scrollingElement.scrollTop === 0,
+      };
     });
-    assert.ok(visible, "Clipped catalog control at " + width + " × " + height);
+    assert.ok(Object.values(checks).every(Boolean),
+      "Catalog at " + width + " × " + height + " " + JSON.stringify(checks));
   }
 
   await key("End");

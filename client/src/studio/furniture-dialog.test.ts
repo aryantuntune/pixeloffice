@@ -328,17 +328,16 @@ describe("catalog reflow", () => {
 
   it.each(["hidden", "disabled", "inert", "nested", "detached", "closed parent"])(
     "skips the old target if it is %s at paint", mode => {
-      const { item, shelf, dialog, parent, resize, flush, disconnect } = fixture();
+      const { item, shelf, dialog, parent, resize, frames, flush, disconnect } = fixture();
       resize();
       if (mode === "hidden") item.hidden = true;
       if (mode === "disabled") item.disabled = true;
       if (mode === "inert") shelf.setAttribute("inert", "");
       if (mode === "nested") {
-        const nested = document.createElement("dialog");
-        shelf.append(nested);
-        nested.showModal();
-        nested.append(item);
-        item.focus();
+        // Change the owner without a focusin that would cancel the frame.
+        shelf.setAttribute("role", "dialog");
+        expect(document.activeElement).toBe(item);
+        expect(frames.size).toBe(1);
       }
       if (mode === "detached") dialog.remove();
       if (mode === "closed parent") parent.open = false;
@@ -378,11 +377,19 @@ describe("catalog reflow", () => {
   });
 
   it("adds no resize owner to an ordinary form or a failed catalog open", () => {
-    const { parent, dialog, observe, actions } = fixture();
+    const { parent, dialog, viewport, observe, actions } = fixture();
+    const removeWindow = vi.spyOn(window, "removeEventListener");
+    const removeViewport = vi.spyOn(viewport, "removeEventListener");
     closePanel(dialog);
+    expect(removeWindow).toHaveBeenCalledWith("resize", expect.any(Function));
+    expect(removeViewport).toHaveBeenCalledWith("resize", expect.any(Function));
+    const addWindow = vi.spyOn(window, "addEventListener");
+    const addViewport = vi.spyOn(viewport, "addEventListener");
     openPlacementDialog(parent, { title: "Other", floor, origin, fields: [], update() {} }, actions);
     vi.spyOn(HTMLDialogElement.prototype, "showModal").mockImplementationOnce(() => { throw Error("rejected"); });
     expect(() => openFurniture(parent, plan, floor, origin, actions)).toThrow("rejected");
     expect(observe).toHaveBeenCalledTimes(3);
+    expect(addWindow.mock.calls.map(([type]) => type)).not.toContain("resize");
+    expect(addViewport.mock.calls.map(([type]) => type)).not.toContain("resize");
   });
 });
