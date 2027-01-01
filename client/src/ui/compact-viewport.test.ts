@@ -1160,7 +1160,7 @@ describe("compact viewport session ownership",()=>{
     }finally{handle.destroy();settings.destroy();style.remove()}
   });
 
-  it.each(["desktop","compact"])("passes only fresh walks from the focused, closed %s toolbar",layout=>{
+  it.each(["desktop","compact"])("passes fresh walks and plain station presses from the closed %s toolbar",layout=>{
     hud.classList.toggle("compact-office",layout==="compact");
     const settings=mountSettings(hud,{onZoom:vi.fn(),onReducedMotion:vi.fn(),onHideNpcs:vi.fn(),
       onShowTour:vi.fn(),onLocationSync:vi.fn(),onLocationRequest:vi.fn()});
@@ -1173,7 +1173,7 @@ describe("compact viewport session ownership",()=>{
     const releases:string[]=[];
     hud.addEventListener("keyup",event=>releases.push(event.key));
     const keyCodes:Record<string,number>={ArrowLeft:37,ArrowUp:38,ArrowRight:39,ArrowDown:40,
-      a:65,d:68,s:83,w:87,W:87,Enter:13," ":32,Escape:27};
+      a:65,d:68,s:83,w:87,W:87,e:69,Enter:13," ":32,Escape:27};
     const press=(el:HTMLElement,key:string,options:KeyboardEventInit={})=>
       el.dispatchEvent(new KeyboardEvent("keydown",{key,keyCode:keyCodes[key],bubbles:true,...options}));
     try {
@@ -1183,17 +1183,22 @@ describe("compact viewport session ownership",()=>{
       // The eye is the only visible control. A held key must first be released.
       expect(hud.classList.contains("hud-hidden")).toBe(true);
       press(gear,"ArrowRight");
+      press(gear,"e");
       press(eye,"ArrowLeft",{repeat:true});
+      press(eye,"e",{repeat:true});
       press(eye,"a",{ctrlKey:true});
       press(eye,"ArrowLeft",{altKey:true});
       press(eye,"a",{metaKey:true});
       expect(keys).toEqual([]);
       press(eye,"ArrowLeft"); press(eye,"a"); press(eye," "); press(eye,"Enter");
-      expect(keys).toEqual(["ArrowLeft","a"]);
+      press(eye,"e");
+      expect(keys).toEqual(["ArrowLeft","a","e"]);
+      keys.pop();
       eye.click();
       press(eye,"ArrowRight");
       gear.focus();
       gear.click();
+      press(gear,"e"); press(slider,"e");
       press(gear,"ArrowDown"); press(slider,"ArrowLeft"); press(slider,"w");
       checkbox.focus();
       press(checkbox," "); press(checkbox,"ArrowUp");
@@ -1205,6 +1210,7 @@ describe("compact viewport session ownership",()=>{
       expect(keys.pop()).toBe("Escape");
       expect(document.activeElement).toBe(gear);
       press(gear,"w",{repeat:true});
+      press(gear,"e",{repeat:true});
       expect(keys).toEqual(["ArrowLeft","a","ArrowRight"]);
       press(gear,"W"); press(gear," ");
       expect(keys).toEqual(["ArrowLeft","a","ArrowRight","W"]);
@@ -1213,12 +1219,29 @@ describe("compact viewport session ownership",()=>{
         keys.length=0;
         press(control===eye?gear:eye,"w");
         press(control,"Enter"); press(control," "); press(control,"Tab");
-        press(control,"e",{keyCode:69}); press(control,"1",{keyCode:49});
+        press(control,"1",{keyCode:49});
+        press(control===eye?gear:eye,"e");
+        for (const modifier of ["ctrlKey","metaKey","altKey","shiftKey","repeat","isComposing"]) {
+          press(control,"e",{[modifier]:true});
+        }
         hud.setAttribute("inert","");
         press(control,"ArrowLeft");
+        press(control,"e");
         hud.removeAttribute("inert");
         control.focus();
+        const hidden = vi.fn(()=>false);
+        control.checkVisibility = hidden;
+        press(control,"e");
+        expect(hidden).toHaveBeenCalledWith({checkOpacity:true,checkVisibilityCSS:true});
+        hidden.mockReturnValue(true);
+        control.disabled=true;
+        press(control,"e");
+        control.disabled=false;
+        control.focus();
         expect(keys).toEqual([]);
+        press(control,"e");
+        expect(keys).toEqual(["e"]);
+        keys.length=0;
         // Phaser looks up keyCode even on a non-Latin keyboard layout.
         press(control,"ц",{code:"KeyW",keyCode:87});
         press(control,"ф",{code:"KeyA",keyCode:65});
@@ -1234,6 +1257,12 @@ describe("compact viewport session ownership",()=>{
         press(control,"ц",{keyCode:87,isComposing:true});
         expect(keys).toEqual(["ц","ф","ы","в","ArrowUp","ArrowDown","ArrowLeft","ArrowRight"]);
       }
+      const replacement = gear.cloneNode(true) as HTMLButtonElement;
+      gear.replaceWith(replacement);
+      replacement.focus();
+      keys.length=0;
+      press(replacement,"e");
+      expect(keys).toEqual([]);
     } finally {settings.destroy()}
   });
 

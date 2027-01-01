@@ -16,6 +16,7 @@ export const WALK_KEYS = { up: 87, left: 65, down: 83, right: 68 } as const; // 
 export const WALK_KEY_CODES: ReadonlySet<number> = new Set([
   ...Object.values(ARROW_KEYS), ...Object.values(WALK_KEYS),
 ]);
+export const INTERACT_KEY_CODE = 69; // E
 
 // --- Timing -----------------------------------------------------------------
 
