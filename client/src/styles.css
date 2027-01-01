@@ -2345,6 +2345,18 @@ body.office-route #game-root canvas {
   min-width: 0;
 }
 
+/* Native Tab can leave 10px of a field outside the panel. Reserve space
+   for that edge and its 4px focus ring, tapering on very short panels.
+   Only Create event and Send broadcast directly follow a field. */
+.admin-panel:has(> .admin-form :where(
+  .admin-field > input[type="text"],
+  .admin-field > input[type="number"],
+  .admin-date-chip,
+  .admin-field + .admin-submit
+):focus-visible) {
+  scroll-padding-block: clamp(0px, 100% - 32px, 16px);
+}
+
 .admin-form,
 .admin-form fieldset {
   padding: 0;
