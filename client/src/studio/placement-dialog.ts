@@ -18,7 +18,12 @@ interface Configuration {
   origin: TilePos;
   fields: HTMLElement[];
   update(): void;
-  catalog?(choose: () => void, refresh: () => void): { panel: HTMLElement; shelf: HTMLElement; browse: HTMLButtonElement };
+  catalog?(choose: () => void, refresh: () => void): {
+    panel: HTMLElement;
+    shelf: HTMLElement;
+    browse: HTMLButtonElement;
+    actionNote: HTMLElement;
+  };
   resize?(box: Box): void;
   place?(): Placement;
   edit?(): PlacementEdit;
@@ -60,6 +65,8 @@ export function openPlacementDialog(
   if (catalog) {
     dialog.classList.add("ms-catalog");
     dialog.dataset.step = "browse";
+    form.insertBefore(catalog.actionNote, submit);
+    submit.setAttribute("aria-describedby", catalog.actionNote.id);
     // A held Enter follows focus into the next step. Stop its native click
     // or implicit submit before the new target handles it, in either direction.
     dialog.addEventListener("keydown", e => {

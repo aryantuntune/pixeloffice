@@ -104,6 +104,17 @@ export async function checkFurnitureReflow(page) {
   assert.equal(await quantity.inputValue(), "2");
 
   await page.keyboard.type(" lamp");
+  await page.setViewportSize({ width: 740, height: 360 });
+  await key("Tab");
+  await key("Tab");
+  await focused(button("Desk lamp"));
+  // A retained selection can occupy the height needed by this last card.
+  // Keep the whole card and its focus ring visible with a wrapping message.
+  const checks = await button("Desk lamp").evaluate(catalogFocus);
+  assert.ok(Object.values(checks).every(Boolean), JSON.stringify(checks));
+  await key("Shift+Tab");
+  await key("Shift+Tab");
+  await focused(search);
   await page.setViewportSize({ width: 390, height: 844 });
   await key("Enter");
   await retain(change, "options", [[841, 720], [1280, 720]]);
@@ -118,6 +129,27 @@ export async function checkFurnitureReflow(page) {
   assert.ok(!await change.isVisible());
   assert.equal(await page.evaluate(() => window.result()), 0);
   return "Same Quantity, search and Change item controls through reflow; native Tab both ways, no placement";
+}
+
+function catalogFocus(el) {
+  const rect = el.getBoundingClientRect();
+  const style = getComputedStyle(el);
+  const ring = parseFloat(style.outlineWidth) + parseFloat(style.outlineOffset);
+  const fits = port => {
+    const bounds = port.getBoundingClientRect();
+    const top = bounds.top + port.clientTop, left = bounds.left + port.clientLeft;
+    return rect.top - ring >= top - 0.5 && rect.bottom + ring <= top + port.clientHeight + 0.5 &&
+      rect.left - ring >= left - 0.5 && rect.right + ring <= left + port.clientWidth + 0.5;
+  };
+  const inner = el.closest(".ms-shelf, .ms-placement-fields");
+  return {
+    focused: document.activeElement === el && el.matches(":focus-visible"),
+    outline: style.outlineStyle !== "none" && ring > 0,
+    dialog: fits(el.closest("dialog")),
+    pane: !inner || getComputedStyle(inner).overflowY === "visible" || fits(inner),
+    hit: el.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2)),
+    pageStill: document.scrollingElement.scrollTop === 0,
+  };
 }
 
 // The last tile can stay focused a full screen away after a grid reflow.
@@ -139,24 +171,7 @@ export async function checkCatalogScroll(page) {
       document.querySelector(".ms-catalog").clientHeight !== previousHeight,
       { width, height, previousHeight });
     await settle();
-    const checks = await target.evaluate(el => {
-      const rect = el.getBoundingClientRect();
-      const style = getComputedStyle(el);
-      const ring = parseFloat(style.outlineWidth) + parseFloat(style.outlineOffset);
-      const fits = port => {
-        const top = port.getBoundingClientRect().top + port.clientTop;
-        return rect.top - ring >= top - 0.5 && rect.bottom + ring <= top + port.clientHeight + 0.5;
-      };
-      const inner = el.closest(".ms-shelf, .ms-placement-fields");
-      return {
-        focused: document.activeElement === el && el.matches(":focus-visible"),
-        outline: style.outlineStyle !== "none" && ring > 0,
-        dialog: fits(el.closest("dialog")),
-        pane: !inner || getComputedStyle(inner).overflowY === "visible" || fits(inner),
-        hit: el.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2)),
-        pageStill: document.scrollingElement.scrollTop === 0,
-      };
-    });
+    const checks = await target.evaluate(catalogFocus);
     assert.ok(Object.values(checks).every(Boolean),
       "Catalog at " + width + " × " + height + " " + JSON.stringify(checks));
   }
