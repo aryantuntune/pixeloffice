@@ -10,7 +10,7 @@ import { DEFAULT_EVENT_MINUTES, DEFAULT_MEETING_MINUTES } from "../scheduling-re
 import { meetingConfirmation } from "../meeting-audience";
 import { directoryRefresh } from "./directory-refresh";
 import { createMeetingPicker } from "./meeting-picker";
-import { measureControlReveal, revealFocusedControl } from "./control-visibility";
+import { focusedControl, measureControlReveal, revealFocusedControl } from "./control-visibility";
 import { EVENT_DISPLAY } from "./event-display";
 import type { Store } from "./state";
 import { hudRows } from "./hud-rows";
@@ -367,6 +367,39 @@ export function createAdmin(parent: HTMLElement, options: AdminOptions) {
     scope.signal.addEventListener("abort", stopWatching, { once: true });
   }
 
+  // Native focus can scroll the panel before paint. Check once, then leave
+  // the user's scroll position alone. A newer input always takes priority.
+  function afterKeyboardFocus(
+    scope: AdminPanel, form: HTMLFormElement, region: HTMLElement, reveal: (target: HTMLElement) => void,
+  ) {
+    let frame: number | undefined;
+    const cancel = () => {
+      if (frame !== undefined) cancelAnimationFrame(frame);
+      frame = undefined;
+    };
+    const input = { capture: true, passive: true, signal: scope.signal };
+    region.addEventListener("focus", event => {
+      const target = event.target;
+      // A textarea can also match :focus-visible during a pointer press.
+      if (!(target instanceof HTMLElement) || !target.matches(":focus-visible") || modal.matches(":active")) return;
+      cancel();
+      const pending = requestAnimationFrame(() => {
+        if (frame !== pending) return;
+        frame = undefined;
+        if (!scope.writable || !modal.open || form.parentElement !== panel ||
+            !region.contains(target) || target.closest("form") !== form ||
+            focusedControl(modal, undefined, panel) !== target || !target.matches(":focus-visible")) return;
+        reveal(target);
+      });
+      frame = pending;
+    }, input);
+    region.addEventListener("blur", cancel, input);
+    panel.addEventListener("pointerdown", cancel, input);
+    panel.addEventListener("wheel", cancel, input);
+    panel.addEventListener("touchmove", cancel, input);
+    scope.signal.addEventListener("abort", cancel, { once: true });
+  }
+
   function buildMeetingsTab(scope: AdminPanel): HTMLElement {
     const form = document.createElement("form");
     form.className = "admin-form";
@@ -523,6 +556,19 @@ export function createAdmin(parent: HTMLElement, options: AdminOptions) {
     roomFeedback.append(roomInfo, retryRooms);
     watchRoomRetry(scope, form, retryRooms);
     const audience = createMeetingPicker(scope, options.store, manage);
+    afterKeyboardFocus(scope, form, audience.list, target => {
+      // A checkbox can be visible while the name or its area wraps past
+      // the edge. The row contains the focus ring as well as both labels.
+      const row = target.parentElement;
+      if (!target.matches('input[type="checkbox"]') || !row?.matches(".admin-check") ||
+          row.parentElement !== audience.list) return;
+      const inside = measureControlReveal(audience.list, row, 0, "scrollport");
+      const outside = measureControlReveal(panel, row);
+      if (!inside || !outside || inside.rect.height > Math.min(inside.bottom - inside.top, outside.bottom - outside.top)) return;
+      if (inside.offset) audience.list.scrollTop += inside.offset;
+      const remaining = inside.offset ? measureControlReveal(panel, row) : outside;
+      if (remaining?.offset) panel.scrollTop += remaining.offset;
+    });
 
     const submit = document.createElement("button");
     submit.type = "submit";
@@ -662,38 +708,13 @@ export function createAdmin(parent: HTMLElement, options: AdminOptions) {
     announcement = undefined;
     keepDraft = () => { announcement = msgInput.value; };
 
-    // Native Tab can reveal the caret while clipping the opposite edge of
-    // a multiline field. Check once after native scrolling has settled.
-    let frame: number | undefined;
-    const cancel = () => {
-      if (frame !== undefined) cancelAnimationFrame(frame);
-      frame = undefined;
-    };
-    msgInput.addEventListener("focus", () => {
-      // A textarea also matches :focus-visible during a pointer press.
-      if (!msgInput.matches(":focus-visible") || modal.matches(":active")) return;
-      cancel();
-      const pending = requestAnimationFrame(() => {
-        if (frame !== pending) return;
-        frame = undefined;
-        if (!scope.writable || !modal.open || !form.isConnected || form.parentElement !== panel ||
-            msgInput.form !== form || document.activeElement !== msgInput ||
-            !msgInput.matches(":focus-visible")) return;
-        const fit = measureControlReveal(panel, msgInput);
-        if (fit?.offset && fit.rect.height + 2 * fit.ring <= fit.bottom - fit.top) {
-          revealFocusedControl(modal, undefined, panel);
-        }
-      });
-      frame = pending;
+    // Native Tab can reveal the caret while clipping the opposite edge.
+    afterKeyboardFocus(scope, form, msgInput, () => {
+      const fit = measureControlReveal(panel, msgInput);
+      if (fit?.offset && fit.rect.height + 2 * fit.ring <= fit.bottom - fit.top) {
+        revealFocusedControl(modal, undefined, panel);
+      }
     });
-    // Native keyboard focus can itself scroll the panel before this frame.
-    // Cancel on the user's input, including a press outside the textarea.
-    const input = { capture: true, passive: true, signal: scope.signal };
-    panel.addEventListener("pointerdown", cancel, input);
-    panel.addEventListener("wheel", cancel, input);
-    panel.addEventListener("touchmove", cancel, input);
-    msgInput.addEventListener("blur", cancel);
-    scope.signal.addEventListener("abort", cancel, { once: true });
 
     const submit = document.createElement("button");
     submit.type = "submit";
