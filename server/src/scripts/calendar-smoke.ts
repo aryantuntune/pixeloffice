@@ -15,7 +15,7 @@
 // tightening GOOGLE_CAL_POLL_MS=3000 so a started meeting is detected fast.
 //
 // Flow:
-//   join the office as "CalTester" -> resolve sessionId
+//   join the office as "CalTester" -> wait for the matching Calendar WELCOME
 //   -> GET /api/auth/google/calendar/connect?sessionId=... following the 302
 //      chain manually (server -> stub /o/oauth2/v2/auth -> server callback
 //      -> #calendar=connected)
@@ -29,8 +29,8 @@
 // ---------------------------------------------------------------------------
 
 import { Client, type Room } from "colyseus.js";
+import { connectCalendarAfterWelcome, StepTimeout, waitFor } from "./smoke-observations";
 import {
-  C2S,
   DEFAULT_SERVER_PORT,
   PresenceState,
   ROOM_NAME,
@@ -38,6 +38,7 @@ import {
   type JoinOptions,
   type MeetingStartedPayload,
   type PresencePayload,
+  type WelcomePayload,
 } from "@pixeloffice/shared";
 
 const ENDPOINT = `ws://localhost:${DEFAULT_SERVER_PORT}`;
@@ -60,25 +61,6 @@ function fail(step: string, detail?: string): void {
   console.log(`FAIL  ${step}${detail ? ` — ${detail}` : ""}`);
 }
 
-function waitFor<T>(describe: string, poll: () => T | undefined, timeoutMs: number): Promise<T> {
-  return new Promise((resolve, reject) => {
-    const start = Date.now();
-    const tick = () => {
-      const v = poll();
-      if (v !== undefined && v !== null && v !== false) {
-        resolve(v as T);
-        return;
-      }
-      if (Date.now() - start > timeoutMs) {
-        reject(new Error(`timeout waiting for ${describe}`));
-        return;
-      }
-      setTimeout(tick, 100);
-    };
-    tick();
-  });
-}
-
 function collector<T>(room: Room, type: string): T[] {
   const bucket: T[] = [];
   room.onMessage(type, (msg: T) => bucket.push(msg));
@@ -94,14 +76,12 @@ function collector<T>(room: Room, type: string): T[] {
 async function followRedirects(
   startUrl: string,
   maxHops = 10,
-): Promise<{ chain: string[]; finalUrl: string; finalStatus: number }> {
+): Promise<{ chain: string[]; finalUrl: string }> {
   const chain: string[] = [];
   let url = startUrl;
-  let finalStatus = 0;
   for (let i = 0; i < maxHops; i++) {
     chain.push(url);
     const res = await fetch(url, { redirect: "manual" });
-    finalStatus = res.status;
     if (res.status >= 300 && res.status < 400) {
       const loc = res.headers.get("location");
       if (!loc) break;
@@ -111,77 +91,41 @@ async function followRedirects(
     }
     break;
   }
-  return { chain, finalUrl: url, finalStatus };
+  return { chain, finalUrl: url };
 }
 
-async function main(): Promise<void> {
-  const client = new Client(ENDPOINT);
-  const opts: JoinOptions = { name: "CalTester", department: "Engineering", avatarId: "emerald" };
-  const room: Room = await client.joinOrCreate(ROOM_NAME, opts);
-
-  const presences = collector<PresencePayload>(room, S2C.PRESENCE);
-  const meetings = collector<MeetingStartedPayload>(room, S2C.MEETING_STARTED);
-
-  const sessionId = room.sessionId;
-  if (sessionId) {
-    pass(`joined office as CalTester (sessionId=${sessionId})`);
-  } else {
-    fail("joined office (no sessionId)");
-    await room.leave();
-    return;
-  }
-
-  // --- Step 1: connect calendar, following the 302 chain manually ----------
-  // The connect endpoint redirects: server -> stub auth -> server callback ->
-  // #calendar=connected. The manual hop-by-hop fetch can error on the final
-  // fragment/cross-origin hop in some node fetch builds even though the connect
-  // SUCCEEDED server-side. So treat the chain as best-effort and CONFIRM success
-  // via the authoritative /status endpoint (polled in step 2) rather than failing
-  // the whole run on a harness-only fetch quirk.
-  const connectUrl = `${HTTP}/api/auth/google/calendar/connect?sessionId=${encodeURIComponent(
-    sessionId,
-  )}`;
+async function connect(sessionId: string): Promise<void> {
+  pass("Received the matching office WELCOME with Calendar enabled");
+  const connectUrl = `${HTTP}/api/auth/google/calendar/connect?sessionId=${encodeURIComponent(sessionId)}`;
+  // The last redirect can fail after the stub callback has already succeeded.
+  // The status read is authoritative. Never print the URLs or provider errors.
   try {
-    const { chain, finalUrl, finalStatus } = await followRedirects(connectUrl);
+    const { chain, finalUrl } = await followRedirects(connectUrl);
     const sawStubAuth = chain.some((u) => u.includes("/o/oauth2/v2/auth"));
     const sawCallback = chain.some((u) => u.includes("/calendar/callback") || u.includes("code="));
-    const landedConnected =
-      finalUrl.includes("calendar=connected") || finalUrl.includes("#calendar=connected");
-    if (sawStubAuth && landedConnected) {
-      pass(
-        `calendar connect 302 chain (hops=${chain.length}, sawStubAuth=${sawStubAuth}, ` +
-          `sawCallback=${sawCallback}) -> ${finalUrl}`,
-      );
-    } else {
-      // The chain itself didn't fully resolve here; the /status check (step 2) is
-      // the authoritative confirmation. Surface as informational, not a failure.
-      console.log(
-        `INFO  calendar connect 302 chain partial (finalStatus=${finalStatus} ` +
-          `finalUrl=${finalUrl}); confirming via /status next`,
-      );
+    if (sawStubAuth && sawCallback && finalUrl.includes("calendar=connected")) {
+      pass("Calendar redirect reached the connected page");
+      return;
     }
-  } catch (e) {
-    // Manual redirect-follow fetch errored (harness quirk). Do NOT fail — the
-    // /status endpoint in step 2 confirms whether the connect actually worked.
-    console.log(
-      `INFO  calendar connect 302 chain fetch errored (${(e as Error).message}); ` +
-        `confirming via /status next`,
-    );
-  }
+  } catch { /* Check the authoritative status below. */ }
+  console.log("INFO  Calendar redirect incomplete. Checking connection status.");
+}
 
-  // --- Step 2: status endpoint reports connected ---------------------------
+async function checkCalendar(room: Room): Promise<void> {
+  const welcomes = collector<WelcomePayload>(room, S2C.WELCOME);
+  const presences = collector<PresencePayload>(room, S2C.PRESENCE);
+  const meetings = collector<MeetingStartedPayload>(room, S2C.MEETING_STARTED);
+  const sessionId = room.sessionId;
   try {
-    const res = await fetch(
-      `${HTTP}/api/auth/google/calendar/status?sessionId=${encodeURIComponent(sessionId)}`,
+    await connectCalendarAfterWelcome(
+      sessionId, welcomes, () => connect(sessionId),
+      () => fetch(`${HTTP}/api/auth/google/calendar/status?sessionId=${encodeURIComponent(sessionId)}`),
     );
-    const body = (await res.json().catch(() => ({}))) as { connected?: boolean };
-    if (res.ok && body.connected === true) {
-      pass("calendar status reports connected");
-    } else {
-      fail("calendar status reports connected", `status=${res.status} body=${JSON.stringify(body)}`);
-    }
-  } catch (e) {
-    fail("calendar status reports connected", (e as Error).message);
+    pass("calendar status reports connected");
+  } catch (error) {
+    // Only the readiness helper supplies these fixed diagnostics.
+    fail("Calendar setup", error instanceof Error ? error.message : "Unavailable");
+    return;
   }
 
   // --- Step 3: MEETING_STARTED with the stub's title + meetLink ------------
@@ -198,15 +142,16 @@ async function main(): Promise<void> {
         }),
       MEETING_WAIT_MS,
     );
-    void m;
+    if (m.meeting.roomName !== "" || m.meeting.roomFloorId !== undefined || m.meeting.audience?.kind !== "personal-calendar") {
+      fail("Expected a personal calendar event without a virtual room");
+    } else pass("Personal calendar event stayed calendar-only");
     pass(`MEETING_STARTED carried title "${EXPECTED_TITLE}" and meetLink "${EXPECTED_MEET}"`);
   } catch (e) {
     // Distinguish "no meeting at all" from "meeting but missing meetLink" for
     // a useful failure message.
     const anyMeeting = meetings.find((p) => (p.meeting as { title?: string }).title === EXPECTED_TITLE);
-    const detail = anyMeeting
-      ? `meeting arrived but meetLink mismatch: ${JSON.stringify(anyMeeting.meeting)}`
-      : (e as Error).message;
+    const detail = anyMeeting ? "Meeting arrived with a different link" :
+      e instanceof StepTimeout ? e.message : "Could not read the meeting";
     fail("MEETING_STARTED (Design Sync + stub meet link)", detail);
   }
 
@@ -227,10 +172,19 @@ async function main(): Promise<void> {
     );
     pass("PRESENCE IN_MEETING / CALENDAR after calendar meeting started");
   } catch (e) {
-    fail("PRESENCE IN_MEETING / CALENDAR", (e as Error).message);
+    fail("PRESENCE IN_MEETING / CALENDAR", e instanceof StepTimeout ? e.message : "Could not read presence");
   }
+}
 
-  await room.leave();
+async function main(): Promise<void> {
+  const client = new Client(ENDPOINT);
+  const opts: JoinOptions = { name: "CalTester", department: "Engineering", avatarId: "emerald" };
+  const room: Room = await client.joinOrCreate(ROOM_NAME, opts);
+  try {
+    await checkCalendar(room);
+  } finally {
+    await room.leave();
+  }
 }
 
 const hardTimeout = setTimeout(() => {
@@ -249,8 +203,8 @@ main()
     console.log("\nALL CALENDAR SMOKE STEPS PASSED");
     process.exit(0);
   })
-  .catch((err) => {
+  .catch(() => {
     clearTimeout(hardTimeout);
-    console.log(`FAIL  unexpected error — ${(err as Error).message}`);
+    console.log("FAIL  Calendar smoke could not complete the room session");
     process.exit(1);
   });

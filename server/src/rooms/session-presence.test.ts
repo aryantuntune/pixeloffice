@@ -357,10 +357,10 @@ describe("presence belongs to a live connection", () => {
     room["handleSetStatus"](newcomer.client, { state: "AWAY" });
     const event = container.events.createEvent("TEAM_GATHERING", "Test", 1, Date.now());
     const meeting = {
-      id: "recent", roomName: "Meeting Room A", title: "Test",
+      id: "recent", roomName: "Meeting Room A", roomFloorId: "floor-2", title: "Test",
       participantIds: [identity.userId], startTime: Date.now(), endTime: Date.now() + 60_000,
     };
-    vi.spyOn(container.calendar, "getCurrentMeeting").mockReturnValue(meeting);
+    vi.spyOn(container.mockCalendar, "getCurrentMeeting").mockReturnValue(meeting);
     try {
       room.clock.tick();
       const packets = newcomer.send.mock.calls.filter(([type]) => type === S2C.WELCOME);

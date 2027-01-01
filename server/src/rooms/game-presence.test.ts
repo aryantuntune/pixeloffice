@@ -252,7 +252,7 @@ it("preserves event and calendar priority without moving people, joining meeting
   a.join();
   b.join();
   expect(a.current()).toEqual({ state: "BREAK", source: "EVENT" });
-  const meeting = vi.spyOn(container.calendar, "getCurrentMeeting").mockReturnValue({
+  const meeting = vi.spyOn(container.mockCalendar, "getCurrentMeeting").mockReturnValue({
     id: "fixture", title: "Team", roomName: "Conference", participantIds: [], startTime: now, endTime: now + 500,
   });
   presence.tick(now);

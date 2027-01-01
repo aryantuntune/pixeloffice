@@ -1,9 +1,67 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { assertOfficeOnly, createdAndObserved, StepTimeout } from "./smoke-observations";
+import { assertOfficeOnly, connectCalendarAfterWelcome, createdAndObserved, StepTimeout } from "./smoke-observations";
 import { runSmoke } from "./smoke-runner";
 
 afterEach(() => vi.useRealTimers());
 const response = (status: number, value: unknown) => Response.json(value, { status });
+
+describe("offline Calendar smoke readiness", () => {
+  const welcome = { self: { sessionId: "joined" }, integrations: { googleCalendar: true } };
+
+  it("waits for the matching welcome before connecting and checking status once", async () => {
+    vi.useFakeTimers();
+    const welcomes: unknown[] = [];
+    const connect = vi.fn(async () => {});
+    const status = vi.fn(async () => response(200, { connected: true }));
+    const pending = connectCalendarAfterWelcome("joined", welcomes, connect, status);
+    await vi.advanceTimersByTimeAsync(450);
+    expect(connect).not.toHaveBeenCalled();
+    expect(status).not.toHaveBeenCalled();
+    welcomes.push(welcome);
+    await vi.advanceTimersByTimeAsync(50);
+    await pending;
+    expect(connect).toHaveBeenCalledOnce();
+    expect(status).toHaveBeenCalledOnce();
+    expect(connect.mock.invocationCallOrder[0]).toBeLessThan(status.mock.invocationCallOrder[0]);
+  });
+
+  it("times out without starting Calendar if the room never sends WELCOME", async () => {
+    vi.useFakeTimers();
+    const connect = vi.fn();
+    const status = vi.fn();
+    const failed = expect(connectCalendarAfterWelcome("joined", [], connect, status)).rejects.toThrow("Calendar WELCOME");
+    await vi.advanceTimersByTimeAsync(7100);
+    await failed;
+    expect(connect).not.toHaveBeenCalled();
+    expect(status).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { self: { sessionId: "other" }, integrations: welcome.integrations },
+    { self: welcome.self, integrations: { googleCalendar: false } },
+    { self: welcome.self },
+    {},
+  ])("rejects a mismatched or incomplete welcome before any request", async message => {
+    const connect = vi.fn();
+    const status = vi.fn();
+    await expect(connectCalendarAfterWelcome("joined", [message], connect, status)).rejects.toThrow("WELCOME");
+    expect(connect).not.toHaveBeenCalled();
+    expect(status).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    () => response(400, { error: "private fixture" }),
+    () => response(200, { connected: false }),
+    () => new Response("private fixture"),
+  ])("stops at unconfirmed status with a fixed diagnostic and no second connect", async reply => {
+    const connect = vi.fn(async () => {});
+    const status = vi.fn(async () => reply());
+    await expect(connectCalendarAfterWelcome("joined", [welcome], connect, status))
+      .rejects.toThrow("Calendar status did not confirm connection");
+    expect(connect).toHaveBeenCalledOnce();
+    expect(status).toHaveBeenCalledOnce();
+  });
+});
 
 describe("office-only protocol smoke preflight", () => {
   it("accepts only the actual absent Calendar route response", async () => {
