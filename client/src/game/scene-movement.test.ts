@@ -335,6 +335,114 @@ describe("OfficeScene stock client output and pose lifecycle", () => {
     expect(f.moves).toEqual([[3, 2, "right", true], [4, 2, "right", true], [4, 2, "right", true]]);
   });
 
+  it("checks presentation availability both when E is pressed and when the queued action settles", () => {
+    const floor = buildDefaultBuilding().floors[2];
+    const f = fixture({ ...snapshot, floorId: floor.id, x: 37, y: 20 }, floor);
+    let available = false;
+    f.scene["cb"].canActivateStation = () => available;
+    f.scene.setFloorPending(false);
+    f.tapE();
+    available = true;
+    f.scene.update();
+    f.scene.queueInteraction(f.callbacks.onInteractPrompt.mock.lastCall![2]);
+    available = false;
+    f.scene.update();
+    expect(f.events.emit).not.toHaveBeenCalled();
+    available = true;
+    f.tapE();
+    f.scene.update();
+    expect(f.events.emit.mock.calls).toEqual([["lounge-game-interact", "lounge:ping-pong"]]);
+  });
+
+  it("coalesces E and native entry until this table answers or a deliberate retry is due", () => {
+    const floor = buildDefaultBuilding().floors[2];
+    const f = fixture({ ...snapshot, floorId: floor.id, x: 37, y: 20 }, floor);
+    const now = vi.spyOn(performance, "now").mockReturnValue(100);
+    try {
+      f.scene.setFloorPending(false);
+      const action = f.callbacks.onInteractPrompt.mock.lastCall![2];
+      f.scene.queueInteraction({ ...action });
+      f.scene.update();
+      expect(f.events.emit).not.toHaveBeenCalled();
+      f.scene.queueInteraction(action);
+      f.tapE();
+      f.scene.update();
+      f.scene.confirmStationJoin("lounge:pool");
+      f.tapE();
+      f.scene.update();
+      now.mockReturnValue(4099);
+      f.scene.queueInteraction(action);
+      f.scene.update();
+      expect(f.events.emit.mock.calls).toEqual([["lounge-game-interact", "lounge:ping-pong"]]);
+      now.mockReturnValue(4100);
+      f.scene.update();
+      expect(f.events.emit).toHaveBeenCalledOnce();
+      f.tapE();
+      f.scene.queueInteraction(action);
+      f.scene.update();
+      expect(f.events.emit).toHaveBeenCalledTimes(2);
+      f.scene.confirmStationJoin("lounge:ping-pong");
+      f.scene.queueInteraction(action);
+      f.scene.update();
+      expect(f.events.emit).toHaveBeenCalledTimes(3);
+    } finally {
+      now.mockRestore();
+    }
+  });
+
+  it.each(["lock", "floor", "correction", "removal", "shutdown"] as const)(
+    "drops a queued native board action on %s", reason => {
+      const floor = buildDefaultBuilding().floors[2];
+      const f = fixture({ ...snapshot, floorId: floor.id, x: 13, y: 12 }, floor);
+      f.scene.setFloorPending(false);
+      const action = f.callbacks.onInteractPrompt.mock.lastCall![2];
+      f.scene.queueInteraction(action);
+      if (reason === "lock") {
+        f.scene.setInputLocked(true);
+        f.scene.queueInteraction(action);
+        f.scene.setInputLocked(false);
+      }
+      if (reason === "floor") {
+        f.scene.setFloorPending(true);
+        f.scene.setFloorPending(false);
+      }
+      if (reason === "correction") f.scene.apiTeleportPlayer("self", 13, 12);
+      if (reason === "removal") f.scene.apiRemovePlayer("self");
+      if (reason === "shutdown") f.scene["dropFloor"]();
+      f.scene.update();
+      expect(f.events.emit).not.toHaveBeenCalled();
+      if (reason !== "lock") {
+        f.scene.queueInteraction(action);
+        f.scene.update();
+        expect(f.events.emit).not.toHaveBeenCalled();
+      }
+      if (reason === "shutdown" || reason === "removal") return;
+      f.scene.queueInteraction(f.callbacks.onInteractPrompt.mock.lastCall![2]);
+      f.scene.update();
+      expect(f.events.emit.mock.calls).toEqual([["whiteboard-interact", "Engineering"]]);
+    },
+  );
+
+  it("retires a game action when a step starts and offers a fresh action at the next approach", () => {
+    const floor = buildDefaultBuilding().floors[2];
+    const f = fixture({ ...snapshot, floorId: floor.id, x: 37, y: 20 }, floor);
+    f.scene.setFloorPending(false);
+    const action = f.callbacks.onInteractPrompt.mock.lastCall![2];
+    f.scene.queueInteraction(action);
+    f.scene.update();
+    f.press("down");
+    f.scene.update();
+    f.scene.queueInteraction(action);
+    f.tweens[0].finish();
+    f.release("down");
+    f.scene.queueInteraction(action);
+    f.scene.update();
+    expect(f.events.emit).toHaveBeenCalledOnce();
+    f.scene.queueInteraction(f.callbacks.onInteractPrompt.mock.lastCall![2]);
+    f.scene.update();
+    expect(f.events.emit).toHaveBeenCalledTimes(2);
+  });
+
   it("installs an exact local tween before a synchronous output correction can retire it", () => {
     const f = fixture();
     f.callbacks.onLocalMove.mockImplementationOnce((...args: Wire) => {

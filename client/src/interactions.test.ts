@@ -11,8 +11,10 @@ describe("office interaction prompts", () => {
     const show = vi.fn();
     const prompts = new InteractionPrompts(main, show);
     prompts.arrive({ x, y });
-    expect(show).toHaveBeenLastCalledWith("Press [E] to play " + name, "lounge:" + type);
-    expect(prompts.actionAt({ x, y })).toEqual({ gameId: "lounge:" + type });
+    const action = prompts.actionAt({ x, y });
+    expect(action).toEqual({ gameId: "lounge:" + type, label: "Play " + name });
+    expect(show).toHaveBeenLastCalledWith("Press [E] to play " + name, "lounge:" + type, action);
+    expect(show.mock.calls[0][2]).toBe(action);
     expect(prompts.actionAt({ x: x + 1, y })).toBeUndefined();
     prompts.clear();
     expect(prompts.actionAt({ x, y })).toBeUndefined();
@@ -25,7 +27,9 @@ describe("office interaction prompts", () => {
     const portal = main.portals[0];
     const near = { x: portal.x - 1, y: portal.y };
     prompts.arrive(board);
-    expect(prompts.actionAt(board)).toEqual({ department: "Engineering" });
+    const action = prompts.actionAt(board);
+    expect(action).toEqual({ department: "Engineering", label: "Open Engineering Whiteboard" });
+    expect(show).toHaveBeenLastCalledWith("Press [E] to open the Engineering Whiteboard", undefined, action);
     prompts.arrive(near);
     expect(show).toHaveBeenLastCalledWith(expect.stringContaining("walk in"));
     expect(prompts.actionAt(near)).toBeUndefined();
@@ -47,8 +51,9 @@ describe("office interaction prompts", () => {
     const at = { x: 37, y: 13 };
     const station = gameStation(floor.id, table)!;
     prompts.arrive(at);
-    expect(show).toHaveBeenLastCalledWith("Press [E] to play Window Weave", station.id);
-    expect(prompts.actionAt(at)).toEqual({ gameId: station.id });
+    const action = prompts.actionAt(at);
+    expect(show).toHaveBeenLastCalledWith("Press [E] to play Window Weave", station.id, action);
+    expect(action).toEqual({ gameId: station.id, label: "Play Window Weave" });
     prompts.arrive({ x: 1, y: 1 });
     expect(prompts.actionAt(at)).toBeUndefined();
     const moved = { ...table, x: 40 };
@@ -70,6 +75,6 @@ describe("office interaction prompts", () => {
     expect(lobby.actionAt({ x: 38, y: 12 })).toBeUndefined();
     const legacy = new InteractionPrompts(buildOfficeMap());
     legacy.arrive(point);
-    expect(legacy.actionAt(point)).toEqual({ gameId: "lounge:pool" });
+    expect(legacy.actionAt(point)).toEqual({ gameId: "lounge:pool", label: "Play Pool" });
   });
 });

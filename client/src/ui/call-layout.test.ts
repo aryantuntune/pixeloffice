@@ -63,6 +63,42 @@ describe("call surface lifecycle", () => {
     layout.destroy();
   });
 
+  it("retires a covered action until the call leaves a safe space, without releasing a separate pause", () => {
+    const { layout, hud, dock, inbox, tick, visual } = prepare();
+    layout.surface.classList.remove("profile-open");
+    hud.className = "compact-office";
+    Object.assign(visual, { offsetLeft: 0, offsetTop: 0, width: 740, height: 360 });
+    dock.replaceChildren();
+    inbox.appendChild(document.createElement("button"));
+    const prompt = hud.appendChild(document.createElement("div"));
+    prompt.className = "hud-interact-prompt";
+    const activate = vi.fn();
+    const hint = createStationHint("Press [E] to play Pool", { label: "Play Pool", activate, retire: vi.fn() });
+    prompt.appendChild(hint.label);
+    vi.spyOn(hud, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 740, 360));
+    vi.spyOn(prompt, "getBoundingClientRect").mockReturnValue(new DOMRect(8, 60, 724, 46));
+    const pane = vi.spyOn(inbox, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 740, 360));
+    const old = prompt.querySelector("button")!;
+    layout.schedule();
+    tick();
+    expect(prompt.querySelector("button")).toBeNull();
+    expect(prompt.querySelector(".station-paused")?.textContent).toContain("More space needed");
+    expect(hint.available).toBe(false);
+    hint.setPaused(true);
+    pane.mockReturnValue(new DOMRect(0, 130, 740, 180));
+    layout.schedule();
+    tick();
+    expect(prompt.querySelector("button")).toBeNull();
+    expect(prompt.querySelector(".station-paused")?.textContent).toBe("Interaction paused");
+    hint.setPaused(false);
+    expect(hint.available).toBe(true);
+    old.click();
+    expect(activate).not.toHaveBeenCalled();
+    prompt.querySelector("button")!.click();
+    expect(activate).toHaveBeenCalledOnce();
+    layout.destroy();
+  });
+
   it.each([
     [740, 300, 116, 56, 390, 139],
     [568, 320, 30, 75, 390, 139],

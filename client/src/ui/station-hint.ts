@@ -1,30 +1,89 @@
 import { forEachOpenBand, intersectRect, rectHeight, rectWidth, type PlayRect } from "../office-viewport";
 import { renderedRect, stationObstacles, visualRect } from "./compact-viewport";
 
-/** The same instruction sizes the prompt at rest and after a call moves it.
- * Keep that text in flow but out of the accessibility tree while paused. */
-export function createStationHint(text: string) {
+interface StationControl {
+  label: string;
+  activate(): void;
+  retire(): void;
+}
+
+// Call placement and the input lock independently own a reason to pause.
+const layoutPause = new WeakMap<HTMLElement, (blocked: boolean) => void>();
+
+function stationButton(control: StationControl) {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "station-action";
+  button.setAttribute("aria-keyshortcuts", "E");
+  const name = document.createElement("span");
+  name.textContent = control.label;
+  const key = document.createElement("kbd");
+  key.textContent = "E";
+  key.setAttribute("aria-hidden", "true");
+  button.append(name, key);
+  button.addEventListener("keydown", event => {
+    if (event.repeat && (event.key === "Enter" || event.key === " ")) event.preventDefault();
+  });
+  button.addEventListener("click", () => {
+    if (!button.isConnected || button.disabled || button.closest("[hidden], [inert]") ||
+        button.checkVisibility?.({ checkVisibilityCSS: true }) === false) return;
+    control.activate();
+  });
+  return button;
+}
+
+/** Keep the same footprint while paused. Retire the actual button so that
+ * releasing a held pointer or Space after a pause cannot activate its successor. */
+export function createStationHint(text: string, control?: StationControl) {
   const label = document.createElement("span");
   label.className = "station-hint";
   const instruction = document.createElement("span");
   instruction.className = "station-instruction";
-  instruction.textContent = text;
+  if (control) {
+    instruction.append(stationButton(control));
+    layoutPause.set(label, blocked => {
+      noSpace = blocked;
+      update();
+    });
+  } else instruction.textContent = text;
   label.append(instruction);
   const message = document.createElement("span");
   message.className = "station-paused";
-  message.textContent = "Interaction paused";
+  let paused = false, noSpace = false;
+
+  function update() {
+    const blocked = paused || noSpace;
+    if (blocked) {
+      const text = noSpace ? "Interaction paused. More space needed." : "Interaction paused";
+      if (message.textContent !== text) message.textContent = text;
+    }
+    if (blocked === !!message.parentElement) return;
+    if (blocked) {
+      if (control) {
+        control.retire();
+        const reserve = document.createElement("span");
+        reserve.className = "station-action";
+        reserve.append(...Array.from(instruction.firstElementChild!.childNodes));
+        instruction.replaceChildren(reserve);
+      }
+      instruction.setAttribute("aria-hidden", "true");
+      label.append(message);
+    } else {
+      if (control) instruction.replaceChildren(stationButton(control));
+      instruction.removeAttribute("aria-hidden");
+      message.remove();
+    }
+  }
 
   return {
     label,
-    setPaused(paused: boolean) {
-      if (paused === !!message.parentElement) return;
-      if (paused) {
-        instruction.setAttribute("aria-hidden", "true");
-        label.append(message);
-      } else {
-        instruction.removeAttribute("aria-hidden");
-        message.remove();
-      }
+    get available() {
+      return !!control && !paused && !noSpace && label.isConnected && !label.closest("[hidden], [inert]") &&
+        label.checkVisibility?.({ checkVisibilityCSS: true }) !== false;
+    },
+    setPaused(next: boolean) {
+      paused = next;
+      update();
     },
   };
 }
@@ -52,6 +111,7 @@ function place(label: HTMLElement, box: HTMLElement, original: PlayRect, bands: 
   // The pause message never participates in the fit or the camera reserve.
   const instruction = label.querySelector(".station-instruction");
   if (!instruction) return false;
+  const action = instruction.querySelector<HTMLElement>(".station-action");
   range.selectNodeContents(instruction);
   box.dataset.stationReserve = instruction.textContent ?? "";
   const left = original.left + box.clientLeft, top = original.top + box.clientTop;
@@ -67,6 +127,8 @@ function place(label: HTMLElement, box: HTMLElement, original: PlayRect, bands: 
     heights.set(width, rect.height);
     if (!inside(band, rect) || label.scrollWidth > label.clientWidth ||
         label.scrollHeight > label.clientHeight) continue;
+    if (action && (!inside(rect, action.getBoundingClientRect()) ||
+        action.scrollWidth > action.clientWidth || action.scrollHeight > action.clientHeight)) continue;
     const lines = Array.from(range.getClientRects());
     if (lines.length && lines.every(line => inside(rect, line))) return true;
   }
@@ -86,16 +148,19 @@ export function stationHintLayout(hud: HTMLElement) {
   }
   function reset() {
     clear();
+    if (owner) layoutPause.get(owner)?.(false);
     owner = null;
     signature = "";
   }
   function fit(dock: HTMLElement, inbox: HTMLElement, profileOpen: boolean) {
-    if (profileOpen || !hud.classList.contains("compact-office") || hud.classList.contains("hud-hidden") ||
-        (!dock.firstElementChild && !inbox.firstElementChild)) return reset();
+    if (profileOpen || !hud.classList.contains("compact-office") || (!dock.firstElementChild && !inbox.firstElementChild)) {
+      return reset();
+    }
     const label = hud.querySelector<HTMLElement>(".hud-interact-prompt > .station-hint");
     if (label !== owner) reset();
     const box = label?.parentElement;
     if (!label || !box) return reset();
+    if (hud.classList.contains("hud-hidden") && !layoutPause.has(label)) return reset();
     const original = renderedRect(box);
     if (!original) return reset();
     const panels = [dock, inbox].filter(el => el.firstElementChild).map(renderedRect).filter((r): r is PlayRect => !!r);
@@ -112,7 +177,9 @@ export function stationHintLayout(hud: HTMLElement) {
     if (label === owner && signature === next) return;
     owner = label;
     signature = next;
-    if (!place(label, box, original, slots(view, occupied, original))) clear();
+    const fits = place(label, box, original, slots(view, occupied, original));
+    if (!fits) clear();
+    layoutPause.get(label)?.(!fits);
   }
   return { fit, reset };
 }

@@ -22,6 +22,7 @@ const callbacks = {
   onSetStatus: vi.fn(), onJoinMeeting: vi.fn(), onLeaveMeeting: vi.fn(), onLocate: vi.fn(), onOpenProfile: vi.fn(),
   onJoinEvent: vi.fn(), onLeaveEvent: vi.fn(),
   onGameInput: vi.fn(), onLeaveGame: vi.fn(), onLocateElevator: vi.fn(),
+  onStationAction: vi.fn(),
 };
 function escape(el: HTMLElement) {
   el.focus();
@@ -1090,6 +1091,73 @@ describe("office controls", () => {
     hud.render();
     expect(prompt.dataset.stationReserve).toBeUndefined();
     expect(prompt.childNodes).toHaveLength(0);
+  });
+
+  it("keeps a focused station action through unrelated renders and retires a same-label arrival", () => {
+    const action = { label: "Play Table Tennis", gameId: "lounge:ping-pong" };
+    const text = "Press [E] to play Table Tennis";
+    store.setInteractPrompt(text, action.gameId, action);
+    hud.render();
+    const first = btn("station-action");
+    expect(first.type).toBe("button");
+    expect(hud.canActivateStation(action)).toBe(true);
+    expect(hud.canActivateStation({ ...action })).toBe(false);
+    expect(first.getAttribute("aria-keyshortcuts")).toBe("E");
+    expect(first.querySelector("kbd")?.getAttribute("aria-hidden")).toBe("true");
+    first.focus();
+    store.upsertPlayer({ ...self, sessionId: "peer", userId: "peer" });
+    hud.render();
+    expect(document.activeElement).toBe(first);
+    expect(callbacks.onStationAction).not.toHaveBeenCalled();
+    first.click();
+    expect(callbacks.onStationAction.mock.calls[0][0]).toBe(action);
+    const next = { ...action };
+    store.setInteractPrompt(text, next.gameId, next);
+    first.click(); // Even before the next render the old owner has expired.
+    hud.render();
+    expect(document.activeElement).toBe(btn("hud-status-pill"));
+    expect(btn("station-action")).not.toBe(first);
+    first.click();
+    expect(callbacks.onStationAction).toHaveBeenCalledOnce();
+    btn("station-action").click();
+    expect(callbacks.onStationAction.mock.calls[1][0]).toBe(next);
+  });
+
+  it("retires the hidden HUD's focused board button on pause, floor loss and teardown", () => {
+    const eye = parent.appendChild(document.createElement("button"));
+    eye.className = "hud-toggle-btn";
+    parent.classList.add("hud-hidden");
+    const board = { label: "Open Engineering Whiteboard", department: "Engineering" } as const;
+    store.setInteractPrompt("Press [E] to open the Engineering Whiteboard", undefined, board);
+    hud.render();
+    const first = btn("station-action");
+    first.focus();
+    hud.setStationPaused(true);
+    expect(document.activeElement).toBe(eye);
+    expect(hud.canActivateStation(board)).toBe(false);
+    expect(parent.querySelector("button.station-action")).toBeNull();
+    expect(btn("station-paused").textContent).toBe("Interaction paused");
+    hud.setStationPaused(false);
+    const next = btn("station-action");
+    expect(hud.canActivateStation(board)).toBe(true);
+    expect(next).not.toBe(first);
+    first.click();
+    parent.setAttribute("inert", "");
+    next.click();
+    parent.removeAttribute("inert");
+    next.focus();
+    store.invalidateFloor();
+    hud.render();
+    expect(document.activeElement).toBe(eye);
+    expect(store.get().stationAction).toBeUndefined();
+    next.click();
+    store.acceptFloor(office);
+    store.setInteractPrompt("Board", undefined, board);
+    hud.render();
+    const last = btn("station-action");
+    hud.destroy();
+    last.click();
+    expect(callbacks.onStationAction).not.toHaveBeenCalled();
   });
 
   it("pauses only the visible instruction, retaining the exact current measurement and placement", () => {

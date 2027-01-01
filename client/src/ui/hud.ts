@@ -9,6 +9,7 @@
 
 import { fitCompactMenu } from "./compact-viewport";
 import { createStationHint } from "./station-hint";
+import type { StationAction } from "../interactions";
 import { hudRows } from "./hud-rows";
 import { createHudMenus, bindTeamPanel } from "./hud-controls";
 import { createTeamFind } from "./team-find";
@@ -97,6 +98,7 @@ export interface HudCallbacks {
   gameForeground?: HTMLDialogElement;
   onGameOpenChange?(open: boolean): void;
   onPuzzleOpenChange?(open: boolean): void;
+  onStationAction?(action: StationAction): void;
   hasCallChoices?(): boolean;
   onMenuOpenChange?(open: boolean): void;
   onTeamFindFocus?(active: boolean): void;
@@ -132,6 +134,7 @@ export interface HudHandle {
   render(): void;
   refreshRoomCall(): void;
   setStationPaused(paused: boolean): void;
+  canActivateStation(action: StationAction): boolean;
   /** Briefly flash a roster row (used by Locate so the user sees who they
    *  panned to). No-op if the row is not currently rendered. */
   flashRow(sessionId: string): void;
@@ -1298,8 +1301,19 @@ export function createHud(parent: HTMLElement, store: Store, cb: HudCallbacks): 
   let station: ReturnType<typeof createStationHint> | undefined;
   let stationId: string | null = null;
   let stationFloor: UiState["floor"] = null;
+  let stationAction: StationAction | undefined;
+  function restorePromptFocus() {
+    if (!promptEl.contains(document.activeElement) || parent.closest("[hidden], [inert]") ||
+        parent.querySelector("dialog[open]")) return;
+    const hidden = parent.classList.contains("hud-hidden") ||
+      statusPill.checkVisibility?.({ checkVisibilityCSS: true }) === false;
+    const target = hidden ? parent.querySelector<HTMLButtonElement>(".hud-toggle-btn") : statusPill;
+    target?.focus({ preventScroll: true });
+  }
+
   function renderInteractPrompt(state: UiState, playing = !!gameOverlay): void {
     const prompt = state.floor ? state.interactPrompt : null;
+    const action = prompt && cb.onStationAction ? state.stationAction : undefined;
     const m = state.myMeeting;
     const room = !prompt && state.floor && m?.roomName && m.meetLink && state.selfArea === m.roomName &&
       (m.roomFloorId === undefined || m.roomFloorId === store.selfFloorId()) ? m : null;
@@ -1311,17 +1325,25 @@ export function createHud(parent: HTMLElement, store: Store, cb: HudCallbacks): 
       room.meetLink === roomInvitation?.meetLink;
     const sameRoom = room === roomInvitation && (!room || roomDisplayId === state.meetingDisplayId);
     if ((sameRoom || sameLink) && prompt === displayedPrompt && lounge === (book?.lounge ?? null) &&
-        (!prompt || (stationId === state.interactGameId && stationFloor === state.floor))) return;
+        (!prompt || (stationId === state.interactGameId && stationFloor === state.floor && action === stationAction))) return;
     retirePuzzle();
-    if (promptEl.contains(document.activeElement)) statusPill.focus({ preventScroll: true });
+    restorePromptFocus();
     promptEl.querySelector("a")?.removeAttribute("href");
     roomInvitation = room;
     roomDisplayId = room ? state.meetingDisplayId : undefined;
     displayedPrompt = prompt;
     stationId = prompt ? state.interactGameId : null;
     stationFloor = prompt ? state.floor : null;
+    stationAction = action;
     delete promptEl.dataset.stationReserve;
-    station = prompt ? createStationHint(prompt) : undefined;
+    station = prompt ? createStationHint(prompt, action && {
+      label: action.label,
+      retire: restorePromptFocus,
+      activate() {
+        const current = store.get();
+        if (current.floor === stationFloor && current.stationAction === action) cb.onStationAction?.(action);
+      },
+    }) : undefined;
     if (station) {
       station.setPaused(stationPaused);
       promptEl.replaceChildren(station.label);
@@ -1357,6 +1379,9 @@ export function createHud(parent: HTMLElement, store: Store, cb: HudCallbacks): 
     setStationPaused(paused) {
       stationPaused = paused;
       station?.setPaused(paused);
+    },
+    canActivateStation(action) {
+      return stationAction === action && store.get().stationAction === action && !!station?.available;
     },
     refreshRoomCall() {
       renderRoomCall(store.get());
