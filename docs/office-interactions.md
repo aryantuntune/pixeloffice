@@ -26,6 +26,21 @@ when all nine numbers match the target. Both guests choose **New puzzle**
 to start again. Leaving resets the puzzle and clears any restart vote.
 The remaining guest can wait for someone new or leave.
 
+### Server compatibility
+
+Window Weave adds the stored furniture kind `window-weave-table`. The
+plain table fallback applies to the office view on older clients. Studio
+reads the full layout. A server from before Window Weave cannot load an
+active layout that contains the new kind.
+
+Normal startup keeps Studio in draft mode. For a deployment with explicit
+publication, upgrade every server that reads the layout store before
+publishing a floor with this table. Keep a compatible layout export for
+rollback. Before returning to an older server, use the current release to
+publish a layout without Window Weave, then verify that the active revision
+loads on the intended version in an isolated office. Check saved drafts and
+history for the new kind before reopening them on the older release.
+
 The shared `STARTER_TABLES` list defines the four aliases used by older
 clients. Each requires the original floor ID, furniture kind, origin and
 dimensions. Other locations use a separate ID made from the floor ID, kind

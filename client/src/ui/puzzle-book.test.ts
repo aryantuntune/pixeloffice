@@ -156,6 +156,30 @@ it("hands the input lock to a real game without a gap", async () => {
   expect(action).not.toHaveBeenCalled();
 });
 
+it("closes Window Weave and releases the office when a leaving player receives the final table", () => {
+  const other = { sessionId: "partner", name: "Alex", avatarId: "sapphire" } as const;
+  const game: ActiveGame = {
+    id: "workshop:window-weave", type: "window-weave", player1: self, player2: other,
+    score1: 0, score2: 0, winnerSessionId: null, status: "playing", turnId: 4,
+    state: { target: [1, 2, 3, 4, 5, 6, 7, 8, 9], panes: [3, 1, 2, 4, 5, 6, 7, 8, 9], turn: "rows" },
+  };
+  store.setInteractPrompt("Press [E] to play Window Weave", game.id);
+  store.setGame(game);
+  const leave = button("Leave game");
+  leave.click();
+  expect(action.mock.calls).toEqual([[game.id]]);
+  expect(leave.getAttribute("aria-disabled")).toBe("true");
+  expect(locks.locked).toBe(true);
+  store.setGame({ ...game, id: "elsewhere", status: "idle", player1: null, player2: null, state: null });
+  expect(leave.isConnected).toBe(true);
+  store.setGame({ ...game, turnId: 5, status: "waiting", player1: other, player2: null, state: null });
+  expect(root.querySelector(".game-dialog[data-weave]")).toBeNull();
+  expect(locks.locked).toBe(false);
+  expect(root.querySelector(".hud-interact-prompt")?.textContent).toBe("Press [E] to play Window Weave");
+  leave.click();
+  expect(action.mock.calls).toEqual([[game.id]]);
+});
+
 it("does not reopen a deferred invitation after focus left and returned", async () => {
   const invitation = trigger();
   invitation.click();

@@ -57,7 +57,12 @@ describe("Window Weave rules", () => {
       expect(state.turn).toBe("rows");
       expect(state.panes).not.toEqual(target);
       expect([...state.panes].sort()).toEqual(target);
-      expect(rotations.length).toBeLessThanOrEqual(5);
+      if (rotations.length === 1) {
+        expect(rotations).toEqual([{ role: "rows", line: 2, step: 1 }]);
+      } else {
+        expect(rotations).toHaveLength(5);
+      }
+      expect(rotations.at(-1)?.role).toBe("rows");
       for (const seats of [["a", "b"], ["b", "a"]]) {
         const roleFor = (session: string): WeaveRole => session === seats[0] ? "rows" : "columns";
         let current = state;

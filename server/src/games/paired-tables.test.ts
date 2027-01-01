@@ -134,7 +134,11 @@ describe("cooperative tables", () => {
     expect(tables.input("a", { ...request, input: { cellIndex: 1, colIndex: 1 } })).toBeNull();
     expect(tables.input("a", request)?.update?.game).toBe(first);
     expect(first.state).toMatchObject({ turn: "columns" });
+    expect(first.turnId).toBeGreaterThan(request.turnId!);
     expect(tables.input("a", request)).toBeNull();
+    // The new seat can pass now, but the previous generation must still fail.
+    expect(tables.input("b", request)).toBeNull();
+    expect(first.state).toMatchObject({ turn: "columns" });
     expect(tables.input("b", { ...request, turnId: first.turnId, input: { action: "rotate", direction: "up", line: 2 } }))
       .toMatchObject({ update: { game: { state: { turn: "rows" } } } });
     expect(other).toEqual(before);
