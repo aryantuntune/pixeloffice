@@ -272,13 +272,6 @@ describe("Resizing a focused form", () => {
     vi.stubGlobal("visualViewport", viewport);
     vi.stubGlobal("innerWidth", 1200);
     vi.stubGlobal("innerHeight", 900);
-    const observers: Array<() => void> = [];
-    const disconnect = vi.fn();
-    vi.stubGlobal("ResizeObserver", class {
-      constructor(callback: () => void) { observers.push(callback); }
-      observe() {}
-      disconnect = disconnect;
-    });
     const view = consoleView();
     const panel = view.modal.querySelector<HTMLElement>(".admin-panel")!;
     let height = 380;
@@ -304,7 +297,7 @@ describe("Resizing a focused form", () => {
       frames.clear();
       return callback;
     }
-    return { ...view, panel, viewport, frames, observers, disconnect, focus, resize, frame };
+    return { ...view, panel, viewport, frames, focus, resize, frame };
   }
 
   it("coalesces window and visual viewport changes and moves by the remaining distance", () => {
@@ -330,19 +323,26 @@ describe("Resizing a focused form", () => {
     const view = resizeForm();
     view.focus(view.event().type);
     view.resize(300, height);
-    const [layout] = view.observers;
-    layout();
-    expect(view.frames.size).toBe(0);
+    view.frame()(0);
     expect(view.panel.scrollTop).toBe(0);
     view.resize(300, 160);
-    layout();
-    view.frame()(0);
+    view.frame()(16);
     expect(view.panel.scrollTop).toBe(93);
-    expect(view.disconnect).toHaveBeenCalledOnce();
     view.panel.scrollTop = 15;
-    layout();
+    view.viewport.dispatchEvent(new Event("resize"));
     expect(view.frames.size).toBe(0);
     expect(view.panel.scrollTop).toBe(15);
+    view.destroy();
+  });
+
+  it("bounds the layout wait even when the panel cannot fit the window", () => {
+    const view = resizeForm();
+    view.focus(view.event().duration);
+    view.resize(300, 380);
+    view.frame()(0);
+    view.frame()(performance.now() + 600);
+    expect(view.frames.size).toBe(0);
+    expect(view.panel.scrollTop).toBe(43);
     view.destroy();
   });
 
@@ -361,6 +361,54 @@ describe("Resizing a focused form", () => {
     expect(message.value).toBe("One\nTwo\nThree");
     expect([message.selectionStart, message.selectionEnd]).toEqual([4, 7]);
     expect(view.request).not.toHaveBeenCalled();
+    view.destroy();
+  });
+
+  it("measures a panel that moves into the viewport without changing its size", () => {
+    const view = resizeForm();
+    const target = view.event().duration;
+    view.focus(target);
+    let top = 140;
+    view.panel.getBoundingClientRect = () => new DOMRect(16, top, 288, 180);
+    view.resize(300, 180);
+    view.frame()(0);
+    expect(view.panel.scrollTop).toBe(0);
+    top = 90;
+    view.frame()(16);
+    expect(view.panel.scrollTop).toBe(73);
+    expect(document.activeElement).toBe(target);
+    expect(view.frames.size).toBe(0);
+    view.destroy();
+  });
+
+  it.each([
+    ["title", "End"], ["title", "Home"], ["duration", "ArrowDown"], ["type", "ArrowUp"],
+  ] as const)("keeps the correction when %s receives %s during resize", (field, key) => {
+    const view = resizeForm();
+    const target = view.event()[field];
+    view.focus(target);
+    view.resize(310, 160);
+    target.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true }));
+    view.frame()(0);
+    expect(view.panel.scrollTop).toBe(93);
+    expect(document.activeElement).toBe(target);
+    expect(view.request).not.toHaveBeenCalled();
+    view.destroy();
+  });
+
+  it("consumes a resize interrupted by a wheel before the second viewport notification", () => {
+    const view = resizeForm();
+    view.focus(view.event().duration);
+    view.resize(310, 160);
+    view.panel.dispatchEvent(new WheelEvent("wheel", { bubbles: true }));
+    view.panel.scrollTop = 19;
+    view.viewport.dispatchEvent(new Event("resize"));
+    window.dispatchEvent(new Event("resize"));
+    expect(view.frames.size).toBe(0);
+    expect(view.panel.scrollTop).toBe(19);
+    view.resize(300, 145);
+    view.frame()(0);
+    expect(view.panel.scrollTop).toBe(108);
     view.destroy();
   });
 
@@ -450,14 +498,14 @@ describe("Resizing a focused form", () => {
     const field = view.event().title;
     view.focus(field);
     view.resize(300, 380);
-    const [stale] = view.observers;
+    view.frame()(0);
+    const stale = view.frame();
     view.event().type.focus();
     field.focus();
     view.resize(300, 160);
-    stale();
+    stale(16);
     expect(view.frames.size).toBe(0);
     expect(view.panel.scrollTop).toBe(0);
-    expect(view.disconnect).toHaveBeenCalledOnce();
     view.destroy();
   });
 });

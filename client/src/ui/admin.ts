@@ -342,7 +342,6 @@ export function createAdmin(parent: HTMLElement, options: AdminOptions) {
     let previous = size();
     let owner: HTMLElement | undefined;
     let frame: number | undefined;
-    let layout: ResizeObserver | undefined;
     const changed = (current = size()) => current.some((value, i) => value !== previous[i]);
     // A newly opened dialog can take focus while its entrance animation
     // is still at zero opacity. Check the control's visibility here and
@@ -354,8 +353,8 @@ export function createAdmin(parent: HTMLElement, options: AdminOptions) {
     function cancel() {
       if (frame !== undefined) cancelAnimationFrame(frame);
       frame = undefined;
-      layout?.disconnect();
-      layout = undefined;
+      // A second notification for the same resize must respect a manual scroll.
+      previous = size();
     }
     function stop() {
       cancel();
@@ -363,30 +362,25 @@ export function createAdmin(parent: HTMLElement, options: AdminOptions) {
     }
     function onResize() {
       const target = owner;
-      if (!target || frame !== undefined) return;
-      if (!owns(target) || !changed()) return cancel();
-      // WebKit can report a smaller window before applying the new dialog
-      // size. Even a short panel can still sit at its old desktop position.
-      // Only the layout viewport is relevant here. The visual viewport can
-      // legitimately be smaller when the on-screen keyboard is open.
-      const rect = panel.getBoundingClientRect();
-      if (window.ResizeObserver && (rect.top < 0 || rect.left < 0 ||
-          rect.right > window.innerWidth || rect.bottom > window.innerHeight)) {
-        if (!layout) {
-          const pending = new ResizeObserver(() => { if (layout === pending) onResize(); });
-          layout = pending;
-          layout.observe(panel);
-        }
-        return;
-      }
-      layout?.disconnect();
-      layout = undefined;
-      const pending = requestAnimationFrame(() => {
+      if (!target || frame !== undefined || !owns(target) || !changed()) return;
+      schedule(target, performance.now() + 500);
+    }
+    function schedule(target: HTMLElement, deadline: number) {
+      const pending = requestAnimationFrame(now => {
         if (frame !== pending) return;
         frame = undefined;
         if (owner !== target || !owns(target)) return;
         const current = size();
         if (!changed(current)) return;
+        // WebKit may still have the old dialog position. A size observer
+        // misses position-only changes. Allow the entrance animation and
+        // deferred layout to settle, with a bound for a panel that cannot fit.
+        const rect = panel.getBoundingClientRect();
+        if (now < deadline && (rect.top < 0 || rect.left < 0 ||
+            rect.right > window.innerWidth || rect.bottom > window.innerHeight)) {
+          schedule(target, deadline);
+          return;
+        }
         previous = current;
         const list = target.closest<HTMLElement>(".admin-participants-list");
         if (list) revealParticipant(list, target, true);
@@ -408,7 +402,13 @@ export function createAdmin(parent: HTMLElement, options: AdminOptions) {
     panel.addEventListener("wheel", cancel, input);
     panel.addEventListener("touchmove", cancel, input);
     form.addEventListener("keydown", event => {
-      if (["PageDown", "PageUp", "ArrowDown", "ArrowUp", "End", "Home"].includes(event.key)) cancel();
+      // These controls use navigation keys to edit or select. Page keys
+      // on a single-line field can still scroll the surrounding panel.
+      const target = event.target;
+      if (target instanceof HTMLSelectElement || target instanceof HTMLTextAreaElement) return;
+      if (event.key === "PageDown" || event.key === "PageUp") cancel();
+      else if (target instanceof HTMLElement && !target.matches('input[type="text"], input[type="number"]') &&
+          ["ArrowDown", "ArrowUp", "End", "Home"].includes(event.key)) cancel();
     }, input);
     scope.signal.addEventListener("abort", stop, { once: true });
   }
