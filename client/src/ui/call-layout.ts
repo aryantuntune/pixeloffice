@@ -256,6 +256,53 @@ export function mountCallLayout(hud: HTMLElement, dock: HTMLElement, inbox: HTML
   }
   const listeners = new AbortController();
   const { signal } = listeners;
+
+  // The last inbox item reserves space beside the game. A pointer press
+  // can blur it before the browser delivers the click. Keep that exact
+  // status in place until the press settles so the game cannot recenter
+  // under the pointer.
+  let heldChoice: { status: HTMLElement; release(): void } | undefined;
+  foreground.addEventListener("pointerdown", event => {
+    if (!foreground.open || heldChoice || !event.isPrimary || event.button !== 0 ||
+        !(event.target instanceof Element) || !event.target.closest(".game-dialog") || dock.firstElementChild) return;
+    const status = inbox.querySelector<HTMLElement>(".call-choice-status:only-child");
+    if (!status || document.activeElement !== status) return;
+    // Preserve the visible status height on portrait screens after blur.
+    if (status.matches(":focus-visible")) status.setAttribute("data-game-press", "");
+    const pointerId = event.pointerId;
+    const press = new AbortController();
+    const end = { capture: true, signal: press.signal };
+    let pending: number | undefined;
+    let tapTimeout: number | undefined;
+    function release() {
+      press.abort();
+      if (pending !== undefined) window.cancelAnimationFrame(pending);
+      if (tapTimeout !== undefined) window.clearTimeout(tapTimeout);
+      heldChoice = undefined;
+      status?.removeAttribute("data-game-press");
+      if (status !== document.activeElement) status?.remove();
+    }
+    function afterClick() {
+      if (pending === undefined) pending = window.requestAnimationFrame(release);
+    }
+    function settle(up: PointerEvent) {
+      if (up.pointerId !== pointerId || pending !== undefined || tapTimeout !== undefined) return;
+      if (up.type === "pointerup" && up.pointerType === "touch") {
+        // A tap can paint and lose implicit capture before its native mouse
+        // events arrive. Release on the click, with a bound for a canceled tap.
+        window.addEventListener("click", afterClick, { ...end, once: true });
+        tapTimeout = window.setTimeout(release, 350);
+      } else afterClick();
+    }
+    heldChoice = { status, release };
+    window.addEventListener("pointerup", settle, end);
+    window.addEventListener("pointercancel", settle, end);
+    window.addEventListener("lostpointercapture", settle, end);
+    // Observe window deactivation, not the status element's own blur.
+    window.addEventListener("blur", release, { signal: press.signal });
+    foreground.addEventListener("close", release, end);
+  }, { capture: true, signal });
+
   surface.addEventListener("focusin", revealFocus, { signal });
   dock.addEventListener("pointerdown", event => {
     const target = event.target;
@@ -305,10 +352,14 @@ export function mountCallLayout(hud: HTMLElement, dock: HTMLElement, inbox: HTML
   window.addEventListener("resize", schedule, { signal });
   return {
     surface, foreground, schedule, cancelGesture,
+    retireChoice(status: HTMLElement) {
+      if (heldChoice?.status !== status) status.remove();
+    },
     destroy() {
       if (destroyed) return;
       destroyed = true;
       listeners.abort();
+      heldChoice?.release();
       cancelGesture();
       if (frame) window.cancelAnimationFrame(frame);
       observer?.disconnect();

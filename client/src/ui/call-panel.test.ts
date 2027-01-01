@@ -299,6 +299,151 @@ describe("explicit call controls", () => {
       expect(sendAnswer).not.toHaveBeenCalled();
     });
 
+  describe("game controls after a call choice retires", () => {
+    const frames: FrameRequestCallback[] = [];
+    beforeEach(() => {
+      frames.length = 0;
+      vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => frames.push(callback));
+    });
+
+    function nextFrame() {
+      for (const update of frames.splice(0)) update(0);
+    }
+
+    function afterRejection() {
+      const modal = panel.gameForeground;
+      modal.open = true;
+      const game = document.createElement("section");
+      game.className = "game-dialog";
+      modal.prepend(game);
+      const leave = game.appendChild(document.createElement("button"));
+      leave.className = "game-leave-btn";
+      const action = vi.fn();
+      leave.onclick = action;
+      panel.handleRing(ring(1));
+      const reject = by(".call-btn-reject");
+      reject.focus();
+      reject.click();
+      panel.handleEnded({ callId: "incoming", offerId: "first", reason: "rejected", sequence: 2 });
+      const status = by(".call-choice-status");
+      expect(document.activeElement).toBe(status);
+      expect(sendAnswer).toHaveBeenCalledOnce();
+      return { modal, leave, action, status };
+    }
+
+    function pointer(target: EventTarget, type: string, pointerId = 1, pointerType = "mouse") {
+      target.dispatchEvent(Object.assign(new MouseEvent(type, { bubbles: true }), { pointerId, pointerType, isPrimary: true }));
+    }
+
+    it("keeps the last call status in the layout through the native game click", () => {
+      const { leave, status, action } = afterRejection();
+      expect(status.matches(":focus-visible")).toBe(true);
+      pointer(leave, "pointerdown");
+      leave.focus();
+      pointer(window, "pointerup", 2);
+      nextFrame();
+      expect(status.isConnected).toBe(true);
+      expect(status.hasAttribute("data-game-press")).toBe(true);
+      expect(action).not.toHaveBeenCalled();
+      pointer(leave, "pointerup");
+      expect(status.isConnected).toBe(true);
+      leave.click();
+      nextFrame();
+      expect(status.isConnected).toBe(false);
+      expect(status.hasAttribute("data-game-press")).toBe(false);
+      expect(action).toHaveBeenCalledOnce();
+      expect(document.activeElement).toBe(leave);
+      idle();
+    });
+
+    it("keeps the touch target stable when the browser paints before its synthesized click", () => {
+      const { leave, status, action } = afterRejection();
+      pointer(leave, "pointerdown", 3, "touch");
+      pointer(leave, "pointerup", 3, "touch");
+      pointer(leave, "lostpointercapture", 3, "touch");
+      nextFrame();
+      leave.focus();
+      expect(status.isConnected).toBe(true);
+      expect(status.hasAttribute("data-game-press")).toBe(true);
+      expect(action).not.toHaveBeenCalled();
+      leave.click();
+      nextFrame();
+      expect(status.isConnected).toBe(false);
+      expect(action).toHaveBeenCalledOnce();
+      idle();
+    });
+
+    it("releases a completed touch with no click without acting on either surface", () => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        const { leave, status, action } = afterRejection();
+        pointer(leave, "pointerdown", 3, "touch");
+        leave.focus();
+        pointer(leave, "pointerup", 3, "touch");
+        nextFrame();
+        expect(status.isConnected).toBe(true);
+        vi.advanceTimersByTime(500);
+        expect(status.isConnected).toBe(false);
+        expect(action).not.toHaveBeenCalled();
+        expect(sendAnswer).toHaveBeenCalledOnce();
+        idle();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it.each(["pointercancel", "lostpointercapture", "pointerup", "blur", "close", "destroy"])(
+      "releases only the held status on %s without activating a control", end => {
+        const { modal, leave, status, action } = afterRejection();
+        pointer(leave, "pointerdown");
+        leave.focus();
+        expect(status.isConnected).toBe(true);
+        if (end === "blur") window.dispatchEvent(new Event("blur"));
+        else if (end === "close") modal.dispatchEvent(new Event("close"));
+        else if (end === "destroy") panel.destroy();
+        else pointer(window, end);
+        nextFrame();
+        expect(status.isConnected).toBe(false);
+        expect(action).not.toHaveBeenCalled();
+        expect(sendAnswer).toHaveBeenCalledOnce();
+        idle();
+      },
+    );
+
+    it("preserves a new offer and its focus through the previous release", () => {
+      const { leave, status, action } = afterRejection();
+      pointer(leave, "pointerdown");
+      leave.focus();
+      panel.handleRing(ring(3, "new", "latest"));
+      const fresh = by(".call-btn-accept");
+      fresh.focus();
+      pointer(window, "pointerup");
+      nextFrame();
+      expect(status.isConnected).toBe(false);
+      expect(document.activeElement).toBe(fresh);
+      expect(by(".call-btn-accept")).toBe(fresh);
+      expect(action).not.toHaveBeenCalled();
+      expect(sendAnswer).toHaveBeenCalledOnce();
+    });
+
+    it("releases immediately on keyboard focus or when another call keeps the rail open", () => {
+      const { leave, status } = afterRejection();
+      leave.focus();
+      expect(status.isConnected).toBe(false);
+      panel.handleRing(ring(3, "new", "latest"));
+      by(".call-btn-reject").focus();
+      by(".call-btn-reject").click();
+      panel.handleEnded({ callId: "new", offerId: "latest", reason: "rejected", sequence: 4 });
+      panel.handleDecision({ pageGeneration: 1, operationId: 2, outcome: "unchanged" });
+      const next = by(".call-choice-status");
+      panel.handleRing(ring(5, "other", "another"));
+      pointer(leave, "pointerdown");
+      leave.focus();
+      expect(next.isConnected).toBe(false);
+      expect(by(".call-btn-reject").isConnected).toBe(true);
+    });
+  });
+
   it("keeps a retired choice neutral until the user focuses a fresh Switch", () => {
     start();
     panel.handleRing(ring(2));
