@@ -61,8 +61,11 @@ export function mountCallLayout(hud: HTMLElement, dock: HTMLElement, inbox: HTML
     // its scroll offset. Restore each pane before revealing keyboard focus.
     const recovery = dock.querySelector<HTMLElement>(".call-playbacks");
     const cardTop = profile?.scrollTop, inboxTop = inbox.scrollTop, recoveryTop = recovery?.scrollTop;
+    // Measure the invitation itself. An earlier inline hint adds a line
+    // and can otherwise keep an already fitting card in overflow.
+    inbox.removeAttribute("data-inline-scroll");
     arrange(recovery);
-    inbox.toggleAttribute("data-inline-scroll", scrollHint === "inline");
+    if (scrollHint === "inline") inbox.setAttribute("data-inline-scroll", "");
     if (!scrollHint) inbox.removeAttribute("aria-description");
     else if (!inbox.hasAttribute("aria-description")) inbox.setAttribute("aria-description", "Scroll for more call details");
     if (profile && cardTop) profile.scrollTop = cardTop;

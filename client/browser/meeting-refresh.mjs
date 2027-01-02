@@ -136,6 +136,32 @@ export async function checkCallOverflow(page) {
   await dismiss.focus();
   await page.keyboard.press("Shift+Tab");
   await page.keyboard.press("Tab");
+  if (page.viewportSize().width === 740) {
+    // Force the inline fallback, then restore a slot that fits the card
+    // alone but has no room for the extra instruction.
+    const view = page.viewportSize();
+    const tallCue = await page.addStyleTag({ content: ".call-inbox-scroll { min-height: 220px }" });
+    await page.evaluate(() => window.roomOffer("Morgan", ["Parker", "Riley"]));
+    await expect(cards).toHaveCount(1);
+    await settleCall(page);
+    const spare = await inbox.evaluate(el => parseFloat(el.style.getPropertyValue("--inbox-height")) - el.clientHeight);
+    const fitting = { ...view, height: view.height - spare + 2 };
+    await page.setViewportSize({ ...view, height: fitting.height - 6 });
+    await expect(inbox).toHaveAttribute("data-inline-scroll", "");
+    await expect(inbox).toHaveAttribute("aria-description", /Scroll/);
+    await expect(cue).toBeHidden();
+    await page.setViewportSize(fitting);
+    await expect(inbox).not.toHaveAttribute("data-inline-scroll", "");
+    await expect(inbox).not.toHaveAttribute("aria-description", /Scroll/);
+    await expect(cue).toBeHidden();
+    assert(await inbox.evaluate(el => el.scrollHeight === el.clientHeight));
+    await visibleCallControl(dismiss);
+    await page.evaluate(() => window.endRoomOffer("Morgan"));
+    await expect(inbox).toBeHidden();
+    await tallCue.evaluate(el => el.remove());
+    await page.setViewportSize(view);
+    await settleCall(page);
+  }
   await page.evaluate(guests => window.roomOffer("Morgan", guests), names);
   await expect(cards).toHaveCount(1);
   await visibleCallControl(dismiss);
