@@ -1158,6 +1158,54 @@ async function clickLeaveCorner(page, panel) {
   assert.deepEqual(await result(page), ["Leave"]);
 }
 
+// An offer changes the game track and call rail after the animation list
+// can already be empty. Check the painted controls before the trial clicks.
+async function waitForGameCallLayout(modal) {
+  await modal.evaluate(dialog => new Promise((resolve, reject) => {
+    const game = dialog.querySelector(".game-dialog");
+    const dock = dialog.querySelector(".call-panel");
+    const inbox = dialog.querySelector(".call-invitations");
+    const buttons = [".call-btn-mic", ".call-btn-cam", ".call-btn-hangup", ".call-btn-reject", ".call-btn-switch"];
+    const bounds = el => {
+      const { left, top, right, bottom } = el.getBoundingClientRect();
+      return { left, top, right, bottom };
+    };
+    let frame, previous, current, stable = 0;
+    const timeout = setTimeout(() => {
+      cancelAnimationFrame(frame);
+      reject(new Error("Expected three stable frames with focused Mute and five reachable actions outside the game. " +
+        JSON.stringify({ previous, current })));
+    }, 3000);
+    function sample() {
+      previous = current;
+      current = { game: bounds(game), dock: bounds(dock), inbox: bounds(inbox), actions: [] };
+      for (const selector of buttons) {
+        const button = dialog.querySelector(selector);
+        const pane = selector === ".call-btn-reject" || selector === ".call-btn-switch" ? current.inbox : current.dock;
+        const box = bounds(button);
+        const style = getComputedStyle(button);
+        const focused = button === document.activeElement && button.matches(":focus-visible");
+        const pad = focused ? Math.max(0, parseFloat(style.outlineWidth) + parseFloat(style.outlineOffset)) : 0;
+        const hit = document.elementFromPoint((box.left + box.right) / 2, (box.top + box.bottom) / 2);
+        const reachable = button.contains(hit) && !button.disabled && style.visibility === "visible" &&
+          box.left - pad >= Math.max(0, pane.left) && box.top - pad >= Math.max(0, pane.top) &&
+          box.right + pad <= Math.min(innerWidth, pane.right) && box.bottom + pad <= Math.min(innerHeight, pane.bottom) &&
+          (box.left - pad >= current.game.right || box.top - pad >= current.game.bottom);
+        current.actions.push({ selector, box, reachable, focused, outline: style.outlineStyle, hit: hit?.className });
+      }
+      const mute = current.actions[0];
+      const usable = mute.focused && mute.outline !== "none" && current.actions.every(action => action.reachable);
+      stable = usable ? (JSON.stringify(previous) === JSON.stringify(current) ? stable + 1 : 1) : 0;
+      if (stable < 3) frame = requestAnimationFrame(sample);
+      else {
+        clearTimeout(timeout);
+        resolve();
+      }
+    }
+    frame = requestAnimationFrame(sample);
+  }));
+}
+
 export async function checkGameCalls(page) {
   const modal = page.locator("dialog:modal");
   const game = modal.locator(".game-dialog");
@@ -1180,6 +1228,7 @@ export async function checkGameCalls(page) {
   await focused(mic);
   await page.evaluate(() => window.result().incoming());
   await waitForLayout(page);
+  await waitForGameCallLayout(modal);
   await focused(mic);
   assert.deepEqual(await actions(), { pressed: [], moves: [], retained: true });
   for (const target of [mic, camera, modal.locator(".call-btn-hangup"), stay, change]) {
