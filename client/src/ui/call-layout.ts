@@ -1,4 +1,4 @@
-import { boundedCallRect, compactCallSpace, fitCallCard } from "../call-placement";
+import { boundedCallRect, compactCallSpace, fitCallCard, menuCallSpace } from "../call-placement";
 import { intersectRect, rectHeight, rectWidth, safePlayRect, type PlayRect } from "../office-viewport";
 import { visualRect } from "./compact-viewport";
 import { fitSelfPreview } from "./call-preview";
@@ -37,6 +37,10 @@ export function mountCallLayout(hud: HTMLElement, dock: HTMLElement, inbox: HTML
   let destroyed = false;
   let measuredParts: Element[] = [];
   let scrollHint: "side" | "inline" | undefined;
+  const menuSelector = ".hud-status-menu:not([hidden]), .hud-floor-menu:not([hidden])";
+  const menuNotice = document.createElement("div");
+  menuNotice.className = "call-menu-note";
+  menuNotice.setAttribute("role", "status");
 
   function place(el: HTMLElement, rect: PlayRect, bounds: PlayRect) {
     el.style.setProperty("--panel-x", rect.left - bounds.left + "px");
@@ -57,6 +61,9 @@ export function mountCallLayout(hud: HTMLElement, dock: HTMLElement, inbox: HTML
 
   function measure() {
     frame = 0;
+    // A menu closes on focusin, before the user's pointer is released.
+    // Its call button must stay under the original press through the click.
+    if (heldPress && !heldPress.status && !foreground.open) return;
     // The natural layout temporarily expands the retry strip and can clamp
     // its scroll offset. Restore each pane before revealing keyboard focus.
     const recovery = dock.querySelector<HTMLElement>(".call-playbacks");
@@ -125,9 +132,12 @@ export function mountCallLayout(hud: HTMLElement, dock: HTMLElement, inbox: HTML
 
   function arrange(recovery: HTMLElement | null) {
     const active = !!dock.firstElementChild;
-    const incoming = !!inbox.querySelector(":scope > :not(.call-choice-status), .call-choice-status:focus-visible");
+    let incoming = !!inbox.querySelector(":scope > :not(.call-choice-status), .call-choice-status:focus-visible");
     const opened = surface.classList.contains("profile-open");
     scrollHint = undefined;
+    surface.classList.remove("menu-deferred", "menu-offer-deferred");
+    const menu = !foreground.open && !opened && (active || incoming) ? visible(menuSelector) : undefined;
+    if (!menu) menuNotice.remove();
     if (foreground.open || !incoming) inbox.classList.remove("meeting-inbox");
     if (foreground.open) {
       // The game owns the viewport. Its reserved rail replaces free dragging
@@ -188,7 +198,7 @@ export function mountCallLayout(hud: HTMLElement, dock: HTMLElement, inbox: HTML
       (active || !!profile?.querySelector(".profile-incoming:not([hidden])")));
 
     // Only the rendered limits change, never the user's saved drag or width.
-    const firstOffer = meeting && inbox.querySelector<HTMLElement>(".call-ring");
+    const firstOffer = (meeting || menu) && inbox.querySelector<HTMLElement>(".call-ring");
     inbox.classList.toggle("meeting-inbox", !!firstOffer);
     // Team can replace a narrow pocket beside the walking notice. Measure
     // the decisions at the new width before deciding whether the row fits.
@@ -207,7 +217,7 @@ export function mountCallLayout(hud: HTMLElement, dock: HTMLElement, inbox: HTML
     const outline = 4;
     const minHeight = choices.length ? choiceHeight() + 2 * outline :
       firstOffer?.offsetHeight ?? (active ? 48 : undefined);
-    const room = compact ? compactCallSpace(bounds, {
+    const ordinaryRoom = compact ? compactCallSpace(bounds, {
       toggle: visible(hidden ? ".hud-toggle-btn" : ".hud-sidebar-toggle"), drawer, chat: visible(".hud-chat"),
       meetingRow: meeting && minHeight ? { rect: meeting, minHeight, warning: visible(".compact-play-warning") } : undefined,
       map: visible(".minimap"), mapButton: visible(".minimap-toggle"), cards: visible("#hud-bl-stack"), walk,
@@ -215,18 +225,36 @@ export function mountCallLayout(hud: HTMLElement, dock: HTMLElement, inbox: HTML
       area: walk ? safePlayRect(bounds, [walk], { width: 320, height: 144 }) ?? bounds : bounds,
       teamHeight: undefined, offerArea: undefined,
     };
-    limitTeam(room.teamHeight);
+    const reserved = menu && [
+      menu, visible(".hud-sidebar-toggle"), meeting, visible(".compact-play-warning"),
+      visible(".hud-chat"), visible(".minimap"), visible(".minimap-toggle"),
+      visible("#hud-bl-stack"), visible(".ms-trigger"), visible(".admin-trigger"), walk,
+    ].filter((rect): rect is DOMRect => !!rect);
+    const menuRoom = reserved && menuCallSpace(bounds, reserved, active, incoming ? minHeight ?? 52 : 0);
+    const deferred = menu && (!menuRoom || menuRoom.deferOffer);
+    if (deferred) {
+      const message = !menuRoom && active ? "Call active. Close menu for controls." :
+        "Incoming call. Close menu to respond.";
+      if (menuNotice.textContent !== message) menuNotice.textContent = message;
+      const panel = hud.querySelector(menuSelector);
+      if (panel && menuNotice.parentNode !== panel) panel.append(menuNotice);
+      surface.classList.add(menuRoom ? "menu-offer-deferred" : "menu-deferred");
+      if (!menuRoom) return;
+      incoming = false;
+    } else menuNotice.remove();
+    const room = menuRoom ?? ordinaryRoom;
+    limitTeam(ordinaryRoom.teamHeight);
     const area = room.area;
     const offerArea = room.offerArea ?? area;
     const limit = Math.max(0, rectHeight(area));
     // A side column for an incoming call still needs the ordinary choice
     // sizes. The narrow safety strip belongs to a constrained media dock.
-    const meetingInbox = !!(meeting && firstOffer && (!compact || !intersectRect(offerArea, meeting)));
+    const meetingInbox = !!(firstOffer && (menu || (meeting && (!compact || !intersectRect(offerArea, meeting)))));
     // At the scroll limit the normal 14px padding and 1px border remain
     // below the buttons. Reduce padding when that would clip their top edge.
     const fitsAtEnd = !choices.length || rectHeight(offerArea) >= choiceHeight() + outline + 15;
     inbox.classList.toggle("short-choices", meetingInbox && !fitsAtEnd);
-    const compactActions = compact && active && !!meeting && !intersectRect(area, meeting) &&
+    const compactActions = compact && active && !!(menu || (meeting && !intersectRect(area, meeting))) &&
       rectWidth(area) >= 150 && rectWidth(area) < 220;
     const narrow = compact && !compactActions && !meetingInbox && rectWidth(area) < 220;
     surface.classList.toggle("compact-actions", compactActions);
@@ -237,7 +265,7 @@ export function mountCallLayout(hud: HTMLElement, dock: HTMLElement, inbox: HTML
     dock.style.setProperty("--dock-height", limit + "px");
     inbox.style.setProperty("--inbox-height", Math.max(0, rectHeight(offerArea)) + "px");
     const retries = recovery?.querySelectorAll("button").length ?? 0;
-    if (compact && active) {
+    if ((compact || menu) && active) {
       // On short screens the same mic/camera/Leave controls can sit below
       // a separately scrollable inbox without hiding the Team button.
       const reserve = incoming && !room.offerArea ? inbox.getBoundingClientRect().height + 4 : 0;
@@ -251,7 +279,7 @@ export function mountCallLayout(hud: HTMLElement, dock: HTMLElement, inbox: HTML
       if (meetingInbox && reserve && !drawer && limit - reserve >= minimum) {
         dock.style.setProperty("--dock-height", limit - reserve + "px");
       }
-      if (drawer || narrow || compactActions || limit < minimum ||
+      if (drawer || narrow || compactActions || (menu && rectWidth(area) < 320) || limit < minimum ||
           (reserve && dock.getBoundingClientRect().height + reserve > limit)) {
         // Focus the group before hiding a header tool. A held activation
         // must never land on the microphone, camera or Leave.
@@ -283,13 +311,21 @@ export function mountCallLayout(hud: HTMLElement, dock: HTMLElement, inbox: HTML
     const css = getComputedStyle(surface);
     const rtl = css.direction === "rtl";
     const clearance = Math.max(84, (parseFloat(css.getPropertyValue("--office-chat-height")) || 0) + 24);
+    // On a spacious desktop a menu can open without touching either
+    // surface. Keep the original position whenever the whole footprint fits.
+    function ordinaryTarget(size: { width: number; height: number }, preferred: { left: number; top: number }) {
+      if (!reserved || compact) return null;
+      const original = boundedCallRect(ordinaryRoom.area, size, preferred);
+      if (!original || [...reserved, ...occupied].some(rect => intersectRect(rect, original))) return null;
+      return original;
+    }
     if (active) {
       const size = dock.getBoundingClientRect();
       const preferred = {
-        left: area.left + (rectWidth(area) - size.width) / 2,
+        left: ordinaryRoom.area.left + (rectWidth(ordinaryRoom.area) - size.width) / 2,
         top: view.bottom - size.height - clearance,
       };
-      const target = boundedCallRect(area, size, position ?? preferred);
+      const target = ordinaryTarget(size, position ?? preferred) ?? boundedCallRect(area, size, position ?? preferred);
       if (!target) return stack();
       place(dock, target, bounds);
       occupied.push(target);
@@ -319,16 +355,19 @@ export function mountCallLayout(hud: HTMLElement, dock: HTMLElement, inbox: HTML
       }
       const size = inbox.getBoundingClientRect();
       const footprint = { width: size.width + gutter, height: size.height };
-      const target = boundedCallRect(offerArea, footprint, {
+      const top = active ? view.top + 88 : view.bottom - size.height - clearance;
+      const original = ordinaryTarget(footprint, { left: bounds.left + (rectWidth(bounds) - size.width) / 2, top });
+      const target = original ?? boundedCallRect(offerArea, footprint, {
         left: offerArea.left + (rectWidth(offerArea) - size.width) / 2,
-        top: active ? view.top + 88 : view.bottom - size.height - clearance,
+        top,
       });
       let fit = target && occupied.every(other => !intersectRect(other, target)) ? target :
         fitCallCard(offerArea, footprint, occupied, rtl);
-      if (!fit && compact && target && occupied.length) {
+      if (!fit && (compact || menu) && target && occupied.length) {
         const panel = occupied[0];
         const bottom = boundedCallRect(area, dock.getBoundingClientRect(), { left: panel.left, top: area.bottom });
-        if (bottom && bottom.top >= area.top + size.height) {
+        if (bottom && bottom.top >= area.top + size.height &&
+            (!room.offerArea || !intersectRect(bottom, room.offerArea))) {
           place(dock, bottom, bounds);
           fit = boundedCallRect(offerArea, footprint, { left: target.left, top: offerArea.top });
         }
@@ -367,17 +406,20 @@ export function mountCallLayout(hud: HTMLElement, dock: HTMLElement, inbox: HTML
   // can blur it before the browser delivers the click. Keep that exact
   // status in place until the press settles so the game cannot recenter
   // under the pointer.
-  let heldChoice: { status: HTMLElement; release(): void } | undefined;
+  let heldPress: { status?: HTMLElement; release(): void } | undefined;
   foreground.addEventListener("pointerdown", event => {
-    if (!foreground.open || heldChoice || !event.isPrimary || event.button !== 0 ||
-        !(event.target instanceof Element) || !event.target.closest(".game-dialog")) return;
-    const status = inbox.querySelector<HTMLElement>(".call-choice-status:only-child");
-    if (!status || document.activeElement !== status) return;
-    // Preserve the visible status height on portrait screens after blur.
-    if (status.matches(":focus-visible")) status.setAttribute("data-game-press", "");
-    // A fresh offer can change the entire rail's height even when the
-    // retiring status stays in place. Keep the incoming pane scrollable.
-    surface.style.setProperty("--game-press-height", surface.getBoundingClientRect().height + "px");
+    if (heldPress || !event.isPrimary || event.button !== 0 || !(event.target instanceof Element)) return;
+    const status = foreground.open && event.target.closest(".game-dialog")
+      ? inbox.querySelector<HTMLElement>(".call-choice-status:only-child") : null;
+    const menuPress = !foreground.open && event.target.closest(".call-surfaces button") && visible(menuSelector);
+    if (!menuPress && (!status || document.activeElement !== status)) return;
+    if (status) {
+      // Preserve the visible status height on portrait screens after blur.
+      if (status.matches(":focus-visible")) status.setAttribute("data-game-press", "");
+      // A fresh offer can change the entire rail's height even when the
+      // retiring status stays in place. Keep the incoming pane scrollable.
+      surface.style.setProperty("--game-press-height", surface.getBoundingClientRect().height + "px");
+    }
     const target = event.target.closest("button, a, input, textarea, select, canvas") ?? event.target;
     const pointerId = event.pointerId;
     const press = new AbortController();
@@ -388,10 +430,12 @@ export function mountCallLayout(hud: HTMLElement, dock: HTMLElement, inbox: HTML
       press.abort();
       if (pending !== undefined) window.cancelAnimationFrame(pending);
       if (tapTimeout !== undefined) window.clearTimeout(tapTimeout);
-      heldChoice = undefined;
-      surface.style.removeProperty("--game-press-height");
-      status?.removeAttribute("data-game-press");
-      if (status !== document.activeElement) status?.remove();
+      heldPress = undefined;
+      if (status) {
+        surface.style.removeProperty("--game-press-height");
+        status.removeAttribute("data-game-press");
+        if (status !== document.activeElement) status.remove();
+      } else schedule();
     }
     function afterClick() {
       if (pending === undefined) pending = window.requestAnimationFrame(release);
@@ -412,7 +456,7 @@ export function mountCallLayout(hud: HTMLElement, dock: HTMLElement, inbox: HTML
         tapTimeout = window.setTimeout(release, 350);
       } else afterClick();
     }
-    heldChoice = { status, release };
+    heldPress = { status: status ?? undefined, release };
     window.addEventListener("pointerup", settle, end);
     window.addEventListener("pointercancel", settle, end);
     window.addEventListener("lostpointercapture", settle, end);
@@ -465,6 +509,11 @@ export function mountCallLayout(hud: HTMLElement, dock: HTMLElement, inbox: HTML
   const visibility = new MutationObserver(schedule);
   visibility.observe(dock, { subtree: true, attributes: true, attributeFilter: ["hidden"] });
   visibility.observe(foreground, { attributes: true, attributeFilter: ["open"] });
+  const menus = hud.querySelectorAll(".hud-status-menu, .hud-floor-menu");
+  for (const menu of Array.from(menus)) {
+    observer?.observe(menu);
+    visibility.observe(menu, { attributes: true, attributeFilter: ["hidden"] });
+  }
   const viewport = window.visualViewport;
   viewport?.addEventListener("resize", schedule, { signal });
   viewport?.addEventListener("scroll", schedule, { signal });
@@ -472,17 +521,18 @@ export function mountCallLayout(hud: HTMLElement, dock: HTMLElement, inbox: HTML
   return {
     surface, foreground, schedule, cancelGesture,
     retireChoice(status: HTMLElement) {
-      if (heldChoice?.status !== status) status.remove();
+      if (heldPress?.status !== status) status.remove();
     },
     destroy() {
       if (destroyed) return;
       destroyed = true;
       listeners.abort();
-      heldChoice?.release();
+      heldPress?.release();
       cancelGesture();
       if (frame) window.cancelAnimationFrame(frame);
       observer?.disconnect();
       visibility.disconnect();
+      menuNotice.remove();
       hint.reset();
       limitTeam();
       foreground.remove();

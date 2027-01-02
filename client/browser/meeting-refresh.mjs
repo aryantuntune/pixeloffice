@@ -206,6 +206,82 @@ export async function checkActiveMeeting(page) {
   return "Active voice and video, Team, hidden HUD, scroll direction and the same room link after retirement";
 }
 
+export async function checkCallMenus(page) {
+  const dock = page.locator(".call-panel");
+  const inbox = page.locator(".call-invitations");
+  const guests = ["Parker", "Riley", "Alexandra Patel Johnson", "Christopher Lee Martin", "Isabella Maria Navarro",
+    "Alex Joseph Martin", "Gabriela Smith", "Mia Francesca Alvarez", "Theodore Hunter Meyer", "Robin Kumar Shah"];
+  await page.waitForFunction(() => !!window.activeRoomCall);
+  const open = async trigger => {
+    await trigger.focus();
+    await page.keyboard.press("Enter");
+    await page.keyboard.press("Tab");
+    await settleCall(page);
+  };
+  const check = async menu => {
+    await settleCall(page);
+    const actions = menu.locator("button");
+    for (let index = 0; index < await actions.count(); index++) {
+      if (index) await page.keyboard.press("Tab");
+      await visibleCallControl(actions.nth(index));
+    }
+    const state = await menu.evaluate(el => {
+      const rect = el.getBoundingClientRect();
+      const panels = [...document.querySelectorAll(".call-panel, .call-invitations, .call-inbox-scroll[data-scroll]")]
+        .filter(node => getComputedStyle(node).visibility === "visible");
+      const overlap = panels.some(node => {
+        const box = node.getBoundingClientRect();
+        return box.left < rect.right && box.right > rect.left && box.top < rect.bottom && box.bottom > rect.top;
+      });
+      return { overlap, hidden: panels.length < 2, note: el.querySelector(".call-menu-note")?.innerText };
+    });
+    assert(!state.overlap, JSON.stringify(state));
+    if (state.hidden) assert.match(state.note, /Close menu/);
+    if (await dock.isVisible()) {
+      for (const button of await dock.locator(".call-controls button").all()) await visibleCallControl(button, false);
+    }
+    await page.keyboard.press("Escape");
+    await expect(menu).toBeHidden();
+    await settleCall(page);
+    await expect(dock).toBeVisible();
+    await expect(inbox).toBeVisible();
+  };
+  await open(page.locator(".hud-status-pill"));
+  await page.evaluate(() => window.activeRoomCall("video"));
+  await page.evaluate(names => window.roomOffer("Morgan", names), guests);
+  await check(page.locator(".hud-status-menu"));
+  const before = await dock.boundingBox();
+  const anchor = await dock.elementHandle();
+  await open(page.locator(".hud-floor-btn"));
+  await check(page.locator(".hud-floor-menu"));
+  assert(await anchor.evaluate(node => node.isConnected));
+  assert.deepEqual(await dock.boundingBox(), before);
+  assert.equal(await page.evaluate(() => window.result().actions), 1);
+  // Focusing a call control dismisses the menu before pointerup. The
+  // original button must still receive the click at that same position.
+  await open(page.locator(".hud-status-pill"));
+  const mic = dock.locator(".call-btn-mic");
+  const press = await mic.boundingBox();
+  const x = press.x + press.width / 2, y = press.y + press.height / 2;
+  await mic.evaluate(el => {
+    // Observe the native target without changing the media layout.
+    el.addEventListener("click", event => {
+      event.stopImmediatePropagation();
+      el.dataset.pressed = "true";
+    }, { capture: true, once: true });
+  });
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await settleCall(page);
+  assert(await mic.evaluate((el, point) => el.contains(document.elementFromPoint(...point)), [x, y]));
+  await page.mouse.up();
+  await expect(mic).toHaveAttribute("data-pressed", "true");
+  await expect(page.locator(".hud-status-menu")).toBeHidden();
+  await settleCall(page);
+  assert.deepEqual(await dock.boundingBox(), before);
+  return "Status and Floor focus, separate call controls, close and restore";
+}
+
 export async function checkCallOverflow(page) {
   const inbox = page.locator(".call-invitations");
   const cards = inbox.locator(".call-ring");

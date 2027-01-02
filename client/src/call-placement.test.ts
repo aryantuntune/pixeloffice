@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { boundedCallRect, compactCallSpace, fitCallCard } from "./call-placement";
+import { boundedCallRect, compactCallSpace, fitCallCard, menuCallSpace } from "./call-placement";
 import { intersectRect, type PlayRect } from "./office-viewport";
 
 const viewport = { left: 8, top: 8, right: 1432, bottom: 892 };
@@ -7,6 +7,20 @@ const card = { width: 248, height: 226 };
 const dock = { left: 552, top: 476, right: 888, bottom: 816 };
 
 describe("profile and call placement", () => {
+  it("reserves the open menu and keeps controls available when a complete decision cannot fit", () => {
+    const view = { left: 8, top: 108, right: 560, bottom: 226 };
+    const status = { left: 281, top: 58, right: 502, bottom: 246 };
+    const room = menuCallSpace(view, [status], true, 52)!;
+    expect(room.area.right).toBe(277);
+    expect(room.deferOffer).toBeUndefined();
+    const floor = { left: 44, top: 57, right: 348, bottom: 269 };
+    const map = { left: 446, top: 190, right: 560, bottom: 224 };
+    const tight = menuCallSpace(view, [floor, map], true, 52)!;
+    expect(tight.deferOffer).toBe(true);
+    expect(tight.area.left).toBe(352);
+    expect(menuCallSpace(view, [view], true, 52)).toBeNull();
+  });
+
   it("tries the logical leading and trailing sides before above and below", () => {
     expect(fitCallCard(viewport, card, [dock])!.right).toBeLessThan(dock.left);
     expect(fitCallCard(viewport, card, [dock], true)!.left).toBeGreaterThan(dock.right);

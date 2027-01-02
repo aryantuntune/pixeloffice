@@ -22,7 +22,7 @@ import { checkAvatarProfile } from "./avatar-profile.mjs";
 import { build } from "vite";
 import { checkCompactWords } from "./compact-words.mjs";
 import { checkOfficeUpdates, checkPeerChat } from "./office-updates.mjs";
-import { checkActiveMeeting, checkCallOverflow, checkDismissPress, checkMeetingRefresh, checkRoomCall } from "./meeting-refresh.mjs";
+import { checkActiveMeeting, checkCallOverflow, checkCallMenus, checkDismissPress, checkMeetingRefresh, checkRoomCall } from "./meeting-refresh.mjs";
 import { checkJoinedEvents } from "./joined-events.mjs";
 import { checkArrangements, checkCatalogScroll, checkFurniture, checkFurnitureLayers, checkFurnitureReflow } from "./furniture.mjs";
 import { checkAdminFields, checkAdminResize, checkDirectory } from "./directory.mjs";
@@ -96,7 +96,8 @@ async function run(browser, viewport, check, action) {
       return route.abort();
     });
     const page = await context.newPage();
-    if (avatar || check === checkGamePress || check === checkRoomCall || check === checkCallOverflow || check === checkActiveMeeting) {
+    if (avatar || check === checkGamePress || check === checkRoomCall || check === checkCallOverflow ||
+        check === checkActiveMeeting || check === checkCallMenus) {
       // This isolated scene exercises rendering and input without an audio device.
       await page.addInitScript(() => {
         for (const name of ["AudioContext", "webkitAudioContext"]) {
@@ -112,7 +113,7 @@ async function run(browser, viewport, check, action) {
       else errors.push(path + " HTTP " + r.status());
     });
     const fixtureId = check === checkCallBounds ? "call-bounds"
-      : check === checkRoomCall || check === checkCallOverflow || check === checkActiveMeeting ? "room-call"
+      : check === checkRoomCall || check === checkCallOverflow || check === checkActiveMeeting || check === checkCallMenus ? "room-call"
       : check === checkCallDock ? "call-dock"
       : check === checkGameCalls ? "game-calls"
       : check === checkGamePress ? "game-press"
@@ -181,6 +182,7 @@ try {
         [checkRoomCall, "Room link during incoming calls", [[740, 360], [844, 390], [390, 844], [1920, 1080]]],
         [checkCallOverflow, "Scrollable call invitations", [[568, 320], [740, 360], [844, 390], [390, 844], [1440, 900], [1920, 1080]]],
         [checkActiveMeeting, "Meeting controls during an active call", [[568, 320], [740, 360], [844, 390], [390, 844], [1440, 900], [1920, 1080]]],
+        [checkCallMenus, "Call placement beside office menus", [[568, 320], [740, 360], [844, 390], [390, 844], [1280, 720], [1440, 900], [1920, 1080]]],
         [checkCompactOffice, "Meeting invitation", [[300, 240], [360, 200], [280, 210], [320, 186], [280, 180], [320, 216], [320, 266]]],
         [checkShortOffice, "Scroll office controls", [[320, 160], [320, 144], [320, 113], [260, 144], [280, 160]]],
         [checkCompactWords, "Status words", [[259, 180]]],

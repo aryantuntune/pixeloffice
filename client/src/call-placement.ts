@@ -3,6 +3,40 @@ import { intersectRect, rectHeight, rectWidth, safePlayRect, type PlayRect } fro
 interface Size { width: number; height: number }
 interface Position { left: number; top: number }
 
+interface MenuCallSpace {
+  area: PlayRect;
+  offerArea?: PlayRect;
+  deferOffer?: boolean;
+}
+
+/** Keep the real menu and its outer focus ring clear. Use both pockets
+ * when the dock and offer cannot share a column. A short menu can leave
+ * space for the safety controls even when a whole decision cannot fit. */
+export function menuCallSpace(
+  view: PlayRect, occupied: readonly PlayRect[], active: boolean, offerHeight: number,
+): MenuCallSpace | null {
+  const gap = 4;
+  const dock = { width: 150, height: 48 };
+  const offer = { width: 160, height: offerHeight };
+  function find(blocked: readonly PlayRect[], size: Size) {
+    const slot = safePlayRect(view, blocked, size, gap);
+    return slot && rectWidth(slot) >= size.width && rectHeight(slot) >= size.height ? slot : null;
+  }
+  if (!active) {
+    const area = find(occupied, offer);
+    return area ? { area } : null;
+  }
+  if (offerHeight) {
+    const together = find(occupied, { width: 220, height: offerHeight + gap + dock.height });
+    if (together) return { area: together };
+    const offerArea = find(occupied, offer);
+    const area = offerArea && find([...occupied, offerArea], dock);
+    if (area && offerArea) return { area, offerArea };
+  }
+  const area = find(occupied, dock);
+  return area ? { area, deferOffer: !!offerHeight } : null;
+}
+
 /** Only clamp the effective position. A drag preference survives temporary
  * keyboard, zoom and orientation changes in layout-viewport coordinates. */
 export function boundedCallRect(view: PlayRect, size: Size, position: Position): PlayRect | null {

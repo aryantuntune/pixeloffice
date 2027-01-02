@@ -12,6 +12,31 @@
   container-type: size;
 }
 .call-surfaces.is-obscured { visibility: hidden; }
+.call-surfaces.menu-deferred > :is(.call-root, .call-invitations, .call-inbox-scroll),
+.call-surfaces.menu-offer-deferred > :is(.call-invitations, .call-inbox-scroll) {
+  visibility: hidden;
+}
+.call-menu-note {
+  margin-top: 4px;
+  padding: 6px;
+  background: var(--po-paper);
+  color: var(--po-deep);
+  font-size: 13px;
+  font-weight: 600;
+}
+/* Keep the menu's last focused action and recovery text in view together.
+   An enlarged floor list can scroll above these two complete rows. */
+.hud-floor-menu:not([hidden]):has(.call-menu-note) {
+  display: grid;
+  grid-template-rows: minmax(0, 1fr) auto auto;
+  scroll-padding-block: 6px;
+}
+.hud-floor-menu:has(.call-menu-note) > :first-child {
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.hud-status-menu:not([hidden]), .hud-floor-menu:not([hidden]) { scroll-padding-block: 6px; }
 .call-surfaces.profile-open {
   pointer-events: auto;
   isolation: isolate;
