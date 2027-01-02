@@ -3972,6 +3972,8 @@ button.station-action:active { background: #c5d6c3; }
   white-space: nowrap;
 }
 
+.c4-scroll { display: contents; }
+
 /* Use the same seven tracks for the buttons and their landing positions. */
 .c4-header-row,
 .c4-grid {

@@ -136,6 +136,28 @@ export function mountBoardView(
   const controls: HTMLButtonElement[] = [];
   const slots: HTMLElement[] = [];
   const cellsForReaders: HTMLTableCellElement[] = [];
+  // Only add a Tab stop when an independently scrolling region needs it.
+  // The content can change even if the outer region keeps its dimensions.
+  const scrollRegions = new Map([[scores, "Scroll scores and player names"]]);
+  const scrollObserver = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(() => {
+    for (const [region, label] of scrollRegions) {
+      const overflow = region.clientHeight > 0 && region.scrollHeight > region.clientHeight &&
+        getComputedStyle(region).overflowY === "auto";
+      if (overflow === region.hasAttribute("data-scroll")) continue;
+      region.toggleAttribute("data-scroll", overflow);
+      if (overflow) {
+        region.tabIndex = 0;
+        region.setAttribute("role", "region");
+        region.setAttribute("aria-label", label);
+      } else {
+        region.removeAttribute("tabindex");
+        region.removeAttribute("role");
+        region.removeAttribute("aria-label");
+      }
+    }
+  });
+  scrollObserver?.observe(scores);
+  for (const player of Array.from(scores.children)) scrollObserver?.observe(player);
   for (let index = 0; index < (ttt ? 9 : 7); index++) {
     const button = node("button", ttt ? "ttt-cell" : "c4-col-btn", controlParent);
     button.type = "button";
@@ -147,8 +169,12 @@ export function mountBoardView(
   if (!ttt) {
     // The colored circles are decorative here. A separate semantic table
     // supplies real row and column relationships for nonvisual exploration.
-    const grid = node("div", "c4-grid", board);
+    const scroll = node("div", "c4-scroll", board);
+    const grid = node("div", "c4-grid", scroll);
     grid.setAttribute("aria-hidden", "true");
+    scrollRegions.set(scroll, "Scroll Connect Four board");
+    scrollObserver?.observe(scroll);
+    scrollObserver?.observe(grid);
     for (let index = 0; index < 42; index++) {
       const slot = node("div", "c4-slot", grid);
       Object.assign(slot.style, { display: "grid", placeItems: "center", color: "#0a0d12", fontWeight: "700" });
@@ -449,6 +475,7 @@ export function mountBoardView(
     },
     destroy() {
       destroyed = true;
+      scrollObserver?.disconnect();
       cancelMove();
       cancelLeave();
       game = undefined;
