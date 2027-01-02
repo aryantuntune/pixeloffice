@@ -652,6 +652,7 @@ function compactOfficeFixture(mode: "invitation" | "joined-events" | "keyboard" 
     onJoinMeeting: count, onLeaveMeeting: count, onJoinEvent: count,
     onLeaveEvent(id) { count(); leaves.push(id); },
     onSetStatus: count, onGameInput: count, onLeaveGame: count,
+    onLocateElevator: location.hash === "#room-call" ? count : undefined,
   });
   mountEmoteBar(chat.bar, {
     onEmote: () => { count(); return true; },
