@@ -655,12 +655,17 @@ function compactOfficeFixture(mode: "invitation" | "joined-events" | "keyboard" 
   });
   store.subscribe(() => { hud.render(); map.render(); });
   const arrival = mode === "map-readiness" ? mapReadinessFixture(game, root, store, building) : undefined;
+  const roomCalls = location.hash === "#room-call" ? mountCallPanel(root, {
+    getSelfId: () => "self", explicitCalls: true,
+    sendAnswer: count, sendInvite: count, sendLeave: count, sendJoin: count,
+    sendStart: count, requestOffers: count, sendSignal: count,
+  }) : undefined;
   let fits = 0;
   mountCompactViewport(root, game, {
     mapReadiness: arrival?.root,
     resizeGame() {}, onInputLock: active => { locked = active; },
     onInvitationPriority: defer => map.deferForInvitation(defer),
-    onSettled: () => { fits++; hud.fitMenus(); settings.fitPopup(); arrival?.fit(); },
+    onSettled: () => { fits++; hud.fitMenus(); settings.fitPopup(); arrival?.fit(); roomCalls?.fit(); },
   });
   if (mode === "keyboard") return () => ({ actions, reading, endSession: settings.endSession });
   if (mode === "places") {
@@ -746,6 +751,24 @@ function compactOfficeFixture(mode: "invitation" | "joined-events" | "keyboard" 
     });
   }
   Object.assign(window, { showInvitation, showStatus, reviewMeeting, editMeeting, toolbarFits: () => fits });
+  if (roomCalls) {
+    const room = floor.areas.find(area => area.type === "MEETING_ROOM")!;
+    store.upsertPlayer({ ...store.self()!, x: room.x + 1, y: room.y + 1 });
+    reviewMeeting(room.name);
+    let sequence = 0;
+    Object.assign(window, {
+      roomOffer(name: string) {
+        roomCalls.handleRing({
+          callId: name, offerId: name, sequence: ++sequence, kind: "audio", rosterRevision: 1,
+          remainingMs: 60_000, from: name, fromName: name, participants: [{ sessionId: name, name }],
+        });
+      },
+      endRoomOffer(name: string) {
+        roomCalls.handleEnded({ callId: name, offerId: name, sequence: ++sequence, reason: "rejected" });
+      },
+    });
+    return () => ({ actions, locked, fits });
+  }
   if (updates && location.hash === "#peer-chat") {
     // A completely local sink. No permission, system clipboard or network.
     const copied: string[] = [];
@@ -792,7 +815,7 @@ const result = location.hash === "#pool" ? showGame(pool())
   : location.hash === "#game-press" ? gamePress()
   : location.hash === "#profile" ? editProfile()
   : location.hash === "#paused-chat" ? pausedChat()
-  : ["#compact", "#minimap", "#updates", "#peer-chat"].includes(location.hash) ? compactOfficeFixture()
+  : ["#compact", "#room-call", "#minimap", "#updates", "#peer-chat"].includes(location.hash) ? compactOfficeFixture()
   : location.hash === "#preview" ? previewCaption()
   : location.hash === "#directory" ? directoryFixture()
   : location.hash === "#admin-resize" ? directoryFixture(true)

@@ -16,6 +16,7 @@ export function boundedCallRect(view: PlayRect, size: Size, position: Position):
 interface CompactControls {
   toggle?: PlayRect;
   drawer?: PlayRect;
+  meetingRow?: { rect: PlayRect; cardHeight: number };
   map?: PlayRect;
   mapButton?: PlayRect;
   chat?: PlayRect;
@@ -29,12 +30,21 @@ interface CompactControls {
 export function compactCallSpace(
   bounds: PlayRect, controls: CompactControls, active: boolean, incoming: boolean,
 ): { area: PlayRect; teamHeight?: number; offerArea?: PlayRect } {
-  const { toggle, drawer, map, mapButton, chat, cards, walk } = controls;
+  const { toggle, drawer, meetingRow, map, mapButton, chat, cards, walk } = controls;
   const gap = 4;
   const area = { left: bounds.left, right: bounds.right, bottom: bounds.bottom,
     top: toggle ? Math.max(bounds.top, toggle.bottom + gap) : bounds.top };
   const minWidth = Math.min(220, rectWidth(bounds));
   const minHeight = active && incoming ? 100 : 48; // 42px actions, borders, padding and a gap
+  // The inbox can grow over the banner or the separate in-room link.
+  // Reserve the displayed row only when a whole first card still fits.
+  if (incoming && !active && !drawer && meetingRow && intersectRect(area, meetingRow.rect)) {
+    // Keep the scrollport on whole pixels. WebKit rounds scrollTop to a
+    // pixel and otherwise clips the bottom edge of the last focus outline.
+    const top = Math.ceil(meetingRow.rect.bottom + gap);
+    const bottom = chat ? Math.min(area.bottom, chat.top - gap) : area.bottom;
+    if (bottom - top >= Math.max(minHeight, meetingRow.cardHeight)) area.top = top;
+  }
   if (drawer) {
     const side = { ...area, right: drawer.left - gap };
     if (rectWidth(side) >= minWidth) {
