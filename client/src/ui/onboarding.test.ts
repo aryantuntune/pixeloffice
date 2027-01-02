@@ -28,6 +28,26 @@ describe("office tour", () => {
     vi.useRealTimers();
   });
 
+  it("keeps the walk step aligned with the shortcut choice and the walking pad", () => {
+    guide.destroy();
+    let shortcuts = false;
+    guide = mountOnboarding(hud, () => true, () => shortcuts);
+    guide.start();
+    const step = find(".onboard-body");
+    expect(step.textContent).toContain("Use the arrow keys");
+    expect(step.textContent).not.toContain("WASD");
+    shortcuts = true;
+    guide.fit();
+    expect(step.textContent).toContain("WASD");
+    const pad = document.createElement("div");
+    pad.className = "walk-pad";
+    hud.append(pad);
+    shortcuts = false;
+    guide.fit();
+    expect(step.textContent).toContain("Tap an arrow");
+    expect(find(".onboard-overlay").dataset.step).toBe("walk");
+  });
+
   it("keeps one tour when manually started before the first-join delay", () => {
     guide.start();
     guide.notifyMoved();
@@ -96,6 +116,33 @@ describe("office tour", () => {
     vi.advanceTimersByTime(650);
     expect(find(".onboard-overlay").dataset.step).toBe("walk");
     expect(localStorage.getItem(seen)).toBeNull();
+  });
+
+  it("starts a replay at the top once the card is visible and preserves scrolling within that step", () => {
+    const overlay = find(".onboard-overlay");
+    const card = find(".onboard-callout");
+    // Browsers ignore a scroll write while the element has no layout box.
+    let position = 0;
+    Object.defineProperty(card, "scrollTop", {
+      get: () => position,
+      set: value => { if (!overlay.hidden) position = value; },
+    });
+    guide.start();
+    card.scrollTop = 54;
+    find(".onboard-skip").click();
+    guide.start(closedSettings());
+    expect(card.scrollTop).toBe(0);
+    expect(document.activeElement).toBe(card);
+    card.scrollTop = 40;
+    guide.fit();
+    expect(card.scrollTop).toBe(40);
+    find(".onboard-skip").click();
+    box(find(".toast-stack"), 30, 10, 390, 844);
+    guide.start(closedSettings());
+    expect(overlay.hidden).toBe(true);
+    box(find(".toast-stack"), 0, 0, 0, 0);
+    guide.fit();
+    expect(card.scrollTop).toBe(0);
   });
 
   it("leaves ordinary focus alone on first join and a replay superseded by another control", () => {

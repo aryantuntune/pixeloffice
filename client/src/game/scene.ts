@@ -147,6 +147,7 @@ export class OfficeScene extends Phaser.Scene {
 
   private cursors!: Record<Direction, Phaser.Input.Keyboard.Key>;
   private wasd!: Record<Direction, Phaser.Input.Keyboard.Key>;
+  private officeShortcuts = true;
   /** While another control owns input, the local avatar ignores key presses. */
   private inputLocked = false;
   private floorPending = false;
@@ -169,7 +170,7 @@ export class OfficeScene extends Phaser.Scene {
   private readonly framing = new FloorFraming();
   private locating?: { x: number; y: number; sessionId?: string; resume: Phaser.Time.TimerEvent };
   private keyE!: Phaser.Input.Keyboard.Key;
-  private interaction?: { self: Avatar; action?: StationAction; revision: number };
+  private interaction?: { self: Avatar; action?: StationAction; revision: number; fromShortcut: boolean };
   private inputRevision = 0;
   private readonly moveOutput = new LocalMoveOutput(active => this.cb.onPathOccupied?.(active));
   readonly walk = new WalkInput(
@@ -188,7 +189,7 @@ export class OfficeScene extends Phaser.Scene {
 
   init(data: {
     self: PlayerSnapshot; cb: SceneCallbacks; floor?: DisplayFloor; waitForFloor?: boolean;
-    reducedMotion?: boolean; placedGames?: boolean;
+    reducedMotion?: boolean; placedGames?: boolean; officeShortcuts?: boolean;
   }): void {
     this.clearPendingInput();
     this.moveOutput.reset();
@@ -197,6 +198,7 @@ export class OfficeScene extends Phaser.Scene {
     this.cb = data.cb;
     this.placedGames = data.placedGames === true;
     this.reducedMotion = data.reducedMotion ?? false;
+    this.officeShortcuts = data.officeShortcuts !== false;
     // A modern welcome has no geometry yet. Skip the starter map entirely
     // so that it cannot leak room labels, prompts, or a frame of wrong scenery.
     this.floorPending = data.waitForFloor ?? (!data.floor && data.self.floorId !== undefined);
@@ -645,11 +647,22 @@ export class OfficeScene extends Phaser.Scene {
   }
 
   private keyboardDirection(): Direction | null {
-    if (this.cursors.up.isDown || this.wasd.up.isDown) return "up";
-    if (this.cursors.down.isDown || this.wasd.down.isDown) return "down";
-    if (this.cursors.left.isDown || this.wasd.left.isDown) return "left";
-    if (this.cursors.right.isDown || this.wasd.right.isDown) return "right";
+    const letters = this.officeShortcuts ? this.wasd : undefined;
+    if (this.cursors.up.isDown || letters?.up.isDown) return "up";
+    if (this.cursors.down.isDown || letters?.down.isDown) return "down";
+    if (this.cursors.left.isDown || letters?.left.isDown) return "left";
+    if (this.cursors.right.isDown || letters?.right.isDown) return "right";
     return null;
+  }
+
+  apiSetOfficeShortcuts(enabled: boolean): void {
+    if (this.officeShortcuts === enabled) return;
+    this.officeShortcuts = enabled;
+    // Reset on both edges. A key held while disabled must also require a fresh press.
+    this.keyE.reset();
+    for (const key of Object.values(this.wasd)) key.reset();
+    if (this.interaction?.fromShortcut) this.interaction = undefined;
+    this.observeMovementKeys();
   }
 
   /** Phaser key events catch release/re-press between two render frames.
@@ -668,7 +681,7 @@ export class OfficeScene extends Phaser.Scene {
   // if down and up both arrive before update. An empty tile only settles
   // movement. It cannot acquire a new prompt while waiting for that frame.
   private pressInteraction(): void {
-    if (!this.keyE.isDown || this.keyE.repeats !== 1) return;
+    if (!this.officeShortcuts || !this.keyE.isDown || this.keyE.repeats !== 1) return;
     // The native edit owns this key even when it has no office input lock.
     const event = this.keyE.originalEvent;
     const target = event.target as HTMLElement | null;
@@ -688,7 +701,7 @@ export class OfficeScene extends Phaser.Scene {
       if (!action || this.prompts?.actionAt(self.snap, action) !== action) return;
     }
     if (action && this.cb.canActivateStation?.(action) === false) return;
-    this.interaction = { self, action, revision: this.inputRevision };
+    this.interaction = { self, action, revision: this.inputRevision, fromShortcut: expected === undefined };
     this.walk.reset();
   }
 
