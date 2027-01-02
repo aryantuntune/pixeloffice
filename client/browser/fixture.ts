@@ -7,6 +7,7 @@ import "../src/ui/map-studio.css";
 import "../src/ui/call-offers.css";
 import "../src/ui/call-layout.css";
 import { mountCallLayout } from "../src/ui/call-layout";
+import { mountCallPanel } from "../src/ui/call-panel";
 import { mountVideoTile } from "../src/ui/call-video";
 import { mountDockTool } from "../src/ui/call-tools";
 import { compactOffice } from "../src/office-viewport";
@@ -305,6 +306,41 @@ function gameCalls() {
     },
     retire: () => overlay.destroy(),
     retained: controls.every(node => dock.contains(node)),
+  });
+}
+
+// Use the real offer, focus recovery and game controls. Only the two
+// acknowledgements are synthetic. No call is accepted in this fixture.
+function gamePress() {
+  const hud = document.body.appendChild(document.createElement("div"));
+  hud.id = "hud-root";
+  const actions: string[] = [];
+  let sequence = 0;
+  const panel = mountCallPanel(hud, {
+    getSelfId: () => "p1", explicitCalls: true,
+    sendAnswer: message => actions.push(message.answer),
+    sendInvite() {}, sendLeave() {}, sendJoin() {}, sendStart() {}, requestOffers() {}, sendSignal() {},
+  });
+  const game = mountGameOverlay(hud, new Store("p1"), {
+    gameForeground: panel.gameForeground,
+    onLeaveGame: () => actions.push("leave"),
+    onGameInput() {}, onSetStatus() {}, onJoinEvent() {}, onLeaveEvent() {}, onJoinMeeting() {}, onLeaveMeeting() {},
+  });
+  game.render({ ...ticTacToe(), player2: null, state: null, status: "waiting", turnId: 1 });
+  function offer(fromName: string) {
+    panel.handleRing({
+      callId: fromName, offerId: fromName, sequence: ++sequence, kind: "audio", rosterRevision: 1,
+      remainingMs: 60_000, from: fromName, fromName, participants: [{ sessionId: fromName, name: fromName }],
+    });
+  }
+  offer("Morgan");
+  return () => ({
+    actions,
+    reject() {
+      panel.handleEnded({ callId: "Morgan", offerId: "Morgan", sequence: ++sequence, reason: "rejected" });
+      panel.handleDecision({ pageGeneration: 1, operationId: 1, outcome: "unchanged" });
+    },
+    next: () => offer("Riley"),
   });
 }
 
@@ -752,6 +788,7 @@ const result = location.hash === "#pool" ? showGame(pool())
   : location.hash === "#arrangements" ? arrangements()
   : location.hash === "#call-dock" ? callDock()
   : location.hash === "#game-calls" ? gameCalls()
+  : location.hash === "#game-press" ? gamePress()
   : location.hash === "#profile" ? editProfile()
   : location.hash === "#paused-chat" ? pausedChat()
   : ["#compact", "#minimap", "#updates", "#peer-chat"].includes(location.hash) ? compactOfficeFixture()
