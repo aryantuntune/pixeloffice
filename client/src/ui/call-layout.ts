@@ -264,11 +264,15 @@ export function mountCallLayout(hud: HTMLElement, dock: HTMLElement, inbox: HTML
   let heldChoice: { status: HTMLElement; release(): void } | undefined;
   foreground.addEventListener("pointerdown", event => {
     if (!foreground.open || heldChoice || !event.isPrimary || event.button !== 0 ||
-        !(event.target instanceof Element) || !event.target.closest(".game-dialog") || dock.firstElementChild) return;
+        !(event.target instanceof Element) || !event.target.closest(".game-dialog")) return;
     const status = inbox.querySelector<HTMLElement>(".call-choice-status:only-child");
     if (!status || document.activeElement !== status) return;
     // Preserve the visible status height on portrait screens after blur.
     if (status.matches(":focus-visible")) status.setAttribute("data-game-press", "");
+    // A fresh offer can change the entire rail's height even when the
+    // retiring status stays in place. Keep the incoming pane scrollable.
+    surface.style.setProperty("--game-press-height", surface.getBoundingClientRect().height + "px");
+    const target = event.target.closest("button, a, input, textarea, select, canvas") ?? event.target;
     const pointerId = event.pointerId;
     const press = new AbortController();
     const end = { capture: true, signal: press.signal };
@@ -279,18 +283,26 @@ export function mountCallLayout(hud: HTMLElement, dock: HTMLElement, inbox: HTML
       if (pending !== undefined) window.cancelAnimationFrame(pending);
       if (tapTimeout !== undefined) window.clearTimeout(tapTimeout);
       heldChoice = undefined;
+      surface.style.removeProperty("--game-press-height");
       status?.removeAttribute("data-game-press");
       if (status !== document.activeElement) status?.remove();
     }
     function afterClick() {
       if (pending === undefined) pending = window.requestAnimationFrame(release);
     }
+    function finishTap(click: MouseEvent) {
+      // WebKit can dispatch the compatibility click as a mouse event.
+      if (!click.detail || !(click.target instanceof Node) || !target.contains(click.target)) return;
+      if ("pointerType" in click && click.pointerType === "touch" &&
+          "pointerId" in click && click.pointerId !== pointerId) return;
+      afterClick();
+    }
     function settle(up: PointerEvent) {
       if (up.pointerId !== pointerId || pending !== undefined || tapTimeout !== undefined) return;
       if (up.type === "pointerup" && up.pointerType === "touch") {
         // A tap can paint and lose implicit capture before its native mouse
         // events arrive. Release on the click, with a bound for a canceled tap.
-        window.addEventListener("click", afterClick, { ...end, once: true });
+        window.addEventListener("click", finishTap, end);
         tapTimeout = window.setTimeout(release, 350);
       } else afterClick();
     }

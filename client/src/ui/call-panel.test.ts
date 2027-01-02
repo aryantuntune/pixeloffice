@@ -310,7 +310,7 @@ describe("explicit call controls", () => {
       for (const update of frames.splice(0)) update(0);
     }
 
-    function afterRejection() {
+    function afterRejection(withDock = false) {
       const modal = panel.gameForeground;
       modal.open = true;
       const game = document.createElement("section");
@@ -320,11 +320,13 @@ describe("explicit call controls", () => {
       leave.className = "game-leave-btn";
       const action = vi.fn();
       leave.onclick = action;
-      panel.handleRing(ring(1));
+      if (withDock) start();
+      const sequence = withDock ? 2 : 1;
+      panel.handleRing(ring(sequence));
       const reject = by(".call-btn-reject");
       reject.focus();
       reject.click();
-      panel.handleEnded({ callId: "incoming", offerId: "first", reason: "rejected", sequence: 2 });
+      panel.handleEnded({ callId: "incoming", offerId: "first", reason: "rejected", sequence: sequence + 1 });
       const status = by(".call-choice-status");
       expect(document.activeElement).toBe(status);
       expect(sendAnswer).toHaveBeenCalledOnce();
@@ -361,12 +363,18 @@ describe("explicit call controls", () => {
       pointer(leave, "pointerdown", 3, "touch");
       pointer(leave, "pointerup", 3, "touch");
       pointer(leave, "lostpointercapture", 3, "touch");
+      document.body.click();
+      leave.dispatchEvent(Object.assign(new MouseEvent("click", { bubbles: true, detail: 1 }),
+        { pointerId: 8, pointerType: "touch" }));
+      expect(action).toHaveBeenCalledOnce();
+      action.mockClear();
       nextFrame();
       leave.focus();
       expect(status.isConnected).toBe(true);
       expect(status.hasAttribute("data-game-press")).toBe(true);
       expect(action).not.toHaveBeenCalled();
-      leave.click();
+      leave.dispatchEvent(Object.assign(new MouseEvent("click", { bubbles: true, detail: 1 }),
+        { pointerId: 3, pointerType: "touch" }));
       nextFrame();
       expect(status.isConnected).toBe(false);
       expect(action).toHaveBeenCalledOnce();
@@ -424,6 +432,23 @@ describe("explicit call controls", () => {
       expect(by(".call-btn-accept")).toBe(fresh);
       expect(action).not.toHaveBeenCalled();
       expect(sendAnswer).toHaveBeenCalledOnce();
+    });
+
+    it("retains the last choice through a game press beside an active call", () => {
+      const { leave, status, action } = afterRejection(true);
+      const dock = by(".call-panel");
+      pointer(leave, "pointerdown");
+      leave.focus();
+      expect(status.isConnected).toBe(true);
+      expect(status.hasAttribute("data-game-press")).toBe(true);
+      pointer(leave, "pointerup");
+      leave.click();
+      nextFrame();
+      expect(status.isConnected).toBe(false);
+      expect(by(".call-panel")).toBe(dock);
+      expect(action).toHaveBeenCalledOnce();
+      expect(sendAnswer).toHaveBeenCalledOnce();
+      expect(sendLeave).not.toHaveBeenCalled();
     });
 
     it("releases immediately on keyboard focus or when another call keeps the rail open", () => {
