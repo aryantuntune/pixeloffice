@@ -757,10 +757,13 @@ function compactOfficeFixture(mode: "invitation" | "joined-events" | "keyboard" 
     reviewMeeting(room.name);
     let sequence = 0;
     Object.assign(window, {
-      roomOffer(name: string) {
+      roomOffer(name: string, guests: string[] = [], revision = 1) {
         roomCalls.handleRing({
-          callId: name, offerId: name, sequence: ++sequence, kind: "audio", rosterRevision: 1,
-          remainingMs: 60_000, from: name, fromName: name, participants: [{ sessionId: name, name }],
+          callId: name, offerId: name, sequence: ++sequence, kind: guests.length ? "video" : "audio",
+          rosterRevision: revision, remainingMs: 60_000, from: name, fromName: name,
+          participants: [{ sessionId: name, name }, ...guests.map((guest, index) => ({
+            sessionId: name + index, name: guest,
+          }))],
         });
       },
       endRoomOffer(name: string) {

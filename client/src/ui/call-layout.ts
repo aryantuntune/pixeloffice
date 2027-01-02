@@ -15,7 +15,12 @@ export function mountCallLayout(hud: HTMLElement, dock: HTMLElement, inbox: HTML
   dock.setAttribute("role", "group");
   dock.setAttribute("aria-label", "Call controls");
   dock.tabIndex = -1;
-  surface.append(dock, inbox);
+  const scrollCue = document.createElement("span");
+  scrollCue.className = "call-inbox-scroll";
+  scrollCue.setAttribute("aria-hidden", "true");
+  const label = scrollCue.appendChild(document.createElement("span"));
+  label.textContent = "Scroll";
+  surface.append(dock, inbox, scrollCue);
   // Mount the real call controls once. Opening the foreground must never
   // detach a playing video, replace a button or move a pending invitation.
   const foreground = document.createElement("dialog");
@@ -31,6 +36,7 @@ export function mountCallLayout(hud: HTMLElement, dock: HTMLElement, inbox: HTML
   let frame = 0;
   let destroyed = false;
   let measuredParts: Element[] = [];
+  let showScrollCue = false;
 
   function place(el: HTMLElement, rect: PlayRect, bounds: PlayRect) {
     el.style.setProperty("--panel-x", rect.left - bounds.left + "px");
@@ -61,6 +67,7 @@ export function mountCallLayout(hud: HTMLElement, dock: HTMLElement, inbox: HTML
     fitRinging(dock);
     if (recoveryTop && recovery && dock.contains(recovery)) recovery.scrollTop = recoveryTop;
     revealFocus();
+    updateScrollCue();
     fitSelfPreview(dock);
     // Text and controls can resize without resizing the dock. Keep observing
     // the same caption as it moves and the full names while tucked away.
@@ -87,15 +94,31 @@ export function mountCallLayout(hud: HTMLElement, dock: HTMLElement, inbox: HTML
     const top = header && !header.contains(target) && getComputedStyle(header).position === "sticky"
       ? Math.max(view.top, header.getBoundingClientRect().bottom) : view.top;
     // Only scroll the owning pane. Native focus may leave a sliver visible.
-    const pad = Math.min(4, (view.bottom - top - item.height) / 2);
+    // A wrapped button can end between pixels. Keep a spare pixel for the
+    // inbox's four-pixel focus surround when the browser rounds scrollTop.
+    const pad = Math.min(pane === inbox ? 5 : 4, (view.bottom - top - item.height) / 2);
     if (pad < 0 || item.top < top + pad) pane.scrollTop += item.top - top - pad;
     else if (item.bottom > view.bottom - pad) pane.scrollTop += item.bottom - view.bottom + pad;
+  }
+
+  function updateScrollCue() {
+    if (!showScrollCue) {
+      scrollCue.removeAttribute("data-scroll");
+      inbox.removeAttribute("aria-description");
+      return;
+    }
+    const remaining = inbox.scrollHeight - inbox.clientHeight - inbox.scrollTop;
+    const direction = inbox.scrollTop <= 0 ? "down" : remaining <= 1 ? "up" : "both";
+    if (scrollCue.dataset.scroll !== direction) scrollCue.dataset.scroll = direction;
+    if (!inbox.hasAttribute("aria-description")) inbox.setAttribute("aria-description", "Scroll for more call details");
   }
 
   function arrange(recovery: HTMLElement | null) {
     const active = !!dock.firstElementChild;
     const incoming = !!inbox.querySelector(":scope > :not(.call-choice-status), .call-choice-status:focus-visible");
     const opened = surface.classList.contains("profile-open");
+    showScrollCue = false;
+    if (foreground.open || !incoming) inbox.classList.remove("meeting-inbox");
     if (foreground.open) {
       // The game owns the viewport. Its reserved rail replaces free dragging
       // and HUD avoidance until the game retires, including during Leave.
@@ -149,13 +172,19 @@ export function mountCallLayout(hud: HTMLElement, dock: HTMLElement, inbox: HTML
       (active || !!profile?.querySelector(".profile-incoming:not([hidden])")));
 
     // Only the rendered limits change, never the user's saved drag or width.
-    const meeting = compact && incoming && !active && !drawer
+    const meeting = incoming && !active && !drawer && !opened && !hidden
       ? visible(".hud-invitation:has(> :not([hidden]))") ?? visible(".hud-interact-prompt:has(.hud-room-meet-link)")
       : undefined;
     const firstOffer = meeting && inbox.querySelector<HTMLElement>(".call-ring");
+    inbox.classList.toggle("meeting-inbox", !!firstOffer);
+    // A pending answer replaces its buttons with a waiting message. Keep
+    // measuring that row and the other offers as the roster changes.
+    const rows = firstOffer ? Array.from(inbox.querySelectorAll<HTMLElement>(".call-ring-btns")) : [];
+    const rowHeight = () => Math.max(...rows.map(row => row.offsetHeight)) + 10;
+    const minHeight = rows.length ? rowHeight() : firstOffer?.offsetHeight;
     const room = compact ? compactCallSpace(bounds, {
       toggle: visible(hidden ? ".hud-toggle-btn" : ".hud-sidebar-toggle"), drawer, chat: visible(".hud-chat"),
-      meetingRow: meeting && firstOffer ? { rect: meeting, cardHeight: firstOffer.offsetHeight } : undefined,
+      meetingRow: meeting && minHeight ? { rect: meeting, minHeight, warning: visible(".compact-play-warning") } : undefined,
       map: visible(".minimap"), mapButton: visible(".minimap-toggle"), cards: visible("#hud-bl-stack"), walk,
     }, active, incoming) : {
       area: walk ? safePlayRect(bounds, [walk], { width: 320, height: 144 }) ?? bounds : bounds,
@@ -165,7 +194,10 @@ export function mountCallLayout(hud: HTMLElement, dock: HTMLElement, inbox: HTML
     const area = room.area;
     const offerArea = room.offerArea ?? area;
     const limit = Math.max(0, rectHeight(area));
-    const narrow = compact && rectWidth(area) < 220;
+    // A side column for an incoming call still needs the ordinary choice
+    // sizes. The narrow safety strip belongs to a constrained media dock.
+    const meetingInbox = !!(meeting && firstOffer && (!compact || !intersectRect(offerArea, meeting)));
+    const narrow = compact && !meetingInbox && rectWidth(area) < 220;
     surface.classList.toggle("narrow-strip", narrow);
     style.setProperty("--call-room-width", rectWidth(area) + "px");
     inbox.style.setProperty("--offer-width", rectWidth(offerArea) + "px");
@@ -224,8 +256,27 @@ export function mountCallLayout(hud: HTMLElement, dock: HTMLElement, inbox: HTML
       occupied.push(target);
     }
     if (incoming) {
+      // Reserve an edge for the cue only when content actually overflows.
+      // A separate, noninteractive label never covers a name or a button.
+      let gutter = 0;
+      // The entrance animation translates the ring by 8px. Its transform
+      // temporarily extends scrollHeight even when the entire card fits.
+      const last = meetingInbox ? inbox.lastElementChild as HTMLElement : null;
+      const overflow = last && last.offsetTop + last.offsetHeight > inbox.clientHeight;
+      const cue = overflow && inbox.scrollHeight > inbox.clientHeight
+        ? scrollCue.getBoundingClientRect() : undefined;
+      if (cue && cue.height <= inbox.clientHeight && rectWidth(offerArea) >= 160) {
+        gutter = Math.ceil(cue.width) + 2;
+        inbox.style.setProperty("--offer-width", rectWidth(offerArea) - gutter + "px");
+        // Larger system text can wrap even the decision row. The cue must
+        // never turn the vertical inbox into a horizontal scroll area.
+        if (inbox.scrollWidth > inbox.clientWidth || (rows.length && rowHeight() > inbox.clientHeight)) {
+          gutter = 0;
+          inbox.style.setProperty("--offer-width", rectWidth(offerArea) + "px");
+        }
+      }
       const size = inbox.getBoundingClientRect();
-      const target = boundedCallRect(offerArea, size, {
+      const target = boundedCallRect(offerArea, { width: size.width + gutter, height: size.height }, {
         left: offerArea.left + (rectWidth(offerArea) - size.width) / 2,
         top: active ? view.top + 88 : view.bottom - size.height - clearance,
       });
@@ -241,6 +292,13 @@ export function mountCallLayout(hud: HTMLElement, dock: HTMLElement, inbox: HTML
       }
       if (!fit) return stack();
       place(inbox, fit, bounds);
+      if (gutter && cue) {
+        showScrollCue = true;
+        place(scrollCue, {
+          left: fit.right - cue.width, top: fit.top + Math.floor((size.height - cue.height) / 2),
+          right: fit.right, bottom: fit.bottom,
+        }, bounds);
+      }
       occupied.push(fit);
     }
     if (opened && profile) {
@@ -321,6 +379,7 @@ export function mountCallLayout(hud: HTMLElement, dock: HTMLElement, inbox: HTML
   }, { capture: true, signal });
 
   surface.addEventListener("focusin", revealFocus, { signal });
+  inbox.addEventListener("scroll", updateScrollCue, { signal, passive: true });
   dock.addEventListener("pointerdown", event => {
     const target = event.target;
     if (!(target instanceof Element) || target.closest("button, .call-panel-header-left[tabindex]") || gesture ||

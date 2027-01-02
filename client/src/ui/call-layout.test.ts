@@ -56,7 +56,7 @@ function prepareMeetingInbox() {
     tick();
     return parseFloat(inbox.style.getPropertyValue("--panel-y")) + 8;
   };
-  return { layout, hud, height, fit };
+  return { layout, hud, inbox, first, height, fit };
 }
 
 afterEach(() => { document.body.replaceChildren(); vi.unstubAllGlobals(); });
@@ -483,6 +483,53 @@ describe("call surface lifecycle", () => {
     expect(fit()).toBe(8);
     dismiss.hidden = false;
     expect(fit()).toBe(108);
+    layout.destroy();
+  });
+
+  it("reserves a full decision row for a tall offer and indicates both scroll directions", () => {
+    const { layout, hud, inbox, first, height, fit } = prepareMeetingInbox();
+    const prompt = hud.appendChild(document.createElement("div"));
+    prompt.className = "hud-interact-prompt";
+    const link = prompt.appendChild(document.createElement("a"));
+    link.className = "hud-room-meet-link";
+    link.href = "https://example.invalid/meeting";
+    vi.spyOn(prompt, "getBoundingClientRect").mockReturnValue(new DOMRect(8, 60, 724, 36));
+    const buttons = first.appendChild(document.createElement("div"));
+    buttons.className = "call-ring-btns";
+    buttons.appendChild(document.createElement("button"));
+    vi.spyOn(buttons, "offsetHeight", "get").mockReturnValue(42);
+    const cue = layout.surface.querySelector<HTMLElement>(".call-inbox-scroll")!;
+    vi.spyOn(cue, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 18, 80));
+    const bottom = vi.spyOn(inbox.lastElementChild as HTMLElement, "offsetTop", "get").mockReturnValue(199);
+    const content = vi.spyOn(inbox, "scrollHeight", "get").mockReturnValue(199);
+    vi.spyOn(inbox, "clientHeight", "get").mockReturnValue(166);
+    height.mockReturnValue(199);
+    link.focus();
+    expect(fit()).toBe(100);
+    expect(cue.dataset.scroll).toBe("down");
+    expect(inbox.getAttribute("aria-description")).toContain("Scroll");
+    inbox.scrollTop = 17;
+    inbox.dispatchEvent(new Event("scroll"));
+    expect(cue.dataset.scroll).toBe("both");
+    inbox.scrollTop = 33;
+    inbox.dispatchEvent(new Event("scroll"));
+    expect(cue.dataset.scroll).toBe("up");
+    expect(document.activeElement).toBe(link);
+    buttons.textContent = "Waiting for the call…";
+    expect(fit()).toBe(100);
+    expect(cue.dataset.scroll).toBe("up");
+    // A card entering from below can temporarily add visual overflow while
+    // its final layout fits. The cue should disappear without another resize.
+    bottom.mockReturnValue(166);
+    content.mockReturnValue(174);
+    expect(fit()).toBe(100);
+    expect(cue.dataset.scroll).toBeUndefined();
+    expect(inbox.hasAttribute("aria-description")).toBe(false);
+    content.mockReturnValue(199);
+    bottom.mockReturnValue(199);
+    link.remove();
+    expect(fit()).toBe(8);
+    expect(cue.dataset.scroll).toBeUndefined();
     layout.destroy();
   });
 

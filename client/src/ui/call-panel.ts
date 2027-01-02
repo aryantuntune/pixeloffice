@@ -66,6 +66,7 @@ export function mountCallPanel(parent: HTMLElement, deps: CallPanelDeps): CallPa
   const layout = mountCallLayout(parent, root, inbox);
   const cards = new Map<string, {
     card: HTMLDivElement;
+    count: HTMLSpanElement;
     invitation: CallOffer;
     answering: boolean;
     shown: CallSnapshot;
@@ -262,6 +263,9 @@ export function mountCallPanel(parent: HTMLElement, deps: CallPanelDeps): CallPa
       audience.className = "call-ring-audience";
       const names = invitation.participants.map(p => p.name);
       audience.textContent = (media === "video" ? "Video" : "Voice") + " · " + names.length + " in call";
+      const count = document.createElement("span");
+      count.className = "call-invite-count";
+      audience.append(count);
       const list = document.createElement("div");
       list.className = "call-ring-sub";
       list.textContent = names.join(", ");
@@ -281,7 +285,7 @@ export function mountCallPanel(parent: HTMLElement, deps: CallPanelDeps): CallPa
         card.appendChild(note);
       }
 
-      const view = { card, invitation, shown, answering: answering === invitation };
+      const view = { card, count, invitation, shown, answering: answering === invitation };
       const buttons = document.createElement("div");
       buttons.className = "call-ring-btns";
       function control(action: "reject" | "switch" | "accept", label: string) {
@@ -313,6 +317,12 @@ export function mountCallPanel(parent: HTMLElement, deps: CallPanelDeps): CallPa
         if (previous.card.contains(focused)) fallback = title;
         previous.card.replaceWith(card);
       } else inbox.appendChild(card);
+    }
+    // Keep existing cards and buttons in place when another invitation rings.
+    let index = 0;
+    for (const { count } of cards.values()) {
+      const label = cards.size > 1 ? ++index + " of " + cards.size + " invitations" : "";
+      if (count.textContent !== label) count.textContent = label;
     }
     if (recoveryCard && recoveryCard.dataset.recovery !== recovery) {
       recoveryCard.remove();

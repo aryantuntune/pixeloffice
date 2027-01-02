@@ -16,7 +16,7 @@ export function boundedCallRect(view: PlayRect, size: Size, position: Position):
 interface CompactControls {
   toggle?: PlayRect;
   drawer?: PlayRect;
-  meetingRow?: { rect: PlayRect; cardHeight: number };
+  meetingRow?: { rect: PlayRect; minHeight: number; warning?: PlayRect };
   map?: PlayRect;
   mapButton?: PlayRect;
   chat?: PlayRect;
@@ -36,14 +36,20 @@ export function compactCallSpace(
     top: toggle ? Math.max(bounds.top, toggle.bottom + gap) : bounds.top };
   const minWidth = Math.min(220, rectWidth(bounds));
   const minHeight = active && incoming ? 100 : 48; // 42px actions, borders, padding and a gap
-  // The inbox can grow over the banner or the separate in-room link.
-  // Reserve the displayed row only when a whole first card still fits.
+  // A long roster can scroll in the existing inbox. Keep the meeting controls
+  // clear only if the free space still accommodates a complete choice row.
   if (incoming && !active && !drawer && meetingRow && intersectRect(area, meetingRow.rect)) {
-    // Keep the scrollport on whole pixels. WebKit rounds scrollTop to a
-    // pixel and otherwise clips the bottom edge of the last focus outline.
     const top = Math.ceil(meetingRow.rect.bottom + gap);
-    const bottom = chat ? Math.min(area.bottom, chat.top - gap) : area.bottom;
-    if (bottom - top >= Math.max(minHeight, meetingRow.cardHeight)) area.top = top;
+    const bottom = Math.floor(chat ? Math.min(area.bottom, chat.top - gap) : area.bottom);
+    const below = { ...area, top, bottom };
+    const { warning } = meetingRow;
+    const obstacles = [warning, map, cards, walk].filter((r): r is PlayRect => !!r);
+    // The walking notice can leave a narrower column beside it. The compact
+    // card keeps two readable buttons and a scroll cue within 160px.
+    const width = warning && intersectRect(below, warning) ? 160 : minWidth;
+    const height = Math.max(minHeight, meetingRow.minHeight);
+    const slot = safePlayRect(below, obstacles, { width, height }, gap);
+    if (slot && rectWidth(slot) >= width && rectHeight(slot) >= height) return { area: slot };
   }
   if (drawer) {
     const side = { ...area, right: drawer.left - gap };
