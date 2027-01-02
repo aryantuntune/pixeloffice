@@ -194,8 +194,11 @@ export function mountCallLayout(hud: HTMLElement, dock: HTMLElement, inbox: HTML
     const choices = firstOffer ? Array.from(inbox.querySelectorAll<HTMLElement>(
       ".call-ring-btns > button, .call-ring-btns:not(:has(button))",
     )) : [];
-    const choiceHeight = () => Math.max(...choices.map(choice => choice.offsetHeight)) + 10;
-    const minHeight = choices.length ? choiceHeight() : firstOffer?.offsetHeight;
+    const choiceHeight = () => Math.max(...choices.map(choice => choice.offsetHeight));
+    // A four-pixel outline on each edge is the hard minimum. Spare pixels
+    // for rounding must not move a short inbox over the banner.
+    const outline = 4;
+    const minHeight = choices.length ? choiceHeight() + 2 * outline : firstOffer?.offsetHeight;
     const room = compact ? compactCallSpace(bounds, {
       toggle: visible(hidden ? ".hud-toggle-btn" : ".hud-sidebar-toggle"), drawer, chat: visible(".hud-chat"),
       meetingRow: meeting && minHeight ? { rect: meeting, minHeight, warning: visible(".compact-play-warning") } : undefined,
@@ -211,6 +214,10 @@ export function mountCallLayout(hud: HTMLElement, dock: HTMLElement, inbox: HTML
     // A side column for an incoming call still needs the ordinary choice
     // sizes. The narrow safety strip belongs to a constrained media dock.
     const meetingInbox = !!(meeting && firstOffer && (!compact || !intersectRect(offerArea, meeting)));
+    // At the scroll limit the normal 14px padding and 1px border remain
+    // below the buttons. Reduce padding when that would clip their top edge.
+    const fitsAtEnd = !choices.length || rectHeight(offerArea) >= choiceHeight() + outline + 15;
+    inbox.classList.toggle("short-choices", meetingInbox && !fitsAtEnd);
     const narrow = compact && !meetingInbox && rectWidth(area) < 220;
     surface.classList.toggle("narrow-strip", narrow);
     style.setProperty("--call-room-width", rectWidth(area) + "px");
@@ -287,7 +294,7 @@ export function mountCallLayout(hud: HTMLElement, dock: HTMLElement, inbox: HTML
         inbox.style.setProperty("--offer-width", rectWidth(offerArea) - gutter + "px");
         // Larger system text can wrap even the decision row. The cue must
         // never turn the vertical inbox into a horizontal scroll area.
-        if (inbox.scrollWidth > inbox.clientWidth || (choices.length && choiceHeight() > inbox.clientHeight)) {
+        if (inbox.scrollWidth > inbox.clientWidth || (choices.length && choiceHeight() + 2 * (outline + 1) > inbox.clientHeight)) {
           gutter = 0;
           inbox.style.setProperty("--offer-width", rectWidth(offerArea) + "px");
         }

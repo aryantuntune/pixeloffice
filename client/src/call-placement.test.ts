@@ -96,7 +96,7 @@ describe("profile and call placement", () => {
     expect(fit()).toEqual(compactCallSpace(bounds, { chat, map }, false, true).area);
   });
 
-  it("fits a complete choice below the meeting and beside Team, falling back when either edge is too tight", () => {
+  it("keeps the column below the meeting beside Team while a complete action fits", () => {
     const bounds = { left: 8, top: 8, right: 560, bottom: 312 };
     const drawer = { left: 232, top: 108, right: 560, bottom: 312 };
     const chat = { left: 8, top: 230, right: 348, bottom: 312 };
@@ -108,7 +108,13 @@ describe("profile and call placement", () => {
     expect(fit()).toEqual(column);
     meetingRow.minHeight++;
     expect(fit()).toEqual(fallback());
-    meetingRow.minHeight--;
+    chat.top = 163;
+    meetingRow.minHeight = 50;
+    expect(fit()).toEqual({ area: { ...column.area, bottom: 159 } });
+    chat.top = 161;
+    expect(fit()).toEqual(fallback());
+    chat.top = 230;
+    meetingRow.minHeight = 118;
     drawer.left--;
     expect(fit()).toEqual(fallback());
     drawer.left++;
