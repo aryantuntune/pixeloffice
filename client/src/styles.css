@@ -4060,6 +4060,9 @@ button.station-action:active { background: #c5d6c3; }
 }
 @media (forced-colors: active) {
   :is(.ttt-cell, .c4-slot)[data-last-move]::before { border-color: CanvasText; }
+  /* A browser can resolve CanvasText without recoloring the square. Pair
+     the inset with its system background so one edge stays visible. */
+  .ttt-cell[data-last-move]::before { outline: 2px solid Canvas; }
 }
 
 @media (max-width: 520px), (max-height: 760px) {
