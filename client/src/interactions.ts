@@ -13,7 +13,6 @@ const JOIN_RETRY_MS = 4_000;
 /** An action or a set of choices belongs to a particular tile on one accepted floor.
  * A portal label is informational and can never retain an earlier action. */
 export class InteractionPrompts {
-  readonly boardTables;
   private readonly index: FloorInteractions;
   private current?: TilePos & { action: StationAction; pending?: { gameId: string; retryAt: number } };
 
@@ -22,7 +21,11 @@ export class InteractionPrompts {
       ...floor, id: floor.id ?? MAIN_OFFICE_FLOOR_ID,
       name: floor.name ?? "", index: 0, portals: floor.portals ?? [],
     });
-    this.boardTables = boardTables(floor, placedGames, this.index);
+  }
+
+  /** The scene uses the same effective approaches and capability as the prompts. */
+  boardArtwork(floor: DisplayFloor) {
+    return boardTables(floor, this.placedGames, this.index);
   }
 
   clear() {

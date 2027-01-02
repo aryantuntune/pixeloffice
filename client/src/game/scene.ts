@@ -412,7 +412,7 @@ export class OfficeScene extends Phaser.Scene {
       this.track(this.add.image(w.x * TILE, w.y * TILE, tex).setOrigin(0, 0).setDepth(DEPTH_WALL));
     }
 
-    const { pieces, variants } = furniturePlan(this.map.furniture, this.prompts?.boardTables);
+    const { pieces, variants } = furniturePlan(this.map.furniture, this.prompts?.boardArtwork(this.map));
     const { release, unavailable } = installVariants(this, variants);
     this.releaseVariants = release;
     for (const piece of pieces) {

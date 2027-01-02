@@ -11,8 +11,8 @@ export function boardTables(floor: BoardFloor, placedGames: boolean, index: Floo
   const tables = new Set<Furniture>();
   if (!floor.id || !floor.portals || !floor.furniture.some(item => item.kind === "chess-table")) return tables;
   const { width, height } = floor;
-  const occupied = new Uint8Array(width * height);
-  for (const { x, y } of [...floor.walls, ...floor.portals, ...floor.collisionOnly ?? []]) {
+  const occupied = new Uint16Array(width * height);
+  for (const { x, y } of [...floor.walls, ...floor.portals, ...(floor.collisionOnly ?? [])]) {
     occupied[y * width + x]++;
   }
   for (const item of floor.furniture) {
