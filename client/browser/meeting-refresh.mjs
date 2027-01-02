@@ -16,14 +16,20 @@ export async function checkRoomCall(page) {
   const visible = async control => {
     await expect(control).toBeFocused();
     await settle();
-    assert(await control.evaluate(el => {
+    const state = await control.evaluate(el => {
       const b = el.getBoundingClientRect();
       const pane = el.closest(".call-invitations")?.getBoundingClientRect();
-      if (pane && (b.top - 4 < pane.top || b.bottom + 4 > pane.bottom)) return false;
-      if (!el.matches(":focus-visible") || getComputedStyle(el).outlineStyle === "none") return false;
-      return [0.2, 0.5, 0.8].every(x => [0.2, 0.5, 0.8].every(y =>
-        el.contains(document.elementFromPoint(b.x + b.width * x, b.y + b.height * y))));
-    }), "The focused action and its outline must stay clear");
+      const hits = [0.2, 0.5, 0.8].flatMap(x => [0.2, 0.5, 0.8].map(y => {
+        const target = document.elementFromPoint(b.x + b.width * x, b.y + b.height * y);
+        return el.contains(target) ? "self" : target?.className ?? "outside";
+      }));
+      return {
+        control: el.className, bounds: [b.top, b.bottom], pane: pane && [pane.top, pane.bottom],
+        outlined: el.matches(":focus-visible") && getComputedStyle(el).outlineStyle !== "none",
+        inside: !pane || (b.top - 4 >= pane.top && b.bottom + 4 <= pane.bottom), hits,
+      };
+    });
+    assert(state.outlined && state.inside && state.hits.every(hit => hit === "self"), JSON.stringify(state));
   };
   await page.locator(".hud-meeting-dismiss-btn").click();
   await link.focus();
@@ -59,10 +65,16 @@ export async function checkRoomCall(page) {
   await page.evaluate(() => window.reviewMeeting("Meeting Room A", "restored"));
   await dismiss.focus();
   await visible(dismiss);
+  // Dismiss reveals the room prompt before the compact HUD has moved it
+  // back up. Wait for the HUD's fit, which schedules the call layout.
+  const fits = await page.evaluate(() => window.toolbarFits());
   await page.keyboard.press("Enter");
   await expect(banner).toBeHidden();
+  await expect(link).toBeVisible();
+  await page.waitForFunction(previous => window.toolbarFits() > previous, fits);
   await link.focus();
   await visible(link);
+  assert.deepEqual(await link.boundingBox(), position);
 
   const actions = inbox.locator("button");
   await expect(actions).toHaveCount(4);
