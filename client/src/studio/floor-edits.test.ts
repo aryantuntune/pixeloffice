@@ -147,7 +147,7 @@ describe("non-destructive resizing", () => {
     for (const label of ["desk seat", "Rug", "Wall", "Collision only", "Stairs", "Nook at", "spot", "Landing from Lobby"]) {
       expect(clipped.some(s => s.includes(label))).toBe(true);
     }
-    expect(clippedItems(doc.plan, floor, 11, 7)).toEqual(["Landing from Lobby at 10, 7"]);
+    expect(clippedItems(doc.plan, floor, 11, 7)).toEqual(["Landing from Lobby at 10, 7 (would lose row 7)"]);
     expect(clippedItems(doc.plan, floor, 5, 4)).toContain("Arrival point at 5, 4");
     expect(() => updateFloor(doc.plan, floor, { ...ground, height: 7 }, 1)).toThrow("Landing");
     expect(doc.dirty).toBe(false);

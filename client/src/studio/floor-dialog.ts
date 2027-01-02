@@ -95,6 +95,10 @@ export function openFloors(
   let page: Page = plan ? "floor" : "new";
   let changed = false;
 
+  function current() {
+    return dialog.open && parent.open && dialog.isConnected && dialog.parentElement === parent;
+  }
+
   function run(action: () => void) {
     try {
       action();
@@ -119,8 +123,7 @@ export function openFloors(
   }
 
   function requireFreshEnter(event: KeyboardEvent) {
-    if (event.key !== "Enter" || !event.repeat || event.isComposing || event.defaultPrevented ||
-        !dialog.open || !parent.open || !dialog.isConnected || dialog.parentElement !== parent) return;
+    if (event.key !== "Enter" || !event.repeat || event.isComposing || event.defaultPrevented || !current()) return;
     const target = event.target;
     if (!(target instanceof HTMLElement) || target.closest('dialog, [role="dialog"]') !== dialog) return;
     const pageChange = target === event.currentTarget && target instanceof HTMLButtonElement;
@@ -225,8 +228,6 @@ export function openFloors(
     body.append(details);
 
     const office = textField(plan.name);
-    // After the report, WebKit can leave part of this field outside a short dialog.
-    office.addEventListener("focus", () => revealFocusedControl(dialog));
     const entry = chooseFloor(floors, entryFloor(plan) ?? undefined);
     if (!entryFloor(plan)) entry.selectedIndex = -1;
     entry.required = true;
@@ -274,7 +275,8 @@ export function openFloors(
     note.setAttribute("role", "status");
     size.w.setAttribute("aria-describedby", note.id);
     size.h.setAttribute("aria-describedby", note.id);
-    const incoming = linksTo(plan, selected).filter(item => item.from !== selected);
+    const links = linksTo(plan, selected);
+    const incoming = links.filter(item => item.from !== selected);
     const entrance = selected === entryFloor(plan);
     const { form: fields, submit } = form("Apply floor changes", () => {
       const details = { name: name.value, ...size.read() };
@@ -297,16 +299,30 @@ export function openFloors(
         catch (cause) { problem = cause instanceof Error ? cause.message : "Could not check this floor size."; }
       }
       submit.disabled = problem !== null;
-      note.classList.toggle("ms-alert", submit.disabled);
       if (problem !== null) {
+        note.classList.add("ms-alert");
         note.textContent = problem;
         return;
       }
       const marker = entrance ? "Entrance floor · " : "";
-      note.textContent = marker + [
+      const summary = marker + [
         quantity(selected.desks.length, "desk"), quantity(incoming.length, "incoming link"),
         quantity(selected.portals.length, "outgoing link"),
       ].join(" · ");
+      // The proposal already ruled out newly lost coordinates. Explain
+      // any remaining gap without blocking edits to the rest of the draft.
+      const missing = links.filter(({ portal }) => portal.toX >= width || portal.toY >= height);
+      note.classList.toggle("ms-alert", missing.length > 0);
+      if (!missing.length) {
+        note.textContent = summary;
+        return;
+      }
+      const { from, portal } = missing[0];
+      const changedSize = width !== selected.width || height !== selected.height;
+      const effect = changedSize ? " This change leaves it outside." : "";
+      const others = missing.length > 1 ? " Also check " + quantity(missing.length - 1, "other landing") + "." : "";
+      note.textContent = `${summary}. Landing from ${from.name} at ${portal.toX}, ${portal.toY} is already outside this floor.` +
+        effect + " Fix the link before publishing." + others;
     }
     size.w.oninput = size.h.oninput = previewSize;
     previewSize();
@@ -367,10 +383,38 @@ export function openFloors(
   dialog.showModal();
   const stopWatching = watchControlVisibility(dialog);
 
+  // Native Tab and number edits can scroll a field out of view without
+  // resizing the dialog. Measure after the browser finishes that scroll.
+  let revealFrame: number | undefined;
+  function cancelReveal() {
+    if (revealFrame !== undefined) window.cancelAnimationFrame(revealFrame);
+    revealFrame = undefined;
+  }
+  function scheduleReveal(event: Event) {
+    const target = event.target;
+    if (!(target instanceof HTMLElement) || target !== document.activeElement) return;
+    cancelReveal();
+    if (!target.matches(":focus-visible") || dialog.scrollHeight <= dialog.clientHeight) return;
+    const frame = window.requestAnimationFrame(() => {
+      if (frame !== revealFrame) return;
+      revealFrame = undefined;
+      if (current() && target === document.activeElement && target.matches(":focus-visible")) {
+        revealFocusedControl(dialog);
+      }
+    });
+    revealFrame = frame;
+  }
+  const events = new AbortController();
+  const { signal } = events;
+  dialog.addEventListener("focusin", scheduleReveal, { signal });
+  dialog.addEventListener("input", scheduleReveal, { signal });
+  dialog.addEventListener("wheel", cancelReveal, { signal });
+  dialog.addEventListener("touchmove", cancelReveal, { signal });
+
   // Native close is asynchronous. Studio can also retire its shell without
   // receiving a close event, so watch just these owners, not the whole page.
   const lifetime = new MutationObserver(() => {
-    if (!dialog.open || !parent.open || !dialog.isConnected || dialog.parentNode !== parent) retire();
+    if (!current()) retire();
   });
   lifetime.observe(dialog, { attributes: true, attributeFilter: ["open"] });
   lifetime.observe(parent, { childList: true, attributes: true, attributeFilter: ["open"] });
@@ -378,6 +422,8 @@ export function openFloors(
 
   function retire() {
     lifetime.disconnect();
+    events.abort();
+    cancelReveal();
     stopWatching();
   }
   function dismiss() {

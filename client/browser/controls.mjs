@@ -898,6 +898,57 @@ export async function checkFloor(page, action) {
   return `held 0, fresh ${fresh.proposal.floor} 32x24, unchanged plan`;
 }
 
+export async function checkFloorFocus(page) {
+  const dialog = page.locator(".ms-floors[open]");
+  const entry = page.getByRole("button", { name: "Manage floors" });
+  const field = name => dialog.getByLabel(name, { exact: true });
+  const button = name => dialog.getByRole("button", { name, exact: true });
+  const key = name => page.keyboard.press(name);
+  const check = async (control, step) => {
+    await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
+    const state = await control.evaluate(el => {
+      const panel = el.closest("dialog");
+      const top = panel.getBoundingClientRect().top + panel.clientTop;
+      const bottom = top + panel.clientHeight;
+      const box = el.getBoundingClientRect();
+      const style = getComputedStyle(el);
+      const ring = parseFloat(style.outlineWidth) + parseFloat(style.outlineOffset);
+      return {
+        top, bottom, field: [box.top, box.bottom], ring,
+        focus: el === document.activeElement && el.matches(":focus-visible"),
+        visible: style.outlineStyle !== "none" && ring > 0 && box.top - ring >= top &&
+          box.bottom + ring <= bottom && el.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2)),
+      };
+    });
+    assert(state.focus && state.visible, step + " " + JSON.stringify(state));
+  };
+  await entry.focus();
+  await key("Enter");
+  await dialog.waitFor();
+  await check(button("Cancel"), "Open");
+  for (let i = 0; i < 6; i++) await key("Tab");
+  await check(field("Floor name"), "Name");
+  await key("Tab");
+  await key("Tab");
+  await check(field("Width in tiles"), "Width");
+  await key("Tab");
+  const height = field("Height in tiles");
+  await check(height, "Height");
+  await key("ArrowDown");
+  assert.equal(await height.inputValue(), "4");
+  await check(height, "Height edit");
+  await key("ArrowUp");
+  assert.equal(await height.inputValue(), "5");
+  await key("Tab");
+  await check(button("Apply floor changes"), "Apply");
+  await key("Tab");
+  await check(button("Duplicate floor"), "Duplicate");
+  for (let i = 0; i < 5; i++) await key("Shift+Tab");
+  await check(field("Floor name"), "Reverse");
+  assert.deepEqual(await result(page), { reads: 1, unexpected: 0, dirty: false });
+  return "Tab in both directions, height edit and recovery, full focus outlines and no applied changes";
+}
+
 function measureGame(dialog, game) {
   const rect = element => {
     const { left, top, right, bottom } = element.getBoundingClientRect();
