@@ -38,6 +38,7 @@ export function playBoard(game: ActiveGame, actor: string, input: Record<string,
     const index = input.cellIndex;
     if (typeof index !== "number" || !Number.isInteger(index) || index < 0 || index > 8 || board[index]) return false;
     board[index] = first ? "X" : "O";
+    state.lastCell = index;
     const grid = [board.slice(0, 3), board.slice(3, 6), board.slice(6)];
     won = hasLine(grid, Math.floor(index / 3), index % 3, 3);
     full = board.every(Boolean);
@@ -49,6 +50,7 @@ export function playBoard(game: ActiveGame, actor: string, input: Record<string,
     while (row >= 0 && board[row][column]) row--;
     if (row < 0) return false;
     board[row][column] = first ? "R" : "Y";
+    state.lastCell = row * 7 + column;
     won = hasLine(board, row, column, 4);
     full = board[0].every(Boolean);
   } else return false;

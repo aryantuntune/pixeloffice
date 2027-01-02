@@ -340,11 +340,15 @@ export interface PongState {
 export interface TicTacToeState {
   board: string[]; // 9 cells: "", "X", "O"
   turn: string; // sessionId
+  /** Most recent accepted placement, zero-based in reading order. */
+  lastCell?: number;
 }
 
 export interface ConnectFourState {
   board: string[][]; // 6 rows x 7 cols: "", "R", "Y"
   turn: string; // sessionId
+  /** Most recent accepted disc, row * 7 + column, from the top left. */
+  lastCell?: number;
 }
 
 export type WeaveRole = "rows" | "columns";

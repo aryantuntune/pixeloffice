@@ -894,6 +894,90 @@ describe("persistent accessible multiplayer board overlay", () => {
     });
   });
 
+  it("marks only the confirmed square across pending input, conflicting snapshots and a new pair", () => {
+    const f = fixture();
+    const mark = () => f.dialog.querySelectorAll("[data-last-move]");
+    const start = tic(10, "alice", { 0: "X", 3: "O", 4: "X", 1: "O" });
+    const state = start.state as TicTacToeState;
+    f.overlay.render({ ...start, state: { ...state, lastCell: 1 } });
+    const cells = f.cells();
+    expect(Array.from(mark())).toEqual([cells[1]]);
+    expect(computeAccessibleName(cells[1])).toBe("Row 1, column 2: O, Last move");
+    cells[8].focus();
+    cells[8].click();
+    expect(f.input).toHaveBeenCalledWith("ttt", { cellIndex: 8 }, 10);
+    expect(Array.from(mark())).toEqual([cells[1]]);
+    // Both O squares are plausible, but the same token cannot relocate the cue.
+    f.overlay.render({ ...start, state: { ...state, lastCell: 3 } });
+    f.overlay.render({ ...start, turnId: 9, state: { ...state, lastCell: 3 } });
+    expect(Array.from(mark())).toEqual([cells[1]]);
+    expect(cells[8].disabled).toBe(true);
+    f.overlay.render({ ...start, turnId: 13, status: "gameover", winnerSessionId: "alice", score1: 1,
+      state: { turn: "alice", board: ["X", "O", "", "O", "X", "", "", "", "X"], lastCell: 8 } });
+    expect(Array.from(mark())).toEqual([cells[8]]);
+    expect(computeAccessibleName(cells[1])).toBe("Row 1, column 2: O");
+    expect(f.status().textContent).toContain("You won!");
+    f.overlay.render(tic(14, "alice", {}, { status: "waiting", player2: null, state: null }));
+    expect(mark()).toHaveLength(0);
+    f.overlay.render(tic(15, "alice"));
+    expect(mark()).toHaveLength(0);
+    expect(f.input).toHaveBeenCalledTimes(1);
+  });
+
+  it("ignores malformed, missing or inconsistent placements without disabling an ordinary board", () => {
+    const f = fixture();
+    const board = ["X", "", "", "", "", "", "", "", ""];
+    const legacy = tic(1, "bob", { 0: "X" });
+    f.overlay.render(legacy);
+    expect(f.dialog.querySelector("[data-last-move]")).toBeNull();
+    for (const [i, lastCell] of [null, "0", false, -1, 9, 0.5, NaN, Infinity, 1].entries()) {
+      f.overlay.render({ ...legacy, turnId: 2 + i, state: { turn: "bob", board, lastCell } as TicTacToeState });
+      expect(f.dialog.querySelector("[data-last-move]")).toBeNull();
+      expect(computeAccessibleName(f.cells()[0])).toBe("Row 1, column 1: X");
+    }
+    f.overlay.render({ ...legacy, turnId: 20, state: { turn: "alice", board, lastCell: 0 } });
+    expect(f.dialog.querySelector("[data-last-move]")).toBeNull();
+    expect(f.cells()[1].disabled).toBe(false);
+    f.overlay.render({ ...legacy, turnId: 21, status: "gameover", winnerSessionId: "bob",
+      state: { turn: "alice", board, lastCell: 0 } });
+    expect(f.dialog.querySelector("[data-last-move]")).toBeNull();
+    expect(f.input).not.toHaveBeenCalled();
+  });
+
+  it("does not release an unversioned move when an optional marker arrives without a new turn", () => {
+    const f = fixture();
+    const game = tic(undefined, "alice", { 0: "X", 1: "O" });
+    f.overlay.render(game);
+    f.cells()[2].click();
+    const state = game.state as TicTacToeState;
+    f.overlay.render({ ...game, state: { ...state, lastCell: 1 } });
+    expect(f.dialog.querySelector("[data-last-move]")).toBeNull();
+    expect(f.cells().every(button => button.disabled)).toBe(true);
+    expect(f.input).toHaveBeenCalledTimes(1);
+  });
+
+  it("identifies the top disc in the semantic table and keeps column controls independent", () => {
+    const f = fixture();
+    const board = Array.from({ length: 6 }, () => Array<string>(7).fill(""));
+    board[5][3] = "R";
+    board[4][3] = "Y";
+    board[3][3] = "R";
+    const game = connect(5, "bob", board);
+    const slots = () => f.dialog.querySelectorAll(".c4-slot");
+    const readout = () => f.dialog.querySelectorAll(".c4-readout td");
+    f.overlay.render({ ...game, state: { turn: "bob", board, lastCell: 24 } });
+    expect(f.dialog.querySelector("[data-last-move]")).toBe(slots()[24]);
+    expect(readout()[24].textContent).toBe("Red · Last move");
+    expect(readout()[38].textContent).toBe("Red");
+    expect(computeAccessibleName(f.cells()[3])).toBe("Column 4: 3 of 6 filled");
+    f.overlay.render({ ...game, turnId: 6, state: { turn: "bob", board, lastCell: 38 } });
+    expect(f.dialog.querySelector("[data-last-move]")).toBeNull();
+    expect(readout()[24].textContent).toBe("Red");
+    f.overlay.render({ ...game, turnId: 7, state: { turn: "bob", board, lastCell: 31 } });
+    expect(f.dialog.querySelector("[data-last-move]")).toBeNull();
+    expect(f.input).not.toHaveBeenCalled();
+  });
+
   it("gives all nine native cells distinct coordinate and readable state names; arrow keys navigate valid controls", () => {
     const f = fixture();
     f.overlay.render(tic(2, "alice", { 1: "O", 7: "X" }));

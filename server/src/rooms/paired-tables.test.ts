@@ -139,15 +139,20 @@ describe("room delivery for two-player tables", () => {
         const actor = n % 2 ? b : a;
         actor.control(input(index), first, actor.frames.at(-1)!.turnId);
       }
-      expect(a.frames.at(-1)).toMatchObject({ status: "gameover", score1: 1, winnerSessionId: "a" });
+      const lastCell = type === "tic-tac-toe" ? 2 : 14;
+      expect(a.frames.at(-1)).toMatchObject({ status: "gameover", score1: 1, winnerSessionId: "a", state: { lastCell } });
+      expect(b.frames.at(-1)?.state).toMatchObject({ lastCell });
       expect(d.frames.at(-1)).toBe(playing);
-      expect(playing).toMatchObject({ status: "playing", score1: 0, state: { turn: "d" } });
+      expect(playing).toMatchObject({
+        status: "playing", score1: 0, state: { turn: "d", lastCell: type === "tic-tac-toe" ? 2 : 37 },
+      });
       expect(watcher.frames).toHaveLength(0);
       c.leave(second);
       expect(d.frames.at(-1)).toMatchObject({ status: "waiting", player1: { sessionId: "d" } });
       c.join(second);
       expect(d.frames.at(-1)).toMatchObject({ status: "playing", score1: 0, state: { turn: "d" } });
       const replacement = d.frames.at(-1);
+      expect(replacement?.state).not.toHaveProperty("lastCell");
       d.control(input(0), second, playing.turnId);
       expect(d.frames.at(-1)).toBe(replacement);
       d.control(input(0), second, replacement!.turnId);

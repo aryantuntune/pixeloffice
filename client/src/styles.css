@@ -4040,6 +4040,28 @@ button.station-action:active { background: #c5d6c3; }
   box-shadow: 0 0 10px rgba(232, 161, 60, 0.6), inset 0 1px 1px rgba(255, 255, 255, 0.25);
 }
 
+/* The last confirmed piece has an inset ring. Keyboard focus stays outside
+   the playable control and neither outline changes the hit area. */
+:is(.ttt-cell, .c4-slot)[data-last-move] { position: relative; }
+:is(.ttt-cell, .c4-slot)[data-last-move]::before {
+  content: "";
+  position: absolute;
+  inset: 4px;
+  border: 2px solid #ffc966;
+  box-shadow: 0 0 0 1px #16202f;
+  border-radius: 5px;
+  pointer-events: none;
+}
+.c4-slot[data-last-move]::before {
+  inset: 3px;
+  border-radius: 50%;
+  border-color: #16202f;
+  box-shadow: 0 0 0 1px #fff3d7;
+}
+@media (forced-colors: active) {
+  :is(.ttt-cell, .c4-slot)[data-last-move]::before { border-color: CanvasText; }
+}
+
 @media (max-width: 520px), (max-height: 760px) {
   .game-dialog:has(.board-content) {
     padding-block: 12px;

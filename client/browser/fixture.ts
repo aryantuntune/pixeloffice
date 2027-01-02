@@ -532,7 +532,17 @@ function ticTacToe(): ActiveGame {
     player1: { sessionId: "p1", avatarId: "ruby", name: "AlexandriaMontgomeryWest" },
     player2: { sessionId: "p2", avatarId: "sapphire", name: "東京本社商品開発設計研究関係者高橋美咲テスト人" },
     score1: 0, score2: 0, winnerSessionId: null,
-    state: { turn: "p1", board: ["X", "", "O", "", "X", "O", "", "", ""] },
+    state: { turn: "p1", board: ["X", "", "O", "", "X", "O", "", "", ""], lastCell: 5 },
+  };
+}
+
+function connectFour(): ActiveGame {
+  const board = Array.from({ length: 6 }, () => Array<string>(7).fill(""));
+  board[5][3] = "R";
+  board[4][3] = "Y";
+  return {
+    ...ticTacToe(), id: "lounge:connect-four", type: "connect-four", turnId: 3,
+    state: { turn: "p1", board, lastCell: 31 },
   };
 }
 
@@ -828,5 +838,6 @@ const result = location.hash === "#pool" ? showGame(pool())
   : location.hash === "#pong" ? showGame(pong())
   : location.hash === "#window-weave" ? showGame(windowWeave())
   : location.hash === "#popups" ? popups()
+  : location.hash === "#connect-four" ? showGame(connectFour())
   : location.hash === "#tic-tac-toe" ? showGame(ticTacToe()) : floors();
 Object.assign(window, { result });

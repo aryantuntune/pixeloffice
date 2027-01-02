@@ -1307,6 +1307,16 @@ export async function checkWindowWeave(page) {
   return "Both numbered windows, full keyboard targets and exactly one explicit action";
 }
 
+async function checkLastPiece(dialog, selector, index) {
+  const marked = dialog.locator("[data-last-move]");
+  assert.equal(await marked.count(), 1);
+  assert(await dialog.locator(selector).nth(index).evaluate(el => {
+    const ring = getComputedStyle(el, "::before");
+    return el.hasAttribute("data-last-move") && ring.borderWidth === "2px" &&
+      ring.pointerEvents === "none" && ring.animationName === "none";
+  }));
+}
+
 export async function checkTicTacToe(page) {
   const dialog = page.locator(".game-dialog[open]");
   await dialog.getByRole("button", { name: "Leave game" }).focus();
@@ -1315,8 +1325,26 @@ export async function checkTicTacToe(page) {
   await waitForLayout(page);
   const { problems, boxes } = await dialog.evaluate(measureGame, "tic-tac-toe");
   assert(!problems.length, problems.join(", ") + " " + JSON.stringify(boxes));
+  await checkLastPiece(dialog, ".ttt-cell", 5);
+  assert.equal(await dialog.getByRole("button", { name: "Row 2, column 3: O, Last move" }).count(), 1);
   assert.deepEqual(await result(page), { commands: 0, unchanged: true });
-  return "End, 9 full squares, 81 hits, visible Leave, scores and turn";
+  return "End, 9 full squares, 81 hits, last move, visible Leave, scores and turn";
+}
+
+export async function checkConnectFour(page) {
+  const dialog = page.locator(".game-dialog[open]");
+  const columns = dialog.locator(".c4-col-btn");
+  await dialog.getByRole("button", { name: "Leave game" }).focus();
+  await page.keyboard.press("Tab");
+  await page.keyboard.press("End");
+  await waitForLayout(page);
+  await checkLastPiece(dialog, ".c4-slot", 31);
+  assert.equal(await dialog.locator(".c4-readout td").nth(31).textContent(), "Yellow · Last move");
+  assert.equal(await dialog.locator(".c4-readout td").nth(38).textContent(), "Red");
+  assert.equal(await columns.nth(3).getAttribute("aria-label"), "Column 4: 2 of 6 filled");
+  assert(await columns.last().evaluate(el => el.matches(":focus-visible") && !el.disabled));
+  assert.deepEqual(await result(page), { commands: 0, unchanged: true });
+  return "Last disc, accessible cell, independent column controls and keyboard focus";
 }
 
 export async function checkPool(page) {

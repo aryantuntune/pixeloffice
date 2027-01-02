@@ -80,6 +80,7 @@ describe("two-player table lifecycle", () => {
     const second = start(t, { ...tic, id: "other floor" }, "c", "d");
     const old = structuredClone(second);
     const turnId = first.turnId, gameId = first.id;
+    expect(first.state).not.toHaveProperty("lastCell");
     for (const input of [null, [1], { cellIndex: NaN }, { cellIndex: 1.5 }, { cellIndex: "2" }, { colIndex: 0 }]) {
       expect(t.input("a", { gameId, input })).toBeNull();
     }
@@ -87,9 +88,12 @@ describe("two-player table lifecycle", () => {
     expect(t.input("c", { gameId, input: { cellIndex: 0 } })).toBeNull();
     expect(t.input("b", { gameId, input: { cellIndex: 0 } })).toBeNull();
     expect(t.input("a", { gameId, input: { cellIndex: 0 } })?.update).toBeTruthy(); // legacy
+    expect(first.state).toMatchObject({ lastCell: 0 });
     expect(t.input("b", { gameId, input: { cellIndex: 0 } })).toBeNull();
+    expect(first.state).toMatchObject({ lastCell: 0 });
     expect(t.input("b", { gameId, input: { cellIndex: 2 } })?.update).toBeTruthy();
     expect(t.input("a", { gameId, input: { cellIndex: 1 }, turnId })).toBeNull();
+    expect(first.state).toMatchObject({ lastCell: 2 });
     expect(second).toEqual(old);
     t.clear();
     expect([...t.occupied()]).toEqual([]);
@@ -196,6 +200,7 @@ describe("board outcomes", () => {
       play(t, game, [x, other[0], y, other[1], z]);
       expect(game).toMatchObject({ status: "gameover", winnerSessionId: "a", score1: 1 });
       expect(t.input("b", { gameId: tic.id, input: { cellIndex: other[2] } })).toBeNull();
+      expect(game.state).toMatchObject({ lastCell: z });
     });
   }
 
@@ -217,19 +222,23 @@ describe("board outcomes", () => {
     for (const colIndex of [2, -1, 7, 1.4, null, false]) {
       expect(t.input("a", { gameId: four.id, input: { colIndex } })).toBeNull();
     }
+    expect(game.state).toMatchObject({ lastCell: 2 });
     t.clear();
     const c = start(t, four);
     const times = (n: number) => Array<number>(6).fill(n);
     play(t, c, [0, ...times(2), ...times(3), ...times(6), ...times(0).slice(1), ...times(1), ...times(4), ...times(5)]);
     expect(c).toMatchObject({ status: "gameover", winnerSessionId: null });
+    expect(c.state).toMatchObject({ lastCell: 5 });
     t.clear();
     const draw = start(t, tic);
     play(t, draw, [0,1,2,4,3,5,7,6,8]);
     expect(draw).toMatchObject({ status: "gameover", winnerSessionId: null });
+    expect(draw.state).toMatchObject({ lastCell: 8 });
     t.clear();
     const win = start(t, tic);
     play(t, win, [3,0,4,1,7,2]);
     expect(win).toMatchObject({ status: "gameover", winnerSessionId: "b", score2: 1 });
+    expect(win.state).toMatchObject({ lastCell: 2 });
   });
 });
 

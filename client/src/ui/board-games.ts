@@ -5,7 +5,7 @@ import { measureControlReveal, revealFocusedControl } from "./control-visibility
 
 export const BOARD_RETRY_MS = 4_000;
 type BoardType = "tic-tac-toe" | "connect-four";
-type Picture = { cells: string[]; turn: string };
+type Picture = { cells: string[]; turn: string; lastCell?: number };
 export interface BoardView {
   id: string;
   type: BoardType;
@@ -19,6 +19,35 @@ export function isBoardGame(type: ActiveGame["type"]): type is BoardType {
   return type === "tic-tac-toe" || type === "connect-four";
 }
 
+/** Ignore an inconsistent marker while keeping the ordinary board usable.
+ * An unversioned snapshot cannot safely change the local input fence. */
+function confirmedCell(game: ActiveGame, turn: string, cells: string[], index?: number): number | undefined {
+  if (index === undefined || !Number.isInteger(index) || index < 0 || index >= cells.length || !cells[index]) return;
+  if (!Number.isSafeInteger(game.turnId)) return;
+  const first = game.player1?.sessionId, second = game.player2?.sessionId;
+  if (!first || !second || first === second || (turn !== first && turn !== second)) return;
+  const finished = game.status === "gameover";
+  if (finished) {
+    // The rules keep the final mover's turn on a win or a full-board draw.
+    if (game.winnerSessionId === null ? cells.includes("") : game.winnerSessionId !== turn) return;
+  } else if (game.status !== "playing" || game.winnerSessionId !== null) return;
+  const firstMoved = finished ? turn === first : turn === second;
+  const tic = game.type === "tic-tac-toe";
+  const firstPiece = tic ? "X" : "R";
+  const secondPiece = tic ? "O" : "Y";
+  if (cells[index] !== (firstMoved ? firstPiece : secondPiece)) return;
+  const firstCount = cells.filter(mark => mark === firstPiece).length;
+  const secondCount = cells.filter(mark => mark === secondPiece).length;
+  if (firstCount - secondCount !== (firstMoved ? 1 : 0)) return;
+  // A dropped disc must be the highest in a continuous stack.
+  if (!tic) {
+    for (let at = index % 7; at < cells.length; at += 7) {
+      if (Boolean(cells[at]) !== (at >= index)) return;
+    }
+  }
+  return index;
+}
+
 function picture(game: ActiveGame, type: BoardType): Picture | null {
   const raw = game.state as TicTacToeState | ConnectFourState | null;
   if (!raw || typeof raw.turn !== "string" || !Array.isArray(raw.board)) return null;
@@ -28,7 +57,8 @@ function picture(game: ActiveGame, type: BoardType): Picture | null {
   const marks = type === "tic-tac-toe" ? ["", "X", "O"] : ["", "R", "Y"];
   if (cells.length !== (type === "tic-tac-toe" ? 9 : 42) ||
       !cells.every(mark => typeof mark === "string" && marks.includes(mark))) return null;
-  return { cells: [...cells] as string[], turn: raw.turn };
+  const copy = [...cells] as string[];
+  return { cells: copy, turn: raw.turn, lastCell: confirmedCell(game, raw.turn, copy, raw.lastCell) };
 }
 
 function readable(mark: string): string {
@@ -328,7 +358,10 @@ export function mountBoardView(
       if (ttt) {
         text(button, mark);
         button.style.color = mark === "X" ? "#ef6258" : mark === "O" ? "#2e6fd8" : "";
-        attr(button, "aria-label", "Row " + (Math.floor(i / 3) + 1) + ", column " + (i % 3 + 1) + ": " + readable(mark));
+        const last = current?.lastCell === i;
+        button.toggleAttribute("data-last-move", last);
+        const position = "Row " + (Math.floor(i / 3) + 1) + ", column " + (i % 3 + 1);
+        attr(button, "aria-label", position + ": " + readable(mark) + (last ? ", Last move" : ""));
       } else {
         const filled = current?.cells.filter((mark, at) => at % 7 === i && !!mark).length ?? 0;
         attr(button, "aria-label", "Column " + (i + 1) + ": " + filled + " of 6 filled" + (filled === 6 ? ", full" : ""));
@@ -338,8 +371,10 @@ export function mountBoardView(
       const mark = current?.cells[i] ?? "";
       slot.classList.toggle("red", mark === "R");
       slot.classList.toggle("yellow", mark === "Y");
+      const last = current?.lastCell === i;
+      slot.toggleAttribute("data-last-move", last);
       text(slot, mark);
-      text(cellsForReaders[i], readable(mark));
+      text(cellsForReaders[i], readable(mark) + (last ? " · Last move" : ""));
     });
 
     // Never refocus the board merely because the turn changed. Only repair
