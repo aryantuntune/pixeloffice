@@ -2,7 +2,7 @@ import type Phaser from "phaser";
 import { expect, it, vi } from "vitest";
 import { EMOTES } from "@pixeloffice/shared";
 import { OFFICE_SYMBOLS, paintSymbol, SYMBOL_SHEET, SYMBOL_SIZE } from "./office-symbols";
-import { installOfficeSymbols } from "./textures";
+import { installOfficeSymbols } from "./symbol-texture";
 
 it("shares the cup and keeps every silhouette distinct at display size and in two tones", () => {
   expect(OFFICE_SYMBOLS).toEqual([...EMOTES, "CALENDAR", "HEADPHONES", "AWAY"]);
