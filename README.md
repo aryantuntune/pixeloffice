@@ -73,6 +73,8 @@ move one with the arrow keys / WASD and watch it move in real time in the others
 
 ## Feature Tour
 
+New to the office? Start with [Your first day in PixelOffice](docs/first-day.md).
+
 Everything below is **built and working today** in the zero-config dev experience.
 
 ### The building & moving around
