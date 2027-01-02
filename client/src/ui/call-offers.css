@@ -65,7 +65,8 @@
   outline: 2px solid #fff;
   outline-offset: -2px;
 }
-.call-choice-status:focus-visible:only-child {
+.call-choice-status:focus-visible:only-child,
+.call-choice-status[data-game-press] {
   position: static;
   width: auto;
   height: auto;
