@@ -1348,6 +1348,7 @@ export async function checkBoardCalls(page) {
       .game-score { font-size: 33px !important; }
     `});
     await game.getByRole("region", { name: "Scroll scores and player names" }).waitFor();
+    assert(await scores.evaluate(el => el.clientHeight >= 44), "The enlarged scores need a usable viewport");
     await page.keyboard.press("Tab");
     assert(await scores.evaluate(el => el.matches(":focus-visible")));
     // A prior Tab stop can already have scrolled the names. Begin from

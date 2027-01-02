@@ -168,10 +168,15 @@
     /* Keep the turn and the drop controls in view while the six landing
        rows scroll below. The title and scores stay with the game. */
     .board-scoreboard { gap: 2px; }
-    .c4-container { height: 100%; min-height: 0; }
+    .c4-container {
+      --c4-inset: 2px;
+      --c4-gap: 4px;
+      height: 100%;
+      min-height: 0;
+    }
     /* Reserve the same scrollbar gutter in both tracks. The extra width
        keeps all seven buttons at least 32px wide with a classic scrollbar. */
-    grid-template-columns: minmax(0, 1fr) clamp(302px, var(--board-width), 418px);
+    grid-template-columns: minmax(0, 1fr) clamp(286px, var(--board-width), 418px);
     .c4-header-row {
       flex: none;
       overflow-y: hidden;
