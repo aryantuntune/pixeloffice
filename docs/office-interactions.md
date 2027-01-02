@@ -2,9 +2,9 @@
 
 Walk to a free tile immediately outside a game table, including a corner.
 Wait for the step to finish. Choose the **Play** or **Open** button, or
-press **E**. You can reach the button with **Tab** and use **Enter** or
-**Space**. Hiding the HUD leaves this prompt available. If a game request
-gets no reply, try again after four seconds.
+press **E** when office shortcuts are enabled. You can reach the button
+with **Tab** and use **Enter** or **Space**. Hiding the HUD leaves this
+prompt available. If a game request gets no reply, try again after four seconds.
 
 A nearby elevator or staircase takes priority. Walk onto its tile to travel.
 A department whiteboard takes priority over games. If you see its prompt
@@ -13,7 +13,7 @@ but want the table, try another side.
 ## Which tables work today?
 
 Each table has its own seats and match. The four starter games keep their
-original shortcuts at their original locations on the main floor. Moving
+original IDs at their original locations on the main floor. Moving
 or copying a table gives the new placement its own identity. Renaming a
 floor or reordering furniture keeps the current table identity.
 
@@ -32,6 +32,8 @@ When a tile serves two tables, choose the button for the game you want.
 For copies of the same game the direction is relative to your position on
 the map. **E** activates the action marked with that key. When the prompt
 shows **Choose a table**, select a table in the list to join it.
+Clear **Office letter and number shortcuts** in Settings to use the
+buttons without the **E** shortcut.
 
 **Window Weave** works wherever an office has a fixed 2 × 1 Window Weave
 table with a clear approach. Add it from Games in the furniture library.

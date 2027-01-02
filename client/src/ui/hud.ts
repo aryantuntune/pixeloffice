@@ -137,6 +137,7 @@ export interface HudHandle {
   render(): void;
   refreshRoomCall(): void;
   setStationPaused(paused: boolean): void;
+  setOfficeShortcuts(enabled: boolean): void;
   canActivateStation(action: StationAction): boolean;
   stationShortcut(offer: TableChoices): StationAction | undefined;
   openTablePicker(offer: TableChoices): void;
@@ -1312,6 +1313,7 @@ export function createHud(parent: HTMLElement, store: Store, cb: HudCallbacks): 
   let roomDisplayId: string | undefined;
   let displayedPrompt: string | null = null;
   let stationPaused = false;
+  let officeShortcuts = true;
   let station: ReturnType<typeof createStationHint> | undefined;
   let stationId: string | null = null;
   let stationFloor: UiState["floor"] = null;
@@ -1374,7 +1376,7 @@ export function createHud(parent: HTMLElement, store: Store, cb: HudCallbacks): 
         const current = store.get();
         if (current.floor === stationFloor && current.stationAction === action) cb.onStationAction?.(choice ?? action);
       },
-    }) : undefined;
+    }, officeShortcuts) : undefined;
     if (station) {
       station.setPaused(stationPaused);
       promptEl.replaceChildren(station.label);
@@ -1411,9 +1413,13 @@ export function createHud(parent: HTMLElement, store: Store, cb: HudCallbacks): 
       stationPaused = paused;
       station?.setPaused(paused);
     },
+    setOfficeShortcuts(enabled) {
+      officeShortcuts = enabled;
+      station?.setOfficeShortcuts(enabled);
+    },
     canActivateStation,
     stationShortcut(offer) {
-      if (canActivateStation(offer)) return station?.preferredChoice ?? offer;
+      if (officeShortcuts && canActivateStation(offer)) return station?.preferredChoice ?? offer;
     },
     openTablePicker(offer) {
       if (retirePicker || stationAction !== offer || !canActivateStation(offer) || parent.querySelector("dialog[open]")) {

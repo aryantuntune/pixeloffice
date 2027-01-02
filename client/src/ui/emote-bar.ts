@@ -11,6 +11,7 @@ export interface EmoteBarCallbacks {
 }
 
 export interface EmoteBarHandle {
+  setOfficeShortcuts(enabled: boolean): void;
   destroy(): void;
 }
 
@@ -19,15 +20,16 @@ export function preventHeldReaction(event: KeyboardEvent): void {
   if (event.repeat && (event.key === "Enter" || event.key === " ")) event.preventDefault();
 }
 
-function editing(target: EventTarget | null): boolean {
+function ownsDigit(target: EventTarget | null): boolean {
   return target instanceof HTMLElement && (target.isContentEditable ||
-    !!target.closest("input, textarea, select, [contenteditable]:not([contenteditable=false])"));
+    !!target.closest(".hud-toolbar, input, textarea, select, [contenteditable]:not([contenteditable=false])"));
 }
 
 export function mountEmoteBar(parent: HTMLElement, cb: EmoteBarCallbacks): EmoteBarHandle {
   const bar = document.createElement("div");
   bar.className = "emote-bar";
   let destroyed = false;
+  let shortcuts = true;
 
   const actions = EMOTES.map((emote, i) => {
     const btn = document.createElement("button");
@@ -50,23 +52,33 @@ export function mountEmoteBar(parent: HTMLElement, cb: EmoteBarCallbacks): Emote
     };
     btn.addEventListener("click", send);
     bar.appendChild(btn);
-    return send;
+    return { btn, send, label };
   });
 
   function onKey(event: KeyboardEvent): void {
-    if (!/^[1-4]$/.test(event.key) || event.repeat || event.defaultPrevented ||
+    if (!shortcuts || !/^[1-4]$/.test(event.key) || event.repeat || event.defaultPrevented ||
         event.altKey || event.ctrlKey || event.metaKey || event.shiftKey ||
         event.isComposing || event.keyCode === 229) return;
-    if (cb.keysBlocked() || editing(event.target) || editing(document.activeElement)) return;
+    if (cb.keysBlocked() || ownsDigit(event.target) || ownsDigit(document.activeElement)) return;
     if (document.querySelector(
       "dialog[open], .settings-pop:not([hidden]), .profile-card:not([hidden]), .onboard-overlay:not([hidden])",
     )) return;
-    actions[Number(event.key) - 1]?.();
+    actions[Number(event.key) - 1]?.send();
   }
 
   parent.appendChild(bar);
   window.addEventListener("keydown", onKey);
   return {
+    setOfficeShortcuts(enabled) {
+      if (destroyed || shortcuts === enabled) return;
+      shortcuts = enabled;
+      actions.forEach(({ btn, label }, index) => {
+        const key = String(index + 1);
+        btn.title = enabled ? label + " (press " + key + ")" : label;
+        if (enabled) btn.setAttribute("aria-keyshortcuts", key);
+        else btn.removeAttribute("aria-keyshortcuts");
+      });
+    },
     destroy(): void {
       destroyed = true;
       window.removeEventListener("keydown", onKey);

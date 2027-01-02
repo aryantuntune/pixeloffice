@@ -83,14 +83,14 @@ function fixture(start = snapshot, layout?: DisplayFloor, placedGames = false) {
     onAreaChange: vi.fn(), onInteractPrompt: vi.fn(), onPathOccupied: vi.fn(),
   };
   scene.init({ self: start, floor, cb: callbacks, placedGames });
-  const key = () => ({ isDown: false, repeats: 0, originalEvent: { target: null }, off: vi.fn() });
+  const key = () => ({
+    isDown: false, repeats: 0, originalEvent: { target: null }, off: vi.fn(),
+    reset() { this.isDown = false; this.repeats = 0; },
+  });
   const keys = () => ({ up: key(), down: key(), left: key(), right: key() });
   const cursors = keys(), wasd = keys(), keyE = key();
   const resetKeys = vi.fn(() => {
-    for (const k of [...Object.values(cursors), ...Object.values(wasd), keyE]) {
-      k.isDown = false;
-      k.repeats = 0;
-    }
+    for (const k of [...Object.values(cursors), ...Object.values(wasd), keyE]) k.reset();
   });
   const add = vi.fn((value: TweenInput) => {
     const tween = new Tween(value);
@@ -250,6 +250,30 @@ describe("OfficeScene stock client output and pose lifecycle", () => {
     expect(f.moves.at(-1)).toEqual([4, 2, "right", false]);
   });
 
+  it("settles a committed letter step once and leaves the walking buttons in control", () => {
+    const f = fixture();
+    f.press("right", true);
+    f.scene.update();
+    f.scene.apiSetOfficeShortcuts(false);
+    expect(f.moves).toEqual([[3, 2, "right", true]]);
+    f.tweens[0].finish();
+    f.scene.update();
+    expect(f.moves).toEqual([[3, 2, "right", true], [3, 2, "right", false]]);
+    const release = vi.fn();
+    expect(f.scene.walk.press(1, "down", release)).toBe(true);
+    f.press("left", true);
+    f.scene.update();
+    expect(f.moves.at(-1)).toEqual([3, 3, "down", true]);
+    f.scene.apiSetOfficeShortcuts(true);
+    expect(release).not.toHaveBeenCalled();
+    f.scene.walk.release(1);
+    f.tweens[1].finish();
+    f.scene.update();
+    expect(release).toHaveBeenCalledOnce();
+    expect(f.moves.at(-1)).toEqual([3, 3, "down", false]);
+    expect(f.moves).toHaveLength(4);
+  });
+
   it("polling also settles a release at the tween boundary without a key event", () => {
     const f = fixture();
     f.press("right"); f.scene.update(); f.tweens[0].finish();
@@ -384,6 +408,25 @@ describe("OfficeScene stock client output and pose lifecycle", () => {
     f.scene.update();
     expect(f.events.emit.mock.calls).toEqual([["lounge-game-interact", "lounge:ping-pong"]]);
   });
+
+  it.each([{ x: 13, y: 12 }, { x: 37, y: 20 }])(
+    "keeps a native station activation across shortcut changes at $x,$y",
+    point => {
+      const floor = buildDefaultBuilding().floors[2];
+      const f = fixture({ ...snapshot, floorId: floor.id, ...point }, floor);
+      f.scene.setFloorPending(false);
+      const action = f.callbacks.onInteractPrompt.mock.lastCall![2];
+      f.scene.queueInteraction(action);
+      f.scene.apiSetOfficeShortcuts(false);
+      f.scene.update();
+      expect(f.events.emit).toHaveBeenCalledOnce();
+      f.scene.queueInteraction(action);
+      f.scene.apiSetOfficeShortcuts(true);
+      f.scene.update();
+      // The board can reopen. The pending table request still owns its retry window.
+      expect(f.events.emit).toHaveBeenCalledTimes("department" in action ? 2 : 1);
+    },
+  );
 
   it("coalesces E and native entry until this table answers or a deliberate retry is due", () => {
     const floor = buildDefaultBuilding().floors[2];

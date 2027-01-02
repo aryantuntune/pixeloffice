@@ -101,7 +101,9 @@ export interface OnboardingHandle {
   destroy(): void;
 }
 
-export function mountOnboarding(parent: HTMLElement, mapReady: () => boolean = () => true): OnboardingHandle {
+export function mountOnboarding(
+  parent: HTMLElement, mapReady: () => boolean = () => true, officeShortcuts: () => boolean = () => true,
+): OnboardingHandle {
   const overlay = document.createElement("div");
   overlay.className = "onboard-overlay";
   overlay.hidden = true;
@@ -139,6 +141,7 @@ export function mountOnboarding(parent: HTMLElement, mapReady: () => boolean = (
   let destroyed = false;
   let pending: number | undefined;
   let stepIndex = 0;
+  let resetScroll = false;
   const doc = parent.ownerDocument;
   let handoff: { listeners: AbortController; target?: HTMLElement; fromSettings: boolean } | undefined;
 
@@ -224,11 +227,15 @@ export function mountOnboarding(parent: HTMLElement, mapReady: () => boolean = (
       return;
     }
     if (overlay.hidden) overlay.hidden = false;
+    let instruction = step.body;
+    if (step.name === "walk") {
+      if (parent.querySelector(".walk-pad:not([hidden])")) instruction = "Tap an arrow for one step. Hold it to keep walking.";
+      else if (!officeShortcuts()) instruction = "Use the arrow keys. For touch, turn on Walking buttons in Settings.";
+    }
     const { box: button, spot, body } = step.name === "team" ? teamStep(parent, view, step) : {
       box: step.anchor === "canvas" ? undefined : visibleAnchor(parent.querySelector<HTMLElement>(step.anchor), view),
       spot: step.name,
-      body: step.name === "walk" && parent.querySelector(".walk-pad:not([hidden])")
-        ? "Tap an arrow for one step. Hold it to keep walking." : step.body,
+      body: instruction,
     };
     if (overlay.dataset.spot !== spot) overlay.dataset.spot = spot;
     if (bodyEl.textContent !== body) bodyEl.textContent = body;
@@ -242,6 +249,12 @@ export function mountOnboarding(parent: HTMLElement, mapReady: () => boolean = (
     const top = Math.max(safe.top + 4, Math.min(y, safe.bottom - height - 4));
     callout.style.left = (left - region.left) + "px";
     callout.style.top = (top - region.top) + "px";
+    // A hidden card has no scroll box. Reset once when the new step can
+    // actually be read, even if map readiness delayed its first display.
+    if (resetScroll) {
+      callout.scrollTop = 0;
+      resetScroll = false;
+    }
     handOffFocus(view);
 
     // The step can still fit while its footer has scrolled out of view.
@@ -260,7 +273,7 @@ export function mountOnboarding(parent: HTMLElement, mapReady: () => boolean = (
     titleEl.textContent = step.title;
     nextBtn.textContent = stepIndex === STEPS.length - 1 ? "Done" : "Next";
     stepDots.textContent = (stepIndex + 1) + " of " + STEPS.length;
-    callout.scrollTop = 0;
+    resetScroll = true;
     fit();
   }
 
