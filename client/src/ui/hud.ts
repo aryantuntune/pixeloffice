@@ -297,20 +297,23 @@ export function createHud(parent: HTMLElement, store: Store, cb: HudCallbacks): 
     return link;
   }
   let meetLinkAnchor = createMeetLink("hud-meet-link");
-  const dismissMeetingBtn = document.createElement("button");
-  dismissMeetingBtn.type = "button";
-  dismissMeetingBtn.className = "hud-meeting-dismiss-btn";
-  dismissMeetingBtn.title = "Dismiss meeting banner";
-  dismissMeetingBtn.setAttribute("aria-label", "Dismiss meeting banner");
-  dismissMeetingBtn.textContent = "✕";
-  dismissMeetingBtn.hidden = true;
-
-  dismissMeetingBtn.addEventListener("click", () => {
-    const state = store.get();
-    if (!state.myMeeting || dismissMeetingBtn.hidden || renderedMeeting !== state.myMeeting ||
-        renderedDisplayId !== state.meetingDisplayId) return;
-    renderMeeting(state, "dismiss");
-  });
+  function createDismissMeetingButton() {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "hud-meeting-dismiss-btn";
+    button.title = "Dismiss meeting banner";
+    button.setAttribute("aria-label", "Dismiss meeting banner");
+    button.textContent = "✕";
+    button.hidden = true;
+    button.onclick = () => {
+      const state = store.get();
+      if (!button.isConnected || button !== dismissMeetingBtn || button.hidden || !state.myMeeting ||
+          renderedMeeting !== state.myMeeting || renderedDisplayId !== state.meetingDisplayId) return;
+      renderMeeting(state, "dismiss");
+    };
+    return button;
+  }
+  let dismissMeetingBtn = createDismissMeetingButton();
 
   const location = document.createElement("div");
   location.className = "hud-location";
@@ -583,6 +586,12 @@ export function createHud(parent: HTMLElement, store: Store, cb: HudCallbacks): 
       const next = createMeetingButton();
       meetingBtn.replaceWith(next);
       meetingBtn = next;
+      // Dismiss belongs to the same invitation as Join. A held pointer or
+      // Space must finish on the original button, even with identical text.
+      dismissMeetingBtn.onclick = null;
+      const dismiss = createDismissMeetingButton();
+      dismissMeetingBtn.replaceWith(dismiss);
+      dismissMeetingBtn = dismiss;
     }
     if (replaceLink) {
       const link = createMeetLink("hud-meet-link");
@@ -1444,6 +1453,7 @@ export function createHud(parent: HTMLElement, store: Store, cb: HudCallbacks): 
     fitMenus,
     destroy(): void {
       shownRoom = undefined;
+      dismissMeetingBtn.onclick = null;
       closePicker();
       station = undefined;
       delete promptEl.dataset.stationReserve;

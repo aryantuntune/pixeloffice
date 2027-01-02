@@ -261,6 +261,103 @@ describe("meeting card refresh", () => {
     startTime: 60_000, endTime: 960_000 };
   const replacement = "https://meet.example.test/two";
 
+  it.each([
+    { change: "a new private display", first: "a", next: "b", fields: {} },
+    { change: "a different meeting", first: "a", next: "b", fields: { id: "next" } },
+    { change: "a different room", first: "a", next: "a", fields: { roomName: "Other room" } },
+    { change: "a different floor", first: "a", next: "a", fields: { roomFloorId: "upstairs" } },
+    { change: "a legacy snapshot", first: undefined, next: undefined, fields: { title: "Updated" } },
+  ])("retires Dismiss with Join for $change", ({ first, next, fields }) => {
+    store.setMeeting(meeting, first);
+    hud.render();
+    const dismiss = btn("hud-meeting-dismiss-btn");
+    const join = btn("hud-meeting-btn");
+    dismiss.focus();
+    store.setMeeting({ ...meeting, ...fields }, next);
+    hud.render();
+    expect(dismiss.isConnected).toBe(false);
+    expect(join.isConnected).toBe(false);
+    expect(document.activeElement).toBe(btn("hud-status-pill"));
+    const current = btn("hud-meeting-dismiss-btn");
+    expect(current).not.toBe(dismiss);
+    dismiss.click();
+    expect(current.hidden).toBe(false);
+    expect(btn("hud-meeting-reopen").hidden).toBe(true);
+    current.click();
+    expect(btn("hud-meeting-reopen").hidden).toBe(false);
+    btn("hud-meeting-reopen").click();
+    expect(current.hidden).toBe(false);
+    expect(callbacks.onJoinMeeting).not.toHaveBeenCalled();
+    expect(callbacks.onLeaveMeeting).not.toHaveBeenCalled();
+  });
+
+  it("keeps the same Dismiss through a private display edit and a roster redraw", () => {
+    store.setMeeting(meeting, "display");
+    hud.render();
+    const first = btn("hud-meeting-dismiss-btn");
+    const link = btn("hud-meet-link");
+    first.focus();
+    store.refreshMeeting({ ...edit, meetLink: replacement });
+    hud.render();
+    store.upsertPlayer({ ...self, userId: "other", sessionId: "peer" });
+    hud.render();
+    expect(link.isConnected).toBe(false);
+    expect(first).toBe(btn("hud-meeting-dismiss-btn"));
+    expect(document.activeElement).toBe(first);
+    first.click();
+    expect(first.hidden).toBe(true);
+    expect(btn("hud-meeting-reopen").hidden).toBe(false);
+    expect(store.get().myMeeting?.title).toBe(edit.title);
+  });
+
+  it("retains no old Dismiss action across seating, clearing, or HUD teardown", () => {
+    store.setMeeting(meeting, "display");
+    hud.render();
+    const first = btn("hud-meeting-dismiss-btn");
+    store.setMeetingSeat(meeting.id, true);
+    hud.render();
+    const seated = btn("hud-meeting-dismiss-btn");
+    expect(seated.hidden).toBe(true);
+    store.setMeetingSeat(meeting.id, false);
+    hud.render();
+    const second = btn("hud-meeting-dismiss-btn");
+    store.clearMeeting(meeting.id);
+    hud.render();
+    store.setMeeting(meeting, "display");
+    hud.render();
+    for (const old of [first, seated, second]) {
+      expect(old.isConnected).toBe(false);
+      old.click();
+    }
+    const current = btn("hud-meeting-dismiss-btn");
+    expect(current.hidden).toBe(false);
+    expect(btn("hud-meeting-reopen").hidden).toBe(true);
+    hud.destroy();
+    current.click();
+    expect(current.isConnected).toBe(false);
+    expect(current.hidden).toBe(false);
+    expect(callbacks.onJoinMeeting).not.toHaveBeenCalled();
+    expect(callbacks.onLeaveMeeting).not.toHaveBeenCalled();
+  });
+
+  it("restores focus to the dialog when its invitation is replaced", () => {
+    store.setMeeting(meeting, "first");
+    hud.render();
+    const modal = document.createElement("dialog");
+    parent.append(modal);
+    const fallback = modal.appendChild(document.createElement("button"));
+    fallback.autofocus = true;
+    const group = btn("hud-invitation");
+    modal.append(group);
+    const dismiss = btn("hud-meeting-dismiss-btn");
+    dismiss.focus();
+    store.setMeeting(meeting, "second");
+    hud.render();
+    expect(document.activeElement).toBe(fallback);
+    expect(dismiss.isConnected).toBe(false);
+    expect(btn("hud-meeting-dismiss-btn").hidden).toBe(false);
+  });
+
   it("keeps the current room action as the confirmed office audience changes or becomes unknown", () => {
     store.setMeeting({ ...meeting, audience: { kind: "office-selected", count: 2 } }, "display");
     hud.render();
@@ -1363,6 +1460,7 @@ describe("office controls", () => {
     expect(callbacks.onJoinMeeting).not.toHaveBeenCalled();
     store.setMeeting({ ...invitation, id: "two" });
     hud.render();
-    expect(dismiss.hidden).toBe(false);
+    expect(dismiss.isConnected).toBe(false);
+    expect(btn("hud-meeting-dismiss-btn").hidden).toBe(false);
   });
 });
