@@ -11,6 +11,7 @@ function prepare() {
   let resize!: () => void;
   vi.stubGlobal("ResizeObserver", class {
     observe = observe;
+    unobserve = vi.fn();
     disconnect = disconnect;
     constructor(cb: () => void) { resize = cb; }
   });
@@ -345,7 +346,8 @@ describe("call surface lifecycle", () => {
     expect(schedule).toHaveBeenCalledOnce();
     tick();
     expect(bounds).toHaveBeenCalledOnce();
-    expect(observe).toHaveBeenCalledTimes(4);
+    expect(observe).toHaveBeenCalledTimes(5);
+    expect(observe).toHaveBeenCalledWith(layout.surface.querySelector(".call-inbox-scroll"));
     expect(layout.surface.classList.contains("is-stacked")).toBe(true);
     expect(layout.surface.style.getPropertyValue("--call-x")).toBe("29px");
     visual.height = 0;
@@ -496,10 +498,11 @@ describe("call surface lifecycle", () => {
     vi.spyOn(prompt, "getBoundingClientRect").mockReturnValue(new DOMRect(8, 60, 724, 36));
     const buttons = first.appendChild(document.createElement("div"));
     buttons.className = "call-ring-btns";
-    buttons.appendChild(document.createElement("button"));
+    const button = buttons.appendChild(document.createElement("button"));
+    vi.spyOn(button, "offsetHeight", "get").mockReturnValue(42);
     vi.spyOn(buttons, "offsetHeight", "get").mockReturnValue(42);
     const cue = layout.surface.querySelector<HTMLElement>(".call-inbox-scroll")!;
-    vi.spyOn(cue, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 18, 80));
+    const cueBounds = vi.spyOn(cue, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 18, 80));
     const bottom = vi.spyOn(inbox.lastElementChild as HTMLElement, "offsetTop", "get").mockReturnValue(199);
     const content = vi.spyOn(inbox, "scrollHeight", "get").mockReturnValue(199);
     vi.spyOn(inbox, "clientHeight", "get").mockReturnValue(166);
@@ -517,6 +520,17 @@ describe("call surface lifecycle", () => {
     expect(document.activeElement).toBe(link);
     buttons.textContent = "Waiting for the call…";
     expect(fit()).toBe(100);
+    expect(cue.dataset.scroll).toBe("up");
+    // An oversized label should leave the full width to the choices, with
+    // the scroll instruction and description still available.
+    cueBounds.mockReturnValue(new DOMRect(0, 0, 26, 167));
+    expect(fit()).toBe(100);
+    expect(cue.dataset.scroll).toBeUndefined();
+    expect(inbox.hasAttribute("data-inline-scroll")).toBe(true);
+    expect(inbox.getAttribute("aria-description")).toContain("Scroll");
+    cueBounds.mockReturnValue(new DOMRect(0, 0, 18, 80));
+    expect(fit()).toBe(100);
+    expect(inbox.hasAttribute("data-inline-scroll")).toBe(false);
     expect(cue.dataset.scroll).toBe("up");
     // A card entering from below can temporarily add visual overflow while
     // its final layout fits. The cue should disappear without another resize.

@@ -59,9 +59,22 @@
   font-size: 12px;
 }
 @container (max-width: 219px) {
-  .meeting-inbox .call-ring { padding: 8px 4px; gap: 4px; }
-  .meeting-inbox .call-ring-btns { gap: 6px; }
-  .meeting-inbox .call-ring-btns .call-btn { padding: 6px 3px; overflow-wrap: normal; }
+  .meeting-inbox .call-ring { padding: 4px; gap: 4px; }
+  .meeting-inbox .call-ring-btns { gap: 4px 6px; }
+  /* Wrap the buttons onto separate lines before a word overruns its box. */
+  .meeting-inbox .call-ring-btns .call-btn {
+    flex: 1 1 min-content;
+    min-width: 0;
+    overflow-wrap: break-word;
+    padding: 0 3px;
+    line-height: 1.1;
+  }
+}
+.meeting-inbox[data-inline-scroll] .call-ring-title::before {
+  content: "Scroll for more";
+  display: block;
+  color: #e4f3e8;
+  font-size: .85em;
 }
 .call-inbox-scroll {
   position: absolute;
@@ -69,10 +82,11 @@
   top: var(--panel-y, 0);
   display: grid;
   justify-items: center;
-  padding: 4px 2px;
+  padding: 2px;
   border-radius: 7px;
   background: #172438;
   color: #e4f3e8;
+  font-family: var(--po-font);
   font-size: 12px;
   font-weight: 600;
   line-height: 14px;
@@ -80,6 +94,7 @@
 }
 .call-inbox-scroll:not([data-scroll]) { visibility: hidden; }
 .call-inbox-scroll > span { writing-mode: vertical-rl; }
+.call-inbox-scroll::before, .call-inbox-scroll::after { font-size: max(12px, .75em); line-height: 1; }
 .call-inbox-scroll::before { content: "↑"; }
 .call-inbox-scroll::after { content: "↓"; }
 .call-inbox-scroll[data-scroll="down"]::before,

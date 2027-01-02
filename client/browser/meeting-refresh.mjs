@@ -143,6 +143,36 @@ export async function checkCallOverflow(page) {
   assert.equal(single.first, "");
   if (page.viewportSize().height <= 390) assert(single.scrolls);
 
+  if (page.viewportSize().width === 568) {
+    // Font changes can leave the pane at its height cap. Check the rendered
+    // words as well as scrollWidth, since a label can spill into the gap.
+    const enlarged = await page.addStyleTag({ content: `
+      .call-invitations .call-btn, .call-invitations .call-ring-sub { font-size: 26px !important }
+      .call-inbox-scroll { font-size: 24px !important }
+    ` });
+    await expect.poll(() => cue.evaluate(el => el.offsetHeight)).toBeGreaterThan(100);
+    await checkInbox();
+    await buttons.first().focus();
+    for (const [key, index] of [["Tab", 1], ["Shift+Tab", 0]]) {
+      await page.keyboard.press(key);
+      await visibleCallControl(buttons.nth(index));
+      const fits = await buttons.evaluateAll(choices => choices.every(button => {
+        const pane = button.closest(".call-invitations").getBoundingClientRect();
+        const box = button.getBoundingClientRect();
+        const text = document.createRange();
+        text.selectNodeContents(button);
+        return box.top >= pane.top + 4 && box.bottom <= pane.bottom - 4 &&
+          box.left >= pane.left + 4 && box.right <= pane.right - 4 &&
+          [...text.getClientRects()].every(line => line.left >= box.left && line.right <= box.right);
+      }));
+      assert(fits, "Both enlarged choices and their outlines must fit in the final column");
+    }
+    await enlarged.evaluate(el => el.remove());
+    await dismiss.focus();
+    await inbox.evaluate(el => { el.scrollTop = 0; });
+    await checkInbox();
+  }
+
   for (const [index, caller] of ["Bailey", "Reese", "Jo"].entries()) {
     await page.evaluate(name => window.roomOffer(name), caller);
     await expect(cards).toHaveCount(index + 2);

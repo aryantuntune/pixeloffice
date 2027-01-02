@@ -36,7 +36,7 @@ export function mountCallLayout(hud: HTMLElement, dock: HTMLElement, inbox: HTML
   let frame = 0;
   let destroyed = false;
   let measuredParts: Element[] = [];
-  let showScrollCue = false;
+  let scrollHint: "side" | "inline" | undefined;
 
   function place(el: HTMLElement, rect: PlayRect, bounds: PlayRect) {
     el.style.setProperty("--panel-x", rect.left - bounds.left + "px");
@@ -62,6 +62,9 @@ export function mountCallLayout(hud: HTMLElement, dock: HTMLElement, inbox: HTML
     const recovery = dock.querySelector<HTMLElement>(".call-playbacks");
     const cardTop = profile?.scrollTop, inboxTop = inbox.scrollTop, recoveryTop = recovery?.scrollTop;
     arrange(recovery);
+    inbox.toggleAttribute("data-inline-scroll", scrollHint === "inline");
+    if (!scrollHint) inbox.removeAttribute("aria-description");
+    else if (!inbox.hasAttribute("aria-description")) inbox.setAttribute("aria-description", "Scroll for more call details");
     if (profile && cardTop) profile.scrollTop = cardTop;
     if (inboxTop) inbox.scrollTop = inboxTop;
     fitRinging(dock);
@@ -77,6 +80,8 @@ export function mountCallLayout(hud: HTMLElement, dock: HTMLElement, inbox: HTML
       ".call-panel-title > span, .call-panel-header-actions, .call-panel-header > .call-tile-name, " +
       ".call-tiles.is-1on1, .call-tile-self .call-tile-name",
     ));
+    // A font change can resize a card inside a pane already at its height cap.
+    if (inbox.classList.contains("meeting-inbox")) parts.push(...Array.from(inbox.querySelectorAll(".call-ring")));
     for (const el of measuredParts) if (!parts.includes(el)) observer?.unobserve(el);
     for (const el of parts) if (!measuredParts.includes(el)) observer?.observe(el);
     measuredParts = parts;
@@ -89,7 +94,11 @@ export function mountCallLayout(hud: HTMLElement, dock: HTMLElement, inbox: HTML
     const pane = surface.contains(target) ? target.closest<HTMLElement>(".profile-card, .call-invitations, .call-playbacks") :
       hud.style.getPropertyValue("--call-team-height") && target.closest<HTMLElement>(".hud-sidebar");
     if (!pane || target === pane) return;
-    const view = pane.getBoundingClientRect(), item = target.getBoundingClientRect();
+    const view = pane.getBoundingClientRect();
+    // In a narrow column the two choices can wrap onto separate lines.
+    // Reveal the pair together when there is room for both outlines.
+    const row = pane === inbox ? target.closest<HTMLElement>(".call-ring-btns") : null;
+    const item = (row && row.offsetHeight + 10 <= pane.clientHeight ? row : target).getBoundingClientRect();
     const header = pane.querySelector<HTMLElement>(".profile-head");
     const top = header && !header.contains(target) && getComputedStyle(header).position === "sticky"
       ? Math.max(view.top, header.getBoundingClientRect().bottom) : view.top;
@@ -102,22 +111,20 @@ export function mountCallLayout(hud: HTMLElement, dock: HTMLElement, inbox: HTML
   }
 
   function updateScrollCue() {
-    if (!showScrollCue) {
+    if (scrollHint !== "side") {
       scrollCue.removeAttribute("data-scroll");
-      inbox.removeAttribute("aria-description");
       return;
     }
     const remaining = inbox.scrollHeight - inbox.clientHeight - inbox.scrollTop;
     const direction = inbox.scrollTop <= 0 ? "down" : remaining <= 1 ? "up" : "both";
     if (scrollCue.dataset.scroll !== direction) scrollCue.dataset.scroll = direction;
-    if (!inbox.hasAttribute("aria-description")) inbox.setAttribute("aria-description", "Scroll for more call details");
   }
 
   function arrange(recovery: HTMLElement | null) {
     const active = !!dock.firstElementChild;
     const incoming = !!inbox.querySelector(":scope > :not(.call-choice-status), .call-choice-status:focus-visible");
     const opened = surface.classList.contains("profile-open");
-    showScrollCue = false;
+    scrollHint = undefined;
     if (foreground.open || !incoming) inbox.classList.remove("meeting-inbox");
     if (foreground.open) {
       // The game owns the viewport. Its reserved rail replaces free dragging
@@ -177,11 +184,14 @@ export function mountCallLayout(hud: HTMLElement, dock: HTMLElement, inbox: HTML
       : undefined;
     const firstOffer = meeting && inbox.querySelector<HTMLElement>(".call-ring");
     inbox.classList.toggle("meeting-inbox", !!firstOffer);
-    // A pending answer replaces its buttons with a waiting message. Keep
-    // measuring that row and the other offers as the roster changes.
-    const rows = firstOffer ? Array.from(inbox.querySelectorAll<HTMLElement>(".call-ring-btns")) : [];
-    const rowHeight = () => Math.max(...rows.map(row => row.offsetHeight)) + 10;
-    const minHeight = rows.length ? rowHeight() : firstOffer?.offsetHeight;
+    // Buttons in the same line share a height. If they wrap onto separate
+    // lines, reserve a whole button even when the pair needs to scroll.
+    // A pending answer replaces its buttons with a waiting message.
+    const choices = firstOffer ? Array.from(inbox.querySelectorAll<HTMLElement>(
+      ".call-ring-btns > button, .call-ring-btns:not(:has(button))",
+    )) : [];
+    const choiceHeight = () => Math.max(...choices.map(choice => choice.offsetHeight)) + 10;
+    const minHeight = choices.length ? choiceHeight() : firstOffer?.offsetHeight;
     const room = compact ? compactCallSpace(bounds, {
       toggle: visible(hidden ? ".hud-toggle-btn" : ".hud-sidebar-toggle"), drawer, chat: visible(".hud-chat"),
       meetingRow: meeting && minHeight ? { rect: meeting, minHeight, warning: visible(".compact-play-warning") } : undefined,
@@ -265,12 +275,15 @@ export function mountCallLayout(hud: HTMLElement, dock: HTMLElement, inbox: HTML
       const overflow = last && last.offsetTop + last.offsetHeight > inbox.clientHeight;
       const cue = overflow && inbox.scrollHeight > inbox.clientHeight
         ? scrollCue.getBoundingClientRect() : undefined;
+      // Keep a readable instruction in the card if the separate label
+      // would take space needed by a choice or its focus ring.
+      if (cue) scrollHint = "inline";
       if (cue && cue.height <= inbox.clientHeight && rectWidth(offerArea) >= 160) {
         gutter = Math.ceil(cue.width) + 2;
         inbox.style.setProperty("--offer-width", rectWidth(offerArea) - gutter + "px");
         // Larger system text can wrap even the decision row. The cue must
         // never turn the vertical inbox into a horizontal scroll area.
-        if (inbox.scrollWidth > inbox.clientWidth || (rows.length && rowHeight() > inbox.clientHeight)) {
+        if (inbox.scrollWidth > inbox.clientWidth || (choices.length && choiceHeight() > inbox.clientHeight)) {
           gutter = 0;
           inbox.style.setProperty("--offer-width", rectWidth(offerArea) + "px");
         }
@@ -293,7 +306,7 @@ export function mountCallLayout(hud: HTMLElement, dock: HTMLElement, inbox: HTML
       if (!fit) return stack();
       place(inbox, fit, bounds);
       if (gutter && cue) {
-        showScrollCue = true;
+        scrollHint = "side";
         place(scrollCue, {
           left: fit.right - cue.width, top: fit.top + Math.floor((size.height - cue.height) / 2),
           right: fit.right, bottom: fit.bottom,
@@ -416,7 +429,7 @@ export function mountCallLayout(hud: HTMLElement, dock: HTMLElement, inbox: HTML
     }
   }, { signal });
   const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(schedule);
-  for (const el of [surface, dock, inbox]) observer?.observe(el);
+  for (const el of [surface, dock, inbox, scrollCue]) observer?.observe(el);
   // Swapping a picture for its fallback can leave the dock exactly the
   // same size. Refit its caption on visibility changes as well as resize.
   const visibility = new MutationObserver(schedule);
