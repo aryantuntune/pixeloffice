@@ -1162,41 +1162,69 @@ async function clickLeaveCorner(page, panel) {
 // can already be empty. Check the painted controls before the trial clicks.
 async function waitForGameCallLayout(modal) {
   await modal.evaluate(dialog => new Promise((resolve, reject) => {
-    const game = dialog.querySelector(".game-dialog");
-    const dock = dialog.querySelector(".call-panel");
-    const inbox = dialog.querySelector(".call-invitations");
     const buttons = [".call-btn-mic", ".call-btn-cam", ".call-btn-hangup", ".call-btn-reject", ".call-btn-switch"];
+    const selectors = [".game-dialog", ".call-panel", ".call-invitations", ...buttons];
+    const nodes = new Map(selectors.map(selector => [selector, dialog.querySelector(selector)]));
+    const state = () => ({
+      visibility: document.visibilityState, focused: document.hasFocus(), viewport: [innerWidth, innerHeight],
+      active: document.activeElement?.className || document.activeElement?.tagName,
+      missing: selectors.filter(selector => !nodes.get(selector)?.isConnected),
+      replaced: selectors.filter(selector => dialog.querySelector(selector) !== nodes.get(selector)),
+    });
     const bounds = el => {
       const { left, top, right, bottom } = el.getBoundingClientRect();
       return { left, top, right, bottom };
     };
-    let frame, previous, current, stable = 0;
-    const timeout = setTimeout(() => {
+    const initial = state();
+    const start = performance.now();
+    const deadline = start + 5000;
+    const intervals = [];
+    let frame, previous, current, stable = 0, delivered = 0, last = start;
+    function fail(reason) {
+      clearTimeout(timeout);
       cancelAnimationFrame(frame);
-      reject(new Error("Expected three stable frames with focused Mute and five reachable actions outside the game. " +
-        JSON.stringify({ previous, current })));
-    }, 3000);
+      reject(new Error(reason + ". Expected three stable frames with focused Mute and five reachable actions. " +
+        JSON.stringify({ initial, latest: state(), delivered, intervals, stable, previous, current })));
+    }
+    const timeout = setTimeout(() => fail(delivered < 3 ? "Insufficient animation frames" : "Unsettled controls"),
+      deadline - performance.now());
+    if (initial.missing.length) return fail("Missing game or call controls");
     function sample() {
+      const now = performance.now();
+      if (now >= deadline) return fail("Late animation frame");
+      intervals.push(Math.round(now - last));
+      if (intervals.length > 8) intervals.shift();
+      last = now;
+      delivered++;
+      const status = state();
+      if (status.missing.length || status.replaced.length) return fail("Game or call controls changed identity");
       previous = current;
-      current = { game: bounds(game), dock: bounds(dock), inbox: bounds(inbox), actions: [] };
+      current = {
+        game: bounds(nodes.get(".game-dialog")), dock: bounds(nodes.get(".call-panel")),
+        inbox: bounds(nodes.get(".call-invitations")), actions: [],
+      };
       for (const selector of buttons) {
-        const button = dialog.querySelector(selector);
+        const button = nodes.get(selector);
         const pane = selector === ".call-btn-reject" || selector === ".call-btn-switch" ? current.inbox : current.dock;
         const box = bounds(button);
         const style = getComputedStyle(button);
         const focused = button === document.activeElement && button.matches(":focus-visible");
-        const pad = focused ? Math.max(0, parseFloat(style.outlineWidth) + parseFloat(style.outlineOffset)) : 0;
+        const outlineWidth = parseFloat(style.outlineWidth);
+        const pad = focused ? Math.max(0, outlineWidth + parseFloat(style.outlineOffset)) : 0;
         const hit = document.elementFromPoint((box.left + box.right) / 2, (box.top + box.bottom) / 2);
         const reachable = button.contains(hit) && !button.disabled && style.visibility === "visible" &&
           box.left - pad >= Math.max(0, pane.left) && box.top - pad >= Math.max(0, pane.top) &&
           box.right + pad <= Math.min(innerWidth, pane.right) && box.bottom + pad <= Math.min(innerHeight, pane.bottom) &&
           (box.left - pad >= current.game.right || box.top - pad >= current.game.bottom);
-        current.actions.push({ selector, box, reachable, focused, outline: style.outlineStyle, hit: hit?.className });
+        current.actions.push({ selector, box, reachable, focused, outline: style.outlineStyle, outlineWidth,
+          hit: hit?.className || hit?.tagName });
       }
       const mute = current.actions[0];
-      const usable = mute.focused && mute.outline !== "none" && current.actions.every(action => action.reachable);
+      const usable = status.visibility === "visible" && mute.focused && mute.outline !== "none" &&
+        mute.outlineWidth > 0 && current.actions.every(action => action.reachable);
       stable = usable ? (JSON.stringify(previous) === JSON.stringify(current) ? stable + 1 : 1) : 0;
       if (stable < 3) frame = requestAnimationFrame(sample);
+      else if (performance.now() >= deadline) fail("Late layout measurement");
       else {
         clearTimeout(timeout);
         resolve();
