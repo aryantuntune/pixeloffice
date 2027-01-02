@@ -738,6 +738,8 @@ body.office-route #game-root canvas {
   overflow-wrap: anywhere;
 }
 
+.event-emoji > .office-icon { display: block; }
+
 .event-meta {
   font-size: 12px;
   color: var(--muted);
