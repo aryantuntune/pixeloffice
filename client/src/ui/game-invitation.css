@@ -1,0 +1,80 @@
+.game-dialog .game-invitation {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  width: 100%;
+  gap: 6px 12px;
+  padding: 10px 12px;
+  border-radius: var(--po-control-radius);
+  border: 1px solid var(--po-line);
+  color: var(--po-ink);
+  background: var(--po-paper);
+  font: 14px/1.4 var(--po-font);
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.game-dialog .game-invitation [hidden], .game-dialog .game-invitation[hidden] { display: none; }
+.game-invitation p { margin: 0; }
+.game-invitation .game-invitation-feedback, .game-invitation label { grid-column: 1 / -1; }
+.game-invitation .game-invitation-feedback:empty { display: none; }
+.game-dialog .game-invitation button {
+  min-height: 44px;
+  padding: 8px 12px;
+  border-radius: var(--po-control-radius);
+  border: 1px solid var(--po-deep);
+  background: var(--po-deep);
+  color: var(--po-paper);
+  cursor: pointer;
+  font: 650 14px/1.25 var(--po-font);
+}
+.game-dialog .game-invitation button:hover { background: var(--po-ink); }
+.game-invitation button[aria-disabled="true"] { cursor: wait; }
+.game-invitation textarea {
+  display: block;
+  width: 100%;
+  field-sizing: content;
+  min-height: calc(2lh + 14px);
+  padding: 6px;
+  font: inherit;
+  color: inherit;
+  background: var(--po-paper);
+  border: 1px solid var(--po-line);
+  border-radius: var(--po-control-radius);
+  resize: vertical;
+}
+.game-dialog .game-invitation :focus-visible {
+  outline: var(--po-focus);
+  outline-offset: 2px;
+}
+.game-dialog:has(.game-invitation) .game-leave-btn { min-height: 44px; min-width: 44px; }
+.game-dialog:has(.game-invitation) .pool-choose-btn { min-height: 44px; }
+@media (min-width: 521px) {
+  .game-invitation:has(label:not([hidden])) label { grid-column: 1; grid-row: 1 / 3; }
+  .game-invitation:has(label:not([hidden])) button { grid-column: 2; grid-row: 1; }
+  .game-invitation:has(label:not([hidden])) .game-invitation-feedback {
+    grid-column: 2;
+    grid-row: 2;
+    max-width: 24ch;
+  }
+}
+@media (max-width: 520px) {
+  .game-dialog .game-invitation { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-height: 540px) {
+  .game-dialog:has(.game-invitation) { padding: 10px 12px; gap: 6px; }
+  .game-dialog:has(.game-invitation) .game-header { padding-block: 0; }
+  .game-dialog:has(.game-invitation) .board-scoreboard { padding-block: 4px; }
+  .game-dialog:has(.game-invitation) .board-content { gap: 6px; }
+  .game-dialog:has(.game-invitation) .game-lobby { padding-block: 6px; gap: 6px; }
+  .game-dialog:has(.game-invitation) .pool-chooser { padding-block: 0; gap: 6px; }
+  .game-dialog:has(.game-invitation) .pool-choose-btn {
+    flex-direction: row;
+    justify-content: center;
+    padding: 4px 10px;
+    font-size: 18px;
+  }
+  .game-dialog .game-invitation { padding: 6px 10px; gap: 4px 10px; }
+}
+@media (forced-colors: active) {
+  .game-dialog .game-invitation :focus-visible { outline-color: Highlight; }
+}

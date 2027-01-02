@@ -1,5 +1,7 @@
 import type { Area, BuildingSummary } from "@pixeloffice/shared";
 import type { DisplayFloor } from "./floor-display";
+import { ClipboardCopy, type CopyResult } from "./clipboard-copy";
+export type { CopyResult } from "./clipboard-copy";
 
 export interface PlaceView {
   readonly selfId: string;
@@ -42,8 +44,6 @@ function catalog({ floor, building }: PlaceView) {
   return { floorName: floor.name, places };
 }
 
-export type CopyResult = "copied" | "manual";
-
 /** One session's local map choices. A replacement retires the actual objects,
  * including pending clipboard feedback, even when all visible names match. */
 export class MapPlaces {
@@ -51,7 +51,7 @@ export class MapPlaces {
   private list?: ReturnType<typeof catalog>;
   private choice?: MapPlace;
   private marked?: MapPlace;
-  private copying?: { place: MapPlace };
+  private readonly copying = new ClipboardCopy();
 
   get floorName() { return this.list?.floorName; }
   get selected() { return this.choice; }
@@ -80,7 +80,7 @@ export class MapPlaces {
   }
 
   clearSelection(): void {
-    this.copying = undefined;
+    this.copying.clear();
     this.choice = undefined;
   }
 
@@ -93,17 +93,6 @@ export class MapPlaces {
   }
 
   async copy(write: (text: string) => Promise<void>): Promise<CopyResult | undefined> {
-    const place = this.choice;
-    if (!place?.meetingPoint || this.copying) return;
-    const request = this.copying = { place };
-    let result: CopyResult = "copied";
-    try {
-      await write(place.meetingPoint);
-    } catch {
-      result = "manual";
-    }
-    if (this.copying !== request) return;
-    this.copying = undefined;
-    return result;
+    if (this.choice?.meetingPoint) return this.copying.copy(this.choice.meetingPoint, write);
   }
 }

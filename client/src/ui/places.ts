@@ -1,5 +1,6 @@
 import type { MapPlace, MapPlaces } from "../map-places";
 import { revealFocusedControl, watchControlVisibility } from "./control-visibility";
+import { showManualCopy } from "./manual-copy";
 import "./places.css";
 
 interface PlacesOptions {
@@ -144,12 +145,7 @@ export function openPlaces({ parent, places, changed, closed }: PlacesOptions) {
       feedback.textContent = "Meeting point copied.";
     } else {
       feedback.textContent = "Select the meeting point and copy it manually.";
-      text.value = choice.meetingPoint;
-      manual.hidden = false;
-      if (document.activeElement === copy) {
-        text.focus();
-        text.select();
-      }
+      showManualCopy(copy, text, choice.meetingPoint);
     }
     revealFocusedControl(dialog);
   };

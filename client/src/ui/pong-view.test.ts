@@ -135,14 +135,20 @@ it("retires missed frames and draws the final confirmed rally once, with no moti
   expect(f.frames.size).toBe(0);
   f.receive(2, 180, 140);
   expect(f.paint(2)).toEqual([180, 140]);
+  const partner = f.game.player2;
   f.game.status = "waiting";
+  f.game.turnId = 2;
+  f.game.player2 = null;
   f.game.state = null;
   overlay.render(f.game);
   expect(f.frames.size).toBe(0);
   f.game.status = "playing";
+  f.game.turnId = 3;
+  f.game.player2 = partner;
   f.receive(3, 90, 230);
   expect(f.paint(3)).toEqual([90, 230]);
   f.game.status = "gameover";
+  f.game.turnId = 4;
   f.receive(4, 130, 190);
   expect(f.paddles).toEqual([130, 190]);
   expect(f.frames.size).toBe(0);
@@ -150,6 +156,7 @@ it("retires missed frames and draws the final confirmed rally once, with no moti
   overlay.destroy();
   overlay = f.mount();
   f.game.status = "playing";
+  f.game.turnId = 5;
   f.receive(5, 100, 220);
   expect(f.paint(5)).toEqual([100, 220]);
   overlay.destroy();

@@ -332,6 +332,37 @@ describe("game updates", () => {
     expect(general).toBe(0);
   });
 
+  it("ignores a departed table's delayed waiting frame even after the overlay is gone", () => {
+    const store = new Store("one");
+    const current: (ActiveGame | null)[] = [];
+    store.subscribeGame(game => current.push(game));
+    const east: ActiveGame = { ...base, status: "waiting", player2: null, turnId: 4 };
+    const west = { ...east, id: "west", turnId: 8 };
+    store.setGame(east);
+    store.setGame({ ...east, status: "idle", player1: null, turnId: 5 });
+    store.setGame(east);
+    store.setGame(west);
+    store.setGame(east);
+    store.setGame({ ...west, player1: null, status: "idle", turnId: 6 });
+    expect(current).toEqual([null, east, null, west]);
+  });
+
+  it("keeps Pool and paired-table generations independent across departures", () => {
+    const store = new Store("one");
+    const current: (ActiveGame | null)[] = [];
+    store.subscribeGame(game => current.push(game));
+    const pool: ActiveGame = { ...base, id: "pool", type: "pool", status: "waiting", player2: null, turnId: 25 };
+    const playing = { ...base, turnId: 3 };
+    store.setGame(pool);
+    store.setGame({ ...pool, player1: null, status: "idle", turnId: 26 });
+    store.setGame(playing);
+    store.setGame({ ...playing, status: "waiting", player2: null });
+    store.setGame(pool);
+    const live = { ...playing, score1: 1 };
+    store.setGame(live);
+    expect(current).toEqual([null, pool, null, playing, live]);
+  });
+
   it("ignores unrelated snapshots from earlier servers and retains the remaining seat", () => {
     const store = new Store("two");
     const current: (ActiveGame | null)[] = [];
