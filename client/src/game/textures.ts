@@ -12,7 +12,7 @@ import type Phaser from "phaser";
 import { AVATAR_FRAME_SIZE, AVATAR_PALETTES, drawAvatarFrame, REST_POSE, SEATED_POSE, type PoseParams } from "./avatar-art";
 import { px } from "./pixels";
 import { OFFICE_SYMBOLS, paintSymbol, SYMBOL_SHEET, SYMBOL_SIZE } from "./office-symbols";
-import { FURNITURE_SPECS, paintFurniture } from "./furniture-art";
+import { FURNITURE_SPECS, paintFurnitureFrame } from "./furniture-art";
 import { nativeFrame, type FurnitureFrame } from "./furniture-plan";
 import type { AreaType, Department, FurnitureKind } from "@pixeloffice/shared";
 import { AVATAR_IDS, type AvatarId } from "@pixeloffice/shared";
@@ -359,7 +359,7 @@ function registerFurniture(scene: Phaser.Scene, frame: FurnitureFrame, key: stri
     const ctx = canvas.getContext("2d", { willReadFrequently: true });
     if (!ctx) throw new Error("Missing furniture canvas context");
     ctx.imageSmoothingEnabled = false;
-    paintFurniture(ctx, frame.kind, frame.w, frame.h, key === frame.alt);
+    paintFurnitureFrame(ctx, frame, key === frame.alt);
     ctx.getImageData(0, 0, 1, 1); // reject unavailable readback before upload
     const texture = textures.addCanvas(key, canvas);
     if (!texture) throw new Error("Could not register furniture");

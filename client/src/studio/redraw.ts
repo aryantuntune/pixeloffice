@@ -1,5 +1,6 @@
 import { TILE, type Floor } from "@pixeloffice/shared";
 import type { FurniturePiece } from "../game/furniture-plan";
+import { plannedBoardTables } from "../game/board-tables";
 
 // Clipping is for local edits. Large changes take the normal full paint path.
 const MAX_PATCH_TILES = 256;
@@ -40,6 +41,14 @@ export function changedTiles(before: Floor, after: Floor): ReadonlySet<number> |
       const a = before.walls[i], b = after.walls[i];
       if (a.x === b.x && a.y === b.y) continue;
       if (!add(a.x, a.y) || !add(b.x, b.y)) return;
+    }
+  }
+  // A change in navigation can switch the artwork of a stationary table,
+  // including when the changed wall or portal is far from the table itself.
+  const previous = plannedBoardTables(before), next = plannedBoardTables(after);
+  if (previous.size || next.size) {
+    for (const [i, item] of after.furniture.entries()) {
+      if (previous.has(before.furniture[i]) !== next.has(item) && !add(item.x, item.y)) return;
     }
   }
   return tiles;

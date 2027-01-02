@@ -2,6 +2,7 @@ import {
   FloorInteractions, MAIN_OFFICE_FLOOR_ID, type Department, type TilePos,
 } from "@pixeloffice/shared";
 import type { DisplayFloor } from "./floor-display";
+import { boardTables } from "./game/board-tables";
 import { GAME_NAMES, tableAction, type GameAction, type TableChoices } from "./station-actions";
 
 /** The same object is the ticket for one arrival and the name of its action. */
@@ -12,6 +13,7 @@ const JOIN_RETRY_MS = 4_000;
 /** An action or a set of choices belongs to a particular tile on one accepted floor.
  * A portal label is informational and can never retain an earlier action. */
 export class InteractionPrompts {
+  readonly boardTables;
   private readonly index: FloorInteractions;
   private current?: TilePos & { action: StationAction; pending?: { gameId: string; retryAt: number } };
 
@@ -20,6 +22,7 @@ export class InteractionPrompts {
       ...floor, id: floor.id ?? MAIN_OFFICE_FLOOR_ID,
       name: floor.name ?? "", index: 0, portals: floor.portals ?? [],
     });
+    this.boardTables = boardTables(floor, placedGames, this.index);
   }
 
   clear() {

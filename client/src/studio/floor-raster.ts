@@ -1,19 +1,20 @@
-import { TILE, type Floor, type Furniture } from "@pixeloffice/shared";
+import { TILE, type Floor } from "@pixeloffice/shared";
+import { plannedBoardTables } from "../game/board-tables";
 import { floorKeys, floorTiles } from "../game/floor-tiles";
 import { wallFinish } from "../game/wall-faces";
-import { paintFurniture } from "../game/furniture-art";
-import { availablePiece, furniturePlan, type FurniturePiece } from "../game/furniture-plan";
+import { paintFurnitureFrame } from "../game/furniture-art";
+import { availablePiece, furniturePlan, type FurnitureFrame, type FurniturePiece } from "../game/furniture-plan";
 import { touchesTiles } from "./redraw";
 
 export type Sprite = (key: string) => HTMLCanvasElement | null;
 
-export function makeArtwork({ kind, w, h }: Pick<Furniture, "kind" | "w" | "h">) {
+export function makeArtwork(frame: Pick<FurnitureFrame, "kind" | "w" | "h" | "ticTacToe">) {
   const art = document.createElement("canvas");
-  art.width = w * TILE;
-  art.height = h * TILE;
+  art.width = frame.w * TILE;
+  art.height = frame.h * TILE;
   const context = art.getContext("2d");
   if (!context) throw new Error("No variant drawing context");
-  paintFurniture(context, kind, w, h);
+  paintFurnitureFrame(context, frame);
   return art;
 }
 
@@ -74,7 +75,7 @@ function paintBase(
     ground.forEach((row, y) => row.forEach((id, x) => draw(floorKeys[id], x, y)));
   }
   if (!images.size) return false;
-  const plan = furniturePlan(floor.furniture);
+  const plan = furniturePlan(floor.furniture, plannedBoardTables(floor));
   const pieces = tiles ? plan.pieces.filter(piece => touchesTiles(piece, tiles, width)) : plan.pieces;
   const needed = tiles && new Set(pieces.map(piece => piece.frame.key));
   const temporary: HTMLCanvasElement[] = [];

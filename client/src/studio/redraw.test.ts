@@ -2,6 +2,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { isWalkable, parseBuilding, validateLayout, type Floor, type Furniture } from "@pixeloffice/shared";
 import { furniturePlan } from "../game/furniture-plan";
 import { blankOffice } from "./floor-edits";
+import { withCollision } from "./document";
+import { plannedBoardTables } from "../game/board-tables";
 import { hits, itemsFor } from "./items";
 import { changedTiles, touchesTiles } from "./redraw";
 import { PlanSurface, renderFloor } from "./surface";
@@ -12,6 +14,34 @@ function floor(...furniture: Furniture[]): Floor {
 }
 
 describe("local Studio edits", () => {
+  it("repaints the stationary table when a wall, plant, portal or spawn changes its access", () => {
+    const table = { ...plant, x: 11, y: 6, kind: "chess-table" as const };
+    const draft = floor(table);
+    draft.spawn = { x: 6, y: 6 };
+    for (let y = 5; y <= 7; y++) for (let x = 10; x <= 12; x++) {
+      if (x !== table.x || y !== table.y) draft.walls.push({ x, y });
+    }
+    const closed = withCollision(draft);
+    const open = withCollision({ ...closed, walls: closed.walls.map(w => w.x === 10 && w.y === 6 ? { x: 3, y: 3 } : w) });
+    expect(plannedBoardTables(closed).size).toBe(0);
+    expect(plannedBoardTables(open).has(table)).toBe(true);
+    const cells = new Set([6 * 40 + 10, 3 * 40 + 3, 6 * 40 + 11]);
+    expect(changedTiles(closed, open)).toEqual(cells);
+    expect(changedTiles(open, closed)).toEqual(cells);
+    const block = { ...plant, x: 10, y: 6 };
+    const blocked = withCollision({ ...open, furniture: [table, block] });
+    const moved = withCollision({ ...blocked, furniture: [table, { ...block, x: 3, y: 3 }] });
+    expect(changedTiles(blocked, moved)).toEqual(cells);
+    const portal = { kind: "stairs" as const, x: 9, y: 6, toFloorId: "other", toX: 3, toY: 3 };
+    const masked = { ...open, portals: [portal] };
+    expect(changedTiles(open, masked)).toEqual(new Set([6 * 40 + 11]));
+    expect(changedTiles(masked, open)).toEqual(new Set([6 * 40 + 11]));
+    const isolated = withCollision({ ...open, walls: [...open.walls, ...Array.from({ length: 30 }, (_, y) => ({ x: 8, y }))] });
+    const relocated = { ...isolated, spawn: { x: 9, y: 6 } };
+    expect(changedTiles(isolated, relocated)).toEqual(new Set([6 * 40 + 11]));
+    expect(changedTiles(open, { ...open, name: "New" })).toEqual(new Set());
+  });
+
   it("paints and picks overlapping imported walkable seats in the game's depth order", () => {
     const source = blankOffice("test", "Seats", { width: 7, height: 5, name: "Main" });
     source.floors[0].furniture = [
