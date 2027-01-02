@@ -30,7 +30,7 @@ import { checkRoomSample } from "./room-sample.mjs";
 import {
   checkCallBounds, checkCallDock, checkCompactOffice, checkFloor, checkFloorFocus, checkGameCalls, checkGamePress, checkInvitationChange,
   checkMixedVideo, checkPausedChat, checkPong, checkPool, checkPopups, checkPreview, checkShortOffice, checkTicTacToe,
-  checkWindowWeave, checkConnectFour,
+  checkWindowWeave, checkConnectFour, checkBoardCalls,
 } from "./controls.mjs";
 
 const engines = new Map([["chromium", chromium], ["webkit", webkit]]);
@@ -114,7 +114,7 @@ async function run(browser, viewport, check, action) {
     const fixtureId = check === checkCallBounds ? "call-bounds"
       : check === checkRoomCall || check === checkCallOverflow || check === checkActiveMeeting ? "room-call"
       : check === checkCallDock ? "call-dock"
-      : check === checkGameCalls ? "game-calls"
+      : check === checkGameCalls || check === checkBoardCalls ? "game-calls"
       : check === checkGamePress ? "game-press"
       : check === checkFloorPicture ? "picture"
       : check === checkFloorFocus ? "floor-focus"
@@ -168,6 +168,9 @@ try {
       groups: [
         [checkCallDock, "Call dock", [[320, 568], [390, 844], [740, 360], [1280, 720]]],
         [checkGameCalls, "Game and call controls", [[1440, 900], [1280, 720], [390, 844], [740, 360]]],
+        [checkBoardCalls, "Board layout with an active call", [
+          [568, 320], [680, 360], [740, 360], [844, 390], [390, 844], [1280, 720], [1440, 900], [1920, 1080],
+        ]],
         [checkGamePress, "Game press after call rejection", [[1440, 900], [1280, 720], [390, 844], [740, 360]]],
         [checkRinging, "Pending video invitations", [[304, 152]]],
         [checkWhiteboardMenu, "Whiteboard menu", [[1440, 900]]],

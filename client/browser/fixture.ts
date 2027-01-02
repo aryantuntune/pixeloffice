@@ -273,19 +273,23 @@ function gameCalls() {
   const moves: string[] = [];
   const mount = () => mountGameOverlay(hud, new Store("p1"), {
     gameForeground: layout.foreground,
-    onGameInput: (_id, input) => moves.push(input.dir),
+    onGameInput: (_id, input) => moves.push(input.dir ?? String(input.colIndex ?? input.cellIndex)),
     onLeaveGame: () => moves.push("leave"),
     onSetStatus() {}, onJoinEvent() {}, onLeaveEvent() {}, onJoinMeeting() {}, onLeaveMeeting() {},
   });
   let overlay = mount();
   const board = ticTacToe();
   overlay.render({ ...board, player2: null, state: null, status: "waiting", turnId: 1 });
-  function incoming() {
+  function incoming(long = false) {
+    const names = long
+      ? "Morgan, Parker, Riley, Alexandra Patel Johnson, Christopher Lee Martin, Isabella Maria Navarro, " +
+        "Alex Joseph Gonzales, Sofia Martinez Rivera, Mia Francesca Alvarez, Theodore Hunter Meyer, Robin Kumar Shah"
+      : "Morgan";
     inbox.innerHTML = `
       <div class="call-ring">
         <div class="call-ring-title">Morgan is calling</div>
-        <div class="call-ring-audience">Voice · 1 in call</div>
-        <div class="call-ring-sub">Morgan</div>
+        <div class="call-ring-audience">Voice · ${long ? 11 : 1} in call</div>
+        <div class="call-ring-sub">${names}</div>
         <div class="call-ring-note">Switching leaves your current call.</div>
         <div class="call-ring-btns">
           <button class="call-btn call-btn-reject">Stay in current call</button>
@@ -300,6 +304,21 @@ function gameCalls() {
   return () => ({
     pressed, moves, incoming,
     playing: () => overlay.render(board),
+    connect() {
+      overlay.destroy();
+      overlay = mount();
+      overlay.render(connectFour());
+    },
+    finished() {
+      const game = connectFour();
+      const board = Array.from({ length: 6 }, () => Array<string>(7).fill(""));
+      board[5] = ["", "R", "R", "R", "R", "Y", "Y"];
+      board[4][3] = "Y";
+      overlay.render({
+        ...game, status: "gameover", winnerSessionId: "p1", turnId: 8, score1: 1,
+        state: { turn: "p1", board, lastCell: 39 },
+      });
+    },
     pong() {
       overlay = mount();
       overlay.render(pong());

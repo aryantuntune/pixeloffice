@@ -1226,6 +1226,216 @@ export async function checkGameCalls(page) {
   return "Board and pending leave with the same dock and reachable decisions, Pong stops at the call boundary";
 }
 
+export async function checkBoardCalls(page) {
+  const game = page.locator("dialog:modal .game-dialog");
+  const leave = game.getByRole("button", { name: "Leave game" });
+  const call = page.locator("dialog:modal .call-surfaces");
+  const checkFit = async () => {
+    // Let the incoming offer change the grid track before sampling its
+    // geometry. WebKit can still report the previous frame's dimensions.
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    await waitForLayout(page);
+    const problems = await game.evaluate(el => {
+      const panel = el.getBoundingClientRect();
+      const rail = el.parentElement.querySelector(".call-surfaces").getBoundingClientRect();
+      const errors = [];
+      if (panel.left < 0 || panel.top < 0 || panel.right > innerWidth || panel.bottom > innerHeight ||
+          (panel.bottom > rail.top && panel.right > rail.left)) errors.push("game outside its track");
+      if (el.scrollWidth > el.clientWidth + 1) errors.push("horizontal scroll");
+      const turn = el.querySelector(".game-turn-info").getBoundingClientRect();
+      const scores = el.querySelector(".board-scoreboard").getBoundingClientRect();
+      if (turn.top < scores.bottom && turn.bottom > scores.top) errors.push("scores cover the turn");
+      for (const target of el.querySelectorAll(".game-leave-btn, .ttt-cell, .c4-col-btn, .game-turn-info")) {
+        const box = target.getBoundingClientRect();
+        const style = getComputedStyle(target);
+        const pad = target.matches(":focus-visible") ? parseFloat(style.outlineWidth) + parseFloat(style.outlineOffset) : 0;
+        if (box.left - pad < panel.left || box.right + pad > panel.right ||
+            box.top - pad < panel.top || box.bottom + pad > panel.bottom) errors.push(target.className + " clipped");
+        for (const x of [0.2, 0.5, 0.8]) for (const y of [0.2, 0.5, 0.8]) {
+          const hit = document.elementFromPoint(box.left + x * box.width, box.top + y * box.height);
+          if (!target.contains(hit)) errors.push(target.className + " obscured");
+        }
+      }
+      const focus = el.querySelector(":focus-visible");
+      if (focus) {
+        const ring = focus.getBoundingClientRect();
+        const style = getComputedStyle(focus);
+        const pad = parseFloat(style.outlineWidth) + parseFloat(style.outlineOffset);
+        if (ring.left - pad < panel.left || ring.right + pad > panel.right ||
+            ring.top - pad < panel.top || ring.bottom + pad > panel.bottom) errors.push("focus ring clipped");
+      }
+      return [...new Set(errors)];
+    });
+    assert.deepEqual(problems, []);
+  };
+  await page.evaluate(() => window.result().playing());
+  await leave.focus();
+  await page.keyboard.press("Tab");
+  await page.keyboard.press("End");
+  await page.evaluate(() => window.result().incoming(true));
+  await checkFit();
+  const cell = game.locator(".ttt-cell").last();
+  assert(await cell.evaluate(el => el.matches(":focus-visible")));
+  await checkLastPiece(game, ".ttt-cell", 5);
+  await page.keyboard.press("ArrowLeft");
+  assert(await game.locator(".ttt-cell").nth(7).evaluate(el => el.matches(":focus-visible")));
+  await page.keyboard.press("Home");
+  await page.keyboard.press("End");
+  assert(await cell.evaluate(el => el.matches(":focus-visible")));
+  assert.deepEqual((await result(page)).moves, []);
+  await page.keyboard.down("Enter");
+  await page.keyboard.down("Enter");
+  await page.keyboard.up("Enter");
+  assert.deepEqual((await result(page)).moves, ["8"]);
+  await page.evaluate(() => window.result().connect());
+  // The game switched from a different board. Wait for the new grid and
+  // its scroll regions to agree before traversing their native Tab order.
+  await checkFit();
+  await page.waitForFunction(() => {
+    const scores = document.querySelector(".board-scoreboard");
+    const board = document.querySelector(".c4-scroll");
+    return [scores, board].every(el => {
+      const scrolls = el.clientHeight > 0 && el.scrollHeight > el.clientHeight &&
+        getComputedStyle(el).overflowY === "auto";
+      return el.hasAttribute("data-scroll") === scrolls && (el.tabIndex === 0) === scrolls;
+    });
+  });
+  await leave.focus();
+  await page.keyboard.press("Tab");
+  // Platform fonts can wrap the names before the first board control.
+  // A scrollable scoreboard has its own keyboard stop in that case.
+  const scores = game.locator(".board-scoreboard");
+  if (await scores.evaluate(el => el === document.activeElement)) {
+    assert(await scores.evaluate(el => el.hasAttribute("data-scroll") && el.matches(":focus-visible")));
+    await page.keyboard.press("Tab");
+  }
+  await page.keyboard.press("End");
+  await checkFit();
+  await checkLastPiece(game, ".c4-slot", 31);
+  const centers = await game.evaluate(el => {
+    const center = node => {
+      const rect = node.getBoundingClientRect();
+      return rect.left + rect.width / 2;
+    };
+    const slots = [...el.querySelectorAll(".c4-slot")].slice(-7);
+    return [...el.querySelectorAll(".c4-col-btn")].map((button, index) => center(button) - center(slots[index]));
+  });
+  assert(centers.every(offset => Math.abs(offset) < 0.5), JSON.stringify(centers));
+  const column = game.locator(".c4-col-btn").last();
+  assert(await column.evaluate(el => el.matches(":focus-visible")));
+  const viewport = game.locator(".c4-scroll");
+  if (page.viewportSize().width <= 680 && page.viewportSize().width >= 568) {
+    // The stacked layout must leave enough room for full words alongside
+    // the board, even where other games already use a side rail.
+    assert(await game.locator(".game-title").evaluate(el => el.getBoundingClientRect().height < 30));
+    assert(await scores.evaluate(el => el.getBoundingClientRect().width >= 220));
+    await page.keyboard.press("Tab");
+    assert(await viewport.evaluate(el => el.matches(":focus-visible") && el.hasAttribute("data-scroll")));
+    await page.keyboard.press("End");
+    await page.waitForFunction(() => {
+      const el = document.querySelector(".c4-scroll");
+      return el.scrollTop + el.clientHeight >= el.scrollHeight - 1;
+    });
+    assert(await viewport.evaluate(el => {
+      const pane = el.getBoundingClientRect();
+      return [...el.querySelectorAll(".c4-slot")].slice(-7).every(disc => {
+        const box = disc.getBoundingClientRect();
+        return box.top >= pane.top && box.bottom <= pane.bottom;
+      });
+    }));
+    await page.keyboard.press("Shift+Tab");
+    assert(await column.evaluate(el => el.matches(":focus-visible")));
+    // Each column is an independent native Tab stop.
+    for (let index = 0; index < 7; index++) await page.keyboard.press("Shift+Tab");
+    if (await scores.evaluate(el => el === document.activeElement)) await page.keyboard.press("Shift+Tab");
+    assert(await leave.evaluate(el => el.matches(":focus-visible")));
+    await checkFit();
+
+    // At 150% the names wrap. They must scroll independently of the
+    // turn, the seven column controls and the current board position.
+    await page.addStyleTag({content: `
+      .game-title { font-size: 27px !important; }
+      .game-avatar-icon, .game-turn-info { font-size: 19.5px !important; }
+      .game-turn-info::after { font-size: 18px !important; }
+      .game-score { font-size: 33px !important; }
+    `});
+    await game.getByRole("region", { name: "Scroll scores and player names" }).waitFor();
+    assert(await scores.evaluate(el => el.clientHeight >= 44), "The enlarged scores need a usable viewport");
+    await page.keyboard.press("Tab");
+    assert(await scores.evaluate(el => el.matches(":focus-visible")));
+    // A prior Tab stop can already have scrolled the names. Begin from
+    // the top of the newly measured score area before testing End.
+    await page.keyboard.press("Home");
+    await page.waitForFunction(() => document.querySelector(".board-scoreboard").scrollTop === 0);
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    await page.keyboard.press("End");
+    await page.waitForFunction(() => {
+      const el = document.querySelector(".board-scoreboard");
+      return el.scrollTop > 0 && el.scrollTop + el.clientHeight >= el.scrollHeight - 1;
+    });
+    await checkFit();
+    await page.keyboard.press("Tab");
+    assert(await game.locator(".c4-col-btn").first().evaluate(el => el.matches(":focus-visible")));
+    assert(await viewport.evaluate(el => el.scrollTop + el.clientHeight >= el.scrollHeight - 1));
+    await checkFit();
+    if (page.viewportSize().width === 568) {
+      // The named panes cease to be keyboard stops on a desktop. Focus
+      // must land on a playable control rather than escaping to the body.
+      await page.keyboard.press("Shift+Tab");
+      assert(await scores.evaluate(el => el.matches(":focus-visible")));
+      const turn = game.locator(".game-turn-info");
+      assert.match(await turn.evaluate(el => getComputedStyle(el, "::after").content), /Scores.*Board/);
+      await page.setViewportSize({ width: 1440, height: 900 });
+      await page.waitForFunction(() => !document.querySelector(".board-scoreboard[data-scroll]"));
+      assert(await game.locator(".c4-col-btn").first().evaluate(el => el.matches(":focus-visible")));
+      await page.setViewportSize({ width: 568, height: 320 });
+      await page.waitForFunction(() => !!document.querySelector(".c4-scroll[data-scroll]"));
+      await page.keyboard.press("End");
+      await page.keyboard.press("Tab");
+      assert(await viewport.evaluate(el => el.matches(":focus-visible")));
+      await page.setViewportSize({ width: 1440, height: 900 });
+      await page.waitForFunction(() => !document.querySelector(".c4-scroll[data-scroll]"));
+      assert(await column.evaluate(el => el.matches(":focus-visible")));
+      await page.setViewportSize({ width: 568, height: 320 });
+      await page.waitForFunction(() => !!document.querySelector(".c4-scroll[data-scroll]"));
+      await checkFit();
+    }
+  } else {
+    assert.equal(await viewport.getAttribute("tabindex"), null);
+  }
+  for (const button of await call.locator("button").all()) await button.click({ trial: true });
+  const { moves, pressed, retained } = await result(page);
+  assert.deepEqual({ moves, pressed, retained }, { moves: ["8"], pressed: [], retained: true });
+  if (page.viewportSize().width <= 740 && page.viewportSize().width >= 568) {
+    await page.evaluate(() => window.result().finished());
+    const back = game.getByRole("button", {name: "Return to Office"});
+    await leave.focus();
+    for (let step = 0; step < 4; step++) {
+      await page.keyboard.press("Tab");
+      if (await back.evaluate(el => el.matches(":focus-visible"))) break;
+    }
+    assert(await back.evaluate(el => el.matches(":focus-visible")));
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    assert(await back.evaluate(el => {
+      const dialog = el.closest(".game-dialog");
+      const area = dialog.getBoundingClientRect();
+      const box = el.getBoundingClientRect();
+      const style = getComputedStyle(el);
+      const pad = parseFloat(style.outlineWidth) + parseFloat(style.outlineOffset);
+      return dialog.scrollWidth <= dialog.clientWidth + 1 && box.left - pad >= area.left &&
+        box.right + pad <= area.right && box.top - pad >= area.top && box.bottom + pad <= area.bottom &&
+        dialog.querySelector(".board-scoreboard").clientHeight >= 44;
+    }));
+    await back.click({trial: true});
+    await page.keyboard.press("Enter");
+    assert.equal(await leave.getAttribute("aria-disabled"), "true");
+    await page.evaluate(() => window.result().retire());
+    assert.equal(await page.locator("dialog:modal").count(), 0);
+    assert.deepEqual((await result(page)).moves, ["8", "leave"]);
+  }
+  return "Both boards fit beside or above the call, last piece and turn visible, independent board scroll and focus return";
+}
+
 export async function checkGamePress(page) {
   const leave = page.locator(".game-leave-btn");
   const reject = page.getByRole("button", { name: "Reject", exact: true });
