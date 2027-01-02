@@ -209,17 +209,29 @@ export async function checkActiveMeeting(page) {
 export async function checkCallMenus(page) {
   const dock = page.locator(".call-panel");
   const inbox = page.locator(".call-invitations");
+  const preview = dock.locator(".call-tiles");
+  const { width } = page.viewportSize();
   const guests = ["Parker", "Riley", "Alexandra Patel Johnson", "Christopher Lee Martin", "Isabella Maria Navarro",
     "Alex Joseph Martin", "Gabriela Smith", "Mia Francesca Alvarez", "Theodore Hunter Meyer", "Robin Kumar Shah"];
   await page.waitForFunction(() => !!window.activeRoomCall);
   const open = async trigger => {
     await trigger.focus();
     await page.keyboard.press("Enter");
+    await settleCall(page);
     await page.keyboard.press("Tab");
     await settleCall(page);
   };
   const check = async menu => {
     await settleCall(page);
+    // Chromium can put a scrollable floor list in the native tab order.
+    // Its height depends on the font and on the recovery note below it.
+    const listFocused = await menu.evaluate(el => {
+      const list = el.firstElementChild;
+      return el.classList.contains("hud-floor-menu") && list === document.activeElement &&
+        list.scrollHeight > list.clientHeight && list.matches(":focus-visible") &&
+        getComputedStyle(list).outlineStyle !== "none";
+    });
+    if (listFocused) await page.keyboard.press("Tab");
     const actions = menu.locator("button");
     for (let index = 0; index < await actions.count(); index++) {
       if (index) await page.keyboard.press("Tab");
@@ -240,6 +252,10 @@ export async function checkCallMenus(page) {
     if (await dock.isVisible()) {
       for (const button of await dock.locator(".call-controls button").all()) await visibleCallControl(button, false);
     }
+    if (width === 390 && await menu.evaluate(el => el.classList.contains("hud-floor-menu"))) {
+      await expect(preview).toBeHidden();
+      assert.match(await dock.evaluate(el => getComputedStyle(el, "::before").content), /Call controls/);
+    }
     await page.keyboard.press("Escape");
     await expect(menu).toBeHidden();
     await settleCall(page);
@@ -252,10 +268,32 @@ export async function checkCallMenus(page) {
   await check(page.locator(".hud-status-menu"));
   const before = await dock.boundingBox();
   const anchor = await dock.elementHandle();
+  const picture = await preview.boundingBox();
+  const offer = await inbox.boundingBox();
+  if (width === 1280) {
+    // The invitation already fits to the left of the original panel.
+    await open(page.locator(".hud-status-pill"));
+    assert.deepEqual(await preview.boundingBox(), picture);
+    assert.deepEqual(await inbox.boundingBox(), offer);
+    await page.keyboard.press("Escape");
+    await expect(page.locator(".hud-status-menu")).toBeHidden();
+  }
+  const enlarged = width === 390 && await page.addStyleTag({ content: `
+    .hud-floor-menu :is(.hud-floor-item, .hud-floor-locate, .hud-floor-note) {
+      font-size: 21px !important;
+      line-height: 1.4 !important;
+    }
+  ` });
   await open(page.locator(".hud-floor-btn"));
+  if (width === 1440) {
+    assert.deepEqual(await preview.boundingBox(), picture);
+    assert.deepEqual(await inbox.boundingBox(), offer);
+  }
   await check(page.locator(".hud-floor-menu"));
+  if (enlarged) await enlarged.evaluate(el => el.remove());
   assert(await anchor.evaluate(node => node.isConnected));
   assert.deepEqual(await dock.boundingBox(), before);
+  assert.deepEqual(await preview.boundingBox(), picture);
   assert.equal(await page.evaluate(() => window.result().actions), 1);
   // Focusing a call control dismisses the menu before pointerup. The
   // original button must still receive the click at that same position.

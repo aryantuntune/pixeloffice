@@ -21,6 +21,19 @@ describe("profile and call placement", () => {
     expect(menuCallSpace(view, [view], true, 52)).toBeNull();
   });
 
+  it("shares a short band when the largest invitation slot would consume it", () => {
+    const view = { left: 8, top: 8, right: 560, bottom: 312 };
+    const occupied = { ...view, bottom: 218 };
+    const room = menuCallSpace(view, [occupied], true, 70)!;
+    expect(room.deferOffer).toBeUndefined();
+    expect(room.offerArea).toEqual({ left: 8, top: 222, right: 287, bottom: 312 });
+    expect(room.area).toEqual({ left: 291, top: 222, right: 560, bottom: 312 });
+    const minimum = menuCallSpace({ ...view, right: 322 }, [{ ...occupied, right: 322 }], true, 70)!;
+    expect(minimum.offerArea?.right).toBe(168);
+    expect(minimum.area.left).toBe(172);
+    expect(menuCallSpace({ ...view, right: 321 }, [occupied], true, 70)?.deferOffer).toBe(true);
+  });
+
   it("tries the logical leading and trailing sides before above and below", () => {
     expect(fitCallCard(viewport, card, [dock])!.right).toBeLessThan(dock.left);
     expect(fitCallCard(viewport, card, [dock], true)!.left).toBeGreaterThan(dock.right);

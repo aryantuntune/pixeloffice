@@ -1,7 +1,7 @@
 import { boundedCallRect, compactCallSpace, fitCallCard, menuCallSpace } from "../call-placement";
 import { intersectRect, rectHeight, rectWidth, safePlayRect, type PlayRect } from "../office-viewport";
 import { visualRect } from "./compact-viewport";
-import { fitSelfPreview } from "./call-preview";
+import { fitSelfPreview, roomyHeight } from "./call-preview";
 import { fitRinging } from "./call-ringing";
 import { stationHintLayout } from "./station-hint";
 import "./call-layout.css";
@@ -71,7 +71,14 @@ export function mountCallLayout(hud: HTMLElement, dock: HTMLElement, inbox: HTML
     // Measure the invitation itself. An earlier inline hint adds a line
     // and can otherwise keep an already fitting card in overflow.
     inbox.removeAttribute("data-inline-scroll");
-    arrange(recovery);
+    const menu = !foreground.open && !surface.classList.contains("profile-open") &&
+      (dock.firstElementChild || inbox.firstElementChild) ? visible(menuSelector) : undefined;
+    // A desktop invitation may already fit beside a full video panel.
+    // Check both placed footprints before imposing a smaller height.
+    const compactMenu = menu && hud.classList.contains("compact-office");
+    if (!compactMenu) arrange(recovery);
+    if (menu && (compactMenu || touchesMenu(menu))) arrange(recovery, menu);
+    else menuNotice.remove();
     if (scrollHint === "inline") inbox.setAttribute("data-inline-scroll", "");
     if (!scrollHint) inbox.removeAttribute("aria-description");
     else if (!inbox.hasAttribute("aria-description")) inbox.setAttribute("aria-description", "Scroll for more call details");
@@ -130,14 +137,18 @@ export function mountCallLayout(hud: HTMLElement, dock: HTMLElement, inbox: HTML
     if (scrollCue.dataset.scroll !== direction) scrollCue.dataset.scroll = direction;
   }
 
-  function arrange(recovery: HTMLElement | null) {
+  function touchesMenu(menu: DOMRect) {
+    const clearance = { left: menu.left - 4, top: menu.top - 4, right: menu.right + 4, bottom: menu.bottom + 4 };
+    const panels = scrollHint === "side" ? [dock, inbox, scrollCue] : [dock, inbox];
+    return panels.some(panel => intersectRect(clearance, panel.getBoundingClientRect()));
+  }
+
+  function arrange(recovery: HTMLElement | null, menu?: DOMRect) {
     const active = !!dock.firstElementChild;
     let incoming = !!inbox.querySelector(":scope > :not(.call-choice-status), .call-choice-status:focus-visible");
     const opened = surface.classList.contains("profile-open");
     scrollHint = undefined;
     surface.classList.remove("menu-deferred", "menu-offer-deferred");
-    const menu = !foreground.open && !opened && (active || incoming) ? visible(menuSelector) : undefined;
-    if (!menu) menuNotice.remove();
     if (foreground.open || !incoming) inbox.classList.remove("meeting-inbox");
     if (foreground.open) {
       // The game owns the viewport. Its reserved rail replaces free dragging
@@ -279,7 +290,9 @@ export function mountCallLayout(hud: HTMLElement, dock: HTMLElement, inbox: HTML
       if (meetingInbox && reserve && !drawer && limit - reserve >= minimum) {
         dock.style.setProperty("--dock-height", limit - reserve + "px");
       }
-      if (drawer || narrow || compactActions || (menu && rectWidth(area) < 320) || limit < minimum ||
+      const picture = menu && dock.querySelector<HTMLElement>(".call-tiles:not(.is-audio)");
+      const tooShort = picture && picture.getBoundingClientRect().height < roomyHeight;
+      if (drawer || narrow || compactActions || (menu && rectWidth(area) < 320) || limit < minimum || tooShort ||
           (reserve && dock.getBoundingClientRect().height + reserve > limit)) {
         // Focus the group before hiding a header tool. A held activation
         // must never land on the microphone, camera or Leave.
@@ -287,6 +300,7 @@ export function mountCallLayout(hud: HTMLElement, dock: HTMLElement, inbox: HTML
           dock.focus({ preventScroll: true });
         }
         surface.classList.add("controls-only");
+        if (menu && limit >= 70) surface.classList.add("compact-caption");
         // Retain a complete incoming choice and the existing safety controls.
         // The smallest docks have room for only one row of actions.
         if (height && (narrow || limit < 56 + height + (incoming ? 52 : 0))) {
@@ -311,21 +325,13 @@ export function mountCallLayout(hud: HTMLElement, dock: HTMLElement, inbox: HTML
     const css = getComputedStyle(surface);
     const rtl = css.direction === "rtl";
     const clearance = Math.max(84, (parseFloat(css.getPropertyValue("--office-chat-height")) || 0) + 24);
-    // On a spacious desktop a menu can open without touching either
-    // surface. Keep the original position whenever the whole footprint fits.
-    function ordinaryTarget(size: { width: number; height: number }, preferred: { left: number; top: number }) {
-      if (!reserved || compact) return null;
-      const original = boundedCallRect(ordinaryRoom.area, size, preferred);
-      if (!original || [...reserved, ...occupied].some(rect => intersectRect(rect, original))) return null;
-      return original;
-    }
     if (active) {
       const size = dock.getBoundingClientRect();
       const preferred = {
         left: ordinaryRoom.area.left + (rectWidth(ordinaryRoom.area) - size.width) / 2,
         top: view.bottom - size.height - clearance,
       };
-      const target = ordinaryTarget(size, position ?? preferred) ?? boundedCallRect(area, size, position ?? preferred);
+      const target = boundedCallRect(area, size, position ?? preferred);
       if (!target) return stack();
       place(dock, target, bounds);
       occupied.push(target);
@@ -356,8 +362,7 @@ export function mountCallLayout(hud: HTMLElement, dock: HTMLElement, inbox: HTML
       const size = inbox.getBoundingClientRect();
       const footprint = { width: size.width + gutter, height: size.height };
       const top = active ? view.top + 88 : view.bottom - size.height - clearance;
-      const original = ordinaryTarget(footprint, { left: bounds.left + (rectWidth(bounds) - size.width) / 2, top });
-      const target = original ?? boundedCallRect(offerArea, footprint, {
+      const target = boundedCallRect(offerArea, footprint, {
         left: offerArea.left + (rectWidth(offerArea) - size.width) / 2,
         top,
       });

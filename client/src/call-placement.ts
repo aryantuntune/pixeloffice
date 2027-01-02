@@ -32,6 +32,19 @@ export function menuCallSpace(
     const offerArea = find(occupied, offer);
     const area = offerArea && find([...occupied, offerArea], dock);
     if (area && offerArea) return { area, offerArea };
+    // A short, wide band can fit both footprints even when the largest
+    // offer slot takes up the entire band. Share its spare width.
+    const band = find(occupied, {
+      width: offer.width + gap + dock.width,
+      height: Math.max(offer.height, dock.height),
+    });
+    if (band) {
+      const split = band.left + offer.width + Math.floor((rectWidth(band) - offer.width - gap - dock.width) / 2);
+      return {
+        offerArea: { ...band, right: split },
+        area: { ...band, left: split + gap },
+      };
+    }
   }
   const area = find(occupied, dock);
   return area ? { area, deferOffer: !!offerHeight } : null;

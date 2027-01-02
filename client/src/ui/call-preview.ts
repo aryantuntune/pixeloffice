@@ -1,6 +1,6 @@
 // The normal 104px-wide picture is up to 80px high, with a 12px
 // inset and two more pixels above it while the pointer is over it.
-const roomyHeight = 94;
+export const roomyHeight = 94;
 
 function headerPocket(header: HTMLElement, width: number, line: number) {
   // At larger type sizes the pending count can be the only visible line.

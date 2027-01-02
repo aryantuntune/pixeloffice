@@ -36,6 +36,10 @@
   overflow-y: auto;
   overscroll-behavior: contain;
 }
+.hud-floor-menu:has(.call-menu-note) > :first-child:focus-visible {
+  outline: 2px solid var(--po-evergreen);
+  outline-offset: -2px;
+}
 .hud-status-menu:not([hidden]), .hud-floor-menu:not([hidden]) { scroll-padding-block: 6px; }
 .call-surfaces.profile-open {
   pointer-events: auto;
