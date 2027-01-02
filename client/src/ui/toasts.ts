@@ -4,7 +4,6 @@
 // ---------------------------------------------------------------------------
 
 import { EMOTES, type Emote, type MeetingEndedPayload, type SocialEventType, type ToastPayload } from "@pixeloffice/shared";
-import type { NoticeSymbol, OfficeSymbol } from "../game/office-symbols";
 import { officeIcon } from "./emote-icon";
 import { eventDisplay } from "./event-display";
 import { beforeToolUpdate, scrollUpdates } from "./compact-tools";
@@ -24,13 +23,6 @@ const KIND_ACCENT: Record<ToastKind, string> = {
   broadcast: "#8e44ad",
 };
 
-const EVENT_ICON: Record<SocialEventType, OfficeSymbol | NoticeSymbol> = {
-  COFFEE_BREAK: "COFFEE",
-  TEA_BREAK: "TEAPOT",
-  TEAM_GATHERING: "GATHERING",
-  TOWN_HALL: "ANNOUNCEMENT",
-};
-
 function toastIcon(kind: ToastKind, message: string, type?: SocialEventType, reaction?: Emote) {
   const icon = document.createElement("span");
   icon.className = "toast-icon";
@@ -45,8 +37,8 @@ function toastIcon(kind: ToastKind, message: string, type?: SocialEventType, rea
 
   // Older servers may already decorate the message. Never trim a user's title.
   const display = eventDisplay(type);
-  if (!display || !type) return;
-  icon.append(officeIcon(EVENT_ICON[type]));
+  if (!display) return;
+  icon.append(officeIcon(display.icon));
   // The type always comes from the payload. Avoid repeating a full label
   // already in the copy, without mistaking e.g. "Tea Breakfast" for "Tea Break".
   if (new RegExp("\\b" + display.label + "\\b", "i").test(message)) {
