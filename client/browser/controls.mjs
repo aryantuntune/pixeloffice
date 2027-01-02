@@ -1288,6 +1288,18 @@ export async function checkBoardCalls(page) {
   await page.keyboard.up("Enter");
   assert.deepEqual((await result(page)).moves, ["8"]);
   await page.evaluate(() => window.result().connect());
+  // The game switched from a different board. Wait for the new grid and
+  // its scroll regions to agree before traversing their native Tab order.
+  await checkFit();
+  await page.waitForFunction(() => {
+    const scores = document.querySelector(".board-scoreboard");
+    const board = document.querySelector(".c4-scroll");
+    return [scores, board].every(el => {
+      const scrolls = el.clientHeight > 0 && el.scrollHeight > el.clientHeight &&
+        getComputedStyle(el).overflowY === "auto";
+      return el.hasAttribute("data-scroll") === scrolls && (el.tabIndex === 0) === scrolls;
+    });
+  });
   await leave.focus();
   await page.keyboard.press("Tab");
   // Platform fonts can wrap the names before the first board control.
