@@ -2,6 +2,7 @@ import {
   FloorInteractions, MAIN_OFFICE_FLOOR_ID, type Department, type TilePos,
 } from "@pixeloffice/shared";
 import type { DisplayFloor } from "./floor-display";
+import { boardTables } from "./game/board-tables";
 import { GAME_NAMES, tableAction, type GameAction, type TableChoices } from "./station-actions";
 
 /** The same object is the ticket for one arrival and the name of its action. */
@@ -24,6 +25,11 @@ export class InteractionPrompts {
 
   constructor(floor: DisplayFloor, private readonly show?: Show, private readonly placedGames = false) {
     this.index = floorInteractions(floor);
+  }
+
+  /** The scene uses the same effective approaches and capability as the prompts. */
+  boardArtwork(floor: DisplayFloor) {
+    return boardTables(floor, this.placedGames, this.index);
   }
 
   clear() {
