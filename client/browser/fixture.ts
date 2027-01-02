@@ -786,6 +786,22 @@ function compactOfficeFixture(mode: "invitation" | "joined-events" | "keyboard" 
     reviewMeeting(room.name);
     let sequence = 0;
     Object.assign(window, {
+      activeRoomCall(kind: "audio" | "video") {
+        // Hold the configuration request at the fixture boundary. The real
+        // session can render its admitted roster without reaching a device.
+        window.fetch = async url => {
+          if (url !== "/api/livekit/config") throw new Error("Unexpected media request");
+          return new Promise<Response>(() => {});
+        };
+        roomCalls.invite("peer", kind, roomCalls.snapshot());
+        roomCalls.handleState({
+          callId: "live", sequence: ++sequence, kind, operationId: 1, pageGeneration: 1, pending: [],
+          participants: [
+            { sessionId: "self", membership: "active", name: "Riley" },
+            { sessionId: "peer", membership: "them", name: "Robin" },
+          ],
+        });
+      },
       roomOffer(name: string, guests: string[] = [], revision = 1) {
         roomCalls.handleRing({
           callId: name, offerId: name, sequence: ++sequence, kind: guests.length ? "video" : "audio",

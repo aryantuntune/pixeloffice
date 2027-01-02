@@ -98,6 +98,114 @@ export async function checkRoomCall(page) {
   return "Kept the room link and meeting banner clear, with all four choices reachable by keyboard";
 }
 
+export async function checkActiveMeeting(page) {
+  const banner = page.locator(".hud-invitation");
+  const dismiss = banner.locator(".hud-meeting-dismiss-btn");
+  const link = page.locator(".hud-room-meet-link");
+  const inbox = page.locator(".call-invitations");
+  const dock = page.locator(".call-panel");
+  const team = page.locator(".hud-sidebar-toggle");
+  const eye = page.locator(".hud-toggle-btn");
+  const checkBanner = async () => {
+    await visibleCallControl(banner.locator(".hud-meeting-btn"), false);
+    await visibleCallControl(banner.locator(".hud-meet-link"), false);
+    await visibleCallControl(dismiss, false);
+  };
+  const checkScroll = async () => {
+    await settleCall(page);
+    const state = await inbox.evaluate(el => {
+      const cue = el.parentElement.querySelector(".call-inbox-scroll");
+      const edge = cue.getBoundingClientRect();
+      const card = el.getBoundingClientRect();
+      return {
+        scrolls: el.scrollHeight > el.clientHeight,
+        horizontal: el.scrollWidth > el.clientWidth,
+        direction: cue.dataset.scroll,
+        separate: edge.left >= card.right && edge.top >= card.top && edge.bottom <= card.bottom,
+        inline: el.hasAttribute("data-inline-scroll"),
+      };
+    });
+    assert(!state.horizontal, JSON.stringify(state));
+    if (state.scrolls) {
+      assert(state.inline || (state.separate && state.direction === "down"), JSON.stringify(state));
+      await expect(inbox).toHaveAttribute("aria-description", /Scroll/);
+    }
+  };
+  const guests = ["Parker", "Riley", "Alexandra Patel Johnson", "Christopher Lee Martin", "Isabella Maria Navarro",
+    "Alex Joseph Martin", "Gabriela Smith", "Mia Francesca Alvarez", "Theodore Hunter Meyer", "Robin Kumar Shah"];
+  for (const kind of ["audio", "video"]) {
+    if (kind === "video") await page.reload();
+    await page.waitForFunction(() => !!window.activeRoomCall);
+    await dismiss.focus();
+    await page.keyboard.press("Shift+Tab");
+    await page.keyboard.press("Tab");
+    const original = await dismiss.elementHandle();
+    await page.evaluate(value => window.activeRoomCall(value), kind);
+    await expect(dock).toBeVisible();
+    await checkBanner();
+    const caption = dock.locator(".call-tiles.is-audio .call-tile-name");
+    if (kind === "audio" && await caption.isVisible()) {
+      await expect(caption).toHaveText("Robin");
+      assert(await caption.evaluate(el => {
+        const grid = el.closest(".call-tiles").getBoundingClientRect();
+        const name = el.getBoundingClientRect();
+        return name.top >= grid.top && name.bottom <= grid.bottom;
+      }), "The remote name must be inside the visible voice tile");
+    }
+    await page.evaluate(names => window.roomOffer("Morgan", names), guests);
+    await expect(inbox.locator(".call-btn-switch")).toBeVisible();
+    await checkBanner();
+    assert(await original.evaluate(el => el === document.activeElement));
+    await checkScroll();
+    await team.click();
+    await checkBanner();
+    await checkScroll();
+    await team.click();
+    await dismiss.focus();
+    await page.keyboard.press("Enter");
+    await expect(link).toBeVisible();
+    await link.focus();
+    await page.keyboard.press("Shift+Tab");
+    await page.keyboard.press("Tab");
+    await visibleCallControl(link);
+    const anchor = await link.elementHandle();
+    const position = await link.boundingBox();
+    await eye.click();
+    await visibleCallControl(eye, false);
+    await visibleCallControl(link, false);
+    await checkScroll();
+    await eye.click();
+    await link.focus();
+    await page.keyboard.press("Shift+Tab");
+    await page.keyboard.press("Tab");
+    await visibleCallControl(link);
+    const controls = dock.locator(".call-controls button");
+    await controls.first().focus();
+    await page.keyboard.press("Shift+Tab");
+    await page.keyboard.press("Tab");
+    for (let index = 0; index < await controls.count(); index++) {
+      if (index) await page.keyboard.press("Tab");
+      await visibleCallControl(controls.nth(index));
+    }
+    const choices = inbox.locator(".call-ring-btns button");
+    for (const choice of [choices.first(), choices.last()]) {
+      await page.keyboard.press("Tab");
+      await visibleCallControl(choice);
+    }
+    await page.keyboard.press("Shift+Tab");
+    await visibleCallControl(choices.first());
+    await link.focus();
+    await page.evaluate(() => window.endRoomOffer("Morgan"));
+    await expect(inbox).toBeHidden();
+    await visibleCallControl(link);
+    assert(await anchor.evaluate(el => el === document.activeElement));
+    assert.deepEqual(await link.boundingBox(), position);
+    // Only the explicit synthetic invitation used to establish the call.
+    assert.equal(await page.evaluate(() => window.result().actions), 1);
+  }
+  return "Active voice and video, Team, hidden HUD, scroll direction and the same room link after retirement";
+}
+
 export async function checkCallOverflow(page) {
   const inbox = page.locator(".call-invitations");
   const cards = inbox.locator(".call-ring");
