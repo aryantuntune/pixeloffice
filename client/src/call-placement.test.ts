@@ -48,12 +48,12 @@ describe("profile and call placement", () => {
       const bounds = { left: 8, top: 8, right: width - 8, bottom: height - 8 };
       const toggle = { left: width - 166, top: 8, right: width - 108, bottom: 52 };
       const chat = { left: 8, top: height - 90, right: 348, bottom: height - 8 };
-      const roomPrompt = { rect: { left: 8, top: 60, right: width - 8, bottom: 96.25 }, cardHeight: 139 };
-      const controls = { toggle, chat, roomPrompt };
+      const meetingRow = { rect: { left: 8, top: 60, right: width - 8, bottom: 96.25 }, cardHeight: 139 };
+      const controls = { toggle, chat, meetingRow };
       const area = compactCallSpace(bounds, controls, false, true).area;
-      expect(area.top).toBe(Math.ceil(roomPrompt.rect.bottom + 4));
+      expect(area.top).toBe(Math.ceil(meetingRow.rect.bottom + 4));
       expect(area.bottom).toBe(chat.top - 4);
-      expect(intersectRect(area, roomPrompt.rect)).toBeNull();
+      expect(intersectRect(area, meetingRow.rect)).toBeNull();
       expect(compactCallSpace(bounds, { toggle, chat }, false, true).area.top).toBe(56);
       expect(compactCallSpace(bounds, controls, true, true).area.top).toBe(56);
       const drawer = { left: width - 318, top: 60, right: width - 8, bottom: height - 8 };
@@ -65,11 +65,11 @@ describe("profile and call placement", () => {
     const bounds = { left: 8, top: 8, right: 560, bottom: 312 };
     const chat = { left: 8, top: 230, right: 348, bottom: 312 };
     const toggle = { left: 402, top: 8, right: 460, bottom: 52 };
-    const roomPrompt = { rect: { left: 8, top: 60, right: 560, bottom: 96.25 }, cardHeight: 139 };
+    const meetingRow = { rect: { left: 8, top: 60, right: 560, bottom: 96.25 }, cardHeight: 139 };
     const original = compactCallSpace(bounds, { chat, toggle }, false, true);
-    expect(compactCallSpace(bounds, { chat, toggle, roomPrompt }, false, true)).toEqual(original);
+    expect(compactCallSpace(bounds, { chat, toggle, meetingRow }, false, true)).toEqual(original);
     const tallerChatGap = { ...chat, top: 244 };
-    expect(compactCallSpace(bounds, { chat: tallerChatGap, toggle, roomPrompt }, false, true).area.top).toBe(101);
+    expect(compactCallSpace(bounds, { chat: tallerChatGap, toggle, meetingRow }, false, true).area.top).toBe(101);
   });
 
   it("leaves the walking buttons uncovered with a call and a second invitation", () => {

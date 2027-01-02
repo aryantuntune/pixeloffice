@@ -33,6 +33,32 @@ function prepare() {
   return { layout, hud, dock, inbox, profile, control, visual, resize, schedule, cancel, observe, disconnect, bounds, tick: () => frame(0) };
 }
 
+function prepareMeetingInbox() {
+  const { layout, hud, inbox, dock, visual, bounds, tick } = prepare();
+  layout.surface.classList.remove("profile-open");
+  hud.className = "compact-office";
+  Object.assign(visual, { width: 740, height: 360, offsetLeft: 0, offsetTop: 0 });
+  bounds.mockReturnValue(new DOMRect(8, 8, 724, 344));
+  dock.replaceChildren();
+  inbox.className = "call-invitations";
+  const first = inbox.appendChild(document.createElement("div"));
+  first.className = "call-ring";
+  const height = vi.spyOn(first, "offsetHeight", "get").mockReturnValue(139);
+  inbox.appendChild(document.createElement("div"));
+  const chat = hud.appendChild(document.createElement("div"));
+  chat.className = "hud-chat";
+  vi.spyOn(chat, "getBoundingClientRect").mockReturnValue(new DOMRect(8, 270, 340, 82));
+  vi.spyOn(inbox, "getBoundingClientRect").mockImplementation(
+    () => new DOMRect(0, 0, 390, parseFloat(inbox.style.getPropertyValue("--inbox-height"))),
+  );
+  const fit = () => {
+    layout.schedule();
+    tick();
+    return parseFloat(inbox.style.getPropertyValue("--panel-y")) + 8;
+  };
+  return { layout, hud, height, fit };
+}
+
 afterEach(() => { document.body.replaceChildren(); vi.unstubAllGlobals(); });
 
 describe("call surface lifecycle", () => {
@@ -413,34 +439,13 @@ describe("call surface lifecycle", () => {
   });
 
   it("releases the room-link clearance when the prompt is hidden or replaced by a station", () => {
-    const { layout, hud, inbox, dock, visual, bounds, tick } = prepare();
-    layout.surface.classList.remove("profile-open");
-    hud.className = "compact-office";
-    Object.assign(visual, { width: 740, height: 360, offsetLeft: 0, offsetTop: 0 });
-    bounds.mockReturnValue(new DOMRect(8, 8, 724, 344));
-    dock.replaceChildren();
-    inbox.className = "call-invitations";
-    const first = inbox.appendChild(document.createElement("div"));
-    first.className = "call-ring";
-    const height = vi.spyOn(first, "offsetHeight", "get").mockReturnValue(139);
-    inbox.appendChild(document.createElement("div"));
+    const { layout, hud, height, fit } = prepareMeetingInbox();
     const prompt = hud.appendChild(document.createElement("div"));
     prompt.className = "hud-interact-prompt";
     const link = prompt.appendChild(document.createElement("a"));
     link.className = "hud-room-meet-link";
     link.href = "https://example.invalid/meeting";
     const rect = vi.spyOn(prompt, "getBoundingClientRect").mockReturnValue(new DOMRect(8, 60, 724, 36));
-    const chat = hud.appendChild(document.createElement("div"));
-    chat.className = "hud-chat";
-    vi.spyOn(chat, "getBoundingClientRect").mockReturnValue(new DOMRect(8, 270, 340, 82));
-    vi.spyOn(inbox, "getBoundingClientRect").mockImplementation(
-      () => new DOMRect(0, 0, 390, parseFloat(inbox.style.getPropertyValue("--inbox-height"))),
-    );
-    const fit = () => {
-      layout.schedule();
-      tick();
-      return parseFloat(inbox.style.getPropertyValue("--panel-y")) + 8;
-    };
     link.focus();
     expect(fit()).toBe(100);
     expect(fit()).toBe(100);
@@ -454,6 +459,30 @@ describe("call surface lifecycle", () => {
     expect(fit()).toBe(100);
     link.remove();
     expect(fit()).toBe(8);
+    layout.destroy();
+  });
+
+  it("uses the visible meeting row only while it has a complete first offer below it", () => {
+    const { layout, hud, fit } = prepareMeetingInbox();
+    const banner = hud.appendChild(document.createElement("div"));
+    banner.className = "hud-invitation";
+    const dismiss = banner.appendChild(document.createElement("button"));
+    const rect = vi.spyOn(banner, "getBoundingClientRect").mockReturnValue(new DOMRect(8, 58, 365, 46));
+    dismiss.focus();
+    expect(fit()).toBe(108);
+    expect(document.activeElement).toBe(dismiss);
+    rect.mockReturnValue(new DOMRect(8, 58, 365, 60));
+    expect(fit()).toBe(122);
+    rect.mockReturnValue(new DOMRect(8, 58, 365, 70));
+    expect(fit()).toBe(8);
+    rect.mockReturnValue(new DOMRect(8, 58, 365, 46));
+    banner.style.visibility = "hidden";
+    expect(fit()).toBe(8);
+    banner.style.visibility = "";
+    dismiss.hidden = true;
+    expect(fit()).toBe(8);
+    dismiss.hidden = false;
+    expect(fit()).toBe(108);
     layout.destroy();
   });
 

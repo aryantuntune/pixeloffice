@@ -38,6 +38,32 @@ export async function checkRoomCall(page) {
   await visible(link);
   assert.deepEqual(await link.boundingBox(), position);
   assert(await original.evaluate(el => el === document.activeElement));
+
+  // The meeting can also arrive after both callers. Its own controls
+  // replace the in-room link and must remain usable above the same inbox.
+  const banner = page.locator(".hud-invitation");
+  const dismiss = banner.locator(".hud-meeting-dismiss-btn");
+  for (const kind of ["both", "short"]) {
+    await page.evaluate(value => window.showInvitation(value), kind);
+    await expect(link).toBeHidden();
+    await expect(banner.locator(".hud-meet-link")).toBeVisible({ visible: kind === "both" });
+    await dismiss.focus();
+    await visible(dismiss);
+    if (kind === "both") {
+      await page.keyboard.press("Shift+Tab");
+      await visible(banner.locator(".hud-meet-link"));
+    }
+    await page.keyboard.press("Shift+Tab");
+    await visible(banner.locator(".hud-meeting-btn"));
+  }
+  await page.evaluate(() => window.reviewMeeting("Meeting Room A", "restored"));
+  await dismiss.focus();
+  await visible(dismiss);
+  await page.keyboard.press("Enter");
+  await expect(banner).toBeHidden();
+  await link.focus();
+  await visible(link);
+
   const actions = inbox.locator("button");
   await expect(actions).toHaveCount(4);
   await actions.first().focus();
@@ -54,7 +80,7 @@ export async function checkRoomCall(page) {
   await visible(link);
   assert.deepEqual(await link.boundingBox(), position);
   assert.equal(await page.evaluate(() => window.result().actions), 0);
-  return "Kept the room link clear during two incoming offers and reached all four choices by keyboard";
+  return "Kept the room link and meeting banner clear, with all four choices reachable by keyboard";
 }
 
 export async function checkDismissPress(page) {

@@ -149,12 +149,13 @@ export function mountCallLayout(hud: HTMLElement, dock: HTMLElement, inbox: HTML
       (active || !!profile?.querySelector(".profile-incoming:not([hidden])")));
 
     // Only the rendered limits change, never the user's saved drag or width.
-    const prompt = compact && incoming && !active && !drawer
-      ? visible(".hud-interact-prompt:has(.hud-room-meet-link)") : undefined;
-    const firstOffer = prompt && inbox.querySelector<HTMLElement>(".call-ring");
+    const meeting = compact && incoming && !active && !drawer
+      ? visible(".hud-invitation:has(> :not([hidden]))") ?? visible(".hud-interact-prompt:has(.hud-room-meet-link)")
+      : undefined;
+    const firstOffer = meeting && inbox.querySelector<HTMLElement>(".call-ring");
     const room = compact ? compactCallSpace(bounds, {
       toggle: visible(hidden ? ".hud-toggle-btn" : ".hud-sidebar-toggle"), drawer, chat: visible(".hud-chat"),
-      roomPrompt: prompt && firstOffer ? { rect: prompt, cardHeight: firstOffer.offsetHeight } : undefined,
+      meetingRow: meeting && firstOffer ? { rect: meeting, cardHeight: firstOffer.offsetHeight } : undefined,
       map: visible(".minimap"), mapButton: visible(".minimap-toggle"), cards: visible("#hud-bl-stack"), walk,
     }, active, incoming) : {
       area: walk ? safePlayRect(bounds, [walk], { width: 320, height: 144 }) ?? bounds : bounds,
