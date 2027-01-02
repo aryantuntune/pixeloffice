@@ -15,6 +15,11 @@ export function boardTables(floor: BoardFloor, placedGames: boolean, index: Floo
   for (const { x, y } of [...floor.walls, ...floor.portals, ...(floor.collisionOnly ?? [])]) {
     occupied[y * width + x]++;
   }
+  // Desk records reserve two tiles even when a draft lacks the matching body.
+  for (const { x, y } of floor.desks) {
+    occupied[y * width + x]++;
+    if (x + 1 < width) occupied[y * width + x + 1]++;
+  }
   for (const item of floor.furniture) {
     if (!item.solid) continue;
     for (let row = item.y; row < item.y + item.h; row++) {

@@ -14,6 +14,16 @@ function floor(...furniture: Furniture[]): Floor {
 }
 
 describe("local Studio edits", () => {
+  it("repaints a stationary table when a desk reservation changes without a furniture edit", () => {
+    const table = { ...plant, x: 11, y: 6, kind: "chess-table" as const };
+    const open = withCollision(floor(table));
+    const desk = { x: 10, y: 6, seatX: 10, seatY: 7, department: "Design" as const };
+    const blocked = withCollision({ ...open, desks: [desk] });
+    const cell = new Set([6 * open.width + 11]);
+    expect(changedTiles(open, blocked)).toEqual(cell);
+    expect(changedTiles(blocked, open)).toEqual(cell);
+  });
+
   it("repaints the stationary table when a wall, plant, portal or spawn changes its access", () => {
     const table = { ...plant, x: 11, y: 6, kind: "chess-table" as const };
     const draft = floor(table);

@@ -59,12 +59,20 @@ describe("the board-game table on an actual floor", () => {
     const original = pixels(nativeFrame("chess-table")), current = pixels(frame);
     expect(current.map(Boolean)).toEqual(original.map(Boolean));
     expect(current.filter((color, i) => color !== original[i])).toHaveLength(217);
-    for (const x of [11, 15, 19]) for (const y of [11, 15, 19]) {
-      expect(current[y * TILE + x]).toBe("#e5d6b2");
-    }
-    expect(current[15 * TILE + 7]).toBe("#4a2f1a");
-    expect(current[15 * TILE + 24]).toBe("#9c6b3f");
-    expect(current[15 * TILE + 23]).toBe("#4a2f1a");
+    const area = (x: number, y: number, width: number, height: number) =>
+      Array.from({ length: height }, (_, row) => {
+        const start = (y + row) * TILE + x;
+        return current.slice(start, start + width);
+      });
+    const empty = "#e5d6b2", line = "#77583a";
+    const spaces = [empty, empty, empty, line, empty, empty, empty, line, empty, empty, empty];
+    const divider = Array<string>(11).fill(line);
+    expect(area(10, 10, 11, 11)).toEqual([
+      spaces, spaces, spaces, divider, spaces, spaces, spaces, divider, spaces, spaces, spaces,
+    ]);
+    const ink = "#4a2f1a", wood = "#9c6b3f";
+    expect(area(6, 14, 3, 3)).toEqual([[ink, wood, ink], [wood, ink, wood], [ink, wood, ink]]);
+    expect(area(23, 14, 3, 3)).toEqual([[ink, ink, ink], [ink, wood, ink], [ink, ink, ink]]);
   });
 
   it("retains the checkerboard when a planned table is overlapped or duplicated", () => {
@@ -76,6 +84,17 @@ describe("the board-game table on an actual floor", () => {
       { furniture: [...main.furniture, { ...table, kind: "plant" as const }] },
       { collisionOnly: [{ x: table.x, y: table.y }] },
     ]) expect(plannedBoardTables({ ...main, ...change }).size).toBe(0);
+  });
+
+  it.each([0, 1])("excludes a table on desk tile %i even when the draft is missing its desk art", offset => {
+    const main = buildDefaultBuilding().floors[2];
+    const table = main.furniture.find(f => f.kind === "chess-table")!;
+    const x = table.x - offset;
+    const desk = { x, y: table.y, seatX: x, seatY: table.y + 1, department: "Design" as const };
+    const draft = { ...main, desks: [...main.desks, desk] };
+    draft.solid = deriveCollision(draft);
+    expect(plannedBoardTables(draft).has(table)).toBe(false);
+    expect(new InteractionPrompts(draft, undefined, true).boardArtwork(draft).has(table)).toBe(false);
   });
 });
 
