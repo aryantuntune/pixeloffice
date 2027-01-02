@@ -91,6 +91,10 @@ Everything below is **built and working today** in the zero-config dev experienc
   their visibility on any device. The top bar shows the current area on wider screens.
 - **Keyboard controls.** Open **Settings** and expand **Keyboard controls** for
   movement, the current game or whiteboard prompt, chat and floor reactions.
+  Clear **Office letter and number shortcuts** to turn off W, A, S, D, E and
+  1–4 in the office. Arrow keys, walking buttons and the named actions still
+  work. Games, whiteboards and Studio keep their own controls. The browser
+  saves your choice locally. **This tab only** means it applies until reload.
   Close Settings before using a shortcut. In a focused chat field, Enter sends
   while connected and Escape leaves the field with the draft intact.
 - **Minimap and Team.** Select a dot or focus a teammate in **Team** and
@@ -150,9 +154,10 @@ Everything below is **built and working today** in the zero-config dev experienc
 - **Coffee breaks & social events.** An admin starts a **Coffee Break**, **Tea Break**,
   **Team Gathering**, or **Town Hall**. Everyone gets a toast and a "Happening now"
   entry with a **Join** button; joining walks you to the venue and sets `BREAK`.
-- **Department whiteboards.** Approach a whiteboard and press **E**. Wait for the
-  drawing to load. Everyone viewing that department's board on the same server
-  can edit it. **Clear board** affects everyone. A restart erases these drawings.
+- **Department whiteboards.** Approach a whiteboard and choose **Open** or press
+  **E**. Wait for the drawing to load. Everyone viewing that department's board
+  on the same server can edit it. **Clear board** affects everyone. A restart
+  erases these drawings.
   See [whiteboard limits and recovery](docs/whiteboards.md) before using them.
 - **Ambient NPCs.** Up to 16 server-driven NPCs wander, sit at vacant desks, take
   coffee breaks, and occasionally chat — ambience, never deception (they never join
@@ -204,8 +209,8 @@ Everything below is **built and working today** in the zero-config dev experienc
 ### Lounge mini-games
 
 - **8-Ball Pool**, **Ping-Pong**, **Tic-Tac-Toe**, **Connect Four** — walk up to a
-  starter station in the Lounge and press **E** to play. Pool offers **vs AI**
-  ("Pool Bot") or **group** (two people). Only players receive pool shots. A full
+  starter station in the Lounge and choose **Play** or press **E**. Pool offers
+  **vs AI** ("Pool Bot") or **group** (two people). Only players receive pool shots. A full
   table shows a notice. Games keep the status you chose. An accepted join,
   mode change, move, rematch or leave counts as activity for you alone.
   Waiting, bot turns and other players' actions never reset your Away timer.
@@ -214,9 +219,9 @@ Everything below is **built and working today** in the zero-config dev experienc
   changing the layout.
 - **Window Weave** is an untimed puzzle for two people. Place a 2 × 1 table
   from **Games** in the furniture library and leave a clear approach. Once
-  it is part of the active office, each player can press **E** nearby to
-  take a seat. Take turns sliding rows and columns or passing. Match all
-  nine numbered panes to finish together. Both players choose **New puzzle**
+  it is part of the active office, each player can choose **Play Window Weave**
+  or press **E** nearby to take a seat. Take turns sliding rows and columns or
+  passing. Match all nine numbered panes to finish together. Both players choose **New puzzle**
   for another round. The starter layout stays as it is.
 - **Ball in hand** — after a scratch, drag the white ball onto a clear spot.
   If the ball is still on the table after a foul, keep its position or choose
