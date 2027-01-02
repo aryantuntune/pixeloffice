@@ -30,7 +30,7 @@ import { checkRoomSample } from "./room-sample.mjs";
 import {
   checkCallBounds, checkCallDock, checkCompactOffice, checkFloor, checkFloorFocus, checkGameCalls, checkGamePress, checkInvitationChange,
   checkMixedVideo, checkPausedChat, checkPong, checkPool, checkPopups, checkPreview, checkShortOffice, checkTicTacToe,
-  checkWindowWeave,
+  checkWindowWeave, checkConnectFour,
 } from "./controls.mjs";
 
 const engines = new Map([["chromium", chromium], ["webkit", webkit]]);
@@ -145,6 +145,7 @@ async function run(browser, viewport, check, action) {
       : check === checkOfficeSymbols ? "compact"
       : check === checkPreview ? "preview"
       : check === checkMixedVideo ? "mixed-video"
+      : check === checkConnectFour ? "connect-four"
       : check === checkPool ? "pool" : check === checkTicTacToe ? "tic-tac-toe" : "floors";
     await page.goto(origin + (check === checkWhiteboardMenu ? "/whiteboard/" : avatar ? "/avatars/" : "/#" + fixtureId));
     if (pending.size) errors.push("Missing " + [...pending].join(", "));
@@ -199,6 +200,7 @@ try {
         [checkAdminResize, "Admin focus on resize", [[360, 300], [740, 360]]],
         [checkCallBounds, "Call bounds", [[520, 480]]],
         [checkTicTacToe, "Tic-Tac-Toe", [[560, 320], [740, 360]]],
+        [checkConnectFour, "Connect Four", [[390, 844], [740, 360]]],
         [checkWindowWeave, "Window Weave", [[390, 844], [740, 360]]],
         [checkPong, "Pong rotation", [[1280, 720]]],
         [checkPopups, "Reaction popups", [[320, 360]]],
