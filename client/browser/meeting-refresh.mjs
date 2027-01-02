@@ -1,47 +1,50 @@
 import assert from "node:assert/strict";
 import { expect } from "playwright/test";
 
+const settleCall = page => page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
+
+async function visibleCallControl(control) {
+  await expect(control).toBeFocused();
+
+  await settleCall(control.page());
+  const state = await control.evaluate(el => {
+    const b = el.getBoundingClientRect();
+    const pane = el.closest(".call-invitations")?.getBoundingClientRect();
+    const hits = [0.2, 0.5, 0.8].flatMap(x => [0.2, 0.5, 0.8].map(y => {
+      const target = document.elementFromPoint(b.x + b.width * x, b.y + b.height * y);
+      return el.contains(target) ? "self" : target?.className ?? "outside";
+    }));
+    return {
+      control: el.className, bounds: [b.top, b.bottom], pane: pane && [pane.top, pane.bottom],
+      outlined: el.matches(":focus-visible") && getComputedStyle(el).outlineStyle !== "none",
+      inside: !pane || (b.top - 4 >= pane.top && b.bottom + 4 <= pane.bottom), hits,
+    };
+  });
+  assert(state.outlined && state.inside && state.hits.every(hit => hit === "self"), JSON.stringify(state));
+}
+
 export async function checkRoomCall(page) {
   const warning = page.getByRole("button", { name: "Dismiss warning" });
   if (await warning.isVisible()) await warning.click();
   const link = page.locator(".hud-room-meet-link");
   const inbox = page.locator(".call-invitations");
   const ring = page.locator(".call-ring");
-  const settle = () => page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
   const offer = async name => {
     await page.evaluate(value => window.roomOffer(value), name);
     await expect(ring).toHaveCount(name === "Morgan" ? 1 : 2);
-    await settle();
-  };
-  const visible = async control => {
-    await expect(control).toBeFocused();
-    await settle();
-    const state = await control.evaluate(el => {
-      const b = el.getBoundingClientRect();
-      const pane = el.closest(".call-invitations")?.getBoundingClientRect();
-      const hits = [0.2, 0.5, 0.8].flatMap(x => [0.2, 0.5, 0.8].map(y => {
-        const target = document.elementFromPoint(b.x + b.width * x, b.y + b.height * y);
-        return el.contains(target) ? "self" : target?.className ?? "outside";
-      }));
-      return {
-        control: el.className, bounds: [b.top, b.bottom], pane: pane && [pane.top, pane.bottom],
-        outlined: el.matches(":focus-visible") && getComputedStyle(el).outlineStyle !== "none",
-        inside: !pane || (b.top - 4 >= pane.top && b.bottom + 4 <= pane.bottom), hits,
-      };
-    });
-    assert(state.outlined && state.inside && state.hits.every(hit => hit === "self"), JSON.stringify(state));
+    await settleCall(page);
   };
   await page.locator(".hud-meeting-dismiss-btn").click();
   await link.focus();
   await page.keyboard.press("Shift+Tab");
   await page.keyboard.press("Tab");
-  await visible(link);
+  await visibleCallControl(link);
   const original = await link.elementHandle();
   const position = await link.boundingBox();
   await offer("Morgan");
-  await visible(link);
+  await visibleCallControl(link);
   await offer("Bailey");
-  await visible(link);
+  await visibleCallControl(link);
   assert.deepEqual(await link.boundingBox(), position);
   assert(await original.evaluate(el => el === document.activeElement));
 
@@ -54,17 +57,17 @@ export async function checkRoomCall(page) {
     await expect(link).toBeHidden();
     await expect(banner.locator(".hud-meet-link")).toBeVisible({ visible: kind === "both" });
     await dismiss.focus();
-    await visible(dismiss);
+    await visibleCallControl(dismiss);
     if (kind === "both") {
       await page.keyboard.press("Shift+Tab");
-      await visible(banner.locator(".hud-meet-link"));
+      await visibleCallControl(banner.locator(".hud-meet-link"));
     }
     await page.keyboard.press("Shift+Tab");
-    await visible(banner.locator(".hud-meeting-btn"));
+    await visibleCallControl(banner.locator(".hud-meeting-btn"));
   }
   await page.evaluate(() => window.reviewMeeting("Meeting Room A", "restored"));
   await dismiss.focus();
-  await visible(dismiss);
+  await visibleCallControl(dismiss);
   // Dismiss reveals the room prompt before the compact HUD has moved it
   // back up. Wait for the HUD's fit, which schedules the call layout.
   const fits = await page.evaluate(() => window.toolbarFits());
@@ -73,7 +76,7 @@ export async function checkRoomCall(page) {
   await expect(link).toBeVisible();
   await page.waitForFunction(previous => window.toolbarFits() > previous, fits);
   await link.focus();
-  await visible(link);
+  await visibleCallControl(link);
   assert.deepEqual(await link.boundingBox(), position);
 
   const actions = inbox.locator("button");
@@ -81,18 +84,169 @@ export async function checkRoomCall(page) {
   await actions.first().focus();
   for (let i = 0; i < 4; i++) {
     if (i) await page.keyboard.press("Tab");
-    await visible(actions.nth(i));
+    await visibleCallControl(actions.nth(i));
   }
   await page.keyboard.press("Shift+Tab");
-  await visible(actions.nth(2));
+  await visibleCallControl(actions.nth(2));
   await link.focus();
-  await visible(link);
+  await visibleCallControl(link);
   await page.evaluate(() => { window.endRoomOffer("Bailey"); window.endRoomOffer("Morgan"); });
   await expect(inbox).toBeHidden();
-  await visible(link);
+  await visibleCallControl(link);
   assert.deepEqual(await link.boundingBox(), position);
   assert.equal(await page.evaluate(() => window.result().actions), 0);
   return "Kept the room link and meeting banner clear, with all four choices reachable by keyboard";
+}
+
+export async function checkCallOverflow(page) {
+  const inbox = page.locator(".call-invitations");
+  const cards = inbox.locator(".call-ring");
+  const buttons = inbox.locator("button");
+  const cue = page.locator(".call-inbox-scroll");
+  const banner = page.locator(".hud-invitation");
+  const dismiss = banner.locator(".hud-meeting-dismiss-btn");
+  const link = page.locator(".hud-room-meet-link");
+  const warning = page.locator(".compact-play-warning");
+  const names = ["Parker", "Riley", "Alexandra Patel Johnson", "Christopher Lee Martin",
+    "Isabella Maria Navarro", "Alex Joseph Gonzales", "Sofia Martinez Rivera", "Mia Francesca Alvarez",
+    "Theodore Hunter Meyer", "Robin Kumar Shah"];
+
+  async function checkInbox() {
+    await settleCall(page);
+    const state = await inbox.evaluate(el => ({
+      scrolls: el.scrollHeight > el.clientHeight, horizontal: el.scrollWidth > el.clientWidth,
+      first: el.querySelector(".call-invite-count")?.textContent,
+      width: el.clientWidth,
+    }));
+    assert(!state.horizontal, JSON.stringify(state));
+    if (state.scrolls) {
+      await expect(cue).toBeVisible();
+      await expect(cue).toHaveAttribute("data-scroll", "down");
+      await expect(inbox).toHaveAttribute("aria-description", /Scroll/);
+    } else await expect(cue).toBeHidden();
+    if (await warning.isVisible()) {
+      assert(await warning.evaluate(el => {
+        const b = el.getBoundingClientRect();
+        return el.contains(document.elementFromPoint(b.x + b.width / 2, b.y + b.height / 2));
+      }), "The walking notice must stay clear");
+    }
+    return state;
+  }
+
+  await dismiss.focus();
+  await page.keyboard.press("Shift+Tab");
+  await page.keyboard.press("Tab");
+  if (page.viewportSize().width === 740) {
+    // Force the inline fallback, then restore a slot that fits the card
+    // alone but has no room for the extra instruction.
+    const view = page.viewportSize();
+    const tallCue = await page.addStyleTag({ content: ".call-inbox-scroll { min-height: 220px }" });
+    await page.evaluate(() => window.roomOffer("Morgan", ["Parker", "Riley"]));
+    await expect(cards).toHaveCount(1);
+    await settleCall(page);
+    const spare = await inbox.evaluate(el => parseFloat(el.style.getPropertyValue("--inbox-height")) - el.clientHeight);
+    const fitting = { ...view, height: view.height - spare + 2 };
+    await page.setViewportSize({ ...view, height: fitting.height - 6 });
+    await expect(inbox).toHaveAttribute("data-inline-scroll", "");
+    await expect(inbox).toHaveAttribute("aria-description", /Scroll/);
+    await expect(cue).toBeHidden();
+    await page.setViewportSize(fitting);
+    await expect(inbox).not.toHaveAttribute("data-inline-scroll", "");
+    await expect(inbox).not.toHaveAttribute("aria-description", /Scroll/);
+    await expect(cue).toBeHidden();
+    assert(await inbox.evaluate(el => el.scrollHeight === el.clientHeight));
+    await visibleCallControl(dismiss);
+    await page.evaluate(() => window.endRoomOffer("Morgan"));
+    await expect(inbox).toBeHidden();
+    await tallCue.evaluate(el => el.remove());
+    await page.setViewportSize(view);
+    await settleCall(page);
+  }
+  await page.evaluate(guests => window.roomOffer("Morgan", guests), names);
+  await expect(cards).toHaveCount(1);
+  await visibleCallControl(dismiss);
+  const single = await checkInbox();
+  assert.equal(single.first, "");
+  if (page.viewportSize().height <= 390) assert(single.scrolls);
+
+  if (page.viewportSize().width === 568) {
+    // Font changes can leave the pane at its height cap. Check the rendered
+    // words as well as scrollWidth, since a label can spill into the gap.
+    const enlarged = await page.addStyleTag({ content: `
+      .call-invitations .call-btn, .call-invitations .call-ring-sub { font-size: 26px !important }
+      .call-inbox-scroll { font-size: 24px !important }
+    ` });
+    await expect.poll(() => cue.evaluate(el => el.offsetHeight)).toBeGreaterThan(100);
+    await checkInbox();
+    await buttons.first().focus();
+    for (const [key, index] of [["Tab", 1], ["Shift+Tab", 0]]) {
+      await page.keyboard.press(key);
+      await visibleCallControl(buttons.nth(index));
+      const fits = await buttons.evaluateAll(choices => choices.every(button => {
+        const pane = button.closest(".call-invitations").getBoundingClientRect();
+        const box = button.getBoundingClientRect();
+        const text = document.createRange();
+        text.selectNodeContents(button);
+        return box.top >= pane.top + 4 && box.bottom <= pane.bottom - 4 &&
+          box.left >= pane.left + 4 && box.right <= pane.right - 4 &&
+          [...text.getClientRects()].every(line => line.left >= box.left && line.right <= box.right);
+      }));
+      assert(fits, "Both enlarged choices and their outlines must fit in the final column");
+    }
+    await enlarged.evaluate(el => el.remove());
+    await dismiss.focus();
+    await inbox.evaluate(el => { el.scrollTop = 0; });
+    await checkInbox();
+  }
+
+  for (const [index, caller] of ["Bailey", "Reese", "Jo"].entries()) {
+    await page.evaluate(name => window.roomOffer(name), caller);
+    await expect(cards).toHaveCount(index + 2);
+    await visibleCallControl(dismiss);
+    const state = await checkInbox();
+    if (state.scrolls) await expect(cards.first().locator(".call-invite-count")).toBeVisible();
+    assert.equal(state.first, "1 of " + (index + 2) + " invitations");
+  }
+  for (const control of [banner.locator(".hud-meet-link"), banner.locator(".hud-meeting-btn")]) {
+    await page.keyboard.press("Shift+Tab");
+    await visibleCallControl(control);
+  }
+  await dismiss.focus();
+  const fits = await page.evaluate(() => window.toolbarFits());
+  await page.keyboard.press("Enter");
+  await expect(link).toBeVisible();
+  await page.waitForFunction(previous => window.toolbarFits() > previous, fits);
+  await link.focus();
+  await visibleCallControl(link);
+  const position = await link.boundingBox();
+
+  // Four offers exceed the inbox cap even on a large desktop.
+  await inbox.evaluate(el => { el.scrollTop = (el.scrollHeight - el.clientHeight) / 2; });
+  await expect(cue).toHaveAttribute("data-scroll", "both");
+  await inbox.evaluate(el => { el.scrollTop = el.scrollHeight; });
+  await expect(cue).toHaveAttribute("data-scroll", "up");
+  await inbox.evaluate(el => { el.scrollTop = 0; });
+  await expect(cue).toHaveAttribute("data-scroll", "down");
+  await expect(buttons).toHaveCount(8);
+  await buttons.first().focus();
+  for (let i = 1; i < 8; i++) {
+    await page.keyboard.press("Tab");
+    await visibleCallControl(buttons.nth(i));
+  }
+  for (let i = 6; i >= 0; i--) {
+    await page.keyboard.press("Shift+Tab");
+    await visibleCallControl(buttons.nth(i));
+  }
+  await link.focus();
+  await page.evaluate(() => {
+    for (const name of ["Jo", "Reese", "Bailey", "Morgan"]) window.endRoomOffer(name);
+  });
+  await expect(inbox).toBeHidden();
+  await expect(cue).toBeHidden();
+  await visibleCallControl(link);
+  assert.deepEqual(await link.boundingBox(), position);
+  assert.equal(await page.evaluate(() => window.result().actions), 0);
+  return "One to four offers, scroll directions, warning clearance and all choice outlines";
 }
 
 export async function checkDismissPress(page) {

@@ -48,7 +48,7 @@ describe("profile and call placement", () => {
       const bounds = { left: 8, top: 8, right: width - 8, bottom: height - 8 };
       const toggle = { left: width - 166, top: 8, right: width - 108, bottom: 52 };
       const chat = { left: 8, top: height - 90, right: 348, bottom: height - 8 };
-      const meetingRow = { rect: { left: 8, top: 60, right: width - 8, bottom: 96.25 }, cardHeight: 139 };
+      const meetingRow = { rect: { left: 8, top: 60, right: width - 8, bottom: 96.25 }, minHeight: 139 };
       const controls = { toggle, chat, meetingRow };
       const area = compactCallSpace(bounds, controls, false, true).area;
       expect(area.top).toBe(Math.ceil(meetingRow.rect.bottom + 4));
@@ -65,11 +65,34 @@ describe("profile and call placement", () => {
     const bounds = { left: 8, top: 8, right: 560, bottom: 312 };
     const chat = { left: 8, top: 230, right: 348, bottom: 312 };
     const toggle = { left: 402, top: 8, right: 460, bottom: 52 };
-    const meetingRow = { rect: { left: 8, top: 60, right: 560, bottom: 96.25 }, cardHeight: 139 };
+    const meetingRow = { rect: { left: 8, top: 60, right: 560, bottom: 96.25 }, minHeight: 139 };
     const original = compactCallSpace(bounds, { chat, toggle }, false, true);
     expect(compactCallSpace(bounds, { chat, toggle, meetingRow }, false, true)).toEqual(original);
     const tallerChatGap = { ...chat, top: 244 };
     expect(compactCallSpace(bounds, { chat: tallerChatGap, toggle, meetingRow }, false, true).area.top).toBe(101);
+  });
+
+  it("uses the column beside the walking notice only when the choices and scroll cue fit", () => {
+    const bounds = { left: 8, top: 8, right: 560, bottom: 312 };
+    const chat = { left: 8, top: 230, right: 348, bottom: 312 };
+    const map = { left: 446, top: 190, right: 560, bottom: 224 };
+    const rect = { left: 8, top: 58, right: 374, bottom: 104 };
+    const warning = { left: 174, top: 132.2, right: 394, bottom: 187.8 };
+    const controls = { chat, map, meetingRow: { rect, warning, minHeight: 60 } };
+    const fit = () => compactCallSpace(bounds, controls, false, true).area;
+    expect(fit()).toEqual({ left: 8, top: 108, right: 170, bottom: 226 });
+    warning.left = 172;
+    warning.right = 396;
+    expect(fit().right - fit().left).toBe(160);
+    warning.left--;
+    warning.right++;
+    expect(fit()).toEqual(compactCallSpace(bounds, { chat, map }, false, true).area);
+    warning.left = 174;
+    warning.right = 394;
+    controls.meetingRow.minHeight = 118;
+    expect(fit().top).toBe(108);
+    controls.meetingRow.minHeight++;
+    expect(fit()).toEqual(compactCallSpace(bounds, { chat, map }, false, true).area);
   });
 
   it("leaves the walking buttons uncovered with a call and a second invitation", () => {

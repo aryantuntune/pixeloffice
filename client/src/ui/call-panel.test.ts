@@ -500,6 +500,26 @@ describe("explicit call controls", () => {
     expect(sendAnswer).not.toHaveBeenCalled();
   });
 
+  it("updates the invitation count without replacing another caller's focused choice", () => {
+    const counts = () => Array.from(root.querySelectorAll(".call-invite-count"), span => span.textContent);
+    panel.handleRing(ring(1));
+    const original = by(".call-btn-reject");
+    original.focus();
+    expect(counts()).toEqual([""]);
+    for (let i = 2; i <= 4; i++) {
+      panel.handleRing(ring(i, "call-" + i, "offer-" + i));
+      expect(counts()).toEqual(Array.from({ length: i }, (_, j) => j + 1 + " of " + i + " invitations"));
+      expect(document.activeElement).toBe(original);
+    }
+    panel.handleEnded({ callId: "call-2", offerId: "offer-2", sequence: 5, reason: "cancelled" });
+    expect(counts()).toEqual(["1 of 3 invitations", "2 of 3 invitations", "3 of 3 invitations"]);
+    panel.handleEnded({ callId: "call-3", offerId: "offer-3", sequence: 6, reason: "cancelled" });
+    panel.handleEnded({ callId: "call-4", offerId: "offer-4", sequence: 7, reason: "cancelled" });
+    expect(counts()).toEqual([""]);
+    expect(document.activeElement).toBe(original);
+    expect(sendAnswer).not.toHaveBeenCalled();
+  });
+
   it("shows the current audience, invalidates old controls and waits for an exact admission", async () => {
     panel.handleRing(ring(1));
     const old = by(".call-btn-accept");
