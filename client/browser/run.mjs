@@ -28,7 +28,7 @@ import { checkArrangements, checkCatalogScroll, checkFurniture, checkFurnitureLa
 import { checkAdminFields, checkAdminResize, checkDirectory } from "./directory.mjs";
 import { checkRoomSample } from "./room-sample.mjs";
 import {
-  checkCallBounds, checkCallDock, checkCompactOffice, checkFloor, checkGameCalls, checkGamePress, checkInvitationChange,
+  checkCallBounds, checkCallDock, checkCompactOffice, checkFloor, checkFloorFocus, checkGameCalls, checkGamePress, checkInvitationChange,
   checkMixedVideo, checkPausedChat, checkPong, checkPool, checkPopups, checkPreview, checkShortOffice, checkTicTacToe,
   checkWindowWeave,
 } from "./controls.mjs";
@@ -117,6 +117,7 @@ async function run(browser, viewport, check, action) {
       : check === checkGameCalls ? "game-calls"
       : check === checkGamePress ? "game-press"
       : check === checkFloorPicture ? "picture"
+      : check === checkFloorFocus ? "floor-focus"
       : check === checkDraftInspection ? "inspect"
       : check === checkMinimap ? "minimap"
       : check === checkPlaces ? "places"
@@ -183,6 +184,7 @@ try {
         [checkJoinedEvents, "Leave after changing floors", [[390, 844], [740, 360], [1280, 720]]],
         [checkFloor, "Add floor", [[1440, 900], [390, 844]]],
         [checkFloor, "New office", [[1440, 900], [390, 844]]],
+        [checkFloorFocus, "Floor Manager keyboard focus", [[740, 360], [844, 390], [390, 844], [1440, 900]]],
         [checkRoomSample, "Add room sample", [[1440, 900], [390, 844], [740, 360]]],
         [checkFurnitureReflow, "Furniture focus on resize", [[1280, 720]]],
         [checkCatalogScroll, "Furniture scroll on resize", [[1280, 720]]],

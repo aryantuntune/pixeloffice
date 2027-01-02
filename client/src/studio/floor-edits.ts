@@ -89,8 +89,13 @@ export function clippedItems(plan: BuildingJSON, floor: Floor, width: number, he
     else if (item.seat && outside(item.seat)) record(item.label + " seat", item.seat);
   }
   for (const { from, portal } of linksTo(plan, floor)) {
-    const point = { x: portal.toX, y: portal.toY };
-    if (outside(point)) record("Landing from " + from.name, point);
+    // A draft may already have a missing destination. Only count the
+    // columns and rows removed by this edit, independently on each axis.
+    const { toX: x, toY: y } = portal;
+    const lost: string[] = [];
+    if (width <= x && x < floor.width) lost.push("column " + x);
+    if (height <= y && y < floor.height) lost.push("row " + y);
+    if (lost.length) clipped.push(`Landing from ${from.name} at ${x}, ${y} (would lose ${lost.join(" and ")})`);
   }
   return clipped;
 }

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { FloorNavigation, LAYOUT_LIMITS, parseBuilding, type BuildingJSON, type Floor } from "@pixeloffice/shared";
-import { StudioDocument, withCollision } from "./document";
-import { addFloor, blankOffice, clippedItems, updateFloor } from "./floor-edits";
+import { readPlanFile, StudioDocument, withCollision } from "./document";
+import { addFloor, blankOffice, clippedItems, proposeFloorSize, updateFloor } from "./floor-edits";
 
 const size = { name: "Ground", width: 7, height: 5 };
 const shrink = { ...size, height: 4 };
@@ -38,6 +38,66 @@ function withDependency(type: Dependency): BuildingJSON {
   plan.floors[0] = withCollision(f);
   return plan;
 }
+
+function importedLanding(x: number, y: number) {
+  const plan = withDependency("landing");
+  const portal = plan.floors[1].portals[0];
+  portal.toX = x;
+  portal.toY = y;
+  return new StudioDocument(readPlanFile(JSON.stringify(plan)));
+}
+
+describe("incoming landings in unfinished drafts", () => {
+  it.each([
+    [8, 2, 7, 4], [2, 6, 6, 5], [8, 6, 6, 4],
+  ])("allows an unrelated change with a landing at %i, %i to %i × %i", (x, y, width, height) => {
+    const doc = importedLanding(x, y);
+    const before = doc.plan, floor = before.floors[0];
+    const original = doc.export(), problems = doc.validate();
+    expect(problems.map(issue => issue.code)).toEqual(["PORTAL_TARGET_BLOCKED", "NO_RETURN"]);
+    expect(clippedItems(before, floor, width, height)).toEqual([]);
+    const preview = proposeFloorSize(before, floor, width, height);
+    expect(doc.plan).toBe(before);
+    doc.apply(updateFloor(before, floor, { ...size, width, height }, 0));
+    const after = doc.plan;
+    expect(after.floors[0]).toEqual(preview);
+    expect(after.floors[1]).toBe(before.floors[1]);
+    expect(doc.validate()).toEqual(problems);
+    const exported = doc.export();
+    expect(readPlanFile(exported)).toEqual(after);
+    doc.undo();
+    expect(doc.export()).toBe(original);
+    expect(doc.dirty).toBe(false);
+    doc.redo();
+    expect(doc.export()).toBe(exported);
+    expect(doc.validate()).toEqual(problems);
+  });
+
+  it.each([
+    [8, 4, 7, 4, "row 4"], [6, 6, 6, 5, "column 6"],
+    [2, 4, 7, 4, "row 4"], [6, 2, 6, 5, "column 6"], [6, 4, 6, 4, "column 6 and row 4"],
+  ] as const)("blocks the newly lost coordinate at %i, %i on a %i × %i floor", (x, y, width, height, lost) => {
+    const doc = importedLanding(x, y);
+    const before = doc.plan, floor = before.floors[0];
+    const message = `Landing from Annex at ${x}, ${y} (would lose ${lost})`;
+    expect(clippedItems(before, floor, width, height)).toEqual([message]);
+    expect(() => proposeFloorSize(before, floor, width, height)).toThrow(message);
+    expect(() => updateFloor(before, floor, { ...size, width, height }, 0)).toThrow(message);
+    expect(doc.plan).toBe(before);
+    expect(doc.dirty || doc.canUndo || doc.canRedo).toBe(false);
+    expect(doc.historyCost).toBe(0);
+  });
+
+  it("checks the final dimensions when expansion restores a column while the height shrinks", () => {
+    const doc = importedLanding(7, 2);
+    const before = doc.plan;
+    doc.apply(updateFloor(before, before.floors[0], { ...shrink, width: 8 }, 0));
+    expect(doc.plan.floors[0]).toMatchObject({ width: 8, height: 4 });
+    expect(doc.validate().map(issue => issue.code)).toEqual(["PORTAL_TARGET_BLOCKED", "NO_RETURN"]);
+    doc.undo();
+    expect(doc.plan).toBe(before);
+  });
+});
 
 describe("floor resize keeps existing paths", () => {
   it.each(["desk", "spot", "department", "landing", "approach"] as const)(

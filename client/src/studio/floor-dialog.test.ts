@@ -25,11 +25,16 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-function editor(overBudget = false) {
+function editor(overBudget = false, landing?: [number, number]) {
   let plan = blankOffice("hq", "HQ", { name: "Ground", width: 7, height: 5 }), f = plan.floors[0];
   f.spawn = { x: 1, y: 1 };
   f.walls = Array.from({ length: 4 }, (_, y) => ({ x: 3, y }));
   f.areas = [{ x: 5, y: 1, w: 1, h: 1, name: "Design", type: "DEPARTMENT" }];
+  if (landing) {
+    plan = addFloor(plan, "annex", { name: "Annex", width: 7, height: 5 });
+    f.portals = [{ x: 0, y: 2, kind: "stairs", toFloorId: "annex", toX: 1, toY: 1 }];
+    plan.floors[1].portals = [{ x: 2, y: 1, kind: "stairs", toFloorId: f.id, toX: landing[0], toY: landing[1] }];
+  }
   plan.floors[0] = withCollision(f);
   if (overBudget) {
     const max = { name: "Large floor", width: LAYOUT_LIMITS.side, height: LAYOUT_LIMITS.side };
@@ -163,6 +168,37 @@ it("explains the inaccessible department before Apply and rejects direct submiss
   expect(doc.validate()).toEqual([]);
 });
 
+it("distinguishes an existing landing warning from an edit that removes a column", () => {
+  const { doc, apply, status, alert, submit, width, change, directSubmit } = editor(false, [6, 6]);
+  const before = doc.plan, problems = doc.validate();
+  expect(status.textContent).toContain("Landing from Annex at 6, 6 is already outside this floor");
+  expect(status.textContent).not.toContain("This change");
+  expect(submit.disabled).toBe(false);
+  change("7");
+  expect(status.textContent).not.toContain("outside");
+  change("6");
+  expect(status.textContent).toContain("This change leaves it outside");
+  width.value = "6";
+  directSubmit();
+  expect(submit.disabled).toBe(true);
+  expect(status.textContent).toContain("would lose column 6");
+  expect(alert.textContent).toBe(status.textContent);
+  expect(apply).not.toHaveBeenCalled();
+  expect(doc.plan).toBe(before);
+  expect(doc.canUndo).toBe(false);
+
+  width.value = "7";
+  width.dispatchEvent(new Event("input", { bubbles: true }));
+  expect(alert.textContent).toBe("");
+  expect(submit.disabled).toBe(false);
+  expect(status.textContent).toContain("Fix the link before publishing");
+  expect(status.textContent).toContain("1 incoming link");
+  directSubmit();
+  expect(apply).toHaveBeenCalledOnce();
+  expect(doc.plan.floors[0].height).toBe(6);
+  expect(doc.validate()).toEqual(problems);
+});
+
 it("recomputes the proposal on submit when the field changed without an input event", () => {
   const { doc, dialog, apply, status, alert, submit, change, directSubmit } = editor();
   const before = doc.plan;
@@ -293,6 +329,88 @@ function visibility() {
   const resize = () => window.dispatchEvent(new Event("resize"));
   return { frames, disconnect, flush, resize };
 }
+
+it("reveals keyboard focus and a changed dimension after native scrolling without applying the draft", () => {
+  const { frames, flush } = visibility();
+  const { dialog, width, height, change, status, apply, doc } = editor();
+  Object.defineProperties(dialog, {
+    clientTop: { value: 1 }, clientWidth: { value: 350 }, clientHeight: { value: 200 }, scrollHeight: { value: 520 },
+  });
+  dialog.getBoundingClientRect = () => new DOMRect(10, 10, 350, 202);
+  let top = 190.5;
+  height.getBoundingClientRect = () => new DOMRect(12, top - dialog.scrollTop, 120, 40);
+  height.style.outlineStyle = "solid";
+  height.style.outlineWidth = "2px";
+  height.style.outlineOffset = "2px";
+  height.focus();
+  flush();
+  expect(dialog.scrollTop).toBe(24);
+
+  change("4");
+  expect(status.textContent).toMatch(/cut off Design/);
+  dialog.scrollTop = 0; // The native number input can scroll again after dispatching input.
+  top = 250.5;
+  flush();
+  expect(dialog.scrollTop).toBe(84);
+  expect(document.activeElement).toBe(height);
+  expect(height.value).toBe("4");
+
+  change("5");
+  width.focus();
+  expect(frames.size).toBe(1);
+  flush();
+  expect(dialog.scrollTop).toBe(84);
+  expect(document.activeElement).toBe(width);
+  expect(apply).not.toHaveBeenCalled();
+  expect(doc.dirty || doc.canUndo).toBe(false);
+});
+
+it.each(["wheel", "touchmove"])("respects a deliberate %s before the pending keyboard reveal", type => {
+  const { frames, flush } = visibility();
+  const { dialog, height } = editor();
+  Object.defineProperties(dialog, {
+    clientWidth: { value: 350 }, clientHeight: { value: 200 }, scrollHeight: { value: 520 },
+  });
+  height.getBoundingClientRect = () => new DOMRect(12, 280, 120, 40);
+  height.focus();
+  expect(frames.size).toBe(1);
+  dialog.dispatchEvent(new Event(type));
+  dialog.scrollTop = 17;
+  flush();
+  expect(dialog.scrollTop).toBe(17);
+  expect(document.activeElement).toBe(height);
+});
+
+it("ignores a nested target and retires an old field's pending reveal before reopening", async () => {
+  const { frames, flush } = visibility();
+  const { dialog, height } = editor();
+  Object.defineProperties(dialog, {
+    clientWidth: { value: 350 }, clientHeight: { value: 200 }, scrollHeight: { value: 520 },
+  });
+  const nested = document.createElement("dialog");
+  const input = document.createElement("input");
+  input.getBoundingClientRect = () => new DOMRect(12, 280, 120, 40);
+  dialog.append(nested);
+  nested.append(input);
+  nested.showModal();
+  input.focus();
+  flush();
+  expect(dialog.scrollTop).toBe(0);
+  nested.remove();
+  height.getBoundingClientRect = input.getBoundingClientRect;
+  height.focus();
+  expect(frames.size).toBe(1);
+  const pending = [...frames.values()][0];
+  dialog.close();
+  await Promise.resolve();
+  expect(frames.size).toBe(0);
+  const next = editor();
+  next.width.focus();
+  pending(0);
+  expect(dialog.scrollTop).toBe(0);
+  expect(next.dialog.scrollTop).toBe(0);
+  expect(document.activeElement).toBe(next.width);
+});
 
 it("scrolls only enough to reveal the same Floor control and leaves manual reading alone", () => {
   const { resize, flush } = visibility();
