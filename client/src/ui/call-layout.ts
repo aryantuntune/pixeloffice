@@ -307,7 +307,15 @@ export function mountCallLayout(hud: HTMLElement, dock: HTMLElement, inbox: HTML
           surface.classList.add("playback-strip");
         }
         if (incoming && !room.offerArea) {
-          inbox.style.setProperty("--inbox-height", Math.max(0, limit - dock.getBoundingClientRect().height - 4) + "px");
+          let available = limit - dock.getBoundingClientRect().height - 4;
+          // A caption is useful only if the invitation still has room for
+          // a whole decision and its focus outline at the rendered width.
+          if (menu && choices.length && available < choiceHeight() + 2 * outline &&
+              surface.classList.contains("compact-caption")) {
+            surface.classList.remove("compact-caption");
+            available = limit - dock.getBoundingClientRect().height - 4;
+          }
+          inbox.style.setProperty("--inbox-height", Math.max(0, available) + "px");
         }
       }
     }

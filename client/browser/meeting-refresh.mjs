@@ -270,6 +270,32 @@ export async function checkCallMenus(page) {
   const anchor = await dock.elementHandle();
   const picture = await preview.boundingBox();
   const offer = await inbox.boundingBox();
+  if (width === 568) {
+    // Keep the caller's heading and both decisions readable at opposite
+    // ends of a short pane, including when the menu uses larger text.
+    const status = page.locator(".hud-status-menu");
+    const larger = await page.addStyleTag({ content: `
+      .hud-status-menu .hud-status-item { font-size: 21px !important; line-height: 1.4 !important; }
+    ` });
+    await open(page.locator(".hud-status-pill"));
+    const title = await inbox.locator(".call-ring-title").boundingBox();
+    const pane = await inbox.boundingBox();
+    assert(title.y >= pane.y && title.y + title.height <= pane.y + pane.height);
+    await inbox.evaluate(el => { el.scrollTop = el.scrollHeight; });
+    const choices = inbox.locator(".call-ring-btns button");
+    await visibleCallControl(choices.first(), false);
+    await visibleCallControl(choices.last(), false);
+    // The first focus outside the menu dismisses it. The original choices
+    // must remain reachable with their focus indicator after the reflow.
+    await choices.first().focus();
+    await expect(status).toBeHidden();
+    await visibleCallControl(choices.first());
+    await page.keyboard.press("Tab");
+    await visibleCallControl(choices.last());
+    await larger.evaluate(el => el.remove());
+    await inbox.evaluate(el => { el.scrollTop = 0; });
+    await settleCall(page);
+  }
   if (width === 1280) {
     // The invitation already fits to the left of the original panel.
     await open(page.locator(".hud-status-pill"));
