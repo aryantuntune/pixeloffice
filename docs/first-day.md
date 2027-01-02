@@ -4,7 +4,7 @@ Start by finding a teammate on your floor. You can say hello from where you are,
 
 ## Find your way around
 
-Open **Map** to get your bearings. Your office may have different floors and rooms from the starter layout. If you want to look around, select a teammate on the map to pan the camera. Your avatar stays where you left it.
+Open **Map** to get your bearings. Your office may have different floors and rooms from the starter layout. If you want to look around, select a teammate’s dot on the minimap to pan the camera. Your avatar stays where you left it.
 
 Open **Settings** and choose **Show tour again** for a guided introduction. Expand **Keyboard controls** in the same menu to see the shortcuts available to you.
 
