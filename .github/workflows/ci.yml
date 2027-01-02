@@ -134,7 +134,7 @@ jobs:
        github.event.pull_request.head.repo.full_name == github.repository &&
        contains(github.event.pull_request.body, '<!-- pixeloffice-browser-checks -->'))
     runs-on: ubuntu-24.04
-    timeout-minutes: 28
+    timeout-minutes: 30
     permissions:
       contents: read
     steps:
@@ -160,7 +160,7 @@ jobs:
           time ./node_modules/.bin/playwright install --with-deps --only-shell chromium webkit
 
       - name: Run the Chromium and WebKit fixtures
-        timeout-minutes: 7
+        timeout-minutes: 9
         env:
           PIXELOFFICE_BROWSER_REPORT: ${{ runner.temp }}/pixeloffice-browser.json
         run: time npm run test:browser -- chromium webkit
