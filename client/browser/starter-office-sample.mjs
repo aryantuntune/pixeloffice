@@ -22,6 +22,8 @@ const imagePaths=["/logo.png","/image.png","/pixel-office-golden-hour-og.png","/
 // shared painter. A dependency can contain an identical trailing file name.
 const sampleModules = new Set([
   "shared/src/building.ts", "shared/src/map.ts", "shared/src/layout-model.ts",
+  "shared/src/floor-navigation.ts", "shared/src/interactions.ts",
+  "client/src/game/board-tables.ts", "client/src/window-weave-panes.ts",
   "client/src/starter-office-sample.ts", "client/src/game/avatar-art.ts",
   "client/src/game/constants.ts", "client/src/game/pixels.ts",
   "client/src/game/furniture-art.ts", "client/src/game/furniture-plan.ts",
@@ -52,6 +54,8 @@ const local = name => resolve(root, "..", name);
 assert.deepEqual(checkSampleModules(root, [local(painter)]), [painter]);
 for (const [id, diagnostic] of [
   [local("client/src/game/scene.ts"), "client/src/game/scene.ts"],
+  [local("client/src/game/office-symbols.ts"), "client/src/game/office-symbols.ts"],
+  [local("client/src/window-weave.ts"), "client/src/window-weave.ts"],
   [local("client/src/ui/profile.ts"), "client/src/ui/profile.ts"],
   [local("node_modules/mock/" + painter), "node_modules/mock/" + painter],
   [local("../other/" + painter), "<outside repository>"],

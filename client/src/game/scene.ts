@@ -68,6 +68,7 @@ import {
   installVariants,
   type SheetDir,
 } from "./textures";
+import { installOfficeSymbols } from "./symbol-texture";
 import { availablePiece, furniturePlan } from "./furniture-plan";
 import { chairTiles } from "./chair-poses";
 
@@ -213,6 +214,7 @@ export class OfficeScene extends Phaser.Scene {
   preload(): void {
     // All textures are generated at runtime (no asset files).
     buildAllTextures(this);
+    installOfficeSymbols(this);
   }
 
   private refreshCameraBounds(): void {

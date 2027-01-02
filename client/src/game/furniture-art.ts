@@ -1,5 +1,5 @@
 import { TILE, WINDOW_WEAVE_TABLE, type FurnitureKind } from "@pixeloffice/shared";
-import { WEAVE_PANES } from "../window-weave";
+import { WEAVE_PANES } from "../window-weave-panes";
 import { px } from "./pixels";
 import type { FurnitureFrame } from "./furniture-plan";
 
