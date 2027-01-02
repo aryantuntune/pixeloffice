@@ -98,6 +98,66 @@ export async function checkRoomCall(page) {
   return "Kept the room link and meeting banner clear, with all four choices reachable by keyboard";
 }
 
+async function checkRoomLinkFocus(link, anchor, phase) {
+  const page = link.page();
+  const trace = [];
+  const sample = () => anchor.evaluate(node => {
+    const rect = el => {
+      if (!el) return null;
+      const { left, top, right, bottom } = el.getBoundingClientRect();
+      return { left, top, right, bottom };
+    };
+    const current = document.querySelector(".hud-room-meet-link");
+    const active = document.activeElement;
+    const focus = active === node;
+    const style = getComputedStyle(node);
+    const outline = node.matches(":focus-visible") && style.outlineStyle !== "none"
+      ? parseFloat(style.outlineWidth) : 0;
+    const pad = outline ? Math.max(0, outline + parseFloat(style.outlineOffset)) : 0;
+    const box = rect(node);
+    const hit = document.elementFromPoint((box.left + box.right) / 2, (box.top + box.bottom) / 2);
+    const inside = box.left - pad >= 0 && box.top - pad >= 0 &&
+      box.right + pad <= innerWidth && box.bottom + pad <= innerHeight;
+    return {
+      active: active?.className || active?.tagName, focus, connected: node.isConnected, same: node === current,
+      box, outline, inside, hit: node.contains(hit) ? "link" : hit?.className || hit?.tagName,
+      team: rect(document.querySelector(".hud-sidebar")), dock: rect(document.querySelector(".call-panel")),
+      inbox: rect(document.querySelector(".call-invitations")),
+    };
+  });
+  try {
+    await link.focus();
+    trace.push(["initial", await sample()]);
+    // The drawer and call panes can finish positioning on a later frame.
+    // Start the keyboard path only when the original link has settled.
+    const deadline = Date.now() + 3000;
+    let previous = trace[0][1];
+    while (true) {
+      await settleCall(page);
+      const current = await sample();
+      if (JSON.stringify(current) === JSON.stringify(previous)) break;
+      trace[1] = ["moving", current];
+      assert(Date.now() < deadline, "room link did not settle");
+      previous = current;
+    }
+    assert(previous.same && previous.connected && previous.focus && previous.hit === "link");
+    await page.keyboard.press("Shift+Tab");
+    const back = await sample();
+    trace.push(["Shift+Tab", back]);
+    assert(back.same && back.connected && !back.focus);
+    await page.keyboard.press("Tab");
+    const next = await sample();
+    trace.push(["Tab", next]);
+    await visibleCallControl(link);
+    const final = await sample();
+    trace.push(["settled", final]);
+    assert(final.same && final.connected && final.focus && final.outline > 0 && final.inside);
+  } catch (error) {
+    throw new Error(`Expected the same room link after ${phase}, with a visible focus outline. ` +
+      JSON.stringify(trace), { cause: error });
+  }
+}
+
 export async function checkActiveMeeting(page) {
   const banner = page.locator(".hud-invitation");
   const dismiss = banner.locator(".hud-meeting-dismiss-btn");
@@ -164,21 +224,15 @@ export async function checkActiveMeeting(page) {
     await dismiss.focus();
     await page.keyboard.press("Enter");
     await expect(link).toBeVisible();
-    await link.focus();
-    await page.keyboard.press("Shift+Tab");
-    await page.keyboard.press("Tab");
-    await visibleCallControl(link);
     const anchor = await link.elementHandle();
+    await checkRoomLinkFocus(link, anchor, kind + " after closing Team");
     const position = await link.boundingBox();
     await eye.click();
     await visibleCallControl(eye, false);
     await visibleCallControl(link, false);
     await checkScroll();
     await eye.click();
-    await link.focus();
-    await page.keyboard.press("Shift+Tab");
-    await page.keyboard.press("Tab");
-    await visibleCallControl(link);
+    await checkRoomLinkFocus(link, anchor, kind + " after restoring the HUD");
     const controls = dock.locator(".call-controls button");
     await controls.first().focus();
     await page.keyboard.press("Shift+Tab");
