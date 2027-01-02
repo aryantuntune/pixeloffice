@@ -1290,9 +1290,25 @@ export async function checkBoardCalls(page) {
   await page.evaluate(() => window.result().connect());
   await leave.focus();
   await page.keyboard.press("Tab");
+  // Platform fonts can wrap the names before the first board control.
+  // A scrollable scoreboard has its own keyboard stop in that case.
+  const scores = game.locator(".board-scoreboard");
+  if (await scores.evaluate(el => el === document.activeElement)) {
+    assert(await scores.evaluate(el => el.hasAttribute("data-scroll") && el.matches(":focus-visible")));
+    await page.keyboard.press("Tab");
+  }
   await page.keyboard.press("End");
   await checkFit();
   await checkLastPiece(game, ".c4-slot", 31);
+  const centers = await game.evaluate(el => {
+    const center = node => {
+      const rect = node.getBoundingClientRect();
+      return rect.left + rect.width / 2;
+    };
+    const slots = [...el.querySelectorAll(".c4-slot")].slice(-7);
+    return [...el.querySelectorAll(".c4-col-btn")].map((button, index) => center(button) - center(slots[index]));
+  });
+  assert(centers.every(offset => Math.abs(offset) < 0.5), JSON.stringify(centers));
   const column = game.locator(".c4-col-btn").last();
   assert(await column.evaluate(el => el.matches(":focus-visible")));
   const viewport = game.locator(".c4-scroll");
@@ -1300,7 +1316,7 @@ export async function checkBoardCalls(page) {
     // The stacked layout must leave enough room for full words alongside
     // the board, even where other games already use a side rail.
     assert(await game.locator(".game-title").evaluate(el => el.getBoundingClientRect().height < 30));
-    assert(await game.locator(".board-scoreboard").evaluate(el => el.clientWidth >= 220));
+    assert(await scores.evaluate(el => el.getBoundingClientRect().width >= 220));
     await page.keyboard.press("Tab");
     assert(await viewport.evaluate(el => el.matches(":focus-visible") && el.hasAttribute("data-scroll")));
     await page.keyboard.press("End");
@@ -1319,6 +1335,7 @@ export async function checkBoardCalls(page) {
     assert(await column.evaluate(el => el.matches(":focus-visible")));
     // Each column is an independent native Tab stop.
     for (let index = 0; index < 7; index++) await page.keyboard.press("Shift+Tab");
+    if (await scores.evaluate(el => el === document.activeElement)) await page.keyboard.press("Shift+Tab");
     assert(await leave.evaluate(el => el.matches(":focus-visible")));
     await checkFit();
 
@@ -1330,10 +1347,14 @@ export async function checkBoardCalls(page) {
       .game-turn-info::after { font-size: 18px !important; }
       .game-score { font-size: 33px !important; }
     `});
-    const scores = game.getByRole("region", {name: "Scroll scores and player names"});
-    await scores.waitFor();
+    await game.getByRole("region", { name: "Scroll scores and player names" }).waitFor();
     await page.keyboard.press("Tab");
     assert(await scores.evaluate(el => el.matches(":focus-visible")));
+    // A prior Tab stop can already have scrolled the names. Begin from
+    // the top of the newly measured score area before testing End.
+    await page.keyboard.press("Home");
+    await page.waitForFunction(() => document.querySelector(".board-scoreboard").scrollTop === 0);
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
     await page.keyboard.press("End");
     await page.waitForFunction(() => {
       const el = document.querySelector(".board-scoreboard");

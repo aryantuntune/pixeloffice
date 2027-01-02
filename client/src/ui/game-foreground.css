@@ -169,11 +169,22 @@
        rows scroll below. The title and scores stay with the game. */
     .board-scoreboard { gap: 2px; }
     .c4-container { height: 100%; min-height: 0; }
+    /* Reserve the same scrollbar gutter in both tracks. The extra width
+       keeps all seven buttons at least 32px wide with a classic scrollbar. */
+    grid-template-columns: minmax(0, 1fr) clamp(302px, var(--board-width), 418px);
+    .c4-header-row {
+      flex: none;
+      overflow-y: hidden;
+      scrollbar-gutter: stable;
+      padding-block: 4px;
+      margin-block: -4px;
+    }
     .c4-scroll {
       display: block;
       width: 100%;
       min-height: 0;
       overflow-y: auto;
+      scrollbar-gutter: stable;
       overscroll-behavior: contain;
     }
     .c4-scroll:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
