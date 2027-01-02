@@ -2,6 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildDefaultBuilding, PresenceState, type MeetingInfo, type PlayerSnapshot, type SocialEvent } from "@pixeloffice/shared";
 import { createHud } from "./hud";
+import { officeIcon } from "./emote-icon";
 import { mountOfficeChat } from "./office-chat";
 import { OfficeInputLocks } from "../input-locks";
 import { Store } from "./state";
@@ -997,6 +998,52 @@ describe("office controls", () => {
     }
   });
 
+  it.each([
+    ["COFFEE_BREAK", "COFFEE"],
+    ["TEA_BREAK", "TEAPOT"],
+    ["TEAM_GATHERING", "GATHERING"],
+    ["TOWN_HALL", "ANNOUNCEMENT"],
+  ] as const)("renders one decorative office mark for %s and keeps the authored title literal", (type, symbol) => {
+    const event = {
+      id: "event", type, title: "☕ Café & شاي · 🎉 <Design>", areaName: "Lounge",
+      startTime: 100, endTime: 10_000, participantIds: [],
+    };
+    store.upsertEvent(event);
+    hud.render();
+    const mark = btn("event-emoji");
+    const icon = mark.querySelector("svg");
+    expect(mark.getAttribute("aria-hidden")).toBe("true");
+    expect(mark.childNodes).toHaveLength(1);
+    expect(icon?.isEqualNode(officeIcon(symbol))).toBe(true);
+    expect(icon?.getAttribute("focusable")).toBe("false");
+    expect(btn("event-title").textContent).toBe(event.title);
+    expect(btn("event-title").childElementCount).toBe(0);
+    const join = btn("event-btn");
+    expect(join.getAttribute("aria-label")).toBe("Join " + event.title);
+    join.focus();
+    store.upsertEvent({ ...event, title: "Tea 🫖 · Team" });
+    hud.render();
+    expect(document.activeElement).toBe(join);
+    expect(mark.firstChild).toBe(icon);
+    expect(join.getAttribute("aria-label")).toBe("Join Tea 🫖 · Team");
+    expect(callbacks.onJoinEvent).not.toHaveBeenCalled();
+    expect(callbacks.onLeaveEvent).not.toHaveBeenCalled();
+  });
+
+  it("retains the unknown event fallback, including when a known type is replaced", () => {
+    const event: SocialEvent = {
+      id: "event", type: "COFFEE_BREAK", title: "Open studio", areaName: "Lounge",
+      startTime: 100, endTime: 10_000, participantIds: [],
+    };
+    store.upsertEvent(event);
+    hud.render();
+    store.upsertEvent({ ...event, type: "unknown" as SocialEvent["type"] });
+    hud.render();
+    expect(btn("event-emoji").textContent).toBe("🎉");
+    expect(btn("event-emoji").querySelector("svg")).toBeNull();
+    expect(btn("event-btn").getAttribute("aria-label")).toBe("Join Open studio");
+  });
+
   it("keeps focus and event cards through countdown ticks and ordinary office traffic", () => {
     hud.destroy();
     vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
@@ -1116,6 +1163,8 @@ describe("office controls", () => {
     old.click();
     expect(document.activeElement).toBe(btn("hud-events").querySelector("h2"));
     expect(btn("event-btn").getAttribute("aria-label")).toBe("Leave Coffee <team>");
+    expect(btn("event-emoji").textContent).toBe("✓");
+    expect(btn("event-emoji").querySelector("svg")).toBeNull();
     expect(btn("event-title").textContent).toBe(joined.title);
     expect(btn("event-meta").textContent).toBe("You’re still joined.");
     expect(parent.querySelector(".event-progress, .event-btn.join, .event-title team")).toBeNull();
