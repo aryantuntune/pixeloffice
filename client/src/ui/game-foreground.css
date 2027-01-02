@@ -129,7 +129,20 @@
   }
 }
 
-@media (orientation: landscape) and (min-width: 560px) and (max-width: 679px) and (max-height: 537px) {
+@media (orientation: landscape) and (min-width: 560px) and (max-width: 739px) and (max-height: 537px) {
+  /* A side rail at 680px leaves only 62px for Connect Four's title and
+     names. Keep the stacked layout until both columns can fit. */
+  @media (min-width: 680px) {
+    .game-foreground[open]:has(.call-root:not(:empty), .call-invitations:not(:empty)):has(.ttt-grid:not([hidden]), .c4-container:not([hidden])) {
+      grid-template-columns: minmax(0, 1fr);
+      grid-template-rows: minmax(0, 1fr) auto;
+      > .call-surfaces {
+        width: min(390px, 100%);
+        height: var(--game-press-height, auto);
+        max-height: 42dvh;
+      }
+    }
+  }
   .game-foreground[open]:has(.call-root:not(:empty), .call-invitations:not(:empty))
     > .game-dialog:has(.ttt-grid:not([hidden]), .c4-container:not([hidden])) {
     height: 100%;
@@ -177,13 +190,15 @@
 @media (min-width: 680px) and (max-width: 820px) and (max-height: 540px) {
   .game-foreground:has(.call-root:not(:empty), .call-invitations:not(:empty)) {
     .game-dialog { max-width: 100%; }
-    .game-dialog:has(.ttt-grid:not([hidden])) {
-      --ttt-size: clamp(182px, 100% - 176px, 250px);
-    }
-    .game-dialog:has(.c4-container:not([hidden])) { --board-width: 282px; }
-    .game-dialog:has(.ttt-grid:not([hidden]), .c4-container:not([hidden])) .game-over-banner {
-      grid-template-columns: minmax(0, 1fr);
-      .game-over-btn { grid-area: auto; }
+    @media (min-width: 740px) {
+      .game-dialog:has(.ttt-grid:not([hidden])) {
+        --ttt-size: clamp(182px, 100% - 176px, 250px);
+      }
+      .game-dialog:has(.c4-container:not([hidden])) { --board-width: 282px; }
+      .game-dialog:has(.ttt-grid:not([hidden]), .c4-container:not([hidden])) .game-over-banner {
+        grid-template-columns: minmax(0, 1fr);
+        .game-over-btn { grid-area: auto; }
+      }
     }
     .game-dialog:has(.pool-turn:not([hidden])) {
       /* Put the score beside the title so the entire table fits above

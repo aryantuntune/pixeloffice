@@ -168,7 +168,9 @@ try {
       groups: [
         [checkCallDock, "Call dock", [[320, 568], [390, 844], [740, 360], [1280, 720]]],
         [checkGameCalls, "Game and call controls", [[1440, 900], [1280, 720], [390, 844], [740, 360]]],
-        [checkBoardCalls, "Board layout with an active call", [[568, 320], [740, 360], [844, 390], [390, 844], [1280, 720], [1440, 900], [1920, 1080]]],
+        [checkBoardCalls, "Board layout with an active call", [
+          [568, 320], [680, 360], [740, 360], [844, 390], [390, 844], [1280, 720], [1440, 900], [1920, 1080],
+        ]],
         [checkGamePress, "Game press after call rejection", [[1440, 900], [1280, 720], [390, 844], [740, 360]]],
         [checkRinging, "Pending video invitations", [[304, 152]]],
         [checkWhiteboardMenu, "Whiteboard menu", [[1440, 900]]],

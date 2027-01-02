@@ -1296,7 +1296,11 @@ export async function checkBoardCalls(page) {
   const column = game.locator(".c4-col-btn").last();
   assert(await column.evaluate(el => el.matches(":focus-visible")));
   const viewport = game.locator(".c4-scroll");
-  if (page.viewportSize().width === 568) {
+  if (page.viewportSize().width <= 680 && page.viewportSize().width >= 568) {
+    // The stacked layout must leave enough room for full words alongside
+    // the board, even where other games already use a side rail.
+    assert(await game.locator(".game-title").evaluate(el => el.getBoundingClientRect().height < 30));
+    assert(await game.locator(".board-scoreboard").evaluate(el => el.clientWidth >= 220));
     await page.keyboard.press("Tab");
     assert(await viewport.evaluate(el => el.matches(":focus-visible") && el.hasAttribute("data-scroll")));
     await page.keyboard.press("End");
