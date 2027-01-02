@@ -73,6 +73,12 @@
 /* Leave the last action and its outline visible at the end of a short
    scroll region. The card's one-pixel border completes the four-pixel gap. */
 .meeting-inbox.short-choices .call-ring { padding-block: 3px; }
+@container (max-width: 260px) {
+  .with-team .meeting-inbox .call-ring-btns .call-btn {
+    flex: 1 1 max-content;
+    padding-block: 3px;
+  }
+}
 .meeting-inbox[data-inline-scroll] .call-ring-title::before {
   content: "Scroll for more";
   display: block;

@@ -36,9 +36,9 @@ export function compactCallSpace(
     top: toggle ? Math.max(bounds.top, toggle.bottom + gap) : bounds.top };
   const minWidth = Math.min(220, rectWidth(bounds));
   const minHeight = active && incoming ? 100 : 48; // 42px actions, borders, padding and a gap
-  // A long roster can scroll in the existing inbox. Keep the meeting controls
-  // clear only if the free space still accommodates a complete choice row.
-  if (incoming && !active && meetingRow && intersectRect(area, meetingRow.rect)) {
+  // The meeting row stays in the HUD. Fit the dock and the independently
+  // scrollable offer below it, even when the toolbar is hidden.
+  if ((active || incoming) && meetingRow && intersectRect(area, meetingRow.rect)) {
     const top = Math.ceil(meetingRow.rect.bottom + gap);
     const bottom = Math.floor(chat ? Math.min(area.bottom, chat.top - gap) : area.bottom);
     // Keep the entire column, including the scroll cue, beside Team.
@@ -49,9 +49,22 @@ export function compactCallSpace(
     // The walking notice can leave a narrower column beside it. The compact
     // card keeps two readable buttons and a scroll cue within 160px.
     const width = warning && intersectRect(below, warning) ? 160 : minWidth;
-    const height = Math.max(minHeight, meetingRow.minHeight);
+    const stripHeight = drawer ? 46 : 48;
+    const height = active && incoming
+      ? Math.max(minHeight, meetingRow.minHeight + stripHeight + gap)
+      : Math.max(minHeight, meetingRow.minHeight);
     const slot = safePlayRect(below, obstacles, { width, height }, gap);
-    if (slot && rectWidth(slot) >= width && rectHeight(slot) >= height) return { area: slot };
+    // A centered walking notice can divide the band into two pockets.
+    // Keep the roster in the wider pocket and the safety buttons together.
+    if (active && incoming && warning && slot && rectWidth(slot) >= width &&
+        rectWidth(slot) < minWidth && rectHeight(slot) >= meetingRow.minHeight) {
+      const strip = safePlayRect(below, [...obstacles, slot], { width: 150, height: 58 }, gap);
+      if (strip && rectWidth(strip) >= 150 && rectHeight(strip) >= 58) {
+        return { area: strip, offerArea: slot };
+      }
+    } else if (slot && rectWidth(slot) >= width && rectHeight(slot) >= height) {
+      return { area: slot };
+    }
   }
   if (drawer) {
     const side = { ...area, right: drawer.left - gap };

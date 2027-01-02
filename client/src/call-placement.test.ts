@@ -55,7 +55,10 @@ describe("profile and call placement", () => {
       expect(area.bottom).toBe(chat.top - 4);
       expect(intersectRect(area, meetingRow.rect)).toBeNull();
       expect(compactCallSpace(bounds, { toggle, chat }, false, true).area.top).toBe(56);
-      expect(compactCallSpace(bounds, controls, true, true).area.top).toBe(56);
+      // The dock needs a separate row in addition to the full decision.
+      const combined = compactCallSpace(bounds, controls, true, true).area;
+      expect(combined.top).toBe(height === 360 ? 56 : area.top);
+      expect(compactCallSpace(bounds, controls, true, false).area).toEqual(area);
       const drawer = { left: width - 318, top: 60, right: width - 8, bottom: height - 8 };
       const beside = compactCallSpace(bounds, { ...controls, drawer }, false, true);
       expect(beside).toEqual({ area: { ...area, right: drawer.left - 4 } });
@@ -119,10 +122,44 @@ describe("profile and call placement", () => {
     expect(fit()).toEqual(fallback());
     drawer.left++;
     expect(fit()).toEqual(column);
-    for (const incoming of [false, true]) {
-      expect(compactCallSpace(bounds, controls, true, incoming))
-        .toEqual(compactCallSpace(bounds, { drawer, chat }, true, incoming));
+    expect(compactCallSpace(bounds, controls, true, true))
+      .toEqual(compactCallSpace(bounds, { drawer, chat }, true, true));
+  });
+
+  it("fits the active strip across the warning from the offer, including the scroll gutter", () => {
+    const bounds = { left: 8, top: 8, right: 560, bottom: 312 };
+    const chat = { left: 8, top: 230, right: 348, bottom: 312 };
+    const map = { left: 446, top: 190, right: 560, bottom: 224 };
+    const rect = { left: 8, top: 58, right: 374, bottom: 104 };
+    const warning = { left: 174, top: 132.2, right: 394, bottom: 187.8 };
+    const controls = { chat, map, meetingRow: { rect, warning, minHeight: 68 } };
+    const fit = () => compactCallSpace(bounds, controls, true, true);
+    const { area, offerArea } = fit();
+    expect(offerArea).toEqual({ left: 8, top: 108, right: 170, bottom: 226 });
+    expect(area).toEqual({ left: 398, top: 108, right: 560, bottom: 186 });
+    expect(intersectRect(area, offerArea!)).toBeNull();
+    for (const obstacle of [warning, rect, chat, map]) {
+      expect(intersectRect(area, obstacle)).toBeNull();
+      expect(intersectRect(offerArea!, obstacle)).toBeNull();
     }
+    map.top = 170;
+    expect(fit().offerArea).toEqual(offerArea);
+    map.top--;
+    expect(fit().offerArea).toBeUndefined();
+  });
+
+  it("keeps a complete choice and the compact safety row beside Team at the height boundary", () => {
+    const bounds = { left: 8, top: 8, right: 560, bottom: 312 };
+    const drawer = { left: 250, top: 112, right: 560, bottom: 312 };
+    const chat = { left: 8, top: 230, right: 348, bottom: 312 };
+    const rect = { left: 8, top: 58, right: 374, bottom: 104 };
+    const controls = { chat, drawer, meetingRow: { rect, minHeight: 68 } };
+    const fit = () => compactCallSpace(bounds, controls, true, true);
+    expect(fit().area).toEqual({ left: 8, top: 108, right: 246, bottom: 226 });
+    chat.top--;
+    expect(fit().area.top).toBe(8);
+    chat.top++;
+    expect(fit().area.top).toBe(108);
   });
 
   it("leaves the walking buttons uncovered with a call and a second invitation", () => {

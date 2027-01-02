@@ -134,7 +134,8 @@ export function mountCallLayout(hud: HTMLElement, dock: HTMLElement, inbox: HTML
       // and HUD avoidance until the game retires, including during Leave.
       limitTeam();
       cancelGesture();
-      surface.classList.remove("with-team", "narrow-strip", "is-obscured", "split-choices");
+      surface.classList.remove("with-team", "narrow-strip", "is-obscured", "split-choices",
+        "compact-actions", "compact-caption");
       surface.classList.add("is-stacked");
       const view = visualRect();
       foreground.style.setProperty("--game-x", view.left + "px");
@@ -151,7 +152,8 @@ export function mountCallLayout(hud: HTMLElement, dock: HTMLElement, inbox: HTML
     }
     if (!active && !incoming && !opened) {
       limitTeam();
-      surface.classList.remove("with-team", "controls-only", "narrow-strip", "is-stacked", "is-obscured", "split-choices", "playback-strip");
+      surface.classList.remove("with-team", "controls-only", "narrow-strip", "is-stacked", "is-obscured",
+        "split-choices", "playback-strip", "compact-actions", "compact-caption");
       return;
     }
     if (opened && !profile) {
@@ -170,7 +172,7 @@ export function mountCallLayout(hud: HTMLElement, dock: HTMLElement, inbox: HTML
     const walk = opened ? undefined : visible(".walk-pad");
     const hidden = hud.classList.contains("hud-hidden");
     // Hiding the toolbar can leave the room prompt and the eye visible.
-    const meeting = incoming && !active && !opened
+    const meeting = (incoming || active) && !opened
       ? visible(".hud-invitation:has(> :not([hidden]))") ?? visible(".hud-interact-prompt:has(.hud-room-meet-link)")
       : undefined;
     const compact = !opened && hud.classList.contains("compact-office") && (!hidden || !!walk || !!meeting);
@@ -188,6 +190,11 @@ export function mountCallLayout(hud: HTMLElement, dock: HTMLElement, inbox: HTML
     // Only the rendered limits change, never the user's saved drag or width.
     const firstOffer = meeting && inbox.querySelector<HTMLElement>(".call-ring");
     inbox.classList.toggle("meeting-inbox", !!firstOffer);
+    // Team can replace a narrow pocket beside the walking notice. Measure
+    // the decisions at the new width before deciding whether the row fits.
+    if (active && firstOffer && drawer) {
+      inbox.style.setProperty("--offer-width", Math.max(0, drawer.left - bounds.left - 4) + "px");
+    }
     // Buttons in the same line share a height. If they wrap onto separate
     // lines, reserve a whole button even when the pair needs to scroll.
     // A pending answer replaces its buttons with a waiting message.
@@ -198,7 +205,8 @@ export function mountCallLayout(hud: HTMLElement, dock: HTMLElement, inbox: HTML
     // A four-pixel outline on each edge is the hard minimum. Spare pixels
     // for rounding must not move a short inbox over the banner.
     const outline = 4;
-    const minHeight = choices.length ? choiceHeight() + 2 * outline : firstOffer?.offsetHeight;
+    const minHeight = choices.length ? choiceHeight() + 2 * outline :
+      firstOffer?.offsetHeight ?? (active ? 48 : undefined);
     const room = compact ? compactCallSpace(bounds, {
       toggle: visible(hidden ? ".hud-toggle-btn" : ".hud-sidebar-toggle"), drawer, chat: visible(".hud-chat"),
       meetingRow: meeting && minHeight ? { rect: meeting, minHeight, warning: visible(".compact-play-warning") } : undefined,
@@ -218,7 +226,11 @@ export function mountCallLayout(hud: HTMLElement, dock: HTMLElement, inbox: HTML
     // below the buttons. Reduce padding when that would clip their top edge.
     const fitsAtEnd = !choices.length || rectHeight(offerArea) >= choiceHeight() + outline + 15;
     inbox.classList.toggle("short-choices", meetingInbox && !fitsAtEnd);
-    const narrow = compact && !meetingInbox && rectWidth(area) < 220;
+    const compactActions = compact && active && !!meeting && !intersectRect(area, meeting) &&
+      rectWidth(area) >= 150 && rectWidth(area) < 220;
+    const narrow = compact && !compactActions && !meetingInbox && rectWidth(area) < 220;
+    surface.classList.toggle("compact-actions", compactActions);
+    surface.classList.toggle("compact-caption", compactActions && limit >= 70);
     surface.classList.toggle("narrow-strip", narrow);
     style.setProperty("--call-room-width", rectWidth(area) + "px");
     inbox.style.setProperty("--offer-width", rectWidth(offerArea) + "px");
@@ -228,13 +240,19 @@ export function mountCallLayout(hud: HTMLElement, dock: HTMLElement, inbox: HTML
     if (compact && active) {
       // On short screens the same mic/camera/Leave controls can sit below
       // a separately scrollable inbox without hiding the Team button.
-      const reserve = incoming ? inbox.getBoundingClientRect().height + 4 : 0;
+      const reserve = incoming && !room.offerArea ? inbox.getBoundingClientRect().height + 4 : 0;
       // A second rejection can arrive while the browser still measures
       // the previous row. Reserve at least one complete 54px row, or the
       // list's 120px scroll cap for multiple peers.
       const height = retries > 1 ? 120 : retries ? Math.max(54, recovery!.offsetHeight) : 0;
       const minimum = height ? 192 + height : 136;
-      if (drawer || narrow || limit < minimum || (reserve && dock.getBoundingClientRect().height + reserve > limit)) {
+      // Preserve a usable picture when the two panes can share the band.
+      // Only the rendered height changes, so the saved dock size survives.
+      if (meetingInbox && reserve && !drawer && limit - reserve >= minimum) {
+        dock.style.setProperty("--dock-height", limit - reserve + "px");
+      }
+      if (drawer || narrow || compactActions || limit < minimum ||
+          (reserve && dock.getBoundingClientRect().height + reserve > limit)) {
         // Focus the group before hiding a header tool. A held activation
         // must never land on the microphone, camera or Leave.
         if (dock.contains(document.activeElement) && document.activeElement?.closest(".call-panel-header")) {
@@ -300,18 +318,19 @@ export function mountCallLayout(hud: HTMLElement, dock: HTMLElement, inbox: HTML
         }
       }
       const size = inbox.getBoundingClientRect();
-      const target = boundedCallRect(offerArea, { width: size.width + gutter, height: size.height }, {
+      const footprint = { width: size.width + gutter, height: size.height };
+      const target = boundedCallRect(offerArea, footprint, {
         left: offerArea.left + (rectWidth(offerArea) - size.width) / 2,
         top: active ? view.top + 88 : view.bottom - size.height - clearance,
       });
       let fit = target && occupied.every(other => !intersectRect(other, target)) ? target :
-        fitCallCard(offerArea, size, occupied, rtl);
+        fitCallCard(offerArea, footprint, occupied, rtl);
       if (!fit && compact && target && occupied.length) {
         const panel = occupied[0];
         const bottom = boundedCallRect(area, dock.getBoundingClientRect(), { left: panel.left, top: area.bottom });
         if (bottom && bottom.top >= area.top + size.height) {
           place(dock, bottom, bounds);
-          fit = boundedCallRect(area, size, { left: target.left, top: area.top });
+          fit = boundedCallRect(offerArea, footprint, { left: target.left, top: offerArea.top });
         }
       }
       if (!fit) return stack();

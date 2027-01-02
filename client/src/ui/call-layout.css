@@ -120,6 +120,18 @@
 .call-surfaces .call-panel-header,
 .call-surfaces .call-controls { flex: none; }
 .call-surfaces .call-tiles { min-height: 0; }
+/* A voice tile must fit the visible grid even when the dock is capped.
+   A 4:3 tile can otherwise center the caller's name below the clip. */
+.call-surfaces .call-tiles.is-1on1.is-audio {
+  display: grid;
+  grid-template-rows: minmax(0, 1fr);
+  align-items: stretch;
+}
+.call-surfaces .call-tiles.is-1on1.is-audio .call-tile:not(.call-tile-self) {
+  aspect-ratio: auto;
+  height: auto;
+  min-height: 0;
+}
 /* WebKit can center a taller 4:3 picture inside a clipped dock. Anchor
    the remote name to the visible grid without changing the video crop. */
 .call-panel:not(.is-theater) .call-tiles.is-1on1:not(.is-audio) .call-tile:not(.call-tile-self) {
@@ -367,6 +379,24 @@
 }
 .call-surfaces:is(.profile-open.is-stacked, .controls-only) .call-controls { margin-top: 0; }
 .call-surfaces.controls-only .call-panel { padding: 2px 6px; }
+.call-surfaces.controls-only.with-team:has(.meeting-inbox) .call-panel { padding-block: 1px; }
+.call-surfaces.controls-only.compact-actions .call-panel { padding-inline: 2px; gap: 2px; }
+.call-surfaces.controls-only.compact-caption:not(.playback-strip) .call-panel::before {
+  content: "Call controls";
+  color: var(--c-text);
+  font-size: 12px;
+  font-weight: 600;
+  text-align: center;
+  line-height: 16px;
+}
+.call-surfaces.controls-only.compact-actions .call-controls { gap: 2px; }
+.call-surfaces.controls-only.compact-actions .call-controls .call-btn {
+  flex: 1 1 auto;
+  min-width: 42px;
+  padding-inline: 1px;
+  margin: 0;
+  overflow-wrap: normal;
+}
 .call-surfaces.controls-only .call-controls { gap: 4px; }
 .call-surfaces.controls-only .call-btn {
   padding: 5px;
