@@ -23,6 +23,7 @@ import type {
   Floor,
 } from "@pixeloffice/shared";
 import { areaNameFor, legacyMap, type DisplayFloor } from "../floor-display";
+import { GameSeatOrder } from "../game-seats";
 import type { StationAction } from "../interactions";
 
 export type EventCard = SocialEvent | (JoinedEvent & { leaveOnly: true });
@@ -95,6 +96,7 @@ export class Store {
   }
   private listeners = new Set<Listener>();
   private readonly gameListeners = new Set<GameListener>();
+  private readonly gameOrder = new GameSeatOrder();
   private game: ActiveGame | null = null;
   private roomSequence = 0;
   private meetingRevision = 0;
@@ -292,16 +294,16 @@ export class Store {
     return () => this.gameListeners.delete(fn);
   }
 
-  setGame(game: ActiveGame): void {
+  /** Return whether this frame confirms a local seat for the station prompt. */
+  setGame(game: ActiveGame): boolean {
     const { selfId } = this.state;
-    if (game.player1?.sessionId === selfId || game.player2?.sessionId === selfId) {
-      this.game = game;
-    } else {
-      // Tolerate an older server sending unrelated tables at join or play.
-      if (this.game?.id !== game.id) return;
-      this.game = null;
-    }
+    const seated = game.player1?.sessionId === selfId || game.player2?.sessionId === selfId;
+    // Tolerate an older server sending unrelated tables at join or play.
+    if (!seated && this.game?.id !== game.id) return false;
+    if (!this.gameOrder.accept(game, selfId)) return false;
+    this.game = seated ? game : null;
     for (const fn of this.gameListeners) fn(this.game);
+    return seated;
   }
 
   private replaceFloor(

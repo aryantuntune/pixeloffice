@@ -531,6 +531,7 @@ async function boot(
       if (!welcome.confirmsMeetingSeats) localStore.setMeetingSeat(meetingId, false);
     },
     gameForeground: calls.gameForeground,
+    placedGames: welcome.placedGames === true,
     onStationAction: action => {
       if (ownsHud() && game === localGame && !inputLocks.locked) localGame.queueStationAction(action);
     },
@@ -838,10 +839,7 @@ function registerBridge(conn: Connection, signedIn: boolean): void {
 
   conn.on<GameUpdatePayload>(S2C.GAME_UPDATE, ({ game: update }) => {
     if (!store || !ownsUpdates()) return;
-    if (update.player1?.sessionId === selfId || update.player2?.sessionId === selfId) {
-      game?.confirmStationJoin(update.id);
-    }
-    store.setGame(update);
+    if (store.setGame(update)) game?.confirmStationJoin(update.id);
   });
 
   // OPT-IN physical-location tag changed for a co-located player (floor-scoped).
