@@ -1175,6 +1175,52 @@ export async function checkGameCalls(page) {
   return "Board and pending leave with the same dock and reachable decisions, Pong stops at the call boundary";
 }
 
+export async function checkGamePress(page) {
+  const leave = page.locator(".game-leave-btn");
+  const reject = page.getByRole("button", { name: "Reject", exact: true });
+  const neutral = page.locator(".call-choice-status");
+  const settle = () => page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
+  const actions = () => page.evaluate(() => window.result().actions);
+  for (const replacement of [false, true]) {
+    if (replacement) {
+      await page.reload();
+      await page.waitForFunction(() => !!window.result);
+    }
+    await reject.focus();
+    await page.keyboard.press("Shift+Tab");
+    await page.keyboard.press("Tab");
+    assert(await reject.evaluate(el => el.matches(":focus-visible")));
+    await page.keyboard.press("Enter");
+    assert.deepEqual(await actions(), ["reject"]);
+    await page.evaluate(() => window.result().reject());
+    await waitForLayout(page);
+    await settle();
+    assert(await neutral.evaluate(el => el === document.activeElement && el.matches(":focus-visible")));
+    const start = await leave.boundingBox();
+    assert(start);
+    const x = start.x + start.width / 2, y = start.y + start.height / 2;
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    if (replacement) await page.evaluate(() => window.result().next());
+    await settle();
+    assert.deepEqual(await leave.boundingBox(), start);
+    assert(await neutral.evaluate(el => el.scrollHeight <= el.clientHeight + 1));
+    assert(await leave.evaluate((el, point) => el.contains(document.elementFromPoint(...point)), [x, y]));
+    assert.deepEqual(await actions(), ["reject"]);
+    if (replacement) await page.mouse.move(1, 1);
+    await page.mouse.up();
+    await settle();
+    assert.equal(await neutral.count(), 0);
+    assert.deepEqual(await actions(), replacement ? ["reject"] : ["reject", "leave"]);
+    if (replacement) {
+      await reject.click({ trial: true });
+      assert.equal(await page.locator(".call-ring").count(), 1);
+      assert.deepEqual(await actions(), ["reject"]);
+    }
+  }
+  return "First native Leave at its original position, canceled press and fresh offer";
+}
+
 export async function checkWindowWeave(page) {
   const dialog = page.getByRole("dialog", { name: "Window Weave" });
   const buttons = dialog.getByRole("button");
