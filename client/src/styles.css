@@ -738,6 +738,12 @@ body.office-route #game-root canvas {
   overflow-wrap: anywhere;
 }
 
+/* A missing glyph can be narrower than the owned mark. Give titles room
+   to wrap at the same places while keeping the mark inside the card. */
+.event-head:has(.office-icon) {
+  margin-inline-start: -4px;
+  gap: 5px;
+}
 .event-emoji > .office-icon { display: block; }
 
 .event-meta {
