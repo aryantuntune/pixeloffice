@@ -1,6 +1,100 @@
 import assert from "node:assert/strict";
 import { expect } from "playwright/test";
 
+export async function checkRoomCall(page) {
+  const warning = page.getByRole("button", { name: "Dismiss warning" });
+  if (await warning.isVisible()) await warning.click();
+  const link = page.locator(".hud-room-meet-link");
+  const inbox = page.locator(".call-invitations");
+  const ring = page.locator(".call-ring");
+  const settle = () => page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
+  const offer = async name => {
+    await page.evaluate(value => window.roomOffer(value), name);
+    await expect(ring).toHaveCount(name === "Morgan" ? 1 : 2);
+    await settle();
+  };
+  const visible = async control => {
+    await expect(control).toBeFocused();
+    await settle();
+    const state = await control.evaluate(el => {
+      const b = el.getBoundingClientRect();
+      const pane = el.closest(".call-invitations")?.getBoundingClientRect();
+      const hits = [0.2, 0.5, 0.8].flatMap(x => [0.2, 0.5, 0.8].map(y => {
+        const target = document.elementFromPoint(b.x + b.width * x, b.y + b.height * y);
+        return el.contains(target) ? "self" : target?.className ?? "outside";
+      }));
+      return {
+        control: el.className, bounds: [b.top, b.bottom], pane: pane && [pane.top, pane.bottom],
+        outlined: el.matches(":focus-visible") && getComputedStyle(el).outlineStyle !== "none",
+        inside: !pane || (b.top - 4 >= pane.top && b.bottom + 4 <= pane.bottom), hits,
+      };
+    });
+    assert(state.outlined && state.inside && state.hits.every(hit => hit === "self"), JSON.stringify(state));
+  };
+  await page.locator(".hud-meeting-dismiss-btn").click();
+  await link.focus();
+  await page.keyboard.press("Shift+Tab");
+  await page.keyboard.press("Tab");
+  await visible(link);
+  const original = await link.elementHandle();
+  const position = await link.boundingBox();
+  await offer("Morgan");
+  await visible(link);
+  await offer("Bailey");
+  await visible(link);
+  assert.deepEqual(await link.boundingBox(), position);
+  assert(await original.evaluate(el => el === document.activeElement));
+
+  // The meeting can also arrive after both callers. Its own controls
+  // replace the in-room link and must remain usable above the same inbox.
+  const banner = page.locator(".hud-invitation");
+  const dismiss = banner.locator(".hud-meeting-dismiss-btn");
+  for (const kind of ["both", "short"]) {
+    await page.evaluate(value => window.showInvitation(value), kind);
+    await expect(link).toBeHidden();
+    await expect(banner.locator(".hud-meet-link")).toBeVisible({ visible: kind === "both" });
+    await dismiss.focus();
+    await visible(dismiss);
+    if (kind === "both") {
+      await page.keyboard.press("Shift+Tab");
+      await visible(banner.locator(".hud-meet-link"));
+    }
+    await page.keyboard.press("Shift+Tab");
+    await visible(banner.locator(".hud-meeting-btn"));
+  }
+  await page.evaluate(() => window.reviewMeeting("Meeting Room A", "restored"));
+  await dismiss.focus();
+  await visible(dismiss);
+  // Dismiss reveals the room prompt before the compact HUD has moved it
+  // back up. Wait for the HUD's fit, which schedules the call layout.
+  const fits = await page.evaluate(() => window.toolbarFits());
+  await page.keyboard.press("Enter");
+  await expect(banner).toBeHidden();
+  await expect(link).toBeVisible();
+  await page.waitForFunction(previous => window.toolbarFits() > previous, fits);
+  await link.focus();
+  await visible(link);
+  assert.deepEqual(await link.boundingBox(), position);
+
+  const actions = inbox.locator("button");
+  await expect(actions).toHaveCount(4);
+  await actions.first().focus();
+  for (let i = 0; i < 4; i++) {
+    if (i) await page.keyboard.press("Tab");
+    await visible(actions.nth(i));
+  }
+  await page.keyboard.press("Shift+Tab");
+  await visible(actions.nth(2));
+  await link.focus();
+  await visible(link);
+  await page.evaluate(() => { window.endRoomOffer("Bailey"); window.endRoomOffer("Morgan"); });
+  await expect(inbox).toBeHidden();
+  await visible(link);
+  assert.deepEqual(await link.boundingBox(), position);
+  assert.equal(await page.evaluate(() => window.result().actions), 0);
+  return "Kept the room link and meeting banner clear, with all four choices reachable by keyboard";
+}
+
 export async function checkDismissPress(page) {
   const warning = page.getByRole("button", { name: "Dismiss warning" });
   if (await warning.isVisible()) await warning.click();
