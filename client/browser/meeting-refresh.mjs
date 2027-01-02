@@ -3,9 +3,9 @@ import { expect } from "playwright/test";
 
 const settleCall = page => page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
 
-async function visibleCallControl(control) {
-  await expect(control).toBeFocused();
-
+async function visibleCallControl(control, focused = true) {
+  if (focused) await expect(control).toBeFocused();
+  else await expect(control).toBeVisible();
   await settleCall(control.page());
   const state = await control.evaluate(el => {
     const b = el.getBoundingClientRect();
@@ -20,7 +20,7 @@ async function visibleCallControl(control) {
       inside: !pane || (b.top - 4 >= pane.top && b.bottom + 4 <= pane.bottom), hits,
     };
   });
-  assert(state.outlined && state.inside && state.hits.every(hit => hit === "self"), JSON.stringify(state));
+  assert((!focused || state.outlined) && state.inside && state.hits.every(hit => hit === "self"), JSON.stringify(state));
 }
 
 export async function checkRoomCall(page) {
@@ -107,6 +107,10 @@ export async function checkCallOverflow(page) {
   const dismiss = banner.locator(".hud-meeting-dismiss-btn");
   const link = page.locator(".hud-room-meet-link");
   const warning = page.locator(".compact-play-warning");
+  const team = page.locator(".hud-sidebar-toggle");
+  const drawer = page.locator(".hud-sidebar");
+  const eye = page.locator(".hud-toggle-btn");
+  const compact = await page.locator("#hud-root").evaluate(el => el.classList.contains("compact-office"));
   const names = ["Parker", "Riley", "Alexandra Patel Johnson", "Christopher Lee Martin",
     "Isabella Maria Navarro", "Alex Joseph Gonzales", "Sofia Martinez Rivera", "Mia Francesca Alvarez",
     "Theodore Hunter Meyer", "Robin Kumar Shah"];
@@ -161,6 +165,47 @@ export async function checkCallOverflow(page) {
     await tallCue.evaluate(el => el.remove());
     await page.setViewportSize(view);
     await settleCall(page);
+
+    // With Team open, a one-pixel height miss must not expand the inbox
+    // up over the meeting. Use the measured choice and real chat edges.
+    await team.click();
+    await expect(drawer).toBeFocused();
+    await page.evaluate(guests => window.roomOffer("Morgan", guests), names);
+    await expect(cards).toHaveCount(1);
+    await settleCall(page);
+    const { height, needed } = await inbox.evaluate(el => {
+      const row = document.querySelector(".hud-invitation").getBoundingClientRect();
+      const chat = document.querySelector(".hud-chat").getBoundingClientRect();
+      const needed = Math.max(...Array.from(el.querySelectorAll("button"), b => b.offsetHeight)) + 10;
+      return { needed, height: innerHeight - (Math.floor(chat.top - 4) - Math.ceil(row.bottom + 4)) + needed };
+    });
+    for (const h of [height, height - 1, height]) {
+      await page.setViewportSize({ ...view, height: h });
+      await expect.poll(() => inbox.evaluate(el => el.clientHeight)).toBe(needed + h - height);
+      await expect(drawer).toBeFocused();
+      await expect(inbox).toHaveAttribute("data-inline-scroll", "");
+      for (const control of [banner.locator(".hud-meeting-btn"), banner.locator(".hud-meet-link"), dismiss]) {
+        await visibleCallControl(control, false);
+      }
+      await inbox.evaluate(el => { el.scrollTop = el.scrollHeight; });
+      for (const button of await buttons.all()) await visibleCallControl(button, false);
+      await inbox.evaluate(el => { el.scrollTop = 0; });
+    }
+    await page.setViewportSize({ ...view, height: height - 1 });
+    await buttons.first().focus();
+    await page.keyboard.press("Tab");
+    await expect(drawer).toBeHidden();
+    await visibleCallControl(buttons.last());
+    await visibleCallControl(dismiss, false);
+    await dismiss.focus();
+    await inbox.evaluate(el => { el.scrollTop = 0; });
+    await settleCall(page);
+    await page.evaluate(() => window.endRoomOffer("Morgan"));
+    await expect(inbox).toBeHidden();
+    await page.setViewportSize(view);
+    await dismiss.focus();
+    await page.keyboard.press("Shift+Tab");
+    await page.keyboard.press("Tab");
   }
   await page.evaluate(guests => window.roomOffer("Morgan", guests), names);
   await expect(cards).toHaveCount(1);
@@ -211,6 +256,28 @@ export async function checkCallOverflow(page) {
     await page.keyboard.press("Shift+Tab");
     await visibleCallControl(control);
   }
+  if (compact) {
+    // Opening Team keeps its own focus. Inspect the meeting controls without
+    // moving focus out of the drawer, which would close it by design.
+    await team.click();
+    await expect(drawer).toBeFocused();
+    await expect(inbox).toHaveClass(/meeting-inbox/);
+    await settleCall(page);
+    const position = await drawer.evaluate(el => {
+      el.scrollTop = 80;
+      return [el.scrollTop, el.scrollHeight, el.clientHeight];
+    });
+    for (const control of [team, banner.locator(".hud-meeting-btn"), banner.locator(".hud-meet-link"), dismiss]) {
+      await visibleCallControl(control, false);
+    }
+    await inbox.evaluate(el => { el.scrollTop = el.scrollHeight; });
+    await expect(cue).toHaveAttribute("data-scroll", "up");
+    await expect(drawer).toBeFocused();
+    assert.deepEqual(await drawer.evaluate(el => [el.scrollTop, el.scrollHeight, el.clientHeight]), position);
+    await team.click();
+    await expect(drawer).toBeHidden();
+    await visibleCallControl(dismiss, false);
+  }
   await dismiss.focus();
   const fits = await page.evaluate(() => window.toolbarFits());
   await page.keyboard.press("Enter");
@@ -219,6 +286,23 @@ export async function checkCallOverflow(page) {
   await link.focus();
   await visibleCallControl(link);
   const position = await link.boundingBox();
+
+  if (compact) {
+    // The room prompt survives hiding the toolbar. The eye and the link
+    // must both work while an invitation is still waiting for a decision.
+    await eye.click();
+    await expect(eye).toHaveAccessibleName("Show HUD");
+    await expect(inbox).toHaveClass(/meeting-inbox/);
+    await visibleCallControl(eye, false);
+    await visibleCallControl(link, false);
+    await eye.click();
+    await expect(eye).toHaveAccessibleName("Hide HUD");
+    await link.focus();
+    await page.keyboard.press("Shift+Tab");
+    await page.keyboard.press("Tab");
+    await visibleCallControl(link);
+    assert.deepEqual(await link.boundingBox(), position);
+  }
 
   // Four offers exceed the inbox cap even on a large desktop.
   await inbox.evaluate(el => { el.scrollTop = (el.scrollHeight - el.clientHeight) / 2; });
@@ -246,7 +330,7 @@ export async function checkCallOverflow(page) {
   await visibleCallControl(link);
   assert.deepEqual(await link.boundingBox(), position);
   assert.equal(await page.evaluate(() => window.result().actions), 0);
-  return "One to four offers, scroll directions, warning clearance and all choice outlines";
+  return "One to four offers, scroll directions, Team and hidden HUD clearance, and all choice outlines";
 }
 
 export async function checkDismissPress(page) {

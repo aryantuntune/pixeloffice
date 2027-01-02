@@ -169,7 +169,11 @@ export function mountCallLayout(hud: HTMLElement, dock: HTMLElement, inbox: HTML
     style.setProperty("--call-height", rectHeight(view) + "px");
     const walk = opened ? undefined : visible(".walk-pad");
     const hidden = hud.classList.contains("hud-hidden");
-    const compact = !opened && hud.classList.contains("compact-office") && (!hidden || !!walk);
+    // Hiding the toolbar can leave the room prompt and the eye visible.
+    const meeting = incoming && !active && !opened
+      ? visible(".hud-invitation:has(> :not([hidden]))") ?? visible(".hud-interact-prompt:has(.hud-room-meet-link)")
+      : undefined;
+    const compact = !opened && hud.classList.contains("compact-office") && (!hidden || !!walk || !!meeting);
     const drawer = compact ? visible(".hud-sidebar:not(.collapsed)") : undefined;
     surface.classList.toggle("with-team", !!drawer);
     surface.classList.remove("is-stacked", "controls-only", "playback-strip");
@@ -182,9 +186,6 @@ export function mountCallLayout(hud: HTMLElement, dock: HTMLElement, inbox: HTML
       (active || !!profile?.querySelector(".profile-incoming:not([hidden])")));
 
     // Only the rendered limits change, never the user's saved drag or width.
-    const meeting = incoming && !active && !drawer && !opened && !hidden
-      ? visible(".hud-invitation:has(> :not([hidden]))") ?? visible(".hud-interact-prompt:has(.hud-room-meet-link)")
-      : undefined;
     const firstOffer = meeting && inbox.querySelector<HTMLElement>(".call-ring");
     inbox.classList.toggle("meeting-inbox", !!firstOffer);
     // Buttons in the same line share a height. If they wrap onto separate
@@ -193,8 +194,11 @@ export function mountCallLayout(hud: HTMLElement, dock: HTMLElement, inbox: HTML
     const choices = firstOffer ? Array.from(inbox.querySelectorAll<HTMLElement>(
       ".call-ring-btns > button, .call-ring-btns:not(:has(button))",
     )) : [];
-    const choiceHeight = () => Math.max(...choices.map(choice => choice.offsetHeight)) + 10;
-    const minHeight = choices.length ? choiceHeight() : firstOffer?.offsetHeight;
+    const choiceHeight = () => Math.max(...choices.map(choice => choice.offsetHeight));
+    // A four-pixel outline on each edge is the hard minimum. Spare pixels
+    // for rounding must not move a short inbox over the banner.
+    const outline = 4;
+    const minHeight = choices.length ? choiceHeight() + 2 * outline : firstOffer?.offsetHeight;
     const room = compact ? compactCallSpace(bounds, {
       toggle: visible(hidden ? ".hud-toggle-btn" : ".hud-sidebar-toggle"), drawer, chat: visible(".hud-chat"),
       meetingRow: meeting && minHeight ? { rect: meeting, minHeight, warning: visible(".compact-play-warning") } : undefined,
@@ -210,6 +214,10 @@ export function mountCallLayout(hud: HTMLElement, dock: HTMLElement, inbox: HTML
     // A side column for an incoming call still needs the ordinary choice
     // sizes. The narrow safety strip belongs to a constrained media dock.
     const meetingInbox = !!(meeting && firstOffer && (!compact || !intersectRect(offerArea, meeting)));
+    // At the scroll limit the normal 14px padding and 1px border remain
+    // below the buttons. Reduce padding when that would clip their top edge.
+    const fitsAtEnd = !choices.length || rectHeight(offerArea) >= choiceHeight() + outline + 15;
+    inbox.classList.toggle("short-choices", meetingInbox && !fitsAtEnd);
     const narrow = compact && !meetingInbox && rectWidth(area) < 220;
     surface.classList.toggle("narrow-strip", narrow);
     style.setProperty("--call-room-width", rectWidth(area) + "px");
@@ -286,7 +294,7 @@ export function mountCallLayout(hud: HTMLElement, dock: HTMLElement, inbox: HTML
         inbox.style.setProperty("--offer-width", rectWidth(offerArea) - gutter + "px");
         // Larger system text can wrap even the decision row. The cue must
         // never turn the vertical inbox into a horizontal scroll area.
-        if (inbox.scrollWidth > inbox.clientWidth || (choices.length && choiceHeight() > inbox.clientHeight)) {
+        if (inbox.scrollWidth > inbox.clientWidth || (choices.length && choiceHeight() + 2 * (outline + 1) > inbox.clientHeight)) {
           gutter = 0;
           inbox.style.setProperty("--offer-width", rectWidth(offerArea) + "px");
         }

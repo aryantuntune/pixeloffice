@@ -464,6 +464,30 @@ describe("call surface lifecycle", () => {
     layout.destroy();
   });
 
+  it("keeps the visible room link below the eye when the rest of the HUD is hidden", () => {
+    const { layout, hud, inbox, fit } = prepareMeetingInbox();
+    hud.classList.add("hud-hidden");
+    hud.querySelector<HTMLElement>(".hud-chat")!.style.visibility = "hidden";
+    const eye = hud.appendChild(document.createElement("button"));
+    eye.className = "hud-toggle-btn";
+    vi.spyOn(eye, "getBoundingClientRect").mockReturnValue(new DOMRect(680, 8, 44, 44));
+    const prompt = hud.appendChild(document.createElement("div"));
+    prompt.className = "hud-interact-prompt";
+    prompt.innerHTML = '<a class="hud-room-meet-link" href="https://example.invalid/meeting">Open Meet</a>';
+    vi.spyOn(prompt, "getBoundingClientRect").mockReturnValue(new DOMRect(8, 60, 724, 36));
+    const link = prompt.querySelector("a")!;
+    link.focus();
+    expect(fit()).toBe(100);
+    expect(inbox.classList.contains("meeting-inbox")).toBe(true);
+    expect(document.activeElement).toBe(link);
+    prompt.style.visibility = "hidden";
+    expect(fit()).toBe(8);
+    expect(inbox.classList.contains("meeting-inbox")).toBe(false);
+    prompt.style.visibility = "";
+    expect(fit()).toBe(100);
+    layout.destroy();
+  });
+
   it("uses the visible meeting row only while it has a complete first offer below it", () => {
     const { layout, hud, fit } = prepareMeetingInbox();
     const banner = hud.appendChild(document.createElement("div"));
