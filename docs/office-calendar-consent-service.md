@@ -143,6 +143,28 @@ plus an eighth individually named real PostgreSQL case verifies exact
 unexpired intent and unchanged durable row across proof calls, and a ninth
 verifies the matched-only mutation hook, no-op/stale CAS and owner retirement
 before the SQL write.
-No actual HTTP/browser/provider exchange is asserted by this unwired slice;
-separate route integration tests must establish the exact host/origin/cookie,
-popup/tab proof and synchronous delivery contract.
+
+## Isolated HTTP boundary
+
+The standalone `createCalendarConsentRouter` factory accepts the coordinator, a
+signed office session verifier and an exact HTTPS registration. Its synthetic
+form-post contract requires the configured authorization endpoint, client ID,
+callback URL, response type and response mode. The callback is the only route
+that admits a provider origin. The other POSTs require the office origin,
+the Calendar request header and an authenticated stamped company session.
+
+Start sends a bounded state-specific browser proof in a Secure, HttpOnly,
+host-only cookie and a separate tab proof in the JSON response. The callback
+delivers an opaque state and ticket through a state-specific same-origin
+channel. A second tab can receive that message. It still needs the original
+tab proof, matching signed login and browser cookie to finish. A rejected
+finish or stale disconnect leaves a valid attempt available. An accepted
+finish and explicit cancellation clear the relevant cookie. Disconnect
+changes the local grant only. After an uncertain reply, read status again.
+
+The HTTP fixture exercises the actual signed session, authority and consent
+coordinator with a synthetic store and provider. Tests include duplicate
+proofs, shared mailboxes, held exchange and delivery, restart, expiry, an
+abandoned connection and failed serialization. This factory is unmounted.
+Provider compatibility, live browser integration, deployment, polling and
+grant migration require separate acceptance.
