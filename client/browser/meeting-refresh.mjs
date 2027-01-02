@@ -98,6 +98,24 @@ export async function checkRoomCall(page) {
   return "Kept the room link and meeting banner clear, with all four choices reachable by keyboard";
 }
 
+// Keep the deadline outside the page. A renderer that stops delivering
+// frames cannot enforce a timeout from the next animation callback.
+async function beforeDeadline(deadline, label, read) {
+  const remaining = deadline - performance.now();
+  assert(remaining > 0, label);
+  let timer;
+  const expired = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error(label)), remaining);
+  });
+  try {
+    const value = await Promise.race([read(), expired]);
+    assert(performance.now() < deadline, label);
+    return value;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function checkRoomLinkFocus(link, anchor, phase) {
   const page = link.page();
   const trace = [];
@@ -127,17 +145,17 @@ async function checkRoomLinkFocus(link, anchor, phase) {
   });
   try {
     await link.focus();
-    trace.push(["initial", await sample()]);
     // The drawer and call panes can finish positioning on a later frame.
     // Start the keyboard path only when the original link has settled.
-    const deadline = Date.now() + 3000;
+    const deadline = performance.now() + 3000;
+    const read = operation => beforeDeadline(deadline, "room link did not settle within 3000ms", operation);
+    trace.push(["initial", await read(sample)]);
     let previous = trace[0][1];
     while (true) {
-      await settleCall(page);
-      const current = await sample();
+      await read(() => settleCall(page));
+      const current = await read(sample);
       if (JSON.stringify(current) === JSON.stringify(previous)) break;
       trace[1] = ["moving", current];
-      assert(Date.now() < deadline, "room link did not settle");
       previous = current;
     }
     assert(previous.same && previous.connected && previous.focus && previous.hit === "link");
@@ -148,13 +166,20 @@ async function checkRoomLinkFocus(link, anchor, phase) {
     await page.keyboard.press("Tab");
     const next = await sample();
     trace.push(["Tab", next]);
-    await visibleCallControl(link);
+    await beforeDeadline(performance.now() + 5000, "room link visibility check timed out", () => visibleCallControl(link));
     const final = await sample();
     trace.push(["settled", final]);
     assert(final.same && final.connected && final.focus && final.outline > 0 && final.inside);
   } catch (error) {
+    // A failed visibility assertion can precede the final sample. Keep
+    // the original error and the latest available measurements either way.
+    try {
+      trace.push(["failure", await beforeDeadline(performance.now() + 500, "trace unavailable", sample)]);
+    } catch {
+      trace.push(["failure", "last sample unavailable"]);
+    }
     throw new Error(`Expected the same room link after ${phase}, with a visible focus outline. ` +
-      JSON.stringify(trace), { cause: error });
+      JSON.stringify(trace) + "\n" + error.message, { cause: error });
   }
 }
 
