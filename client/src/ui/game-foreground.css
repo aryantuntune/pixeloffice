@@ -45,7 +45,7 @@
   inset: auto;
   container-type: inline-size;
   width: min(390px, 100%);
-  height: auto;
+  height: var(--game-press-height, auto);
   max-height: 42dvh;
   min-height: 0;
   display: flex;
@@ -73,6 +73,9 @@
   max-height: 380px;
   scroll-padding-block: 4px;
 }
+.game-foreground[open] .call-invitations:has(.call-choice-status[data-game-press]) {
+  grid-auto-rows: max-content;
+}
 .game-foreground[open] :is(.call-panel, .call-ring) { animation: none; }
 .game-foreground[open] .call-ring { min-width: 0; }
 .game-foreground[open] .call-controls .call-btn { min-height: 42px; }
@@ -84,7 +87,7 @@
     grid-template-columns: minmax(0, 1fr) clamp(282px, 31vw, 390px);
     grid-template-rows: minmax(0, 1fr);
   }
-  .game-foreground[open] > .call-surfaces { width: 100%; max-height: 100%; }
+  .game-foreground[open] > .call-surfaces { width: 100%; height: auto; max-height: 100%; }
 }
 
 /* The short landscape game can use the entire space beside the controls.

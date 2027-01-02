@@ -344,7 +344,8 @@ export function mountCallPanel(parent: HTMLElement, deps: CallPanelDeps): CallPa
         fallback.className = "call-choice-status";
         fallback.textContent = "Call choices updated.";
         fallback.tabIndex = -1;
-        fallback.onblur = () => fallback?.remove();
+        const status = fallback;
+        status.onblur = () => layout.retireChoice(status);
         inbox.prepend(fallback);
       }
       fallback.focus({ preventScroll: true });

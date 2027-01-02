@@ -28,7 +28,7 @@ import { checkArrangements, checkCatalogScroll, checkFurniture, checkFurnitureLa
 import { checkAdminFields, checkAdminResize, checkDirectory } from "./directory.mjs";
 import { checkRoomSample } from "./room-sample.mjs";
 import {
-  checkCallBounds, checkCallDock, checkCompactOffice, checkFloor, checkGameCalls, checkInvitationChange,
+  checkCallBounds, checkCallDock, checkCompactOffice, checkFloor, checkGameCalls, checkGamePress, checkInvitationChange,
   checkMixedVideo, checkPausedChat, checkPong, checkPool, checkPopups, checkPreview, checkShortOffice, checkTicTacToe,
   checkWindowWeave,
 } from "./controls.mjs";
@@ -96,7 +96,7 @@ async function run(browser, viewport, check, action) {
       return route.abort();
     });
     const page = await context.newPage();
-    if (avatar) {
+    if (avatar || check === checkGamePress) {
       // This isolated scene exercises rendering and input without an audio device.
       await page.addInitScript(() => {
         for (const name of ["AudioContext", "webkitAudioContext"]) {
@@ -114,6 +114,7 @@ async function run(browser, viewport, check, action) {
     const fixtureId = check === checkCallBounds ? "call-bounds"
       : check === checkCallDock ? "call-dock"
       : check === checkGameCalls ? "game-calls"
+      : check === checkGamePress ? "game-press"
       : check === checkFloorPicture ? "picture"
       : check === checkDraftInspection ? "inspect"
       : check === checkMinimap ? "minimap"
@@ -164,6 +165,7 @@ try {
       groups: [
         [checkCallDock, "Call dock", [[320, 568], [390, 844], [740, 360], [1280, 720]]],
         [checkGameCalls, "Game and call controls", [[1440, 900], [1280, 720], [390, 844], [740, 360]]],
+        [checkGamePress, "Game press after call rejection", [[1440, 900], [1280, 720], [390, 844], [740, 360]]],
         [checkRinging, "Pending video invitations", [[304, 152]]],
         [checkWhiteboardMenu, "Whiteboard menu", [[1440, 900]]],
         [checkPlayback, "Playback retry", [[390, 844], [740, 360]]],
