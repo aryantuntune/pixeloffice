@@ -1,6 +1,7 @@
 import { TILE, WINDOW_WEAVE_TABLE, type FurnitureKind } from "@pixeloffice/shared";
 import { WEAVE_PANES } from "../window-weave";
 import { px } from "./pixels";
+import type { FurnitureFrame } from "./furniture-plan";
 
 // The original art is authored for the native tile sizes below.
 function transparent(ctx: CanvasRenderingContext2D, w: number, h: number): void {
@@ -933,6 +934,25 @@ function board(c: Pen, w: number, h: number) {
     }
   }
   px(c, w - 16, h - 6, 6, 2, "#317dc4");
+}
+
+/** The grid and seat marks replace the inset only. The generic table is
+ * also the catalog swatch and the fallback for unsupported placements. */
+export function paintFurnitureFrame(
+  ctx: Pen, frame: Pick<FurnitureFrame, "kind" | "w" | "h" | "ticTacToe">, glow = false,
+) {
+  paintFurniture(ctx, frame.kind, frame.w, frame.h, glow);
+  if (!frame.ticTacToe) return;
+  px(ctx, 7, 10, 18, 12, "#9c6b3f");
+  px(ctx, 10, 10, 11, 11, "#e5d6b2");
+  for (const axis of [13, 17]) {
+    px(ctx, axis, 10, 1, 11, "#77583a");
+    px(ctx, 10, axis, 11, 1, "#77583a");
+  }
+  for (const [x, y] of [
+    [6, 14], [8, 14], [7, 15], [6, 16], [8, 16],
+    [23, 14], [24, 14], [25, 14], [23, 15], [25, 15], [23, 16], [24, 16], [25, 16],
+  ]) px(ctx, x, y, 1, 1, "#4a2f1a");
 }
 
 /** Draw a checked frame into its own canvas. Rotating an integer-pixel drawing

@@ -1,13 +1,102 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
-  buildDefaultBuilding, FURNITURE_KINDS, TILE, type Furniture, type FurnitureKind,
+  buildDefaultBuilding, deriveCollision, FURNITURE_KINDS, TILE, type Furniture, type FurnitureKind,
 } from "@pixeloffice/shared";
-import { canPaintVariant, FURNITURE_SPECS, MAX_FRAME_SIDE, paintFurniture } from "./furniture-art";
+import { InteractionPrompts } from "../interactions";
+import { canPaintVariant, FURNITURE_SPECS, MAX_FRAME_SIDE, paintFurniture, paintFurnitureFrame } from "./furniture-art";
+import { plannedBoardTables } from "./board-tables";
 import { availablePiece, furniturePlan, nativeFrame, VARIANT_LIMITS } from "./furniture-plan";
 import { installFurniture, installVariants } from "./textures";
 
 const item = (kind: FurnitureKind, w: number, h: number, x = 0, y = 0): Furniture =>
   ({ kind, x, y, w, h, solid: !(kind === "rug" || kind === "door-mat") });
+
+describe("the board-game table on an actual floor", () => {
+  it("uses the same accepted station and capability as the prompt, but leaves generic art intact", () => {
+    const [lobby, , main] = buildDefaultBuilding().floors;
+    const starter = main.furniture.find(f => f.kind === "chess-table")!;
+    const extra = item("chess-table", 1, 1, 38, 21);
+    const large = item("chess-table", 2, 2, 43, 21);
+    const custom = { ...main, furniture: main.furniture.map(f => f.kind === "ping-pong-table" ? extra :
+      f.kind === "pool-table" ? large : f) };
+    custom.solid = deriveCollision(custom);
+    const before = structuredClone(custom);
+    const live = new InteractionPrompts(custom, undefined, true);
+    expect(live.boardArtwork(custom)).toEqual(new Set([starter, extra]));
+    expect(new InteractionPrompts(custom).boardArtwork(custom)).toEqual(new Set([starter]));
+    expect(new InteractionPrompts(lobby).boardArtwork(lobby).size).toBe(0);
+    expect(new InteractionPrompts(lobby, undefined, true).boardArtwork(lobby)).toEqual(plannedBoardTables(lobby));
+    const legacy = { ...custom, id: undefined };
+    expect(new InteractionPrompts(legacy, undefined, true).boardArtwork(legacy).size).toBe(0);
+    const plan = furniturePlan(custom.furniture, live.boardArtwork(custom));
+    const tables = plan.pieces.filter(piece => piece.frame.kind === "chess-table");
+    const board = tables.find(piece => piece.footprint.x === starter.x * TILE)!.frame;
+    expect(board.key).not.toBe(nativeFrame("chess-table").key);
+    expect(plan.variants.filter(frame => frame.key === board.key)).toEqual([board]);
+    expect(tables.find(piece => piece.footprint.x === extra.x * TILE)?.frame).toBe(board);
+    expect(tables.find(piece => piece.footprint.x === large.x * TILE)?.frame).toEqual(nativeFrame("chess-table"));
+    expect(availablePiece(tables[0], new Set([board.key])).frame).toEqual(nativeFrame("chess-table"));
+    expect(furniturePlan(custom.furniture).pieces.filter(p => p.frame.kind === "chess-table")
+      .every(p => p.frame.key === "furn:chess-table")).toBe(true);
+    expect(custom).toEqual(before);
+  });
+
+  it("preserves the silhouette and keeps all nine spaces empty with the marks outside the grid", () => {
+    const floor = buildDefaultBuilding().floors[2];
+    const frame = furniturePlan(floor.furniture, plannedBoardTables(floor)).pieces
+      .find(p => p.frame.kind === "chess-table")!.frame;
+    function pixels(f: typeof frame) {
+      const ctx = smallCanvas();
+      const colors = Array<string>(TILE * TILE).fill("");
+      ctx.fillRect = (x, y, w, h) => {
+        for (let row = y; row < y + h; row++) {
+          for (let col = x; col < x + w; col++) colors[row * TILE + col] = String(ctx.fillStyle);
+        }
+      };
+      paintFurnitureFrame(ctx, f);
+      return colors;
+    }
+    const original = pixels(nativeFrame("chess-table")), current = pixels(frame);
+    expect(current.map(Boolean)).toEqual(original.map(Boolean));
+    expect(current.filter((color, i) => color !== original[i])).toHaveLength(217);
+    const area = (x: number, y: number, width: number, height: number) =>
+      Array.from({ length: height }, (_, row) => {
+        const start = (y + row) * TILE + x;
+        return current.slice(start, start + width);
+      });
+    const empty = "#e5d6b2", line = "#77583a";
+    const spaces = [empty, empty, empty, line, empty, empty, empty, line, empty, empty, empty];
+    const divider = Array<string>(11).fill(line);
+    expect(area(10, 10, 11, 11)).toEqual([
+      spaces, spaces, spaces, divider, spaces, spaces, spaces, divider, spaces, spaces, spaces,
+    ]);
+    const ink = "#4a2f1a", wood = "#9c6b3f";
+    expect(area(6, 14, 3, 3)).toEqual([[ink, wood, ink], [wood, ink, wood], [ink, wood, ink]]);
+    expect(area(23, 14, 3, 3)).toEqual([[ink, ink, ink], [ink, wood, ink], [ink, ink, ink]]);
+  });
+
+  it("retains the checkerboard when a planned table is overlapped or duplicated", () => {
+    const main = buildDefaultBuilding().floors[2];
+    const table = main.furniture.find(f => f.kind === "chess-table")!;
+    for (const change of [
+      { walls: [...main.walls, { x: table.x, y: table.y }] },
+      { furniture: [...main.furniture, { ...table }] },
+      { furniture: [...main.furniture, { ...table, kind: "plant" as const }] },
+      { collisionOnly: [{ x: table.x, y: table.y }] },
+    ]) expect(plannedBoardTables({ ...main, ...change }).size).toBe(0);
+  });
+
+  it.each([0, 1])("excludes a table on desk tile %i even when the draft is missing its desk art", offset => {
+    const main = buildDefaultBuilding().floors[2];
+    const table = main.furniture.find(f => f.kind === "chess-table")!;
+    const x = table.x - offset;
+    const desk = { x, y: table.y, seatX: x, seatY: table.y + 1, department: "Design" as const };
+    const draft = { ...main, desks: [...main.desks, desk] };
+    draft.solid = deriveCollision(draft);
+    expect(plannedBoardTables(draft).has(table)).toBe(false);
+    expect(new InteractionPrompts(draft, undefined, true).boardArtwork(draft).has(table)).toBe(false);
+  });
+});
 
 describe("furniture projection", () => {
   it("keeps walkable chairs, beanbags and lift pads beneath the feet without moving solid surfaces", () => {

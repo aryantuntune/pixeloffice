@@ -12,7 +12,12 @@ export interface FurnitureFrame {
   h: number;
   key: string;
   alt?: string;
+  ticTacToe?: true;
 }
+
+const tableFrame: FurnitureFrame = {
+  kind: "chess-table", w: 1, h: 1, key: "furn:chess-table:tic-tac-toe", ticTacToe: true,
+};
 
 interface Rect { x: number; y: number; w: number; h: number }
 export interface FurniturePiece {
@@ -42,7 +47,7 @@ function variantKey(kind: FurnitureKind, w: number, h: number) {
 
 /** Fit frequently reused art first, then cheaper frames. Break ties by key
  * so changing file order does not change which pieces fit the budget. */
-function chooseVariants(items: readonly Furniture[]) {
+function chooseVariants(items: readonly Furniture[], wantsTable: boolean) {
   const candidates = new Map<string, { frame: FurnitureFrame; uses: number; pixels: number; frames: number }>();
   for (const { kind, w, h } of items) {
     const spec = FURNITURE_SPECS[kind];
@@ -63,6 +68,10 @@ function chooseVariants(items: readonly Furniture[]) {
     pixels += candidate.pixels;
     frames += candidate.frames;
     variants.set(candidate.frame.key, candidate.frame);
+  }
+  // The optional inset must fit without evicting existing furniture art.
+  if (wantsTable && frames < VARIANT_LIMITS.frames && pixels + TILE * TILE <= VARIANT_LIMITS.pixels) {
+    variants.set(tableFrame.key, tableFrame);
   }
   return variants;
 }
@@ -139,11 +148,13 @@ export function furnitureOrder(items: readonly Furniture[]) {
     (a.ground ? 0 : a.drawAt - b.drawAt) || a.foot - b.foot || a.index - b.index);
 }
 
-export function furniturePlan(items: readonly Furniture[]) {
-  const variants = chooseVariants(items);
+export function furniturePlan(items: readonly Furniture[], boardTables?: ReadonlySet<Furniture>) {
+  const variants = chooseVariants(items, !!boardTables?.size);
+  const board = variants.get(tableFrame.key);
   const pieces = furnitureOrder(items).map(({ index, ground, foot, drawAt }) => {
-    const { kind, x, y, w, h, solid } = items[index];
-    const frame = variants.get(variantKey(kind, w, h)) ?? nativeFrame(kind);
+    const item = items[index];
+    const { kind, x, y, w, h, solid } = item;
+    const frame = board && boardTables?.has(item) ? board : variants.get(variantKey(kind, w, h)) ?? nativeFrame(kind);
     const piece = place(frame, { x: x * TILE, y: y * TILE, w: w * TILE, h: h * TILE }, foot, ground, drawAt);
     if (!solid && w === 1 && h === 1 && !piece.backing &&
         (kind === "chair" || kind === "chair-engineering" || kind === "chair-product" ||
