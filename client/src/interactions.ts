@@ -10,6 +10,13 @@ export type StationAction = GameAction | TableChoices | Readonly<{ department: D
 type Show = (text: string | null, gameId?: string, action?: StationAction) => void;
 const JOIN_RETRY_MS = 4_000;
 
+export function floorInteractions(floor: DisplayFloor): FloorInteractions {
+  return new FloorInteractions({
+    ...floor, id: floor.id ?? MAIN_OFFICE_FLOOR_ID,
+    name: floor.name ?? "", index: 0, portals: floor.portals ?? [],
+  });
+}
+
 /** An action or a set of choices belongs to a particular tile on one accepted floor.
  * A portal label is informational and can never retain an earlier action. */
 export class InteractionPrompts {
@@ -17,10 +24,7 @@ export class InteractionPrompts {
   private current?: TilePos & { action: StationAction; pending?: { gameId: string; retryAt: number } };
 
   constructor(floor: DisplayFloor, private readonly show?: Show, private readonly placedGames = false) {
-    this.index = new FloorInteractions({
-      ...floor, id: floor.id ?? MAIN_OFFICE_FLOOR_ID,
-      name: floor.name ?? "", index: 0, portals: floor.portals ?? [],
-    });
+    this.index = floorInteractions(floor);
   }
 
   /** The scene uses the same effective approaches and capability as the prompts. */

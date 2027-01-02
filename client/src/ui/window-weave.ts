@@ -9,7 +9,8 @@ import "./window-weave.css";
 export interface WeaveView {
   id: string;
   type: "window-weave";
-  update(game: ActiveGame): void;
+  readonly leavePending: boolean;
+  update(game: ActiveGame): boolean;
   beginLeave(): boolean;
   destroy(): void;
 }
@@ -60,6 +61,7 @@ function makeWindow(title: string) {
  * room alone decides which input succeeds, including a shared restart. */
 export function mountWeaveView(
   panel: HTMLElement, store: Store, callbacks: HudCallbacks, id: string, leave: () => void,
+  onLeaveRetry: () => void,
 ): WeaveView {
   const modal = panel.closest("dialog")!;
   panel.dataset.weave = "";
@@ -161,6 +163,7 @@ export function mountWeaveView(
       cancelPending();
       notice = action === "leave" ? "Leave not confirmed. Try again." : "No update yet. Check the board and try again.";
       refresh();
+      if (action === "leave" && !destroyed) onLeaveRetry();
     }, BOARD_RETRY_MS);
     return true;
   }
@@ -183,9 +186,9 @@ export function mountWeaveView(
   return {
     id, type: "window-weave",
     update(game) {
-      if (destroyed || game.id !== id || game.type !== "window-weave") return;
+      if (destroyed || game.id !== id || game.type !== "window-weave") return false;
       const next = readWeave(game, self);
-      if (view && (!next || !advancesWeave(view, next))) return;
+      if (view && (!next || !advancesWeave(view, next))) return false;
       if (pending !== "leave" && (next?.turnId !== view?.turnId || !next?.canRestart)) cancelPending();
       previousComplete = game.status === "waiting" && view?.picture?.turn === null;
       if (next && next.role !== view?.role) {
@@ -199,7 +202,9 @@ export function mountWeaveView(
         current.paint(next.picture.panes);
       }
       refresh();
+      return !!next;
     },
+    get leavePending() { return pending === "leave"; },
     beginLeave() {
       return !destroyed && pending !== "leave" && begin("leave");
     },
