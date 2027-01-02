@@ -13,15 +13,15 @@ import { Client, type Room } from "colyseus.js";
 import { ROOM_NAME, S2C, type WelcomePayload } from "@pixeloffice/shared";
 import { describe, expect, it, vi } from "vitest";
 import { JwtService } from "../auth/jwt.service";
+import { waitForIntegrationServer } from "./integration-startup.fixture";
 
 const entry = fileURLToPath(new URL("../index.ts", import.meta.url));
 const loader = createRequire(import.meta.url).resolve("tsx/cjs");
 const key = createHash("sha256").update("public optional integration wire fixture").digest("hex");
 const jwt = new JwtService({ secret: key });
-const pause = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 
 async function stop(child: ChildProcess) {
-  if (child.exitCode !== null || child.signalCode !== null) return;
+  if (!child.pid || child.exitCode !== null || child.signalCode !== null) return;
   const end = new Promise<void>(resolve => child.once("exit", () => resolve()));
   child.kill("SIGTERM");
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -42,7 +42,7 @@ const matrix = [
 ] as const;
 
 describe("actual server's route capability predicates", () => {
-  it.each(matrix)("%s advertises exactly the mounted endpoints", async (_case, env, expected) => {
+  it.each(matrix)("%s advertises exactly the mounted endpoints", async (profile, env, expected) => {
     const root = mkdtempSync(join(tmpdir(), "pixeloffice-integrations-"));
     const cwd = join(root, "cwd"); mkdirSync(cwd);
     const allocator = createServer();
@@ -58,17 +58,10 @@ describe("actual server's route capability predicates", () => {
       env: { ...env, PORT: String(port), NPC_COUNT: "0", JWT_SECRET: key, SystemRoot: process.env.SystemRoot,
         GOOGLE_AUTH_BASE: stub, GOOGLE_TOKEN_BASE: stub, GOOGLE_API_BASE: stub, GREYTHR_CLIENT_URL: stub },
     });
-    let output = "";
-    child.stdout?.on("data", bytes => { output += String(bytes); });
-    child.stderr?.on("data", bytes => { output += String(bytes); });
     const base = "http://127.0.0.1:" + port;
     let room: Room | undefined;
     try {
-      for (let i = 0; i < 160 && !output.includes("listening on all interfaces"); i++) {
-        if (child.exitCode !== null || child.signalCode !== null) throw Error("Synthetic integration server failed to start");
-        await pause(50);
-      }
-      expect(output).toContain("listening on all interfaces");
+      await waitForIntegrationServer(child, profile);
       const token = jwt.sign({ sub: "fixture-member", name: "Synthetic", email: "synthetic@example.invalid", role: "member" });
       const options = { name: "Synthetic", department: "Engineering", avatarId: "ruby", ...(expected.hrSignIn ? { token } : {}) };
       // Zero-configuration and calendar-only still permit guest entry.
