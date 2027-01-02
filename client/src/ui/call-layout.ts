@@ -169,7 +169,11 @@ export function mountCallLayout(hud: HTMLElement, dock: HTMLElement, inbox: HTML
     style.setProperty("--call-height", rectHeight(view) + "px");
     const walk = opened ? undefined : visible(".walk-pad");
     const hidden = hud.classList.contains("hud-hidden");
-    const compact = !opened && hud.classList.contains("compact-office") && (!hidden || !!walk);
+    // Hiding the toolbar can leave the room prompt and the eye visible.
+    const meeting = incoming && !active && !opened
+      ? visible(".hud-invitation:has(> :not([hidden]))") ?? visible(".hud-interact-prompt:has(.hud-room-meet-link)")
+      : undefined;
+    const compact = !opened && hud.classList.contains("compact-office") && (!hidden || !!walk || !!meeting);
     const drawer = compact ? visible(".hud-sidebar:not(.collapsed)") : undefined;
     surface.classList.toggle("with-team", !!drawer);
     surface.classList.remove("is-stacked", "controls-only", "playback-strip");
@@ -182,9 +186,6 @@ export function mountCallLayout(hud: HTMLElement, dock: HTMLElement, inbox: HTML
       (active || !!profile?.querySelector(".profile-incoming:not([hidden])")));
 
     // Only the rendered limits change, never the user's saved drag or width.
-    const meeting = incoming && !active && !drawer && !opened && !hidden
-      ? visible(".hud-invitation:has(> :not([hidden]))") ?? visible(".hud-interact-prompt:has(.hud-room-meet-link)")
-      : undefined;
     const firstOffer = meeting && inbox.querySelector<HTMLElement>(".call-ring");
     inbox.classList.toggle("meeting-inbox", !!firstOffer);
     // Buttons in the same line share a height. If they wrap onto separate

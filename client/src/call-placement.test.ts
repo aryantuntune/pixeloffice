@@ -57,8 +57,9 @@ describe("profile and call placement", () => {
       expect(compactCallSpace(bounds, { toggle, chat }, false, true).area.top).toBe(56);
       expect(compactCallSpace(bounds, controls, true, true).area.top).toBe(56);
       const drawer = { left: width - 318, top: 60, right: width - 8, bottom: height - 8 };
-      expect(compactCallSpace(bounds, { ...controls, drawer }, false, true))
-        .toEqual(compactCallSpace(bounds, { toggle, chat, drawer }, false, true));
+      const beside = compactCallSpace(bounds, { ...controls, drawer }, false, true);
+      expect(beside).toEqual({ area: { ...area, right: drawer.left - 4 } });
+      expect(intersectRect(beside.area, drawer)).toBeNull();
     });
 
   it("keeps the existing inbox space when the prompt would cut off a complete first offer", () => {
@@ -93,6 +94,29 @@ describe("profile and call placement", () => {
     expect(fit().top).toBe(108);
     controls.meetingRow.minHeight++;
     expect(fit()).toEqual(compactCallSpace(bounds, { chat, map }, false, true).area);
+  });
+
+  it("fits a complete choice below the meeting and beside Team, falling back when either edge is too tight", () => {
+    const bounds = { left: 8, top: 8, right: 560, bottom: 312 };
+    const drawer = { left: 232, top: 108, right: 560, bottom: 312 };
+    const chat = { left: 8, top: 230, right: 348, bottom: 312 };
+    const meetingRow = { rect: { left: 8, top: 58, right: 410, bottom: 104 }, minHeight: 118 };
+    const controls = { drawer, chat, meetingRow };
+    const fit = () => compactCallSpace(bounds, controls, false, true);
+    const fallback = () => compactCallSpace(bounds, { drawer, chat }, false, true);
+    const column = { area: { left: 8, top: 108, right: 228, bottom: 226 } };
+    expect(fit()).toEqual(column);
+    meetingRow.minHeight++;
+    expect(fit()).toEqual(fallback());
+    meetingRow.minHeight--;
+    drawer.left--;
+    expect(fit()).toEqual(fallback());
+    drawer.left++;
+    expect(fit()).toEqual(column);
+    for (const incoming of [false, true]) {
+      expect(compactCallSpace(bounds, controls, true, incoming))
+        .toEqual(compactCallSpace(bounds, { drawer, chat }, true, incoming));
+    }
   });
 
   it("leaves the walking buttons uncovered with a call and a second invitation", () => {

@@ -38,10 +38,12 @@ export function compactCallSpace(
   const minHeight = active && incoming ? 100 : 48; // 42px actions, borders, padding and a gap
   // A long roster can scroll in the existing inbox. Keep the meeting controls
   // clear only if the free space still accommodates a complete choice row.
-  if (incoming && !active && !drawer && meetingRow && intersectRect(area, meetingRow.rect)) {
+  if (incoming && !active && meetingRow && intersectRect(area, meetingRow.rect)) {
     const top = Math.ceil(meetingRow.rect.bottom + gap);
     const bottom = Math.floor(chat ? Math.min(area.bottom, chat.top - gap) : area.bottom);
-    const below = { ...area, top, bottom };
+    // Keep the entire column, including the scroll cue, beside Team.
+    const right = drawer ? Math.min(area.right, drawer.left - gap) : area.right;
+    const below = { left: area.left, right, top, bottom };
     const { warning } = meetingRow;
     const obstacles = [warning, map, cards, walk].filter((r): r is PlayRect => !!r);
     // The walking notice can leave a narrower column beside it. The compact
