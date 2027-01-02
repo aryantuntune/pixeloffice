@@ -9,7 +9,8 @@ import type { CalendarGrantSecret } from "./owned-calendar-grant-codec";
 import type { CalendarGrantMutation, CalendarGrantOwner, CalendarGrantStatus, OwnedCalendarGrants } from "./owned-calendar-grants";
 
 const opaque = () => randomBytes(32).toString("base64url");
-const CONSENT_MS=180_000, RECEIPT_MS=30_000, DELIVERY_MS=2000, EXCHANGE_MS=5000, OPERATION_MS=30_000;
+export const CALENDAR_CONSENT_MS = 180_000;
+const RECEIPT_MS=30_000, DELIVERY_MS=2000, EXCHANGE_MS=5000, OPERATION_MS=30_000;
 const sameSecret = (a: string, b: unknown): boolean =>
   officeLoginId(b) && timingSafeEqual(Buffer.from(a),Buffer.from(b));
 
@@ -321,8 +322,8 @@ export class CalendarConsentService {
       if(url.protocol!=="https:"||url.username||url.password||url.hash||states.length!==1||states[0]!==state||
         [...url.searchParams.keys()].some(key=>forbidden.has(key.toLowerCase())))return {kind:"unavailable"};
       const offer:CalendarConsentOffer={authorizationUrl,redeem:candidate.redeem.bind(candidate)};
-      const time=this.clock(),untilWall=Math.min(identity.expiresAt,time.wall+CONSENT_MS),
-        untilMono=Math.min(identity.expiresMono,time.mono+CONSENT_MS);
+      const time=this.clock(),untilWall=Math.min(identity.expiresAt,time.wall+CALENDAR_CONSENT_MS),
+        untilMono=Math.min(identity.expiresMono,time.mono+CALENDAR_CONSENT_MS);
       slot={state,browser:opaque(),proof:opaque(),intent:opaque(),order:++this.order,work,owner:handle,
         abort:new AbortController(),offer,untilWall,untilMono,phase:"starting",
         timer:undefined as unknown as ReturnType<typeof setTimeout>};
