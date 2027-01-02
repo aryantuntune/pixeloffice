@@ -12,7 +12,10 @@
 // through callbacks; no presence/meeting business logic lives here.
 // ---------------------------------------------------------------------------
 
-import { CAMERA_ZOOM, INTERACT_KEY_CODE, WALK_KEY_CODES, ZOOM_MAX as ZOOM_MAX_CONST, ZOOM_MIN as ZOOM_MIN_CONST } from "../game/constants";
+import {
+  ARROW_KEY_CODES, CAMERA_ZOOM, INTERACT_KEY_CODE, WALK_KEY_CODES,
+  ZOOM_MAX as ZOOM_MAX_CONST, ZOOM_MIN as ZOOM_MIN_CONST,
+} from "../game/constants";
 import type { FloorSyncView } from "../floor-sync";
 import { watchPopupChoice, type DesktopPopups } from "../desktop-popups";
 import { createDesktopPopupControls } from "./desktop-popups";
@@ -26,6 +29,7 @@ const ZOOM_KEY = "pixeloffice.settings.zoom.v2";
 const MOTION_KEY = "pixeloffice.settings.reducedMotion";
 const HIDE_NPC_KEY = "pixeloffice.settings.hideNpcs";
 const WALK_PAD_KEY = "pixeloffice.settings.walkPad";
+const SHORTCUTS_KEY = "pixeloffice.settings.officeShortcuts";
 
 // Slider bounds + default mirror the scene's camera constants.
 const ZOOM_MIN = ZOOM_MIN_CONST;
@@ -37,6 +41,7 @@ export interface SettingsValues {
   reducedMotion: boolean;
   hideNpcs: boolean;
   walkPad: boolean;
+  officeShortcuts: boolean;
 }
 
 export interface SettingsCallbacks extends FloorSyncActions {
@@ -44,6 +49,7 @@ export interface SettingsCallbacks extends FloorSyncActions {
   onReducedMotion(on: boolean): void;
   onHideNpcs(hidden: boolean): void;
   onWalkPad?(visible: boolean): void;
+  onOfficeShortcuts?(enabled: boolean): void;
   /** Re-arm + start the onboarding tour ("Show tour" link). */
   onShowTour(launcher?: HTMLButtonElement): void;
   /** Pause office keys while the keyboard reference owns input. */
@@ -94,6 +100,7 @@ function write(key: string, value: string): boolean {
 export function mountSettings(parent: HTMLElement, cb: SettingsCallbacks): SettingsHandle {
   const savedBots = read(HIDE_NPC_KEY);
   const savedPad = read(WALK_PAD_KEY);
+  const savedShortcuts = read(SHORTCUTS_KEY);
   const saved = read(MOTION_KEY);
   let choice: "0" | "1" | null = saved === "0" || saved === "1" ? saved : null;
   const media = choice === null ? window.matchMedia?.("(prefers-reduced-motion: reduce)") : undefined;
@@ -102,6 +109,7 @@ export function mountSettings(parent: HTMLElement, cb: SettingsCallbacks): Setti
     reducedMotion: prefersReducedMotion(choice, media?.matches ?? false),
     hideNpcs: savedBots === "1",
     walkPad: savedPad === "1" || (savedPad !== "0" && !!window.matchMedia?.("(pointer: coarse)").matches),
+    officeShortcuts: savedShortcuts !== "0",
   };
   let destroyed = false;
 
@@ -258,7 +266,30 @@ export function mountSettings(parent: HTMLElement, cb: SettingsCallbacks): Setti
 
   const floor = createFloorSyncControls(cb);
   const popups = createDesktopPopupControls();
-  const guide = keyboardReference();
+  const { guide, setShortcuts } = keyboardReference(state.officeShortcuts);
+  const shortcuts = document.createElement("div");
+  shortcuts.className = "settings-shortcuts";
+  shortcuts.innerHTML = `
+    <label class="settings-field settings-toggle">
+      <span class="settings-label">Office letter and number shortcuts</span>
+      <input type="checkbox" aria-describedby="office-shortcut-help office-shortcut-storage">
+    </label>
+    <p id="office-shortcut-help">When enabled, use W A S D, E and 1–4 in the office.
+      Arrow keys and action buttons still work. Games, whiteboards and Map Studio have their own controls.</p>
+    <p id="office-shortcut-storage" role="status"></p>
+  `;
+  const shortcutInput = shortcuts.querySelector("input")!;
+  const shortcutNote = shortcuts.querySelector("#office-shortcut-storage")!;
+  shortcutInput.checked = state.officeShortcuts;
+  if (savedShortcuts === undefined) shortcutNote.textContent = "This tab only. Saved shortcuts are unavailable.";
+  shortcutInput.addEventListener("change", () => {
+    if (destroyed || !parent.contains(shortcutInput)) return;
+    state.officeShortcuts = shortcutInput.checked;
+    const saved = write(SHORTCUTS_KEY, state.officeShortcuts ? "1" : "0");
+    shortcutNote.textContent = saved ? "" : "This tab only. Your shortcut preference could not be saved.";
+    setShortcuts(state.officeShortcuts);
+    cb.onOfficeShortcuts?.(state.officeShortcuts);
+  });
   const summary = guide.querySelector("summary")!;
   let guideLocked = false;
   const ownsGuide = () => !destroyed && !pop.hidden && parent.contains(guide) &&
@@ -317,7 +348,7 @@ export function mountSettings(parent: HTMLElement, cb: SettingsCallbacks): Setti
   });
   tourRow.appendChild(tourLink);
 
-  pop.append(heading, zoomField, motionField, walkField, npcField, floor.root, popups.root, guide, tourRow);
+  pop.append(heading, zoomField, motionField, walkField, npcField, floor.root, popups.root, shortcuts, guide, tourRow);
 
   const wrap = document.createElement("div");
   wrap.className = "settings-wrap";
@@ -357,6 +388,7 @@ export function mountSettings(parent: HTMLElement, cb: SettingsCallbacks): Setti
   toggleBtn.addEventListener("keydown", preventRepeat);
   trigger.addEventListener("keydown", preventRepeat);
   summary.addEventListener("keydown", preventRepeat);
+  shortcutInput.addEventListener("keydown", preventRepeat);
   toggleBtn.addEventListener("click", (e) => {
     e.stopPropagation();
     if (!parent.contains(toggleBtn) || toggleBtn.closest("[hidden], [inert]")) return;
@@ -364,16 +396,17 @@ export function mountSettings(parent: HTMLElement, cb: SettingsCallbacks): Setti
     setHudHidden(isHidden);
   });
 
-  // Phaser globally captures Space and arrow keys. Let native checkboxes,
-  // buttons and sliders handle those keys while Settings has focus.
+  // Let native checkboxes, buttons and sliders own the keys while Settings is open.
   wrap.addEventListener("keydown", event => {
     // Escape returns focus to the gear, and hiding the HUD can focus the eye.
     // A fresh walk or station press can reach Phaser from either button.
     // Shift remains available for walking, but E is a plain shortcut.
     const control = parent.ownerDocument.activeElement;
     const fromToolbar = control === toggleBtn || (control === trigger && !parent.classList.contains("hud-hidden"));
-    const station = event.keyCode === INTERACT_KEY_CODE && !event.shiftKey && !event.defaultPrevented;
-    if (pop.hidden && fromToolbar && event.target === control && (WALK_KEY_CODES.has(event.keyCode) || station) &&
+    const walking = state.officeShortcuts ? WALK_KEY_CODES : ARROW_KEY_CODES;
+    const station = state.officeShortcuts && event.keyCode === INTERACT_KEY_CODE &&
+      !event.shiftKey && !event.defaultPrevented;
+    if (pop.hidden && fromToolbar && event.target === control && (walking.has(event.keyCode) || station) &&
         !event.repeat && !event.isComposing && !event.ctrlKey && !event.altKey && !event.metaKey &&
         parent.contains(control) && !control.closest('[hidden], [inert], :disabled, [aria-disabled="true"]') &&
         control.checkVisibility?.({ checkOpacity: true, checkVisibilityCSS: true }) !== false) return;
@@ -436,6 +469,7 @@ export function mountSettings(parent: HTMLElement, cb: SettingsCallbacks): Setti
       cb.onZoom(state.zoom);
       cb.onHideNpcs(state.hideNpcs);
       cb.onWalkPad?.(state.walkPad);
+      cb.onOfficeShortcuts?.(state.officeShortcuts);
     },
     values(): SettingsValues {
       return { ...state };

@@ -100,6 +100,10 @@ describe("call surface lifecycle", () => {
     expect(label.getBoundingClientRect().bottom).toBeLessThanOrEqual(356);
     expect(prompt.dataset.stationReserve).toBe("Play PoolE");
     expect(hint.available).toBe(false);
+    hint.setOfficeShortcuts(false);
+    expect(prompt.dataset.stationReserve).toBe("Play Pool");
+    expect(label.querySelector("kbd")).toBeNull();
+    expect(hint.available).toBe(false);
     range.mockRestore();
     hint.setPaused(true);
     pane.mockReturnValue(new DOMRect(0, 130, 740, 180));
@@ -111,6 +115,7 @@ describe("call surface lifecycle", () => {
     expect(prompt.querySelector(".station-paused")?.textContent).toBe("Interaction paused");
     hint.setPaused(false);
     expect(hint.available).toBe(true);
+    expect(prompt.querySelector("button")!.hasAttribute("aria-keyshortcuts")).toBe(false);
     old.click();
     expect(activate).not.toHaveBeenCalled();
     prompt.querySelector("button")!.click();

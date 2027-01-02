@@ -82,6 +82,49 @@ it.each([
   }
 });
 
+it("keeps a held arrow and requires a fresh letter on either side of the preference", () => {
+  const { scene, keyboard } = setup();
+  scene.setFloorPending(false);
+  const right = keyboard.keys[39], up = keyboard.keys[87];
+  right.onDown({ repeat: false });
+  up.onDown({ repeat: false });
+  expect(scene["pollDirection"]()).toBe("up");
+  scene.apiSetOfficeShortcuts(false);
+  expect(scene["pollDirection"]()).toBe("right");
+  expect(up.isDown).toBe(false);
+  right.onUp({});
+  for (const code of [87, 65, 83, 68]) {
+    keyboard.keys[code].onDown({ repeat: false });
+    expect(scene["pollDirection"]()).toBeNull();
+  }
+  scene.apiSetOfficeShortcuts(true);
+  up.onDown({ repeat: true });
+  expect(scene["pollDirection"]()).toBeNull();
+  up.onUp({});
+  up.onDown({ repeat: false });
+  expect(scene["pollDirection"]()).toBe("up");
+});
+
+it.each([
+  { name: "a game", target: { gameId: "lounge:pool" } },
+  { name: "a whiteboard", target: { department: "Engineering" } },
+])("retires queued and held E for $name until a new press", ({ target }) => {
+  const f = atStation(target);
+  f.tap();
+  f.scene.apiSetOfficeShortcuts(false);
+  f.scene.update();
+  f.down();
+  f.scene.update();
+  f.scene.apiSetOfficeShortcuts(true);
+  f.down(true);
+  f.scene.update();
+  expect(f.sent).not.toHaveBeenCalled();
+  f.up();
+  f.tap();
+  f.scene.update();
+  expect(f.sent).toHaveBeenCalledOnce();
+});
+
 it.each(officeKeys)("rejects a physical repeat across a floor change or stacked locks for key %i", code => {
   const { scene, keyboard } = setup();
   const key = keyboard.keys[code];
