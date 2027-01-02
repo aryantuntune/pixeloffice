@@ -3972,7 +3972,7 @@ button.station-action:active { background: #c5d6c3; }
   white-space: nowrap;
 }
 
-.c4-scroll { display: contents; }
+.c4-scroll { width: 100%; }
 
 /* Use the same seven tracks for the buttons and their landing positions. */
 .c4-header-row,

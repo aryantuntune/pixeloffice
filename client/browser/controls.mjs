@@ -1366,6 +1366,28 @@ export async function checkBoardCalls(page) {
     assert(await game.locator(".c4-col-btn").first().evaluate(el => el.matches(":focus-visible")));
     assert(await viewport.evaluate(el => el.scrollTop + el.clientHeight >= el.scrollHeight - 1));
     await checkFit();
+    if (page.viewportSize().width === 568) {
+      // The named panes cease to be keyboard stops on a desktop. Focus
+      // must land on a playable control rather than escaping to the body.
+      await page.keyboard.press("Shift+Tab");
+      assert(await scores.evaluate(el => el.matches(":focus-visible")));
+      const turn = game.locator(".game-turn-info");
+      assert.match(await turn.evaluate(el => getComputedStyle(el, "::after").content), /Scores.*Board/);
+      await page.setViewportSize({ width: 1440, height: 900 });
+      await page.waitForFunction(() => !document.querySelector(".board-scoreboard[data-scroll]"));
+      assert(await game.locator(".c4-col-btn").first().evaluate(el => el.matches(":focus-visible")));
+      await page.setViewportSize({ width: 568, height: 320 });
+      await page.waitForFunction(() => !!document.querySelector(".c4-scroll[data-scroll]"));
+      await page.keyboard.press("End");
+      await page.keyboard.press("Tab");
+      assert(await viewport.evaluate(el => el.matches(":focus-visible")));
+      await page.setViewportSize({ width: 1440, height: 900 });
+      await page.waitForFunction(() => !document.querySelector(".c4-scroll[data-scroll]"));
+      assert(await column.evaluate(el => el.matches(":focus-visible")));
+      await page.setViewportSize({ width: 568, height: 320 });
+      await page.waitForFunction(() => !!document.querySelector(".c4-scroll[data-scroll]"));
+      await checkFit();
+    }
   } else {
     assert.equal(await viewport.getAttribute("tabindex"), null);
   }

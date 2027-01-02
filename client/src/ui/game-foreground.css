@@ -119,6 +119,13 @@
       overscroll-behavior: contain;
     }
     .board-scoreboard:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+    &:has(.board-scoreboard[data-scroll]) .game-turn-info::after {
+      content: "Scroll scores ↕";
+      display: inline-block;
+      margin-left: 10px;
+      color: var(--text);
+      font-size: 12px;
+    }
     /* A result adds a return action beneath the score. Give the names a
        usable viewport and let the game scroll if the result needs more. */
     &:has(.game-over-banner:not([hidden])) {
@@ -199,6 +206,9 @@
       margin-left: 10px;
       color: var(--text);
       font-size: 12px;
+    }
+    &:has(.c4-scroll[data-scroll]):has(.board-scoreboard[data-scroll]) .game-turn-info::after {
+      content: "Scores ↕ · Board ↕";
     }
   }
 }

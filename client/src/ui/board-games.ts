@@ -139,7 +139,9 @@ export function mountBoardView(
   // Only add a Tab stop when an independently scrolling region needs it.
   // The content can change even if the outer region keeps its dimensions.
   const scrollRegions = new Map([[scores, "Scroll scores and player names"]]);
-  const scrollObserver = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(() => {
+  let scrollFrame: number | undefined;
+  const syncScrollRegions = () => {
+    scrollFrame = undefined;
     for (const [region, label] of scrollRegions) {
       const overflow = region.clientHeight > 0 && region.scrollHeight > region.clientHeight &&
         getComputedStyle(region).overflowY === "auto";
@@ -150,11 +152,24 @@ export function mountBoardView(
         region.setAttribute("role", "region");
         region.setAttribute("aria-label", label);
       } else {
+        // Moving to a wider viewport can remove the focused scroll stop.
+        // Transfer focus before removing tabindex so the next Tab stays
+        // in the game. Never move focus from a different control.
+        if (document.activeElement === region && !destroyed) {
+          const playable = controls.filter(button => !button.disabled);
+          const next = region === scores ? playable[0] : playable.at(-1);
+          (next ?? (over.hidden ? leaveButton : returnButton)).focus({ preventScroll: true });
+        }
         region.removeAttribute("tabindex");
         region.removeAttribute("role");
         region.removeAttribute("aria-label");
       }
     }
+  };
+  // A cue can change the track height. Apply the measured state outside
+  // ResizeObserver delivery and coalesce notifications from both regions.
+  const scrollObserver = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(() => {
+    if (scrollFrame === undefined) scrollFrame = window.requestAnimationFrame(syncScrollRegions);
   });
   scrollObserver?.observe(scores);
   for (const player of Array.from(scores.children)) scrollObserver?.observe(player);
@@ -486,6 +501,7 @@ export function mountBoardView(
     destroy() {
       destroyed = true;
       scrollObserver?.disconnect();
+      if (scrollFrame !== undefined) window.cancelAnimationFrame(scrollFrame);
       if (resultFrame !== undefined) window.cancelAnimationFrame(resultFrame);
       returnButton.onfocus = null;
       cancelMove();
