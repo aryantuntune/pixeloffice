@@ -92,13 +92,140 @@
 
 /* The short landscape game can use the entire space beside the controls.
    Keep the board cells and cue surface usable in that narrower column. */
+@media (orientation: landscape) and (max-height: 540px) {
+  /* The board rules use viewport maxima in a standalone dialog. The shared
+     foreground must instead fit the track left by the call controls. */
+  .game-foreground[open]:has(.call-root:not(:empty), .call-invitations:not(:empty))
+    > .game-dialog:has(.ttt-grid:not([hidden]), .c4-container:not([hidden])) {
+    max-width: 100%;
+    max-height: 100%;
+    .game-title { overflow-wrap: anywhere; }
+    .game-header { gap: 4px; }
+  }
+}
+
+@media (orientation: landscape) and (min-width: 560px) and (max-width: 820px) and (max-height: 537px) {
+  /* Keep the turn above the scores even when enlarged player names wrap.
+     Only the scores need to scroll when the names exceed their track. */
+  .game-foreground[open]:has(.call-root:not(:empty), .call-invitations:not(:empty))
+    > .game-dialog:has(.ttt-grid:not([hidden]), .c4-container:not([hidden])) {
+    grid-template-rows: auto auto minmax(0, 1fr) auto auto;
+    .game-turn-info { grid-area: 2 / 1; }
+    .board-scoreboard {
+      grid-area: 3 / 1;
+      min-height: 0;
+      max-height: 100%;
+      overflow-y: auto;
+      overscroll-behavior: contain;
+    }
+    .board-scoreboard:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+    &:has(.board-scoreboard[data-scroll]) .game-turn-info::after {
+      content: "Scroll scores ↕";
+      display: inline-block;
+      margin-left: 10px;
+      color: var(--text);
+      font-size: 12px;
+    }
+    /* A result adds a return action beneath the score. Give the names a
+       usable viewport and let the game scroll if the result needs more. */
+    &:has(.game-over-banner:not([hidden])) {
+      grid-template-rows: auto auto minmax(50px, 1fr) auto auto;
+      .game-over-banner { min-width: 0; overflow-wrap: anywhere; }
+      .game-over-banner .game-over-btn { min-width: 0; }
+    }
+  }
+}
+
+@media (orientation: landscape) and (min-width: 560px) and (max-width: 739px) and (max-height: 537px) {
+  /* A side rail at 680px leaves only 62px for Connect Four's title and
+     names. Keep the stacked layout until both columns can fit. */
+  @media (min-width: 680px) {
+    .game-foreground[open]:has(.call-root:not(:empty), .call-invitations:not(:empty)):has(.ttt-grid:not([hidden]), .c4-container:not([hidden])) {
+      grid-template-columns: minmax(0, 1fr);
+      grid-template-rows: minmax(0, 1fr) auto;
+      > .call-surfaces {
+        width: min(390px, 100%);
+        height: var(--game-press-height, auto);
+        max-height: 42dvh;
+      }
+    }
+  }
+  .game-foreground[open]:has(.call-root:not(:empty), .call-invitations:not(:empty))
+    > .game-dialog:has(.ttt-grid:not([hidden]), .c4-container:not([hidden])) {
+    height: 100%;
+    padding: 6px;
+    row-gap: 2px;
+    .game-header { padding-bottom: 2px; }
+    .board-scoreboard { padding-block: 4px; }
+    &:has(.game-over-banner:not([hidden])) :is(.ttt-grid, .c4-container) {
+      align-self: start;
+      max-height: calc(58dvh - 38px);
+    }
+  }
+  .game-foreground[open]:has(.call-root:not(:empty), .call-invitations:not(:empty))
+    > .game-dialog:has(.ttt-grid:not([hidden])) {
+    /* The lower call area can take 42% of the viewport. Keep a 44px
+       square by borrowing the unused padding and gaps around the board. */
+    --ttt-size: clamp(146px, 58dvh - 39px, 225px);
+    .ttt-grid { gap: 4px; padding: 2px; }
+  }
+
+  .game-foreground[open]:has(.call-root:not(:empty), .call-invitations:not(:empty))
+    > .game-dialog:has(.c4-container:not([hidden])) {
+    /* Keep the turn and the drop controls in view while the six landing
+       rows scroll below. The title and scores stay with the game. */
+    .board-scoreboard { gap: 2px; }
+    .c4-container {
+      --c4-inset: 2px;
+      --c4-gap: 4px;
+      height: 100%;
+      min-height: 0;
+    }
+    /* Reserve the same scrollbar gutter in both tracks. The extra width
+       keeps all seven buttons at least 32px wide with a classic scrollbar. */
+    grid-template-columns: minmax(0, 1fr) clamp(286px, var(--board-width), 418px);
+    .c4-header-row {
+      flex: none;
+      overflow-y: hidden;
+      scrollbar-gutter: stable;
+      padding-block: 4px;
+      margin-block: -4px;
+    }
+    .c4-scroll {
+      display: block;
+      width: 100%;
+      min-height: 0;
+      overflow-y: auto;
+      scrollbar-gutter: stable;
+      overscroll-behavior: contain;
+    }
+    .c4-scroll:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+    &:has(.c4-scroll[data-scroll]) .game-turn-info::after {
+      content: "Scroll board ↕";
+      display: inline-block;
+      margin-left: 10px;
+      color: var(--text);
+      font-size: 12px;
+    }
+    &:has(.c4-scroll[data-scroll]):has(.board-scoreboard[data-scroll]) .game-turn-info::after {
+      content: "Scores ↕ · Board ↕";
+    }
+  }
+}
+
 @media (min-width: 680px) and (max-width: 820px) and (max-height: 540px) {
   .game-foreground:has(.call-root:not(:empty), .call-invitations:not(:empty)) {
     .game-dialog { max-width: 100%; }
-    .game-dialog:has(.ttt-grid:not([hidden])) {
-      --ttt-size: clamp(182px, 100% - 176px, 250px);
+    @media (min-width: 740px) {
+      .game-dialog:has(.ttt-grid:not([hidden])) {
+        --ttt-size: clamp(182px, 100% - 176px, 250px);
+      }
+      .game-dialog:has(.c4-container:not([hidden])) { --board-width: 282px; }
+      .game-dialog:has(.ttt-grid:not([hidden]), .c4-container:not([hidden])) .game-over-banner {
+        grid-template-columns: minmax(0, 1fr);
+        .game-over-btn { grid-area: auto; }
+      }
     }
-    .game-dialog:has(.c4-container:not([hidden])) { --board-width: 282px; }
     .game-dialog:has(.pool-turn:not([hidden])) {
       /* Put the score beside the title so the entire table fits above
          the fold. The tray and keyboard controls can scroll below it. */
