@@ -214,6 +214,16 @@ export function mountBoardView(
   returnButton.textContent = "Return to Office";
   returnButton.onclick = leave;
   returnButton.onkeydown = preventRepeatedActivation;
+  // Native Tab can stop with the result action partly below the short
+  // game track. Measure once after native focus scrolling has settled.
+  let resultFrame: number | undefined;
+  returnButton.onfocus = () => {
+    if (resultFrame !== undefined) window.cancelAnimationFrame(resultFrame);
+    resultFrame = window.requestAnimationFrame(() => {
+      resultFrame = undefined;
+      if (document.activeElement === returnButton) revealFocusedControl(modal, undefined, dialog);
+    });
+  };
   const reconnectButton = node("button", "game-over-btn", content);
   reconnectButton.type = "button";
   reconnectButton.textContent = "Reload office to reconnect";
@@ -476,6 +486,8 @@ export function mountBoardView(
     destroy() {
       destroyed = true;
       scrollObserver?.disconnect();
+      if (resultFrame !== undefined) window.cancelAnimationFrame(resultFrame);
+      returnButton.onfocus = null;
       cancelMove();
       cancelLeave();
       game = undefined;

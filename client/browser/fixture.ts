@@ -273,7 +273,7 @@ function gameCalls() {
   const moves: string[] = [];
   const mount = () => mountGameOverlay(hud, new Store("p1"), {
     gameForeground: layout.foreground,
-    onGameInput: (_id, input) => moves.push(input.dir),
+    onGameInput: (_id, input) => moves.push(input.dir ?? String(input.colIndex ?? input.cellIndex)),
     onLeaveGame: () => moves.push("leave"),
     onSetStatus() {}, onJoinEvent() {}, onLeaveEvent() {}, onJoinMeeting() {}, onLeaveMeeting() {},
   });
@@ -308,6 +308,16 @@ function gameCalls() {
       overlay.destroy();
       overlay = mount();
       overlay.render(connectFour());
+    },
+    finished() {
+      const game = connectFour();
+      const board = Array.from({ length: 6 }, () => Array<string>(7).fill(""));
+      board[5] = ["", "R", "R", "R", "R", "Y", "Y"];
+      board[4][3] = "Y";
+      overlay.render({
+        ...game, status: "gameover", winnerSessionId: "p1", turnId: 8, score1: 1,
+        state: { turn: "p1", board, lastCell: 39 },
+      });
     },
     pong() {
       overlay = mount();

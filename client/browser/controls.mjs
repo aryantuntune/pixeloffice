@@ -1277,6 +1277,16 @@ export async function checkBoardCalls(page) {
   const cell = game.locator(".ttt-cell").last();
   assert(await cell.evaluate(el => el.matches(":focus-visible")));
   await checkLastPiece(game, ".ttt-cell", 5);
+  await page.keyboard.press("ArrowLeft");
+  assert(await game.locator(".ttt-cell").nth(7).evaluate(el => el.matches(":focus-visible")));
+  await page.keyboard.press("Home");
+  await page.keyboard.press("End");
+  assert(await cell.evaluate(el => el.matches(":focus-visible")));
+  assert.deepEqual((await result(page)).moves, []);
+  await page.keyboard.down("Enter");
+  await page.keyboard.down("Enter");
+  await page.keyboard.up("Enter");
+  assert.deepEqual((await result(page)).moves, ["8"]);
   await page.evaluate(() => window.result().connect());
   await leave.focus();
   await page.keyboard.press("Tab");
@@ -1335,7 +1345,34 @@ export async function checkBoardCalls(page) {
   }
   for (const button of await call.locator("button").all()) await button.click({ trial: true });
   const { moves, pressed, retained } = await result(page);
-  assert.deepEqual({ moves, pressed, retained }, { moves: [], pressed: [], retained: true });
+  assert.deepEqual({ moves, pressed, retained }, { moves: ["8"], pressed: [], retained: true });
+  if (page.viewportSize().width <= 740 && page.viewportSize().width >= 568) {
+    await page.evaluate(() => window.result().finished());
+    const back = game.getByRole("button", {name: "Return to Office"});
+    await leave.focus();
+    for (let step = 0; step < 4; step++) {
+      await page.keyboard.press("Tab");
+      if (await back.evaluate(el => el.matches(":focus-visible"))) break;
+    }
+    assert(await back.evaluate(el => el.matches(":focus-visible")));
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    assert(await back.evaluate(el => {
+      const dialog = el.closest(".game-dialog");
+      const area = dialog.getBoundingClientRect();
+      const box = el.getBoundingClientRect();
+      const style = getComputedStyle(el);
+      const pad = parseFloat(style.outlineWidth) + parseFloat(style.outlineOffset);
+      return dialog.scrollWidth <= dialog.clientWidth + 1 && box.left - pad >= area.left &&
+        box.right + pad <= area.right && box.top - pad >= area.top && box.bottom + pad <= area.bottom &&
+        dialog.querySelector(".board-scoreboard").clientHeight >= 44;
+    }));
+    await back.click({trial: true});
+    await page.keyboard.press("Enter");
+    assert.equal(await leave.getAttribute("aria-disabled"), "true");
+    await page.evaluate(() => window.result().retire());
+    assert.equal(await page.locator("dialog:modal").count(), 0);
+    assert.deepEqual((await result(page)).moves, ["8", "leave"]);
+  }
   return "Both boards fit beside or above the call, last piece and turn visible, independent board scroll and focus return";
 }
 

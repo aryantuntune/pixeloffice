@@ -119,6 +119,13 @@
       overscroll-behavior: contain;
     }
     .board-scoreboard:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+    /* A result adds a return action beneath the score. Give the names a
+       usable viewport and let the game scroll if the result needs more. */
+    &:has(.game-over-banner:not([hidden])) {
+      grid-template-rows: auto auto minmax(50px, 1fr) auto auto;
+      .game-over-banner { min-width: 0; overflow-wrap: anywhere; }
+      .game-over-banner .game-over-btn { min-width: 0; }
+    }
   }
 }
 
@@ -130,6 +137,10 @@
     row-gap: 2px;
     .game-header { padding-bottom: 2px; }
     .board-scoreboard { padding-block: 4px; }
+    &:has(.game-over-banner:not([hidden])) :is(.ttt-grid, .c4-container) {
+      align-self: start;
+      max-height: calc(58dvh - 38px);
+    }
   }
   .game-foreground[open]:has(.call-root:not(:empty), .call-invitations:not(:empty))
     > .game-dialog:has(.ttt-grid:not([hidden])) {
@@ -170,6 +181,10 @@
       --ttt-size: clamp(182px, 100% - 176px, 250px);
     }
     .game-dialog:has(.c4-container:not([hidden])) { --board-width: 282px; }
+    .game-dialog:has(.ttt-grid:not([hidden]), .c4-container:not([hidden])) .game-over-banner {
+      grid-template-columns: minmax(0, 1fr);
+      .game-over-btn { grid-area: auto; }
+    }
     .game-dialog:has(.pool-turn:not([hidden])) {
       /* Put the score beside the title so the entire table fits above
          the fold. The tray and keyboard controls can scroll below it. */
