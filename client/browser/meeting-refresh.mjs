@@ -1,6 +1,62 @@
 import assert from "node:assert/strict";
 import { expect } from "playwright/test";
 
+export async function checkRoomCall(page) {
+  const warning = page.getByRole("button", { name: "Dismiss warning" });
+  if (await warning.isVisible()) await warning.click();
+  const link = page.locator(".hud-room-meet-link");
+  const inbox = page.locator(".call-invitations");
+  const ring = page.locator(".call-ring");
+  const settle = () => page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
+  const offer = async name => {
+    await page.evaluate(value => window.roomOffer(value), name);
+    await expect(ring).toHaveCount(name === "Morgan" ? 1 : 2);
+    await settle();
+  };
+  const visible = async control => {
+    await expect(control).toBeFocused();
+    await settle();
+    assert(await control.evaluate(el => {
+      const b = el.getBoundingClientRect();
+      const pane = el.closest(".call-invitations")?.getBoundingClientRect();
+      if (pane && (b.top - 4 < pane.top || b.bottom + 4 > pane.bottom)) return false;
+      if (!el.matches(":focus-visible") || getComputedStyle(el).outlineStyle === "none") return false;
+      return [0.2, 0.5, 0.8].every(x => [0.2, 0.5, 0.8].every(y =>
+        el.contains(document.elementFromPoint(b.x + b.width * x, b.y + b.height * y))));
+    }), "The focused action and its outline must stay clear");
+  };
+  await page.locator(".hud-meeting-dismiss-btn").click();
+  await link.focus();
+  await page.keyboard.press("Shift+Tab");
+  await page.keyboard.press("Tab");
+  await visible(link);
+  const original = await link.elementHandle();
+  const position = await link.boundingBox();
+  await offer("Morgan");
+  await visible(link);
+  await offer("Bailey");
+  await visible(link);
+  assert.deepEqual(await link.boundingBox(), position);
+  assert(await original.evaluate(el => el === document.activeElement));
+  const actions = inbox.locator("button");
+  await expect(actions).toHaveCount(4);
+  await actions.first().focus();
+  for (let i = 0; i < 4; i++) {
+    if (i) await page.keyboard.press("Tab");
+    await visible(actions.nth(i));
+  }
+  await page.keyboard.press("Shift+Tab");
+  await visible(actions.nth(2));
+  await link.focus();
+  await visible(link);
+  await page.evaluate(() => { window.endRoomOffer("Bailey"); window.endRoomOffer("Morgan"); });
+  await expect(inbox).toBeHidden();
+  await visible(link);
+  assert.deepEqual(await link.boundingBox(), position);
+  assert.equal(await page.evaluate(() => window.result().actions), 0);
+  return "Kept the room link clear during two incoming offers and reached all four choices by keyboard";
+}
+
 export async function checkDismissPress(page) {
   const warning = page.getByRole("button", { name: "Dismiss warning" });
   if (await warning.isVisible()) await warning.click();

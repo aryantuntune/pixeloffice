@@ -412,6 +412,51 @@ describe("call surface lifecycle", () => {
     layout.destroy();
   });
 
+  it("releases the room-link clearance when the prompt is hidden or replaced by a station", () => {
+    const { layout, hud, inbox, dock, visual, bounds, tick } = prepare();
+    layout.surface.classList.remove("profile-open");
+    hud.className = "compact-office";
+    Object.assign(visual, { width: 740, height: 360, offsetLeft: 0, offsetTop: 0 });
+    bounds.mockReturnValue(new DOMRect(8, 8, 724, 344));
+    dock.replaceChildren();
+    inbox.className = "call-invitations";
+    const first = inbox.appendChild(document.createElement("div"));
+    first.className = "call-ring";
+    const height = vi.spyOn(first, "offsetHeight", "get").mockReturnValue(139);
+    inbox.appendChild(document.createElement("div"));
+    const prompt = hud.appendChild(document.createElement("div"));
+    prompt.className = "hud-interact-prompt";
+    const link = prompt.appendChild(document.createElement("a"));
+    link.className = "hud-room-meet-link";
+    link.href = "https://example.invalid/meeting";
+    const rect = vi.spyOn(prompt, "getBoundingClientRect").mockReturnValue(new DOMRect(8, 60, 724, 36));
+    const chat = hud.appendChild(document.createElement("div"));
+    chat.className = "hud-chat";
+    vi.spyOn(chat, "getBoundingClientRect").mockReturnValue(new DOMRect(8, 270, 340, 82));
+    vi.spyOn(inbox, "getBoundingClientRect").mockImplementation(
+      () => new DOMRect(0, 0, 390, parseFloat(inbox.style.getPropertyValue("--inbox-height"))),
+    );
+    const fit = () => {
+      layout.schedule();
+      tick();
+      return parseFloat(inbox.style.getPropertyValue("--panel-y")) + 8;
+    };
+    link.focus();
+    expect(fit()).toBe(100);
+    expect(fit()).toBe(100);
+    expect(document.activeElement).toBe(link);
+    height.mockReturnValue(167);
+    expect(fit()).toBe(8);
+    height.mockReturnValue(139);
+    rect.mockReturnValue(new DOMRect(0, 0, 0, 0));
+    expect(fit()).toBe(8);
+    rect.mockReturnValue(new DOMRect(8, 60, 724, 36));
+    expect(fit()).toBe(100);
+    link.remove();
+    expect(fit()).toBe(8);
+    layout.destroy();
+  });
+
   it("keeps the restored Team trigger above incoming choices and avoids an expanded Map", () => {
     const { layout, hud, inbox, dock, visual, tick } = prepare();
     layout.surface.classList.remove("profile-open");
